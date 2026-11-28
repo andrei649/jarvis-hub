@@ -156,6 +156,23 @@ describe('Work overview: Scheduled and Done today', () => {
     expect(jobs).toContain('runs ');
   });
 
+  it('surfaces quarantined heartbeat files reported by /heartbeat/status instead of hiding them', async () => {
+    routes({
+      '/heartbeat/status': {
+        scheduler_running: true,
+        heartbeats: [{ agent_id: 'pepper', next_run: new Date(Date.now() + 3600_000).toISOString() }],
+        blocked: [{ agent_id: 'stark', path: 'agents/stark/HEARTBEAT.local.md', flags: ['you are now\\b'], digest: '0'.repeat(64) }],
+      },
+    });
+    render(ui());
+    const note = await waitFor(() => {
+      const el = document.querySelector('[data-blocked-heartbeats]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(note.textContent).toContain('1 heartbeat file quarantined by safety scan (Stark)');
+  });
+
   it('says jobs are refused, not absent, without the owner credential', async () => {
     routes({ '/api/jobs': httpError(401) });
     render(ui());

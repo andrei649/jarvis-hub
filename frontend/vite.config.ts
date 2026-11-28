@@ -27,6 +27,32 @@ export default defineConfig({
   build: {
     outDir: fileURLToPath(new URL('../agents/web/v2', import.meta.url)),
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, '/');
+          if (norm.includes('/node_modules/')) {
+            if (norm.includes('/ag-psd/') || norm.includes('/pako/')) return 'vendor-psd';
+            if (norm.includes('/react/') || norm.includes('/react-dom/') || norm.includes('/scheduler/')) {
+              return 'vendor-react';
+            }
+            return 'vendor';
+          }
+          if (norm.includes('/src/panels/kanban/')) return 'panels-kanban';
+          if (norm.includes('/src/panels/')) {
+            const file = norm.split('/src/panels/')[1] || '';
+            if (/^[a-g]/i.test(file)) return 'panels-ag';
+            if (/^[h-p]/i.test(file)) return 'panels-hp';
+            return 'panels-qz';
+          }
+          if (norm.includes('/src/api/')) return 'hud-api';
+          if (norm.includes('/src/frame/')) return 'hud-frame';
+          if (norm.includes('/src/home/') || norm.includes('/src/docket/')) {
+            return 'hud-home-docket';
+          }
+        },
+      },
+    },
   },
   server: {
     port: 5173,

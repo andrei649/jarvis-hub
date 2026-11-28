@@ -71,6 +71,7 @@ export const WORK_STRINGS = defineStrings({
     heartbeatsHeading: 'Next checks',
     heartbeatsNone: 'No heartbeat is scheduled.',
     heartbeatsUnknown: 'Heartbeats: not known.',
+    heartbeatsBlocked: { one: '{n} heartbeat file quarantined by safety scan ({agents})', few: '{n} heartbeat files quarantined by safety scan ({agents})', other: '{n} heartbeat files quarantined by safety scan ({agents})' },
     nextCheck: 'next check {when}',
     lastNotRecorded: 'The last check is not recorded.',
     jobsHeading: 'Your jobs',
@@ -135,6 +136,7 @@ export const WORK_STRINGS = defineStrings({
     heartbeatsHeading: 'Următoarele verificări',
     heartbeatsNone: 'Nicio verificare periodică nu este programată.',
     heartbeatsUnknown: 'Verificări periodice: necunoscut.',
+    heartbeatsBlocked: { one: '{n} fișier heartbeat blocat de scanarea de siguranță ({agents})', few: '{n} fișiere heartbeat blocate de scanarea de siguranță ({agents})', other: '{n} de fișiere heartbeat blocate de scanarea de siguranță ({agents})' },
     nextCheck: 'următoarea verificare {when}',
     lastNotRecorded: 'Ultima verificare nu este înregistrată.',
     jobsHeading: 'Joburile tale',
@@ -333,6 +335,14 @@ export function WorkOverview({ hub, lang, demo, navigate, turns, question }: Wor
                 : <p className="n-pgnote">{s.heartbeatsNone}</p>
               : <NoReading reading={beats} lang={lang} />}
             {drawable(beats) && nextBeats.length > 0 && <p className="n-pgnote">{s.lastNotRecorded}</p>}
+            {drawable(beats) && (beats.value?.blocked ?? 0) > 0 && (
+              <p className="n-pgnote" data-blocked-heartbeats="">
+                <Mark kind="problem" size="sm" />{' '}
+                {plural(lang, s.heartbeatsBlocked, beats.value?.blocked ?? 0, {
+                  agents: (beats.value?.blockedEntries ?? []).map((b) => nameOf(b.agentId)).filter(Boolean).join(', ') || '—',
+                })}
+              </p>
+            )}
             <h3 className="n-work__sub-head">{s.jobsHeading} <SourceLabel reading={jobs} lang={lang} /></h3>
             {drawable(jobs)
               ? nextJobs.length > 0

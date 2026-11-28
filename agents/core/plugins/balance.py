@@ -198,6 +198,36 @@ class BalanceReaderPlugin:
                 })
         return {"csv": accounts}
 
+    @staticmethod
+    def _normalize_tx_row(row: dict) -> "dict | None":
+        if not isinstance(row, dict):
+            return None
+        raw_amt = row.get("amount", row.get("transactionAmount", row.get("value", "")))
+        if isinstance(raw_amt, dict):
+            raw_amt = raw_amt.get("amount", raw_amt.get("value", ""))
+        try:
+            amount = float(str(raw_amt).replace(",", "").strip())
+        except (TypeError, ValueError):
+            return None
+        raw_date = (
+            row.get("date")
+            or row.get("bookingDate")
+            or row.get("valueDate")
+            or row.get("timestamp")
+            or ""
+        )
+        raw_cat = (
+            row.get("category")
+            or row.get("type")
+            or row.get("merchantCategory")
+            or "other"
+        )
+        return {
+            "date": _parse_date(str(raw_date)),
+            "amount": amount,
+            "category": str(raw_cat).strip().lower() or "other",
+        }
+
     def _load_transactions(self) -> list[dict]:
         """Parse the transactions CSV (columns: date, amount, category[, currency]).
 
@@ -213,17 +243,63 @@ class BalanceReaderPlugin:
         txns: list[dict] = []
         with path.open(newline="", encoding="utf-8") as f:
             for row in csv.DictReader(f):
-                raw_amt = row.get("amount", row.get("value", ""))
-                try:
-                    amount = float(str(raw_amt).replace(",", "").strip())
-                except (TypeError, ValueError):
-                    continue
-                txns.append({
-                    "date": _parse_date(row.get("date") or row.get("timestamp") or ""),
-                    "amount": amount,
-                    "category": (row.get("category") or row.get("type") or "other").strip().lower() or "other",
-                })
+                parsed = BalanceReaderPlugin._normalize_tx_row(row)
+                if parsed is not None:
+                    txns.append(parsed)
         return txns
+
+    async def _fetch_ing_transactions(self, days: int = 30) -> list[dict]:
+        url = f"https://api.ing.com/v2/transactions?days={int(days)}"
+        headers = {"Authorization": f"Bearer {self.ing_client_secret}"}
+        resp = await self.client.get(url, headers=headers)
+        resp.raise_for_status()
+        data = resp.json()
+        rows = data.get("transactions", data.get("data", [])) if isinstance(data, dict) else []
+        out: list[dict] = []
+        for item in rows if isinstance(rows, list) else []:
+            parsed = BalanceReaderPlugin._normalize_tx_row(item)
+            if parsed is not None:
+                out.append(parsed)
+        return out
+
+    async def _fetch_libra_transactions(self, days: int = 30) -> list[dict]:
+        url = f"https://api.libra.ro/v1/transactions?days={int(days)}"
+        headers = {"Authorization": f"Bearer {self.libra_token}"}
+        resp = await self.client.get(url, headers=headers)
+        resp.raise_for_status()
+        data = resp.json()
+        rows = data.get("data", data.get("transactions", [])) if isinstance(data, dict) else []
+        out: list[dict] = []
+        for item in rows if isinstance(rows, list) else []:
+            parsed = BalanceReaderPlugin._normalize_tx_row(item)
+            if parsed is not None:
+                out.append(parsed)
+        return out
+
+    async def _collect_transactions(self, days: int = 30) -> tuple[list[dict], str]:
+        if self.tx_csv_path:
+            txns = self._load_transactions()
+            if txns:
+                return txns, "csv"
+        api_txns: list[dict] = []
+        sources: list[str] = []
+        if self.ing_client_id:
+            try:
+                ing_rows = await self._fetch_ing_transactions(days)
+                if ing_rows:
+                    api_txns.extend(ing_rows)
+                    sources.append("ing")
+            except Exception as e:
+                logger.warning(f"ING transactions API failed: {e}")
+        if self.libra_token:
+            try:
+                lib_rows = await self._fetch_libra_transactions(days)
+                if lib_rows:
+                    api_txns.extend(lib_rows)
+                    sources.append("libra")
+            except Exception as e:
+                logger.warning(f"Libra transactions API failed: {e}")
+        return api_txns, "+".join(sources)
 
     async def _total_balance(self) -> float | None:
         """Sum of numeric balances across sources, or None if they aren't real.
@@ -258,15 +334,15 @@ class BalanceReaderPlugin:
         return round(total, 2)
 
     async def _compute_burn_rate(self, days: int = 30) -> dict:
-        """Real burn-rate from transactions: monthly spend/income, top categories,
-        and runway (only when real balances are available). Degrades honestly when
-        no transactions source is configured."""
-        txns = self._load_transactions()
+        """Real burn-rate from transactions (CSV, ING API, or Libra API): monthly
+        spend/income, top categories, and runway (only when real balances are
+        available). Degrades honestly when no transactions source answers."""
+        txns, tx_source = await self._collect_transactions(days)
         if not txns:
             return degraded(
                 dict(MOCK_BURN_RATE),
                 reason="no transactions source configured",
-                needs=["plugins.gecko_tx_csv_path"],
+                needs=["plugins.gecko_tx_csv_path", "plugins.gecko_ing_client_id", "plugins.gecko_libra_token"],
             )
 
         # Window relative to the most recent transaction (deterministic + offline).
@@ -315,7 +391,7 @@ class BalanceReaderPlugin:
             "mock": False,
             "window_days": days,
             "transactions": len(window),
-            "source": "csv",
+            "source": tx_source or "csv",
         }
         if total_balance is None:
             # Say why there is no runway, so the gap reads as a known gap rather

@@ -246,7 +246,22 @@ function AdminMode({ t }){
             <SubH3 style={{marginTop:16}}>API KEYS &amp; SECRETS</SubH3>
             {A.keys.length ? A.keys.map((k,i)=>(
               <div className="key-row" key={i}>
-                <div><div className="key-name">{k.name}</div><div className="key-mask">{k.masked}{'source' in k && k.source ? ` · ${String(k.source)}` : ''}</div></div>
+                <div>
+                  <div className="key-name">
+                    {k.name}
+                    {k.deprecated && (
+                      <span
+                        className="plg-net"
+                        data-deprecated-env={k.preferred || k.name}
+                        style={{color:'var(--amber)',borderColor:'var(--amber)',marginLeft:6}}
+                        title={k.preferred ? `Deprecated JARVIS_* spelling — rename to ${k.preferred}` : 'Deprecated JARVIS_* spelling'}
+                      >
+                        DEPRECATED → {k.preferred || 'NERVA_*'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="key-mask">{k.masked}{'source' in k && k.source ? ` · ${String(k.source)}` : ''}</div>
+                </div>
                 <div className="key-right"><span className={'key-status '+(k.status==='valid'?'ok':'warn')}>{k.status}</span><span className="key-rot">{k.rotated}</span></div>
               </div>
             )) : <NotConnected what="no keys in env"/>}

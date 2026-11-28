@@ -73,8 +73,8 @@ OWNER = {
 }
 
 HEADER = {
-    "admin": '-H "X-Admin-Token: $JARVIS_ADMIN_TOKEN" ',
-    "user": '-H "X-User-Token: $JARVIS_USER_TOKEN" ',
+    "admin": '-H "X-Admin-Token: ${NERVA_ADMIN_TOKEN:-$JARVIS_ADMIN_TOKEN}" ',
+    "user": '-H "X-User-Token: ${NERVA_USER_TOKEN:-$JARVIS_USER_TOKEN}" ',
     # Nerva Workspace: the session cookie of a signed-in workspace user (an admin's for
     # ws_admin). Hub tokens open no workspace route, and a session opens no hub route.
     "ws_admin": '-b "nerva_ws_session=$NERVA_WS_ADMIN_SESSION" ',
@@ -105,7 +105,7 @@ PROBE_OVERRIDES = {
         "The current conversation stays selected.",
     ),
     "GET /api/admin/llm/provider-credentials": (
-        '`curl -sS -G -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN" '
+        '`curl -sS -G -H "X-Admin-Token: ${NERVA_ADMIN_TOKEN:-$JARVIS_ADMIN_TOKEN}" '
         '--data-urlencode "provider=$INSTALLED_SIGNED_PROVIDER" '
         '--data-urlencode "package_hash=$APPROVED_PROVIDER_PACKAGE_HASH" '
         '"$B/api/admin/llm/provider-credentials"` — set both query values from an '
@@ -207,8 +207,8 @@ def build() -> str:
     w("")
     w("| Tier | Routes | Guard | Sweep meaning |")
     w("|---|---|---|---|")
-    w(f"| `user` | {tiers['user']} | `user_guard` (`X-User-Token`) | 403 when `JARVIS_USER_TOKEN` "
-      "is unset, 401 when set but missing/wrong |")
+    w(f"| `user` | {tiers['user']} | `user_guard` (`X-User-Token`) | 403 when `NERVA_USER_TOKEN` "
+      "(`JARVIS_USER_TOKEN`) is unset, 401 when set but missing/wrong |")
     w(f"| `admin` | {tiers['admin']} | `admin_guard` (`X-Admin-Token`) | must reject a user token "
       "as well as no token |")
     w(f"| `ws_user` | {tiers['ws_user']} | `ws_user_guard` (cookie `nerva_ws_session`, "
@@ -246,8 +246,8 @@ def build() -> str:
     w("import json, os, urllib.request")
     w("B = os.environ['B']")
     w("auth = json.load(open('tests/_snapshots/route_auth.json'))")
-    w("hdr = {'admin': {'X-Admin-Token': os.environ.get('JARVIS_ADMIN_TOKEN','')},")
-    w("       'user':  {'X-User-Token':  os.environ.get('JARVIS_USER_TOKEN','')}, 'open': {},")
+    w("hdr = {'admin': {'X-Admin-Token': os.environ.get('NERVA_ADMIN_TOKEN') or os.environ.get('JARVIS_ADMIN_TOKEN','')},")
+    w("       'user':  {'X-User-Token':  os.environ.get('NERVA_USER_TOKEN') or os.environ.get('JARVIS_USER_TOKEN','')}, 'open': {},")
     w("       'ws_user':  {'Cookie': 'nerva_ws_session=' + os.environ.get('NERVA_WS_SESSION','')},")
     w("       'ws_admin': {'Cookie': 'nerva_ws_session=' + os.environ.get('NERVA_WS_ADMIN_SESSION','')}}")
     w("for route, tier in sorted(auth.items()):")

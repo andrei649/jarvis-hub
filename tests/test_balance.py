@@ -210,3 +210,66 @@ async def test_burn_rate_names_the_gap_when_no_balance_source_is_configured(tmp_
     out = await p.get_burn_rate(days=30)
     assert out["runway_months"] is None
     assert out["runway_unavailable"] == "no balance source configured"
+
+
+@pytest.mark.asyncio
+async def test_burn_rate_fetches_ing_api_transactions_when_csv_absent():
+    p = _plugin(ing_client_id="ing-id", ing_client_secret="ing-sec")
+
+    async def ok_balances():
+        return {"ing": [{"account": "RO12INGB00009999", "balance": 6000.0, "currency": "RON"}]}
+
+    async def ok_tx(days=30):
+        return [
+            BalanceReaderPlugin._normalize_tx_row(
+                {"bookingDate": "2026-11-10", "transactionAmount": {"amount": "-1200.00"}, "category": "housing"}
+            ),
+            BalanceReaderPlugin._normalize_tx_row(
+                {"bookingDate": "2026-11-18", "transactionAmount": {"amount": "-800.00"}, "category": "food"}
+            ),
+            BalanceReaderPlugin._normalize_tx_row(
+                {"bookingDate": "2026-11-25", "transactionAmount": {"amount": "5000.00"}, "category": "salary"}
+            ),
+        ]
+
+    p._fetch_ing = ok_balances
+    p._fetch_ing_transactions = ok_tx
+
+    out = await p.get_burn_rate(days=30)
+    assert out["mock"] is False
+    assert out["source"] == "ing"
+    assert out["monthly_spend"] == 2000.0
+    assert out["monthly_income"] == 5000.0
+    assert out["top_categories"] == {"housing": 1200.0, "food": 800.0}
+    assert out["runway_months"] == 3.0
+
+
+@pytest.mark.asyncio
+async def test_burn_rate_fetches_libra_api_transactions_and_degrades_honestly_on_api_error():
+    p = _plugin(libra_token="libra-tok")
+
+    async def dead_balances():
+        raise RuntimeError("Libra balances endpoint timeout")
+
+    async def ok_libra_tx(days=30):
+        return [
+            BalanceReaderPlugin._normalize_tx_row({"date": "2026-11-20", "amount": -600.0, "type": "utilities"}),
+        ]
+
+    p._fetch_libra = dead_balances
+    p._fetch_libra_transactions = ok_libra_tx
+
+    out = await p.get_burn_rate(days=30)
+    assert out["mock"] is False
+    assert out["source"] == "libra"
+    assert out["monthly_spend"] == 600.0
+    assert out["runway_months"] is None
+    assert out["runway_unavailable"] == "balances unavailable"
+
+    # When the transactions API itself fails and no CSV exists, burn-rate degrades honestly to mock.
+    async def dead_libra_tx(days=30):
+        raise RuntimeError("Libra transactions endpoint down")
+
+    p._fetch_libra_transactions = dead_libra_tx
+    degraded_out = await p.get_burn_rate(days=30)
+    assert degraded_out["mock"] is True

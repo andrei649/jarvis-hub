@@ -4,6 +4,10 @@ cadence: cron:0 18 * * 5
 silent_by_default: true
 channel: log-only
 enabled: true
+checklist:
+  - Scan regional MarTech leadership roles
+  - Check consultancy pipeline health and recent inbound trends
+  - Review market rate changes and scenario models
 ---
 
 > *Template heartbeat — generic by design. Personal specifics are filled at onboarding and live in `HEARTBEAT.local.md` (gitignored), which overrides this file at load time.*

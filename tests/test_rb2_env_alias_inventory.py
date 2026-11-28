@@ -168,9 +168,9 @@ def test_no_variable_of_its_own_shares_a_suffix_with_a_hub_variable():
         native |= set(_NERVA_LITERAL.findall(path.read_text(encoding="utf-8", errors="replace")))
     assert {"NERVA_HUB_URL", "NERVA_WORKSPACE", "NERVA_PUBLIC_PROFILE", "NERVA_SAVE_TRAJECTORIES",
             "NERVA_SERVICE_WRAPPER", "NERVA_WORKSPACE_SSO_SECRET"} <= native          # the scan works
-    # The two places that name a hub variable's new spelling on purpose: the operator
-    # script that reads the admin token itself, and the --safe-mode switch that clears it.
-    on_purpose = {"NERVA_ADMIN_TOKEN", "NERVA_SAFE_MODE"}
+    # The places that name a hub variable's new spelling on purpose: the operator
+    # and API-sweep scripts that read the admin/user tokens themselves, and the --safe-mode switch.
+    on_purpose = {"NERVA_ADMIN_TOKEN", "NERVA_USER_TOKEN", "NERVA_SAFE_MODE"}
     collided = sorted(name for name in native - on_purpose if env_config.other_spelling(name))
     assert not collided, (
         f"{collided}: a NERVA_ name the code reads is also the other spelling of a JARVIS_ variable. "

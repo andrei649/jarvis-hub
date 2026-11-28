@@ -285,3 +285,13 @@ All 409 tests in the ten affected modules passed on isolated Linux, with zero
 skips. The status generator ran both JavaScript suites and counted 37,687 backend
 outcomes, 3,577 HUD tests and 535 mobile tests. The six additional cases cover
 validation under a path prefix. The full hosted Ubuntu rerun is pending.
+
+## 2026-11-28 — Finish-line autonomous completion wave (RB-2, Heartbeats, Balance API burn-rate, Vite code-splitting & Backlog hygiene)
+
+- **Branch:** `feat/finish-line-autonomy-completion-20261128` (base `origin/main` `7995d67e`; stacked alongside clean green PRs `#1430` and `#1431`)
+- **Delivered behavior:**
+  1. **RB-2 residual closure:** `hydrateAdminKeys` (`frontend/src/api/live.ts`) and `AdminMode` (`frontend/src/modes3.tsx`) surface `DEPRECATED → NERVA_*` badges and preferred-spelling provenance from `/api/admin/env/sources`; `deploy/windows/install-service.ps1` uses PowerShell 5.1-compatible `Get-Command` lookup alongside `AppExit 78 Exit`; `scripts/gen_api_sweep.py` and `docs/test-manual/14-api-surface-sweep.md` prefer `NERVA_ADMIN_TOKEN` / `NERVA_USER_TOKEN` with `JARVIS_*` fallback; `tests/test_rb2_windows_launchers.py` executes `START.bat` and `install-service.ps1` end to end in Windows sandboxes.
+  2. **Heartbeat engine & templates closure:** all twelve shipped `HEARTBEAT.md` templates now carry machine-readable YAML `checklist` arrays, `HeartbeatScheduler` honours `enabled: false` across `load_all` / `load_from_config` / `start` and normalises `_public_path()` with POSIX separators on Windows, and `WorkOverview.tsx` surfaces quarantined `blocked` heartbeat files (`tests/test_heartbeat_precedence.py`, `tests/test_instruction_files_read_side_scan.py`, `WorkOverview.test.tsx`).
+  3. **Gecko real API transaction burn-rate:** `BalanceReaderPlugin` (`agents/core/plugins/balance.py`) adds `_fetch_ing_transactions`, `_fetch_libra_transactions`, and `_collect_transactions`, computing real spend/income/runway from ING and Libra APIs when `tx_csv_path` is unset and degrading honestly on endpoint failure (`tests/test_balance.py`).
+  4. **Vite bundle code-splitting & finish-line hygiene:** `frontend/vite.config.ts` and `frontend/vite.workspace.config.ts` split `vendor-react`, `vendor-psd`, and console panel chunks, and `BACKLOG.md` + `mobile/PARITY.md` (`H361` `ProviderPackagesPanel`) close remaining non-owner software/stale rows so `scripts/backlog.py open` retains only genuine owner-gated items.
+- **Rollback:** revert the single PR commit on `feat/finish-line-autonomy-completion-20261128`.

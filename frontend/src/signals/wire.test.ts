@@ -98,6 +98,8 @@ describe('heartbeats, slots and sub-agents', () => {
   it('reads the schedule and what was refused at load', () => {
     expect(parseHeartbeats({ scheduler_running: true, heartbeats: [{ agent_id: 'Pepper', next_run: '2026-11-23T16:00:00+00:00', trigger: 'cron' }, { next_run: null }], blocked: [{ x: 1 }] }))
       .toEqual({ schedulerRunning: true, heartbeats: [{ agentId: 'pepper', nextRun: Date.UTC(2026, 10, 23, 16) }], blocked: 1 });
+    expect(parseHeartbeats({ scheduler_running: true, heartbeats: [], blocked: [{ agent_id: 'Pepper', path: 'agents/pepper/HEARTBEAT.local.md', flags: ['prompt_injection'] }] }))
+      .toEqual({ schedulerRunning: true, heartbeats: [], blocked: 1, blockedEntries: [{ agentId: 'pepper', path: 'agents/pepper/HEARTBEAT.local.md', flags: ['prompt_injection'] }] });
     expect(() => parseHeartbeats({ heartbeats: [] })).toThrow();
   });
   it('reads /api/status/slots through the shared slot parser, and refuses an answer without it', () => {

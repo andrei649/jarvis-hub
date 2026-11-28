@@ -4,6 +4,10 @@ cadence: cron:0 19 * * 5
 silent_by_default: true
 channel: log-only
 enabled: true
+checklist:
+  - Fetch current balances across active accounts
+  - Calculate weekly burn rate and runway
+  - Flag large uncategorized transactions
 ---
 
 > *Template heartbeat — generic by design. Personal specifics are filled at onboarding and live in `HEARTBEAT.local.md` (gitignored), which overrides this file at load time.*

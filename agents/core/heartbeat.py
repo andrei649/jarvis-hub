@@ -190,6 +190,9 @@ class HeartbeatScheduler:
         # H506: the entries the injection scan refused, keyed by the agent directory
         # that carried the file — never in `_heartbeat_configs`, so never scheduled.
         self._blocked: dict[str, dict] = {}
+        # Entries whose HEARTBEAT file explicitly sets `enabled: false` — never
+        # scheduled and never replaced by an `agents.yaml` interval fallback.
+        self._disabled: set[str] = set()
 
     def load_all(self):
         """Scan all agent directories for HEARTBEAT.md files."""
@@ -203,6 +206,7 @@ class HeartbeatScheduler:
             # load recorded belongs to the file as it was then, and so does the config
             # it admitted (dropped below if the file is refused now).
             self._blocked.pop(agent_dir.name, None)
+            self._disabled.discard(agent_dir.name)
             # Personalization overlay: HEARTBEAT.local.md (gitignored) wins over
             # the shipped template — same convention as SOUL.local.md. A user
             # data home (Documents/Jarvis/souls/<id>/) wins over both.
@@ -223,8 +227,17 @@ class HeartbeatScheduler:
             if hb_path.exists():
                 config = self._parse_heartbeat(hb_path)
                 if config:
-                    self._heartbeat_configs[config["agent"]] = config
-                    logger.info(f"Loaded heartbeat: {config['agent']} — {config.get('cadence', 'unknown')}")
+                    target_id = str(config.get("agent") or agent_dir.name)
+                    if config.get("enabled") is False:
+                        self._disabled.add(target_id)
+                        self._disabled.add(agent_dir.name)
+                        self._heartbeat_configs.pop(target_id, None)
+                        self._heartbeat_configs.pop(agent_dir.name, None)
+                        logger.info(f"Heartbeat disabled via file: {target_id}")
+                    else:
+                        self._disabled.discard(target_id)
+                        self._heartbeat_configs[target_id] = config
+                        logger.info(f"Loaded heartbeat: {target_id} — {config.get('cadence', 'unknown')}")
                 elif agent_dir.name in self._blocked:
                     # Refused now: a config an earlier load admitted for this directory
                     # must not outlive the file that earned it. A refused file evicts
@@ -287,7 +300,7 @@ class HeartbeatScheduler:
                 relative = path.resolve().relative_to(Path(root).resolve())
             except ValueError:
                 continue
-            return str(Path(Path(root).name) / relative)
+            return (Path(Path(root).name) / relative).as_posix()
         return path.name
 
     def _cron_fires_per_day(self, parts: list[str]) -> float:
@@ -356,6 +369,12 @@ class HeartbeatScheduler:
                     "Heartbeat %s: agents.yaml interval not scheduled — its HEARTBEAT file "
                     "was refused by the injection scan (sha256 %s)",
                     agent_id, self._blocked[agent_id]["digest"],
+                )
+                continue
+            if agent_id in self._disabled:
+                logger.info(
+                    "Heartbeat %s: agents.yaml interval not scheduled — disabled by its HEARTBEAT file",
+                    agent_id,
                 )
                 continue
             interval_str = agent_cfg.heartbeat if hasattr(agent_cfg, 'heartbeat') else None
@@ -428,6 +447,9 @@ class HeartbeatScheduler:
                 # Both loaders keep a refused agent out of _heartbeat_configs; this is
                 # the gate at the point where APScheduler is actually fed.
                 logger.warning("Heartbeat %s: not scheduled — its HEARTBEAT file was refused", agent_id)
+                continue
+            if agent_id in self._disabled or config.get("enabled") is False:
+                logger.info("Heartbeat %s: not scheduled — disabled (enabled: false)", agent_id)
                 continue
             cadence = config.get("cadence", "")
             if cadence.startswith("interval:"):

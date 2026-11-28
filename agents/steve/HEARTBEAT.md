@@ -4,6 +4,10 @@ cadence: cron:0 */2 * * *
 silent_by_default: true
 channel: log-only
 enabled: true
+checklist:
+  - Check local model server responsiveness
+  - Check vector store and database health
+  - Check host disk usage and GPU temperature
 ---
 
 # Steve — Health Check
