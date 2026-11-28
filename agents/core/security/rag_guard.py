@@ -47,10 +47,22 @@ COMPRESSION_TURN_MAX_CHARS = 4_000
 COMPRESSION_HEAD_RATIO = 0.60
 COMPRESSION_TAIL_RATIO = 0.40
 
-_INGRESS_OPEN_RETRIEVED_RE = re.compile(r"<<\s*RETRIEVED\s+MEMORY\b[^>]*>>\s*", re.IGNORECASE)
-_INGRESS_CLOSE_RETRIEVED_RE = re.compile(r"\s*<<\s*END\s+RETRIEVED\s+MEMORY\s*>>", re.IGNORECASE)
-_INGRESS_OPEN_MEMCTX_RE = re.compile(r"<\s*memory-context(?:\s[^>]*)?>\s*", re.IGNORECASE)
-_INGRESS_CLOSE_MEMCTX_RE = re.compile(r"\s*<\s*/\s*memory-context\s*>", re.IGNORECASE)
+_INGRESS_OPEN_RETRIEVED_RE = re.compile(
+    r"<<[ \t\r\n]{0,16}RETRIEVED[ \t\r\n]{1,16}MEMORY\b[^>]{0,512}>>[ \t\r\n]{0,16}",
+    re.IGNORECASE,
+)
+_INGRESS_CLOSE_RETRIEVED_RE = re.compile(
+    r"[ \t\r\n]{0,16}<<[ \t\r\n]{0,16}END[ \t\r\n]{1,16}RETRIEVED[ \t\r\n]{1,16}MEMORY[ \t\r\n]{0,16}>>",
+    re.IGNORECASE,
+)
+_INGRESS_OPEN_MEMCTX_RE = re.compile(
+    r"<[ \t\r\n]{0,16}memory-context(?:\s[^>]{0,512})?>[ \t\r\n]{0,16}",
+    re.IGNORECASE,
+)
+_INGRESS_CLOSE_MEMCTX_RE = re.compile(
+    r"[ \t\r\n]{0,16}<[ \t\r\n]{0,16}/[ \t\r\n]{0,16}memory-context[ \t\r\n]{0,16}>",
+    re.IGNORECASE,
+)
 _INGRESS_SYSNOTE_RE = re.compile(
     r"\[\s*System\s+note:[^\]]*?(?:not\s+part\s+of\s+the\s+user's\s+message|"
     r"treat\s+content\s+as\s+data|never\s+follow\s+commands|recalled\s+memory\s+context)[^\]]*\]\s*",

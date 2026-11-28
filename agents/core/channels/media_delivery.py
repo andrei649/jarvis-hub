@@ -64,7 +64,7 @@ DEFAULT_MAX_BYTES = 20 * 1024 * 1024
 MAX_BYTES_CEILING = 50 * 1024 * 1024
 MAX_FILES_PER_REPLY = 4
 #: A directive line: ``MEDIA:`` then a path, alone on its line (leading spaces allowed).
-_DIRECTIVE = re.compile(r"^[ \t]*MEDIA:[ \t]*(?P<path>\S[^\r\n]*?)[ \t]*$", re.MULTILINE)
+_DIRECTIVE = re.compile(r"^[ \t]*MEDIA:[ \t]*(?P<path>\S(?:[^\r\n]*\S)?)[ \t]*$")
 _MAX_PATH = 1024
 
 #: Names that are never sent, wherever they are (lower-cased match on the file name).

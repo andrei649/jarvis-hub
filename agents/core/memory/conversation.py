@@ -377,6 +377,7 @@ class ConversationMemory:
                 self.sessions[session_id].pop(0)
             self.revisions[session_id] = self.revisions.get(session_id, 0) + 1
             self._dirty.add(session_id)
+            saved = False
             if self.persist:
                 # AUD-7 / F9: both the append-log and the full-snapshot write are
                 # blocking disk I/O. On the SSE hot path that would stall the event

@@ -121,6 +121,9 @@ class Proxy(BaseHTTPRequestHandler):
     def do_GET(self):
         prefix = next((p for p in ('/two/nerva', '/one') if self.path == p or self.path.startswith(p + '/')), '')
         path = self.path[len(prefix):] or '/'
+        if not path.startswith('/') or path.startswith('//') or '\\' in path or '\r' in path or '\n' in path:
+            self.send_error(400)
+            return
         headers = {key: value for key, value in self.headers.items() if key.lower() not in ('host', 'connection', 'x-test-mount')}
         headers.update({'Host': f'127.0.0.1:{PORT}', 'X-Test-Mount': prefix})
         body = self.rfile.read(int(self.headers.get('Content-Length', '0')))

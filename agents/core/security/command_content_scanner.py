@@ -60,7 +60,7 @@ _PURE_SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 # Dangerous terminal escape & control patterns checked AFTER stripping pure SGR codes:
 _OSC_OR_STRING_ESC_RE = re.compile(r"\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f]")
-_NON_SGR_CSI_RE = re.compile(r"\x1b\[[0-9;?<>!]*[A-Za-ln-z@-~]|\x1b\[[?<>!][0-9;]*m")
+_NON_SGR_CSI_RE = re.compile(r"\x1b\[[0-9;?<>!]*[@-ln-~]|\x1b\[[?<>!][0-9;]*m")
 _OTHER_ESC_RE = re.compile(r"\x1b")
 _BARE_CR_RE = re.compile(r"\r(?!\n)")
 _BIDI_CONTROL_RE = re.compile(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")

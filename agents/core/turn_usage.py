@@ -26,7 +26,7 @@ _MAX_BREAKDOWN = 16
 _MAX_PAIRS = 64
 _MAX_PENDING = 64
 _MAX_SEEN_USAGE = 128
-_IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+\-]*\Z")
+_IDENTITY = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/+\-]*\Z")
 _CURRENT: ContextVar[TurnUsage | None] = ContextVar("turn_usage_collector", default=None)
 _MODEL: ContextVar[_Generation | None] = ContextVar("turn_usage_model", default=None)
 

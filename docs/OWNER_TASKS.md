@@ -120,20 +120,10 @@ Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS
 - [x] **Dependabot: 54 vulnerabilities on main** — ✅ fixed 2026-06-10 (agent wave): HUD
   frontend 5→0 (vite 7/vitest 4), worldview 13→2 (fastify 5, next 16.2.9 + react 19,
   vitest 4, tsx), mcp 2→0; all suites green (HUD 19, WV frontend 101, backend 218).
-  - [ ] **Remaining, needs you (re-measured offline 2026-09-02; the 2026-07-07 re-audit and its
-    #634 fixes — frontend `undici`, worldview/mcp `hono` ×5 + `esbuild` — are history):**
-    `npm audit --omit=dev` today: **frontend 0** · root `package-lock` (HUD-test tree) **5 (2 high)**
-    · *(worldview and worldview/mcp trees removed 2026-11-25)* · **mobile 21–22 (10–11 high, frozen 2026-11-25)**; Python
-    `requirements.lock` clean (`pip-audit`). The root tree is
-    `fixAvailable` (engineering, not
-    you). Still yours: (a) **mobile/** — the Expo SDK chain (frozen until after desktop finish line per `docs/decisions/2026-11-25-nerva-finish-line.md`). The gate was *tested* 2026-07-07: a
-    non-forced `npm audit fix` bump broke `tsc` in the audio path (`expo-audio`
-    AudioPlayer.addListener), so it truly needs the SDK upgrade + real-device validation;
-    (b) **read GitHub's own Dependabot count** — the figures above are offline measurements, the
-    alert count on the default branch has not been read since the 2026-08-28 UI snapshot (35 / 22
-    high in the handoff): Security tab, or
-    `gh api repos/andrei649/jarvis-hub/dependabot/alerts?state=open`; (c) dismiss the stale alerts
-    in the GitHub UI once the audit wave merges.
+  - [ ] **Remaining, needs you (re-measured 2026-11-28 via `gh api .../dependabot/alerts?state=open` and `npm audit`):**
+    `npm audit` today: **frontend 0** · **root `package-lock.json` 0** *(fixed 2026-11-28 via `glob`/`minimatch` overrides closing Dependabot alert #274)*
+    · *(worldview and worldview/mcp trees removed 2026-11-25)* · **mobile 21–22 (frozen 2026-11-25)**; Python
+    `requirements.lock` clean (`pip-audit`). GitHub's live open Dependabot alert count on `main` (measured 2026-11-28) is **3 moderate, 0 critical, 0 high**: `#274` (`package-lock.json` `minimatch`, closed once the root lockfile PR merges), `#273` (`mobile/package-lock.json` `minimatch`, frozen), and `#202` (`desktop/src-tauri/Cargo.lock` `glib`, frozen Tauri shell). Still yours: (a) **mobile/** — the Expo SDK chain (frozen until after desktop finish line per `docs/decisions/2026-11-25-nerva-finish-line.md`); (b) dismiss any stale UI alerts once the root lockfile fix merges.
 - [x] **Relicense MIT → Apache-2.0** — ✅ done 2026-09-02 (#1012). — decided 2026-06-04, deferred to pre-1.0
   ([`docs/LICENSE_DECISION.md`](LICENSE_DECISION.md)). **Fully prepared in #634 (2026-07-07):**
   `TRADEMARKS.md` is live, `CONTRIBUTING.md` carries the relicense grant (in place BEFORE any
@@ -222,9 +212,9 @@ Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS
   - CodeQL **#299 / #298 / #247** ("variable defined multiple times") → false positive: those are
     fallback defaults that are actually read.
   - CodeQL **#432** (info exposure) → won't-fix: it's a docs code-snippet, not shipped.
-- [ ] **Paste the remaining ~12 CodeQL alerts** to the agent — only 13 of the 25 selected came
-  through and there's no MCP tool to list code-scanning alerts, so the rest need a manual paste to
-  finish triage (6 real ones fixed in #216; the 7 above are FPs/won't-fix).
+- [x] **Paste the remaining ~12 CodeQL alerts** to the agent — ✅ triaged and remediated 2026-11-28 directly via `gh api repos/andrei649/jarvis-hub/code-scanning/alerts?state=open`:
+  - **Fixed in code (2026-11-28):** `#2414` / `#2415` (`frontend/e2e/support/base_path_server.py` origin-form SSRF guard), `#2265` (`command_content_scanner.py` CSI final-byte range `[@-ln-~]` excluding `'m'`), `#2266` / `#2267` (`outbound_safety.py` explicit `\ufffe\uffff` escapes so UTF-8 decoders do not fold noncharacters to `U+FFFD`), `#2262`–`#2264` / `#2260` / `#598` / `#2413` (`rag_guard.py`, `media_delivery.py`, `quickbar.py`, `turn_usage.py` linear-time regex bounds eliminating polynomial ReDoS), `#2410` (`vault_fs.py` `0o600` vault file mode), `#2416` (`conversation.py` `saved = False` init), and `#2498` (`mcp/client.py` `math.isnan`).
+  - **False positives / intentional patterns (safe to dismiss in Security → Code scanning):** `#2268` (`service_install.py:221` uses `0o644` intentionally for systemd unit readability, pinned by `test_h089_service_install_and_exit78.py`), `#2493` (`jobs_guard.py:202` logs rule hit names, never secret values), `#621` (`proxy_trust.py` logs masked/structural reason, not raw secret), `#2407`–`#2409` / `#2261` / `#633`–`#635` (`jarvis_os.py`, `media_delivery.py`, `comfyui.py` enforce `O_NOFOLLOW` + root containment before open), `#2405` / `#2406` (`apps/jarvis-os/server.py` local dev tool), and `py/cyclic-import` informational notices on lazy in-function imports.
 - [x] **(optional) Wire a bare "Max" on the GitHub side** — ✅ decided 2026-09-01 (owner): **no
   bare-`Max` trigger**; `@claude Max` via `claude.yml` stays the only comment trigger, no second
   workflow or label trigger gets added. Background: the workflow half landed in

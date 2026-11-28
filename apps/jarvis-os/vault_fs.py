@@ -123,7 +123,7 @@ class _PosixApi:
 
     def create_file(self, parent: int, name: str) -> int:
         return os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-                       | getattr(os, "O_CLOEXEC", 0), 0o644, dir_fd=parent)
+                       | getattr(os, "O_CLOEXEC", 0), 0o600, dir_fd=parent)
 
     def write(self, handle: int, data: bytes) -> None:
         view = memoryview(data)

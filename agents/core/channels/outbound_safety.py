@@ -64,7 +64,7 @@ FAILED_TURN_REPLY = ("Something went wrong on my side while answering that messa
 
 # C0 controls except TAB (\x09) and LF (\x0a); CR is handled first. DEL. Lone surrogates.
 # The noncharacters U+FFFE/U+FFFF. The TAG plane (U+E0000–U+E007F).
-_CRASH_CHARS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff￾￿\U000e0000-\U000e007f]")
+_CRASH_CHARS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff\U000e0000-\U000e007f]")
 
 # Review m1: Unicode format characters (Cf: U+200B, U+2060, U+00AD, U+FEFF, the bidi
 # marks…) render as nothing and split a secret past the value match. They are removed
