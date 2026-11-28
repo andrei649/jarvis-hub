@@ -126,7 +126,7 @@ def parse_command(text: str) -> dict:
         if name in _AGENT_ORDER:
             return {"kind": "summon", "agent": name, "text": text_after, "input": raw}
         return {"kind": "unresolved", "reason": f"unknown agent @{name}", "input": raw}
-    m = re.match(r"^([a-z][a-z0-9_]*)\s*[:,]\s*(.+)$", low, re.S)
+    m = re.match(r"^([a-z][a-z0-9_]*)[ \t]*[:,][ \t]*(\S.*)$", low, re.S)
     if m and m.group(1) in _AGENT_ORDER:
         text_after = raw[m.start(2):].strip()
         return {"kind": "summon", "agent": m.group(1), "text": text_after, "input": raw}

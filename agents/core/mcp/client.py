@@ -51,6 +51,7 @@ import fnmatch
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shlex
@@ -207,7 +208,7 @@ def operational_options(cfg: object, *, strict: bool = False) -> tuple[dict, str
         value = cfg.get(key)
         if value is None:
             continue
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value \
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or math.isnan(value) \
                 or value <= 0 or value > ceiling:
             problems.append(key)
             continue
