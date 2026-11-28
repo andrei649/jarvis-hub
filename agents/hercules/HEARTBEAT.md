@@ -4,6 +4,10 @@ cadence: cron:0 6 * * *
 silent_by_default: true
 channel: log-only
 enabled: true
+checklist:
+  - Pull overnight sleep metrics from health log
+  - Compute rolling 7-day sleep deficit and HRV trend
+  - Score morning readiness for the daily brief
 ---
 
 # Hercules — Morning Readiness

@@ -33,7 +33,20 @@ export default defineConfig({
   build: {
     outDir: fileURLToPath(new URL('../agents/web/workspace', import.meta.url)),
     emptyOutDir: true,
-    rollupOptions: { input: 'workspace.html' },
+    rollupOptions: {
+      input: 'workspace.html',
+      output: {
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, '/');
+          if (norm.includes('/node_modules/')) {
+            if (norm.includes('/react/') || norm.includes('/react-dom/') || norm.includes('/scheduler/')) {
+              return 'vendor-react';
+            }
+            return 'vendor';
+          }
+        },
+      },
+    },
   },
   server: {
     port: 5174,

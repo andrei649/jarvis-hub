@@ -58,7 +58,7 @@ def test_the_parser_agrees_with_the_file_it_parses():
 
 def test_a_rows_body_is_the_indented_lines_that_follow_it():
     rows = {r.ident: r for r in backlog_tool.parse(BACKLOG) if r.ident}
-    row = rows["HA-4i"]
+    row = rows["HEQ-1"]
     assert not row.done
     assert row.body, "a multi-line row must carry its continuation"
     assert all(not line.strip() or line.startswith("  ") for line in row.body)
@@ -84,7 +84,7 @@ def test_listing_every_open_row_stays_a_rounding_error_against_the_file():
     """The reason the tool exists. If this ratio ever collapses, so has the point."""
     listing = run("backlog.py", "open", "--limit", "500")
     assert len(listing) * 50 < BACKLOG.stat().st_size
-    assert "HA-4i" in listing
+    assert "HEQ-1" in listing
 
 
 def test_counts_matches_a_plain_grep():

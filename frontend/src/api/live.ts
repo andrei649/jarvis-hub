@@ -204,9 +204,11 @@ const SECRET_NAME_HINTS = ['key', 'token', 'secret', 'password', 'passwd', 'pass
 
 export function hydrateAdminKeys(env: any, sources?: any) {
   if (!env || typeof env !== 'object' || Array.isArray(env)) return [];
-  /* H273 — /api/admin/env/sources names the layer each key came from (process
-     environment, repo .env, data-home .env): names and layers, never values. */
+  /* H273 + RB-2 — /api/admin/env/sources names the layer each key came from (process
+     environment, repo .env, data-home .env) and whether a deprecated JARVIS_* spelling
+     supplied the value instead of the preferred NERVA_* name: names and layers, never values. */
   const layer: Record<string, string> = {};
+  const deprecatedByKey: Record<string, { preferred: string; spelling: string }> = {};
   const LAYER_LABELS: Record<string, string> = { process: 'process environment', repo_env: 'repo .env', user_env: 'data-home .env', managed: 'managed by your administrator' };
   for (const row of (sources && Array.isArray(sources.sources) ? sources.sources : [])) {
     if (!row || typeof row.key !== 'string' || typeof row.label !== 'string') continue;
@@ -217,13 +219,27 @@ export function hydrateAdminKeys(env: any, sources?: any) {
     // H273 third review: a .env value the hub read before its files were loaded is not in
     // effect, and the row must say so rather than name the layer alone.
     const note = typeof row.note === 'string' && row.note.trim() ? row.note.trim() : '';
-    layer[row.key] = note ? `${named} (${note})` : named;
+    const base = note ? `${named} (${note})` : named;
+    if (row.deprecated === true && typeof row.preferred === 'string' && row.preferred.trim()) {
+      const preferred = row.preferred.trim();
+      const spelling = typeof row.spelling === 'string' && row.spelling.trim() ? row.spelling.trim() : row.key;
+      deprecatedByKey[row.key] = { preferred, spelling };
+      layer[row.key] = `${base} · deprecated ${spelling} — prefer ${preferred}`;
+    } else {
+      layer[row.key] = base;
+    }
   }
   return Object.entries(env)
     .filter(([name]) => SECRET_NAME_HINTS.some((h) => name.toLowerCase().includes(h)))
     .slice(0, 8)
-    .map(([name, value]) => ({ name, masked: text(value as any, ''), status: 'set', rotated: '',
-      ...(layer[name] ? { source: layer[name] } : {}) }));
+    .map(([name, value]) => ({
+      name,
+      masked: text(value as any, ''),
+      status: 'set',
+      rotated: '',
+      ...(layer[name] ? { source: layer[name] } : {}),
+      ...(deprecatedByKey[name] ? { deprecated: true, preferred: deprecatedByKey[name].preferred } : {}),
+    }));
 }
 
 /* /api/admin/agents/stats → OBSERVE's "LATENCY BY AGENT" meters. latency_ms

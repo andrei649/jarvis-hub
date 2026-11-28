@@ -4,6 +4,10 @@ cadence: cron:0 6,18 * * *
 silent_by_default: true
 channel: log-only
 enabled: true
+checklist:
+  - Sweep network logs for unusual outbound connections
+  - Verify local-only agent network isolation
+  - Check LAN device inventory against baseline
 ---
 
 # Ultron — Daily Security Scan (2x)

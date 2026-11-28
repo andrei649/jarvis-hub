@@ -4,6 +4,10 @@ cadence: cron:0 17 * * 3
 silent_by_default: true
 channel: log-only
 enabled: true
+checklist:
+  - Check EU and national privacy enforcement updates
+  - Check AI regulation implementation timeline changes
+  - Check relevant industry and competitor announcements
 ---
 
 > *Template soul — generic by design. Personal specifics are filled at onboarding and live in `HEARTBEAT.local.md` (gitignored), which overrides this file at load time.*

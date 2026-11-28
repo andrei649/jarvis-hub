@@ -199,7 +199,7 @@
       "total": 4
     }
   },
-  "latest_ci_commit": "38cc02bea465ec6e7e49aacbc52a49d89ae2ace8",
+  "latest_ci_commit": "ac39c92c441098df3cdcf43fc2ea7468b3fbe6fe",
   "open_release_gates": [
     {
       "id": "A1",
@@ -224,8 +224,8 @@
   ],
   "routes": 941,
   "tests": {
-    "backend": 37350,
-    "frontend": 5035,
+    "backend": 37356,
+    "frontend": 5037,
     "mobile": 535
   },
   "version": "1.0.0"

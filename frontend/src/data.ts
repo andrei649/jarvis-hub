@@ -420,7 +420,7 @@ const ADMIN = {
     { name:'TELEGRAM_BOT_TOKEN', masked:'••••••••:AAF••••', status:'valid', rotated:'62d ago' },
     { name:'SPOTIFY_CLIENT_SECRET', masked:'••••••••9c1d', status:'valid', rotated:'30d ago' },
     { name:'GOOGLE_OAUTH', masked:'••••.apps.•••', status:'expiring', rotated:'89d ago' },
-  ],
+  ] as Array<{ name: string; masked: string; status: string; rotated: string; source?: string; deprecated?: boolean; preferred?: string }>,
   channels:[
     { name:'Voice (local)', status:'active' },
     { name:'Telegram', status:'active' },

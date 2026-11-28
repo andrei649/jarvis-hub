@@ -4,6 +4,10 @@ cadence: cron:0 6 * * *
 silent_by_default: true
 channel: log-only
 enabled: true
+checklist:
+  - Review overnight family sleep and nutrition notes
+  - Check upcoming health or vaccination milestones
+  - Check unsynced family calendar items for today
 ---
 
 > *Template heartbeat — generic by design. Personal specifics are filled at onboarding and live in `HEARTBEAT.local.md` (gitignored), which overrides this file at load time.*

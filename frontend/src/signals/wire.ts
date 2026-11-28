@@ -174,11 +174,17 @@ export function parseTodayFeed(raw: unknown): TodayFeed {
 // ---- GET /heartbeat/status -------------------------------------------------------------------------
 
 export interface HeartbeatEntry { readonly agentId: string; readonly nextRun: number | null }
+export interface BlockedHeartbeatEntry {
+  readonly agentId: string;
+  readonly path: string | null;
+  readonly flags: readonly string[];
+}
 export interface HeartbeatStatus {
   readonly schedulerRunning: boolean;
   readonly heartbeats: readonly HeartbeatEntry[];
   /** HEARTBEAT files the injection scan refused at load. */
   readonly blocked: number;
+  readonly blockedEntries?: readonly BlockedHeartbeatEntry[];
 }
 export function parseHeartbeats(raw: unknown): HeartbeatStatus {
   const r = mustBeRecord(raw, 'heartbeat status');
@@ -188,7 +194,23 @@ export function parseHeartbeats(raw: unknown): HeartbeatStatus {
     const agentId = text(row.agent_id, 64);
     return agentId ? [{ agentId: agentId.toLowerCase(), nextRun: epochMs(row.next_run) }] : [];
   });
-  return { schedulerRunning: r.scheduler_running, heartbeats, blocked: Array.isArray(r.blocked) ? r.blocked.length : 0 };
+  const blockedEntries = Array.isArray(r.blocked)
+    ? r.blocked.flatMap((row): BlockedHeartbeatEntry[] => {
+        if (!isRecord(row)) return [];
+        const agentId = text(row.agent_id, 64);
+        if (!agentId) return [];
+        const flags = Array.isArray(row.flags)
+          ? row.flags.map((f) => text(f, 80)).filter((f): f is string => !!f)
+          : [];
+        return [{ agentId: agentId.toLowerCase(), path: text(row.path, 160), flags }];
+      })
+    : [];
+  return {
+    schedulerRunning: r.scheduler_running,
+    heartbeats,
+    blocked: Array.isArray(r.blocked) ? r.blocked.length : 0,
+    ...(blockedEntries.length ? { blockedEntries } : {}),
+  };
 }
 
 // ---- GET /api/status/slots (user) -----------------------------------------------------------------

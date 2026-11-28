@@ -46,3 +46,46 @@ it('says when the value a key was given in a .env file is not in effect', () => 
   expect(keys[0].source).toBe(`repo .env (${note})`);
   expect(keys[1].source).toBe('repo .env');
 });
+
+it('flags deprecated JARVIS_* spellings from /api/admin/env/sources and names the preferred NERVA_* key (RB-2)', () => {
+  const env = { JARVIS_ADMIN_TOKEN: 'adm…99', JARVIS_USER_TOKEN: 'usr…11' };
+  const sources = {
+    sources: [
+      {
+        key: 'JARVIS_ADMIN_TOKEN',
+        layer: 'repo_env',
+        label: 'repo .env',
+        shadowed: [],
+        masked: true,
+        spelling: 'JARVIS_ADMIN_TOKEN',
+        preferred: 'NERVA_ADMIN_TOKEN',
+        deprecated: true,
+      },
+      {
+        key: 'JARVIS_USER_TOKEN',
+        layer: 'repo_env',
+        label: 'repo .env',
+        shadowed: [],
+        masked: true,
+        spelling: 'NERVA_USER_TOKEN',
+        preferred: 'NERVA_USER_TOKEN',
+        deprecated: false,
+      },
+    ],
+  };
+  const keys = hydrateAdminKeys(env, sources);
+  expect(keys[0]).toMatchObject({
+    name: 'JARVIS_ADMIN_TOKEN',
+    deprecated: true,
+    preferred: 'NERVA_ADMIN_TOKEN',
+    source: 'repo .env · deprecated JARVIS_ADMIN_TOKEN — prefer NERVA_ADMIN_TOKEN',
+  });
+  expect(keys[1]).toEqual({
+    name: 'JARVIS_USER_TOKEN',
+    masked: 'usr…11',
+    status: 'set',
+    rotated: '',
+    source: 'repo .env',
+  });
+  expect('deprecated' in keys[1]).toBe(false);
+});

@@ -4,6 +4,10 @@ cadence: cron:0 6 * * 1-5
 silent_by_default: true
 channel: log-only
 enabled: true
+checklist:
+  - Scan flagged work messages for overnight decisions
+  - Check analytics traffic and conversion anomalies
+  - Check application crash and incident alerts
 ---
 
 # Stark — Overnight Scan

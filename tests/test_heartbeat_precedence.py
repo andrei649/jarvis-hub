@@ -158,9 +158,8 @@ def test_every_shipped_heartbeat_file_survives_the_shipped_registry(tmp_path):
         assert "interval_seconds" not in cfg, agent_id
         if cfg.get("checklist"):
             with_checklist.add(agent_id)
-    # Only some templates declare a machine-readable checklist (the rest keep theirs in
-    # the prose body the parser discards); the ones that do must keep it.
-    assert {"jarvis", "friday", "pepper"} <= with_checklist
+    # All twelve shipped templates now declare a machine-readable checklist in YAML front-matter.
+    assert set(shipped) == with_checklist
 
     fallback_only = {
         agent_id for agent_id, agent in registry.agents.items()
@@ -258,3 +257,24 @@ async def test_get_status_never_lists_an_agent_under_both_heartbeats_and_blocked
     assert blocked == {"friday"}
     assert not scheduled & blocked
     assert status["blocked"][0]["flags"] == ["you are now\\b"]
+
+
+def test_enabled_false_heartbeat_is_not_scheduled_and_blocks_interval_fallback(tmp_path):
+    (tmp_path / "friday").mkdir()
+    (tmp_path / "friday" / "HEARTBEAT.md").write_text(
+        "---\nagent: friday\ncadence: cron:30 6 * * *\nenabled: false\nchecklist:\n  - Fetch weather\n---\n",
+        encoding="utf-8",
+    )
+    _write(tmp_path, "jarvis", "cron:0 7 * * *")
+
+    hb = HeartbeatScheduler(agents_dir=str(tmp_path))
+    hb.load_all()
+    hb.load_from_config(_registry(friday="6h", jarvis="12h"))
+
+    assert "friday" not in hb._heartbeat_configs
+    assert "friday" not in hb._blocked
+    assert "jarvis" in hb._heartbeat_configs
+
+    hb.scheduler = _Scheduler()
+    hb.start(orchestrator=None)
+    assert hb.scheduler.ids() == ["heartbeat-jarvis"]

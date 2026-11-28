@@ -4,17 +4,17 @@
 
 .DESCRIPTION
     Windows has no native "run this script as a resilient service" primitive, so
-    we use NSSM (the Non-Sucking Service Manager, https://nssm.cc) — the standard
+    we use NSSM (the Non-Sucking Service Manager, https://nssm.cc) -- the standard
     way to host a console app as a service. NSSM restarts on crash and stops the
     service by sending Ctrl-C to the console (AppStopMethodConsole), which reaches
-    Python as SIGINT → uvicorn drains in-flight requests within
+    Python as SIGINT -> uvicorn drains in-flight requests within
     JARVIS_SHUTDOWN_TIMEOUT, then exits (graceful shutdown, H23.11).
 
 .PARAMETER InstallRoot
     The Jarvis checkout (contains serve.py and .venv\). Default: this repo root.
 
 .PARAMETER DataRoot
-    JARVIS_HOME — where runtime state (DBs, tokens, logs) lives. Must be writable.
+    JARVIS_HOME -- where runtime state (DBs, tokens, logs) lives. Must be writable.
 
 .PARAMETER Uninstall
     Remove the service instead of installing it.
@@ -39,7 +39,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$nssm = (Get-Command nssm -ErrorAction SilentlyContinue)?.Source
+$nssmCmd = Get-Command nssm -ErrorAction SilentlyContinue
+$nssm = if ($nssmCmd) { $nssmCmd.Source } else { $null }
 if (-not $nssm) {
     Write-Error @"
 NSSM not found on PATH. Install it first (it's a single .exe):
@@ -63,10 +64,10 @@ if (-not (Test-Path $python)) { Write-Error "venv python not found: $python  (ru
 if (-not (Test-Path $serve))  { Write-Error "serve.py not found: $serve"; exit 1 }
 New-Item -ItemType Directory -Force -Path $DataRoot | Out-Null
 
-Write-Host "Installing service '$ServiceName' → $python $serve"
+Write-Host "Installing service '$ServiceName' -> $python $serve"
 & $nssm install $ServiceName $python $serve
 & $nssm set $ServiceName AppDirectory $InstallRoot
-& $nssm set $ServiceName Description "Nerva — personal AI operating system (FastAPI)"
+& $nssm set $ServiceName Description "Nerva -- personal AI operating system (FastAPI)"
 & $nssm set $ServiceName Start SERVICE_AUTO_START
 
 # Operability env (H23.11). Loopback default; off-loopback needs a token / the
@@ -81,7 +82,7 @@ Write-Host "Installing service '$ServiceName' → $python $serve"
     "JARVIS_HOME=$DataRoot" `
     "NERVA_SERVICE_WRAPPER=nssm"
 
-# Graceful stop: send Ctrl-C (→ SIGINT → uvicorn drains), give it a margin over
+# Graceful stop: send Ctrl-C (-> SIGINT -> uvicorn drains), give it a margin over
 # the app's own shutdown timeout before NSSM force-kills.
 & $nssm set $ServiceName AppStopMethodConsole ([int](($ShutdownTimeout + 5) * 1000))
 # Restart on unexpected exit, with backoff so a crash-loop doesn't thrash. H010: the hub
@@ -95,7 +96,7 @@ Write-Host "Installing service '$ServiceName' → $python $serve"
 & $nssm set $ServiceName AppExit 78 Exit
 & $nssm set $ServiceName AppRestartDelay 5000
 
-Write-Host "Starting '$ServiceName'…"
+Write-Host "Starting '$ServiceName'..."
 & $nssm start $ServiceName
 Write-Host "Done. Manage with: nssm status $ServiceName  |  Services.msc  |  Get-Service $ServiceName"
 Write-Host "Health: curl http://${BindHost}:$Port/readyz"
