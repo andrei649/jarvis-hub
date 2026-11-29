@@ -1,0 +1,346 @@
+# Coada de finalizare Nerva
+
+„Gata” înseamnă cele nouă comportamente din
+[decizia din 2026-11-25](../decisions/2026-11-25-nerva-finish-line.md). Coada de mai jos e tot ce
+mai rămâne de făcut și singurul loc unde se adaugă lucru.
+
+Reguli:
+
+- O felie = o ramură = un PR = o decizie de revert.
+- Fiecare felie numește itemul servit. Valori admise: `1`–`9`, `igiena` (linia de igienă a
+  deciziei: CI verde pe main, `status_sync --check`, rânduri de backlog închise) sau
+  `decizie:AAAA-LL-ZZ` (o eliminare aprobată de owner la acea dată). Fără item, felia nu intră.
+- `dovada` conține comenzile exacte, între backtick-uri; `python scripts/finish.py prove <felie>`
+  le rulează pe toate. `dovada-ci` numește joburile de CI care trebuie să fie verzi și nu se
+  rulează local.
+- Stări: `urmeaza`, `in-lucru`, `in-review`, `gata`, `blocat-owner`.
+- `python scripts/finish.py status` afișează itemii, coada și starea CI pe main.
+
+## Itemi
+
+Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt în
+[FINISH_LINE_STATUS.md](../FINISH_LINE_STATUS.md).
+
+| # | Comportament | Stare |
+|---|---|---|
+| 1 | Mai multe AI-uri într-un loc, local și cloud | așteaptă ownerul (cont ChatGPT) |
+| 2 | Memorie pe termen lung legată de vault | trecut pe Windows |
+| 3 | Mai multe sarcini deodată | trecut pe Windows |
+| 4 | Auto-îmbunătățire | trecut pe Windows |
+| 5 | Învață skill-uri noi | trecut pe Windows |
+| 6 | Folosește un dispozitiv (browser guvernat) | trecut pe Windows |
+| 7 | Word și Excel din chat | trecut pe Windows |
+| 8 | Unelte profesionale (Blender, MCP) | așteaptă ownerul (aplicații deschise) |
+| 9 | HUD Ledger pe main cu CI verde | NEÎNDEPLINIT: main e roșu |
+
+## F01 · scheletul: coada, banda Windows, scripts/finish.py
+- item: igiena
+- stare: in-review
+- ramura: claude/finish-skeleton
+- cai: docs/finish/QUEUE.md, docs/finish/windows-lane.md, docs/finish/windows-lane.rules.json, scripts/finish.py, tests/test_finish_script.py, docs/FINISH_LINE_STATUS.md, project-status.json
+- dovada: `python -m pytest tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python scripts/finish.py status --offline`
+- dovada: `python scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)` cu pasul de număr de teste
+- rollback: revert la PR; nu conține cod de produs
+- depinde: -
+
+## F02 · main verde: HUD E2E (PR #1434)
+- item: 9
+- stare: gata
+- ramura: claude/fix-report-width-e2e
+- cai: frontend/e2e/workspace-report-width.spec.ts, frontend/e2e/workshop-export.spec.ts
+- dovada: `gh run list --workflow e2e.yml --branch claude/fix-report-width-e2e --limit 1 --json conclusion,headSha,databaseId`
+- dovada-ci: `e2e.yml` verde pe capul ramurii (rularea 46231088380, `3472d923`) și pe main după îmbinare (rularea 46233485176, `f06c2dee`, 2026-11-29)
+- rollback: revert la #1434
+- depinde: -
+
+## F03 · banda Windows: checkpoint-posix (198 teste, marcaj POSIX cu motiv)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-checkpoint-posix
+- cai: testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_h011_checkpoint_retention_gc.py tests/test_h011_checkpoint_owner_pipeline.py tests/test_h011_selected_force_restore.py tests/test_h011_terminal_group_checkpoint.py tests/test_h011_checkpoint_maintenance_executor.py tests/test_h011_owned_history_integration.py tests/test_h011_checkpoint_payloads.py tests/test_h011_file_checkpoint_history.py tests/test_h011_checkpoint_operations.py tests/test_h011_preappend_commands.py tests/test_h084_diff_session_command.py tests/test_h011_checkpoint_selection.py tests/test_h011_owner_checkpoint_commands.py tests/test_h595_product_interrupt.py tests/test_h011_checkpoint_inventory.py tests/test_action_auth_matrix.py tests/test_g1_managed_review.py tests/test_h011_manual_host_kernel.py tests/test_h084_diff_paths_composed.py tests/test_h084_update_status_composed.py tests/test_skills_api.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F04 · banda Windows: video-posix (185 teste, reparație)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-video-posix
+- cai: agents/core/video_analysis.py, testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_h277_video_provider_chain.py tests/test_h277_video_empty_retry.py tests/test_h277_video_retry.py tests/test_h277_vision_normalization.py tests/test_h277_video_gemini.py tests/test_h277_video_analysis.py tests/test_h277_openrouter_video.py tests/test_h277_video_boundaries.py tests/test_h277_video_fallback.py tests/test_g17_hooks.py tests/test_h277_gemini_normalization.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F05 · banda Windows: extension-sandbox (89 teste, reparație)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-extension-sandbox
+- cai: testele clasei, codul indicat de triaj; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_extension_runtime.py tests/test_h566_h571_extension_install.py tests/test_h079_extension_command_inspection.py tests/test_h079_extension_regrant_fences.py tests/test_extension_events.py tests/test_h079_activation_hint_persistence.py tests/test_v50_runtime_pins.py tests/test_h079_required_args_menu.py tests/test_h079_restored_composed.py tests/test_h079_extension_restart_composed.py tests/test_h079_extension_rpc_retirement.py tests/test_h079_required_args_composed.py tests/test_h283_host_notify_and_hint.py tests/test_router_selection_busy.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F06 · banda Windows: scheduled-scripts-posix (73 teste, marcaj POSIX cu motiv)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-scheduled-scripts-posix
+- cai: testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_job_scripts.py tests/test_job_monitor.py tests/test_job_gates.py tests/test_job_workdir.py tests/test_h457_unattended_guards.py tests/test_h015_job_operations.py tests/test_h450_schedule_words.py tests/test_job_dispatch.py tests/test_job_first_run.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F07 · banda Windows: file-browser-roots (65 teste, marcaj POSIX cu motiv)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-file-browser-roots
+- cai: testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_g21_ops_surfaces.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F08 · banda Windows: selection-leases (58 teste, defect de produs)
+- item: 1
+- stare: urmeaza
+- ramura: claude/win-selection-leases
+- cai: agents/core/llm/providers/selection_gates.py, testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_h367_custom_endpoint_service.py tests/test_h367_custom_endpoint_runtime.py tests/test_h367_custom_endpoint_store.py tests/test_action_auth_matrix.py tests/test_h367_custom_endpoint_credentials.py tests/test_h686_status_metrics.py tests/test_subagent_request_overrides.py tests/test_job_model_pins.py tests/test_selection_gate_private_root.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F09 · banda Windows: voice-command-fixture (55 teste, reparație)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-voice-command-fixture
+- cai: testele clasei, codul indicat de triaj; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_h613_piper_command_voice.py tests/test_h517_voice_revision.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F10 · banda Windows: mem-trim-glibc (54 teste, marcaj POSIX cu motiv)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-mem-trim-glibc
+- cai: testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_h448_mem_trim.py tests/test_g21_ops_surfaces.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F11 · banda Windows: os-posix-api (55 teste, defect de produs)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-os-posix-api
+- cai: agents/core/hooks/store.py și celelalte apeluri fără gardă, testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_g17_hooks.py tests/test_action_auth_matrix.py tests/test_cli_session_transcript.py tests/test_h025_skill_sources_cli.py tests/test_venv_mutation_guard.py tests/test_support_bundle.py tests/test_venv_ownership.py tests/test_g16_channel_media_sms.py tests/test_h079_activation_hints.py tests/test_h235_terminal_info.py tests/test_h487_consent_claim_revocation.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F12 · banda Windows: sqlite-int64 (52 teste, defect de produs)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-sqlite-int64
+- cai: agents/core/kanban/child_store.py, schema amprentei de fișier, testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_h011_checkpoint_inventory.py tests/test_hermes_kanban_resume_boundaries.py tests/test_hermes_kanban_child_store.py tests/test_hermes_kanban_child_cleanup.py tests/test_hermes_kanban_child_recovery.py tests/test_hermes_kanban_child_resume.py tests/test_hermes_kanban_child_effects.py tests/test_h011_checkpoint_selection.py tests/test_h084_diff_command.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F13 · banda Windows: install-ownership (32 teste, marcaj POSIX cu motiv)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-install-ownership
+- cai: testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_h089_service_install_and_exit78.py tests/test_bootstrap_venv_real_guard.py tests/test_venv_ownership.py tests/test_h019_service_status.py tests/test_h689_install_identity.py tests/test_h501_host_posture.py tests/test_uninstall.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F14 · banda Windows: mode-bits (26 teste, reparație)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-mode-bits
+- cai: testele clasei, codul indicat de triaj; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_workspace_documents_api.py tests/test_session_index_erasure.py tests/test_h224_terminal_interaction.py tests/test_h381_egress_ledger_persistence.py tests/test_hermes_import.py tests/test_h025_skill_sources_cli.py tests/test_h079_activation_hints.py tests/test_h218_archived_chats.py tests/test_h658_remote_members.py tests/test_hermes_adopt_lane.py tests/test_hermes_runtime_distribution.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F15 · banda Windows: subprocess-decode (28 teste, reparație)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-subprocess-decode
+- cai: testele clasei, codul indicat de triaj; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_rb2_env_alias_boot.py tests/test_rb2_review2_fixes.py tests/test_rb2_review3_fixes.py tests/test_rb2_review_fixes.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F16 · banda Windows: container-entrypoint (25 teste, marcaj POSIX cu motiv)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-container-entrypoint
+- cai: testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_h573_container_user_and_disabled_service.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F17 · banda Windows: gpg-missing (15 teste, triaj, apoi reparație)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-gpg-missing
+- cai: testele clasei, codul indicat de triaj; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_h624_update_apply.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F18 · banda Windows: symlink-detection (12 teste, defect de produs)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-symlink-detection
+- cai: agents/core/channels/media_delivery.py, tests/test_g16_channel_media_sms.py; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_g16_channel_media_sms.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F19 · banda Windows: crlf (10 teste, reparație)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-crlf
+- cai: testele clasei, codul indicat de triaj; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_file_read_lines.py tests/test_hermes_import.py tests/test_hermes_runtime_bump.py tests/test_skills_api.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F20 · banda Windows: shell-completion (10 teste, marcaj POSIX cu motiv)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-shell-completion
+- cai: testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_cli_shell_completion.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F21 · banda Windows: ssh-terminal (11 teste, triaj, apoi reparație)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-ssh-terminal
+- cai: testele clasei, codul indicat de triaj; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_h487_consent_claim_revocation.py tests/test_h487_approval_groups.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F22 · banda Windows: path-separator (8 teste, reparație)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-path-separator
+- cai: agents/core/file_search.py (sau modulul uneltei), tests/test_file_search.py; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_file_search.py tests/test_hermes_adopt_lane.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02
+
+## F23 · banda Windows: tool-file-effects (7 teste, triaj, apoi reparație)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-tool-file-effects
+- cai: testele clasei, codul indicat de triaj; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_hermes_kanban_child_effects.py tests/test_hermes_kanban_child_resume.py tests/test_hermes_kanban_child_recovery.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-ul feliei
+- depinde: F02, F12
+
+## F24 · banda Windows: coada lungă (119 teste în 58 de fișiere, triaj)
+- item: 9
+- stare: urmeaza
+- ramura: claude/win-coada-lunga
+- cai: docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md; apoi o felie nouă pentru fiecare clasă găsită
+- dovada: `python scripts/finish.py lane --job 141126565155`
+- dovada-ci: după F03–F23, jurnalul nou al jobului `test (windows-latest)` se retriază; ce rămâne în `coada-lunga` primește clasă și felie proprie
+- rollback: revert la PR-ul feliei
+- depinde: F03, F04, F05, F06, F07, F08, F09, F10, F11, F12
+
+## F25 · eliminarea pachetului OSINT
+- item: decizie:2026-11-29
+- stare: urmeaza
+- ramura: claude/remove-osint
+- cai: agents/core/osint/, agents/core/routers/osint.py, agents/core/plugins/osint_enrich.py, frontend/src/panels/osint.tsx, tests/test_osint_*.py, agents/core/autonomy_coordinator.py, agents/core/plugin_gate.py, agents/core/plugin_manager.py, agents/core/job_toolsets.py, agents/core/reality_harness.py, agents/core/env_config.py, agents/web/v2 (regenerat cu `npm run build`), project-status.json
+- dovada: `python -m pytest tests -q -p no:cacheprovider -k "plugin_gate or plugin_manager or job_toolsets or reality_harness or env_config or route_parity or openapi"`
+- dovada: `python scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `frontend`, `openapi-types`
+- rollback: revert la PR; codul rămâne și sub eticheta `archive/pre-removal-2026-11-25`
+- depinde: F02
+- nota: eticheta de taint `osint` rămâne. PR-ul listează comutatoarele, rutele, panourile și testele șterse.
+
+## F26 · eliminarea exportului PSD și a dependenței ag-psd
+- item: decizie:2026-11-29
+- stare: urmeaza
+- ramura: claude/remove-psd-export
+- cai: frontend/package.json, frontend/package-lock.json, exportul PSD din frontend/src și testul lui (frontend/src/test/photoshop-document.test.ts), agents/web/v2 (regenerat), docs/FINISH_LINE_STATUS.md (proba itemului 8), docs/OWNER_TASKS.md (secțiunea „Editable Photoshop export”), project-status.json
+- dovada: `python scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `frontend`, `hud-v2-build`, `lockfile-drift`
+- rollback: revert la PR
+- depinde: F25
+- nota: înlocuitorul e repo-ul privat `andrei649/nerva-craft-connector`, care nu se atinge de aici.
+
+## F27 · itemul 1: tot ce se poate fără owner
+- item: 1
+- stare: urmeaza
+- ramura: claude/item1-owner-steps
+- cai: docs/OWNER_TASKS.md, docs/FINISH_LINE_STATUS.md
+- dovada: `python -m pytest tests/test_chatgpt_plan_chat.py tests/test_chatgpt_plan_routing_http.py tests/test_chat_cloud_history.py tests/test_h380_provider_probe.py -q -p no:cacheprovider`
+- rollback: revert la PR
+- depinde: F08
+
+## F28 · itemul 8: tot ce se poate fără owner
+- item: 8
+- stare: urmeaza
+- ramura: claude/item8-owner-steps
+- cai: docs/OWNER_TASKS.md, docs/FINISH_LINE_STATUS.md, docs/professional-tool-smoke.md
+- dovada: `python -m pytest tests/test_blender_export.py tests/test_professional_tool_mcp.py -q -p no:cacheprovider`
+- rollback: revert la PR
+- depinde: F26
+
+## F29 · curățenia de worktree-uri locale
+- item: igiena
+- stare: blocat-owner
+- ramura: -
+- cai: niciuna în depozit (doar `.claude/worktrees`, `.worktrees`, `Temp/opencode` pe mașina ownerului)
+- dovada: `git worktree list --porcelain`
+- rollback: ramurile rămân; un worktree șters se recreează cu `git worktree add`
+- depinde: -
+- nota: întâi lista (ramură, îmbinată sau nu, modificări necomise); se șterge numai după confirmarea ownerului.
+
+## F30 · AGENTS.md: campania Hermes locală e depășită
+- item: igiena
+- stare: blocat-owner
+- ramura: claude/agents-finish-line
+- cai: AGENTS.md
+- dovada: `python scripts/selfdev_policy.py validate`
+- rollback: revert la PR
+- depinde: F01
+- nota: cale protejată; textul nou se scrie numai după acordul ownerului asupra propunerii.
+
+## Verificat și lăsat în afara cozii
+
+- `agents/core/routers/webhooks.py` și `frontend/src/panels/webhooks.tsx` sunt declanșatoarele
+  de intrare (H10.8, H153, H200): un sistem extern apelează `POST /api/webhooks/{id}` și pornește
+  un agent. Nu sunt „canalele webhook” de mesagerie aprobate pentru eliminare la 2026-11-25.
+- `frontend/src/workspace/pages/admin/EmailSection.tsx` este configurarea SMTP a Nerva Workspace
+  (invitații, livrarea rapoartelor, emailuri aprobate). Nu este canalul de mesagerie „email”.
+- Ambele rămân până la un „da” separat al ownerului, cu lista de comutatoare, rute, panouri și teste.
