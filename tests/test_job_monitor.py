@@ -3,6 +3,7 @@ import hashlib
 
 import pytest
 
+from tests.platform_marks import scheduled_scripts_posix
 from tests.test_job_scripts import complete, make_runtime, scripts  # noqa: F401
 
 
@@ -19,6 +20,7 @@ def observed(task, text, *, raw=None, **metadata):
         'byte_count': len(raw), 'complete': True, 'utf8_valid': True, 'snapshot_complete': True, **metadata}
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize('initial', ['', 'one\n'])
 async def test_baseline_no_change_and_diff(tmp_path, scripts, initial):
@@ -36,6 +38,7 @@ async def test_baseline_no_change_and_diff(tmp_path, scripts, initial):
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_detection_survives_model_failure(tmp_path, scripts, monkeypatch):
     store, runner, job, tasks, outputs, prompts = monitor(tmp_path, scripts)
@@ -58,6 +61,7 @@ async def test_detection_survives_model_failure(tmp_path, scripts, monkeypatch):
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize('bad', [{'complete': False}, {'utf8_valid': False}, {'snapshot_complete': False}, {'version': 2}])
 async def test_bad_capture_never_updates_baseline(tmp_path, scripts, bad):
@@ -75,6 +79,7 @@ async def test_bad_capture_never_updates_baseline(tmp_path, scripts, bad):
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_source_edit_resets_baseline_and_pending_config_edit_is_stale(tmp_path, scripts):
     store, runner, job, tasks, outputs, prompts = monitor(tmp_path, scripts)
@@ -97,6 +102,7 @@ async def test_source_edit_resets_baseline_and_pending_config_edit_is_stale(tmp_
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_monitor_literal_wake_json_and_scrubbed_snapshot(tmp_path, scripts):
     store, runner, job, tasks, outputs, prompts = monitor(tmp_path, scripts)
@@ -124,6 +130,7 @@ def test_monitor_excludes_other_source_and_no_agent(tmp_path, scripts):
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_monitor_restart_and_concurrent_reconciliation(tmp_path, scripts):
     import asyncio
@@ -148,6 +155,7 @@ async def test_monitor_restart_and_concurrent_reconciliation(tmp_path, scripts):
         reopened.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_config_edit_during_model_suppresses_old_delivery(tmp_path, scripts, monkeypatch):
     import asyncio
@@ -174,6 +182,7 @@ async def test_config_edit_during_model_suppresses_old_delivery(tmp_path, script
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_monitor_real_approved_capture(tmp_path, scripts, monkeypatch):
     from agents.core.environments.execution import GovernedTargetRunner
@@ -196,6 +205,7 @@ async def test_monitor_real_approved_capture(tmp_path, scripts, monkeypatch):
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize('bad', [{'byte_count': 50001}, {'byte_count': True}, {'sha256': 'forged'}, {'version': True}])
 async def test_malformed_capture_is_not_a_monitor_observation(tmp_path, scripts, bad):
@@ -209,6 +219,7 @@ async def test_malformed_capture_is_not_a_monitor_observation(tmp_path, scripts,
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_final_newline_change_has_explicit_unified_diff(tmp_path, scripts):
     store, runner, job, tasks, outputs, prompts = monitor(tmp_path, scripts)

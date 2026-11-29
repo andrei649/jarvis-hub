@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from agents.core.autonomy.jobs import JobRunner, JobStore
+from tests.platform_marks import scheduled_scripts_posix
 
 
 @pytest.fixture
@@ -281,6 +282,7 @@ async def test_two_runners_serialize_same_job_without_losing_cron(setup):
         other.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_script_approval_reservation_outlives_manual_dispatch(tmp_path, monkeypatch):
     from agents.core import estop

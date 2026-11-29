@@ -1,6 +1,7 @@
 """Zero-model wake gates preserve approval, failure and direct-output semantics."""
 import pytest
 
+from tests.platform_marks import scheduled_scripts_posix
 from tests.test_job_scripts import complete, make_runtime, scripts  # noqa: F401
 
 
@@ -17,6 +18,7 @@ def test_wake_gate_strict_last_nonempty_json(stdout, expected):
     assert not wake_agent_suppressed(stdout, truncated=True)
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize('no_agent', [True, False])
 async def test_wake_gate_suppresses_both_modes_after_approval(tmp_path, scripts, no_agent):
@@ -36,6 +38,7 @@ async def test_wake_gate_suppresses_both_modes_after_approval(tmp_path, scripts,
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_incomplete_stdout_and_failed_script_never_deliver(tmp_path, scripts):
     store, runner, job, tasks, outputs, _ = make_runtime(tmp_path, scripts)
@@ -55,6 +58,7 @@ async def test_incomplete_stdout_and_failed_script_never_deliver(tmp_path, scrip
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_stderr_truncation_does_not_invalidate_complete_stdout_wake_gate(tmp_path, scripts):
     store, runner, job, tasks, outputs, prompts = make_runtime(tmp_path, scripts)
@@ -82,7 +86,7 @@ def test_silence_boundaries(reply, expected):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('with_script', [True, False])
+@pytest.mark.parametrize('with_script', [pytest.param(True, marks=scheduled_scripts_posix), False])
 async def test_model_silence_before_caps_persists_without_delivery(tmp_path, scripts, monkeypatch, with_script):
     store, runner, job, tasks, outputs, _ = make_runtime(tmp_path, scripts, no_agent=False)
     if not with_script:
@@ -105,6 +109,7 @@ async def test_model_silence_before_caps_persists_without_delivery(tmp_path, scr
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize('held', [False, True])
 async def test_no_agent_silent_token_is_literal_output(tmp_path, scripts, held):

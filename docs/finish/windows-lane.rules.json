@@ -124,8 +124,12 @@
         "tests/test_h015_job_operations.py"
       ],
       "decision": "posix",
-      "cause": "`agents/core/autonomy/jobs_scripts.py:83` ridică `ValueError('scheduled Python scripts currently require a POSIX local target')`; testele vecine pică apoi cu `KeyError` pe lista goală de sarcini.",
-      "reason": "Produsul declară limita în clar. Niciun item nu cere scripturi programate. Testele se marchează POSIX; cele atribuite doar pe fișier se verifică individual înainte de marcare."
+      "cause": "`agents/core/autonomy/jobs_scripts.py`: `snapshot_script` refuză cu `ValueError('scheduled Python scripts currently require a POSIX local target')` când `SCRIPTS_SUPPORTED` e fals; testele vecine pică apoi cu `KeyError` pe lista goală de sarcini.",
+      "reason": "Produsul declară limita în clar. Niciun item nu cere scripturi programate. Verificat local pe Windows la 2026-11-29: toate cele 73 de eșecuri din CI (job 141272447897) se reproduc și fiecare citește steagul `SCRIPTS_SUPPORTED` în timpul testului; niciun test care trecea pe Windows nu e sărit acum.",
+      "mark": "scheduled_scripts_posix",
+      "marked": 73,
+      "mark_reason": "sursa scriptului se citește prin descriptori de director fără urmărirea legăturilor și rulează pe șina de terminal POSIX; pe Windows produsul refuză (`SCRIPTS_SUPPORTED`)",
+      "mark_proof": "`tests/test_job_scripts.py::test_an_unsupported_platform_refuses_before_the_source_is_opened` forțează steagul pe fals și verifică refuzul pe orice platformă"
     },
     {
       "id": "file-browser-roots",

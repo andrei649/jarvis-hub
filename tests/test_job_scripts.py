@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from agents.core.autonomy.jobs import JobRunner, JobStore
+from tests.platform_marks import scheduled_scripts_posix
 
 
 @pytest.fixture
@@ -59,6 +60,7 @@ def complete(task, stdout='ready\n', ok=True):
                                                  'snapshot_complete': ok and len(raw) <= 16000}}}
 
 
+@scheduled_scripts_posix
 def test_source_snapshot_binds_bytes_not_mutable_path(scripts):
     from agents.core.autonomy.jobs_scripts import snapshot_script
     from agents.core.environments.execution import parse_argv
@@ -68,6 +70,16 @@ def test_source_snapshot_binds_bytes_not_mutable_path(scripts):
     assert refusal is None
     assert argv[-2:] == ['-c', "print('ready')\n"]
     assert 'changed' not in prepared['command']
+
+
+def test_an_unsupported_platform_refuses_before_the_source_is_opened(scripts, monkeypatch):
+    """Runs everywhere: the refusal the POSIX-marked tests step around."""
+    from agents.core.autonomy import jobs_scripts
+
+    monkeypatch.setattr(jobs_scripts, 'SCRIPTS_SUPPORTED', False)
+    monkeypatch.setattr(jobs_scripts.os, 'open', lambda *_a, **_kw: pytest.fail('source was opened'))
+    with pytest.raises(ValueError, match='currently require a POSIX local target'):
+        jobs_scripts.snapshot_script('watch.py')
 
 
 @pytest.mark.parametrize('kind', ['missing', 'outside', 'symlink', 'oversized', 'shell'])
@@ -91,6 +103,7 @@ def test_script_source_refuses_unsafe_or_unsupported_files(tmp_path, scripts, ki
         snapshot_script(target)
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_pending_script_does_not_run_model_or_deliver_and_claims_once(tmp_path, scripts):
     store, runner, job, tasks, outputs, prompts = make_runtime(tmp_path, scripts)
@@ -109,6 +122,7 @@ async def test_pending_script_does_not_run_model_or_deliver_and_claims_once(tmp_
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize('no_agent, stdout, expected', [(True, '', []), (True, 'hello\n', ['hello\n']),
                                                         (False, 'observation', ['agent answer']),
@@ -128,6 +142,7 @@ async def test_script_output_modes(tmp_path, scripts, no_agent, stdout, expected
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_nested_terminal_failure_never_becomes_success(tmp_path, scripts):
     store, runner, job, tasks, outputs, prompts = make_runtime(tmp_path, scripts)
@@ -141,6 +156,7 @@ async def test_nested_terminal_failure_never_becomes_success(tmp_path, scripts):
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_pending_task_survives_restart_without_requeue(tmp_path, scripts):
     store, runner, job, tasks, outputs, prompts = make_runtime(tmp_path, scripts)
@@ -160,6 +176,7 @@ async def test_pending_task_survives_restart_without_requeue(tmp_path, scripts):
         reopened.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_old_attempt_resume_does_not_fetch_newer_context_or_own_output(tmp_path, scripts):
     import json
@@ -215,6 +232,7 @@ def test_script_mode_validation_and_full_workdir_stays_unsupported(tmp_path, scr
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_delivery_waits_for_quiet_hours_and_is_not_repeated(tmp_path, scripts):
     store, runner, job, tasks, outputs, _ = make_runtime(tmp_path, scripts)
@@ -232,6 +250,7 @@ async def test_delivery_waits_for_quiet_hours_and_is_not_repeated(tmp_path, scri
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_interrupted_delivery_is_unknown_and_never_resent(tmp_path, scripts):
     store, runner, job, tasks, outputs, _ = make_runtime(tmp_path, scripts)
@@ -262,6 +281,7 @@ async def test_interrupted_delivery_is_unknown_and_never_resent(tmp_path, script
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_estop_blocks_submission_and_completion(tmp_path, scripts, monkeypatch):
     from agents.core import estop
@@ -280,6 +300,7 @@ async def test_estop_blocks_submission_and_completion(tmp_path, scripts, monkeyp
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_enqueue_crash_recovers_by_origin_without_second_proposal(tmp_path, scripts):
     store, runner, job, tasks, outputs, _ = make_runtime(tmp_path, scripts)
@@ -330,6 +351,7 @@ def test_coordinator_script_intake_uses_existing_ask_worker_only(monkeypatch):
         coordinator._submit_job_script(payload, 'job-script:test:2')
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_approved_literal_source_runs_after_original_file_changes(tmp_path, scripts, monkeypatch):
     from agents.core.environments.execution import GovernedTargetRunner
@@ -358,6 +380,7 @@ async def test_approved_literal_source_runs_after_original_file_changes(tmp_path
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize('change', ['delete', 'stop'])
 async def test_model_wait_rechecks_job_and_estop_before_delivery(tmp_path, scripts, monkeypatch, change):
@@ -394,6 +417,7 @@ async def test_model_wait_rechecks_job_and_estop_before_delivery(tmp_path, scrip
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize('change', ['delete', 'stop'])
 async def test_fanout_rechecks_after_each_await_without_retry(tmp_path, scripts, monkeypatch, change):
@@ -427,6 +451,7 @@ async def test_fanout_rechecks_after_each_await_without_retry(tmp_path, scripts,
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_repeated_script_failures_use_existing_pause_incident(tmp_path, scripts, monkeypatch):
     store, runner, job, tasks, _, _ = make_runtime(tmp_path, scripts)
@@ -456,6 +481,7 @@ def test_pending_native_outcome_is_not_a_failure(tmp_path, scripts):
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_pending_run_survives_later_skipped_history_pruning(tmp_path, scripts):
     store, runner, job, tasks, outputs, _ = make_runtime(tmp_path, scripts)
@@ -474,6 +500,7 @@ async def test_pending_run_survives_later_skipped_history_pruning(tmp_path, scri
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize('status', ['proposed', 'approved', 'running', 'blocked', 'deferred'])
 async def test_unfinished_governed_task_cannot_complete_job(tmp_path, scripts, status):
@@ -488,6 +515,7 @@ async def test_unfinished_governed_task_cannot_complete_job(tmp_path, scripts, s
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize('damage', ['missing', 'payload', 'result', 'nested'])
 async def test_untrusted_terminal_outcome_fails_closed(tmp_path, scripts, damage):
@@ -511,7 +539,9 @@ async def test_untrusted_terminal_outcome_fails_closed(tmp_path, scripts, damage
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('mode', ['unavailable', 'refused', 'ambiguous'])
+@pytest.mark.parametrize('mode', [
+    'unavailable', pytest.param('refused', marks=scheduled_scripts_posix),
+    pytest.param('ambiguous', marks=scheduled_scripts_posix)])
 async def test_intake_failure_never_automatically_resubmits(tmp_path, scripts, mode):
     from agents.core.autonomy.jobs_scripts import ScriptSubmissionRefused
     store, runner, job, tasks, outputs, _ = make_runtime(tmp_path, scripts)
@@ -539,6 +569,7 @@ async def test_intake_failure_never_automatically_resubmits(tmp_path, scripts, m
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_model_failure_finishes_without_delivery(tmp_path, scripts, monkeypatch):
     store, runner, job, tasks, outputs, _ = make_runtime(tmp_path, scripts, no_agent=False)
@@ -556,6 +587,7 @@ async def test_model_failure_finishes_without_delivery(tmp_path, scripts, monkey
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_urgent_script_waits_for_interrupt_budget(tmp_path, scripts, monkeypatch):
     store, runner, job, tasks, outputs, _ = make_runtime(tmp_path, scripts)
@@ -592,6 +624,7 @@ def test_two_connections_reserve_once_and_reject_stale_transition(tmp_path, scri
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_script_stdout_is_json_fenced_before_agent_prompt(tmp_path, scripts):
     import json
@@ -614,6 +647,7 @@ async def test_script_stdout_is_json_fenced_before_agent_prompt(tmp_path, script
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_bounded_reconciler_advances_past_fifty_waiting_attempts(tmp_path, scripts, monkeypatch):
     from agents.core.autonomy import jobs as jobs_module
@@ -636,6 +670,7 @@ async def test_bounded_reconciler_advances_past_fifty_waiting_attempts(tmp_path,
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_script_model_turn_carries_scoped_untrusted_origin(tmp_path, scripts, monkeypatch):
     from agents.core.action_origin import current_action_origin

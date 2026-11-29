@@ -7,6 +7,7 @@ reason is written out.
 """
 import pytest
 
+from agents.core.autonomy.jobs_scripts import SCRIPTS_SUPPORTED
 from agents.core.file_checkpoint_history import HISTORY_SUPPORTED
 
 #: File checkpoint history locks through O_DIRECTORY directory descriptors. Where
@@ -16,4 +17,12 @@ from agents.core.file_checkpoint_history import HISTORY_SUPPORTED
 checkpoint_history_posix = pytest.mark.skipif(
     not HISTORY_SUPPORTED,
     reason="windows-lane checkpoint-posix: file checkpoint history needs O_DIRECTORY (POSIX only)",
+)
+
+#: Scheduled Python scripts are read through no-follow directory descriptors and run on
+#: the POSIX terminal rail; elsewhere the product refuses with "currently require a POSIX
+#: local target". Tests that prove the refusal are not marked.
+scheduled_scripts_posix = pytest.mark.skipif(
+    not SCRIPTS_SUPPORTED,
+    reason="windows-lane scheduled-scripts-posix: scheduled Python scripts need a POSIX local target",
 )

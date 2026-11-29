@@ -91,13 +91,14 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F06 · banda Windows: scheduled-scripts-posix (73 teste, marcaj POSIX cu motiv)
 - item: 9
-- stare: urmeaza
+- stare: in-review
 - ramura: claude/win-scheduled-scripts-posix
-- cai: testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- cai: agents/core/autonomy/jobs_scripts.py, tests/platform_marks.py, testele clasei, docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md, project-status.json
 - dovada: `python -m pytest tests/test_job_scripts.py tests/test_job_monitor.py tests/test_job_gates.py tests/test_job_workdir.py tests/test_h457_unattended_guards.py tests/test_h015_job_operations.py tests/test_h450_schedule_words.py tests/test_job_dispatch.py tests/test_job_first_run.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` verde cu un test în plus (dovada refuzului)
 - rollback: revert la PR-ul feliei
 - depinde: F02
+- nota: marcajul e legat de `SCRIPTS_SUPPORTED`, un steag nou în produs care înlocuiește verificarea directă a numelui platformei, fără schimbare de comportament. Limită cunoscută: pe Windows scripturile Python programate nu rulează.
 
 ## F07 · banda Windows: file-browser-roots (65 teste, marcaj POSIX cu motiv)
 - item: 9

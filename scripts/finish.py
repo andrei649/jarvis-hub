@@ -271,6 +271,12 @@ def render_lane(result: dict[str, dict], rules_doc: dict, source: str) -> str:
         decision = DECISIONS.get(rule.get("decision", "netriat"), rule.get("decision", ""))
         lines.append(f"| [`{rid}`](#{rid}) | {bucket['tests']} | {len(bucket['files'])} | "
                      f"{sum(bucket['by_file'].values())} | {decision} | {rule.get('slice', '—')} |")
+    absent = [rule for rid, rule in meta.items() if rid not in result]
+    if absent:
+        lines += ["", "## Clase fără eșecuri în această rulare", "",
+                  "Regula rămâne în `windows-lane.rules.json`; o rulare fără eșecuri nu dovedește singură",
+                  "că o clasă e închisă (un test instabil poate reveni).", ""]
+        lines += [f"- `{rule['id']}` ({rule.get('slice', '—')}): {rule.get('title', '')}" for rule in absent]
     marked = [rule for rule in meta.values() if rule.get("mark")]
     if marked:
         lines += ["", "## Marcaje POSIX în vigoare", "",
