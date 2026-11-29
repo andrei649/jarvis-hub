@@ -263,3 +263,28 @@ def test_lane_command_writes_the_document_and_refuses_a_green_log(monkeypatch, t
     log.write_text("===== 10 passed in 1s =====\n", encoding="utf-8")
     assert finish.main(["lane", "--log", str(log)]) == 2
     assert "no pytest failure summary" in capsys.readouterr().err
+
+
+def test_tests_for_reads_the_code_graph_and_names_what_it_cannot_answer():
+    modules = {"agents/core/video.py": {"tst": ["tests/test_video.py", "tests/test_video_windows.py"]},
+               "agents/core/quiet.py": {}}
+
+    tests, unknown = finish.tests_for(
+        ["agents/core/video.py", "agents\\core\\quiet.py", "agents/core/brand_new.py", "tests/test_other.py",
+         "tests/helpers.py", "docs/finish/QUEUE.md"], modules)
+
+    assert tests == ["tests/test_other.py", "tests/test_video.py", "tests/test_video_windows.py"]
+    assert unknown == ["agents/core/brand_new.py"]
+
+
+def test_tests_for_prints_one_pytest_command_for_named_paths(monkeypatch, tmp_path, capsys):
+    graph = tmp_path / "ai_graph.json"
+    graph.write_text(json.dumps({"modules": {"scripts/finish.py": {"tst": ["tests/test_finish_script.py",
+                                                                           "tests/test_gone.py"]}}}), encoding="utf-8")
+    monkeypatch.setattr(finish, "GRAPH", graph)
+
+    assert finish.main(["tests-for", "scripts/finish.py"]) == 0
+
+    out = capsys.readouterr()
+    assert out.out.strip() == "python -m pytest tests/test_finish_script.py -q -p no:cacheprovider"
+    assert "direct importers only" in out.err

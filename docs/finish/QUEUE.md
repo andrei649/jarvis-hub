@@ -113,7 +113,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F08 · banda Windows: selection-leases, lease-ul de selecție (stratul 1 din 2)
 - item: 1
-- stare: in-review
+- stare: gata
 - ramura: claude/win-selection-leases
 - cai: agents/core/llm/providers/selection_gates.py, agents/core/llm/providers/selection_lease_windows.py, agents/core/llm/custom_endpoints.py, agents/core/llm/hybrid_router.py, tests/test_selection_gate_private_root.py, tests/private_file_permissions.py, testele care simulau lipsa lease-ului, project-status.json
 - dovada: `python -m pytest tests/test_selection_gate_private_root.py tests/test_router_selection_busy.py tests/test_h367_custom_endpoint_store.py tests/test_h361_provider_selection_fence.py -q -p no:cacheprovider`
@@ -379,6 +379,17 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - rollback: revert la PR-ul feliei
 - depinde: -
 - nota: `test_actual_model_runtime_child_call_waits_for_owner_and_verifies_effect[enforce-always]` a picat cu `TimeoutError` pe main la `3e6f0753` (run 46237077476) și a trecut pe următoarele două commit-uri fără nicio schimbare în zona lui. Cauza nu e cercetată încă; un test instabil înroșește main la întâmplare, deci ține de itemul 9.
+
+## F32 · graful de cod în fluxul de lucru
+- item: igiena
+- stare: in-review
+- ramura: claude/graph-integration
+- cai: AGENTS.md, scripts/finish.py, tests/test_finish_script.py, docs/ai_graph.json, docs/AI_MAP.md, docs/AI_MAP_CLOUD.md, project-status.json
+- dovada: `python -m pytest tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python scripts/finish.py tests-for agents/core/video_analysis.py`
+- rollback: revert la PR-ul feliei
+- depinde: -
+- nota: cerut de owner la 2026-11-29, peste PR #1444. `finish.py tests-for` scoate din graf testele legate de fișierele schimbate; AGENTS.md cere interogarea grafului înaintea citirii codului. Limite: graful e un instantaneu (se învechește la prima îmbinare care mută cod; regenerarea durează circa un minut și nimic nu o impune) și știe doar importurile directe.
 
 ## Verificat și lăsat în afara cozii
 

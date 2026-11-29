@@ -32,6 +32,7 @@ QUEUE = ROOT / "docs" / "finish" / "QUEUE.md"
 LANE_RULES = ROOT / "docs" / "finish" / "windows-lane.rules.json"
 LANE_DOC = ROOT / "docs" / "finish" / "windows-lane.md"
 STATUS_JSON = ROOT / "project-status.json"
+GRAPH = ROOT / "docs" / "ai_graph.json"
 REPO = "andrei649/jarvis-hub"
 
 REQUIRED_KEYS = ("item", "stare", "cai", "dovada", "rollback", "depinde")
@@ -346,6 +347,63 @@ def cmd_prove(args) -> int:
     return 1 if failures else 0
 
 
+def changed_paths(base: str = "origin/main") -> list[str]:
+    """Tracked files this branch changes against the base, plus uncommitted and untracked ones."""
+    git = shutil.which("git")
+    if git is None:
+        raise FinishError("git is not on PATH")
+    found: list[str] = []
+    for argv in (["diff", "--name-only", f"{base}...HEAD"], ["diff", "--name-only", "HEAD"],
+                 ["ls-files", "--others", "--exclude-standard"]):
+        done = subprocess.run([git, *argv], cwd=ROOT, capture_output=True, text=True,  # nosec B603
+                              encoding="utf-8", errors="replace", check=False)
+        if done.returncode != 0:
+            raise FinishError(f"git {' '.join(argv)} failed: {done.stderr.strip()}")
+        found += [line.strip() for line in done.stdout.splitlines() if line.strip()]
+    return sorted(set(found))
+
+
+def tests_for(paths: list[str], modules: dict[str, dict]) -> tuple[list[str], list[str]]:
+    """Test files the code graph ties to these paths, and the paths it knows nothing about.
+
+    A changed test file is its own answer. A module answers with the tests that import it
+    directly; tests that reach it through another module are not in the graph.
+    """
+    tests: set[str] = set()
+    unknown: list[str] = []
+    for raw in paths:
+        path = raw.replace("\\", "/")
+        name = path.rsplit("/", 1)[-1]
+        if path.startswith("tests/") and name.startswith("test_") and name.endswith(".py"):
+            tests.add(path)
+        elif path in modules:
+            tests.update(modules[path].get("tst", ()))
+        elif path.endswith(".py") and not path.startswith("tests/"):
+            unknown.append(path)
+    return sorted(tests), unknown
+
+
+def cmd_tests_for(args) -> int:
+    if not GRAPH.is_file():
+        raise FinishError(f"{GRAPH.relative_to(ROOT).as_posix()} is missing; run `python scripts/ai_graph.py build`")
+    modules = json.loads(GRAPH.read_text(encoding="utf-8"))["modules"]
+    paths = args.paths or changed_paths(args.base)
+    tests, unknown = tests_for(paths, modules)
+    existing = [test for test in tests if (ROOT / test).is_file()]
+    for path in unknown:
+        print(f"# not in the graph (new file, or the graph is older than it): {path}", file=sys.stderr)
+    print("# direct importers only; a refusal reached through another module is not listed", file=sys.stderr)
+    if not existing:
+        print("# no test file found for these paths", file=sys.stderr)
+        return 0
+    command = ["python", "-m", "pytest", *existing, "-q", "-p", "no:cacheprovider"]
+    print(shlex.join(command), flush=True)
+    if not args.run:
+        return 0
+    # The file list comes from the tracked code graph and git's own list of changed files.
+    return subprocess.run([sys.executable, *command[1:]], cwd=ROOT, check=False).returncode  # nosec B603
+
+
 def cmd_counters(args) -> int:
     if args.log:
         log_text = Path(args.log).read_text(encoding="utf-8", errors="replace")
@@ -419,6 +477,11 @@ def build_parser() -> argparse.ArgumentParser:
     counters.add_argument("--check", action="store_true", help="report drift, write nothing")
     counters.add_argument("--no-sync", action="store_true", help="do not run status_sync.py")
     counters.set_defaults(func=cmd_counters)
+    tests = sub.add_parser("tests-for", help="tests the code graph ties to changed files")
+    tests.add_argument("paths", nargs="*", help="repository paths (default: everything this branch changes)")
+    tests.add_argument("--base", default="origin/main", help="branch to compare with")
+    tests.add_argument("--run", action="store_true", help="run them instead of printing the command")
+    tests.set_defaults(func=cmd_tests_for)
     lane = sub.add_parser("lane", help="triage a windows job log into root-cause classes")
     source = lane.add_mutually_exclusive_group(required=True)
     source.add_argument("--log", help="a saved `test (windows-latest)` job log")
