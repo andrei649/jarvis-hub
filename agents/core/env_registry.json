@@ -3075,6 +3075,19 @@
    "required_when": "",
    "doc": ".env.example"
   },
+  "NERVA_VIDEO_AUTO_PROXY": {
+   "aliases": [
+    "JARVIS_VIDEO_AUTO_PROXY"
+   ],
+   "namespace": "hub",
+   "type": "flag",
+   "default": false,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Optional local ffmpeg downscale proxy for video_analyze when a scoped video exceeds inline limits (up to 2 GiB) and automatic frame extraction for local Ollama (:11434/v1) endpoints.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
   "NERVA_VIDEO_PROVIDER": {
    "aliases": [
     "JARVIS_VIDEO_PROVIDER"
@@ -3679,6 +3692,182 @@
    "default_varies": false,
    "section": "Knowledge Graph (Neo4j — optional)",
    "purpose": "Set KNOWLEDGE_GRAPH_BACKEND=neo4j to use Neo4j, or \"memory\" for in-memory fallback.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_AI_KB_FTS_DB": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_AUTOSTART_MEMORY_COPILOT": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_AUTO_BUILD_VAULT_INDEX": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Optional external generators. The hub maintains its own incremental index independently.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_MEMORY_COPILOT_SCRIPT": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_MEMORY_COPILOT_SERVICE": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_MEMORY_COPILOT_TOKEN": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "credential",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_MEMORY_COPILOT_URL": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_SAVE_TRAJECTORIES": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "H652 — save every completed model turn whole (system prompt, prompt, tool calls, tool results, reply) under <data root>/trajectories/<session>.jsonl, secrets redacted, for training export: GET /sessions/{id}/trajectories or `nerva sessions…",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_SECOND_BRAIN_MCP_SCRIPT": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_SECOND_BRAIN_PYTHON": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_VAULT_BUILDER_ROOT_SETTING": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Optional external generators. The hub maintains its own incremental index independently.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_VAULT_BUILD_SOURCE_DIRS": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Optional external generators. The hub maintains its own incremental index independently.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_VAULT_FTS_BUILD_SCRIPT": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Optional external generators. The hub maintains its own incremental index independently.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_VAULT_FTS_DB": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_VAULT_NODE": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Optional external generators. The hub maintains its own incremental index independently.",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_VAULT_PROJECTS_SCRIPT": {
+   "aliases": [],
+   "namespace": "other",
+   "type": "text",
+   "default": null,
+   "default_varies": false,
+   "section": "Governance & hardening (all default OFF; ADV-117)",
+   "purpose": "Optional external generators. The hub maintains its own incremental index independently.",
    "required_when": "",
    "doc": ".env.example"
   },
