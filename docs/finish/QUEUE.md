@@ -80,7 +80,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F05 · banda Windows: extension-sandbox (84 din 89 de teste, reparație de fixture)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: claude/win-extension-sandbox
 - cai: testele clasei, codul indicat de triaj; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
 - dovada: `python -m pytest tests/test_extension_runtime.py tests/test_h566_h571_extension_install.py tests/test_h079_extension_command_inspection.py tests/test_h079_extension_regrant_fences.py tests/test_extension_events.py tests/test_h079_activation_hint_persistence.py tests/test_v50_runtime_pins.py tests/test_h079_required_args_menu.py tests/test_h079_restored_composed.py tests/test_h079_extension_restart_composed.py tests/test_h079_extension_rpc_retirement.py tests/test_h079_required_args_composed.py tests/test_h283_host_notify_and_hint.py tests/test_router_selection_busy.py -q -p no:cacheprovider`
@@ -163,14 +163,15 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F12b · banda Windows: sqlite-int64, restul (21 de teste)
 - item: 9
-- stare: urmeaza
-- ramura: claude/win-sqlite-int64-checkpoint-fixtures
+- stare: in-review
+- ramura: claude/win-sqlite-int64-rest
 - cai: agents/core/checkpoint_inventory.py și cititorii vecini ai `root_dev`/`root_ino`, tests/test_h011_checkpoint_inventory.py, tests/test_h011_checkpoint_selection.py, tests/test_h084_diff_command.py
 - dovada: `python -m pytest tests/test_h011_checkpoint_inventory.py tests/test_h011_checkpoint_selection.py tests/test_h084_diff_command.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa `sqlite-int64` dispare din `python scripts/finish.py lane --job <id>`
 - rollback: revert la PR-ul feliei
 - depinde: F12
 - nota: măsurat pe main la `0fc3b045` (job 141272447897): F12 a lăsat 5 teste în `tests/test_hermes_kanban_child_cleanup.py` cu aceeași depășire, deci mai e un loc de scriere în kanban; lângă ele, 15 în `test_h011_checkpoint_inventory.py` și 1 în `test_h011_checkpoint_selection.py`.
+- nota: toate cele 21 sunt funcții ajutătoare de test care scriau identificatori bruți; produsul kanban era corect. Efect așteptat: 19 din 21, fiindcă două teste de checkpoint pică și local, și pe main, dintr-o a doua cauză necercetată.
 
 ## F13 · banda Windows: install-ownership (32 teste, marcaj POSIX cu motiv)
 - item: 9
