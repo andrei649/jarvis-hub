@@ -641,7 +641,9 @@ async def test_total_deadline_includes_client_cleanup_before_next_lane(rig, monk
     from agents.core import video_analysis as video
 
     local_fallback(monkeypatch)
-    monkeypatch.setattr(video, "VIDEO_EXECUTION_TIMEOUT", 0.25)
+    # The budget must outlast the approval checks that precede the request (about 0.3 s on
+    # Windows, where each settings read is slower) and the slow close must outlast the budget.
+    monkeypatch.setattr(video, "VIDEO_EXECUTION_TIMEOUT", 1.0)
     clients, requests, closed = [], [], []
 
     def factory(backend, **kw):
@@ -652,7 +654,7 @@ async def test_total_deadline_includes_client_cleanup_before_next_lane(rig, monk
 
         async def slow_close():
             try:
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(2.0)
             finally:
                 closed.append(True)
                 await original_close()

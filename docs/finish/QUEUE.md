@@ -57,7 +57,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F03 · banda Windows: checkpoint-posix (189 teste, marcaj POSIX cu motiv)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: claude/win-checkpoint-posix
 - cai: tests/platform_marks.py, 17 fișiere de test (`tests/test_h011_*.py`, `tests/test_h084_diff_*.py`, `tests/test_action_auth_matrix.py`), scripts/finish.py, tests/test_finish_script.py, docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
 - dovada: `python -m pytest tests/test_h011_checkpoint_retention_gc.py tests/test_h011_checkpoint_owner_pipeline.py tests/test_h011_selected_force_restore.py tests/test_h011_terminal_group_checkpoint.py tests/test_h011_checkpoint_maintenance_executor.py tests/test_h011_owned_history_integration.py tests/test_h011_checkpoint_payloads.py tests/test_h011_file_checkpoint_history.py tests/test_h011_checkpoint_operations.py tests/test_h011_preappend_commands.py tests/test_h084_diff_session_command.py tests/test_h011_checkpoint_selection.py tests/test_h011_owner_checkpoint_commands.py tests/test_h011_checkpoint_inventory.py tests/test_action_auth_matrix.py tests/test_g1_managed_review.py tests/test_h011_manual_host_kernel.py tests/test_h084_diff_paths_composed.py tests/test_h084_update_status_composed.py tests/test_skills_api.py -q -p no:cacheprovider`
@@ -67,15 +67,16 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - depinde: F01, F02
 - nota: 9 din cele 198 de eșecuri atribuite inițial clasei nu citesc steagul `HISTORY_SUPPORTED` și pică din alt motiv; nu sunt marcate și rămân în bandă.
 
-## F04 · banda Windows: video-posix (185 teste, reparație)
+## F04 · banda Windows: video-posix (180 de teste, reparație)
 - item: 9
-- stare: urmeaza
+- stare: in-review
 - ramura: claude/win-video-posix
-- cai: agents/core/video_analysis.py, testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
-- dovada: `python -m pytest tests/test_h277_video_provider_chain.py tests/test_h277_video_empty_retry.py tests/test_h277_video_retry.py tests/test_h277_vision_normalization.py tests/test_h277_video_gemini.py tests/test_h277_video_analysis.py tests/test_h277_openrouter_video.py tests/test_h277_video_boundaries.py tests/test_h277_video_fallback.py tests/test_g17_hooks.py tests/test_h277_gemini_normalization.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- cai: agents/core/video_analysis.py, tests/test_h277_video_boundaries.py, tests/test_h277_video_provider_chain.py, project-status.json
+- dovada: `python -m pytest tests/test_h277_video_analysis.py tests/test_h277_video_boundaries.py tests/test_h277_video_gemini.py tests/test_h277_openrouter_video.py tests/test_h277_video_empty_retry.py tests/test_h277_video_fallback.py tests/test_h277_video_provider_chain.py tests/test_h277_video_retry.py tests/test_h277_gemini_normalization.py tests/test_h277_vision_normalization.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` verde cu 37376 de teste
+- rollback: revert la PR-ul feliei; citirea video din fișier local revine la refuz pe Windows
 - depinde: F02
+- nota: local pe Windows două teste ale clasei rămân roșii fiindcă `symlink_to` cere un privilegiu pe care mașina ownerului nu îl are (runner-ul CI îl are); schimbul de legătură e acoperit local de testul nou cu joncțiune. Cele 5 eșecuri din `tests/test_g17_hooks.py` atribuite inițial clasei sunt `os.fchmod` și țin de F11.
 
 ## F05 · banda Windows: extension-sandbox (89 teste, reparație)
 - item: 9
@@ -149,7 +150,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F12 · banda Windows: sqlite-int64, partea kanban (35 de teste, defect de produs)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: claude/win-sqlite-int64
 - cai: agents/core/kanban/child_store.py, tests/test_hermes_kanban_child_store.py, project-status.json
 - dovada: `python -m pytest tests/test_hermes_kanban_child_store.py tests/test_hermes_kanban_resume_boundaries.py tests/test_hermes_kanban_child_recovery.py tests/test_hermes_kanban_child_resume.py tests/test_hermes_kanban_child_cleanup.py tests/test_hermes_kanban_child_effects.py -q -p no:cacheprovider`
@@ -338,6 +339,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - rollback: ramurile rămân; un worktree șters se recreează cu `git worktree add`
 - depinde: -
 - nota: întâi lista (ramură, îmbinată sau nu, modificări necomise); se șterge numai după confirmarea ownerului.
+- nota: 2026-11-29: ownerul a confirmat și au fost șterse cele 31 de worktree-uri îmbinate, curate și fără fișiere locale (ramurile au rămas). Rămân 70 în afara checkout-ului principal; fiecare alt lot cere o nouă confirmare.
 
 ## F30 · AGENTS.md: campania Hermes locală e depășită
 - item: igiena
@@ -348,6 +350,17 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - rollback: revert la PR
 - depinde: F01
 - nota: cale protejată; textul nou se scrie numai după acordul ownerului asupra propunerii.
+
+## F31 · test instabil pe ubuntu: aprobarea prin Telegram expiră
+- item: 9
+- stare: urmeaza
+- ramura: claude/flaky-h487-consent-timeout
+- cai: tests/test_h487_telegram_consent_integration.py și codul pe care îl așteaptă
+- dovada: `python -m pytest tests/test_h487_telegram_consent_integration.py -q -p no:cacheprovider`
+- dovada-ci: `test (ubuntu-latest)` verde pe main de zece ori la rând fără reluare
+- rollback: revert la PR-ul feliei
+- depinde: -
+- nota: `test_actual_model_runtime_child_call_waits_for_owner_and_verifies_effect[enforce-always]` a picat cu `TimeoutError` pe main la `3e6f0753` (run 46237077476) și a trecut pe următoarele două commit-uri fără nicio schimbare în zona lui. Cauza nu e cercetată încă; un test instabil înroșește main la întâmplare, deci ține de itemul 9.
 
 ## Verificat și lăsat în afara cozii
 

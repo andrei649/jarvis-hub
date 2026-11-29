@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 from types import SimpleNamespace
 
 import httpx
@@ -88,6 +90,30 @@ def test_scoped_video_read_refuses_symlink_swapped_after_resolution(rig):
             _read_scoped(resolved, scope)
     finally:
         outside.unlink(missing_ok=True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions exist only on Windows; the symlink test above covers POSIX")
+def test_scoped_video_read_refuses_a_folder_swapped_for_a_junction(rig):
+    """A junction needs no privilege on Windows, so it is the swap any local process can make."""
+    import _winapi
+
+    scope = FileScope.from_env()
+    folder = rig.tmp / "clips"
+    folder.mkdir()
+    (folder / "clip.mp4").write_bytes(b"inside bytes")
+    kind, resolved, _ = _source(str(folder / "clip.mp4"), scope)
+    assert kind == "file" and _read_scoped(resolved, scope) == b"inside bytes"
+    outside = rig.tmp.parent / (rig.tmp.name + "-synthetic-outside")
+    outside.mkdir()
+    (outside / "clip.mp4").write_bytes(b"synthetic outside bytes")
+    shutil.rmtree(folder)
+    _winapi.CreateJunction(str(outside), str(folder))
+    try:
+        with pytest.raises(VideoPolicyRefused):
+            _read_scoped(resolved, scope)
+    finally:
+        os.rmdir(folder)
+        shutil.rmtree(outside)
 
 
 @pytest.mark.asyncio
