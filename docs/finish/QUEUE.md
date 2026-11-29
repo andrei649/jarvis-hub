@@ -120,7 +120,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - dovada-ci: jobul `test (windows-latest)`: mesajul `signed selection requires safe file leases` dispare; `test (ubuntu-latest)` verde cu două teste în plus
 - rollback: revert la PR-ul feliei; Windows revine la „fără lease”, cu setările obișnuite nefencuite
 - depinde: F02
-- nota: PR ciornă până vede ownerul regula de „privat” pe Windows (fișierul de blocare creat cu listă de acces protejată, ca în `persistence/private_file.py`; folderul și magazia nu au voie să numească în lista de acces pe nimeni în afară de utilizator, SYSTEM și Administrators). Efect măsurat local: 16 teste trec în plus, niciunul nu pică în plus; 44 se opresc acum la magazia de furnizori (F08b).
+- nota: ownerul a văzut și a acceptat la 2026-11-29 regula de „privat” pe Windows; pasul lui e în `docs/OWNER_TASKS.md` (fișierul de blocare creat cu listă de acces protejată, ca în `persistence/private_file.py`; folderul și magazia nu au voie să numească în lista de acces pe nimeni în afară de utilizator, SYSTEM și Administrators). Efect măsurat local: 16 teste trec în plus, niciunul nu pică în plus; 44 se opresc acum la magazia de furnizori (F08b).
 
 ## F08b · banda Windows: selection-leases, magazia de pachete de furnizori (stratul 2 din 2)
 - item: 1
