@@ -142,8 +142,12 @@
         "tests/test_g21_ops_surfaces.py"
       ],
       "decision": "posix",
-      "cause": "`agents/core/file_browser.py:223` pune `SUPPORTED` pe fals pe Windows, deci `roots()` întoarce listă goală și fixture-ul pică la `fb.roots()[0]`.",
-      "reason": "Refuz deliberat, documentat în cod. Testele rutelor se marchează POSIX; pe Windows rămâne testul că lista e goală. Consecință pentru owner, de consemnat: panoul Files din HUD nu arată niciun folder pe Windows."
+      "cause": "`agents/core/file_browser.py` pune `SUPPORTED` pe fals pe Windows, deci `roots()` întoarce listă goală și fixture-ul testelor pică la `fb.roots()[0]`.",
+      "reason": "Refuz deliberat, documentat în cod. Niciun item din linia de sosire nu cere navigatorul de fișiere. Verificat local pe Windows la 2026-11-29: toate cele 65 de eșecuri atribuite clasei în CI (job 141272447897) se reproduc și fiecare citește steagul `SUPPORTED`; un al 66-lea test al aceluiași fișier pică identic în CI și local și e marcat și el. Niciun test care trecea pe Windows nu e sărit. Consecință pentru owner: panoul Files din HUD nu arată niciun folder pe Windows.",
+      "mark": "file_browser_posix",
+      "marked": 66,
+      "mark_reason": "navigatorul parcurge folderul aprobat cu `openat` și `O_NOFOLLOW`; pe Windows nu aprobă niciun folder (`file_browser.SUPPORTED`)",
+      "mark_proof": "`tests/test_g21_ops_surfaces.py::test_an_unsupported_platform_approves_no_folder_and_probes_nothing` forțează steagul pe fals și verifică lista goală pe orice platformă"
     },
     {
       "id": "voice-command-fixture",
