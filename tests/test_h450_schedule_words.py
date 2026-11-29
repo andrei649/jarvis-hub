@@ -30,6 +30,7 @@ from agents.core.autonomy.jobs import (
     validate_options,
 )
 from agents.core.autonomy.nl_schedule import parse_schedule
+from tests.platform_marks import scheduled_scripts_posix
 
 BUCHAREST = ZoneInfo("Europe/Bucharest")
 # Thursday 2026-09-24 10:00 in Bucharest (UTC+3) = 07:00 UTC
@@ -320,6 +321,7 @@ def test_a_one_shot_runs_once_and_is_then_complete(tmp_path, monkeypatch):
         store.close()
 
 
+@scheduled_scripts_posix
 def test_a_spent_one_shot_script_job_does_not_run_twice(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     scripts = tmp_path / "scripts"

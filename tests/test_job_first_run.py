@@ -35,6 +35,7 @@ from agents.core.autonomy.jobs import (
     first_run_decision,
     is_interval_cron,
 )
+from tests.platform_marks import scheduled_scripts_posix
 
 ADMIN = {"x-admin-token": "secret"}
 ASK_EVERY_2H = {"name": "digest", "schedule_text": "every 2 hours",
@@ -270,6 +271,7 @@ def test_without_a_scheduler_the_reply_says_nothing_fires_yet(tmp_path, monkeypa
         store.close()
 
 
+@scheduled_scripts_posix
 def test_an_interval_script_job_submits_its_first_run(hub, tmp_path, monkeypatch):
     client, orch, _tg, _stop = hub
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))

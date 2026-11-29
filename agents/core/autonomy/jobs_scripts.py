@@ -21,6 +21,8 @@ from agents.core.paths import data_path
 
 MAX_SOURCE = 2000
 LEASE_SECONDS = 300
+# Sources are read through no-follow directory descriptors and run on the POSIX terminal rail.
+SCRIPTS_SUPPORTED = os.name == 'posix'
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -79,7 +81,7 @@ def snapshot_script(script, *, cwd=None):
     problem = script_problem(script)
     if problem:
         raise ValueError(problem)
-    if os.name != 'posix':
+    if not SCRIPTS_SUPPORTED:
         raise ValueError('scheduled Python scripts currently require a POSIX local target')
     root = data_path('scripts').resolve()
     path = Path(script)

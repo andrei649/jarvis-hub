@@ -18,6 +18,7 @@ from agents.core.autonomy.jobs_guard import (
     prompt_findings,
     sanitize_loaded,
 )
+from tests.platform_marks import scheduled_scripts_posix
 
 
 @pytest.fixture
@@ -306,6 +307,7 @@ def test_referenced_chain_deeper_than_the_bound_is_not_followed_forever(home):
         check_lifecycle(prompt="run s0.sh")
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_a_script_edited_after_create_is_refused_on_its_exact_bytes_at_fire(home):
     from agents.core.autonomy.jobs_scripts import snapshot_script
@@ -333,6 +335,7 @@ async def test_a_script_edited_after_create_is_refused_on_its_exact_bytes_at_fir
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_script_output_is_loose_tier_before_the_model(home):
     from tests.test_job_scripts import complete, make_runtime
@@ -582,6 +585,7 @@ def test_relative_reference_is_resolved_where_the_script_runs(workdir_home):
         store.close()
 
 
+@scheduled_scripts_posix
 def test_a_scheduled_script_may_not_run_other_script_files(workdir_home):
     """Review M3: only the job script's own bytes are bound into the approved command, so
     a benign helper could be swapped after the scan. Referencing one is refused."""

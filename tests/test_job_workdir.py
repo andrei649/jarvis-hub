@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from agents.core.autonomy.jobs import validate_options
+from tests.platform_marks import scheduled_scripts_posix
 from tests.test_job_scripts import make_runtime, scripts  # noqa: F401
 
 
@@ -66,6 +67,7 @@ def test_unavailable_or_escaping_directory_refused(tmp_path, scripts, monkeypatc
         validate_options(options(path))
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_approved_concurrent_jobs_use_distinct_cwd_without_parent_chdir(
     tmp_path, scripts, monkeypatch
@@ -133,6 +135,7 @@ def test_doctor_reports_deleted_workdir_without_reading_contents(tmp_path, scrip
         store.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["deny", "missing", "outside_symlink", "edit"])
 async def test_pending_approval_keeps_frozen_cwd_and_rechecks_execution(

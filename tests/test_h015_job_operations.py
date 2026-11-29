@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from agents.core.autonomy.jobs import JobRunner, JobStore, utc_now
+from tests.platform_marks import scheduled_scripts_posix
 
 
 @pytest.fixture
@@ -347,6 +348,7 @@ def test_reopened_store_marks_abandoned_direct_attempt_unknown_without_replay(tm
         reopened.close()
 
 
+@scheduled_scripts_posix
 @pytest.mark.asyncio
 async def test_one_shot_script_reserves_once_with_its_pending_run(store, tmp_path, monkeypatch):
     from agents.core import estop
