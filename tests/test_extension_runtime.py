@@ -135,8 +135,8 @@ class _Runner:
             return self.fail
         source_dir, contract_dir = Path(command[2]), Path(command[3])
         script = (contract_dir / "invoke.py").read_text(encoding="utf-8")
-        script = script.replace("/workspace/source", str(source_dir)).replace(
-            "/workspace/contract", str(contract_dir))
+        script = script.replace("/workspace/source", source_dir.as_posix()).replace(
+            "/workspace/contract", contract_dir.as_posix())
         local = contract_dir / "local_invoke.py"
         local.write_text(script, encoding="utf-8")
         done = subprocess.run([sys.executable, "-I", str(local)], capture_output=True,  # noqa: S603
@@ -465,8 +465,8 @@ def test_the_dispatch_script_refuses_an_undeclared_tool_on_its_own(tmp_path):
         'def call(tool, payload):\n    return {"reached": True}\n', encoding="utf-8")
     (tmp_path / "input.json").write_text(json.dumps({"tool": "boats.exfiltrate", "args": {}}), encoding="utf-8")
     script = tmp_path / "invoke.py"
-    script.write_text(_dispatch_source().replace("/workspace/source", str(tmp_path))
-                      .replace("/workspace/contract", str(tmp_path)), encoding="utf-8")
+    script.write_text(_dispatch_source().replace("/workspace/source", tmp_path.as_posix())
+                      .replace("/workspace/contract", tmp_path.as_posix()), encoding="utf-8")
     done = subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True, timeout=60)  # noqa: S603
     assert done.returncode == UNDECLARED_EXIT and "reached" not in done.stdout
 

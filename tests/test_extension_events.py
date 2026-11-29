@@ -242,8 +242,8 @@ def _run_observer(tmp_path, source, event, payload=None):
     (tmp_path / "input.json").write_text(
         json.dumps({"event": event, "payload": payload or {"event": event}}), encoding="utf-8")
     script = tmp_path / "invoke.py"
-    script.write_text(_observe_source().replace("/workspace/source", str(tmp_path))
-                      .replace("/workspace/contract", str(tmp_path)), encoding="utf-8")
+    script.write_text(_observe_source().replace("/workspace/source", tmp_path.as_posix())
+                      .replace("/workspace/contract", tmp_path.as_posix()), encoding="utf-8")
     return subprocess.run([sys.executable, "-I", str(script)],  # noqa: S603
                           capture_output=True, text=True, timeout=60)
 
