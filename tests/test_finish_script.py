@@ -232,6 +232,9 @@ def test_lane_classifies_by_traceback_then_by_file_and_keeps_the_rest_visible():
     narrowed_text = finish.render_lane(narrowed, {"classes": excluding}, "jurnal de test")
     assert "## Marcaje POSIX în vigoare" in narrowed_text
     assert "| `some_mark` | `sqlite` | 1 | why | proof |" in narrowed_text
+    without_roots = finish.render_lane({k: v for k, v in result.items() if k != "roots"}, RULES, "jurnal de test")
+    assert "## Clase fără eșecuri în această rulare" in without_roots and "- `roots` (" in without_roots
+    assert "## Clase fără eșecuri în această rulare" not in narrowed_text
 
     text = finish.render_lane(result, RULES, "jurnal de test")
     assert "Marcaje POSIX" not in text

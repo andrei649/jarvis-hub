@@ -34,6 +34,13 @@ clasei; „fișier” înseamnă atribuire după fișierul de test, mai slabă, 
 | [`checkpoint-posix`](#checkpoint-posix) | 1 | 1 | 0 | test legitim doar pe POSIX (marcat explicit, cu motiv) | F03 |
 | [`coada-lunga`](#coada-lunga) | 125 | 59 | 0 | netriat încă — se triază în felia proprie | — |
 
+## Clase fără eșecuri în această rulare
+
+Regula rămâne în `windows-lane.rules.json`; o rulare fără eșecuri nu dovedește singură
+că o clasă e închisă (un test instabil poate reveni).
+
+- `tool-file-effects` (F23): `enqueue_failed` la unelte de fișier, fără urma SQLite
+
 ## Marcaje POSIX în vigoare
 
 Testele de mai jos sunt sărite pe platformele unde produsul declară funcția nesuportată.
