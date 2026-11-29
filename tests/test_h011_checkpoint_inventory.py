@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from agents.core.checkpoint_inventory import CheckpointInventory
+from agents.core.checkpoint_inventory import CheckpointInventory, stored_file_ids
 from agents.core.commands import Principal
 from agents.core.file_checkpoint_history import FileCheckpointHistory
 from agents.core.file_tools import FileScope, SnapshotStore
@@ -48,7 +48,7 @@ def add_file(db, root, *, ident=1, status="applied", pre_ref=REF):
         (id,path,root,root_dev,root_ino,op,pre_ref,status,post_existed,
          post_sha,post_size,post_mode,source_kind,created_at)
         VALUES (?,?,?,?,?,'write',?,?,1,?,3,420,'filetools',?)""",
-        (ident, str(root / f"note-{ident}.txt"), str(root), info.st_dev, info.st_ino,
+        (ident, str(root / f"note-{ident}.txt"), str(root), *stored_file_ids(info.st_dev, info.st_ino),
          pre_ref, status, hashlib.sha256(b"new").hexdigest(), float(ident)))
     db.commit()
 
@@ -73,7 +73,7 @@ def add_group(db, root, *, ident="b" * 32, status="finished"):
     db.execute("""INSERT INTO groups
         (id,root,root_dev,root_ino,source_kind,source_key,status,created_at)
         VALUES (?,?,?,?,?,?,?,?)""",
-        (ident, str(root), info.st_dev, info.st_ino,
+        (ident, str(root), *stored_file_ids(info.st_dev, info.st_ino),
          "terminal", "task:1", status, 4.0))
     db.execute("""INSERT INTO group_files
         (group_id,path,pre_ref,pre_existed,post_existed,post_sha,post_size,
@@ -154,6 +154,27 @@ def test_unreachable_and_replaced_roots_remain_visible(tmp_path):
     assert inventory.list(ADMIN)["items"][0]["root_state"] == "unreachable"
     root.mkdir()
     assert inventory.list(ADMIN)["items"][0]["root_state"] == "changed"
+
+
+def test_root_ids_above_the_signed_64_bit_range_are_stored_and_still_match(tmp_path, monkeypatch):
+    """Windows volumes can report such ids; the CI runner's does."""
+    from agents.core import checkpoint_inventory as module
+
+    inventory, root, _store = service(tmp_path)
+    real = os.stat(root, follow_symlinks=False)
+    wide = (10974387285115203278, (1 << 63) + 7)
+
+    class Wide:
+        st_mode, st_dev, st_ino = real.st_mode, *wide
+
+    monkeypatch.setattr(module.os, "stat", lambda *_a, **_kw: Wide)
+    stored = stored_file_ids(*wide)
+    assert stored == (hex(wide[0]), hex(wide[1])) and stored_file_ids(3, 4) == (3, 4)
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE ids (dev INTEGER NOT NULL, ino INTEGER NOT NULL)")
+        db.execute("INSERT INTO ids VALUES (?,?)", stored)
+        assert inventory._root_state(str(root), *db.execute("SELECT dev, ino FROM ids").fetchone()) == "live"
+    assert inventory._root_state(str(root), hex(wide[0]), hex(wide[1] + 1)) == "changed"
 
 
 def test_unconfigured_stored_root_is_not_probed(tmp_path, monkeypatch):
