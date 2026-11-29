@@ -47,11 +47,11 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F02 · main verde: HUD E2E (PR #1434)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: claude/fix-report-width-e2e
 - cai: frontend/e2e/workspace-report-width.spec.ts, frontend/e2e/workshop-export.spec.ts
 - dovada: `gh run list --workflow e2e.yml --branch claude/fix-report-width-e2e --limit 1 --json conclusion,headSha,databaseId`
-- dovada-ci: `e2e.yml` pe capul ramurii (rularea 46231088380 pe `3472d923` e verde), apoi pe main după îmbinare
+- dovada-ci: `e2e.yml` verde pe capul ramurii (rularea 46231088380, `3472d923`) și pe main după îmbinare (rularea 46233485176, `f06c2dee`, 2026-11-29)
 - rollback: revert la #1434
 - depinde: -
 

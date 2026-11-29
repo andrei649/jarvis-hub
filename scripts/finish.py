@@ -22,7 +22,8 @@ import fnmatch
 import json
 import re
 import shlex
-import subprocess
+import shutil
+import subprocess  # nosec B404 - argv lists only, never a shell; a developer tool
 import sys
 from pathlib import Path
 
@@ -122,11 +123,12 @@ def load_queue() -> tuple[list[dict], list[dict]]:
 
 def gh(args: list[str]) -> str:
     """Run the gh CLI and return stdout. Read-only calls only."""
-    try:
-        done = subprocess.run(["gh", *args], cwd=ROOT, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", check=False)
-    except FileNotFoundError as exc:
-        raise FinishError("the gh CLI is not installed") from exc
+    executable = shutil.which("gh")
+    if executable is None:
+        raise FinishError("the gh CLI is not installed")
+    done = subprocess.run(  # nosec B603 - resolved gh binary, argv list, no shell
+        [executable, *args], cwd=ROOT, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", check=False)
     if done.returncode != 0:
         raise FinishError(f"gh {' '.join(args[:3])} failed: {done.stderr.strip()[:300]}")
     return done.stdout
@@ -317,7 +319,8 @@ def cmd_prove(args) -> int:
         print(f"$ {command}", flush=True)
         if args.dry_run:
             continue
-        code = subprocess.run(argv, cwd=ROOT, check=False).returncode
+        # The argv comes from the tracked docs/finish/QUEUE.md, which the developer asked to prove.
+        code = subprocess.run(argv, cwd=ROOT, check=False).returncode  # nosec B603 - no shell
         print(f"-> exit {code}", flush=True)
         failures += code != 0
     return 1 if failures else 0
@@ -354,8 +357,9 @@ def cmd_counters(args) -> int:
         print("project-status.json updated")
     if args.check or args.no_sync:
         return 0
-    return subprocess.run([sys.executable, str(ROOT / "scripts" / "status_sync.py"),
-                           "--reuse-test-counts"], cwd=ROOT, check=False).returncode
+    return subprocess.run(  # nosec B603 - this interpreter, a tracked script, fixed argv
+        [sys.executable, str(ROOT / "scripts" / "status_sync.py"), "--reuse-test-counts"],
+        cwd=ROOT, check=False).returncode
 
 
 def cmd_lane(args) -> int:
