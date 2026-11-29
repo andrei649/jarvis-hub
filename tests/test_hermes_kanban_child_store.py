@@ -201,3 +201,59 @@ def test_stale_parent_scope_cannot_prepare_child(tmp_path, monkeypatch):
               pytest.raises((PermissionError, ValueError))):
             prepare(conn, parent, parent_queue, cwd)
         assert not child_store.active(conn, parent["task_id"])
+
+
+class _WideIds:
+    """A stat result whose file ids sit above SQLite's signed 64-bit range, as on some Windows volumes."""
+
+    def __init__(self, info):
+        self._info = info
+
+    def __getattr__(self, name):
+        return getattr(self._info, name)
+
+    @property
+    def st_dev(self):
+        return self._info.st_dev | (1 << 63)
+
+    @property
+    def st_ino(self):
+        return self._info.st_ino | (1 << 63)
+
+
+@pytest.fixture()
+def wide_file_ids(monkeypatch):
+    real = Path.stat
+    monkeypatch.setattr(Path, "stat", lambda self, **kwargs: _WideIds(real(self, **kwargs)))
+
+
+def test_file_ids_above_the_signed_64_bit_range_are_stored_and_matched(tmp_path, monkeypatch, wide_file_ids):
+    with running_parent(tmp_path, monkeypatch) as (conn, parent, parent_queue, cwd):
+        row = prepare(conn, parent, parent_queue, cwd)
+
+        info = cwd.stat(follow_symlinks=False)
+        assert info.st_dev >= 1 << 63 and info.st_ino >= 1 << 63
+        assert (row["cwd_dev"], row["cwd_ino"]) == (hex(info.st_dev), hex(info.st_ino))
+        assert child_store._identity(row["cwd"]) == (row["cwd"], row["cwd_dev"], row["cwd_ino"])
+        with kb.connect_closing() as reopened:
+            stored = child_store.get(reopened, row["id"])
+            assert (stored["cwd_dev"], stored["cwd_ino"]) == (row["cwd_dev"], row["cwd_ino"])
+
+
+def test_an_approved_child_runs_to_completion_with_wide_file_ids(tmp_path, monkeypatch, wide_file_ids):
+    with running_parent(tmp_path, monkeypatch) as (conn, parent, parent_queue, cwd):
+        row = prepare(conn, parent, parent_queue, cwd)
+        queued = child_queue(row)
+        parked = child_store.bind_and_park(conn, row, queued)
+        claimed = child_store.claim(conn, parked, queued)
+        assert claimed["state"] == "executing"
+        assert child_store.validate(conn, claimed, queued)
+        assert child_store.complete(conn, row["id"], success=True)["state"] == "succeeded"
+
+
+def test_ordinary_file_ids_are_still_stored_as_integers(tmp_path, monkeypatch):
+    with running_parent(tmp_path, monkeypatch) as (conn, parent, parent_queue, cwd):
+        row = prepare(conn, parent, parent_queue, cwd)
+        info = cwd.stat(follow_symlinks=False)
+        if info.st_dev < 1 << 63 and info.st_ino < 1 << 63:
+            assert (row["cwd_dev"], row["cwd_ino"]) == (info.st_dev, info.st_ino)
