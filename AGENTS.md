@@ -94,6 +94,15 @@ raportarea onestă a ceea ce s-a rulat rămâne.)*
 
 - Start with this file and the relevant section of
   `docs/ARCHITECTURE.md`; do not load the repository indiscriminately.
+- **Query the code graph before reading code.** `python scripts/ai_graph.py find <term>` locates a
+  module, symbol, route or env var; `impact <module>` gives its imports, callers, routes with their
+  HUD callers, caps, OS gates and tests; `route <pattern>` maps an endpoint to its handler. Each
+  answer is under 2 KB; grepping `agents/` and `frontend/` costs orders of magnitude more. Read a
+  file only once a query has pointed at it. Before pushing, run
+  `python scripts/finish.py tests-for --run`: it runs the tests the graph ties to the files your
+  branch changes. Two limits: the graph is a snapshot (`docs/ai_graph.json`; rebuild with
+  `python scripts/ai_graph.py build`, about a minute) and it knows direct imports only, so a test
+  that reaches your module through another one is not listed.
 - For autonomous development/merge/deploy decisions, load `selfdev-policy.json` and use
   `scripts/selfdev_policy.py`; do not infer the root-of-trust boundary from prose or branch names.
 - `BACKLOG.md` is the priority truth when prioritizing, changing delivery scope, or updating
