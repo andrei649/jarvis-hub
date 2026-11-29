@@ -1,5 +1,7 @@
 /* A rendered report has to fit the phone viewport even when its table needs
-   its own sideways scroll. The run is a fixed report fixture, not a model stream. */
+   its own sideways scroll. The run is a fixed report fixture, not a model stream.
+   The table has six columns of unbreakable words so that it is wider than a 320 px
+   phone with any font; a three-column table fits there once its hyphenated titles wrap. */
 import { expect, test } from '@playwright/test';
 
 test('a finished report stays within the 320 px phone viewport', async ({ page }) => {
@@ -8,7 +10,7 @@ test('a finished report stays within the 320 px phone viewport', async ({ page }
     model: 'synthetic-local-model', route: 'local', locality: 'local', error_code: null,
     error: null, shared_company: false, delivered_to: [], started_at: 1770000000,
     finished_at: 1770000010, created_at: 1770000000, delivery_state: null,
-    content_md: '# Raport: Situația zilnică a vânzărilor\n\n## Rezumat executiv\n\nDiscountul maxim pentru clienții noi din Țara Bârsei este de 12% din valoarea comenzii. [1]\n\n## Constatări\n\n- Discountul maxim pentru clienții noi din Țara Bârsei este de 12% din valoarea comenzii. [1]\n- Lună: Iulie — Județ: Sibiu — Încasări (lei): 41250 [2]\n- Comisionul agenților de vânzări este de 3% din încasările lunare. [3]\n\n## Date cheie\n\n| Nr. | Document | Extras |\n| --- | --- | --- |\n| [1] | politica-discount-vanzari | Discountul maxim pentru clienții noi din Țara Bârsei este de 12% din valoarea comenzii. |\n| [2] | incasari-trimestrul-3 | Lună: Iulie — Județ: Sibiu — Încasări (lei): 41250 |\n| [3] | regulament-comisioane | Comisionul agenților de vânzări este de 3% din încasările lunare. |\n\n## Surse\n\n1. [1] politica-discount-vanzari\n2. [2] incasari-trimestrul-3\n3. [3] regulament-comisioane',
+    content_md: '# Raport: Situația zilnică a vânzărilor\n\n## Rezumat executiv\n\nDiscountul maxim pentru clienții noi din Țara Bârsei este de 12% din valoarea comenzii. [1]\n\n## Constatări\n\n- Discountul maxim pentru clienții noi din Țara Bârsei este de 12% din valoarea comenzii. [1]\n- Lună: Iulie — Județ: Sibiu — Încasări (lei): 41250 [2]\n- Comisionul agenților de vânzări este de 3% din încasările lunare. [3]\n\n## Date cheie\n\n| Nr. | Document | Extras | Departament | Responsabil | Actualizat |\n| --- | --- | --- | --- | --- | --- |\n| [1] | politica-discount-vanzari | Discountul maxim pentru clienții noi din Țara Bârsei este de 12% din valoarea comenzii. | Comercial | Administrator | 31.07.2026 |\n| [2] | incasari-trimestrul-3 | Lună: Iulie — Județ: Sibiu — Încasări (lei): 41250 | Contabilitate | Administrator | 31.07.2026 |\n| [3] | regulament-comisioane | Comisionul agenților de vânzări este de 3% din încasările lunare. | Comercial | Administrator | 31.07.2026 |\n\n## Surse\n\n1. [1] politica-discount-vanzari\n2. [2] incasari-trimestrul-3\n3. [3] regulament-comisioane',
     citations: [
       { n: 1, document_id: 5, title: 'politica-discount-vanzari', chunk_id: 2, page: null, excerpt: 'Discountul maxim pentru clienții noi din Țara Bârsei este de 12% din valoarea comenzii.' },
       { n: 2, document_id: 6, title: 'incasari-trimestrul-3', chunk_id: 3, page: null, excerpt: 'Lună: Iulie — Județ: Sibiu — Încasări (lei): 41250' },
