@@ -15,6 +15,7 @@ from agents.core.checkpoint_operations import (
     CheckpointOperationStore,
 )
 from agents.core.file_tools import SnapshotStore
+from tests.platform_marks import checkpoint_history_posix
 
 
 def store(tmp_path):
@@ -27,6 +28,7 @@ def digest(intent):
         allow_nan=False).encode()).hexdigest()
 
 
+@checkpoint_history_posix
 def test_prepare_binds_immutable_detached_intent_and_completed_replay(tmp_path):
     journal = store(tmp_path)
     intent = {"action": "clear", "project": "/test", "options": {"paths": ["one"]}}
@@ -56,6 +58,7 @@ def test_prepare_binds_immutable_detached_intent_and_completed_replay(tmp_path):
     assert replay["replay"] is True and replay["result"] == {"status": "ok", "removed": ["file:1"]}
 
 
+@checkpoint_history_posix
 def test_get_unknown_or_absent_store_creates_nothing(tmp_path):
     journal = store(tmp_path)
     assert journal.get("a" * 32) is None
@@ -65,6 +68,7 @@ def test_get_unknown_or_absent_store_creates_nothing(tmp_path):
     assert journal.get(prepared["request_id"])["state"] == "prepared"
 
 
+@checkpoint_history_posix
 def test_two_instances_concurrent_claim_has_one_running_transition(tmp_path):
     first = store(tmp_path)
     prepared = first.prepare({"action": "prune", "generation": "x"})
@@ -81,6 +85,7 @@ def test_two_instances_concurrent_claim_has_one_running_transition(tmp_path):
     assert first.get(prepared["request_id"])["state"] == "running"
 
 
+@checkpoint_history_posix
 def test_two_instances_concurrent_first_prepare_create_distinct_records(tmp_path):
     first = store(tmp_path)
     second = CheckpointOperationStore(first.snapshots)
@@ -93,6 +98,7 @@ def test_two_instances_concurrent_first_prepare_create_distinct_records(tmp_path
     assert all(first.get(row["request_id"])["state"] == "prepared" for row in prepared)
 
 
+@checkpoint_history_posix
 def test_running_and_uncertain_restart_never_replay_effect(tmp_path):
     journal = store(tmp_path)
     prepared = journal.prepare({"action": "clear"})
@@ -110,6 +116,7 @@ def test_running_and_uncertain_restart_never_replay_effect(tmp_path):
                           result={"status": "ok"})["ok"] is False
 
 
+@checkpoint_history_posix
 def test_unique_task_binding_and_identity_mismatches_do_not_mutate(tmp_path):
     journal = store(tmp_path)
     first = journal.prepare({"a": 1})
@@ -126,6 +133,7 @@ def test_unique_task_binding_and_identity_mismatches_do_not_mutate(tmp_path):
     assert journal.get(second["request_id"])["state"] == "prepared"
 
 
+@checkpoint_history_posix
 def test_finish_requires_current_matching_running_claim(tmp_path):
     journal = store(tmp_path)
     prepared = journal.prepare({"action": "clear"})
@@ -206,6 +214,7 @@ def test_symlinked_store_or_database_refuses_without_following(tmp_path):
     assert outside_db.read_text() == "private"
 
 
+@checkpoint_history_posix
 def test_private_permissions_and_no_history_or_blob_mutation(tmp_path):
     journal = store(tmp_path)
     prepared = journal.prepare({"action": "clear"})
@@ -219,6 +228,7 @@ def test_private_permissions_and_no_history_or_blob_mutation(tmp_path):
     assert journal.get(prepared["request_id"])["state"] == "prepared"
 
 
+@checkpoint_history_posix
 def test_corrupt_stored_intent_and_loose_directory_permissions_refuse(tmp_path):
     journal = store(tmp_path)
     prepared = journal.prepare({"action": "clear"})

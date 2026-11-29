@@ -11,6 +11,7 @@ from agents.core.channels import media_delivery, outbound_safety
 from agents.core.commands import Principal, build_default_registry
 from agents.core.file_checkpoint_history import FileCheckpointHistory
 from agents.core.file_tools import FileScope, SnapshotStore
+from tests.platform_marks import checkpoint_history_posix
 
 
 def _orch(root):
@@ -32,6 +33,7 @@ def _scope(monkeypatch, root):
     monkeypatch.setattr(worktrees, "session_tree_or_none", lambda _session: None)
 
 
+@checkpoint_history_posix
 async def test_owner_project_checkpoint_diff_without_git(tmp_path, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()
@@ -53,6 +55,7 @@ async def test_owner_project_checkpoint_diff_without_git(tmp_path, monkeypatch):
     assert media_delivery.extract_directives(result.reply)[1] == []
 
 
+@checkpoint_history_posix
 async def test_stat_uses_comparator_stat_and_no_diff_text(tmp_path, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()
@@ -68,6 +71,7 @@ async def test_stat_uses_comparator_stat_and_no_diff_text(tmp_path, monkeypatch)
     assert "1 changed file" in result.reply and "private body" not in result.reply
 
 
+@checkpoint_history_posix
 async def test_guest_disabled_and_outside_scope_do_not_read_baseline(tmp_path, monkeypatch):
     root = tmp_path / "allowed"
     root.mkdir()
@@ -85,6 +89,7 @@ async def test_guest_disabled_and_outside_scope_do_not_read_baseline(tmp_path, m
     assert calls == []
 
 
+@checkpoint_history_posix
 async def test_no_comparable_baseline_never_claims_clean(tmp_path, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()
@@ -96,6 +101,7 @@ async def test_no_comparable_baseline_never_claims_clean(tmp_path, monkeypatch):
     assert "no changes" not in result.reply.lower()
 
 
+@checkpoint_history_posix
 async def test_full_result_redacted_before_display_cut_and_fenced(tmp_path, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()
@@ -116,6 +122,7 @@ async def test_full_result_redacted_before_display_cut_and_fenced(tmp_path, monk
     assert media_delivery.extract_directives(reply)[1] == []
 
 
+@checkpoint_history_posix
 async def test_malformed_comparator_result_is_refused_without_echo(tmp_path, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()
@@ -128,6 +135,7 @@ async def test_malformed_comparator_result_is_refused_without_echo(tmp_path, mon
     assert "unavailable" in reply.lower() and "secret" not in reply
 
 
+@checkpoint_history_posix
 async def test_real_checkpoint_composition_preserves_preexisting_dirty_baseline(tmp_path, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()
@@ -153,6 +161,7 @@ async def test_real_checkpoint_composition_preserves_preexisting_dirty_baseline(
     assert "owner's dirty starting text" not in stat
 
 
+@checkpoint_history_posix
 async def test_real_empty_file_addition_reports_stat_without_false_no_changes(tmp_path, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()

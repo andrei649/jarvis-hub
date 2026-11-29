@@ -215,13 +215,16 @@ def classify(rows, sections, rules: list[dict]) -> dict[str, dict]:
 
     A rule matches on `match` (regexes over the summary message plus the test's
     traceback section, or the message alone with scope=message) or on `files`
-    (globs; an attribution by file, weaker than a traceback match).
+    (globs; an attribution by file, weaker than a traceback match). `not_tests`
+    lists node ids a rule must not claim: tests shown to fail for another reason.
     """
     result: dict[str, dict] = {}
     for _kind, path, test, message in rows:
         section = _section_for(sections, path, test)
         chosen, how = "coada-lunga", "nepotrivit"
         for rule in rules:
+            if f"{path}::{test}" in rule.get("not_tests", ()):
+                continue
             hay = message if rule.get("scope") == "message" else message + "\n" + section
             if any(re.search(pattern, hay) for pattern in rule.get("match", [])):
                 chosen, how = rule["id"], "urma"
@@ -268,6 +271,17 @@ def render_lane(result: dict[str, dict], rules_doc: dict, source: str) -> str:
         decision = DECISIONS.get(rule.get("decision", "netriat"), rule.get("decision", ""))
         lines.append(f"| [`{rid}`](#{rid}) | {bucket['tests']} | {len(bucket['files'])} | "
                      f"{sum(bucket['by_file'].values())} | {decision} | {rule.get('slice', '—')} |")
+    marked = [rule for rule in meta.values() if rule.get("mark")]
+    if marked:
+        lines += ["", "## Marcaje POSIX în vigoare", "",
+                  "Testele de mai jos sunt sărite pe platformele unde produsul declară funcția nesuportată.",
+                  "Fiecare marcaj e legat de steagul de suport al produsului, nu de numele sistemului, deci",
+                  "testele rulează din nou în ziua în care produsul suportă platforma.", "",
+                  "| Marcaj (`tests/platform_marks.py`) | Clasă | Teste | Motiv | Dovada că refuzul e testat |",
+                  "|---|---|---:|---|---|"]
+        for rule in marked:
+            lines.append(f"| `{rule['mark']}` | `{rule['id']}` | {rule.get('marked', '?')} | "
+                         f"{rule.get('mark_reason', '')} | {rule.get('mark_proof', '')} |")
     for rid in order:
         bucket, rule = result[rid], meta.get(rid, {})
         lines += ["", f"## {rid}", "",

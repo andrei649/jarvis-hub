@@ -6,6 +6,7 @@ import pytest
 
 from agents.core.file_checkpoint_history import FileCheckpointHistory
 from agents.core.file_tools import FileScope, FileTools, SnapshotStore
+from tests.platform_marks import checkpoint_history_posix
 
 
 def group(tmp_path):
@@ -15,6 +16,7 @@ def group(tmp_path):
     return root, FileCheckpointHistory(store, FileScope([root]))
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_real_filetools_safe_skip_and_force_exact_edited_preundo(tmp_path):
     root, history = group(tmp_path)
@@ -40,6 +42,7 @@ async def test_real_filetools_safe_skip_and_force_exact_edited_preundo(tmp_path)
     assert undo is not None and tools.history.snapshot_blob(undo) == b"later owner edit"
 
 
+@checkpoint_history_posix
 def test_group_selection_force_then_remaining_preserves_prior_undo(tmp_path):
     root, history = group(tmp_path)
     modified = root / "modified.txt"
@@ -70,6 +73,7 @@ def test_group_selection_force_then_remaining_preserves_prior_undo(tmp_path):
     assert history.snapshot_blob(history.load_snapshot(first_ref)) == b"owner-edited"
 
 
+@checkpoint_history_posix
 @pytest.mark.parametrize("selection", [
     ["modified.txt", "modified.txt"], ["/modified.txt"], ["../modified.txt"],
     ["./modified.txt"], ["modified.txt/"], ["missing.txt"],
@@ -89,6 +93,7 @@ def test_invalid_group_selection_refuses_all_effects(tmp_path, selection):
     assert result["ok"] is False and target.read_text() == "new"
 
 
+@checkpoint_history_posix
 def test_force_group_plan_drift_and_revoked_effect_check_never_overwrite(tmp_path):
     root, history = group(tmp_path)
     note = root / "note.txt"
@@ -108,6 +113,7 @@ def test_force_group_plan_drift_and_revoked_effect_check_never_overwrite(tmp_pat
     assert blocked["ok"] is False and note.read_text() == "owner two"
 
 
+@checkpoint_history_posix
 def test_force_refuses_root_swap_symlink_hardlink_oversize_and_incomplete(tmp_path):
     root, history = group(tmp_path)
     note = root / "note.txt"
@@ -138,6 +144,7 @@ def test_force_refuses_root_swap_symlink_hardlink_oversize_and_incomplete(tmp_pa
     assert outside.read_text() == "outside"
 
 
+@checkpoint_history_posix
 def test_force_requires_exact_bool_and_current_fingerprint_shape(tmp_path):
     root, history = group(tmp_path)
     note = root / "note.txt"
@@ -156,6 +163,7 @@ def test_force_requires_exact_bool_and_current_fingerprint_shape(tmp_path):
     assert note.read_text() == "agent"
 
 
+@checkpoint_history_posix
 def test_partial_group_with_uncertain_prepared_row_cannot_resume(tmp_path):
     root, history = group(tmp_path)
     note = root / "note.txt"
@@ -173,6 +181,7 @@ def test_partial_group_with_uncertain_prepared_row_cannot_resume(tmp_path):
     assert note.read_text() == "agent"
 
 
+@checkpoint_history_posix
 def test_group_effect_checker_revocation_after_first_file_is_partial_and_resumable(tmp_path):
     root, history = group(tmp_path)
     first, second = root / "a.txt", root / "b.txt"
@@ -199,6 +208,7 @@ def test_group_effect_checker_revocation_after_first_file_is_partial_and_resumab
     assert second.read_text() == "old-b"
 
 
+@checkpoint_history_posix
 def test_force_accepts_bounded_larger_owner_edit_and_preserves_mode(tmp_path):
     root, history = group(tmp_path)
     note = root / "note.txt"
@@ -223,6 +233,7 @@ def test_force_accepts_bounded_larger_owner_edit_and_preserves_mode(tmp_path):
     assert history.snapshot_blob(undo) == owner_bytes
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_single_force_drift_and_effect_revocation_leave_applied_state(tmp_path):
     root, history = group(tmp_path)

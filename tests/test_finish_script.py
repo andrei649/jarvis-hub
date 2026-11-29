@@ -225,7 +225,16 @@ def test_lane_classifies_by_traceback_then_by_file_and_keeps_the_rest_visible():
     assert sum(result["sqlite"]["by_file"].values()) == 0
     assert dict(result["roots"]["by_file"]) == {"tests/test_two.py": 1}
 
+    excluding = [dict(RULES["classes"][0], not_tests=["tests/test_one.py::test_alpha"], mark="some_mark",
+                      marked=1, mark_reason="why", mark_proof="proof"), *RULES["classes"][1:]]
+    narrowed = finish.classify(rows, sections, excluding)
+    assert narrowed["sqlite"]["tests"] == 1 and narrowed["coada-lunga"]["tests"] == 3
+    narrowed_text = finish.render_lane(narrowed, {"classes": excluding}, "jurnal de test")
+    assert "## Marcaje POSIX în vigoare" in narrowed_text
+    assert "| `some_mark` | `sqlite` | 1 | why | proof |" in narrowed_text
+
     text = finish.render_lane(result, RULES, "jurnal de test")
+    assert "Marcaje POSIX" not in text
     assert "**5 eșecuri în 4 fișiere, 3 clase.**" in text
     assert "| [`sqlite`](#sqlite) | 2 | 1 | 0 | defect real de produs | F12 |" in text
     assert "| [`roots`](#roots) | 1 | 1 | 1 | test legitim doar pe POSIX (marcat explicit, cu motiv) | F07 |" in text

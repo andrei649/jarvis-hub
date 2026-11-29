@@ -15,6 +15,7 @@ from agents.core.checkpoint_payloads import CheckpointPayloadStore
 from agents.core.commands import Principal
 from agents.core.file_checkpoint_history import FileCheckpointHistory, _locked
 from agents.core.file_tools import FileScope, SnapshotStore
+from tests.platform_marks import checkpoint_history_posix
 
 ADMIN = Principal(channel="web", admin=True)
 GUEST = Principal(channel="web", admin=False)
@@ -82,6 +83,7 @@ def count(db_path, table):
         return db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
 
+@checkpoint_history_posix
 def test_exact_approved_file_and_group_rows_removed_but_shared_data_retained(tmp_path):
     root, note, store, scope, history = environment(tmp_path)
     file_id, generic_ref = add_file(root, note, store, history)
@@ -124,6 +126,7 @@ def test_nonadmin_and_missing_authority_refuse_before_probe(tmp_path, monkeypatc
     assert not store.directory.exists()
 
 
+@checkpoint_history_posix
 def test_stale_index_and_added_candidate_refuse_without_deletion(tmp_path):
     root, note, store, scope, history = environment(tmp_path)
     first, _ = add_file(root, note, store, history)
@@ -135,6 +138,7 @@ def test_stale_index_and_added_candidate_refuse_without_deletion(tmp_path):
     assert second != first
 
 
+@checkpoint_history_posix
 def test_changed_root_refuses_even_if_candidate_id_unchanged(tmp_path):
     root, note, store, scope, history = environment(tmp_path)
     add_file(root, note, store, history)
@@ -146,6 +150,7 @@ def test_changed_root_refuses_even_if_candidate_id_unchanged(tmp_path):
     assert count(store.directory / "history.sqlite3", "entries") == 1
 
 
+@checkpoint_history_posix
 def test_two_instances_replay_completed_key_and_reject_intent_collision(tmp_path):
     root, note, store, scope, history = environment(tmp_path)
     add_file(root, note, store, history)
@@ -158,6 +163,7 @@ def test_two_instances_replay_completed_key_and_reject_intent_collision(tmp_path
     assert count(store.directory / "history.sqlite3", "checkpoint_maintenance_ops") == 1
 
 
+@checkpoint_history_posix
 def test_two_concurrent_instances_share_one_completed_claim(tmp_path):
     root, note, store, scope, history = environment(tmp_path)
     add_file(root, note, store, history)
@@ -171,6 +177,7 @@ def test_two_concurrent_instances_share_one_completed_claim(tmp_path):
     assert count(store.directory / "history.sqlite3", "checkpoint_maintenance_ops") == 1
 
 
+@checkpoint_history_posix
 def test_revocation_after_claim_records_uncertain_and_never_deletes(tmp_path):
     root, note, store, scope, history = environment(tmp_path)
     add_file(root, note, store, history)
@@ -187,6 +194,7 @@ def test_revocation_after_claim_records_uncertain_and_never_deletes(tmp_path):
     assert again["status"] == "refused" and again["reason"] == "operation_uncertain"
 
 
+@checkpoint_history_posix
 def test_exception_after_claim_is_durable_uncertain_on_restart(tmp_path, monkeypatch):
     root, note, store, scope, history = environment(tmp_path)
     add_file(root, note, store, history)
@@ -202,6 +210,7 @@ def test_exception_after_claim_is_durable_uncertain_on_restart(tmp_path, monkeyp
     assert count(store.directory / "history.sqlite3", "entries") == 1
 
 
+@checkpoint_history_posix
 def test_prior_running_claim_refuses_after_restart(tmp_path):
     root, note, store, scope, history = environment(tmp_path)
     add_file(root, note, store, history)
@@ -220,6 +229,7 @@ def test_prior_running_claim_refuses_after_restart(tmp_path):
     assert count(store.directory / "history.sqlite3", "entries") == 1
 
 
+@checkpoint_history_posix
 def test_mutated_row_during_second_authority_check_becomes_uncertain(tmp_path):
     root, note, store, scope, history = environment(tmp_path)
     add_file(root, note, store, history)
@@ -238,6 +248,7 @@ def test_mutated_row_during_second_authority_check_becomes_uncertain(tmp_path):
     assert count(store.directory / "history.sqlite3", "entries") == 1
 
 
+@checkpoint_history_posix
 def test_revocation_during_final_inventory_scan_refuses_before_deletion(
     tmp_path, monkeypatch,
 ):
@@ -264,6 +275,7 @@ def test_revocation_during_final_inventory_scan_refuses_before_deletion(
     assert count(store.directory / "history.sqlite3", "entries") == 1
 
 
+@checkpoint_history_posix
 def test_index_change_after_final_scan_is_detected_in_write_transaction(
     tmp_path, monkeypatch,
 ):
@@ -289,6 +301,7 @@ def test_index_change_after_final_scan_is_detected_in_write_transaction(
     assert count(store.directory / "history.sqlite3", "entries") == 1
 
 
+@checkpoint_history_posix
 def test_final_authority_checker_cannot_mutate_index_inside_write_transaction(tmp_path):
     root, note, store, scope, history = environment(tmp_path)
     add_file(root, note, store, history)
@@ -310,6 +323,7 @@ def test_final_authority_checker_cannot_mutate_index_inside_write_transaction(tm
     assert count(store.directory / "history.sqlite3", "entries") == 1
 
 
+@checkpoint_history_posix
 def test_prepared_file_and_active_group_remain_protected_by_clear(tmp_path):
     root, note, store, scope, history = environment(tmp_path)
     add_file(root, note, store, history, status="prepared")
@@ -323,6 +337,7 @@ def test_prepared_file_and_active_group_remain_protected_by_clear(tmp_path):
     assert count(store.directory / "history.sqlite3", "groups") == 1
 
 
+@checkpoint_history_posix
 def test_unreachable_orphan_needs_explicit_keep_orphans_false(tmp_path):
     root, note, store, scope, history = environment(tmp_path)
     add_file(root, note, store, history)
@@ -335,6 +350,7 @@ def test_unreachable_orphan_needs_explicit_keep_orphans_false(tmp_path):
     assert count(store.directory / "history.sqlite3", "entries") == 0
 
 
+@checkpoint_history_posix
 def test_clear_removes_complete_rows_across_changed_and_unconfigured_roots(tmp_path):
     root, note, store, scope, history = environment(tmp_path)
     add_file(root, note, store, history)
@@ -356,6 +372,7 @@ def test_clear_removes_complete_rows_across_changed_and_unconfigured_roots(tmp_p
     assert count(store.directory / "history.sqlite3", "entries") == 0
 
 
+@checkpoint_history_posix
 def test_malformed_storage_refuses_and_retains_history(tmp_path):
     root, note, store, scope, history = environment(tmp_path)
     add_file(root, note, store, history)
@@ -369,6 +386,7 @@ def test_malformed_storage_refuses_and_retains_history(tmp_path):
     assert outside.read_text() == "private"
 
 
+@checkpoint_history_posix
 def test_empty_absent_store_noop_does_not_create_directory(tmp_path):
     root, note, store, scope, history = environment(tmp_path)
     plan = preview(store, scope)

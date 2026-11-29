@@ -25,6 +25,7 @@ from agents.core.kernel.registry import (
     classify,
     known_broker_action_kinds,
 )
+from tests.platform_marks import checkpoint_history_posix
 
 SNAP = Path(__file__).parent / "_snapshots" / "action_auth.json"
 
@@ -1214,7 +1215,13 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         raise AssertionError(f"no exerciser for kernel-classified kind {kind!r}")
 
 
-@pytest.mark.parametrize("kind", _KERNEL_KINDS)
+#: These two kinds exercise the file checkpoint history, which is POSIX-only by design.
+_HISTORY_KINDS = ("checkpoint.maintenance", "checkpoint.restore")
+
+
+@pytest.mark.parametrize("kind", [
+    pytest.param(kind, marks=checkpoint_history_posix) if kind in _HISTORY_KINDS else kind
+    for kind in _KERNEL_KINDS])
 def test_kernel_kinds_actually_invoke_kernel(kind, monkeypatch, tmp_path):
     """Ground truth: a kind declared KERNEL must really route through the facade —
     a snapshot can't claim 'kernel' while the broker bypasses it."""
@@ -1232,6 +1239,7 @@ def test_kernel_kinds_actually_invoke_kernel(kind, monkeypatch, tmp_path):
         assert spy.calls[-1].kind == kind
 
 
+@checkpoint_history_posix
 def test_kernel_off_does_not_invoke_kernel(monkeypatch, tmp_path):
     """Default-off: with the flag unset, no broker touches the kernel."""
     monkeypatch.delenv("JARVIS_ACTION_KERNEL", raising=False)

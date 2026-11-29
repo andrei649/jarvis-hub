@@ -10,6 +10,7 @@ import pytest
 from agents.core import file_checkpoint_history as history_module
 from agents.core.file_checkpoint_history import FileCheckpointHistory
 from agents.core.file_tools import FileScope, FileTools, SnapshotStore
+from tests.platform_marks import checkpoint_history_posix
 
 
 def _tools(tmp_path):
@@ -25,6 +26,7 @@ def _owned(tools):
     return tools.snapshots.directory / "checkpoint_payloads-v1"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_authorized_file_effect_owns_payloads_and_preserves_generic_undo(tmp_path):
     _, target, tools = _tools(tmp_path)
@@ -53,6 +55,7 @@ async def test_denied_file_effect_does_not_initialize_owned_payload_namespace(tm
     assert tools.history.list_entries() == []
 
 
+@checkpoint_history_posix
 def test_terminal_capture_and_restore_undo_are_owned_not_generic(tmp_path):
     root, target, tools = _tools(tmp_path)
     unrelated = tools.snapshots.take_captured(target, existed=True, data=b"unrelated", mode=0o644)
@@ -79,6 +82,7 @@ def test_terminal_capture_and_restore_undo_are_owned_not_generic(tmp_path):
     ]
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_file_restore_undo_can_be_read_after_history_restart(tmp_path):
     _, target, tools = _tools(tmp_path)
@@ -93,6 +97,7 @@ async def test_file_restore_undo_can_be_read_after_history_restart(tmp_path):
     assert undo is not None and restarted.snapshot_blob(undo) == b"after\n"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_legacy_index_can_restore_without_creating_owned_data(tmp_path):
     _, target, tools = _tools(tmp_path)
@@ -114,6 +119,7 @@ async def test_legacy_index_can_restore_without_creating_owned_data(tmp_path):
     assert target.read_bytes() == b"before\n"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize("damage", ["record", "record_symlink", "record_hardlink", "blob", "blob_oversize"])
 async def test_invalid_owned_payload_is_never_masked_by_valid_generic_copy(tmp_path, damage):
@@ -144,6 +150,7 @@ async def test_invalid_owned_payload_is_never_masked_by_valid_generic_copy(tmp_p
     assert target.read_bytes() == b"after\n"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_unknown_owned_namespace_refuses_before_file_effect(tmp_path):
     _, target, tools = _tools(tmp_path)
@@ -157,6 +164,7 @@ async def test_unknown_owned_namespace_refuses_before_file_effect(tmp_path):
     assert tools.history.list_entries() == []
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_legacy_corrupt_preimage_record_is_bounded_and_refused(tmp_path, monkeypatch):
     _, target, tools = _tools(tmp_path)
@@ -179,6 +187,7 @@ async def test_legacy_corrupt_preimage_record_is_bounded_and_refused(tmp_path, m
     assert not _owned(tools).exists()
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_postimage_hash_is_owned_and_deduplicated_across_files(tmp_path):
     root, target, tools = _tools(tmp_path)
@@ -189,6 +198,7 @@ async def test_postimage_hash_is_owned_and_deduplicated_across_files(tmp_path):
     assert [p.name for p in (_owned(tools) / "blobs").iterdir()].count(sha) == 1
 
 
+@checkpoint_history_posix
 def test_history_lock_cannot_create_lock_in_swapped_symlink_root(tmp_path, monkeypatch):
     store = tmp_path / "snapshots"
     store.mkdir()

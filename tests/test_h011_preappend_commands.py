@@ -9,6 +9,7 @@ from agents.core.commands import ADMIN, CommandRegistry, Principal, SlashCommand
 from agents.core.memory.conversation import ConversationMemory, Turn
 from agents.core.orchestrator import Orchestrator, bind_turn_principal, reset_turn_principal
 from tests.h441_native_fixture import bind_native
+from tests.platform_marks import checkpoint_history_posix
 
 
 @pytest.fixture
@@ -97,6 +98,7 @@ async def test_guest_is_refused_before_history_or_owner_handler(context, stream)
     assert emitted == ([reply] if stream else [])
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("text,code", [
@@ -131,9 +133,9 @@ async def test_real_owner_registry_query_keeps_current_exchange(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("args,owner,corrupt,expected_code", [
-    ([], True, False, "checkpoint.complete"),
-    (["list"], True, False, "checkpoint.complete"),
-    (["clear"], True, False, "checkpoint.preview"),
+    pytest.param([], True, False, "checkpoint.complete", marks=checkpoint_history_posix),
+    pytest.param(["list"], True, False, "checkpoint.complete", marks=checkpoint_history_posix),
+    pytest.param(["clear"], True, False, "checkpoint.preview", marks=checkpoint_history_posix),
     (["clear", "--execute"], True, False, "checkpoint.unavailable"),
     (["status"], False, False, "checkpoint.refused"),
     (["status"], True, True, "checkpoint.partial"),

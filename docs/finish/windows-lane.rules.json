@@ -5,7 +5,9 @@
       "id": "sqlite-int64",
       "slice": "F12",
       "title": "Identificatori de fișier pe 64 de biți nesemnați scriși în SQLite",
-      "match": ["too large to convert to SQLite INTEGER"],
+      "match": [
+        "too large to convert to SQLite INTEGER"
+      ],
       "decision": "defect",
       "cause": "pe Windows `st_dev` și `st_ino` depășesc 2^63 (în jurnal: `st_dev=10974387285115203278`), iar SQLite INTEGER e pe 64 de biți cu semn. `agents/core/kanban/child_store.py` inserează amprenta fișierului și pică; la fel fixture-urile de checkpoint.",
       "reason": "Pe mașina ownerului `file_write`/`file_delete` dintr-o sarcină copil răspund `enqueue_failed` în loc de `approval_required` (traceback în jurnal, `tool_rpc.py:991` -> `child_store.py:172`). Se repară stocarea, nu testul."
@@ -14,7 +16,11 @@
       "id": "video-posix",
       "slice": "F04",
       "title": "Citirea video cu domeniu de fișiere refuză tot ce nu e POSIX",
-      "match": ["scoped video reads require POSIX descriptors", "'tool': 'video_analyze'", "tool-rpc classifier failed"],
+      "match": [
+        "scoped video reads require POSIX descriptors",
+        "'tool': 'video_analyze'",
+        "tool-rpc classifier failed"
+      ],
       "decision": "reparam",
       "cause": "`agents/core/video_analysis.py::_read_scoped` ridică `VideoPolicyRefused` când `os.name != \"posix\"`; clasificatorul uneltei cade, deci `tool_rpc` răspunde `classify_failed` și testele care așteaptă `approval_required` sau `task_id` pică în lanț.",
       "reason": "O singură funcție ține 185 de teste. Depozitul are deja citirea privată pe Windows fără `O_NOFOLLOW` (refuzul punctelor de reparse înainte de `os.open`, folosit în `agents/core/mcp/resources.py`), deci e o portare cu părți proprii, nu o dependență nouă."
@@ -23,7 +29,10 @@
       "id": "selection-leases",
       "slice": "F08",
       "title": "Selecția semnată de model cere `fcntl.flock`",
-      "match": ["signed selection requires safe file leases", "secure provider store root is unavailable"],
+      "match": [
+        "signed selection requires safe file leases",
+        "secure provider store root is unavailable"
+      ],
       "decision": "defect",
       "cause": "`agents/core/llm/providers/selection_gates.py::_acquire` ridică `_Unsupported` fără `fcntl`, `O_NOFOLLOW`, `O_DIRECTORY`, `O_NONBLOCK`. `custom_endpoint_service.create` trece prin `exclusive(..., signed=True)`.",
       "reason": "Atinge itemul 1 pe mașina ownerului: un endpoint propriu nu se poate crea pe Windows. Are nevoie de o implementare de lease pentru Windows, nu de marcarea testelor."
@@ -32,7 +41,9 @@
       "id": "mem-trim-glibc",
       "slice": "F10",
       "title": "Teste ale lui `malloc_trim` din glibc",
-      "match": ["no attribute 'confstr'"],
+      "match": [
+        "no attribute 'confstr'"
+      ],
       "decision": "posix",
       "cause": "`tests/test_h448_mem_trim.py` înlocuiește `os.confstr`, care nu există pe Windows.",
       "reason": "`malloc_trim` e o funcție glibc; pe Windows nu există nimic de eliberat prin ea. Testele se marchează pentru Linux, iar pe Windows rămâne testul că sonda întoarce «indisponibil»."
@@ -41,7 +52,10 @@
       "id": "os-posix-api",
       "slice": "F11",
       "title": "Cod de produs care apelează `os.fchmod`, `os.getuid`, `os.mkfifo` fără gardă",
-      "match": ["no attribute '(fchmod|getuid|geteuid|mkfifo|fchown|getgid|killpg|setsid|getpgid)'", "AttributeError: (fchmod|getuid|mkfifo)"],
+      "match": [
+        "no attribute '(fchmod|getuid|geteuid|mkfifo|fchown|getgid|killpg|setsid|getpgid)'",
+        "AttributeError: (fchmod|getuid|mkfifo)"
+      ],
       "decision": "defect",
       "cause": "de exemplu `agents/core/hooks/store.py:351` apelează `os.fchmod(fd, 0o600)`, deci un hook nu se poate defini pe Windows. O parte din eșecuri vin din fixture-uri de test care apelează `os.getuid()` (`tests/test_venv_mutation_guard.py:27`).",
       "reason": "Apelurile din produs se trec pe ajutorul existent de fișier privat cu ACL; fixture-urile de test care simulează alt proprietar POSIX se marchează POSIX cu motiv. Împărțirea exactă se face în felie."
@@ -50,18 +64,48 @@
       "id": "checkpoint-posix",
       "slice": "F03",
       "title": "Istoricul de checkpoint-uri este declarat nesuportat pe Windows",
-      "match": ["unsupported_platform", "comparison is disabled or unsupported", "checkpoint_unsupported", "t_unsupported'"],
-      "files": ["tests/test_h011_*.py", "tests/test_action_auth_matrix.py", "tests/test_h595_product_interrupt.py"],
+      "match": [
+        "unsupported_platform",
+        "comparison is disabled or unsupported",
+        "checkpoint_unsupported",
+        "t_unsupported'"
+      ],
+      "files": [
+        "tests/test_h011_*.py",
+        "tests/test_action_auth_matrix.py"
+      ],
       "decision": "posix",
       "cause": "`agents/core/file_checkpoint_history.py:32` fixează `HISTORY_SUPPORTED = sys.platform != \"win32\" and hasattr(os, \"O_DIRECTORY\")`; payload-urile, operațiile, mentenanța și diff-ul de sesiune refuză cu `unsupported_platform`.",
-      "reason": "Produsul refuză deliberat, închis. Niciun item din linia de sosire nu cere istoricul de checkpoint-uri (itemul 7 a trecut pe Windows fără el), iar decizia din 25 noiembrie interzice lucrul care nu servește un item. Testele implementării POSIX se marchează POSIX; pe Windows rămân testele care dovedesc refuzul. Lipsa funcției pe Windows se consemnează ca limită cunoscută."
+      "reason": "Produsul refuză deliberat, închis. Niciun item din linia de sosire nu cere istoricul de checkpoint-uri (itemul 7 a trecut pe Windows fără el), iar decizia din 25 noiembrie interzice lucrul care nu servește un item. Testele implementării POSIX se marchează POSIX; pe Windows rămân testele care dovedesc refuzul. Lipsa funcției pe Windows se consemnează ca limită cunoscută. Verificat local pe Windows la 2026-11-29: toate cele 198 de eșecuri din CI se reproduc; 189 citesc steagul `HISTORY_SUPPORTED` în timpul testului și sunt marcate, iar 9 nu îl citesc deloc, deci pică din alt motiv și au fost scoase din clasă (`not_tests`).",
+      "not_tests": [
+        "tests/test_g1_managed_review.py::test_round2_a3_last_trusted_parse_survives_an_untrusted_edit",
+        "tests/test_h011_checkpoint_operations.py::test_symlinked_store_or_database_refuses_without_following",
+        "tests/test_h084_update_status_composed.py::test_new_card_does_not_inherit_old_success",
+        "tests/test_h595_product_interrupt.py::test_background_code_is_not_a_conversation_and_transport_cancel_propagates",
+        "tests/test_h595_product_interrupt.py::test_http_new_message_interrupts_registered_code_before_turn_lease[50000-/chat/stream]",
+        "tests/test_h595_product_interrupt.py::test_http_new_message_interrupts_registered_code_before_turn_lease[50000-/chat]",
+        "tests/test_h595_product_interrupt.py::test_http_new_message_interrupts_registered_code_before_turn_lease[512-/chat/stream]",
+        "tests/test_h595_product_interrupt.py::test_http_new_message_interrupts_registered_code_before_turn_lease[512-/chat]",
+        "tests/test_skills_api.py::test_optional_install_stays_pending_review_after_kernel_allow[queue]"
+      ],
+      "mark": "checkpoint_history_posix",
+      "marked": 189,
+      "mark_reason": "istoricul de checkpoint-uri blochează prin descriptori de director `O_DIRECTORY`; pe Windows produsul refuză deliberat (`HISTORY_SUPPORTED`)",
+      "mark_proof": "`tests/test_h011_file_checkpoint_history.py` forțează steagul pe fals și verifică refuzul pe orice platformă; `tests/test_file_mutation_receipts.py` acoperă ramura fără istoric"
     },
     {
       "id": "extension-sandbox",
       "slice": "F05",
       "title": "Fixture-ul de extensii scrie căi Windows într-un literal Python",
-      "match": ["extension_failed", "SubmissionError: verification_failed", "restored_command_activation_failed"],
-      "files": ["tests/test_extension_*.py", "tests/test_h566_h571_extension_install.py"],
+      "match": [
+        "extension_failed",
+        "SubmissionError: verification_failed",
+        "restored_command_activation_failed"
+      ],
+      "files": [
+        "tests/test_extension_*.py",
+        "tests/test_h566_h571_extension_install.py"
+      ],
       "decision": "reparam",
       "cause": "`tests/test_extension_runtime.py::_Runner.run` înlocuiește `/workspace/source` cu `str(source_dir)` în sursa scriptului; pe Windows rezultă `C:\\Users\\...` într-un literal, adică secvențe de escape invalide, iar scriptul iese cu cod diferit de zero.",
       "reason": "Defect de fixture, nu de produs: în producție scriptul rulează în container Linux. Se repară fixture-ul (căi în formă POSIX) ca testele să ruleze și pe Windows. Cauza e dedusă din cod, de confirmat prin reproducere locală."
@@ -70,8 +114,15 @@
       "id": "scheduled-scripts-posix",
       "slice": "F06",
       "title": "Scripturile Python programate cer o țintă locală POSIX",
-      "match": ["require a POSIX local target"],
-      "files": ["tests/test_job_*.py", "tests/test_h457_unattended_guards.py", "tests/test_h450_schedule_words.py", "tests/test_h015_job_operations.py"],
+      "match": [
+        "require a POSIX local target"
+      ],
+      "files": [
+        "tests/test_job_*.py",
+        "tests/test_h457_unattended_guards.py",
+        "tests/test_h450_schedule_words.py",
+        "tests/test_h015_job_operations.py"
+      ],
       "decision": "posix",
       "cause": "`agents/core/autonomy/jobs_scripts.py:83` ridică `ValueError('scheduled Python scripts currently require a POSIX local target')`; testele vecine pică apoi cu `KeyError` pe lista goală de sarcini.",
       "reason": "Produsul declară limita în clar. Niciun item nu cere scripturi programate. Testele se marchează POSIX; cele atribuite doar pe fișier se verifică individual înainte de marcare."
@@ -80,8 +131,12 @@
       "id": "file-browser-roots",
       "slice": "F07",
       "title": "Navigatorul de fișiere nu aprobă niciun folder fără `openat` + `O_NOFOLLOW`",
-      "match": ["roots\\(\\)\\[0\\]"],
-      "files": ["tests/test_g21_ops_surfaces.py"],
+      "match": [
+        "roots\\(\\)\\[0\\]"
+      ],
+      "files": [
+        "tests/test_g21_ops_surfaces.py"
+      ],
       "decision": "posix",
       "cause": "`agents/core/file_browser.py:223` pune `SUPPORTED` pe fals pe Windows, deci `roots()` întoarce listă goală și fixture-ul pică la `fb.roots()[0]`.",
       "reason": "Refuz deliberat, documentat în cod. Testele rutelor se marchează POSIX; pe Windows rămâne testul că lista e goală. Consecință pentru owner, de consemnat: panoul Files din HUD nu arată niciun folder pe Windows."
@@ -90,8 +145,12 @@
       "id": "voice-command-fixture",
       "slice": "F09",
       "title": "Testele de voce prin comandă externă (Piper, STT)",
-      "match": ["spawn_failed"],
-      "files": ["tests/test_h613_piper_command_voice.py"],
+      "match": [
+        "spawn_failed"
+      ],
+      "files": [
+        "tests/test_h613_piper_command_voice.py"
+      ],
       "decision": "reparam",
       "cause": "comanda falsă pornită de teste nu se lansează pe Windows (`[STT error: ...spawn_failed]`), iar înregistrările așteptate lipsesc.",
       "reason": "Vocea locală trebuie să meargă pe mașina ownerului. Se stabilește întâi dacă pică fixture-ul (script fără interpretor) sau lansarea din produs; se repară partea vinovată."
@@ -100,8 +159,19 @@
       "id": "install-ownership",
       "slice": "F13",
       "title": "Verificarea proprietarului instalării nu e implementată pe Windows",
-      "match": ["ownership_unchecked_windows", "Windows ACL ownership inspection is not implemented"],
-      "files": ["tests/test_venv_ownership.py", "tests/test_bootstrap_venv_real_guard.py", "tests/test_h089_service_install_and_exit78.py", "tests/test_h019_service_status.py", "tests/test_h689_install_identity.py", "tests/test_uninstall.py", "tests/test_h501_host_posture.py"],
+      "match": [
+        "ownership_unchecked_windows",
+        "Windows ACL ownership inspection is not implemented"
+      ],
+      "files": [
+        "tests/test_venv_ownership.py",
+        "tests/test_bootstrap_venv_real_guard.py",
+        "tests/test_h089_service_install_and_exit78.py",
+        "tests/test_h019_service_status.py",
+        "tests/test_h689_install_identity.py",
+        "tests/test_uninstall.py",
+        "tests/test_h501_host_posture.py"
+      ],
       "decision": "posix",
       "cause": "produsul raportează `ownership_unchecked_windows` («Windows ACL ownership inspection is not implemented»); testele așteaptă rezultatul POSIX `checked`, unități systemd sau uid-uri.",
       "reason": "Serviciul systemd și proprietarul pe uid sunt concepte POSIX. Testele lor se marchează POSIX; răspunsul explicit de pe Windows rămâne testat pe Windows."
@@ -110,7 +180,13 @@
       "id": "mode-bits",
       "slice": "F14",
       "title": "Aserțiuni pe biții de mod 0o600",
-      "match": ["& 511\\) == 384", "& 0o777", "0o600", "0o700", "S_IMODE"],
+      "match": [
+        "& 511\\) == 384",
+        "& 0o777",
+        "0o600",
+        "0o700",
+        "S_IMODE"
+      ],
       "decision": "reparam",
       "cause": "testele verifică `st_mode & 0o777 == 0o600`; pe Windows confidențialitatea e în ACL, iar `st_mode` arată mereu 0o666.",
       "reason": "Proprietatea testată (fișier privat) există pe Windows prin ACL-ul SDDL și `assert_private_file`. Aserțiunile trec pe un ajutor de test care verifică biții pe POSIX și ACL-ul pe Windows, deci testele rulează pe ambele."
@@ -120,7 +196,9 @@
       "slice": "F15",
       "title": "Pornirea hub-ului în subproces întoarce `stdout=None`",
       "match": [],
-      "files": ["tests/test_rb2_*.py"],
+      "files": [
+        "tests/test_rb2_*.py"
+      ],
       "decision": "reparam",
       "cause": "`tests/test_rb2_env_alias_boot.py::_boot` primește `out.stdout is None` de la `subprocess.run(..., text=True)`, semn că firul de citire a murit la decodare.",
       "reason": "Atribuit pe fișier; cauza exactă (codarea ieșirii copilului) se confirmă local. Se repară, pentru că refuzul la pornire pe variabile de mediu contradictorii trebuie dovedit și pe Windows."
@@ -130,7 +208,9 @@
       "slice": "F16",
       "title": "Scriptul de intrare al containerului",
       "match": [],
-      "files": ["tests/test_h573_container_user_and_disabled_service.py"],
+      "files": [
+        "tests/test_h573_container_user_and_disabled_service.py"
+      ],
       "decision": "posix",
       "cause": "testele rulează scriptul de intrare al imaginii Docker (`groupmod`, `usermod`, `chown`, `setpriv`).",
       "reason": "Scriptul rulează numai în containerul Linux. Marcat POSIX cu acest motiv."
@@ -139,7 +219,9 @@
       "id": "gpg-missing",
       "slice": "F17",
       "title": "`gpg --quick-gen-key` iese cu 2 pe runner",
-      "match": ["Command '\\['gpg'"],
+      "match": [
+        "Command '\\['gpg'"
+      ],
       "decision": "netriat",
       "cause": "fixture-ul din `tests/test_h624_update_apply.py:60` generează o cheie de test; `gpg` există pe runner, dar comanda eșuează.",
       "reason": "Din jurnal nu reiese dacă e forma căii `GNUPGHOME`, versiunea gpg din Git for Windows sau agentul. Prima sarcină a feliei e reproducerea locală."
@@ -148,8 +230,13 @@
       "id": "symlink-detection",
       "slice": "F18",
       "title": "Livrarea media tratează o cale obișnuită drept symlink",
-      "match": ["Refusal\\(reason='symlink'\\)", "'symlink' == "],
-      "files": ["tests/test_g16_channel_media_sms.py"],
+      "match": [
+        "Refusal\\(reason='symlink'\\)",
+        "'symlink' == "
+      ],
+      "files": [
+        "tests/test_g16_channel_media_sms.py"
+      ],
       "decision": "defect",
       "cause": "`agents/core/channels/media_delivery.py` întoarce `Refusal(reason='symlink')` pentru un fișier din directorul temporar al runner-ului, cel mai probabil pentru că forma scurtă 8.3 a căii (`RUNNER~1`) diferă de calea rezolvată.",
       "reason": "Probabil defect real: și calea temporară a ownerului conține un nume scurt (`ANDREI~1`), deci un fișier legitim ar fi refuzat la trimiterea pe Telegram. De confirmat local înainte de reparație."
@@ -158,7 +245,9 @@
       "id": "crlf",
       "slice": "F19",
       "title": "Sfârșituri de linie CRLF",
-      "match": ["\\\\r\\\\n"],
+      "match": [
+        "\\\\r\\\\n"
+      ],
       "decision": "reparam",
       "cause": "conținut comparat octet cu octet conține `\\r\\n` pe Windows (checkout cu autocrlf sau scriere în mod text).",
       "reason": "Se fixează sfârșitul de linie la sursă (`newline=\"\\n\"` la scriere sau `.gitattributes`), fără a relaxa comparația."
@@ -168,7 +257,9 @@
       "slice": "F20",
       "title": "Verificarea de sintaxă a completărilor de shell",
       "match": [],
-      "files": ["tests/test_cli_shell_completion.py"],
+      "files": [
+        "tests/test_cli_shell_completion.py"
+      ],
       "decision": "posix",
       "cause": "testele rulează `bash -n`, `zsh -n`, `fish -n`; pe runner `bash` este stub-ul WSL («Windows Subsystem for Linux has no installed distributions»).",
       "reason": "Verificarea cere shell-urile respective. Marcat pentru platformele unde shell-ul există; generarea scriptului rămâne testată pe Windows."
@@ -178,7 +269,9 @@
       "slice": "F21",
       "title": "Revendicarea consimțământului pentru terminal SSH",
       "match": [],
-      "files": ["tests/test_h487_*.py"],
+      "files": [
+        "tests/test_h487_*.py"
+      ],
       "decision": "netriat",
       "cause": "`tests/test_h487_consent_claim_revocation.py::_approve` primește `descriptor is None`.",
       "reason": "Atribuit pe fișier; cauza nu reiese din jurnal."
@@ -188,8 +281,13 @@
       "slice": "F22",
       "title": "Căutarea de fișiere întoarce căi cu backslash",
       "scope": "message",
-      "match": ["\\\\\\\\[a-z_]+\\.(py|txt|md)", "'x\\{y\\}\\.txt'\\] == "],
-      "files": ["tests/test_file_search.py"],
+      "match": [
+        "\\\\\\\\[a-z_]+\\.(py|txt|md)",
+        "'x\\{y\\}\\.txt'\\] == "
+      ],
+      "files": [
+        "tests/test_file_search.py"
+      ],
       "decision": "reparam",
       "cause": "`file_search` întoarce `src\\target_file.py`; testele așteaptă `src/target_file.py`.",
       "reason": "Rezultatul ajunge la model și trebuie să fie același pe orice sistem. Se normalizează în produs la forma POSIX relativă."
@@ -198,7 +296,9 @@
       "id": "tool-file-effects",
       "slice": "F23",
       "title": "`enqueue_failed` la unelte de fișier, fără urma SQLite",
-      "match": ["'reason': 'enqueue_failed'"],
+      "match": [
+        "'reason': 'enqueue_failed'"
+      ],
       "decision": "netriat",
       "cause": "același simptom ca la `sqlite-int64`, dar fără traceback-ul de overflow în secțiunea testului.",
       "reason": "Se reevaluează după F12; foarte probabil dispare odată cu ea."

@@ -16,6 +16,7 @@ from agents.core.environments.local_transport import LocalHostTransport
 from agents.core.environments.ssh_transport import SshHost, SshTransport
 from agents.core.file_checkpoint_history import FileCheckpointHistory
 from agents.core.kernel import Decision, Verdict
+from tests.platform_marks import checkpoint_history_posix
 from tests.test_h277_smart_terminal_integration import runtime, use_real_kernel  # noqa: F401
 
 
@@ -182,6 +183,7 @@ async def test_restrictive_kernel_wins_before_host_transport(
     assert spawns == []
 
 
+@checkpoint_history_posix
 async def test_checkpoint_capture_revocation_precedes_one_use_local_gate(
     runtime, monkeypatch, tmp_path,
 ):
