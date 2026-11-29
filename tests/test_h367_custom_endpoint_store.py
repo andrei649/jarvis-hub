@@ -19,7 +19,7 @@ def test_builtin_router_requires_both_choices_empty_without_signed_leases(store,
     from agents.core.llm.provider_selection import SelectionInvalid
     from agents.core.llm.providers import selection_gates
 
-    monkeypatch.setattr(selection_gates, "fcntl", None)
+    monkeypatch.setattr(selection_gates, "LEASES_SUPPORTED", False)
     assert custom.read_router_choice().active_key is None
     with pytest.raises(selection_gates.SelectionUnavailable):
         custom.read_choice()

@@ -28,14 +28,14 @@
     {
       "id": "selection-leases",
       "slice": "F08",
-      "title": "Selecția semnată de model cere `fcntl.flock`",
+      "title": "Selecția semnată și magazia de furnizori cer primitive POSIX",
       "match": [
         "signed selection requires safe file leases",
         "secure provider store root is unavailable"
       ],
       "decision": "defect",
-      "cause": "`agents/core/llm/providers/selection_gates.py::_acquire` ridică `_Unsupported` fără `fcntl`, `O_NOFOLLOW`, `O_DIRECTORY`, `O_NONBLOCK`. `custom_endpoint_service.create` trece prin `exclusive(..., signed=True)`.",
-      "reason": "Atinge itemul 1 pe mașina ownerului: un endpoint propriu nu se poate crea pe Windows. Are nevoie de o implementare de lease pentru Windows, nu de marcarea testelor."
+      "cause": "Două straturi. (1) `agents/core/llm/providers/selection_gates.py::_acquire` cerea `fcntl.flock`; reparat în F08 cu un lease `LockFileEx` (`selection_lease_windows.py`). (2) `agents/core/llm/providers/packages.py`: `_secure_root`, trei blocări `flock`, două `fsync` de director și `_snapshot` cu `dir_fd` refuză cu `secure provider store root is unavailable`; rămâne pentru F08b.",
+      "reason": "Atinge itemul 1 pe mașina ownerului: un endpoint propriu nu se poate crea pe Windows. După F08 testele clasei nu mai pică la lease, dar 44 se opresc la stratul al doilea, deci itemul 1 nu e deblocat încă. În plus, pe un folder de date pe care îl pot scrie și alte conturi (un checkout sub `C:\\dev`) selecția semnată refuză corect și după F08b; ownerul trebuie să țină datele într-un folder privat."
     },
     {
       "id": "mem-trim-glibc",

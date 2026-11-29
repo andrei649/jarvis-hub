@@ -23,3 +23,19 @@ def assert_private_file(path: str | Path) -> None:
     assert owner == current and protected
     assert any(sid in owner_sids and kind == "allow" for sid, kind in aces)
     assert all(sid in trusted and kind == "allow" for sid, kind in aces)
+
+
+def let_other_accounts_write(path: str | Path) -> None:
+    """Windows only: add an entry for Everyone, the counterpart of a group-writable mode.
+
+    POSIX tests set the mode themselves; chmod changes no access list on Windows, so a test
+    of "not private" needs this to mean anything there.
+    """
+    if os.name != "nt":
+        return
+    import shutil
+    import subprocess
+
+    done = subprocess.run([shutil.which("icacls") or "icacls", str(path), "/grant", "*S-1-1-0:(M)"],
+                          capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr

@@ -353,7 +353,7 @@ def test_selection_lock_rejects_symlink_root_and_unsupported_signed_host(store, 
         selection_gates.acquire_shared(store)
     lock.unlink()
     revision = provider_selection.current_revision(store)
-    monkeypatch.setattr(selection_gates, "fcntl", None)
+    monkeypatch.setattr(selection_gates, "LEASES_SUPPORTED", False)
     with pytest.raises(selection_gates.SelectionUnavailable):
         selection_gates.acquire_shared(store)
     with pytest.raises(selection_gates.SelectionUnavailable):

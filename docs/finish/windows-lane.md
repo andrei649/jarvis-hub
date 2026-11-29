@@ -105,11 +105,11 @@ Fișiere: `test_g17_hooks.py` (39), `test_action_auth_matrix.py` (3), `test_cli_
 
 ## selection-leases
 
-**Selecția semnată de model cere `fcntl.flock`** — 58 teste în 9 fișiere.
+**Selecția semnată și magazia de furnizori cer primitive POSIX** — 58 teste în 9 fișiere.
 
-Cauza: `agents/core/llm/providers/selection_gates.py::_acquire` ridică `_Unsupported` fără `fcntl`, `O_NOFOLLOW`, `O_DIRECTORY`, `O_NONBLOCK`. `custom_endpoint_service.create` trece prin `exclusive(..., signed=True)`.
+Cauza: Două straturi. (1) `agents/core/llm/providers/selection_gates.py::_acquire` cerea `fcntl.flock`; reparat în F08 cu un lease `LockFileEx` (`selection_lease_windows.py`). (2) `agents/core/llm/providers/packages.py`: `_secure_root`, trei blocări `flock`, două `fsync` de director și `_snapshot` cu `dir_fd` refuză cu `secure provider store root is unavailable`; rămâne pentru F08b.
 
-Decizie: **defect real de produs**. Atinge itemul 1 pe mașina ownerului: un endpoint propriu nu se poate crea pe Windows. Are nevoie de o implementare de lease pentru Windows, nu de marcarea testelor.
+Decizie: **defect real de produs**. Atinge itemul 1 pe mașina ownerului: un endpoint propriu nu se poate crea pe Windows. După F08 testele clasei nu mai pică la lease, dar 44 se opresc la stratul al doilea, deci itemul 1 nu e deblocat încă. În plus, pe un folder de date pe care îl pot scrie și alte conturi (un checkout sub `C:\dev`) selecția semnată refuză corect și după F08b; ownerul trebuie să țină datele într-un folder privat.
 
 Fișiere: `test_h367_custom_endpoint_service.py` (23), `test_h367_custom_endpoint_runtime.py` (16), `test_h367_custom_endpoint_store.py` (8), `test_action_auth_matrix.py` (3), `test_h367_custom_endpoint_credentials.py` (2), `test_h686_status_metrics.py` (2), `test_subagent_request_overrides.py` (2), `test_job_model_pins.py` (1), `test_selection_gate_private_root.py` (1)
 
