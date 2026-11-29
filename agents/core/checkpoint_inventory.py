@@ -34,6 +34,15 @@ MAX_RETENTION_BYTES = 1 << 40
 MAX_GC_CANDIDATES = 500
 
 
+def stored_file_ids(dev: int, ino: int) -> tuple:
+    """File ids as a checkpoint index can hold them.
+
+    Windows ids can exceed SQLite's signed 64-bit INTEGER, so those are hex text; ids that
+    fit stay the integers they always were. The kanban child store uses the same rule.
+    """
+    return tuple(n if n < (1 << 63) else hex(n) for n in (dev, ino))
+
+
 class CheckpointInventory:
     """Owner-only, bounded metadata views of one scoped SnapshotStore."""
 
@@ -62,7 +71,7 @@ class CheckpointInventory:
                 or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in project)):
             raise ValueError("invalid_project")
 
-    def _root_state(self, root: str, dev: int, ino: int) -> str:
+    def _root_state(self, root: str, dev: int | str, ino: int | str) -> str:
         # Exact lexical root matching is intentional: never resolve or probe a
         # stored path outside the owner's configured scope.
         if root not in {str(item) for item in self.scope.roots}:
@@ -71,7 +80,7 @@ class CheckpointInventory:
             info = os.stat(root, follow_symlinks=False)
         except OSError:
             return "unreachable"
-        if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != (dev, ino):
+        if not stat.S_ISDIR(info.st_mode) or stored_file_ids(info.st_dev, info.st_ino) != (dev, ino):
             return "changed"
         return "live"
 

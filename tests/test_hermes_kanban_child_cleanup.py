@@ -47,7 +47,7 @@ def add_child_approval(conn, task_id, run_id, path, state):
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
             "child", task_id, "synthetic", 41, "parent-enqueue", run_id, "jarvis",
             "kanban::synthetic", json.dumps({"spec": {"path": str(path)}}), str(path),
-            info.st_dev, info.st_ino, "{}", "synthetic-sha", "{}", state,
+            *child_store._stored_ids(info.st_dev, info.st_ino), "{}", "synthetic-sha", "{}", state,
             73, "child-enqueue", 1, 1,
         ))
 
