@@ -241,8 +241,13 @@ def build(root: Path = REPO) -> dict:
         entries[preferred] = {"aliases": [deprecated], "namespace": "hub", "type": kind,
                               "default": default, "default_varies": bool(info and info["varies"]),
                               **doc}
+    hub_family_prefixes = tuple(
+        prefix + family
+        for prefix in (env_config.PREFERRED_PREFIX, env_config.DEPRECATED_PREFIX)
+        for family in env_config.HUB_ENV_FAMILIES
+    )
     for name in sorted(example):
-        if _HUB.match(name):
+        if name in entries or env_config.other_spelling(name) is not None or name.startswith(hub_family_prefixes):
             continue                         # a hub name: listed above under its preferred spelling
         doc = dict(example[name], doc=".env.example")
         secret = env_provenance.masked(name)          # the same name test the env views mask by
@@ -270,7 +275,7 @@ def main(argv=None) -> int:
             print(f"{OUT.relative_to(REPO)} is stale: run python scripts/gen_env_registry.py", file=sys.stderr)
             return 1
         return 0
-    OUT.write_text(text, encoding="utf-8")
+    OUT.write_text(text, encoding="utf-8", newline="\n")
     print(f"wrote {OUT.relative_to(REPO)} ({len(json.loads(text)['entries'])} variables)")
     return 0
 

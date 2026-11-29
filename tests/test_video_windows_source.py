@@ -61,12 +61,18 @@ def test_an_unsupported_platform_still_refuses_before_any_filesystem_probe(monke
     scope.root_for.assert_not_called()
 
 
-def test_the_native_windows_reader_asks_the_scope_and_refuses_what_it_does_not_own(windows_host):
+def test_the_native_windows_reader_asks_the_scope_and_refuses_what_it_does_not_own(windows_host, monkeypatch):
     scope = SimpleNamespace(root_for=Mock(return_value=None))
 
     with pytest.raises(video.VideoPolicyRefused, match="left the workspace"):
         video._read_scoped(Path("movie.mp4"), scope)
     scope.root_for.assert_called_once_with(Path("movie.mp4"))
+
+    monkeypatch.setenv("JARVIS_VIDEO_AUTO_PROXY", "1")
+    monkeypatch.setattr(video.shutil, "which", lambda name: "ffmpeg" if name == "ffmpeg" else None)
+    assert video._auto_proxy_enabled() is True
+    with pytest.raises(video.VideoPolicyRefused, match="left the workspace"):
+        video._scoped_sha256(Path("movie.mp4"), scope)
 
 
 def test_http_video_keeps_its_remote_classification(windows_host):

@@ -10,12 +10,16 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
+import subprocess  # nosec B404 - fixed ffmpeg/ffprobe argv only, shell=False
+import tempfile
 from pathlib import Path
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
 import httpx
 
+from .env_config import env_flag
 from .file_tools import FileScope, FileScopeError
 from .http_client import PluginHTTPClient, PluginTimeouts
 from .llm.data_handling import authorize_role_target
@@ -46,6 +50,10 @@ from .tool_rpc import ToolRPCValidationError
 
 # A 37.5 MiB binary becomes at most 50 MiB in the native base64 payload.
 MAX_VIDEO_BYTES = 37_500_000
+MAX_PROXY_SOURCE_BYTES = 2 * 1024 * 1024 * 1024
+GEMINI_SAFE_VIDEO_BYTES = 13_500_000
+PROXY_TARGET_BYTES = 12_000_000
+MAX_OLLAMA_FRAMES = 6
 MAX_URL_CHARS = 2048
 MAX_QUESTION_CHARS = 4000
 MAX_ANSWER_CHARS = 16_000
@@ -165,8 +173,16 @@ def _open_scoped_windows(path: Path) -> int:
         raise
 
 
-def _read_scoped(path: Path, scope: FileScope) -> bytes:
-    """Open the source without following a link on the way, then bound the read."""
+def _auto_proxy_enabled() -> bool:
+    return env_flag("JARVIS_VIDEO_AUTO_PROXY", False) and shutil.which("ffmpeg") is not None
+
+
+def _scrubbed_media_env() -> dict[str, str]:
+    keep = {"SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH", "HOME", "USERPROFILE", "LOCALAPPDATA"}
+    return {k: v for k, v in os.environ.items() if k.upper() in keep}
+
+
+def _open_scoped_descriptor(path: Path, scope: FileScope) -> int:
     if os.name not in {"posix", "nt"}:
         raise VideoPolicyRefused("scoped video reads are unavailable on this platform")
     root = scope.root_for(path)
@@ -175,7 +191,12 @@ def _read_scoped(path: Path, scope: FileScope) -> bytes:
     relative = path.relative_to(root)
     if not relative.parts:
         raise VideoPolicyRefused("video source must be a regular file")
-    child = _open_scoped_windows(path) if os.name == "nt" else _open_scoped_posix(root, relative)
+    return _open_scoped_windows(path) if os.name == "nt" else _open_scoped_posix(root, relative)
+
+
+def _read_scoped(path: Path, scope: FileScope) -> bytes:
+    """Open the source without following a link on the way, then bound the read."""
+    child = _open_scoped_descriptor(path, scope)
     with os.fdopen(child, "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_VIDEO_BYTES:
@@ -184,6 +205,150 @@ def _read_scoped(path: Path, scope: FileScope) -> bytes:
     if not data or len(data) > MAX_VIDEO_BYTES:
         raise VideoPolicyRefused("video source is empty or too large")
     return data
+
+
+def _scoped_sha256(path: Path, scope: FileScope, *, stat_cache: dict | None = None) -> str:
+    """Digest a scoped regular file, allowing up to 2 GiB when local ffmpeg auto-proxy is enabled."""
+    if not _auto_proxy_enabled():
+        return hashlib.sha256(_read_scoped(path, scope)).hexdigest()
+    child = _open_scoped_descriptor(path, scope)
+    with os.fdopen(child, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size <= 0 or info.st_size > MAX_PROXY_SOURCE_BYTES:
+            raise VideoPolicyRefused("video source must be a bounded regular file")
+        if info.st_size <= MAX_VIDEO_BYTES:
+            data = stream.read(MAX_VIDEO_BYTES + 1)
+            if not data or len(data) > MAX_VIDEO_BYTES:
+                raise VideoPolicyRefused("video source is empty or too large")
+            return hashlib.sha256(data).hexdigest()
+        sig = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+        if stat_cache is not None and stat_cache.get("sig") == sig:
+            return stat_cache["sha256"]
+        hasher = hashlib.sha256()
+        total = 0
+        while True:
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_PROXY_SOURCE_BYTES:
+                raise VideoPolicyRefused("video source is empty or too large")
+            hasher.update(chunk)
+        if total <= 0:
+            raise VideoPolicyRefused("video source is empty or too large")
+        digest = hasher.hexdigest()
+        if stat_cache is not None:
+            stat_cache["sig"] = sig
+            stat_cache["sha256"] = digest
+        return digest
+
+
+def _prepare_scoped_video(path: Path, scope: FileScope, mime: str, *, inline_cap: int) -> tuple[bytes, str, str, dict]:
+    """Read raw video bytes when within inline_cap, else transcode a bounded MP4 proxy via ffmpeg."""
+    if not _auto_proxy_enabled():
+        raw = _read_scoped(path, scope)
+        return raw, hashlib.sha256(raw).hexdigest(), mime, {}
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raw = _read_scoped(path, scope)
+        return raw, hashlib.sha256(raw).hexdigest(), mime, {}
+    child = _open_scoped_descriptor(path, scope)
+    with os.fdopen(child, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size <= 0 or info.st_size > MAX_PROXY_SOURCE_BYTES:
+            raise VideoPolicyRefused("video source must be a bounded regular file")
+        if info.st_size <= inline_cap:
+            raw = stream.read(inline_cap + 1)
+            if not raw or len(raw) > inline_cap:
+                raise VideoPolicyRefused("video source is empty or too large")
+            return raw, hashlib.sha256(raw).hexdigest(), mime, {}
+        sig = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+        with tempfile.TemporaryDirectory(prefix="nerva-video-proxy-") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            src_copy = tmp_root / ("source" + (path.suffix.lower() or ".mp4"))
+            proxy_out = tmp_root / "proxy.mp4"
+            hasher = hashlib.sha256()
+            total = 0
+            with src_copy.open("wb") as out_fh:
+                while True:
+                    chunk = stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_PROXY_SOURCE_BYTES:
+                        raise VideoPolicyRefused("video source is empty or too large")
+                    hasher.update(chunk)
+                    out_fh.write(chunk)
+            if total <= 0:
+                raise VideoPolicyRefused("video source is empty or too large")
+            digest = hasher.hexdigest()
+            target = min(PROXY_TARGET_BYTES, inline_cap)
+            env = _scrubbed_media_env()
+            for vf, crf, audio_args in (
+                ("scale='min(720,iw)':-2,fps=2", "32", ["-c:a", "aac", "-ac", "1", "-b:a", "32k"]),
+                ("scale='min(480,iw)':-2,fps=1", "36", ["-an"]),
+            ):
+                cmd = [
+                    ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(src_copy),
+                    "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", crf,
+                    "-pix_fmt", "yuv420p", *audio_args, "-fs", str(target - 65_536),
+                    "-movflags", "+faststart", str(proxy_out),
+                ]
+                run = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,  # nosec B603
+                                     shell=False, timeout=120, check=False, env=env)
+                if run.returncode == 0 and proxy_out.is_file():
+                    proxy_bytes = proxy_out.read_bytes()
+                    if 0 < len(proxy_bytes) <= inline_cap:
+                        return proxy_bytes, digest, "video/mp4", {"sig": sig, "sha256": digest}
+            raise VideoPolicyRefused("video auto-proxy transcode failed")
+
+
+def _ollama_frame_messages(prompt: str, data_url: str) -> list[dict] | None:
+    """Sample bounded JPEG frames when sending to a local Ollama (:11434) OpenAI-compatible endpoint."""
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        return None
+    _, marker, encoded = data_url.partition(";base64,")
+    if not marker or not encoded:
+        return None
+    raw = base64.b64decode(encoded)
+    env = _scrubbed_media_env()
+    with tempfile.TemporaryDirectory(prefix="nerva-video-frames-") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        clip = tmp_root / "clip.mp4"
+        clip.write_bytes(raw)
+        fps_expr = "fps=1"
+        ffprobe = shutil.which("ffprobe")
+        if ffprobe is not None:
+            probe = subprocess.run(  # nosec B603
+                [ffprobe, "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=noprint_wrappers=1:nokey=1", str(clip)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                shell=False, timeout=15, check=False, env=env,
+            )
+            try:
+                dur = float((probe.stdout or "").strip())
+                if dur > 0:
+                    rate = min(2.0, max(0.05, MAX_OLLAMA_FRAMES / max(dur, 1.0)))
+                    fps_expr = f"fps={rate:.4f}"
+            except ValueError:
+                pass
+        pattern = str(tmp_root / "frame_%02d.jpg")
+        run = subprocess.run(  # nosec B603
+            [ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(clip),
+             "-vf", f"{fps_expr},scale='min(720,iw)':-2", "-frames:v", str(MAX_OLLAMA_FRAMES),
+             "-q:v", "5", pattern],
+            stdin=subprocess.DEVNULL, capture_output=True, shell=False, timeout=60, check=False, env=env,
+        )
+        frames = sorted(tmp_root.glob("frame_*.jpg"))
+        if run.returncode != 0 or not frames:
+            return None
+        parts: list[dict] = [{"type": "text", "text": prompt}]
+        for idx, frame_path in enumerate(frames[:MAX_OLLAMA_FRAMES], 1):
+            b64 = base64.b64encode(frame_path.read_bytes()).decode("ascii")
+            parts.append({"type": "text", "text": f"[Video frame {idx}/{len(frames)}]"})
+            parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+        return parts
 
 
 class VideoHTTPClient(PluginHTTPClient):
@@ -273,7 +438,7 @@ class VideoAnalysisTool:
                 "allow_remote": args.get("allow_remote", False),
                 "confirm_expensive": args.get("confirm_expensive", False)}
 
-    def _binding(self, args, *, source_data=None, actor="", retry_policy=None):
+    def _binding(self, args, *, source_data=None, source_sha256=None, stat_cache=None, actor="", retry_policy=None):
         retry_count, empty_count = (retry_policy if retry_policy is not None else
                                     (resolve_video_retry_count(), resolve_video_empty_retry_count()))
         scope = FileScope.from_env()
@@ -292,8 +457,13 @@ class VideoAnalysisTool:
                                 actor=actor)
         source_key = args["video_url"]
         if kind == "file":
-            data = _read_scoped(source, scope) if source_data is None else source_data
-            source_key = [str(source), hashlib.sha256(data).hexdigest()]
+            if source_sha256 is not None:
+                digest = source_sha256
+            elif source_data is not None:
+                digest = hashlib.sha256(source_data).hexdigest()
+            else:
+                digest = _scoped_sha256(source, scope, stat_cache=stat_cache)
+            source_key = [str(source), digest]
         material = {**args, "video_url": source_key}
         if retry_count:
             material = {**material, "_internal_video_retry_policy": "primary-once:v1"}
@@ -389,9 +559,16 @@ class VideoAnalysisTool:
 
     async def _attempt(self, identity, prompt, data_url, check):
         """Send once on one frozen lane; close before returning or selecting another."""
-        body = gemini_video_body(prompt, data_url) if identity.provider == "gemini" else {"model": identity.model, "messages": [{"role": "user", "content": [
-            {"type": "text", "text": prompt}, {"type": "video_url", "video_url": {"url": data_url}},
-        ]}], "stream": False}
+        if identity.provider == "gemini":
+            body = gemini_video_body(prompt, data_url)
+        else:
+            content = None
+            if (_auto_proxy_enabled() and identity.provider == "openai-compatible"
+                    and identity.local and urlsplit(identity.request_url).port == 11434):
+                content = await asyncio.to_thread(_ollama_frame_messages, prompt, data_url)
+            if content is None:
+                content = [{"type": "text", "text": prompt}, {"type": "video_url", "video_url": {"url": data_url}}]
+            body = {"model": identity.model, "messages": [{"role": "user", "content": content}], "stream": False}
         if identity.provider == "openrouter":
             body["provider"] = json.loads(identity.provider_block)
         physical_send = False
@@ -475,6 +652,8 @@ class VideoAnalysisTool:
         except Exception:
             return {"ok": False, "reason": "video_analysis_refused"}
 
+        stat_cache: dict = {}
+
         def check():
             try:
                 if loop.time() >= deadline:
@@ -486,7 +665,7 @@ class VideoAnalysisTool:
                     raise VideoPolicyRefused("video approval was revoked")
                 if self.kernel_check(args, task):
                     raise VideoPolicyRefused("video kernel denied the action")
-                cls, current, retry_policy = self._binding(args, actor=task.agent)
+                cls, current, retry_policy = self._binding(args, stat_cache=stat_cache, actor=task.agent)
                 if cls != task.payload.get("class"):
                     raise VideoPolicyRefused("video source or role changed after approval")
                 if loop.time() >= deadline:
@@ -503,8 +682,14 @@ class VideoAnalysisTool:
                 scope = FileScope.from_env()
                 kind, source, mime = _source(args["video_url"], scope)
                 if kind == "file":
-                    data = _read_scoped(source, scope)
-                    actual_class, _, _ = self._binding(args, source_data=data, actor=task.agent)
+                    inline_cap = (GEMINI_SAFE_VIDEO_BYTES
+                                  if any(identity.provider == "gemini" for identity in identities)
+                                  else MAX_VIDEO_BYTES)
+                    data, actual_sha, mime, cached = await asyncio.to_thread(
+                        _prepare_scoped_video, source, scope, mime, inline_cap=inline_cap)
+                    if cached:
+                        stat_cache.update(cached)
+                    actual_class, _, _ = self._binding(args, source_sha256=actual_sha, actor=task.agent)
                     if actual_class != task.payload.get("class"):
                         raise VideoPolicyRefused("video bytes changed after approval")
                 else:
