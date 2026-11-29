@@ -32,9 +32,9 @@
 | routers | 115 | 34,900 | 877 | _deps.py(101), _component.py(19), __init__.py(7) |
 | llm | 101 | 30,935 | 0 | __init__.py(41), data_handling.py(36), __init__.py(35) |
 | kanban | 48 | 21,922 | 46 | kanban_db.py(27), __init__.py(27), context.py(26) |
-| scripts | 51 | 19,720 | 0 | doctor.py(2), nerva_import.py(1), status_sync.py(1) |
+| scripts | 51 | 19,788 | 0 | doctor.py(2), nerva_import.py(1), status_sync.py(1) |
 | skills | 29 | 18,537 | 0 | __init__.py(29), loader.py(19), switches.py(13) |
-| orchestration | 18 | 18,331 | 0 | env_config.py(184), app_state.py(95), orchestrator.py(27) |
+| orchestration | 18 | 18,331 | 0 | env_config.py(185), app_state.py(95), orchestrator.py(27) |
 | cli | 26 | 15,672 | 0 | nerva.py(9), client.py(7), chat_prompts.py(3) |
 | channels | 47 | 14,149 | 0 | outbound_safety.py(19), outbound.py(9), __init__.py(9) |
 | observability | 29 | 13,589 | 0 | capability_registry.py(8), egress_monitor.py(6), tool_events.py(6) |
@@ -55,8 +55,8 @@
 | entry | 4 | 4,017 | 13 | __init__.py(16), web.py(6), serve.py(0) |
 | ambient | 12 | 3,785 | 0 | contracts.py(9), policy.py(8), store.py(6) |
 | learning | 8 | 3,281 | 0 | memory_proposals.py(7), core_block.py(4), review_policy.py(3) |
+| media | 7 | 2,967 | 0 | image_generation_runtime.py(5), cloud_image_runtime.py(3), image_generation_view.py(2) |
 | media_backends | 14 | 2,805 | 0 | comfyui.py(13), fal_image.py(5), krea_image.py(4) |
-| media | 7 | 2,782 | 0 | image_generation_runtime.py(5), cloud_image_runtime.py(3), image_generation_view.py(2) |
 | blender-office | 7 | 2,559 | 0 | local_docs.py(5), document_formats.py(2), office_export.py(2) |
 | cognition | 14 | 2,548 | 7 | memory.py(8), honesty.py(3), personality_presets.py(2) |
 | desktop | 7 | 2,462 | 0 | desktop_operator.py(4), screen_grounding.py(3), desktop_host.py(2) |
@@ -80,7 +80,7 @@
 
 ## 4. Top 22 Load-Bearing Modules (by Reverse Imports)
 - agents/core/paths.py (225L, by:202) sym:is_frozen,app_root,user_home tst:test_day_report.py
-- agents/core/env_config.py (467L, by:184) sym:truthy,is_recognized_bool,is_hub_name tst:test_g1_managed_review.py
+- agents/core/env_config.py (467L, by:185) sym:truthy,is_recognized_bool,is_hub_name tst:test_g1_managed_review.py
 - agents/core/web_helpers.py (174L, by:101) sym:read_bounded_body,nocache_json,error_json tst:test_error_json_sanitizer.py
 - agents/core/routers/_deps.py (57L, by:101) sym:user_guard,admin_guard,direct_local_owner tst:test_agent_opinions.py
 - agents/core/app_state.py (67L, by:95) sym:get_orch,get_gateway,dev_mode tst:test_env039_dotenv_token_load.py

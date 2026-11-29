@@ -1892,13 +1892,13 @@
 - schema_normalize.py (611L) by:2 sym:normalize_mcp_input_schema:323
 - server.py (721L) by:4 sym:VerifiedMCPIdentity:63 caps:MAX_STDIO_LINE_BYTES=4194304
 - write_quota.py (126L) by:2 sym:WriteQuota:39
-### Domain: media (7 modules, 2,782 LOC)
+### Domain: media (7 modules, 2,967 LOC)
 - cloud_image_runtime.py (1452L) by:3 sym:matches:130
 - image_gen.py (55L) by:1 sym:ImageGenOrchestrator:23
 - image_generation_runtime.py (362L) by:5 sym:is_image_task:80
 - image_generation_view.py (116L) by:2 sym:ImageArtifactView:23
 - image_tool_dispatcher.py (183L) by:1 sym:ImageToolDispatcher:57
-- video_analysis.py (579L) by:1 sym:is_video_task:93 caps:MAX_ANSWER_CHARS=16000,MAX_MODEL_RESPONSE_BYTES=512000
+- video_analysis.py (764L) by:1 sym:is_video_task:101 caps:MAX_ANSWER_CHARS=16000,MAX_MODEL_RESPONSE_BYTES=512000
 - video_prompt.py (35L) sym:build_video_prompt:19
 ### Domain: media_backends [agents/core/media_backends/*] (14 modules, 2,805 LOC)
 - __init__.py (1L) by:3
@@ -2006,7 +2006,7 @@
 - config_preview.py (61L) by:1 sym:validate_prompt:20
 - config_read_errors.py (82L) by:3 sym:report_unreadable:73
 - config_resolve.py (232L) by:1 sym:explain_setting:57
-- env_config.py (467L) by:184 sym:truthy:74
+- env_config.py (467L) by:185 sym:truthy:74
 - operator_router.py (461L) by:3 sym:OperatorRoute:20
 - orchestrator.py (7797L) by:27 sym:is_failed_turn_reply:139 caps:DEFAULT_AGENT_TIMEOUT=120.0,DEFAULT_REASONING_TIMEOUT=600.0
 - orchestrator_bindings.py (119L) by:7 sym:ExternalOrchestratorBindings:74
@@ -2166,7 +2166,7 @@
 - workspace_reports.py (135L) by:1 sym:list_reports:46
 - workspace_ui.py (225L) by:1 sym:bootstrap_script:80
 - wyoming.py (58L) by:1 sym:wyoming_status:30
-### Domain: scripts (51 modules, 19,720 LOC)
+### Domain: scripts (51 modules, 19,788 LOC)
 - scripts/ai_graph.py (1076L) sym:build_graph:243
 - scripts/backlog.py (650L) sym:TableWorkItem:94 caps:DEFAULT_LIMIT=100,MAX_TABLE_LIMIT=500
 - scripts/bench_nerva_differentiators.py (1437L) sym:suite_spec_digest:107
@@ -2182,9 +2182,9 @@
 - scripts/development_preflight.py (246L) sym:locked_versions_match:72
 - scripts/doctor.py (1269L) by:2 sym:Check:177
 - scripts/export_partner_feedback.py (370L) sym:sanitize_environment:66
-- scripts/finish.py (445L) sym:FinishError:48
+- scripts/finish.py (508L) sym:FinishError:49
 - scripts/gen_api_sweep.py (362L) sym:group_of:127
-- scripts/gen_env_registry.py (279L) sym:build:210
+- scripts/gen_env_registry.py (284L) sym:build:210
 - scripts/gen_hermes_catalog_docs.py (208L) sym:build_documents:119
 - scripts/gen_package_manifests.py (320L) sym:ManifestError:71
 - scripts/gen_sbom.py (98L) sym:parse_requirements:21
