@@ -51,6 +51,7 @@ testele rulează din nou în ziua în care produsul suportă platforma.
 |---|---|---:|---|---|
 | `checkpoint_history_posix` | `checkpoint-posix` | 189 | istoricul de checkpoint-uri blochează prin descriptori de director `O_DIRECTORY`; pe Windows produsul refuză deliberat (`HISTORY_SUPPORTED`) | `tests/test_h011_file_checkpoint_history.py` forțează steagul pe fals și verifică refuzul pe orice platformă; `tests/test_file_mutation_receipts.py` acoperă ramura fără istoric |
 | `scheduled_scripts_posix` | `scheduled-scripts-posix` | 73 | sursa scriptului se citește prin descriptori de director fără urmărirea legăturilor și rulează pe șina de terminal POSIX; pe Windows produsul refuză (`SCRIPTS_SUPPORTED`) | `tests/test_job_scripts.py::test_an_unsupported_platform_refuses_before_the_source_is_opened` forțează steagul pe fals și verifică refuzul pe orice platformă |
+| `file_browser_posix` | `file-browser-roots` | 66 | navigatorul parcurge folderul aprobat cu `openat` și `O_NOFOLLOW`; pe Windows nu aprobă niciun folder (`file_browser.SUPPORTED`) | `tests/test_g21_ops_surfaces.py::test_an_unsupported_platform_approves_no_folder_and_probes_nothing` forțează steagul pe fals și verifică lista goală pe orice platformă |
 
 ## video-posix
 
@@ -86,9 +87,9 @@ Fișiere: `test_job_scripts.py` (37), `test_job_monitor.py` (17), `test_job_gate
 
 **Navigatorul de fișiere nu aprobă niciun folder fără `openat` + `O_NOFOLLOW`** — 65 teste în 1 fișiere.
 
-Cauza: `agents/core/file_browser.py:223` pune `SUPPORTED` pe fals pe Windows, deci `roots()` întoarce listă goală și fixture-ul pică la `fb.roots()[0]`.
+Cauza: `agents/core/file_browser.py` pune `SUPPORTED` pe fals pe Windows, deci `roots()` întoarce listă goală și fixture-ul testelor pică la `fb.roots()[0]`.
 
-Decizie: **test legitim doar pe POSIX (marcat explicit, cu motiv)**. Refuz deliberat, documentat în cod. Testele rutelor se marchează POSIX; pe Windows rămâne testul că lista e goală. Consecință pentru owner, de consemnat: panoul Files din HUD nu arată niciun folder pe Windows.
+Decizie: **test legitim doar pe POSIX (marcat explicit, cu motiv)**. Refuz deliberat, documentat în cod. Niciun item din linia de sosire nu cere navigatorul de fișiere. Verificat local pe Windows la 2026-11-29: toate cele 65 de eșecuri atribuite clasei în CI (job 141272447897) se reproduc și fiecare citește steagul `SUPPORTED`; un al 66-lea test al aceluiași fișier pică identic în CI și local și e marcat și el. Niciun test care trecea pe Windows nu e sărit. Consecință pentru owner: panoul Files din HUD nu arată niciun folder pe Windows.
 
 Fișiere: `test_g21_ops_surfaces.py` (65)
 
