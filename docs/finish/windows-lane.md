@@ -3,7 +3,7 @@
 > Generat de `python scripts/finish.py lane --log <jurnal> --write`. Nu edita de mână:
 > clasele, deciziile și motivele se schimbă în `windows-lane.rules.json`, apoi se regenerează.
 
-Sursa: rularea [46192596148](https://github.com/andrei649/jarvis-hub/actions/runs/46192596148), jobul 141126565155, pe `947ce335` (2026-11-28). **1187 eșecuri în 152 fișiere, 22 clase.**
+Sursa: rularea [46192596148](https://github.com/andrei649/jarvis-hub/actions/runs/46192596148), jobul 141126565155, pe `947ce335` (2026-11-28), dinaintea marcajelor din F03. **1187 eșecuri în 152 fișiere, 22 clase.**
 
 O clasă primește una din trei decizii: **reparăm** codul ca să meargă pe Windows, testul e
 legitim **doar pe POSIX** (marcat explicit pe platformă, cu motivul scris aici), sau e
@@ -12,7 +12,7 @@ clasei; „fișier” înseamnă atribuire după fișierul de test, mai slabă, 
 
 | Clasă | Teste | Fișiere | Din care atribuite pe fișier | Decizie | Felie |
 |---|---:|---:|---:|---|---|
-| [`checkpoint-posix`](#checkpoint-posix) | 198 | 21 | 84 | test legitim doar pe POSIX (marcat explicit, cu motiv) | F03 |
+| [`checkpoint-posix`](#checkpoint-posix) | 189 | 17 | 79 | test legitim doar pe POSIX (marcat explicit, cu motiv) | F03 |
 | [`video-posix`](#video-posix) | 185 | 11 | 0 | reparăm codul ca să meargă pe Windows | F04 |
 | [`extension-sandbox`](#extension-sandbox) | 89 | 14 | 12 | reparăm codul ca să meargă pe Windows | F05 |
 | [`scheduled-scripts-posix`](#scheduled-scripts-posix) | 73 | 9 | 69 | test legitim doar pe POSIX (marcat explicit, cu motiv) | F06 |
@@ -24,7 +24,7 @@ clasei; „fișier” înseamnă atribuire după fișierul de test, mai slabă, 
 | [`sqlite-int64`](#sqlite-int64) | 52 | 9 | 0 | defect real de produs | F12 |
 | [`install-ownership`](#install-ownership) | 32 | 7 | 31 | test legitim doar pe POSIX (marcat explicit, cu motiv) | F13 |
 | [`subprocess-decode`](#subprocess-decode) | 28 | 4 | 28 | reparăm codul ca să meargă pe Windows | F15 |
-| [`mode-bits`](#mode-bits) | 26 | 11 | 0 | reparăm codul ca să meargă pe Windows | F14 |
+| [`mode-bits`](#mode-bits) | 27 | 12 | 0 | reparăm codul ca să meargă pe Windows | F14 |
 | [`container-entrypoint`](#container-entrypoint) | 25 | 1 | 25 | test legitim doar pe POSIX (marcat explicit, cu motiv) | F16 |
 | [`gpg-missing`](#gpg-missing) | 15 | 1 | 0 | netriat încă — se triază în felia proprie | F17 |
 | [`symlink-detection`](#symlink-detection) | 12 | 1 | 8 | defect real de produs | F18 |
@@ -33,17 +33,27 @@ clasei; „fișier” înseamnă atribuire după fișierul de test, mai slabă, 
 | [`shell-completion`](#shell-completion) | 10 | 1 | 10 | test legitim doar pe POSIX (marcat explicit, cu motiv) | F20 |
 | [`path-separator`](#path-separator) | 8 | 2 | 0 | reparăm codul ca să meargă pe Windows | F22 |
 | [`tool-file-effects`](#tool-file-effects) | 7 | 3 | 0 | netriat încă — se triază în felia proprie | F23 |
-| [`coada-lunga`](#coada-lunga) | 119 | 58 | 0 | netriat încă — se triază în felia proprie | — |
+| [`coada-lunga`](#coada-lunga) | 127 | 60 | 0 | netriat încă — se triază în felia proprie | — |
+
+## Marcaje POSIX în vigoare
+
+Testele de mai jos sunt sărite pe platformele unde produsul declară funcția nesuportată.
+Fiecare marcaj e legat de steagul de suport al produsului, nu de numele sistemului, deci
+testele rulează din nou în ziua în care produsul suportă platforma.
+
+| Marcaj (`tests/platform_marks.py`) | Clasă | Teste | Motiv | Dovada că refuzul e testat |
+|---|---|---:|---|---|
+| `checkpoint_history_posix` | `checkpoint-posix` | 189 | istoricul de checkpoint-uri blochează prin descriptori de director `O_DIRECTORY`; pe Windows produsul refuză deliberat (`HISTORY_SUPPORTED`) | `tests/test_h011_file_checkpoint_history.py` forțează steagul pe fals și verifică refuzul pe orice platformă; `tests/test_file_mutation_receipts.py` acoperă ramura fără istoric |
 
 ## checkpoint-posix
 
-**Istoricul de checkpoint-uri este declarat nesuportat pe Windows** — 198 teste în 21 fișiere.
+**Istoricul de checkpoint-uri este declarat nesuportat pe Windows** — 189 teste în 17 fișiere.
 
 Cauza: `agents/core/file_checkpoint_history.py:32` fixează `HISTORY_SUPPORTED = sys.platform != "win32" and hasattr(os, "O_DIRECTORY")`; payload-urile, operațiile, mentenanța și diff-ul de sesiune refuză cu `unsupported_platform`.
 
-Decizie: **test legitim doar pe POSIX (marcat explicit, cu motiv)**. Produsul refuză deliberat, închis. Niciun item din linia de sosire nu cere istoricul de checkpoint-uri (itemul 7 a trecut pe Windows fără el), iar decizia din 25 noiembrie interzice lucrul care nu servește un item. Testele implementării POSIX se marchează POSIX; pe Windows rămân testele care dovedesc refuzul. Lipsa funcției pe Windows se consemnează ca limită cunoscută.
+Decizie: **test legitim doar pe POSIX (marcat explicit, cu motiv)**. Produsul refuză deliberat, închis. Niciun item din linia de sosire nu cere istoricul de checkpoint-uri (itemul 7 a trecut pe Windows fără el), iar decizia din 25 noiembrie interzice lucrul care nu servește un item. Testele implementării POSIX se marchează POSIX; pe Windows rămân testele care dovedesc refuzul. Lipsa funcției pe Windows se consemnează ca limită cunoscută. Verificat local pe Windows la 2026-11-29: toate cele 198 de eșecuri din CI se reproduc; 189 citesc steagul `HISTORY_SUPPORTED` în timpul testului și sunt marcate, iar 9 nu îl citesc deloc, deci pică din alt motiv și au fost scoase din clasă (`not_tests`).
 
-Fișiere: `test_h011_checkpoint_retention_gc.py` (29), `test_h011_checkpoint_owner_pipeline.py` (25), `test_h011_selected_force_restore.py` (19), `test_h011_terminal_group_checkpoint.py` (18), `test_h011_checkpoint_maintenance_executor.py` (17), `test_h011_owned_history_integration.py` (13), `test_h011_checkpoint_payloads.py` (11), `test_h011_file_checkpoint_history.py` (11), `test_h011_checkpoint_operations.py` (10), `test_h011_preappend_commands.py` (9), `test_h084_diff_session_command.py` (8), `test_h011_checkpoint_selection.py` (6), `test_h011_owner_checkpoint_commands.py` (5), `test_h595_product_interrupt.py` (5), `test_h011_checkpoint_inventory.py` (4), `test_action_auth_matrix.py` (3), `test_g1_managed_review.py` (1), `test_h011_manual_host_kernel.py` (1), `test_h084_diff_paths_composed.py` (1), `test_h084_update_status_composed.py` (1), `test_skills_api.py` (1)
+Fișiere: `test_h011_checkpoint_retention_gc.py` (29), `test_h011_checkpoint_owner_pipeline.py` (25), `test_h011_selected_force_restore.py` (19), `test_h011_terminal_group_checkpoint.py` (18), `test_h011_checkpoint_maintenance_executor.py` (17), `test_h011_owned_history_integration.py` (13), `test_h011_checkpoint_payloads.py` (11), `test_h011_file_checkpoint_history.py` (11), `test_h011_checkpoint_operations.py` (9), `test_h011_preappend_commands.py` (9), `test_h084_diff_session_command.py` (8), `test_h011_checkpoint_selection.py` (6), `test_h011_owner_checkpoint_commands.py` (5), `test_h011_checkpoint_inventory.py` (4), `test_action_auth_matrix.py` (3), `test_h011_manual_host_kernel.py` (1), `test_h084_diff_paths_composed.py` (1)
 
 ## video-posix
 
@@ -157,13 +167,13 @@ Fișiere: `test_rb2_env_alias_boot.py` (17), `test_rb2_review2_fixes.py` (6), `t
 
 ## mode-bits
 
-**Aserțiuni pe biții de mod 0o600** — 26 teste în 11 fișiere.
+**Aserțiuni pe biții de mod 0o600** — 27 teste în 12 fișiere.
 
 Cauza: testele verifică `st_mode & 0o777 == 0o600`; pe Windows confidențialitatea e în ACL, iar `st_mode` arată mereu 0o666.
 
 Decizie: **reparăm codul ca să meargă pe Windows**. Proprietatea testată (fișier privat) există pe Windows prin ACL-ul SDDL și `assert_private_file`. Aserțiunile trec pe un ajutor de test care verifică biții pe POSIX și ACL-ul pe Windows, deci testele rulează pe ambele.
 
-Fișiere: `test_workspace_documents_api.py` (7), `test_session_index_erasure.py` (5), `test_h224_terminal_interaction.py` (3), `test_h381_egress_ledger_persistence.py` (3), `test_hermes_import.py` (2), `test_h025_skill_sources_cli.py` (1), `test_h079_activation_hints.py` (1), `test_h218_archived_chats.py` (1), `test_h658_remote_members.py` (1), `test_hermes_adopt_lane.py` (1), `test_hermes_runtime_distribution.py` (1)
+Fișiere: `test_workspace_documents_api.py` (7), `test_session_index_erasure.py` (5), `test_h224_terminal_interaction.py` (3), `test_h381_egress_ledger_persistence.py` (3), `test_hermes_import.py` (2), `test_h025_skill_sources_cli.py` (1), `test_h079_activation_hints.py` (1), `test_h218_archived_chats.py` (1), `test_h658_remote_members.py` (1), `test_hermes_adopt_lane.py` (1), `test_hermes_runtime_distribution.py` (1), `test_skills_api.py` (1)
 
 ## container-entrypoint
 
@@ -247,8 +257,8 @@ Fișiere: `test_hermes_kanban_child_effects.py` (4), `test_hermes_kanban_child_r
 
 ## coada-lunga
 
-**Eșecuri fără semnătură comună** — 119 teste în 58 fișiere.
+**Eșecuri fără semnătură comună** — 127 teste în 60 fișiere.
 
 Decizie: **netriat încă — se triază în felia proprie**.
 
-Fișiere: `test_lsp_rows.py` (18), `test_detached_kernel.py` (9), `test_cli_session_transcript.py` (5), `test_session_kernel_safety.py` (5), `test_h517_local_provider.py` (4), `test_h367_custom_endpoint_routes.py` (3), `test_hermes_adopt_lane.py` (3), `test_subagent_steer.py` (3), `test_archive_snapshot_identity.py` (2), `test_backup_cli.py` (2), `test_backup_h010_review.py` (2), `test_backup_h010_review2.py` (2), `test_backup_inplace_restore.py` (2), `test_config_recovery_h256.py` (2), `test_g17_hooks.py` (2), `test_generated_artifact_digest.py` (2), `test_h049_named_logs.py` (2), `test_h235_terminal_info.py` (2), `test_h257_config_cli_guards.py` (2), `test_h283_host_notify_and_hint.py` (2), `test_h579_context_refs.py` (2), `test_h594_project_context.py` (2), `test_h624_update_apply.py` (2), `test_hermes_kanban_child_recovery.py` (2), `test_hermes_skill_catalog.py` (2), `test_reality_evidence.py` (2), `test_workspace_extraction_process.py` (2), `test_auth_audit_events.py` (1), `test_bench_nerva_differentiators.py` (1), `test_exec_cache.py` (1), `test_external_secret_sources_h034.py` (1), `test_file_read_lines.py` (1), `test_g15_channel_reliability.py` (1), `test_g18_worktrees_delegation.py` (1), `test_g1_managed_review.py` (1), `test_g5_project_verify.py` (1), `test_h079_activation_hints.py` (1), `test_h084_diff_command.py` (1), `test_h084_update_progress_reader.py` (1), `test_h084_update_status_composed.py` (1), `test_h273d_provenance_review.py` (1), `test_h277_video_boundaries.py` (1), `test_h27_capability_verification.py` (1), `test_h315d_todo_review.py` (1), `test_h315e_todo_review.py` (1), `test_h318d_skill_review.py` (1), `test_h388_execution_context.py` (1), `test_h492_website_policy.py` (1), `test_h570_capability_consent.py` (1), `test_h586c_image_review.py` (1), `test_h667c_exec_cache_review.py` (1), `test_h674_compaction_hold.py` (1), `test_hermes_import.py` (1), `test_reality_harness.py` (1), `test_selection_gate_private_root.py` (1), `test_session_transcript.py` (1), `test_workspace_integration.py` (1), `test_workspace_llm_fake_server.py` (1)
+Fișiere: `test_lsp_rows.py` (18), `test_detached_kernel.py` (9), `test_cli_session_transcript.py` (5), `test_h595_product_interrupt.py` (5), `test_session_kernel_safety.py` (5), `test_h517_local_provider.py` (4), `test_h367_custom_endpoint_routes.py` (3), `test_hermes_adopt_lane.py` (3), `test_subagent_steer.py` (3), `test_archive_snapshot_identity.py` (2), `test_backup_cli.py` (2), `test_backup_h010_review.py` (2), `test_backup_h010_review2.py` (2), `test_backup_inplace_restore.py` (2), `test_config_recovery_h256.py` (2), `test_g17_hooks.py` (2), `test_g1_managed_review.py` (2), `test_generated_artifact_digest.py` (2), `test_h049_named_logs.py` (2), `test_h084_update_status_composed.py` (2), `test_h235_terminal_info.py` (2), `test_h257_config_cli_guards.py` (2), `test_h283_host_notify_and_hint.py` (2), `test_h579_context_refs.py` (2), `test_h594_project_context.py` (2), `test_h624_update_apply.py` (2), `test_hermes_kanban_child_recovery.py` (2), `test_hermes_skill_catalog.py` (2), `test_reality_evidence.py` (2), `test_workspace_extraction_process.py` (2), `test_auth_audit_events.py` (1), `test_bench_nerva_differentiators.py` (1), `test_exec_cache.py` (1), `test_external_secret_sources_h034.py` (1), `test_file_read_lines.py` (1), `test_g15_channel_reliability.py` (1), `test_g18_worktrees_delegation.py` (1), `test_g5_project_verify.py` (1), `test_h011_checkpoint_operations.py` (1), `test_h079_activation_hints.py` (1), `test_h084_diff_command.py` (1), `test_h084_update_progress_reader.py` (1), `test_h273d_provenance_review.py` (1), `test_h277_video_boundaries.py` (1), `test_h27_capability_verification.py` (1), `test_h315d_todo_review.py` (1), `test_h315e_todo_review.py` (1), `test_h318d_skill_review.py` (1), `test_h388_execution_context.py` (1), `test_h492_website_policy.py` (1), `test_h570_capability_consent.py` (1), `test_h586c_image_review.py` (1), `test_h667c_exec_cache_review.py` (1), `test_h674_compaction_hold.py` (1), `test_hermes_import.py` (1), `test_reality_harness.py` (1), `test_selection_gate_private_root.py` (1), `test_session_transcript.py` (1), `test_workspace_integration.py` (1), `test_workspace_llm_fake_server.py` (1)

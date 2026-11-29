@@ -22,6 +22,7 @@ from agents.core.memory.manager import MemoryManager
 from agents.core.orchestrator import Orchestrator
 from agents.core.security.capability import KillSwitch
 from agents.core.turn_approvals import open_turn_approvals, reset_turn_approvals
+from tests.platform_marks import checkpoint_history_posix
 from tests.test_h011_owner_checkpoint_commands import GUEST, command
 from tests.test_h277_video_analysis import _head_anchor
 
@@ -120,6 +121,7 @@ async def checkpoint(root, snapshots, *, group=False, name="note.txt"):
     return note, "file:" + str(tools.history.list_entries()[0]["id"])
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize("group", [False, True])
 async def test_owner_approval_restores_real_files_and_only_current_last_user_exchange(pipeline, group):
@@ -145,6 +147,7 @@ async def test_owner_approval_restores_real_files_and_only_current_last_user_exc
     assert not orch.memory._rollback_tickets
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize("revocation", ["halt", "ask", "off", "tail", "root_config", "kernel_off"])
 async def test_revocation_between_approval_and_tick_never_restores_or_rewinds(pipeline, monkeypatch, revocation):
@@ -171,6 +174,7 @@ async def test_revocation_between_approval_and_tick_never_restores_or_rewinds(pi
     assert not orch.memory._rollback_tickets
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_maintenance_requires_real_human_task_and_preserves_files_chat_while_collecting_owned_blobs(pipeline):
     orch, root, snapshots, sid = pipeline
@@ -192,6 +196,7 @@ async def test_maintenance_requires_real_human_task_and_preserves_files_chat_whi
     assert list(blob_dir.iterdir()) == []
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_retention_policy_is_bound_through_real_owner_approval(pipeline):
     orch, root, snapshots, _sid = pipeline
@@ -209,6 +214,7 @@ async def test_retention_policy_is_bound_through_real_owner_approval(pipeline):
     assert ["file:" + str(row["id"]) for row in remaining] == [second_id]
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize("force", [False, True])
 async def test_legacy_maintenance_force_is_bound_without_changing_selection_or_authority(pipeline, force):
@@ -242,6 +248,7 @@ async def test_legacy_maintenance_force_is_bound_without_changing_selection_or_a
     assert replay["result"] == result
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_approved_post_row_gc_failure_keeps_outer_operation_uncertain(pipeline, monkeypatch):
     from agents.core.checkpoint_operations import CheckpointOperationStore
@@ -263,6 +270,7 @@ async def test_approved_post_row_gc_failure_keeps_outer_operation_uncertain(pipe
     assert CheckpointOperationStore(snapshots).get(request_id)["state"] == "uncertain"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_owner_guest_cannot_queue_or_probe_effect_store(pipeline):
     orch, root, snapshots, _sid = pipeline
@@ -274,6 +282,7 @@ async def test_owner_guest_cannot_queue_or_probe_effect_store(pipeline):
     assert note.read_text() == "after"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize("late_change", [False, True])
 async def test_force_requires_exact_accepted_current_bytes_and_retains_preundo(pipeline, late_change):
@@ -300,6 +309,7 @@ async def test_force_requires_exact_accepted_current_bytes_and_retains_preundo(p
         assert undo is not None and history.snapshot_blob(undo) == b"owner overwrite"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_instruction_restore_keeps_tier_three_and_real_human_receipt(pipeline):
     orch, root, snapshots, _sid = pipeline
@@ -313,6 +323,7 @@ async def test_instruction_restore_keeps_tier_three_and_real_human_receipt(pipel
     assert note.read_text() == "before"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_raw_running_task_copy_and_neighbor_kind_cannot_authorize_restore(pipeline):
     from agents.core.checkpoint_controller import CheckpointController
@@ -329,6 +340,7 @@ async def test_raw_running_task_copy_and_neighbor_kind_cannot_authorize_restore(
     assert note.read_text() == "after" and len(await orch.memory.get_history(sid)) == 4
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_running_operation_from_interrupted_attempt_never_automatically_replays(pipeline):
     from agents.core.checkpoint_operations import CheckpointOperationStore
@@ -347,6 +359,7 @@ async def test_running_operation_from_interrupted_attempt_never_automatically_re
     assert note.read_text() == "after" and len(await orch.memory.get_history(sid)) == 4
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_partial_group_late_halt_preserves_conversation_and_durable_undo(pipeline, monkeypatch):
     import agents.core.file_checkpoint_history as module
@@ -379,6 +392,7 @@ async def test_partial_group_late_halt_preserves_conversation_and_durable_undo(p
     assert await orch.memory.get_history(sid) == before and not orch.memory._rollback_tickets
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_failed_conversation_commit_reports_file_chat_split_and_keeps_undo(pipeline, monkeypatch):
     from agents.core.memory.manager import RewindRefused
@@ -400,6 +414,7 @@ async def test_failed_conversation_commit_reports_file_chat_split_and_keeps_undo
     assert await orch.memory.get_history(sid) == before and not orch.memory._rollback_tickets
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["history_instance", "forbid_clock_seeding"])
 async def test_physical_fence_reads_exact_persisted_identity_without_clock_writes(pipeline, monkeypatch, change):
@@ -435,6 +450,7 @@ async def test_physical_fence_reads_exact_persisted_identity_without_clock_write
         assert note.read_text() == "before"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_actual_cli_web_owner_restore_queues_then_worker_restores_without_command_append(pipeline, monkeypatch, tmp_path):
     import asyncio
@@ -484,6 +500,7 @@ async def test_actual_cli_web_owner_restore_queues_then_worker_restores_without_
     assert [r["content"] for r in await orch.memory.get_history(sid)] == ["keep", "kept answer"]
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_memory_rewire_revokes_effect_and_discards_ticket_from_original_manager(pipeline, monkeypatch):
     from agents.core.checkpoint_operations import CheckpointOperationStore

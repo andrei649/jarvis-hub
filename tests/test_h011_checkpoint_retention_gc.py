@@ -16,6 +16,7 @@ from agents.core.checkpoint_payloads import CheckpointPayloadStore
 from agents.core.commands import Principal
 from agents.core.file_checkpoint_history import FileCheckpointHistory, _locked
 from agents.core.file_tools import FileScope, SnapshotStore
+from tests.platform_marks import checkpoint_history_posix
 
 OWNER = Principal(channel="web", admin=True)
 
@@ -53,6 +54,7 @@ def _setup(tmp_path, *, two_roots=False):
     return roots, store, scope, FileCheckpointHistory(store, scope), CheckpointPayloadStore(store)
 
 
+@checkpoint_history_posix
 def test_shared_owned_blob_is_one_global_bucket_and_logical_bytes_are_not_post_bytes(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path, two_roots=True)
     first = _add(history, payloads, roots[0], 1)
@@ -75,6 +77,7 @@ def test_shared_owned_blob_is_one_global_bucket_and_logical_bytes_are_not_post_b
     assert sum(view["store"]["categories"].values()) == view["store"]["bytes"]
 
 
+@checkpoint_history_posix
 def test_explicit_retention_keeps_newest_and_protects_uncertain_or_changed_roots(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path)
     for ident in (1, 2, 3):
@@ -97,6 +100,7 @@ def test_explicit_retention_keeps_newest_and_protects_uncertain_or_changed_roots
     assert changed["protected_rows"] == 3
 
 
+@checkpoint_history_posix
 def test_no_argument_prune_is_terminal_only_and_keeps_last_complete(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path)
     _add(history, payloads, roots[0], 1, status="restored")
@@ -107,6 +111,7 @@ def test_no_argument_prune_is_terminal_only_and_keeps_last_complete(tmp_path):
     assert [row["id"] for row in preview["candidates"]] == ["file:1"]
 
 
+@checkpoint_history_posix
 def test_orphan_flag_selects_unreachable_or_unconfigured_complete_only(tmp_path, monkeypatch):
     roots, store, scope, history, payloads = _setup(tmp_path)
     _add(history, payloads, roots[0], 1)
@@ -131,6 +136,7 @@ def test_orphan_flag_selects_unreachable_or_unconfigured_complete_only(tmp_path,
     assert [row["root_state"] for row in selected["candidates"]] == ["unconfigured"]
 
 
+@checkpoint_history_posix
 def test_owned_gc_reclaims_only_unreferenced_assets_after_approved_clear(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path)
     first = _add(history, payloads, roots[0], 1)
@@ -154,6 +160,7 @@ def test_owned_gc_reclaims_only_unreferenced_assets_after_approved_clear(tmp_pat
     assert (store.directory / "checkpoint_operations.sqlite3").exists() is False
 
 
+@checkpoint_history_posix
 def test_unreferenced_owned_assets_need_fresh_manual_preview_and_authority(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path)
     orphan = payloads.take_captured(roots[0] / "unused.txt", existed=True,
@@ -168,6 +175,7 @@ def test_unreferenced_owned_assets_need_fresh_manual_preview_and_authority(tmp_p
     assert payloads.load(orphan.ref) is not None
 
 
+@checkpoint_history_posix
 def test_owned_gc_over_the_candidate_cap_is_collected_in_prune_batches(tmp_path, monkeypatch):
     """Review of #1321: a prune with more unreferenced owned assets than the cap was
     refused outright, and only a clear of all complete history unblocked it. A prune now
@@ -205,6 +213,7 @@ def test_owned_gc_over_the_candidate_cap_is_collected_in_prune_batches(tmp_path,
     assert final["batch"]["needs_fresh_approval"] is False
 
 
+@checkpoint_history_posix
 def test_project_filter_cannot_collect_another_projects_shared_blob(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path, two_roots=True)
     old = _add(history, payloads, roots[0], 1, data=b"shared")
@@ -224,6 +233,7 @@ def test_project_filter_cannot_collect_another_projects_shared_blob(tmp_path):
     assert payloads.blob(old.blob_sha, old.size) == b"shared"
 
 
+@checkpoint_history_posix
 def test_byte_budget_reports_unattainable_minimum_checkpoint(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path)
     for ident in (1, 2, 3):
@@ -240,6 +250,7 @@ def test_byte_budget_reports_unattainable_minimum_checkpoint(tmp_path):
     assert preview["retention"]["remaining_over_bytes"] > 0
 
 
+@checkpoint_history_posix
 def test_post_row_unlink_failure_is_uncertain_and_fresh_preview_can_collect_leftovers(tmp_path, monkeypatch):
     roots, store, scope, history, payloads = _setup(tmp_path)
     snap = _add(history, payloads, roots[0], 1)
@@ -282,6 +293,7 @@ def test_post_row_unlink_failure_is_uncertain_and_fresh_preview_can_collect_left
     assert completed["ok"] is True and snap.ref in completed["removed_assets"]["records"]
 
 
+@checkpoint_history_posix
 def test_missing_referenced_owned_record_keeps_blob_and_unknown_reclaimable_bytes(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path)
     snap = _add(history, payloads, roots[0], 1)
@@ -297,6 +309,7 @@ def test_missing_referenced_owned_record_keeps_blob_and_unknown_reclaimable_byte
     assert payloads.blob(snap.blob_sha, snap.size) == b"shared"
 
 
+@checkpoint_history_posix
 def test_revoked_authority_after_row_commit_retains_owned_assets_and_is_uncertain(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path)
     snap = _add(history, payloads, roots[0], 1)
@@ -332,6 +345,7 @@ def test_owner_command_retention_options_are_exact_and_bounded():
             _parse(bad, rollback=False)
 
 
+@checkpoint_history_posix
 @pytest.mark.parametrize("kind", ["record", "blob"])
 def test_interposed_target_replacement_cannot_be_counted_as_verified_gc(tmp_path, monkeypatch, kind):
     roots, store, scope, history, payloads = _setup(tmp_path)
@@ -381,6 +395,7 @@ def test_interposed_target_replacement_cannot_be_counted_as_verified_gc(tmp_path
     assert CheckpointInventory(store, scope).maintenance_preview(OWNER, "prune")["ok"] is True
 
 
+@checkpoint_history_posix
 def test_orphan_group_child_makes_inventory_incomplete_and_retains_its_ref(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path)
     snap = payloads.take_captured(roots[0] / "group.txt", existed=True,
@@ -401,6 +416,7 @@ def test_orphan_group_child_makes_inventory_incomplete_and_retains_its_ref(tmp_p
         assert db.execute("SELECT COUNT(*) FROM group_files").fetchone()[0] == 1
 
 
+@checkpoint_history_posix
 def test_orphan_child_inserted_with_row_commit_blocks_later_owned_gc(tmp_path, monkeypatch):
     roots, store, scope, history, payloads = _setup(tmp_path)
     snap = _add(history, payloads, roots[0], 1)
@@ -423,6 +439,7 @@ def test_orphan_child_inserted_with_row_commit_blocks_later_owned_gc(tmp_path, m
     assert CheckpointInventory(store, scope).maintenance_preview(OWNER, "prune")["ok"] is False
 
 
+@checkpoint_history_posix
 def test_byte_budget_counts_protected_incomplete_rows_before_selecting_oldest(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path)
     for ident in (1, 2, 3):
@@ -437,6 +454,7 @@ def test_byte_budget_counts_protected_incomplete_rows_before_selecting_oldest(tm
     assert plan["retention"]["remaining_over_bytes"] == 0
 
 
+@checkpoint_history_posix
 def test_byte_budget_with_unmeasured_generic_ref_refuses_exact_selection(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path)
     _add(history, payloads, roots[0], 1)
@@ -449,6 +467,7 @@ def test_byte_budget_with_unmeasured_generic_ref_refuses_exact_selection(tmp_pat
     assert plan["retention"]["remaining_over_bytes"] is None
 
 
+@checkpoint_history_posix
 def test_clear_above_display_limit_executes_in_two_fresh_approved_batches(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path)
     snap = _add(history, payloads, roots[0], 1)
@@ -481,6 +500,7 @@ def test_clear_above_display_limit_executes_in_two_fresh_approved_batches(tmp_pa
     assert payloads.load(snap.ref) is None
 
 
+@checkpoint_history_posix
 def test_clear_owned_asset_batch_keeps_blob_until_last_record_is_removed(tmp_path, monkeypatch):
     roots, store, scope, history, payloads = _setup(tmp_path)
     snap = _add(history, payloads, roots[0], 1)
@@ -509,6 +529,7 @@ def test_clear_owned_asset_batch_keeps_blob_until_last_record_is_removed(tmp_pat
     assert payloads.blob(snap.blob_sha, snap.size) is None
 
 
+@checkpoint_history_posix
 def test_preview_categorizes_generic_shared_owned_direct_post_and_unreferenced(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path, two_roots=True)
     snap = _add(history, payloads, roots[0], 1)
@@ -533,6 +554,7 @@ def test_preview_categorizes_generic_shared_owned_direct_post_and_unreferenced(t
     assert orphan_blob in plan["owned_gc"]["blobs"]
 
 
+@checkpoint_history_posix
 @pytest.mark.parametrize("post_sha", [_key("missing-post"), "malformed-post", 123])
 def test_file_nonnull_unknown_post_ref_makes_inventory_and_gc_incomplete(tmp_path, post_sha):
     roots, store, scope, history, payloads = _setup(tmp_path)
@@ -554,6 +576,7 @@ def test_file_nonnull_unknown_post_ref_makes_inventory_and_gc_incomplete(tmp_pat
     assert payloads.load(snap.ref) is not None
 
 
+@checkpoint_history_posix
 @pytest.mark.parametrize("post_sha", [_key("missing-group-post"), "malformed-post"])
 def test_group_child_nonnull_unknown_post_ref_blocks_gc(tmp_path, post_sha):
     roots, store, scope, history, payloads = _setup(tmp_path)
@@ -583,6 +606,7 @@ def test_group_child_nonnull_unknown_post_ref_blocks_gc(tmp_path, post_sha):
     assert payloads.load(snap.ref) is not None
 
 
+@checkpoint_history_posix
 @pytest.mark.parametrize("post_existed,status", [(0, "applied"), (None, "capturing")])
 def test_legitimate_null_file_post_state_does_not_invent_owned_blob(tmp_path, post_existed, status):
     roots, store, scope, history, payloads = _setup(tmp_path)
@@ -595,6 +619,7 @@ def test_legitimate_null_file_post_state_does_not_invent_owned_blob(tmp_path, po
     assert snap.ref not in plan["owned_gc"]["records"]
 
 
+@checkpoint_history_posix
 def test_legitimate_null_group_child_post_does_not_invent_blob(tmp_path):
     roots, store, scope, history, payloads = _setup(tmp_path)
     snap = payloads.take_captured(roots[0] / "group.txt", existed=True,

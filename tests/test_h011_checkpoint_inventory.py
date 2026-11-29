@@ -13,6 +13,7 @@ from agents.core.checkpoint_inventory import CheckpointInventory
 from agents.core.commands import Principal
 from agents.core.file_checkpoint_history import FileCheckpointHistory
 from agents.core.file_tools import FileScope, SnapshotStore
+from tests.platform_marks import checkpoint_history_posix
 
 ADMIN = Principal(channel="web", admin=True)
 GUEST = Principal(channel="web", admin=False)
@@ -99,6 +100,7 @@ def test_nonadmin_refuses_before_index_or_path_probe(tmp_path, monkeypatch):
             method(*args)
 
 
+@checkpoint_history_posix
 def test_absent_store_is_empty_and_not_created(tmp_path):
     inventory, root, store = service(tmp_path, terminal_enabled=False)
     status = inventory.status(ADMIN)
@@ -121,6 +123,7 @@ def test_entries_only_legacy_index_still_lists_file_checkpoint(tmp_path):
     assert inventory.status(ADMIN)["counts"] == {"files": 1, "groups": 0, "incomplete": 0}
 
 
+@checkpoint_history_posix
 def test_enabled_terminal_feature_is_independent_of_an_empty_index(tmp_path):
     inventory, _root, store = service(tmp_path, terminal_enabled=True)
     feature = inventory.status(ADMIN)["features"]["terminal_groups"]
@@ -241,6 +244,7 @@ def test_active_group_states_are_incomplete_and_not_orphan_prune_candidates(
     assert inventory.list(ADMIN)["items"][0]["status"] == group_status
 
 
+@checkpoint_history_posix
 def test_actual_group_begin_and_finish_inventory_lifecycle(tmp_path):
     inventory, root, store = service(tmp_path)
     note = root / "note.txt"
@@ -283,6 +287,7 @@ def test_preview_protects_shared_refs_and_has_no_effect(tmp_path):
     assert before == after
 
 
+@checkpoint_history_posix
 def test_clear_legacy_has_no_candidates_or_unrelated_traversal(tmp_path):
     inventory, root, store = service(tmp_path)
     (tmp_path / "legacy-2020").mkdir()

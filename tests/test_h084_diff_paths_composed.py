@@ -6,9 +6,11 @@ import pytest
 from agents.core import file_tools
 from agents.core.file_checkpoint_history import FileCheckpointHistory
 from agents.core.file_tools import FileScope, SnapshotStore
+from tests.platform_marks import checkpoint_history_posix
 from tests.test_h084_diff_session_command import _dispatch, _scope
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_session_selected_directory_excludes_sibling_and_preserves_deleted_paths(tmp_path, monkeypatch):
     root = tmp_path / 'project'

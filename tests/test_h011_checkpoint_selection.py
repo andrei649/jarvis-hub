@@ -12,6 +12,7 @@ from agents.core.checkpoint_selection import CheckpointSelection
 from agents.core.commands import Principal
 from agents.core.file_checkpoint_history import FileCheckpointHistory
 from agents.core.file_tools import FileScope, FileTools, SnapshotStore
+from tests.platform_marks import checkpoint_history_posix
 
 ADMIN = Principal(channel="web", admin=True)
 GUEST = Principal(channel="web", admin=False)
@@ -25,6 +26,7 @@ def selector(tmp_path):
     return root, store, scope, CheckpointSelection(store, scope)
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_actual_file_and_group_plan_stable_ids_and_instruction_labels(tmp_path):
     root, store, scope, selection = selector(tmp_path)
@@ -67,6 +69,7 @@ async def test_actual_file_and_group_plan_stable_ids_and_instruction_labels(tmp_
     assert by_ordinal["indexed_signature"] == file_plan["indexed_signature"]
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_safe_vs_force_plan_current_fingerprint_and_real_bounded_diff(tmp_path):
     root, store, scope, selection = selector(tmp_path)
@@ -137,6 +140,7 @@ def test_malformed_identifiers_refuse(tmp_path, identifier):
     assert selection.plan(ADMIN, identifier)["reason"] == "invalid_identifier"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_project_and_root_identity_mismatch_refuse_before_storage_plan(tmp_path):
     root, store, scope, selection = selector(tmp_path)
@@ -157,6 +161,7 @@ async def test_project_and_root_identity_mismatch_refuse_before_storage_plan(tmp
     assert selection.plan(ADMIN, f"file:{entry_id}")["reason"] == "root_untrusted"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_group_invalid_selection_and_honest_diff_path_refusal(tmp_path):
     root, store, scope, selection = selector(tmp_path)
@@ -173,6 +178,7 @@ async def test_group_invalid_selection_and_honest_diff_path_refusal(tmp_path):
     assert selection.diff(ADMIN, "group:" + capture["id"], path="note.txt")["reason"] == "unsupported_path_filter"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_index_member_change_during_plan_refuses_stale_signature(tmp_path, monkeypatch):
     root, store, scope, selection = selector(tmp_path)
@@ -196,6 +202,7 @@ async def test_index_member_change_during_plan_refuses_stale_signature(tmp_path,
     assert selection.plan(ADMIN, "group:" + capture["id"])["reason"] == "index_changed"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_project_filtered_ordinal_resolves_only_its_complete_view(tmp_path):
     root, store, scope, _selection = selector(tmp_path)

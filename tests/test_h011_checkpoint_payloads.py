@@ -17,6 +17,7 @@ import pytest
 from agents.core.checkpoint_payloads import CheckpointPayloadStore, PayloadRefusal
 from agents.core.file_checkpoint_history import _locked
 from agents.core.file_tools import SnapshotStore
+from tests.platform_marks import checkpoint_history_posix
 
 
 def owned(tmp_path):
@@ -29,6 +30,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+@checkpoint_history_posix
 def test_real_captured_bytes_roundtrip_and_complete_physical_inventory(tmp_path):
     generic, service, directory = owned(tmp_path)
     target = tmp_path / "workspace" / "note.txt"
@@ -56,6 +58,7 @@ def test_real_captured_bytes_roundtrip_and_complete_physical_inventory(tmp_path)
         assert path.stat().st_nlink == 1
 
 
+@checkpoint_history_posix
 def test_absent_preimage_and_deduplicated_blob(tmp_path):
     _generic, service, directory = owned(tmp_path)
     first = service.take_captured(tmp_path / "one.txt", existed=False, data=b"", mode=0,
@@ -72,6 +75,7 @@ def test_absent_preimage_and_deduplicated_blob(tmp_path):
     assert len(list((directory / "blobs").iterdir())) == 2
 
 
+@checkpoint_history_posix
 def test_readonly_absent_load_blob_inventory_create_nothing(tmp_path):
     generic, service, _directory = owned(tmp_path)
     assert service.load("a" * 64) is None
@@ -115,6 +119,7 @@ def test_invalid_refs_and_blob_inputs_are_refusals_not_absence(tmp_path):
     assert not generic.directory.exists()
 
 
+@checkpoint_history_posix
 def test_unmarked_unknown_namespace_and_invalid_marker_refuse(tmp_path):
     _generic, service, directory = owned(tmp_path)
     directory.mkdir(parents=True, mode=0o700)
@@ -131,6 +136,7 @@ def test_unmarked_unknown_namespace_and_invalid_marker_refuse(tmp_path):
         service.blob(sha(b"hello"), 5)
 
 
+@checkpoint_history_posix
 def test_corrupt_record_blob_and_oversize_are_not_reported_absent(tmp_path):
     _generic, service, directory = owned(tmp_path)
     snap = service.take_captured(tmp_path / "target", existed=True, data=b"true", mode=0o600)
@@ -155,6 +161,7 @@ def test_corrupt_record_blob_and_oversize_are_not_reported_absent(tmp_path):
         service.load(snap.ref)
 
 
+@checkpoint_history_posix
 def test_symlink_and_hardlink_assets_refuse_without_touching_outside(tmp_path):
     _generic, service, directory = owned(tmp_path)
     snap = service.take_captured(tmp_path / "target", existed=True, data=b"payload", mode=0o600)
@@ -198,6 +205,7 @@ def test_generic_root_and_owned_child_symlinks_refuse_before_write(tmp_path):
     assert list(outside.iterdir()) == []
 
 
+@checkpoint_history_posix
 def test_root_and_child_identity_swap_refuse_even_with_copied_valid_bytes(tmp_path):
     generic, service, directory = owned(tmp_path)
     service.put_blob(b"one")
@@ -220,6 +228,7 @@ def test_root_and_child_identity_swap_refuse_even_with_copied_valid_bytes(tmp_pa
     assert not (blobs / sha(b"three")).exists()
 
 
+@checkpoint_history_posix
 def test_existing_history_lock_serializes_owned_writes(tmp_path):
     generic, service, _directory = owned(tmp_path)
     began = threading.Event()
@@ -236,6 +245,7 @@ def test_existing_history_lock_serializes_owned_writes(tmp_path):
         assert future.result(timeout=2) == sha(b"delayed")
 
 
+@checkpoint_history_posix
 def test_child_swap_during_write_cannot_redirect_blob_outside_owned_dir(tmp_path, monkeypatch):
     from agents.core import checkpoint_payloads as module
 
@@ -269,6 +279,7 @@ def test_negative_timestamp_is_rejected_before_initialization(tmp_path):
     assert not directory.exists()
 
 
+@checkpoint_history_posix
 @pytest.mark.parametrize("timestamp", [-1.0, 10 ** 400])
 def test_invalid_stored_timestamp_is_a_payload_refusal(tmp_path, timestamp):
     _generic, service, directory = owned(tmp_path)

@@ -35,7 +35,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F01 · scheletul: coada, banda Windows, scripts/finish.py
 - item: igiena
-- stare: in-review
+- stare: gata
 - ramura: claude/finish-skeleton
 - cai: docs/finish/QUEUE.md, docs/finish/windows-lane.md, docs/finish/windows-lane.rules.json, scripts/finish.py, tests/test_finish_script.py, docs/FINISH_LINE_STATUS.md, project-status.json
 - dovada: `python -m pytest tests/test_finish_script.py -q -p no:cacheprovider`
@@ -55,15 +55,17 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - rollback: revert la #1434
 - depinde: -
 
-## F03 · banda Windows: checkpoint-posix (198 teste, marcaj POSIX cu motiv)
+## F03 · banda Windows: checkpoint-posix (189 teste, marcaj POSIX cu motiv)
 - item: 9
-- stare: urmeaza
+- stare: in-review
 - ramura: claude/win-checkpoint-posix
-- cai: testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
-- dovada: `python -m pytest tests/test_h011_checkpoint_retention_gc.py tests/test_h011_checkpoint_owner_pipeline.py tests/test_h011_selected_force_restore.py tests/test_h011_terminal_group_checkpoint.py tests/test_h011_checkpoint_maintenance_executor.py tests/test_h011_owned_history_integration.py tests/test_h011_checkpoint_payloads.py tests/test_h011_file_checkpoint_history.py tests/test_h011_checkpoint_operations.py tests/test_h011_preappend_commands.py tests/test_h084_diff_session_command.py tests/test_h011_checkpoint_selection.py tests/test_h011_owner_checkpoint_commands.py tests/test_h595_product_interrupt.py tests/test_h011_checkpoint_inventory.py tests/test_action_auth_matrix.py tests/test_g1_managed_review.py tests/test_h011_manual_host_kernel.py tests/test_h084_diff_paths_composed.py tests/test_h084_update_status_composed.py tests/test_skills_api.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- cai: tests/platform_marks.py, 17 fișiere de test (`tests/test_h011_*.py`, `tests/test_h084_diff_*.py`, `tests/test_action_auth_matrix.py`), scripts/finish.py, tests/test_finish_script.py, docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_h011_checkpoint_retention_gc.py tests/test_h011_checkpoint_owner_pipeline.py tests/test_h011_selected_force_restore.py tests/test_h011_terminal_group_checkpoint.py tests/test_h011_checkpoint_maintenance_executor.py tests/test_h011_owned_history_integration.py tests/test_h011_checkpoint_payloads.py tests/test_h011_file_checkpoint_history.py tests/test_h011_checkpoint_operations.py tests/test_h011_preappend_commands.py tests/test_h084_diff_session_command.py tests/test_h011_checkpoint_selection.py tests/test_h011_owner_checkpoint_commands.py tests/test_h011_checkpoint_inventory.py tests/test_action_auth_matrix.py tests/test_g1_managed_review.py tests/test_h011_manual_host_kernel.py tests/test_h084_diff_paths_composed.py tests/test_h084_update_status_composed.py tests/test_skills_api.py -q -p no:cacheprovider`
+- dovada: `python -m pytest tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: cele 189 de teste apar ca sărite, nu ca picate; `test (ubuntu-latest)` rămâne verde cu același număr de teste
 - rollback: revert la PR-ul feliei
-- depinde: F02
+- depinde: F01, F02
+- nota: 9 din cele 198 de eșecuri atribuite inițial clasei nu citesc steagul `HISTORY_SUPPORTED` și pică din alt motiv; nu sunt marcate și rămân în bandă.
 
 ## F04 · banda Windows: video-posix (185 teste, reparație)
 - item: 9

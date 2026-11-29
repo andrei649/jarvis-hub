@@ -10,6 +10,7 @@ from agents.core.commands import Principal, build_default_registry
 from agents.core.file_checkpoint_history import FileCheckpointHistory
 from agents.core.file_tools import FileScope, SnapshotStore
 from agents.core.turn_notices import open_turn_notices, reset_turn_notices
+from tests.platform_marks import checkpoint_history_posix
 
 OWNER = Principal(channel="web", admin=True)
 GUEST = Principal(channel="web", admin=False)
@@ -37,6 +38,7 @@ async def command(orch, text, principal=OWNER):
         reset_turn_notices(token)
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["status", "list"])
 async def test_owner_can_query_absent_store_without_creating_it(owner_store, action):
@@ -49,6 +51,7 @@ async def test_owner_can_query_absent_store_without_creating_it(owner_store, act
     assert not snapshots.directory.exists()
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_owner_query_lists_actual_completed_group_and_support_flags(owner_store):
     orch, root, snapshots = owner_store
@@ -82,6 +85,7 @@ async def test_guest_is_refused_before_store_or_scope_construction(owner_store, 
     assert not snapshots.directory.exists() and not notices
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_clear_preview_names_exact_group_without_effect(owner_store):
     orch, root, snapshots = owner_store
@@ -136,6 +140,7 @@ async def test_registry_refuses_oversize_checkpoint_without_truncation(owner_sto
     assert not snapshots.directory.exists()
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_bare_rollback_lists_without_restoring(owner_store):
     orch, _root, snapshots = owner_store

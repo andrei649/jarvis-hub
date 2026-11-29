@@ -9,8 +9,10 @@ import pytest
 
 from agents.core import file_checkpoint_history as history_module
 from agents.core.file_tools import FileScope, FileTools, SnapshotStore
+from tests.platform_marks import checkpoint_history_posix
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_real_write_and_delete_are_browsable_with_bounded_diff(tmp_path):
     root = tmp_path / "workspace"
@@ -39,6 +41,7 @@ async def test_real_write_and_delete_are_browsable_with_bounded_diff(tmp_path):
     assert "-before" in diff["diff"] and "+after" in diff["diff"]
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize("image", ["before", "after"])
 async def test_diff_rejects_oversized_stored_blob_before_bulk_read(tmp_path, monkeypatch, image):
@@ -89,6 +92,7 @@ async def test_capture_rejects_oversized_existing_blob_before_bulk_read(tmp_path
     assert tools.history.list_entries() == []
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_real_created_file_is_in_history(tmp_path):
     root = tmp_path / "workspace"
@@ -99,6 +103,7 @@ async def test_real_created_file_is_in_history(tmp_path):
     assert tools.history.list_entries()[0]["post_sha"]
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_change_after_snapshot_refuses_physical_write(tmp_path):
     root = tmp_path / "workspace"
@@ -118,6 +123,7 @@ async def test_change_after_snapshot_refuses_physical_write(tmp_path):
     assert tools.history.list_entries()[0]["status"] == "prepared"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_root_replaced_during_authorization_refuses_same_bytes_write(tmp_path):
     root = tmp_path / "workspace"
@@ -140,6 +146,7 @@ async def test_root_replaced_during_authorization_refuses_same_bytes_write(tmp_p
     assert (moved / "note.txt").read_text(encoding="utf-8") == "original"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_effect_failure_remains_incomplete_not_restorable(tmp_path, monkeypatch):
     root = tmp_path / "workspace"
@@ -160,6 +167,7 @@ async def test_effect_failure_remains_incomplete_not_restorable(tmp_path, monkey
     assert target.read_text(encoding="utf-8") == "before"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_effect_after_replace_with_failed_fsync_is_reported_uncertain(tmp_path, monkeypatch):
     root = tmp_path / "workspace"
@@ -180,6 +188,7 @@ async def test_effect_after_replace_with_failed_fsync_is_reported_uncertain(tmp_
     assert tools.history.list_entries()[0]["status"] == "prepared"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_replaced_large_file_is_refused_before_read(tmp_path, monkeypatch):
     root = tmp_path / "workspace"
@@ -207,6 +216,7 @@ async def test_replaced_large_file_is_refused_before_read(tmp_path, monkeypatch)
     assert target.stat().st_size == 64 * 1024 * 1024
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_diff_redacts_secrets_and_honors_utf8_byte_bound(tmp_path):
     root = tmp_path / "workspace"
@@ -226,6 +236,7 @@ async def test_diff_redacts_secrets_and_honors_utf8_byte_bound(tmp_path):
     assert len(diff["diff"].encode("utf-8")) <= 120
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_oversized_preimage_refuses_without_effect(tmp_path):
     root = tmp_path / "workspace"

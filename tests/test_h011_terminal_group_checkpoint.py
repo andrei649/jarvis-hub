@@ -11,6 +11,7 @@ from agents.core.environments import TargetAuditChain, TargetRegistry, TerminalT
 from agents.core.environments.execution import GovernedTargetRunner
 from agents.core.environments.local_transport import LocalHostTransport
 from agents.core.kernel import Decision, Verdict
+from tests.platform_marks import checkpoint_history_posix
 
 
 class _Stream:
@@ -86,6 +87,7 @@ def _runner(root, spawn, *, request_check=None, checkpoint_origin_lookup=None,
     )
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_actual_local_spawn_has_pre_and_post_group(tmp_path, monkeypatch):
     root = tmp_path / "workspace"
@@ -114,6 +116,7 @@ async def test_actual_local_spawn_has_pre_and_post_group(tmp_path, monkeypatch):
     assert checkpoint["modified"] == 1 and checkpoint["created"] == 1
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_slow_capture_rechecks_request_before_actual_spawn(tmp_path, monkeypatch):
     from agents.core.file_checkpoint_history import FileCheckpointHistory
@@ -161,6 +164,7 @@ async def test_checkpoint_flag_default_off_keeps_local_execution(tmp_path, monke
     assert "checkpoint" not in result
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_trusted_origin_lookup_rechecked_after_capture(tmp_path, monkeypatch):
     from agents.core.file_checkpoint_history import FileCheckpointHistory
@@ -190,6 +194,7 @@ async def test_trusted_origin_lookup_rechecked_after_capture(tmp_path, monkeypat
     assert result["reason"] == "terminal_dispatch_revoked" and spawn.calls == 0
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_timeout_reaps_before_postimage_capture(tmp_path, monkeypatch):
     root = tmp_path / "workspace"
@@ -215,6 +220,7 @@ async def test_timeout_reaps_before_postimage_capture(tmp_path, monkeypatch):
     assert result["checkpoint"]["modified"] == 1
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_cancellation_reaps_before_checkpoint_finalization(tmp_path, monkeypatch):
     from agents.core.file_checkpoint_history import FileCheckpointHistory
@@ -249,6 +255,7 @@ async def test_cancellation_reaps_before_checkpoint_finalization(tmp_path, monke
     assert len(groups) == 1 and groups[0]["status"] == "finished"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_sequential_verified_turn_reuses_first_root_preimage(tmp_path, monkeypatch):
     from agents.core.file_checkpoint_history import FileCheckpointHistory
@@ -287,6 +294,7 @@ async def test_sequential_verified_turn_reuses_first_root_preimage(tmp_path, mon
     assert note.read_text() == "original"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_trusted_birth_without_origin_is_labelled_task_scope(tmp_path, monkeypatch):
     from agents.core.file_checkpoint_history import FileCheckpointHistory
@@ -310,6 +318,7 @@ async def test_trusted_birth_without_origin_is_labelled_task_scope(tmp_path, mon
     assert group["source_key"] == f"12:{birth}"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_owner_once_physical_cas_occurs_once_after_capture(tmp_path, monkeypatch):
     from agents.core.environments import owner_once_dispatch as gate
@@ -349,6 +358,7 @@ async def test_owner_once_physical_cas_occurs_once_after_capture(tmp_path, monke
     assert order == ["capture", "dispatch", "spawn"]
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_consent_physical_cas_occurs_once_after_capture(tmp_path, monkeypatch):
     from agents.core.autonomy import consent_execution
@@ -388,6 +398,7 @@ async def test_consent_physical_cas_occurs_once_after_capture(tmp_path, monkeypa
     assert order == ["capture", "dispatch", "spawn"]
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_spawn_failure_leaves_no_process_group(tmp_path, monkeypatch):
     from agents.core.file_checkpoint_history import FileCheckpointHistory
@@ -415,6 +426,7 @@ async def test_spawn_failure_leaves_no_process_group(tmp_path, monkeypatch):
     assert history.plan_group_restore(group["id"])["ok"] is False
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_postscan_failure_is_incomplete_and_never_restorable(tmp_path, monkeypatch):
     from agents.core.file_checkpoint_history import CheckpointRefusal, FileCheckpointHistory
@@ -449,6 +461,7 @@ async def test_postscan_failure_is_incomplete_and_never_restorable(tmp_path, mon
     assert history.plan_group_restore(group["id"])["ok"] is False
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_root_swap_inside_post_capture_recheck_never_spawns(tmp_path, monkeypatch):
     from agents.core.file_checkpoint_history import FileCheckpointHistory
@@ -486,6 +499,7 @@ async def test_root_swap_inside_post_capture_recheck_never_spawns(tmp_path, monk
     assert spawn.calls == 0 and (root / "note.txt").read_text() == "same"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_cancel_during_blocked_precapture_returns_before_worker_release(tmp_path, monkeypatch):
     from agents.core.file_checkpoint_history import FileCheckpointHistory
@@ -540,6 +554,7 @@ async def test_cancel_during_blocked_precapture_returns_before_worker_release(tm
         loop.set_exception_handler(previous_handler)
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize("raise_finalizer", [False, True])
 async def test_cancel_during_blocked_postscan_returns_original_cancellation(
@@ -615,6 +630,7 @@ async def test_cancel_during_blocked_postscan_returns_original_cancellation(
         loop.set_exception_handler(previous_handler)
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_iso_queue_birth_and_verified_turn_reuse_first_preimage(tmp_path, monkeypatch):
     from agents.core.file_checkpoint_history import FileCheckpointHistory
@@ -652,6 +668,7 @@ async def test_iso_queue_birth_and_verified_turn_reuse_first_preimage(tmp_path, 
     assert note.read_text() == "original"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_process_cancellation_does_not_wait_for_blocked_postscan(tmp_path, monkeypatch):
     from agents.core.file_checkpoint_history import FileCheckpointHistory
@@ -705,6 +722,7 @@ async def test_process_cancellation_does_not_wait_for_blocked_postscan(tmp_path,
     assert groups and groups[0]["status"] == "finished"
 
 
+@checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_iso_queue_birth_drift_after_capture_prevents_spawn(tmp_path, monkeypatch):
     from agents.core.file_checkpoint_history import FileCheckpointHistory
