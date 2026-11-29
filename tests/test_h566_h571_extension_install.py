@@ -113,7 +113,7 @@ class LocalRunner:
         if inner[:2] == ["python", "-I"] and inner[2].startswith("/workspace/contract/"):
             script = Path(mounts["/workspace/contract"]) / Path(inner[2]).name
             local = self.scratch / f"{container_name}.py"
-            local.write_text(script.read_text().replace("/workspace/source", source))
+            local.write_text(script.read_text().replace("/workspace/source", Path(source).as_posix()))
             inner[2] = str(local)
         inner = [sys.executable if part == "python" else part.replace("/workspace/source", source)
                  for part in inner]
@@ -471,8 +471,8 @@ class _InvokeRunner:
         source_dir, contract_dir = Path(command[2]), Path(command[3])
         script = (contract_dir / "invoke.py").read_text(encoding="utf-8")
         local = contract_dir / "local_invoke.py"
-        local.write_text(script.replace("/workspace/source", str(source_dir)).replace(
-            "/workspace/contract", str(contract_dir)), encoding="utf-8")
+        local.write_text(script.replace("/workspace/source", source_dir.as_posix()).replace(
+            "/workspace/contract", contract_dir.as_posix()), encoding="utf-8")
         done = subprocess.run([sys.executable, "-I", str(local)], capture_output=True, text=True, timeout=60)
         return SimpleNamespace(exit_code=done.returncode, stdout=done.stdout, stderr=done.stderr, timed_out=False)
 
