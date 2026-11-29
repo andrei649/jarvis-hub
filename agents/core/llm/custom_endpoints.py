@@ -207,10 +207,13 @@ def read_choice() -> CustomChoice:
 
 
 def read_router_choice() -> CustomChoice:
-    if selection_gates.fcntl is not None:
-        return read_choice()
-    # Windows can run a built-in provider if its settings snapshot proves that
-    # neither signed choice is active. Using either signed provider still needs a lease.
+    if selection_gates.LEASES_SUPPORTED:
+        try:
+            return read_choice()
+        except selection_gates.SelectionNotPrivate:
+            pass  # no signed lease can be proven in this store: as on a host without leases
+    # Without a provable lease a built-in provider can still run if the settings snapshot
+    # proves that neither signed choice is active. Using either signed provider needs a lease.
     from .provider_selection import _row as signed_choice
 
     settings_db._ensure_init()

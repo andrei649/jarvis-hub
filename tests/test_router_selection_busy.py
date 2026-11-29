@@ -18,6 +18,7 @@ from agents.core import settings_db
 from agents.core.llm import hybrid_router
 from agents.core.llm.hybrid_router import HybridRouter, LocalBackendUnavailableError
 from agents.core.llm.providers import selection_gates
+from tests.private_file_permissions import let_other_accounts_write
 
 
 @pytest.fixture
@@ -73,6 +74,7 @@ def test_a_store_that_is_not_private_has_no_signed_selection_to_check(tmp_path, 
     root = tmp_path / "home"
     root.mkdir()
     root.chmod(0o775)
+    let_other_accounts_write(root)
     monkeypatch.setattr(settings_db, "DB_PATH", root / "settings.db")
     monkeypatch.setattr(settings_db, "_initialized", False)
     settings_db.ensure_initialized()

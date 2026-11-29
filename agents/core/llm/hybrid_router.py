@@ -885,7 +885,7 @@ class HybridRouter(LLMRouter):
         from .providers import selection_gates
 
         runtime = getattr(self, '_selected_provider_runtime', None)
-        if selection_gates.fcntl is None and runtime is None:
+        if not selection_gates.LEASES_SUPPORTED and runtime is None:
             return  # Signed selection cannot be committed on this host.
         if not Path(settings_db.DB_PATH).exists() and runtime is None:
             return

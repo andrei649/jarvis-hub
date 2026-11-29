@@ -102,7 +102,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F07 · banda Windows: file-browser-roots (66 de teste, marcaj POSIX cu motiv)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: claude/win-file-browser-posix
 - cai: tests/platform_marks.py, tests/test_g21_ops_surfaces.py, docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md, project-status.json
 - dovada: `python -m pytest tests/test_g21_ops_surfaces.py -q -p no:cacheprovider`
@@ -111,15 +111,27 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - depinde: F02
 - nota: marcajul e legat de `file_browser.SUPPORTED`, steagul existent al produsului; niciun cod de produs nu se schimbă. Limită cunoscută: pe Windows panoul Files din HUD nu arată niciun folder.
 
-## F08 · banda Windows: selection-leases (58 teste, defect de produs)
+## F08 · banda Windows: selection-leases, lease-ul de selecție (stratul 1 din 2)
+- item: 1
+- stare: in-review
+- ramura: claude/win-selection-leases
+- cai: agents/core/llm/providers/selection_gates.py, agents/core/llm/providers/selection_lease_windows.py, agents/core/llm/custom_endpoints.py, agents/core/llm/hybrid_router.py, tests/test_selection_gate_private_root.py, tests/private_file_permissions.py, testele care simulau lipsa lease-ului, project-status.json
+- dovada: `python -m pytest tests/test_selection_gate_private_root.py tests/test_router_selection_busy.py tests/test_h367_custom_endpoint_store.py tests/test_h361_provider_selection_fence.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: mesajul `signed selection requires safe file leases` dispare; `test (ubuntu-latest)` verde cu două teste în plus
+- rollback: revert la PR-ul feliei; Windows revine la „fără lease”, cu setările obișnuite nefencuite
+- depinde: F02
+- nota: PR ciornă până vede ownerul regula de „privat” pe Windows (fișierul de blocare creat cu listă de acces protejată, ca în `persistence/private_file.py`; folderul și magazia nu au voie să numească în lista de acces pe nimeni în afară de utilizator, SYSTEM și Administrators). Efect măsurat local: 16 teste trec în plus, niciunul nu pică în plus; 44 se opresc acum la magazia de furnizori (F08b).
+
+## F08b · banda Windows: selection-leases, magazia de pachete de furnizori (stratul 2 din 2)
 - item: 1
 - stare: urmeaza
-- ramura: claude/win-selection-leases
-- cai: agents/core/llm/providers/selection_gates.py, testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
-- dovada: `python -m pytest tests/test_h367_custom_endpoint_service.py tests/test_h367_custom_endpoint_runtime.py tests/test_h367_custom_endpoint_store.py tests/test_action_auth_matrix.py tests/test_h367_custom_endpoint_credentials.py tests/test_h686_status_metrics.py tests/test_subagent_request_overrides.py tests/test_job_model_pins.py tests/test_selection_gate_private_root.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- ramura: claude/win-provider-store
+- cai: agents/core/llm/providers/packages.py și testele clasei
+- dovada: `python -m pytest tests/test_h367_custom_endpoint_service.py tests/test_h367_custom_endpoint_runtime.py tests/test_h367_custom_endpoint_credentials.py tests/test_action_auth_matrix.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa `selection-leases` dispare din `python scripts/finish.py lane --job <id>`
 - rollback: revert la PR-ul feliei
-- depinde: F02
+- depinde: F08
+- nota: șase locuri POSIX în `packages.py` (`_secure_root`, trei `flock`, două `fsync` de director, `_snapshot` cu `dir_fd`), plus `os.getuid` și `os.fchmod` în vecinătate. Abia după ea se poate crea un endpoint propriu pe Windows.
 
 ## F09 · banda Windows: voice-command-fixture (55 teste, reparație)
 - item: 9
@@ -324,7 +336,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - cai: docs/OWNER_TASKS.md, docs/FINISH_LINE_STATUS.md
 - dovada: `python -m pytest tests/test_chatgpt_plan_chat.py tests/test_chatgpt_plan_routing_http.py tests/test_chat_cloud_history.py tests/test_h380_provider_probe.py -q -p no:cacheprovider`
 - rollback: revert la PR
-- depinde: F08
+- depinde: F08b
 
 ## F28 · itemul 8: tot ce se poate fără owner
 - item: 8
