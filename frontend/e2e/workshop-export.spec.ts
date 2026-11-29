@@ -33,6 +33,9 @@ test('opening a saved version restores the editable miniature and camera', async
 test('the workshop downloads editable geometry with embedded textures', async ({ page }) => {
   const hasWebGL = await page.evaluate(() => !!document.createElement('canvas').getContext('webgl2'));
   test.skip(!hasWebGL, 'The workshop requires WebGL 2');
+  // Two full scene exports through software WebGL take 40 to 65 s on the CI runner,
+  // which straddles the 60 s default.
+  test.slow();
   await page.route('**/chat', route => route.abort());
 
   for (const studio of ['robot', 'house']) {
