@@ -1,8 +1,9 @@
 """Nonblocking cross-process settings-selection lease; no selection authority here.
 
 The lock identity is the active settings DB path, never an arbitrary caller value.
-Signed readers require a real flock. Generic built-in writers may continue on
-platforms without flock, where signed selection is unavailable.
+Signed readers require a real lease: flock on POSIX, LockFileEx on Windows
+(``selection_lease_windows``). Generic built-in writers may continue on platforms
+with neither, where signed selection is unavailable.
 """
 from __future__ import annotations
 
@@ -16,8 +17,16 @@ from pathlib import Path
 
 try:
     import fcntl
-except ImportError:  # Windows has no equivalent signed lease yet.
+except ImportError:  # Windows: the lease is in selection_lease_windows.
     fcntl = None
+
+
+#: Whether this host can hold a provable lease: LockFileEx on Windows, otherwise flock with
+#: no-follow directory descriptors. Where it is false, signed selection refuses and built-in
+#: settings continue unfenced.
+LEASES_SUPPORTED = os.name == 'nt' or (
+    fcntl is not None and hasattr(fcntl, 'flock') and hasattr(os, 'O_NOFOLLOW')
+    and hasattr(os, 'O_DIRECTORY') and hasattr(os, 'O_NONBLOCK'))
 
 
 class SelectionUnavailable(RuntimeError):
@@ -55,12 +64,16 @@ def _path(path: str | Path | None) -> Path:
 class SelectionLease:
     """An open file-description lease, held until close including response bodies."""
 
-    def __init__(self, fd: int):
+    def __init__(self, fd: int, release=None):
         self._fd = fd
+        self._release = release       # the Windows lease gives back a handle, not a descriptor
 
     def close(self) -> None:
         fd, self._fd = self._fd, -1
         if fd >= 0:
+            if self._release is not None:
+                self._release(fd)
+                return
             try:
                 fcntl.flock(fd, fcntl.LOCK_UN)
             finally:
@@ -104,10 +117,29 @@ def _refuse_aliased_store(path: Path, root_fd: int) -> None:
         raise SelectionUnavailable('selection store has an unsafe or aliased identity')
 
 
+def _acquire_windows(path: Path, *, exclusive: bool, allow_missing: bool) -> SelectionLease:
+    from . import selection_lease_windows as windows
+
+    if path.parent.is_symlink() or path.is_symlink():
+        raise SelectionUnavailable('selection store path changed to a symlink')
+    try:
+        handle = windows.acquire(path, exclusive=exclusive, allow_missing=allow_missing)
+    except windows.LeaseBusy as exc:
+        raise SelectionBusy(str(exc)) from exc
+    except windows.LeaseNotPrivate as exc:
+        raise SelectionNotPrivate(str(exc)) from exc
+    except windows.LeaseUnavailable as exc:
+        raise SelectionUnavailable(str(exc)) from exc
+    except OSError as exc:
+        raise SelectionUnavailable('selection lock path unavailable') from exc
+    return SelectionLease(handle, release=windows.release)
+
+
 def _acquire(path: Path, *, exclusive: bool, allow_missing: bool = False) -> SelectionLease:
-    if (fcntl is None or not hasattr(fcntl, 'flock') or not hasattr(os, 'O_NOFOLLOW')
-            or not hasattr(os, 'O_DIRECTORY') or not hasattr(os, 'O_NONBLOCK')):
+    if not LEASES_SUPPORTED:
         raise _Unsupported('signed selection requires safe file leases')
+    if os.name == 'nt':
+        return _acquire_windows(path, exclusive=exclusive, allow_missing=allow_missing)
     parent = path.parent
     parent.mkdir(parents=True, exist_ok=True)
     if parent.is_symlink() or path.is_symlink():

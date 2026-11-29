@@ -19,6 +19,7 @@ import pytest
 
 from agents.core import settings_db
 from agents.core.llm.providers import selection_gates
+from tests.private_file_permissions import assert_private_file, let_other_accounts_write
 
 
 def _hold_shared(path: str, ready, release):
@@ -34,6 +35,7 @@ def shared_root(tmp_path, monkeypatch):
     root = tmp_path / "home"
     root.mkdir()
     root.chmod(0o775)
+    let_other_accounts_write(root)
     monkeypatch.setattr(settings_db, "DB_PATH", root / "settings.db")
     monkeypatch.setattr(settings_db, "_initialized", False)
     return root
@@ -76,11 +78,28 @@ def test_signed_selection_still_refuses_a_root_it_cannot_prove(shared_root):
         pass
 
 
+def test_the_router_still_gets_the_builtin_choice_from_a_root_it_cannot_prove(shared_root):
+    """Otherwise the router drops its compatible backend on every refresh (a dev checkout
+    under a folder other accounts can write, or a umask-002 install)."""
+    from contextlib import closing
+
+    from agents.core.llm import custom_endpoints as custom
+
+    settings_db.ensure_initialized()
+    assert custom.read_router_choice().active_key is None
+    with closing(settings_db.get_conn()) as conn, conn:
+        conn.execute("UPDATE custom_endpoint_choice SET active_key='one', config_revision=1, "
+                     "credential_generation=0, consent_proof=?", ("1" * 64,))
+    with pytest.raises(selection_gates.SelectionUnavailable):
+        custom.read_router_choice()
+
+
 def test_a_group_writable_store_file_refuses_signed_but_not_builtin(tmp_path, monkeypatch):
     monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
     monkeypatch.setattr(settings_db, "_initialized", False)
     settings_db.ensure_initialized()
     (tmp_path / "settings.db").chmod(0o664)
+    let_other_accounts_write(tmp_path / "settings.db")
     with pytest.raises(selection_gates.SelectionUnavailable):
         selection_gates.acquire_shared(tmp_path / "settings.db")
     settings_db.put_category("llm", {"compatible_model": "still-writable"})
@@ -122,3 +141,20 @@ def test_a_process_starting_mid_stream_reads_its_settings(tmp_path, monkeypatch)
         assert child.exitcode == 0
     settings_db.get_value("llm", "compatible_model")
     assert settings_db._initialized is True
+
+
+def test_a_private_root_gives_signed_leases_and_a_private_lock_file(tmp_path, monkeypatch):
+    """The positive case on every platform; on Windows it is the LockFileEx lease."""
+    store = tmp_path / "settings.db"
+    monkeypatch.setattr(settings_db, "DB_PATH", store)
+    monkeypatch.setattr(settings_db, "_initialized", False)
+    settings_db.ensure_initialized()
+    with (selection_gates.shared(store), selection_gates.acquire_shared(store),
+          pytest.raises(selection_gates.SelectionBusy),
+          selection_gates.exclusive(store, signed=True)):
+        pass
+    with (selection_gates.exclusive(store, signed=True),
+          pytest.raises(selection_gates.SelectionBusy)):
+        selection_gates.acquire_shared(store)
+    selection_gates.acquire_shared(store).close()
+    assert_private_file(tmp_path / ".settings.db.selection.lock")

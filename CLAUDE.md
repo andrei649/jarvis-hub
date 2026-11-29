@@ -6,7 +6,7 @@ Pentru campania Hermes locală curentă, citește fluxul canonic din
 **`docs/hermes/CAMPAIGN_HANDOFF.md`**; verifică SHA-ul și starea checkout-ului.
 Integrează lotul curent înainte de alt contract din cele 697. Nu face stage,
 commit, push, merge, deploy, actualizări de PR sau reactivări de programări.
-Arhitectura e în **`NERVA.md`**; **pentru navigare AI pe buget strict de tokeni există două hărți auto-generate: `docs/AI_MAP.md` (`< 5.000` tokeni, pentru modele locale) și `docs/AI_MAP_CLOUD.md` (`< 50.000` tokeni, harta completă necompactată a tuturor modulelor și rutelor pentru modele cloud), plus interogarea instantă `python scripts/ai_graph.py impact <modul> | find <termen> | route <cale> | traps` (`docs/ai_graph.json`)**, înainte de proza istorică din **`docs/ARCHITECTURE.md`**.
+Arhitectura e în **`NERVA.md`**; **pentru navigare AI există două hărți auto-generate (fără trunchieri artificiale): `docs/AI_MAP.md` (~5K tokeni, compactă pentru modele locale) și `docs/AI_MAP_CLOUD.md` (~60K–70K tokeni, harta completă necompactată a tuturor modulelor Python, fișierelor Frontend TS/TSX, uneltelor ToolRPC și rutelor HTTP pentru modele cloud), plus interogarea instantă `python scripts/ai_graph.py impact <modul> | find <termen> | route <cale> | traps` (`docs/ai_graph.json`)**, înainte de proza istorică din **`docs/ARCHITECTURE.md`**.
 
 **⚡ Max:** când owner-ul scrie **„Max"** (singur sau drept codename, orice casing) → invocă skill-ul
 `max` / execută **`MAX.md`** imediat — fără întrebări, fără explicații; continuă din `docs/MAX_RUNS.md`.

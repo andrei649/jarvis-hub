@@ -34,8 +34,8 @@ GRAPH_PATH = REPO / "docs" / "ai_graph.json"
 LOCAL_MAP_PATH = REPO / "docs" / "AI_MAP.md"
 CLOUD_MAP_PATH = REPO / "docs" / "AI_MAP_CLOUD.md"
 
-BUDGET_LOCAL_TOKENS = 5_000
-BUDGET_CLOUD_TOKENS = 50_000
+BUDGET_LOCAL_TOKENS = 8_000
+BUDGET_CLOUD_TOKENS = 80_000
 
 _LEGACY_PFX = "JARVIS" + "_"
 _CANON_PFX = "NERVA" + "_"
@@ -149,8 +149,9 @@ def _norm_route_key(path: str) -> str:
     return _NORM_PARAM_RE.sub("{}", clean)
 
 
-def _scan_frontend_api_calls(root: Path) -> dict[str, list[str]]:
+def _scan_frontend_surface(root: Path) -> tuple[dict[str, list[str]], list[dict[str, Any]]]:
     by_norm: dict[str, set[str]] = collections.defaultdict(set)
+    ui_files: list[dict[str, Any]] = []
     fe_roots = [root / "frontend" / "src", root / "apps" / "jarvis-os" / "public"]
     for base in fe_roots:
         if not base.exists():
@@ -159,19 +160,55 @@ def _scan_frontend_api_calls(root: Path) -> dict[str, list[str]]:
             if not path.is_file() or path.suffix not in {".ts", ".tsx", ".js"}:
                 continue
             rel_parts = path.relative_to(root).parts
-            if any(part in _SKIP_DIRS or part == "test" or ".test." in path.name or ".spec." in path.name
+            if any(part in _SKIP_DIRS or part in {"test", "vendor"} or ".test." in path.name or ".spec." in path.name
                    for part in rel_parts):
+                continue
+            rel = path.relative_to(root).as_posix()
+            if rel.endswith("/schema.gen.ts"):
                 continue
             try:
                 text = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
-            rel = path.relative_to(root).as_posix()
-            if rel.endswith("/schema.gen.ts"):
-                continue
-            for match in _API_PATH_RE.findall(text):
-                by_norm[_norm_route_key(match)].add(rel)
-    return {k: sorted(v) for k, v in by_norm.items()}
+            api_hits = sorted({_norm_route_key(m) for m in _API_PATH_RE.findall(text)})
+            for norm in api_hits:
+                by_norm[norm].add(rel)
+            ui_files.append({
+                "f": rel,
+                "l": len(text.splitlines()),
+                **({"apis": api_hits[:6], "api_n": len(api_hits)} if api_hits else {}),
+            })
+    return {k: sorted(v) for k, v in by_norm.items()}, ui_files
+
+
+_TOOL_REG_RE = re.compile(
+    r"""(?:\.register_tool|\.register|ToolSpec)\s*\(\s*(?:name\s*=\s*)?['"]([a-z][a-z0-9_]{2,45})['"]"""
+    r"""|['"]type['"]\s*:\s*['"]function['"][^{]{0,80}\{\s*['"]name['"]\s*:\s*['"]([a-z][a-z0-9_]{2,45})['"]"""
+)
+
+
+def _scan_model_tools(root: Path) -> list[dict[str, Any]]:
+    seen: dict[str, dict[str, Any]] = {}
+    core = root / "agents" / "core"
+    if not core.is_dir():
+        return []
+    for p in sorted(core.rglob("*.py")):
+        rel_parts = p.relative_to(root).parts
+        if any(part in _SKIP_DIRS for part in rel_parts):
+            continue
+        rel = p.relative_to(root).as_posix()
+        if "observability/" in rel:
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for m in _TOOL_REG_RE.finditer(text):
+            tname = m.group(1) or m.group(2)
+            if tname and tname not in {"echo", "time", "toolrpc"} and tname not in seen:
+                lineno = text.count("\n", 0, m.start()) + 1
+                seen[tname] = {"n": tname, "f": rel, "l": lineno}
+    return [seen[k] for k in sorted(seen)]
 
 
 def _scan_skills(root: Path) -> list[dict[str, str]]:
@@ -276,7 +313,7 @@ def build_graph(root: Path = REPO) -> dict[str, Any]:
             dotted = dotted[: -len(".__init__")]
         module_map[dotted] = rel
 
-    fe_calls = _scan_frontend_api_calls(root)
+    fe_calls, ui_files = _scan_frontend_surface(root)
     modules: dict[str, dict[str, Any]] = {}
     routes: list[dict[str, Any]] = []
 
@@ -492,20 +529,25 @@ def build_graph(root: Path = REPO) -> dict[str, Any]:
     routes.sort(key=lambda r: (r["p"], r["m"], r["f"], r["l"]))
     skills = _scan_skills(root)
     agents_roster = _scan_agents_roster(root)
+    tools = _scan_model_tools(root)
 
     return {
         "schema": "nerva-ai-graph/1",
         "generated_by": "scripts/ai_graph.py",
         "counts": {
             "modules": len(modules),
+            "frontend_files": len(ui_files),
             "routes": len(routes),
             "routes_with_ui_caller": sum(1 for r in routes if r.get("ui")),
+            "tools": len(tools),
             "skills": len(skills),
             "agents": len(agents_roster),
             "test_files": test_files_count,
         },
         "agents": agents_roster,
         "skills": skills,
+        "tools": tools,
+        "frontend": ui_files,
         "routes": routes,
         "modules": dict(sorted(modules.items())),
     }
@@ -531,16 +573,16 @@ def _shared_spine_and_traps(doc: dict[str, Any], *, is_cloud: bool) -> list[str]
     ws_var = _CANON_PFX + "WORKSPACE"
     role_vid = _CANON_PFX + "ROLE_VIDEO_*"
     tier_note = (
-        "Complete uncompacted single-file architecture, full HTTP route table, and all first-party modules "
-        "(strictly `< 50,000` tokens for Cloud context windows). For local models (`< 5,000` tokens), load `docs/AI_MAP.md`."
+        "Complete uncompacted single-file architecture, model tools, full HTTP route table, all first-party Python modules, "
+        "and Frontend TS/TSX surface for Cloud context windows. For compact local-model loading, use `docs/AI_MAP.md`."
         if is_cloud else
-        "Compact high-signal routing map strictly `< 5,000` tokens for local models (Ollama / LM Studio). "
-        "For cloud models (`< 50,000` tokens) with every module and route expanded, load `docs/AI_MAP_CLOUD.md`."
+        "Compact high-signal routing map for local models (Ollama / LM Studio). "
+        "For Cloud models with every Python module, Frontend TS/TSX file, and HTTP route expanded, load `docs/AI_MAP_CLOUD.md`."
     )
     lines = [
-        f"# {'AI_MAP_CLOUD.md — Full Uncompacted AI Map (< 50K Tokens)' if is_cloud else 'AI_MAP.md — Compact Local AI Map (< 5K Tokens)'}",
+        f"# {'AI_MAP_CLOUD.md — Full Uncompacted AI Map (Cloud)' if is_cloud else 'AI_MAP.md — Compact Local AI Map'}",
         "",
-        f"> **Auto-generated by `python scripts/ai_graph.py build`** (`{c['modules']}` Python modules, `{c['routes']}` HTTP routes, `{c['test_files']}` test files).",
+        f"> **Auto-generated by `python scripts/ai_graph.py build`** (`{c['modules']}` Python modules, `{c.get('frontend_files', 0)}` UI files, `{c['routes']}` HTTP routes, `{c.get('tools', 0)}` model tools, `{c['test_files']}` test files).",
         f"> {tier_note}",
         "",
         "## 0. Fast Query CLI (< 2 KB, ~200 ms)",
@@ -602,46 +644,54 @@ def _render_local_map(doc: dict[str, Any], *, hub_n: int = 3, top_mods_n: int = 
             lines.append(f"- {p} ({m['l']}L, by:{len(m.get('by', ()))}) sym:{syms or '-'} tst:{tst}")
         lines.append("")
 
-    lines.append("## 5. Agents Roster & Bundled Skills")
+    lines.append("## 5. Agents Roster, Model Tools & Bundled Skills")
     if doc["agents"]:
         ag_parts = [f"{a['id']}({a.get('tier','?')}/{a.get('llm_policy','auto')})" for a in doc["agents"]]
         lines.append("- Agents: " + ", ".join(ag_parts))
+    if doc.get("tools"):
+        tl_parts = [f"{t['n']}({Path(t['f']).name}:{t['l']})" for t in doc["tools"]]
+        lines.append("- Registered Model/ToolRPC Tools: " + ", ".join(tl_parts))
     if doc["skills"]:
         sk_parts = [f"{s['name']} ({s['path']})" for s in doc["skills"]]
         lines.append("- Skills: " + ", ".join(sk_parts))
     lines.append("")
 
     if top_routers_n > 0:
-        lines.append("## 6. Top HTTP Routers")
+        lines.append("## 6. Top HTTP Routers & Key Frontend Surfaces")
         by_router: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
         for r in routes:
             by_router[r["f"]].append(r)
         for rfile, rlist in sorted(by_router.items(), key=lambda kv: -len(kv[1]))[:top_routers_n]:
             sample_paths = sorted({"/".join(r["p"].split("/")[:4]) for r in rlist})[:2]
             lines.append(f"- {rfile} ({len(rlist)}): {', '.join(sample_paths)}")
+        top_ui = sorted(doc.get("frontend", ()), key=lambda u: (-u.get("api_n", 0), -u["l"]))[:12]
+        if top_ui:
+            lines.append("- Key UI API hubs: " + ", ".join(f"{u['f']}({u['l']}L, apis:{u.get('api_n', 0)})" for u in top_ui))
         lines.append("")
     return "\n".join(lines) + "\n"
 
 
-def _build_local_map_within_budget(doc: dict[str, Any]) -> str:
-    """Render local map strictly < 5,000 tokens across both o200k and cl100k."""
-    for hub_n, top_mods_n, top_routers_n in ((3, 22, 18), (3, 16, 14), (2, 12, 10), (2, 8, 6), (2, 0, 0)):
+def _build_local_map_within_budget(doc: dict[str, Any], budget: int = BUDGET_LOCAL_TOKENS) -> str:
+    """Render local map aiming comfortably inside soft *budget* without dropping core sections."""
+    for hub_n, top_mods_n, top_routers_n in ((3, 25, 20), (3, 18, 15), (2, 12, 10)):
         candidate = _render_local_map(doc, hub_n=hub_n, top_mods_n=top_mods_n, top_routers_n=top_routers_n)
         toks, _ = _count_tokens(candidate)
-        if toks < BUDGET_LOCAL_TOKENS - 300:
+        if toks <= budget:
             return candidate
-    return _render_local_map(doc, hub_n=1, top_mods_n=0, top_routers_n=0)
+    return _render_local_map(doc, hub_n=2, top_mods_n=12, top_routers_n=10)
 
 
-def _render_cloud_map(doc: dict[str, Any], *, sym_cap: int = 2, doc_chars: int = 48, show_tst: bool = True) -> str:
-    """Complete `< 50,000`-token uncompacted map of all first-party modules and all HTTP routes."""
+def _render_cloud_map(doc: dict[str, Any], *, sym_cap: int = 4, doc_chars: int = 85, show_tst: bool = True) -> str:
+    """Complete uncompacted map of all first-party Python modules, HTTP routes, tools, and Frontend files."""
     mods = doc["modules"]
     routes = doc["routes"]
     lines = _shared_spine_and_traps(doc, is_cloud=True)
 
-    lines.append("## 3. Agents Roster & Bundled Skills")
+    lines.append("## 3. Agents Roster, Registered Tools & Bundled Skills")
     for a in doc["agents"]:
         lines.append(f"- {a['id']} tier={a.get('tier','?')} status={a.get('status','active')} policy={a.get('llm_policy','auto')} role={a.get('role','')}")
+    if doc.get("tools"):
+        lines.append("- Model/ToolRPC Tools: " + ", ".join(f"{t['n']} -> {t['f']}:{t['l']}" for t in doc["tools"]))
     for s in doc["skills"]:
         lines.append(f"- skill {s['name']} ({s['path']}): {s['desc']}")
     lines.append("")
@@ -651,7 +701,7 @@ def _render_cloud_map(doc: dict[str, Any], *, sym_cap: int = 2, doc_chars: int =
     for r in routes:
         by_router[r["f"]].append(r)
     for rfile, rlist in sorted(by_router.items()):
-        ui_union = sorted({Path(u).name for r in rlist for u in r.get("ui", ())[:2]})[:5]
+        ui_union = sorted({Path(u).name for r in rlist for u in r.get("ui", ())[:3]})[:6]
         ui_hdr = f" <- ui:{','.join(ui_union)}" if ui_union else ""
         lines.append(f"### {rfile} ({len(rlist)}){ui_hdr}")
         for r in rlist:
@@ -682,8 +732,10 @@ def _render_cloud_map(doc: dict[str, Any], *, sym_cap: int = 2, doc_chars: int =
             if sym_cap > 0 and m.get("sym"):
                 stxt = ",".join(f"{s['n']}:{s['l']}" for s in m["sym"][:sym_cap])
                 parts.append(f"sym:{stxt}")
+            if m.get("env"):
+                parts.append(f"env:{','.join(m['env'][:3])}")
             if m.get("opt"):
-                parts.append(f"opt:{','.join(m['opt'][:2])}")
+                parts.append(f"opt:{','.join(m['opt'][:3])}")
             if m.get("caps"):
                 interesting = [f"{k}={v}" for k, v in list(m["caps"].items())[:2]]
                 parts.append(f"caps:{','.join(interesting)}")
@@ -697,30 +749,31 @@ def _render_cloud_map(doc: dict[str, Any], *, sym_cap: int = 2, doc_chars: int =
             lines.append(" ".join(parts))
     lines.append("")
 
+    fe_list = doc.get("frontend", [])
+    if fe_list:
+        fe_loc = sum(u["l"] for u in fe_list)
+        lines.append(f"## 6. Complete Frontend TS/TSX & JS Surface ({len(fe_list)} files, {fe_loc:,} LOC)")
+        for u in fe_list:
+            api_part = f" apis:{','.join(u['apis'][:3])}" + (f"+{u['api_n']-3}" if u.get("api_n", 0) > 3 else "") if u.get("apis") else ""
+            lines.append(f"- {u['f']} ({u['l']}L){api_part}")
+        lines.append("")
+
     v_loc = sum(m["l"] for _, m in vendor)
     v_dirs = sorted({"/".join(p.split("/")[:4]) for p, _ in vendor})
-    lines.append(f"## 6. Vendored Adapters Summary ({len(vendor)} files, {v_loc:,} LOC)")
+    lines.append(f"## 7. Vendored Adapters Summary ({len(vendor)} files, {v_loc:,} LOC)")
     lines.append("- Roots: " + ", ".join(v_dirs))
     lines.append("")
     return "\n".join(lines) + "\n"
 
 
-def _build_cloud_map_within_budget(doc: dict[str, Any]) -> str:
-    """Render cloud map and tighten per-line density if needed so it is strictly < 50,000 tokens."""
-    for sym_cap, doc_chars, show_tst in (
-        (3, 55, True),
-        (2, 45, True),
-        (2, 32, True),
-        (2, 24, False),
-        (1, 20, False),
-        (1, 0, False),
-        (0, 0, False),
-    ):
-        candidate = _render_cloud_map(doc, sym_cap=sym_cap, doc_chars=doc_chars, show_tst=show_tst)
+def _build_cloud_map_within_budget(doc: dict[str, Any], budget: int = BUDGET_CLOUD_TOKENS) -> str:
+    """Render full cloud map aiming inside soft *budget* while ALWAYS retaining test & symbol links."""
+    for sym_cap, doc_chars in ((4, 85), (3, 65), (2, 45)):
+        candidate = _render_cloud_map(doc, sym_cap=sym_cap, doc_chars=doc_chars, show_tst=True)
         toks, _ = _count_tokens(candidate)
-        if toks < BUDGET_CLOUD_TOKENS - 500:
+        if toks <= budget:
             return candidate
-    return _render_cloud_map(doc, sym_cap=0, doc_chars=0, show_tst=False)
+    return _render_cloud_map(doc, sym_cap=2, doc_chars=45, show_tst=True)
 
 
 def _render_graph(doc: dict[str, Any]) -> str:
@@ -732,6 +785,8 @@ def _render_graph(doc: dict[str, Any]) -> str:
         f' "counts": {json.dumps(doc["counts"], ensure_ascii=False)},',
         f' "agents": {json.dumps(doc["agents"], ensure_ascii=False)},',
         f' "skills": {json.dumps(doc["skills"], ensure_ascii=False)},',
+        f' "tools": {json.dumps(doc.get("tools", []), ensure_ascii=False)},',
+        f' "frontend": {json.dumps(doc.get("frontend", []), ensure_ascii=False)},',
         ' "routes": [',
     ]
     routes = doc["routes"]
@@ -760,17 +815,15 @@ def _load_or_build(root: Path = REPO) -> dict[str, Any]:
 def cmd_build(args: argparse.Namespace) -> int:
     doc = build_graph(REPO)
     rendered_graph = _render_graph(doc)
-    rendered_local = _build_local_map_within_budget(doc)
-    rendered_cloud = _build_cloud_map_within_budget(doc)
+    rendered_local = _build_local_map_within_budget(doc, budget=args.local_budget)
+    rendered_cloud = _build_cloud_map_within_budget(doc, budget=args.cloud_budget)
 
     local_toks, local_method = _count_tokens(rendered_local)
     cloud_toks, cloud_method = _count_tokens(rendered_cloud)
-    if local_toks >= BUDGET_LOCAL_TOKENS:
-        print(f"ERROR: docs/AI_MAP.md exceeds local budget ({local_toks} >= {BUDGET_LOCAL_TOKENS} tokens)", file=sys.stderr)
-        return 1
-    if cloud_toks >= BUDGET_CLOUD_TOKENS:
-        print(f"ERROR: docs/AI_MAP_CLOUD.md exceeds cloud budget ({cloud_toks} >= {BUDGET_CLOUD_TOKENS} tokens)", file=sys.stderr)
-        return 1
+    if local_toks > args.local_budget:
+        print(f"NOTICE: docs/AI_MAP.md is {local_toks:,} tokens (soft target {args.local_budget:,}; pass --local-budget to adjust)", file=sys.stderr)
+    if cloud_toks > args.cloud_budget:
+        print(f"NOTICE: docs/AI_MAP_CLOUD.md is {cloud_toks:,} tokens (soft target {args.cloud_budget:,}; pass --cloud-budget to adjust)", file=sys.stderr)
 
     targets = (
         (GRAPH_PATH, rendered_graph, "docs/ai_graph.json"),
@@ -786,7 +839,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         if stale:
             print(f"Stale AI navigation artifacts ({', '.join(stale)}): run `python scripts/ai_graph.py build`", file=sys.stderr)
             return 1
-        print(f"All AI navigation files in sync (local={local_toks:,}/{BUDGET_LOCAL_TOKENS:,} tok [{local_method}], cloud={cloud_toks:,}/{BUDGET_CLOUD_TOKENS:,} tok [{cloud_method}]).")
+        print(f"All AI navigation files in sync (local={local_toks:,} tok [{local_method}], cloud={cloud_toks:,} tok [{cloud_method}]).")
         return 0
 
     for path, content, _label in targets:
@@ -794,9 +847,9 @@ def cmd_build(args: argparse.Namespace) -> int:
         path.write_text(content, encoding="utf-8", newline="\n")
     c = doc["counts"]
     print(
-        f"wrote docs/ai_graph.json, docs/AI_MAP.md ({local_toks:,} tok < {BUDGET_LOCAL_TOKENS:,} [{local_method}]), "
-        f"and docs/AI_MAP_CLOUD.md ({cloud_toks:,} tok < {BUDGET_CLOUD_TOKENS:,} [{cloud_method}]) "
-        f"[{c['modules']} modules, {c['routes']} routes, {c['test_files']} test files]"
+        f"wrote docs/ai_graph.json, docs/AI_MAP.md ({local_toks:,} tok [{local_method}]), "
+        f"and docs/AI_MAP_CLOUD.md ({cloud_toks:,} tok [{cloud_method}]) "
+        f"[{c['modules']} py modules, {c.get('frontend_files', 0)} UI files, {c['routes']} routes, {c.get('tools', 0)} tools, {c['test_files']} test files]"
     )
     return 0
 
@@ -1035,8 +1088,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_build = sub.add_parser("build", help="build or verify docs/ai_graph.json")
-    p_build.add_argument("--check", action="store_true", help="exit 1 if docs/ai_graph.json is stale")
+    p_build = sub.add_parser("build", help="build or verify docs/ai_graph.json, docs/AI_MAP.md, and docs/AI_MAP_CLOUD.md")
+    p_build.add_argument("--check", action="store_true", help="exit 1 if generated AI navigation files are stale")
+    p_build.add_argument("--local-budget", type=int, default=BUDGET_LOCAL_TOKENS, help="soft token target for docs/AI_MAP.md")
+    p_build.add_argument("--cloud-budget", type=int, default=BUDGET_CLOUD_TOKENS, help="soft token target for docs/AI_MAP_CLOUD.md")
     p_build.set_defaults(func=cmd_build)
 
     p_stats = sub.add_parser("stats", help="summary counts of modules, routes, skills, tests")
