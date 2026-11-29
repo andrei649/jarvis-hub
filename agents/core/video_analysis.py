@@ -128,30 +128,59 @@ def _source(source: str, scope: FileScope):
     return "file", path, VIDEO_MIME[suffix]
 
 
-def _read_scoped(path: Path, scope: FileScope) -> bytes:
-    """Walk the owner root through O_NOFOLLOW descriptors, then bound the read."""
-    if os.name != "posix":
-        raise VideoPolicyRefused("scoped video reads require POSIX descriptors")
-    root = scope.root_for(path)
-    if root is None:
-        raise VideoPolicyRefused("video source left the workspace")
-    relative = path.relative_to(root)
-    if not relative.parts:
-        raise VideoPolicyRefused("video source must be a regular file")
+def _open_scoped_posix(root: Path, relative: Path) -> int:
+    """Walk the owner root through O_NOFOLLOW descriptors down to the file."""
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         for part in relative.parts[:-1]:
             child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             os.close(fd)
             fd = child
-        child = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-        with os.fdopen(child, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_VIDEO_BYTES:
-                raise VideoPolicyRefused("video source must be a bounded regular file")
-            data = stream.read(MAX_VIDEO_BYTES + 1)
+        return os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
     finally:
         os.close(fd)
+
+
+def _open_scoped_windows(path: Path) -> int:
+    """Open the file itself, never a link to it, and require it to be where the scope resolved it.
+
+    The handle is opened without following a final reparse point. Its final path name describes
+    the object actually opened, so a link swapped into any component after resolution shows up
+    as a different name and is refused.
+    """
+    import msvcrt
+
+    from .code_context import ProjectSnapshotError, _windows_project_handle
+
+    try:
+        handle, final, close = _windows_project_handle(path)
+    except ProjectSnapshotError as exc:
+        raise VideoPolicyRefused("video source must be a regular file") from exc
+    try:
+        if final != os.path.normcase(os.path.normpath(str(path))):
+            raise VideoPolicyRefused("video source left the workspace")
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except BaseException:
+        close(handle)
+        raise
+
+
+def _read_scoped(path: Path, scope: FileScope) -> bytes:
+    """Open the source without following a link on the way, then bound the read."""
+    if os.name not in {"posix", "nt"}:
+        raise VideoPolicyRefused("scoped video reads are unavailable on this platform")
+    root = scope.root_for(path)
+    if root is None:
+        raise VideoPolicyRefused("video source left the workspace")
+    relative = path.relative_to(root)
+    if not relative.parts:
+        raise VideoPolicyRefused("video source must be a regular file")
+    child = _open_scoped_windows(path) if os.name == "nt" else _open_scoped_posix(root, relative)
+    with os.fdopen(child, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_VIDEO_BYTES:
+            raise VideoPolicyRefused("video source must be a bounded regular file")
+        data = stream.read(MAX_VIDEO_BYTES + 1)
     if not data or len(data) > MAX_VIDEO_BYTES:
         raise VideoPolicyRefused("video source is empty or too large")
     return data

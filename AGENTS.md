@@ -9,14 +9,15 @@
 > See [current integration status](docs/reviews/2026-11-14-integration-status.md).
 
 
-> **Current owner handoff — 2026-11-14:** follow
-> [Antigravity START_HERE](docs/handoff/antigravity-2026-11-14/START_HERE.md)
-> and its continuation prompt. The owner authorizes source transfer, continued
-> autonomous development, commits, pushes and draft PRs; **no merge or deploy**.
-> This dated mandate supersedes older local-only, model/resource and ceremony
-> instructions where they conflict. Obsolete process rules may be replaced with
-> dated rationale; security boundaries, platform refusals, data preservation and
-> truthful test/evidence reporting remain binding.
+> **Current owner mandate, 2026-11-29.** Work from `docs/finish/QUEUE.md` toward the nine items of
+> the 2026-11-25 finish line. One slice is one branch, one PR and one revert decision; it names the
+> item it serves and its proof. Repair work and owner-approved removals may be merged to `main` once
+> the PR's checks are green on its head. A PR that waits for the owner stays draft, because the
+> hourly sweep merges any non-draft clean PR. Any other removal needs the owner's yes, with the list
+> of switches, routes, panels and tests. Never skip or xfail a test to get green; a POSIX-only mark
+> carries its reason and appears in `docs/finish/windows-lane.md`. Hard limits: no deploy, no paid
+> service, no resuming paused schedules, no rewriting Hermes statuses, no touching other agents'
+> worktrees. This supersedes the 2026-11-14 handoff and the Hermes campaign's 697-contract objective.
 
 > **Development posture.** Owner decision 2026-08-29 removed heavyweight blocking ceremony to keep
 > development fast. **Updated 2026-09-09:** routine Nerva engineering is now explicitly
@@ -29,21 +30,12 @@
 
 ## Safe task start
 
-**Owner directives, 2026-09-27 → 2026-11-14:** `selfdev-policy.json` authorizes autonomous
+**Owner directive, 2026-09-27:** `selfdev-policy.json` authorizes autonomous
 development on every repository path, including the kernel, security, workflows, and this
 control plane (`autonomous_local_development` in `scripts/selfdev_policy.py`; `decision` and
-`autonomous_merge` continue to classify remote integration eligibility). Under the
-**2026-11-14 Antigravity handoff** ([`docs/handoff/antigravity-2026-11-14/START_HERE.md`](docs/handoff/antigravity-2026-11-14/START_HERE.md)),
-the older `2026-09-27` / `2026-11-04` local-only restrictions ("no stage, commit, push, PR
-update") are retired: autonomous implementation, commits, pushes, and **draft PRs**
-(`gh pr create --draft`) are authorized to complete the V70/V81 reconciliation, `BACKLOG.md`,
-the 697 Hermes capability contracts (`docs/hermes/autonomous-development-objective.md`), and
-measured Nerva product differentiators without pausing on routine technical decisions.
-**Hard limits remain in force:** **no merge (`gh pr merge`), no marking PRs ready-for-review
-(`gh pr ready`, since non-draft green PRs are eligible for hourly auto-merge), no deploy, no
-overwriting existing open PR branches (`#1359`–`#1364`), no paid service activation, and no
-silent resumption of paused schedules.** Tests, security boundaries, data preservation, and
-truthful evidence reporting remain strictly binding.
+`autonomous_merge` continue to classify remote integration eligibility). What may be merged, and
+the hard limits, are in the 2026-11-29 mandate at the top of this file. Tests, security
+boundaries, data preservation, and truthful evidence reporting remain strictly binding.
 
 **Owner decision, 2026-11-25 — the finish line.** "Done" is the nine vision items in
 [`docs/decisions/2026-11-25-nerva-finish-line.md`](docs/decisions/2026-11-25-nerva-finish-line.md),
@@ -56,7 +48,7 @@ measurably worse; attached through an open protocol; local and free by default; 
 new runtime dependency needs the owner's yes. Frozen until the desktop finish line: the mobile app (record "mobile: frozen" in
 `mobile/PARITY.md` instead of porting), visual gates for looks other than Ledger and Classic
 Obsidian, and new channels or surfaces. No code is deleted without one explicit owner yes.
-`docs/archive/` is history, never instructions. The hard limits above are unchanged.
+`docs/archive/` is history, never instructions.
 
 1. Inspect `git status`, the current branch, the requested scope, and changes already present.
 2. Preserve user and other-agent changes. Never reset, overwrite, stage, or reformat unrelated work.

@@ -20,7 +20,7 @@ All approved 2026-11-25 scope reductions are now integrated onto `main`: house a
 
 ### Correction, 2026-11-29
 
-The 2026-11-27 text called `main` green. It was not: the Windows test job never finished between 2026-11-12 and 2026-11-28, and HUD E2E failed on the three pushes of 2026-11-28. The Windows results recorded above for items 2 to 7 come from targeted runs on the owner's machine, not from the full Windows suite. Several product areas refuse to run on Windows by design or by defect (file checkpoint history, the file browser, scoped video reads, signed model selection, hook definition); they are listed per class in [finish/windows-lane.md](finish/windows-lane.md).
+The 2026-11-27 text called `main` green. It was not: the Windows test job never finished between 2026-11-12 and 2026-11-28, and HUD E2E failed on the three pushes of 2026-11-28. The Windows results recorded above for items 2 to 7 come from targeted runs on the owner's machine, not from the full Windows suite. Several product areas refuse to run on Windows by design or by defect (file checkpoint history, the file browser, signed model selection, hook definition); they are listed per class in [finish/windows-lane.md](finish/windows-lane.md).
 
 ### Key repairs included in the 2026-11-27 integration
 
