@@ -73,7 +73,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - ramura: claude/win-video-posix
 - cai: agents/core/video_analysis.py, tests/test_h277_video_boundaries.py, tests/test_h277_video_provider_chain.py, project-status.json
 - dovada: `python -m pytest tests/test_h277_video_analysis.py tests/test_h277_video_boundaries.py tests/test_h277_video_gemini.py tests/test_h277_openrouter_video.py tests/test_h277_video_empty_retry.py tests/test_h277_video_fallback.py tests/test_h277_video_provider_chain.py tests/test_h277_video_retry.py tests/test_h277_gemini_normalization.py tests/test_h277_vision_normalization.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` verde cu 37376 de teste
+- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` verde cu 37377 de teste
 - rollback: revert la PR-ul feliei; citirea video din fișier local revine la refuz pe Windows
 - depinde: F02
 - nota: local pe Windows două teste ale clasei rămân roșii fiindcă `symlink_to` cere un privilegiu pe care mașina ownerului nu îl are (runner-ul CI îl are); schimbul de legătură e acoperit local de testul nou cu joncțiune. Cele 5 eșecuri din `tests/test_g17_hooks.py` atribuite inițial clasei sunt `os.fchmod` și țin de F11.

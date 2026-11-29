@@ -1,4 +1,4 @@
-"""Native drive classification preserves scoped files and honest reader refusal."""
+"""Native drive classification preserves scoped files; the reader stays inside the scope."""
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -52,12 +52,21 @@ def test_a_native_drive_path_cannot_bypass_a_scope_refusal(windows_host):
     scope.resolve.assert_called_once_with(r"C:\outside\movie.mp4")
 
 
-def test_native_windows_reader_still_refuses_before_any_filesystem_probe(windows_host):
+def test_an_unsupported_platform_still_refuses_before_any_filesystem_probe(monkeypatch):
+    monkeypatch.setattr(video, "os", SimpleNamespace(name="java"))
     scope = SimpleNamespace(root_for=Mock())
 
-    with pytest.raises(video.VideoPolicyRefused, match="require POSIX descriptors"):
+    with pytest.raises(video.VideoPolicyRefused, match="unavailable on this platform"):
         video._read_scoped(Path("movie.mp4"), scope)
     scope.root_for.assert_not_called()
+
+
+def test_the_native_windows_reader_asks_the_scope_and_refuses_what_it_does_not_own(windows_host):
+    scope = SimpleNamespace(root_for=Mock(return_value=None))
+
+    with pytest.raises(video.VideoPolicyRefused, match="left the workspace"):
+        video._read_scoped(Path("movie.mp4"), scope)
+    scope.root_for.assert_called_once_with(Path("movie.mp4"))
 
 
 def test_http_video_keeps_its_remote_classification(windows_host):
