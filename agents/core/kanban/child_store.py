@@ -36,6 +36,12 @@ def _decoded(raw):
         raise ValueError("child approval input is malformed") from exc
 
 
+def _stored_ids(dev, ino):
+    """File ids as this store keeps them. Windows ids can exceed SQLite's signed 64-bit
+    INTEGER, so those are kept as hex text; ids that fit stay the integers they always were."""
+    return tuple(n if n < (1 << 63) else hex(n) for n in (dev, ino))
+
+
 def _identity(cwd):
     path = Path(cwd)
     try:
@@ -46,7 +52,7 @@ def _identity(cwd):
         raise ValueError("child workspace path changed") from exc
     if not stat.S_ISDIR(info.st_mode):
         raise ValueError("child workspace is not a directory")
-    return str(path), info.st_dev, info.st_ino
+    return str(path), *_stored_ids(info.st_dev, info.st_ino)
 
 
 def initialize(conn):
@@ -148,7 +154,7 @@ def prepare(conn, parent_record, parent_queue, cwd, tool, args, labels):
             raise PermissionError("live worker workspace required")
         binding.check()
         path, dev, ino = _identity(cwd)
-        if (binding.cwd != Path(path) or binding.identity != (dev, ino)
+        if (binding.cwd != Path(path) or _stored_ids(*binding.identity) != (dev, ino)
                 or workspace["spec"].get("path") != path):
             raise ValueError("child cwd differs from parent workspace")
         if active(conn, live["task_id"]):
@@ -253,7 +259,7 @@ def bind_and_park(conn, record, child_queue):
         raise ValueError("parent worker tuple changed")
     binding = current_workspace()
     if (binding is None or binding.cwd != Path(row["cwd"])
-            or binding.identity != (row["cwd_dev"], row["cwd_ino"])):
+            or _stored_ids(*binding.identity) != (row["cwd_dev"], row["cwd_ino"])):
         raise ValueError("parent worker workspace expired")
     binding.check()
     parent = dispatch_store.get(conn, row["parent_submission_id"])

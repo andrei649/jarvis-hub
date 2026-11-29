@@ -147,15 +147,26 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - rollback: revert la PR-ul feliei
 - depinde: F02
 
-## F12 · banda Windows: sqlite-int64 (52 teste, defect de produs)
+## F12 · banda Windows: sqlite-int64, partea kanban (35 de teste, defect de produs)
+- item: 9
+- stare: in-review
+- ramura: claude/win-sqlite-int64
+- cai: agents/core/kanban/child_store.py, tests/test_hermes_kanban_child_store.py, project-status.json
+- dovada: `python -m pytest tests/test_hermes_kanban_child_store.py tests/test_hermes_kanban_resume_boundaries.py tests/test_hermes_kanban_child_recovery.py tests/test_hermes_kanban_child_resume.py tests/test_hermes_kanban_child_cleanup.py tests/test_hermes_kanban_child_effects.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: cele 35 de teste kanban nu mai pică cu OverflowError; `test (ubuntu-latest)` verde cu 37375 de teste
+- rollback: revert la PR-ul feliei; rândurile vechi rămân valabile, fiindcă identificatorii care încap rămân întregi
+- depinde: F02
+- nota: eșecul apare numai pe volume ale căror identificatori depășesc 2^63 (runner-ul CI); pe discul C: al ownerului nu se reproduce azi. Celelalte 17 teste ale clasei sunt fixture-uri de checkpoint (`tests/test_h011_checkpoint_inventory.py` și două vecine) care scriu `root_dev`/`root_ino` direct în SQLite; cer aceeași codificare și în cititorul de inventar și rămân pentru F12b.
+
+## F12b · banda Windows: sqlite-int64, fixture-urile de checkpoint (17 teste)
 - item: 9
 - stare: urmeaza
-- ramura: claude/win-sqlite-int64
-- cai: agents/core/kanban/child_store.py, schema amprentei de fișier, testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
-- dovada: `python -m pytest tests/test_h011_checkpoint_inventory.py tests/test_hermes_kanban_resume_boundaries.py tests/test_hermes_kanban_child_store.py tests/test_hermes_kanban_child_cleanup.py tests/test_hermes_kanban_child_recovery.py tests/test_hermes_kanban_child_resume.py tests/test_hermes_kanban_child_effects.py tests/test_h011_checkpoint_selection.py tests/test_h084_diff_command.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- ramura: claude/win-sqlite-int64-checkpoint-fixtures
+- cai: agents/core/checkpoint_inventory.py și cititorii vecini ai `root_dev`/`root_ino`, tests/test_h011_checkpoint_inventory.py, tests/test_h011_checkpoint_selection.py, tests/test_h084_diff_command.py
+- dovada: `python -m pytest tests/test_h011_checkpoint_inventory.py tests/test_h011_checkpoint_selection.py tests/test_h084_diff_command.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)`: clasa `sqlite-int64` dispare din `python scripts/finish.py lane --job <id>`
 - rollback: revert la PR-ul feliei
-- depinde: F02
+- depinde: F12
 
 ## F13 · banda Windows: install-ownership (32 teste, marcaj POSIX cu motiv)
 - item: 9
