@@ -69,7 +69,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F04 · banda Windows: video-posix (180 de teste, reparație)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: claude/win-video-posix
 - cai: agents/core/video_analysis.py, tests/test_h277_video_boundaries.py, tests/test_h277_video_provider_chain.py, project-status.json
 - dovada: `python -m pytest tests/test_h277_video_analysis.py tests/test_h277_video_boundaries.py tests/test_h277_video_gemini.py tests/test_h277_openrouter_video.py tests/test_h277_video_empty_retry.py tests/test_h277_video_fallback.py tests/test_h277_video_provider_chain.py tests/test_h277_video_retry.py tests/test_h277_gemini_normalization.py tests/test_h277_vision_normalization.py -q -p no:cacheprovider`
@@ -78,15 +78,16 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - depinde: F02
 - nota: local pe Windows două teste ale clasei rămân roșii fiindcă `symlink_to` cere un privilegiu pe care mașina ownerului nu îl are (runner-ul CI îl are); schimbul de legătură e acoperit local de testul nou cu joncțiune. Cele 5 eșecuri din `tests/test_g17_hooks.py` atribuite inițial clasei sunt `os.fchmod` și țin de F11.
 
-## F05 · banda Windows: extension-sandbox (89 teste, reparație)
+## F05 · banda Windows: extension-sandbox (84 din 89 de teste, reparație de fixture)
 - item: 9
-- stare: urmeaza
+- stare: in-review
 - ramura: claude/win-extension-sandbox
 - cai: testele clasei, codul indicat de triaj; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
 - dovada: `python -m pytest tests/test_extension_runtime.py tests/test_h566_h571_extension_install.py tests/test_h079_extension_command_inspection.py tests/test_h079_extension_regrant_fences.py tests/test_extension_events.py tests/test_h079_activation_hint_persistence.py tests/test_v50_runtime_pins.py tests/test_h079_required_args_menu.py tests/test_h079_restored_composed.py tests/test_h079_extension_restart_composed.py tests/test_h079_extension_rpc_retirement.py tests/test_h079_required_args_composed.py tests/test_h283_host_notify_and_hint.py tests/test_router_selection_busy.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
 - rollback: revert la PR-ul feliei
 - depinde: F02
+- nota: reparația e doar în teste: înlocuitorul local al sandboxului lipea căi cu backslash într-un literal Python. Cele 5 rămase au alte cauze: două CRLF (F19), una lease (F08), una oprită local la `symlink_to`, una de datagrame în `tests/test_h283_host_notify_and_hint.py`, necercetată.
 
 ## F06 · banda Windows: scheduled-scripts-posix (73 teste, marcaj POSIX cu motiv)
 - item: 9
@@ -159,7 +160,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - depinde: F02
 - nota: eșecul apare numai pe volume ale căror identificatori depășesc 2^63 (runner-ul CI); pe discul C: al ownerului nu se reproduce azi. Celelalte 17 teste ale clasei sunt fixture-uri de checkpoint (`tests/test_h011_checkpoint_inventory.py` și două vecine) care scriu `root_dev`/`root_ino` direct în SQLite; cer aceeași codificare și în cititorul de inventar și rămân pentru F12b.
 
-## F12b · banda Windows: sqlite-int64, fixture-urile de checkpoint (17 teste)
+## F12b · banda Windows: sqlite-int64, restul (21 de teste)
 - item: 9
 - stare: urmeaza
 - ramura: claude/win-sqlite-int64-checkpoint-fixtures
@@ -168,6 +169,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - dovada-ci: jobul `test (windows-latest)`: clasa `sqlite-int64` dispare din `python scripts/finish.py lane --job <id>`
 - rollback: revert la PR-ul feliei
 - depinde: F12
+- nota: măsurat pe main la `0fc3b045` (job 141272447897): F12 a lăsat 5 teste în `tests/test_hermes_kanban_child_cleanup.py` cu aceeași depășire, deci mai e un loc de scriere în kanban; lângă ele, 15 în `test_h011_checkpoint_inventory.py` și 1 în `test_h011_checkpoint_selection.py`.
 
 ## F13 · banda Windows: install-ownership (32 teste, marcaj POSIX cu motiv)
 - item: 9
@@ -343,13 +345,14 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F30 · AGENTS.md: campania Hermes locală e depășită
 - item: igiena
-- stare: blocat-owner
+- stare: gata
 - ramura: claude/agents-finish-line
 - cai: AGENTS.md
 - dovada: `python scripts/selfdev_policy.py validate`
 - rollback: revert la PR
 - depinde: F01
 - nota: cale protejată; textul nou se scrie numai după acordul ownerului asupra propunerii.
+- nota: 2026-11-29: ownerul a aprobat textul; scris în PR #1440.
 
 ## F31 · test instabil pe ubuntu: aprobarea prin Telegram expiră
 - item: 9

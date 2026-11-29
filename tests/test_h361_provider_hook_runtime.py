@@ -98,8 +98,8 @@ class SimulatedSealedRunner:
             str(path.relative_to(source)) for path in source.rglob("*") if path.is_dir()
         )
         script = (contract / "invoke.py").read_text()
-        script = script.replace("/workspace/source", str(source)).replace(
-            "/workspace/contract", str(contract)
+        script = script.replace("/workspace/source", Path(source).as_posix()).replace(
+            "/workspace/contract", Path(contract).as_posix()
         )
         with tempfile.TemporaryDirectory() as temporary:
             local = Path(temporary) / "simulate.py"
