@@ -8,6 +8,7 @@ reason is written out.
 import pytest
 
 from agents.core.autonomy.jobs_scripts import SCRIPTS_SUPPORTED
+from agents.core.file_browser import SUPPORTED as FILE_BROWSER_SUPPORTED
 from agents.core.file_checkpoint_history import HISTORY_SUPPORTED
 
 #: File checkpoint history locks through O_DIRECTORY directory descriptors. Where
@@ -25,4 +26,12 @@ checkpoint_history_posix = pytest.mark.skipif(
 scheduled_scripts_posix = pytest.mark.skipif(
     not SCRIPTS_SUPPORTED,
     reason="windows-lane scheduled-scripts-posix: scheduled Python scripts need a POSIX local target",
+)
+
+#: The file browser walks an approved folder with ``openat`` and ``O_NOFOLLOW``. Where the
+#: platform has neither (Windows) it approves no folder and every route answers as if
+#: nothing were configured. A test that forces the flag off proves that on every platform.
+file_browser_posix = pytest.mark.skipif(
+    not FILE_BROWSER_SUPPORTED,
+    reason="windows-lane file-browser-roots: the file browser needs openat and O_NOFOLLOW (POSIX only)",
 )
