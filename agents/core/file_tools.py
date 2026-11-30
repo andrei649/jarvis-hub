@@ -203,6 +203,7 @@ _DOCUMENT_PARSERS: dict[str, str | None] = {
     ".pdf": "pypdf",
     ".docx": "docx",
     ".xlsx": None,
+    ".pptx": None,
     ".ods": None,
     ".odt": None,
     ".ipynb": None,

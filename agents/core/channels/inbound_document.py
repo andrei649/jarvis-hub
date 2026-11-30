@@ -7,8 +7,11 @@ never uses the sender's MIME claim or places their filename in a model turn.
 
 from __future__ import annotations
 
+import asyncio
+import io
 import json
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 
 from .media_limits import current_max_bytes
 
@@ -40,9 +43,18 @@ class InboundDocumentReader:
         return self._max_bytes if self._max_bytes is not None else current_max_bytes()
 
     @staticmethod
+    def _is_pptx_name(filename: str) -> bool:
+        if type(filename) is not str:
+            return False
+        base = PurePosixPath(filename.replace("\\", "/")).name
+        return len(base) > 5 and base.lower().endswith(".pptx")
+
+    @staticmethod
     def refusal(filename: str) -> DocumentText | None:
         from agents.core.workspace import extract
 
+        if InboundDocumentReader._is_pptx_name(filename):
+            return None
         if type(filename) is not str or extract.kind_for_filename(filename) is None:
             return DocumentText(False, reason=REASON_UNSUPPORTED)
         return None
@@ -58,6 +70,26 @@ class InboundDocumentReader:
         refused = self.refusal(filename)
         if refused is not None:
             return refused
+        if self._is_pptx_name(filename):
+            if not (data.startswith(b"PK\x03\x04") and b"[Content_Types].xml" in data and b"ppt/" in data):
+                return DocumentText(False, reason=REASON_MISMATCH)
+            from agents.core.document_formats import extract_structured_document
+
+            extracted = await asyncio.to_thread(
+                extract_structured_document,
+                ".pptx",
+                io.BytesIO(bytes(data)),
+                max_text_bytes=MAX_CONTEXT_CHARS * 4,
+                max_seconds=EXTRACT_TIMEOUT_S,
+            )
+            if extracted is None:
+                return DocumentText(False, reason=REASON_FAILED)
+            text = "\n\n".join(p.strip() for p in extracted.pages if p.strip())[:MAX_CONTEXT_CHARS].strip()
+            if not text:
+                return DocumentText(False, reason=REASON_NO_TEXT)
+            fenced, _signals = fence_tool_result(json.dumps(text, ensure_ascii=False),
+                                                 source="telegram.document")
+            return DocumentText(True, text=fenced)
         kind = extract.kind_for_filename(filename)
         if not extract.content_matches(kind, data):
             return DocumentText(False, reason=REASON_MISMATCH)

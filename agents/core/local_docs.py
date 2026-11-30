@@ -25,7 +25,7 @@ from typing import Any, Awaitable, BinaryIO, Callable, Iterator, Optional
 logger = logging.getLogger("jarvis.local_docs")
 
 TEXT_EXTS = {".md", ".markdown", ".txt", ".text", ".rst"}
-DOC_EXTS = {".pdf", ".docx", ".xlsx", ".ods", ".odt", ".ipynb", ".epub", ".rtf"}
+DOC_EXTS = {".pdf", ".docx", ".xlsx", ".pptx", ".ods", ".odt", ".ipynb", ".epub", ".rtf"}
 SUPPORTED_EXTS = TEXT_EXTS | DOC_EXTS
 
 # remember: ``async (text, metadata) -> Optional[str]``
@@ -560,7 +560,7 @@ def extract_text(path: Path) -> Optional[str]:
     if ext == ".docx":
         extracted = extract_docx_document(path)
         return extracted.text if extracted is not None else None
-    if ext in {".xlsx", ".ods", ".odt", ".ipynb", ".epub", ".rtf"}:
+    if ext in {".xlsx", ".pptx", ".ods", ".odt", ".ipynb", ".epub", ".rtf"}:
         from .document_formats import extract_structured_document
 
         extracted = extract_structured_document(ext, path)

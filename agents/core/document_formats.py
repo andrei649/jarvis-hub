@@ -46,7 +46,7 @@ MAX_ODS_REPEAT = 64
 
 _DOC_ZIP_LIMITS = ArchiveLimits(max_members=MAX_ZIP_ENTRIES, max_bytes=MAX_ZIP_TOTAL_BYTES)
 
-STDLIB_DOC_EXTS = frozenset({".xlsx", ".ods", ".odt", ".ipynb", ".epub", ".rtf"})
+STDLIB_DOC_EXTS = frozenset({".xlsx", ".pptx", ".ods", ".odt", ".ipynb", ".epub", ".rtf"})
 
 _XML_ENTITY_RE = re.compile(rb"<!\s*(?:ENTITY|DOCTYPE)\b", re.IGNORECASE)
 _CELL_REF_RE = re.compile(r"^([A-Za-z]+)\d+$")
@@ -915,6 +915,221 @@ def _extract_rtf(
     )
 
 
+def _pptx_paragraphs(tx_body: XmlNode) -> list[str]:
+    lines: list[str] = []
+    for child in tx_body:
+        if _local_name(child.tag) != "p":
+            continue
+        level = 0
+        bullet_prefix = ""
+        for p_child in child:
+            if _local_name(p_child.tag) == "pPr":
+                raw_lvl = p_child.attrib.get("lvl", "0")
+                if raw_lvl.isdigit():
+                    level = min(6, int(raw_lvl))
+                for b_node in p_child:
+                    b_tag = _local_name(b_node.tag)
+                    if b_tag == "buNone":
+                        bullet_prefix = ""
+                        break
+                    if b_tag in ("buChar", "buAutoNum"):
+                        bullet_prefix = "- "
+                if level > 0 and not bullet_prefix:
+                    bullet_prefix = "- "
+        chunks: list[str] = []
+        for node in child.iter():
+            tag = _local_name(node.tag)
+            if tag == "t" and node.text:
+                chunks.append(node.text)
+            elif tag == "br":
+                chunks.append("\n")
+        para = "".join(chunks).strip()
+        if para:
+            indent = "  " * level if bullet_prefix else ""
+            lines.append(f"{indent}{bullet_prefix}{para}")
+    return lines
+
+
+def _pptx_placeholder_type(shape: XmlNode) -> str:
+    for elem in shape.iter():
+        if _local_name(elem.tag) == "ph":
+            return elem.attrib.get("type", "body")
+    return ""
+
+
+def _pptx_walk_shapes(container: XmlNode) -> tuple[str, list[str]]:
+    title = ""
+    blocks: list[str] = []
+    for child in container:
+        tag = _local_name(child.tag)
+        if tag == "sp":
+            ph_type = _pptx_placeholder_type(child)
+            if ph_type in ("sldNum", "dt", "ftr"):
+                continue
+            tx_lines: list[str] = []
+            for sub in child:
+                if _local_name(sub.tag) == "txBody":
+                    tx_lines.extend(_pptx_paragraphs(sub))
+            if not tx_lines:
+                continue
+            if ph_type in ("title", "ctrTitle") and not title:
+                title = " ".join(line.lstrip("- ").strip() for line in tx_lines).strip()
+            else:
+                blocks.extend(tx_lines)
+        elif tag == "graphicFrame":
+            for tbl in child.iter():
+                if _local_name(tbl.tag) != "tbl":
+                    continue
+                rows: list[list[str]] = []
+                for tr in tbl:
+                    if _local_name(tr.tag) != "tr":
+                        continue
+                    row_cells: list[str] = []
+                    for tc in tr:
+                        if _local_name(tc.tag) != "tc":
+                            continue
+                        cell_parts: list[str] = []
+                        for sub in tc:
+                            if _local_name(sub.tag) == "txBody":
+                                cell_parts.extend(line.lstrip("- ").strip() for line in _pptx_paragraphs(sub))
+                        row_cells.append(" ".join(p for p in cell_parts if p).strip())
+                    if any(row_cells):
+                        rows.append(row_cells)
+                if rows:
+                    blocks.extend(_format_table_rows(rows))
+        elif tag == "grpSp":
+            sub_title, sub_blocks = _pptx_walk_shapes(child)
+            if sub_title and not title:
+                title = sub_title
+            blocks.extend(sub_blocks)
+    return title, blocks
+
+
+def _pptx_rels_map(archive: ZipMemberReader, rels_path: str, base_dir: str) -> dict[str, tuple[str, str]]:
+    out: dict[str, tuple[str, str]] = {}
+    if not archive.has(rels_path):
+        return out
+    rel_root = _safe_xml(archive.read(rels_path))
+    for rel in rel_root:
+        if _local_name(rel.tag) != "Relationship":
+            continue
+        rid = rel.attrib.get("Id", "")
+        target = rel.attrib.get("Target", "")
+        rel_type = rel.attrib.get("Type", "")
+        if not rid or not target or "://" in target:
+            continue
+        norm = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join(base_dir, target))
+        if not norm.startswith("../") and norm != "..":
+            out[rid] = (rel_type, norm)
+    return out
+
+
+def _extract_pptx(
+    source: Path | BinaryIO,
+    *,
+    max_text_bytes: int,
+    max_seconds: float,
+    clock: Callable[[], float],
+):
+    from .local_docs import DocumentExtraction
+
+    started = clock()
+    with _open_doc_zip(source) as archive:
+        pres_rels = _pptx_rels_map(archive, "ppt/_rels/presentation.xml.rels", "ppt")
+        slide_paths: list[str] = []
+        if archive.has("ppt/presentation.xml"):
+            pres = _safe_xml(archive.read("ppt/presentation.xml"))
+            for elem in pres.iter():
+                if _local_name(elem.tag) == "sldId":
+                    rid = ""
+                    for attr_k, attr_v in elem.attrib.items():
+                        if _local_name(attr_k) == "id":
+                            rid = attr_v
+                            break
+                    target = pres_rels.get(rid, ("", ""))[1]
+                    if target and archive.has(target):
+                        slide_paths.append(target)
+        if not slide_paths:
+            def _slide_sort_key(name: str) -> tuple[int, str]:
+                m = re.search(r"slide(\d+)\.xml$", name)
+                return (int(m.group(1)) if m else 10**9, name)
+
+            slide_paths = sorted(
+                (n for n in archive.names() if n.startswith("ppt/slides/slide") and n.endswith(".xml")),
+                key=_slide_sort_key,
+            )
+
+        if not slide_paths:
+            return DocumentExtraction(pages=[""], units_total=1, units_read=0, unit="slide")
+
+        pages: list[str] = []
+        used = 0
+        slides_read = 0
+        stopped: str | None = None
+
+        for idx, slide_path in enumerate(slide_paths, 1):
+            if idx > 1 and clock() - started > max_seconds:
+                stopped = "time_limit"
+                break
+            slide_xml = _safe_xml(archive.read(slide_path))
+            title = ""
+            body_lines: list[str] = []
+            for elem in slide_xml:
+                if _local_name(elem.tag) == "cSld":
+                    for sub in elem:
+                        if _local_name(sub.tag) == "spTree":
+                            title, body_lines = _pptx_walk_shapes(sub)
+
+            notes_lines: list[str] = []
+            slide_dir = posixpath.dirname(slide_path)
+            slide_rels_path = f"{slide_dir}/_rels/{posixpath.basename(slide_path)}.rels"
+            for rel_type, target in _pptx_rels_map(archive, slide_rels_path, slide_dir).values():
+                if rel_type.endswith("/notesSlide") and archive.has(target):
+                    notes_xml = _safe_xml(archive.read(target))
+                    for elem in notes_xml:
+                        if _local_name(elem.tag) == "cSld":
+                            for sub in elem:
+                                if _local_name(sub.tag) == "spTree":
+                                    n_title, n_blocks = _pptx_walk_shapes(sub)
+                                    if n_title:
+                                        notes_lines.append(n_title)
+                                    notes_lines.extend(n_blocks)
+                    break
+
+            header = f"## Slide {idx}: {title}" if title else f"## Slide {idx}"
+            section_lines = [header]
+            if body_lines:
+                section_lines.extend(body_lines)
+            if notes_lines:
+                section_lines.append("### Speaker Notes")
+                section_lines.extend(notes_lines)
+            if not body_lines and not notes_lines and not title:
+                section_lines.append("(empty slide)")
+
+            slide_text = "\n".join(section_lines)
+            sep_bytes = 1 if pages else 0
+            slide_bytes = len(slide_text.encode("utf-8"))
+            if used + sep_bytes + slide_bytes > max_text_bytes:
+                if not pages and max_text_bytes > 0:
+                    clipped = _truncate_utf8(slide_text, max_text_bytes)
+                    if clipped:
+                        pages.append(clipped)
+                        slides_read = 1
+                stopped = "text_limit"
+                break
+            pages.append(slide_text)
+            used += sep_bytes + slide_bytes
+            slides_read += 1
+
+        return DocumentExtraction(
+            pages=pages or [""],
+            units_total=len(slide_paths),
+            units_read=slides_read,
+            stopped=stopped,
+            unit="slide",
+        )
+
+
 def extract_structured_document(
     suffix: str,
     source: Path | BinaryIO,
@@ -928,6 +1143,8 @@ def extract_structured_document(
     try:
         if ext == ".xlsx":
             return _extract_xlsx(source, max_text_bytes=max_text_bytes, max_seconds=max_seconds, clock=clock)
+        if ext == ".pptx":
+            return _extract_pptx(source, max_text_bytes=max_text_bytes, max_seconds=max_seconds, clock=clock)
         if ext == ".ods":
             return _extract_odf(source, spreadsheet=True, max_text_bytes=max_text_bytes, max_seconds=max_seconds, clock=clock)
         if ext == ".odt":
