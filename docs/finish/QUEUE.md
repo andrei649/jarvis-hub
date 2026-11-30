@@ -220,9 +220,9 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F16 · banda Windows: container-entrypoint (25 teste, marcaj POSIX cu motiv)
 - item: 9
-- stare: urmeaza
-- ramura: claude/win-container-entrypoint
-- cai: testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- stare: in-review
+- ramura: feat/f16-win-container-entrypoint
+- cai: tests/test_h573_container_user_and_disabled_service.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h573_container_user_and_disabled_service.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
 - rollback: revert la PR-ul feliei
