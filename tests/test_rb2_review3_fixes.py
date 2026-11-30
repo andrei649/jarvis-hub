@@ -35,6 +35,7 @@ from agents.core import boot_guards, env_alias, env_config  # noqa: E402
 from agents.core import env_provenance as ep  # noqa: E402
 
 _KEPT = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "VIRTUAL_ENV",
+         "SystemDrive", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATHEXT", "COMSPEC",
          "USER", "LOGNAME")
 
 
@@ -59,13 +60,13 @@ def clean(monkeypatch):
 
 def _child_env(extra: dict[str, str]) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if key in _KEPT}
-    env.update({"PYTHONDONTWRITEBYTECODE": "1", **extra})
+    env.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", **extra})
     return env
 
 
 def _run(argv, env, **kwargs):
     return subprocess.run([sys.executable, *argv], cwd=ROOT, env=env, capture_output=True, text=True,
-                          timeout=240, **kwargs)
+                          encoding="utf-8", errors="replace", timeout=240, **kwargs)
 
 
 # ── MAJOR 1: a tolerant load cannot move the data root or the profile ────────────────
@@ -195,6 +196,7 @@ STATUS = {
 }
 
 
+@pytest.mark.timeout(120)
 @pytest.mark.parametrize("label", sorted(STATUS))
 def test_only_a_process_pair_is_the_no_restart_status(tmp_path, label):
     extra, dotenv, status = STATUS[label]

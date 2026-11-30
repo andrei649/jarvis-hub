@@ -105,6 +105,7 @@ print("@@RB2-PROBE@@" + json.dumps(out))
 
 
 _KEPT_FROM_THE_WORKER = {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "WINDIR",
+                         "SystemDrive", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATHEXT", "COMSPEC",
                          "VIRTUAL_ENV", "USER", "LOGNAME"}
 
 
@@ -122,10 +123,11 @@ def _boot(tmp_path: Path, shell: dict[str, str], dotenv: str | None = None, *, h
     # blank process value would shadow the very line this start is about.
     env = {key: value for key, value in os.environ.items() if key in _KEPT_FROM_THE_WORKER}
     env.update({f"{home_spelling}_HOME": str(data), f"{home_spelling}_USER_HOME": str(home),
-                "PYTHONDONTWRITEBYTECODE": "1", "JARVIS_TESTING": "1", "PROBE_TOKEN": ADMIN})
+                "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
+                "JARVIS_TESTING": "1", "PROBE_TOKEN": ADMIN})
     env.update(shell)
     out = subprocess.run([sys.executable, "-c", _PROBE], cwd=ROOT, env=env, capture_output=True, text=True,
-                         timeout=300)
+                         encoding="utf-8", errors="replace", timeout=300)
     assert out.returncode == 0, out.stderr[-4000:]
     for marker in ("@@RB2-PROBE@@", "@@RB2-REFUSED@@"):
         if marker in out.stdout:
@@ -349,13 +351,15 @@ def test_a_standalone_script_sees_the_new_spelling(tmp_path):
     """The scripts that read a hub variable without starting the hub fold first too."""
     env = {key: value for key, value in os.environ.items() if not env_config.other_spelling(key)}
     env.update({"NERVA_EVAL_STORE": str(tmp_path / "evals"), "NERVA_HOME": str(tmp_path / "data"),
-                "NERVA_RUNTIME_RESPAWN_DELAY": "2.5", "PYTHONDONTWRITEBYTECODE": "1"})
+                "NERVA_RUNTIME_RESPAWN_DELAY": "2.5", "PYTHONDONTWRITEBYTECODE": "1",
+                "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
     code = ("import os, sys\nsys.path.insert(0, 'scripts')\n"
             "import release_gate, export_partner_feedback, runtime_supervisor\n"
             "runtime_supervisor._accept_nerva_spellings()\n"
             "print(release_gate._eval_store_root()); print(export_partner_feedback.DATA_ROOT)\n"
             "print(os.environ.get('JARVIS_RUNTIME_RESPAWN_DELAY'))\n")
-    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", timeout=120)
     assert out.returncode == 0, out.stderr[-2000:]
     store, data, delay = out.stdout.strip().splitlines()[-3:]
     assert store.startswith(str(tmp_path / "evals")) and data == str(tmp_path / "data") and delay == "2.5"

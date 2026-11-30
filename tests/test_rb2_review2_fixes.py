@@ -42,6 +42,7 @@ from agents.core import boot_guards, env_alias, env_config  # noqa: E402
 from agents.core import env_provenance as ep  # noqa: E402
 
 _KEPT = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "VIRTUAL_ENV",
+         "SystemDrive", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATHEXT", "COMSPEC",
          "USER", "LOGNAME")
 
 
@@ -69,7 +70,7 @@ def clean(monkeypatch):
 
 def _child_env(extra: dict[str, str]) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if key in _KEPT}
-    env.update({"PYTHONDONTWRITEBYTECODE": "1", **extra})
+    env.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", **extra})
     return env
 
 
@@ -347,7 +348,8 @@ def test_a_whole_start_with_adversarial_secrets_prints_no_piece_of_them(tmp_path
                         "load_hub_env(); enforce_boot_posture()"],
                  ["scripts/doctor.py", "--json"], ["scripts/doctor.py"],
                  ["scripts/token_recover.py", "list"], ["scripts/nerva.py", "config", "env-path"]):
-        out = subprocess.run([sys.executable, *argv], cwd=ROOT, env=env, capture_output=True, text=True, timeout=240)
+        out = subprocess.run([sys.executable, *argv], cwd=ROOT, env=env, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=240)
         said += out.stdout + out.stderr
     assert "Refusing to start" in said and "JARVIS_ADMIN_TOKEN" in said
     for key, secret in ADVERSARIAL.items():
@@ -364,6 +366,7 @@ REFUSING = {
 }
 
 
+@pytest.mark.timeout(120)
 @pytest.mark.parametrize("label", sorted(REFUSING))
 def test_the_hub_refuses_and_every_repair_tool_still_runs(tmp_path, label):
     extra, dotenv, variable = REFUSING[label]
@@ -373,7 +376,7 @@ def test_the_hub_refuses_and_every_repair_tool_still_runs(tmp_path, label):
 
     def run(*argv):
         return subprocess.run([sys.executable, *argv], cwd=ROOT, env=env, capture_output=True, text=True,
-                              timeout=240)
+                              encoding="utf-8", errors="replace", timeout=240)
 
     hub = run("serve.py")                                   # the hub itself: refused, by name
     # 78 (no restart) only for a pair in the PROCESS environment; a .env refusal is retried
@@ -571,7 +574,7 @@ child = ("import json, os, agents.core; from agents.core import env_alias; "
          "print(json.dumps([env_alias.spelling_info('JARVIS_HOST')['deprecated'], "
          "os.environ.get(env_alias.HANDOFF), os.environ.get(env_alias.MARKER)]))")
 def run(env):
-    return json.loads(subprocess.run([sys.executable, "-c", child], env=env, capture_output=True, text=True).stdout)
+    return json.loads(subprocess.run([sys.executable, "-c", child], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout)
 plain = dict(os.environ)
 forged = {**plain, env_alias.HANDOFF: "1"}
 print(json.dumps({"parent": env_alias.spelling_info("JARVIS_HOST")["deprecated"],
@@ -584,7 +587,7 @@ def test_the_spelling_survives_the_hubs_own_spawn_and_nothing_elses(tmp_path):
     handed it over with the pid that vouches for it (the supervisor's coordinator, the
     hub's re-exec). Display-only: names, never values."""
     out = subprocess.run([sys.executable, "-c", _HANDOVER], cwd=ROOT, env=_child_env({"NERVA_HOST": "127.0.0.1"}),
-                         capture_output=True, text=True, timeout=120)
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     assert out.returncode == 0, out.stderr[-1500:]
     got = json.loads(out.stdout.strip().splitlines()[-1])
     assert got["parent"] is False
