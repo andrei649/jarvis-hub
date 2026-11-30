@@ -115,6 +115,33 @@ def _tap(card, choice, *, message_id=17, user_id=42, callback_id='actual-owner-t
                                'message': {'message_id': message_id, 'chat': {'id': -500}}}}
 
 
+async def _wait_card_registered(runtime, h, timeout: float = 10.0) -> None:
+    """Wait until /sendMessage returned AND the prompt registry recorded message_id.
+
+    MockTransport sets ``h.ready`` before returning the HTTP response, so when
+    ``AgentToolRuntime._await_owned`` runs the tool call in a child task, waking on
+    ``h.ready`` alone can deliver the owner's callback tap before ``ConsentPrompts``
+    or ``OwnerOncePrompts`` stores ``prompt.message_id`` (causing ``Not applied.``).
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    await asyncio.wait_for(h.ready.wait(), timeout)
+    expected_id = len(h.cards) + 16
+    while True:
+        consent = getattr(runtime.worker, '_consent_prompts', None)
+        owner_once = getattr(runtime.worker, '_owner_once_prompts', None)
+        prompts = (
+            *(consent._pending.values() if consent is not None else ()),
+            *(owner_once._pending.values() if owner_once is not None else ()),
+        )
+        if any(p.active and p.message_id == expected_id for p in prompts):
+            return
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise TimeoutError(f'prompt message_id {expected_id} was not registered in time')
+        await asyncio.sleep(min(0.005, remaining))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('choice', ['session', 'always', 'deny'])
 async def test_actual_model_runtime_child_call_waits_for_owner_and_verifies_effect(
@@ -124,12 +151,12 @@ async def test_actual_model_runtime_child_call_waits_for_owner_and_verifies_effe
     h = await _telegram(runtime, monkeypatch, via_model=True)
     try:
         await h.channel._deliver_turn(-500, 42, 'model tool request')
-        await asyncio.wait_for(h.ready.wait(), 2)
+        await _wait_card_registered(runtime, h)
         assert not h.finished.is_set(), 'model runtime must join its actual owner reply'
         task = runtime.q.list()[0]
         assert task.status == 'blocked' and task.human_decision is None
         await h.channel._handle_update(_tap(h.cards[-1], choice, message_id=len(h.cards) + 16))
-        await asyncio.wait_for(h.finished.wait(), 2)
+        await asyncio.wait_for(h.finished.wait(), 10)
         task = runtime.q.get(task.id)
         assert task.human_decision['action'] == choice
         if choice == 'deny':
@@ -151,13 +178,12 @@ async def test_actual_same_chat_choice_wakes_tool_wait_and_dispatches_exactly_on
     h = await _telegram(runtime, monkeypatch)
     try:
         await h.channel._deliver_turn(-500, 42, 'synthetic owner request')
-        await asyncio.wait_for(h.ready.wait(), 2)
-        await asyncio.sleep(0)
+        await _wait_card_registered(runtime, h)
         assert not h.finished.is_set(), 'the real tool turn must wait for its owner'
         task = runtime.q.list()[0]
         assert task.status == 'blocked' and task.human_decision is None
         await h.channel._handle_update(_tap(h.cards[-1], choice, message_id=len(h.cards) + 16))
-        await asyncio.wait_for(h.finished.wait(), 2)
+        await asyncio.wait_for(h.finished.wait(), 10)
         task = runtime.q.get(task.id)
         assert task.human_decision['action'] == choice and task.decided_by == 'telegram'
         assert h.answers and h.answers[0][1] != ('blocked',), 'ack must follow durable commit'
@@ -184,13 +210,12 @@ async def test_actual_future_same_session_reuses_without_second_card_or_human(
     h = await _telegram(runtime, monkeypatch)
     try:
         await h.channel._deliver_turn(-500, 42, 'first')
-        await asyncio.wait_for(h.ready.wait(), 2)
-        await asyncio.sleep(0)
+        await _wait_card_registered(runtime, h)
         await h.channel._handle_update(_tap(h.cards[-1], choice, message_id=len(h.cards) + 16))
-        await asyncio.wait_for(h.finished.wait(), 2)
+        await asyncio.wait_for(h.finished.wait(), 10)
         h.finished.clear()
         await h.channel._deliver_turn(-500, 42, 'future matching request')
-        await asyncio.wait_for(h.finished.wait(), 2)
+        await asyncio.wait_for(h.finished.wait(), 10)
         tasks = runtime.q.list()
         future = max(tasks, key=lambda t: t.id)
         assert future.status == 'done' and future.decided_by == 'consent'
@@ -304,8 +329,7 @@ async def test_actual_smart_deny_keeps_owner_once_controls_and_never_reusable(
     h = await _telegram(runtime, monkeypatch)
     try:
         await h.channel._deliver_turn(-500, 42, 'guardian-denied request')
-        await asyncio.wait_for(h.ready.wait(), 2)
-        await asyncio.sleep(0)
+        await _wait_card_registered(runtime, h)
         buttons = [button for row in h.cards[-1]['reply_markup']['inline_keyboard'] for button in row]
         assert len(buttons) == 2 and all(b['callback_data'].startswith('aut1:') for b in buttons)
         task = runtime.q.list()[0]
@@ -315,7 +339,7 @@ async def test_actual_smart_deny_keeps_owner_once_controls_and_never_reusable(
             'id': 'owner-refuses-denied-request', 'data': data, 'from': {'id': 42},
             'message': {'message_id': len(h.cards) + 16, 'chat': {'id': -500}},
         }})
-        await asyncio.wait_for(h.finished.wait(), 2)
+        await asyncio.wait_for(h.finished.wait(), 10)
         assert len(judge_requests) == 1 and h.effects == []
         assert h.replies[0]['ok'] is False and h.replies[0]['reason'] == 'owner_denied'
         assert h.replies[0]['approval_outcome'] == 'denied'
