@@ -325,8 +325,8 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F26 · eliminarea exportului PSD și a dependenței ag-psd
 - item: decizie:2026-11-29
-- stare: urmeaza
-- ramura: claude/remove-psd-export
+- stare: in-review
+- ramura: feat/f26-remove-psd-export
 - cai: frontend/package.json, frontend/package-lock.json, exportul PSD din frontend/src și testul lui (frontend/src/test/photoshop-document.test.ts), agents/web/v2 (regenerat), docs/FINISH_LINE_STATUS.md (proba itemului 8), docs/OWNER_TASKS.md (secțiunea „Editable Photoshop export”), project-status.json
 - dovada: `python scripts/status_sync.py --check --reuse-test-counts`
 - dovada-ci: `frontend`, `hud-v2-build`, `lockfile-drift`

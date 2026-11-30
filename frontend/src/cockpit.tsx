@@ -17,7 +17,6 @@ import { godotDownload } from './godot-download';
 import { BlenderModel, blenderCodeExport, blenderMeshRequest, blenderSourceFromReply } from './blender-export';
 import './blender-export.css';
 import { OfficeExportButton } from './office-export';
-import { PhotoshopLayoutButton } from './photoshop-layout';
 import { TurnApprovals } from './turn-tools';
 import { MicLeases } from './mic-leases';
 import { StatusStrip, type TurnOutcome } from './turn-outcome';
@@ -272,8 +271,6 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
                     ...(canFindSource ? [{ key: 'saved-source', label: s.findSavedSource,
                       onPick: (opener: HTMLElement) => setAction({ kind: 'saved-source', message: m, scope: messageScope, opener, credential: historyOwnerKey() }) }] : []),
                     ...(canExport(m, i) ? [{ key: 'word', node: <OfficeExportButton data={{ format: 'docx', text: m.text as string }} lang={lang} /> }] : []),
-                    ...(actionable && canExport(m, i) ? [{ key: 'photoshop', node: <PhotoshopLayoutButton key={`${messageScope}/${m._turnId ?? m.text}`}
-                      text={m.text as string} lang={lang === 'ro' ? 'ro' : 'en'} /> }] : []),
                     ...(actionable && !m._unattributed ? [{ key: 'obsidian', label: s.saveObsidian,
                       onPick: (opener: HTMLElement) => setAction({ kind: 'obsidian', message: m, scope: messageScope, opener }) }] : []),
                     ...(actionable && !m._unattributed ? [{ key: 'teach', label: s.teach,
