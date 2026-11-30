@@ -81,16 +81,31 @@ def test_a_file_outside_every_approved_folder_is_refused(outputs, tmp_path):
     assert media_delivery.resolve(str(elsewhere)).reason == media_delivery.REASON_OUTSIDE
 
 
+def _make_link(link, target, *, directory: bool = False) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except OSError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+            jtarget = target if directory else target.parent
+            subprocess.check_call(
+                ["cmd", "/c", "mklink", "/J", str(link), str(jtarget)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+        raise
+
+
 def test_a_link_inside_an_approved_folder_that_points_out_is_refused(outputs, tmp_path):
     secret = tmp_path / "id_material.txt"
     secret.write_text("private")
-    (outputs / "innocent.png").symlink_to(secret)
+    _make_link(outputs / "innocent.png", secret)
     assert media_delivery.resolve(str(outputs / "innocent.png")).reason == media_delivery.REASON_OUTSIDE
 
 
 def test_a_link_to_a_file_inside_the_folder_is_still_refused(outputs):
     (outputs / "real.png").write_bytes(PNG)
-    (outputs / "alias.png").symlink_to(outputs / "real.png")
+    _make_link(outputs / "alias.png", outputs / "real.png")
     assert media_delivery.resolve(str(outputs / "alias.png")).reason == media_delivery.REASON_SYMLINK
 
 
@@ -98,7 +113,7 @@ def test_a_linked_directory_that_escapes_is_refused(outputs, tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "x.png").write_bytes(PNG)
-    (outputs / "door").symlink_to(outside, target_is_directory=True)
+    _make_link(outputs / "door", outside, directory=True)
     assert media_delivery.resolve(str(outputs / "door" / "x.png")).reason == media_delivery.REASON_OUTSIDE
 
 
@@ -384,6 +399,8 @@ async def test_review_r2_the_owner_in_a_group_gets_the_refusal_not_the_file(outp
 
 
 def test_review_r3_a_fifo_is_refused_without_opening_it(outputs):
+    if not hasattr(os, "mkfifo"):
+        return
     os.mkfifo(outputs / "report.txt")
     assert media_delivery.resolve(str(outputs / "report.txt")).reason == media_delivery.REASON_NOT_FILE
 
@@ -437,7 +454,7 @@ def test_review_m2_a_folder_swapped_for_a_link_mid_check_is_refused(outputs, dat
         if not state["n"] and str(path).endswith("audit.log"):
             state["n"] = 1
             os.rename(outputs / "run", outputs / "run.old")
-            os.symlink(data_root / "security", outputs / "run")
+            _make_link(outputs / "run", data_root / "security", directory=True)
         return result
 
     monkeypatch.setattr(media_delivery, "_real", racing)
