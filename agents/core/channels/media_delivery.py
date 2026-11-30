@@ -166,16 +166,26 @@ _HOME_PRIVATE = (".ssh", ".gnupg", ".config", ".aws", ".kube", ".docker", ".netr
                  ".password-store", ".local/share/keyrings")
 
 
+def _home_dirs() -> list[Path]:
+    homes: list[Path] = []
+    home_env = env_str("HOME")
+    for raw in (Path.home(), Path(home_env) if home_env else None):
+        if raw is not None:
+            resolved = _real(raw)
+            if resolved is not None and resolved not in homes:
+                homes.append(resolved)
+    return homes
+
+
 def _private_home_dirs() -> list[Path]:
-    home = _real(Path.home())
-    return [home / name for name in _HOME_PRIVATE] if home is not None else []
+    return [home / name for home in _home_dirs() for name in _HOME_PRIVATE]
 
 
 def _forbidden_root_parents() -> list[Path]:
     """A delivery root that is or contains any of these is refused outright."""
     from ..paths import data_root
 
-    candidates = [Path(os.sep), Path.home(), data_root(), Path(__file__).resolve().parents[3]]
+    candidates = [Path(os.sep), *_home_dirs(), data_root(), Path(__file__).resolve().parents[3]]
     return [r for r in (_real(p) for p in candidates) if r is not None] + protected_roots()
 
 
@@ -235,6 +245,112 @@ _FILE_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBL
                | getattr(os, "O_CLOEXEC", 0))
 
 
+def _read_beneath_windows(root: Path, parts: tuple[str, ...], lexical: Path, limit: int) -> bytes | Refusal:
+    """Walk ``root/parts…`` on Windows with ``OPEN_REPARSE_POINT`` so links are never followed."""
+    import ctypes
+    from ctypes import wintypes as w
+
+    from ..checkpoint_windows_fs import WindowsFsRefusal
+    from ..persistence.private_file import _windows_native
+
+    api, _, kernel, _ = _windows_native()
+    kernel.GetFileType.argtypes = (w.HANDLE,)
+    kernel.GetFileType.restype = w.DWORD
+    kernel.ReadFile.argtypes = (
+        w.HANDLE, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD), ctypes.c_void_p,
+    )
+    kernel.ReadFile.restype = w.BOOL
+    invalid = ctypes.c_void_p(-1).value
+
+    def _open_raw(target: Path, access: int, *, directory: bool) -> int | Refusal:
+        flags = 0x00200000 | (0x02000000 if directory else 0)
+        handle = kernel.CreateFileW(str(target), access, 0x7, None, 3, flags, None)
+        if handle == invalid:
+            code = ctypes.get_last_error()
+            return Refusal(REASON_MISSING if code in (2, 3) else REASON_SYMLINK)
+        return handle
+
+    root_h = _open_raw(root, 0x80, directory=True)
+    if isinstance(root_h, Refusal):
+        return root_h
+    try:
+        root_stamp = api.stamp(root_h)
+        if not root_stamp.is_directory or root_stamp.delete_pending or root_stamp.reparse_tag or (root_stamp.attributes & 0x400):
+            return Refusal(REASON_SYMLINK)
+        vol = root_stamp.identity.volume_serial
+    except WindowsFsRefusal:
+        return Refusal(REASON_UNREADABLE)
+    finally:
+        kernel.CloseHandle(root_h)
+
+    cur = root
+    for part in parts[:-1]:
+        cur = cur / part
+        dir_h = _open_raw(cur, 0x80, directory=True)
+        if isinstance(dir_h, Refusal):
+            return dir_h
+        try:
+            st = api.stamp(dir_h)
+            if (not st.is_directory or st.delete_pending or st.reparse_tag
+                    or (st.attributes & 0x400) or st.identity.volume_serial != vol):
+                return Refusal(REASON_SYMLINK)
+        except WindowsFsRefusal:
+            return Refusal(REASON_SYMLINK)
+        finally:
+            kernel.CloseHandle(dir_h)
+
+    final_path = cur / parts[-1]
+    lex_h = _open_raw(lexical, 0x80, directory=True)
+    if isinstance(lex_h, Refusal):
+        return lex_h
+    try:
+        lex_stamp = api.stamp(lex_h)
+        if lex_stamp.reparse_tag or (lex_stamp.attributes & 0x400):
+            return Refusal(REASON_SYMLINK)
+        if lex_stamp.is_directory or lex_stamp.delete_pending:
+            return Refusal(REASON_NOT_FILE)
+    except WindowsFsRefusal:
+        return Refusal(REASON_NOT_FILE)
+    finally:
+        kernel.CloseHandle(lex_h)
+
+    file_h = _open_raw(final_path, 0x80000000 | 0x80, directory=False)
+    if isinstance(file_h, Refusal):
+        return file_h
+    try:
+        if kernel.GetFileType(file_h) != 1:
+            return Refusal(REASON_NOT_FILE)
+        fst = api.stamp(file_h)
+        if fst.reparse_tag or (fst.attributes & 0x400) or fst.identity != lex_stamp.identity:
+            return Refusal(REASON_SYMLINK)
+        if fst.is_directory or fst.delete_pending:
+            return Refusal(REASON_NOT_FILE)
+        if fst.links > 1:
+            return Refusal(REASON_HARDLINK)
+        if fst.size > limit:
+            return Refusal(REASON_TOO_LARGE)
+        if fst.size == 0:
+            return Refusal(REASON_EMPTY)
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = ctypes.create_string_buffer(65536)
+            got = w.DWORD(0)
+            if not kernel.ReadFile(file_h, buf, 65536, ctypes.byref(got), None):
+                return Refusal(REASON_UNREADABLE)
+            if got.value == 0:
+                break
+            total += got.value
+            if total > limit:
+                return Refusal(REASON_TOO_LARGE)
+            chunks.append(buf.raw[: got.value])
+        return b"".join(chunks)
+    except (OSError, WindowsFsRefusal):
+        return Refusal(REASON_UNREADABLE)
+    finally:
+        kernel.CloseHandle(file_h)
+
+
 def _open_beneath(root: Path, parts: tuple[str, ...]) -> int:
     """Open ``root/parts…`` one component at a time, each relative to the directory
     opened before it and with ``O_NOFOLLOW``: a folder swapped for a link at any moment
@@ -277,7 +393,7 @@ def resolve(path: str, *, roots: list[Path] | None = None) -> DeliverableFile | 
         return Refusal(REASON_MISSING)
     except OSError:
         return Refusal(REASON_UNREADABLE)
-    if stat.S_ISLNK(st.st_mode):
+    if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & 0x400):
         return Refusal(REASON_SYMLINK)
     if not stat.S_ISREG(st.st_mode):   # a FIFO, socket or device is never opened
         return Refusal(REASON_NOT_FILE)
@@ -290,42 +406,48 @@ def resolve(path: str, *, roots: list[Path] | None = None) -> DeliverableFile | 
     if _SECRET_NAME.search(real.name.lower()):
         return Refusal(REASON_SECRET_NAME)
     limit = max_bytes()
-    try:
-        fd = _open_beneath(root, rel_parts)
-    except FileNotFoundError:
-        return Refusal(REASON_MISSING)
-    except OSError:
-        # ELOOP / ENOTDIR: a component became a link (or something else) on the way.
-        return Refusal(REASON_SYMLINK)
-    try:
-        fst = os.fstat(fd)
-        if not stat.S_ISREG(fst.st_mode):
-            return Refusal(REASON_NOT_FILE)
-        if (fst.st_ino, fst.st_dev) != (st.st_ino, st.st_dev):
-            # The path checked and the file opened are not the same file.
+    if os.name == "nt":
+        win_result = _read_beneath_windows(root, rel_parts, lexical, limit)
+        if isinstance(win_result, Refusal):
+            return win_result
+        data = win_result
+    else:
+        try:
+            fd = _open_beneath(root, rel_parts)
+        except FileNotFoundError:
+            return Refusal(REASON_MISSING)
+        except OSError:
+            # ELOOP / ENOTDIR: a component became a link (or something else) on the way.
             return Refusal(REASON_SYMLINK)
-        if fst.st_nlink > 1:
-            # A hard link can carry a protected file into an approved folder.
-            return Refusal(REASON_HARDLINK)
-        if fst.st_size > limit:
-            return Refusal(REASON_TOO_LARGE)
-        if fst.st_size == 0:
-            return Refusal(REASON_EMPTY)
-        os.set_blocking(fd, True)   # a regular file: ordinary reads from here
-        chunks, total = [], 0
-        while True:
-            block = os.read(fd, 1 << 16)
-            if not block:
-                break
-            total += len(block)
-            if total > limit:   # the file grew after fstat
+        try:
+            fst = os.fstat(fd)
+            if not stat.S_ISREG(fst.st_mode):
+                return Refusal(REASON_NOT_FILE)
+            if (fst.st_ino, fst.st_dev) != (st.st_ino, st.st_dev):
+                # The path checked and the file opened are not the same file.
+                return Refusal(REASON_SYMLINK)
+            if fst.st_nlink > 1:
+                # A hard link can carry a protected file into an approved folder.
+                return Refusal(REASON_HARDLINK)
+            if fst.st_size > limit:
                 return Refusal(REASON_TOO_LARGE)
-            chunks.append(block)
-    except OSError:
-        return Refusal(REASON_UNREADABLE)
-    finally:
-        os.close(fd)
-    data = b"".join(chunks)
+            if fst.st_size == 0:
+                return Refusal(REASON_EMPTY)
+            os.set_blocking(fd, True)   # a regular file: ordinary reads from here
+            chunks, total = [], 0
+            while True:
+                block = os.read(fd, 1 << 16)
+                if not block:
+                    break
+                total += len(block)
+                if total > limit:   # the file grew after fstat
+                    return Refusal(REASON_TOO_LARGE)
+                chunks.append(block)
+        except OSError:
+            return Refusal(REASON_UNREADABLE)
+        finally:
+            os.close(fd)
+        data = b"".join(chunks)
     if not data:
         return Refusal(REASON_EMPTY)
     name = re.sub(r"[^A-Za-z0-9._-]", "_", real.name)[:96] or "file"
