@@ -169,7 +169,7 @@ def test_an_unreadable_drop_in_is_unknown_unless_the_answer_is_elsewhere(tmp_pat
 def test_include_loops_stop(tmp_path):
     base = tmp_path / "ssh"
     base.mkdir()
-    (base / "sshd_config").write_text(f"Include {base}/sshd_config\n", encoding="utf-8")
+    (base / "sshd_config").write_text(f"Include {(base / 'sshd_config').as_posix()}\n", encoding="utf-8")
     got = hp.check_sshd(config=str(base / "sshd_config"), base=str(base))
     assert got["status"] == "unknown" and "too deep" in got["detail"]
 
@@ -231,6 +231,10 @@ def test_a_data_root_on_a_volume_is_fine(tmp_path):
     assert got["status"] == "ok" and got["reason"] == "data_root_on_mount" and "/data (ext4)" in got["detail"]
 
 
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="windows-lane install-ownership: Linux /proc/self/mountinfo symlink resolution uses POSIX mount paths",
+)
 def test_a_symlinked_data_root_is_judged_where_it_points(tmp_path):
     real = tmp_path / "vol"
     real.mkdir()

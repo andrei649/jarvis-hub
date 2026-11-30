@@ -256,7 +256,12 @@ def check_container_storage(data_root: str | os.PathLike, *, marker: str | None 
         text = Path(mountinfo).read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         return _finding("container_storage", UNKNOWN, "no_mountinfo", f"{found}; {type(exc).__name__}")
-    root = os.path.realpath(os.fspath(data_root))
+    if os.name == "nt" and isinstance(data_root, str) and data_root.startswith("/"):
+        import posixpath
+
+        root = posixpath.normpath(data_root)
+    else:
+        root = os.path.realpath(os.fspath(data_root))
     mount = mount_of(root, parse_mountinfo(text))
     if mount is None:
         return _finding("container_storage", UNKNOWN, "no_mount_found", f"{found}; {root}")

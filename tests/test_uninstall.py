@@ -52,11 +52,28 @@ def test_every_target_traces_to_an_installer():
     )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_host_desktop_env(tmp_path, monkeypatch):
+    """Never let a CLI uninstall test inspect or touch the host's real desktop folders."""
+    host = tmp_path / "_host_env"
+    (host / "home").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(host / "home"))
+    monkeypatch.setenv("LOCALAPPDATA", str(host / "Local"))
+    monkeypatch.setenv("APPDATA", str(host / "Roaming"))
+    monkeypatch.setenv("ProgramFiles", str(host / "PF"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(host / "xdg-data"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(host / "xdg-cache"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(host / "xdg-config"))
+
+
 @pytest.fixture()
 def app_root(tmp_path):
     root = tmp_path / "app"
     (root / ".venv" / "bin").mkdir(parents=True)
     (root / ".venv" / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    if os.name == "nt":
+        (root / ".venv" / "Scripts").mkdir(parents=True, exist_ok=True)
+        (root / ".venv" / "Scripts" / "python.exe").write_bytes(b"MZ")
     (root / "worldview" / "node_modules" / "some-pkg").mkdir(parents=True)
     (root / "worldview" / ".env").write_text("KEY=1\n", encoding="utf-8")
     (root / "worldview" / "backend-api").mkdir(parents=True)
@@ -462,7 +479,10 @@ def test_nerva_uninstall_verb_delegates(app_root, monkeypatch):
     assert not (app_root / ".venv").exists()
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.skipif(
+    os.name != "posix" or shutil.which("bash") is None,
+    reason="windows-lane install-ownership: uninstall.sh is the POSIX shell wrapper",
+)
 def test_uninstall_sh_dry_run_passes_through(tmp_path):
     """The shell wrapper's --dry-run reaches the module and removes nothing."""
     bindir = tmp_path / "bin"
@@ -729,7 +749,10 @@ def test_purge_plan_and_prompt_name_what_survives(app_root, tmp_path, monkeypatc
     assert str(uh / ".env") in out.getvalue() and "NOT erased" in out.getvalue()
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.skipif(
+    os.name != "posix" or shutil.which("bash") is None,
+    reason="windows-lane install-ownership: uninstall.sh is the POSIX shell wrapper",
+)
 def test_uninstall_sh_unknown_option_refuses(tmp_path):
     """A mistyped `--dryrun --confirm` must not fall through to a real uninstall."""
     bash = shutil.which("bash")
@@ -818,6 +841,7 @@ def test_full_gui_uninstall_also_removes_source_build(app_root, tmp_path):
 def test_gui_summary_detects_source_build(app_root, tmp_path, monkeypatch):
     target = _fake_source_build(app_root)
     real = un.desktop_app_targets
+    monkeypatch.setattr(un, "_platform", lambda: "linux")
     monkeypatch.setattr(un, "desktop_app_targets",
                         lambda **kw: real(**{**kw, **_linux_desktop(tmp_path)}))
     out = io.StringIO()
@@ -1170,6 +1194,7 @@ def test_running_in_venv_compares_environments_not_binaries(app_root, monkeypatc
 
 
 def test_refusal_names_a_present_venv_that_is_the_running_one(app_root, monkeypatch):
+    monkeypatch.setattr(un, "_platform", lambda: "linux")
     monkeypatch.setattr(un, "_purge_import_error", lambda: "ModuleNotFoundError: httpx")
     monkeypatch.setattr(un, "_running_in_venv", lambda base: True)
     out = io.StringIO()

@@ -158,10 +158,11 @@ def test_a_second_hub_on_the_same_root_is_refused(tmp_path):
     assert _second_hub(tmp_path) == "GOT"
 
 
-def test_the_refusal_names_the_holder():
-    err = ii.HubAlreadyRunning(Path("/x"), "")
-    assert "pid unknown" in str(err) and "/x" in str(err)
-    assert "pid 42" in str(ii.HubAlreadyRunning(Path("/x"), "42"))
+def test_the_refusal_names_the_holder(tmp_path):
+    root = tmp_path / "x"
+    err = ii.HubAlreadyRunning(root, "")
+    assert "pid unknown" in str(err) and str(root) in str(err)
+    assert "pid 42" in str(ii.HubAlreadyRunning(root, "42"))
 
 
 def test_serve_takes_the_lock_before_starting():

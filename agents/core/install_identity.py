@@ -93,20 +93,61 @@ def require_install_id() -> str:
     return value
 
 
+def _win32_lock_region(handle, *, lock: bool, blocking: bool = False) -> None:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    class _Overlapped(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_size_t),
+            ("InternalHigh", ctypes.c_size_t),
+            ("Offset", wintypes.DWORD),
+            ("OffsetHigh", wintypes.DWORD),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    raw = wintypes.HANDLE(msvcrt.get_osfhandle(handle.fileno()))
+    ov = _Overlapped(0, 0, 0x7FFF0000, 0, None)
+    if lock:
+        flags = 0x00000002 | (0 if blocking else 0x00000001)
+        kernel32.LockFileEx.argtypes = (
+            wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+            wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(_Overlapped),
+        )
+        kernel32.LockFileEx.restype = wintypes.BOOL
+        if not kernel32.LockFileEx(raw, flags, 0, 1, 0, ctypes.byref(ov)):
+            err = ctypes.get_last_error()
+            raise PermissionError(err, f"LockFileEx failed ({err})")
+    else:
+        kernel32.UnlockFileEx.argtypes = (
+            wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+            wintypes.DWORD, ctypes.POINTER(_Overlapped),
+        )
+        kernel32.UnlockFileEx.restype = wintypes.BOOL
+        if not kernel32.UnlockFileEx(raw, 0, 1, 0, ctypes.byref(ov)):
+            err = ctypes.get_last_error()
+            raise OSError(err, f"UnlockFileEx failed ({err})")
+
+
 def _file_lock(handle, *, blocking: bool) -> None:
     """An exclusive lock on an open file; raises OSError when it is held (non-blocking)."""
     if os.name == "nt":                                    # pragma: no cover - Windows
         import msvcrt
 
-        # Windows cannot lock a byte past EOF. Pad with spaces rather than NULs so
-        # hub.lock's readable PID remains a plain number after strip().
-        handle.seek(0, os.SEEK_END)
-        missing = _NT_LOCK_BYTE + 1 - handle.tell()
-        if missing > 0:
-            handle.write(" " * missing)
-            handle.flush()
-        handle.seek(_NT_LOCK_BYTE)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+        if hasattr(msvcrt, "get_osfhandle"):
+            # Lock a 1-byte region far past EOF so the PID bytes at offset 0 stay exact
+            # (no space padding) and remain readable by refused hubs / probes.
+            _win32_lock_region(handle, lock=True, blocking=blocking)
+        else:
+            handle.seek(0, os.SEEK_END)
+            missing = _NT_LOCK_BYTE + 1 - handle.tell()
+            if missing > 0:
+                handle.write(" " * missing)
+                handle.flush()
+            handle.seek(_NT_LOCK_BYTE)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
     else:
         import fcntl
 
@@ -117,8 +158,11 @@ def _file_unlock(handle) -> None:
     if os.name == "nt":                                    # pragma: no cover - Windows
         import msvcrt
 
-        handle.seek(_NT_LOCK_BYTE)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        if hasattr(msvcrt, "get_osfhandle"):
+            _win32_lock_region(handle, lock=False)
+        else:
+            handle.seek(_NT_LOCK_BYTE)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
     else:
         import fcntl
 
@@ -271,12 +315,9 @@ def acquire_hub_lock(root: str | Path | None = None):
             handle.close()
         raise HubAlreadyRunning(base, pid) from None
     handle.seek(0)
-    # POSIX can shorten the pid file. On Windows byte 64 is locked; truncating
-    # the file below it would remove the very byte whose lock protects this hub.
-    if os.name != "nt":
-        handle.truncate()
+    handle.truncate()
     pid = str(os.getpid())
-    handle.write(pid.ljust(_NT_LOCK_BYTE + 1) if os.name == "nt" else pid)
+    handle.write(pid)
     handle.flush()
     _hub_handle = handle
     return handle

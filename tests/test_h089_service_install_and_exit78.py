@@ -141,8 +141,13 @@ def test_a_server_whose_lifespan_refused_leaves_78(monkeypatch, tmp_path):
 
 ROOT = Path("/opt/my nerva/50%off")
 ROOT_OK = Path(__file__).resolve().parents[1]
+_POSIX_SERVICE_UNIT = pytest.mark.skipif(
+    os.name != "posix",
+    reason="windows-lane install-ownership: systemd and launchd per-user service units are POSIX only",
+)
 
 
+@_POSIX_SERVICE_UNIT
 def test_the_user_unit_quotes_paths_and_does_not_restart_on_78():
     unit = si.systemd_user_unit("/opt/my nerva/.venv/bin/py$thon", ROOT)
     assert "RestartPreventExitStatus=78" in unit and "Restart=on-failure" in unit
@@ -157,6 +162,7 @@ def test_a_control_character_in_a_path_is_refused():
         si.systemd_user_unit("/usr/bin/python3", Path("/opt/x\nExecStartPre=/bin/rm"))
 
 
+@_POSIX_SERVICE_UNIT
 def test_the_launchd_agent():
     data = plistlib.loads(si.launchd_plist("/usr/bin/python3", ROOT, Path("/data/logs")))
     assert data["Label"] == si.LAUNCHD_LABEL
@@ -190,6 +196,7 @@ def _ns(action, **kw):
                            now=kw.get("now", False))
 
 
+@_POSIX_SERVICE_UNIT
 def test_install_show_uninstall_on_linux(home, monkeypatch):
     tmp, checkout = home
     monkeypatch.setattr("agents.core.service_status.systemctl_path", lambda **_: "/usr/bin/systemctl")
@@ -225,6 +232,7 @@ def test_install_show_uninstall_on_linux(home, monkeypatch):
     assert ran[0] == ["/usr/bin/systemctl", "--user", "disable", "--now", "jarvis-hub.service"]
 
 
+@_POSIX_SERVICE_UNIT
 def test_install_refuses_a_foreign_file_and_a_link(home, monkeypatch):
     tmp, checkout = home
     unit = tmp / ".config/systemd/user/jarvis-hub.service"
@@ -251,6 +259,7 @@ def test_install_refuses_a_foreign_file_and_a_link(home, monkeypatch):
     assert "is a link" in ctx.err.getvalue() and victim.read_text() == "keep"
 
 
+@_POSIX_SERVICE_UNIT
 def test_install_on_macos_writes_the_agent(home):
     tmp, checkout = home
     ctx = _ctx()
@@ -305,6 +314,7 @@ def _dry_install(kind, environ, tmp_path, monkeypatch, root):
     return code, "\n".join(said)
 
 
+@_POSIX_SERVICE_UNIT
 def test_r7_the_unit_keeps_a_custom_data_root(tmp_path, monkeypatch):
     home = str(tmp_path / "srv nerva$1%x")
     code, out = _dry_install("systemd", {"JARVIS_HOME": home, "NERVA_MEMORY_DIR": "/m",
@@ -315,6 +325,7 @@ def test_r7_the_unit_keeps_a_custom_data_root(tmp_path, monkeypatch):
     assert "JARVIS_MEMORY_DIR" not in out        # one spelling: the owner's
 
 
+@_POSIX_SERVICE_UNIT
 def test_r7_the_agent_keeps_a_custom_data_root_and_logs_there(tmp_path, monkeypatch):
     home = tmp_path / "srv-nerva"
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -331,6 +342,7 @@ def test_a_location_with_a_control_character_is_refused():
         si.systemd_user_unit("/usr/bin/python3", ROOT_OK, {"JARVIS_HOME": "/srv/x\nExecStartPre=/bin/rm"})
 
 
+@_POSIX_SERVICE_UNIT
 def test_ownership_is_the_exact_marker_line_for_this_checkout(home):
     tmp, checkout = home
     unit = tmp / ".config/systemd/user/jarvis-hub.service"
