@@ -42,8 +42,11 @@ def _env(home: Path, gnupg: Path | None = None) -> dict:
     env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(home), "GIT_CONFIG_GLOBAL": os.devnull,
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org", "LC_ALL": "C"}
+    for key in ("SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+        if val := os.environ.get(key):
+            env[key] = val
     if gnupg is not None:
-        env["GNUPGHOME"] = str(gnupg)
+        env["GNUPGHOME"] = hub_update_apply.gnupg_home_env(gnupg)
     return env
 
 
@@ -56,7 +59,7 @@ def _run(cwd, *args, env=None, check=True):
 
 def _gpg_key(home: Path, uid: str) -> str:
     home.mkdir(mode=0o700, parents=True)
-    env = {"PATH": os.environ.get("PATH", os.defpath), "GNUPGHOME": str(home)}
+    env = hub_update_apply._gpg_env(home)
     subprocess.run(["gpg", "--batch", "--passphrase", "", "--quick-gen-key", uid, "ed25519", "sign", "never"],
                    env=env, check=True, capture_output=True)
     out = subprocess.run(["gpg", "--batch", "--with-colons", "--list-keys"], env=env, check=True,
@@ -66,7 +69,7 @@ def _gpg_key(home: Path, uid: str) -> str:
 
 def _armored(home: Path, fpr: str) -> str:
     return subprocess.run(["gpg", "--batch", "--armor", "--export", fpr], check=True, capture_output=True,
-                          text=True, env={"PATH": os.environ.get("PATH", os.defpath), "GNUPGHOME": str(home)}).stdout
+                          text=True, env=hub_update_apply._gpg_env(home)).stdout
 
 
 @pytest.fixture(scope="module")
@@ -497,7 +500,7 @@ def test_dependency_installs_are_hash_pinned_wheels_only():
     for flag in ("--require-hashes", "--no-deps", "--no-input"):
         assert flag in argv
     assert argv[argv.index("--only-binary") + 1] == ":all:"
-    assert argv[-2:] == ["-r", "/x/requirements-beta.lock"]
+    assert argv[-2:] == ["-r", str(Path("/x/requirements-beta.lock"))]
 
 
 @pytest.mark.skipif(not HAS_SSH_KEYGEN, reason="ssh-keygen is not installed")
