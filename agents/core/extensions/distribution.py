@@ -69,17 +69,36 @@ def _recorded(dist, member: PurePosixPath) -> bool:
     return any(PurePosixPath(str(item)) == member for item in files)
 
 
+def _is_reparse(info: os.stat_result) -> bool:
+    return bool(
+        stat.S_ISLNK(info.st_mode)
+        or (getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+    )
+
+
 def read_installed_descriptor(dist, member: PurePosixPath):
     """Read one recorded descriptor from an installed distribution, bounded and no-follow."""
     if not _recorded(dist, member):
         raise ManifestError("descriptor_not_recorded")
     try:
+        root = Path(dist.locate_file(""))
         path = Path(dist.locate_file(str(member)))
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        cursor = root
+        for part in member.parts:
+            cursor = cursor / part
+            if _is_reparse(os.lstat(cursor)):
+                raise OSError("symlink or reparse point refused")
+        before = os.lstat(path)
+        if _is_reparse(before):
+            raise OSError("symlink or reparse point refused")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         descriptor = os.open(path, flags)
         try:
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            opened = os.fstat(descriptor)
+            if not stat.S_ISREG(opened.st_mode):
                 raise ManifestError("manifest_not_regular_file")
+            if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+                raise OSError("descriptor target changed during open")
             with os.fdopen(descriptor, "rb", closefd=False) as handle:
                 raw = handle.read(MAX_MANIFEST_BYTES + 1)
         finally:

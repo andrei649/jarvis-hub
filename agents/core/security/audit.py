@@ -176,7 +176,7 @@ class AuditLogger:
         if since is not None:
             sql += " AND timestamp >= ?"
             params.append(since)
-        sql += " ORDER BY timestamp DESC LIMIT ?"
+        sql += " ORDER BY timestamp DESC, id DESC LIMIT ?"
         params.append(limit)
 
         with self._lock:

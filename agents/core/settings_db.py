@@ -1718,9 +1718,25 @@ def _voice_command_shape_problem(key: str, value: Any) -> str | None:
     if not isinstance(value, dict) or not isinstance(value.get("argv"), list) \
             or not all(isinstance(v, str) for v in value["argv"]):
         return f"{key}: expected {{}} or {{\"argv\": [strings], \"exe\": {{...}}, \"fingerprint\": ...}}"
+    def _id_int_ok(v: Any, *, allow_u64_str: bool = False) -> bool:
+        if type(v) is int:
+            return True
+        return bool(
+            allow_u64_str
+            and isinstance(v, str)
+            and v.isascii()
+            and v.isdigit()
+            and (1 << 63) <= int(v) < (1 << 64)
+        )
+
     def identity_ok(ident: Any) -> bool:
-        return isinstance(ident, dict) and isinstance(ident.get("path"), str) and isinstance(
-            ident.get("sha256"), str) and all(type(ident.get(k)) is int for k in ("dev", "ino", "size", "mtime_ns"))
+        return (
+            isinstance(ident, dict)
+            and isinstance(ident.get("path"), str)
+            and isinstance(ident.get("sha256"), str)
+            and all(_id_int_ok(ident.get(k), allow_u64_str=True) for k in ("dev", "ino"))
+            and all(_id_int_ok(ident.get(k)) for k in ("size", "mtime_ns"))
+        )
 
     if not identity_ok(value.get("exe")):
         return f"{key}: the approved program's identity (exe) is missing or malformed"

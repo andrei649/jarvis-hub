@@ -121,7 +121,20 @@ def test_snapshot_refuses_symlink_and_directory_sources(tmp_path):
     source = tmp_path / 'archive'
     source.write_bytes(b'x')
     link = tmp_path / 'link'
-    link.symlink_to(source)
+    try:
+        link.symlink_to(source)
+    except OSError as exc:
+        if os.name != 'nt' or getattr(exc, 'winerror', None) != 1314:
+            raise
+        import subprocess
+
+        target_dir = tmp_path / 'link_target_dir'
+        target_dir.mkdir()
+        subprocess.check_call(
+            ['cmd', '/c', 'mklink', '/J', os.fspath(link), os.fspath(target_dir)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     for path in (link, tmp_path):
         with pytest.raises(safe.ArchiveRejected, match='regular file'), \
                 safe.snapshot_archive(path, max_bytes=1):

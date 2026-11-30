@@ -222,7 +222,7 @@ def test_the_child_is_told_the_path_a_env_file_names(tmp_path, monkeypatch):
     spawned = []
 
     class Popen:
-        def __init__(self, argv, env=None):
+        def __init__(self, argv, env=None, **_kwargs):
             spawned.append(env)
 
     monkeypatch.setattr(runtime_supervisor.subprocess, "Popen", Popen)

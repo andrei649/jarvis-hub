@@ -469,6 +469,60 @@ def _prepare_dest(dest: Path) -> Path:
     return dest.resolve()
 
 
+def _windows_file_usn(descriptor: int) -> int | None:
+    """Return the NTFS Update Sequence Number for *descriptor* on Windows, or None.
+
+    Windows Server's coarse clock tick (~15.6 ms) can leave ``(st_mtime_ns, st_ctime_ns)``
+    unchanged across a fast same-size in-place overwrite, whereas NTFS advances ``Usn`` on
+    every data write regardless of clock resolution.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        import msvcrt
+        import struct
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.DeviceIoControl.argtypes = (
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_void_p,
+        )
+        kernel32.DeviceIoControl.restype = wintypes.BOOL
+        handle = msvcrt.get_osfhandle(descriptor)  # type: ignore[attr-defined]
+        in_buf = struct.pack("<HH", 2, 3)
+        out_buf = ctypes.create_string_buffer(128)
+        returned = wintypes.DWORD(0)
+        ok = kernel32.DeviceIoControl(
+            wintypes.HANDLE(handle),
+            0x000900EB,  # FSCTL_READ_FILE_USN_DATA
+            in_buf,
+            len(in_buf),
+            out_buf,
+            len(out_buf),
+            ctypes.byref(returned),
+            None,
+        )
+        if not ok or returned.value < 32:
+            return None
+        major = struct.unpack_from("<H", out_buf.raw, 4)[0]
+        if major not in (2, 3):
+            return None
+        usn_offset = 24 if major == 2 else 40
+        if returned.value < usn_offset + 8:
+            return None
+        return int(struct.unpack_from("<q", out_buf.raw, usn_offset)[0])
+    except Exception:  # noqa: BLE001
+        return None
+
+
 @dataclass(frozen=True)
 class ArchiveSnapshot:
     """Private bytes for one validation/use scope, never a durable identity token."""
@@ -511,6 +565,7 @@ def snapshot_archive(path: Path, *, max_bytes: int,
             raise ArchiveRejected("archive snapshot source changed while opening")
         if opened.st_size > max_bytes:
             raise ArchiveRejected("archive snapshot exceeds the bytes cap")
+        usn_before = _windows_file_usn(descriptor)
         with tempfile.TemporaryDirectory(prefix="nerva-archive-snapshot-") as temporary:
             private = Path(temporary) / source.name
             digest = hashlib.sha256()
@@ -527,9 +582,11 @@ def snapshot_archive(path: Path, *, max_bytes: int,
                     digest.update(block)
                     output.write(block)
             after = os.fstat(descriptor)
+            usn_after = _windows_file_usn(descriptor)
             if ((opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns)
                     != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)
-                    or size != opened.st_size):
+                    or size != opened.st_size
+                    or (usn_before is not None and usn_after is not None and usn_before != usn_after)):
                 raise ArchiveRejected("archive snapshot source changed while copying")
             identity = digest.hexdigest()
             if expected_sha256 is not None and identity != expected_sha256:

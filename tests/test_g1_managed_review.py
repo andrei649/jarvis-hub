@@ -52,6 +52,17 @@ def _pin(directory, text, name="config.yaml"):
     return path
 
 
+def _make_world_writable(path):
+    os.chmod(path, 0o666)
+    if os.name == "nt":
+        import subprocess
+
+        subprocess.check_call(
+            ["icacls", os.fspath(path), "/grant", "*S-1-1-0:(W)"],
+            stdout=subprocess.DEVNULL,
+        )
+
+
 class Audit:
     def __init__(self):
         self.rows = []
@@ -182,7 +193,7 @@ def test_round2_a3_an_untrusted_file_is_never_applied_readers_keep_the_last_trus
     settings_db.put_category("llm", {"cloud_fallback": "always"})
     path = _pin(managed, "llm:\n  cloud_fallback: never\n")
     assert settings_db.get_value("llm", "cloud_fallback") == "never"
-    os.chmod(path, 0o666)                                   # an administrator's mistake …
+    _make_world_writable(path)                              # an administrator's mistake …
     path.write_text("llm:\n  cloud_fallback: on-demand\n")  # … and anyone edits it
     managed_scope.invalidate()
     current = managed_scope.scope()
@@ -195,7 +206,7 @@ def test_round2_a3_an_untrusted_file_is_never_applied_readers_keep_the_last_trus
 def test_round2_a3_last_trusted_parse_survives_an_untrusted_edit(managed):
     path = _pin(managed, "llm:\n  cloud_fallback: never\n")
     managed_scope.scope()                                   # read while trusted
-    os.chmod(path, 0o666)
+    _make_world_writable(path)
     path.write_text("llm:\n  cloud_fallback: on-demand\n")
     os.utime(path, None)
     current = managed_scope.scope()                         # cache kept, no invalidate

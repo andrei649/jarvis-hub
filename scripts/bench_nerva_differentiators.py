@@ -1298,9 +1298,18 @@ def render_markdown_report(
 
 
 def _validate_markdown_links(md_path: Path, md_text: str) -> list[str]:
+    import urllib.parse
+    import urllib.request
+
     errors: list[str] = []
     for raw_target in _LINK_RE.findall(md_text):
         if raw_target.startswith(("http://", "https://", "#", "mailto:")):
+            continue
+        if raw_target.startswith("file://"):
+            parsed = urllib.parse.urlparse(raw_target.split("#", 1)[0])
+            resolved = Path(urllib.request.url2pathname(parsed.path))
+            if not resolved.exists():
+                errors.append(f"broken file link in {md_path}: {raw_target}")
             continue
         clean_target = raw_target.split("#", 1)[0]
         if not clean_target:

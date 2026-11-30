@@ -279,8 +279,13 @@ _TRUST_ANY_OWNER_FOR_TESTS = False
 
 def _stat_problem(path: Path, st: os.stat_result) -> str | None:
     """POSIX: a managed folder or file someone other than root could rewrite is no pin at
-    all: refused unless root owns it and neither its group nor others may write it."""
+    all: refused unless root owns it and neither its group nor others may write it.
+    Windows: refused when Everyone (S-1-1-0) has write access in the DACL."""
     if os.name == "nt":
+        from .platform_files import everyone_rights
+
+        if "write" in everyone_rights(path):
+            return f"{path}: writable by Everyone (Windows DACL)"
         return None
     if st.st_mode & 0o022:
         return f"{path}: writable by its group or by others (mode {st.st_mode & 0o777:o})"
@@ -291,8 +296,6 @@ def _stat_problem(path: Path, st: os.stat_result) -> str | None:
 
 def _ownership_problem(path: Path) -> str | None:
     """:func:`_stat_problem` for a folder (or file) by path; None when it is absent."""
-    if os.name == "nt":
-        return None
     try:
         st = path.stat()
     except FileNotFoundError:

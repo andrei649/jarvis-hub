@@ -176,7 +176,7 @@ def test_the_first_spawn_and_the_respawn_both_carry_the_run_log(tmp_path, monkey
     handlers, spawned = {}, []
 
     class Child:
-        def __init__(self, argv, env=None):
+        def __init__(self, argv, env=None, **_kwargs):
             spawned.append(env)
             self.pid = 1000 + len(spawned)
 

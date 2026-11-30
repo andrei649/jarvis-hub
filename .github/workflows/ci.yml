@@ -51,11 +51,11 @@ jobs:
   test:
     # A label other than ci-full must not rerun the suite. synchronize/push still run.
     if: github.event.action != 'labeled' || github.event.label.name == 'ci-full'
-    # Observed on main, 2026-11: ubuntu finishes in ~25 min; a Windows run that
-    # actually exits (2026-10-29) took ~112 min. 60 and 180 leave headroom over
-    # those completions and still die long before GitHub's 6-hour default, which
-    # is what a hung worker was burning.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 180 || 60 }}
+    # Observed on main, 2026-11: ubuntu finishes in ~25 min; Windows with 37k+
+    # tests takes ~142–205 min depending on runner VM allocation. 60 and 240 leave
+    # headroom over full completions while still dying well before GitHub's 6-hour
+    # default when a worker genuinely hangs.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 240 || 60 }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
