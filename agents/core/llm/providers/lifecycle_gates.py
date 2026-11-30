@@ -11,7 +11,8 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
-from .packages import ProviderPackageError, _secure_root, fcntl
+from . import store_windows as _win_store
+from .packages import ProviderPackageError, _locks_available, _secure_root, fcntl
 
 
 class LifecycleBusy(ProviderPackageError):
@@ -31,11 +32,16 @@ def _key(root, provider):
 
 
 class Lease:
-    def __init__(self, fd):
+    def __init__(self, fd, *, windows: bool = False):
         self.fd = fd
+        self._windows = windows
 
     def close(self):
-        fd, self.fd = self.fd, -1
+        fd, self.fd = self.fd, None if self._windows else -1
+        if self._windows:
+            if fd is not None:
+                _win_store.release_lock(fd)
+            return
         if fd >= 0:
             try:
                 fcntl.flock(fd, fcntl.LOCK_UN)
@@ -50,6 +56,26 @@ class Lease:
 
 
 def acquire(root, provider, *, exclusive):
+    if os.name == 'nt':
+        if not _locks_available():
+            raise ProviderPackageError('provider lifecycle lease unavailable')
+        _key(root, provider)
+        directory, identity = _secure_root(Path(root) / 'lifecycle')
+        name = hashlib.sha256(provider.encode('ascii')).hexdigest() + '.lock'
+        lock_path = directory / name
+        try:
+            handle = _win_store.acquire_lock(lock_path, exclusive=exclusive, blocking=False)
+        except BlockingIOError as exc:
+            raise LifecycleBusy('provider lifecycle lease busy') from exc
+        except OSError as exc:
+            raise ProviderPackageError('provider lifecycle lease unavailable') from exc
+        try:
+            if _secure_root(directory)[1] != identity:
+                raise ProviderPackageError('provider lifecycle lock identity changed')
+            return Lease(handle, windows=True)
+        except BaseException:
+            _win_store.release_lock(handle)
+            raise
     if fcntl is None or not hasattr(fcntl, 'flock') or not hasattr(os, 'O_NOFOLLOW'):
         raise ProviderPackageError('provider lifecycle lease unavailable')
     _key(root, provider)

@@ -148,6 +148,12 @@ def _read_manifest(root: Path, directory: str) -> bytes:
     """Read an immediate child manifest through no-follow directory descriptors."""
     if not directory or directory in {".", ".."} or "/" in directory or "\\" in directory:
         raise ValueError("candidate directory escapes root")
+    if os.name == "nt":
+        from . import store_windows as _win_store
+
+        return _win_store.read_candidate_manifest(
+            Path(root), directory, max_bytes=MAX_MANIFEST_BYTES
+        )
     root_fd = _open_directory(root)
     try:
         child_fd = _open_directory(directory, dir_fd=root_fd)
@@ -205,26 +211,31 @@ def _root_candidates(root: Path | None, source: str, home: str | None) -> list[C
     if root is None:
         return []
     root = Path(root)
-    try:
-        root_fd = _open_directory(root)
-    except FileNotFoundError:
-        return []
-    try:
-        names = []
-        with os.scandir(root_fd) as scanner:
-            for entry in scanner:
-                if len(names) >= MAX_ENTRIES:
-                    raise ValueError("candidate root entry count exceeds limit")
-                names.append(entry.name)
-        directories = []
-        for name in sorted(names):
-            info = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
-            if stat.S_ISLNK(info.st_mode):
-                raise ValueError("candidate root contains a symlink")
-            if stat.S_ISDIR(info.st_mode):
-                directories.append(name)
-    finally:
-        os.close(root_fd)
+    if os.name == "nt":
+        from . import store_windows as _win_store
+
+        directories = _win_store.list_candidate_subdirs(root, max_entries=MAX_ENTRIES)
+    else:
+        try:
+            root_fd = _open_directory(root)
+        except FileNotFoundError:
+            return []
+        try:
+            names = []
+            with os.scandir(root_fd) as scanner:
+                for entry in scanner:
+                    if len(names) >= MAX_ENTRIES:
+                        raise ValueError("candidate root entry count exceeds limit")
+                    names.append(entry.name)
+            directories = []
+            for name in sorted(names):
+                info = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode):
+                    raise ValueError("candidate root contains a symlink")
+                if stat.S_ISDIR(info.st_mode):
+                    directories.append(name)
+        finally:
+            os.close(root_fd)
     found = []
     for directory in directories:
         try:

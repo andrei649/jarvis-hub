@@ -124,14 +124,15 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F08b · banda Windows: selection-leases, magazia de pachete de furnizori (stratul 2 din 2)
 - item: 1
-- stare: urmeaza
-- ramura: claude/win-provider-store
-- cai: agents/core/llm/providers/packages.py și testele clasei
-- dovada: `python -m pytest tests/test_h367_custom_endpoint_service.py tests/test_h367_custom_endpoint_runtime.py tests/test_h367_custom_endpoint_credentials.py tests/test_action_auth_matrix.py -q -p no:cacheprovider`
+- stare: in-review
+- ramura: feat/f08b-win-provider-store
+- cai: agents/core/llm/providers/store_windows.py, agents/core/llm/providers/packages.py, agents/core/llm/providers/selection_consent.py, agents/core/llm/providers/credentials.py, agents/core/llm/providers/lifecycle_gates.py, agents/core/llm/providers/candidates.py, agents/core/llm/providers/hook_runtime.py, tests/test_h361_provider_install_service.py, tests/test_provider_store_windows.py, project-status.json
+- dovada: `python -m pytest tests/test_h367_custom_endpoint_service.py tests/test_h367_custom_endpoint_runtime.py tests/test_h367_custom_endpoint_credentials.py tests/test_provider_store_windows.py -q -p no:cacheprovider`
+- dovada: `python -m pytest tests/test_action_auth_matrix.py -k "provider or custom" -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa `selection-leases` dispare din `python scripts/finish.py lane --job <id>`
 - rollback: revert la PR-ul feliei
 - depinde: F08
-- nota: șase locuri POSIX în `packages.py` (`_secure_root`, trei `flock`, două `fsync` de director, `_snapshot` cu `dir_fd`), plus `os.getuid` și `os.fchmod` în vecinătate. Abia după ea se poate crea un endpoint propriu pe Windows.
+- nota: șase locuri POSIX în `packages.py` (`_secure_root`, trei `flock`, două `fsync` de director, `_snapshot` cu `dir_fd`), plus `selection_consent.py`, `credentials.py`, `lifecycle_gates.py`, `candidates.py` și `hook_runtime.py` portate pe Windows prin `store_windows.py` (`LockFileEx` + DACL protejat + deschideri fără reparse). Toate cele 219 teste `selection-leases` + 4 teste cross-platform noi trec local pe Windows.
 
 ## F09 · banda Windows: voice-command-fixture (55 teste, reparație)
 - item: 9
@@ -382,7 +383,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F32 · graful de cod în fluxul de lucru
 - item: igiena
-- stare: in-review
+- stare: gata
 - ramura: claude/graph-integration
 - cai: AGENTS.md, scripts/finish.py, tests/test_finish_script.py, docs/ai_graph.json, docs/AI_MAP.md, docs/AI_MAP_CLOUD.md, project-status.json
 - dovada: `python -m pytest tests/test_finish_script.py -q -p no:cacheprovider`

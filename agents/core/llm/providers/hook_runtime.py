@@ -117,6 +117,16 @@ def _private_runtime_root(path: Path) -> Path:
     """
     if not path.is_absolute() or ".." in path.parts or len(path.parts) < 2:
         raise ProviderHookRuntimeError("unsafe_runtime_root")
+    if os.name == "nt":
+        from . import store_windows as _win_store
+
+        try:
+            _win_store.secure_root(
+                path, error_cls=ProviderHookRuntimeError, create_intermediate=False
+            )
+        except ProviderHookRuntimeError as exc:
+            raise ProviderHookRuntimeError("unsafe_runtime_root") from exc
+        return path
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         directory_fd = os.open(path.anchor, flags)

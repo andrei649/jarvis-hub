@@ -40,6 +40,7 @@ from agents.core.kernel import Action, Decision, Verdict, kernel_enabled
 from agents.core.secrets import SecretStore, SecretStoreError
 
 from . import BUILTIN_PROFILES, ProviderProfile
+from . import store_windows as _win_store
 from .admission_contract import PROVIDER_LOAD_CONTRACT, provider_sandbox_profile
 from .candidates import MAX_MANIFEST_BYTES, _manifest_fields, _open_directory
 
@@ -214,8 +215,23 @@ def _fingerprint(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
             info.st_mtime_ns, info.st_ctime_ns)
 
 
+def _locks_available() -> bool:
+    if os.name == "nt":
+        return _win_store.SUPPORTED
+    return fcntl is not None and hasattr(fcntl, "flock")
+
+
 def _snapshot(directory: Path) -> tuple[tuple[tuple[str, bytes], ...], tuple[str, ...]]:
     """Walk through directory descriptors; reject special files before opening them."""
+    if os.name == "nt":
+        return _win_store.snapshot_directory(
+            Path(directory),
+            max_depth=MAX_DEPTH,
+            max_files=MAX_FILES,
+            max_file_bytes=MAX_FILE_BYTES,
+            max_package_bytes=MAX_PACKAGE_BYTES,
+            error_cls=ProviderPackageError,
+        )
     try:
         root_fd = _open_directory(directory)
     except (OSError, ValueError) as exc:
@@ -303,6 +319,10 @@ def _secure_root(path: Path) -> tuple[Path, tuple[int, int]]:
     """
     if not path.is_absolute() or ".." in path.parts or len(path.parts) < 2:
         raise ProviderPackageError("provider store root must be an absolute child path")
+    if os.name == "nt":
+        if not _win_store.SUPPORTED:
+            raise ProviderPackageError("secure provider store root is unavailable")
+        return _win_store.secure_root(path, error_cls=ProviderPackageError)
     if (fcntl is None or not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW")
             or not callable(getattr(os, "getuid", None))):
         raise ProviderPackageError("secure provider store root is unavailable")
@@ -369,8 +389,16 @@ class ProviderPackageStore:
 
     @contextmanager
     def _locked(self):
-        if fcntl is None or not hasattr(fcntl, "flock"):
+        if not _locks_available():
             raise ProviderPackageError("safe provider registry locking is unavailable")
+        if os.name == "nt":
+            with _win_store.exclusive_lock(
+                self._lock_path,
+                error_cls=ProviderPackageError,
+                message="provider registry lock is not regular",
+            ):
+                yield
+            return
         fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -403,21 +431,31 @@ class ProviderPackageStore:
         return records
 
     def _load(self) -> dict:
-        try:
-            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except FileNotFoundError:
-            return self._empty()
-        except OSError as exc:
-            raise ProviderPackageError("provider registry is not a regular file") from exc
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REGISTRY_BYTES * 2:
-                raise ProviderPackageError("provider registry exceeds capacity")
-            raw = os.read(fd, MAX_REGISTRY_BYTES * 2 + 1)
+        if os.name == "nt":
+            try:
+                raw, _ = _win_store.read_regular_bytes(self.path, max_bytes=MAX_REGISTRY_BYTES * 2)
+            except FileNotFoundError:
+                return self._empty()
+            except OSError as exc:
+                raise ProviderPackageError("provider registry is not a regular file") from exc
             if len(raw) > MAX_REGISTRY_BYTES * 2:
                 raise ProviderPackageError("provider registry exceeds capacity")
-        finally:
-            os.close(fd)
+        else:
+            try:
+                fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                return self._empty()
+            except OSError as exc:
+                raise ProviderPackageError("provider registry is not a regular file") from exc
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REGISTRY_BYTES * 2:
+                    raise ProviderPackageError("provider registry exceeds capacity")
+                raw = os.read(fd, MAX_REGISTRY_BYTES * 2 + 1)
+                if len(raw) > MAX_REGISTRY_BYTES * 2:
+                    raise ProviderPackageError("provider registry exceeds capacity")
+            finally:
+                os.close(fd)
         try:
             clear = self._cipher.decrypt_bytes(raw)
             if len(clear) > MAX_REGISTRY_BYTES:
@@ -440,6 +478,12 @@ class ProviderPackageStore:
         if len(raw) > MAX_REGISTRY_BYTES:
             raise ProviderPackageError("provider registry capacity reached")
         token = self._cipher.encrypt_bytes(raw)
+        if os.name == "nt":
+            try:
+                _win_store.atomic_write_bytes(self.path, token)
+            except OSError as exc:
+                raise ProviderPackageError("provider registry could not be committed") from exc
+            return
         temporary: str | None = None
         try:
             with tempfile.NamedTemporaryFile(dir=self.root, prefix=".registry-", delete=False) as out:
@@ -462,23 +506,35 @@ class ProviderPackageStore:
                     os.unlink(temporary)
 
     def _journal(self) -> dict:
-        try:
-            fd = os.open(self._journal_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except FileNotFoundError as exc:
-            if self.path.exists():
-                raise ProviderPackageError("provider revocation journal is missing") from exc
-            return {"schema": 1, "revoked_artifacts": []}
-        except OSError as exc:
-            raise ProviderPackageError("provider revocation journal is unreadable") from exc
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 128 * 1024:
-                raise ProviderPackageError("provider revocation journal exceeds capacity")
-            raw = os.read(fd, 128 * 1024 + 1)
+        if os.name == "nt":
+            try:
+                raw, _ = _win_store.read_regular_bytes(self._journal_path, max_bytes=128 * 1024)
+            except FileNotFoundError as exc:
+                if self.path.exists():
+                    raise ProviderPackageError("provider revocation journal is missing") from exc
+                return {"schema": 1, "revoked_artifacts": []}
+            except OSError as exc:
+                raise ProviderPackageError("provider revocation journal is unreadable") from exc
             if len(raw) > 128 * 1024:
                 raise ProviderPackageError("provider revocation journal exceeds capacity")
-        finally:
-            os.close(fd)
+        else:
+            try:
+                fd = os.open(self._journal_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError as exc:
+                if self.path.exists():
+                    raise ProviderPackageError("provider revocation journal is missing") from exc
+                return {"schema": 1, "revoked_artifacts": []}
+            except OSError as exc:
+                raise ProviderPackageError("provider revocation journal is unreadable") from exc
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 128 * 1024:
+                    raise ProviderPackageError("provider revocation journal exceeds capacity")
+                raw = os.read(fd, 128 * 1024 + 1)
+                if len(raw) > 128 * 1024:
+                    raise ProviderPackageError("provider revocation journal exceeds capacity")
+            finally:
+                os.close(fd)
         try:
             sealed = json.loads(self._cipher.decrypt_bytes(raw).decode("utf-8"))
             journal = sealed["manifest"]
@@ -503,6 +559,12 @@ class ProviderPackageStore:
             raise ProviderPackageError("provider revocation journal signing failed") from exc
         if len(token) > 128 * 1024:
             raise ProviderPackageError("provider revocation journal capacity reached")
+        if os.name == "nt":
+            try:
+                _win_store.atomic_write_bytes(self._journal_path, token)
+            except OSError as exc:
+                raise ProviderPackageError("provider revocation journal could not be committed") from exc
+            return
         temporary: str | None = None
         try:
             with tempfile.NamedTemporaryFile(dir=self.root, prefix=".revocations-", delete=False) as out:
@@ -571,7 +633,7 @@ class ProviderPackageStore:
         replacement_target: str | None = None,
         sandbox_profile: AcquisitionSandboxProfile,
     ) -> ProviderRecord:
-        if fcntl is None or not hasattr(fcntl, "flock"):
+        if not _locks_available():
             raise ProviderPackageError("safe provider registry locking is unavailable")
         try:
             self.signing.active_identity()
@@ -856,12 +918,46 @@ class ProviderPackageStore:
     @asynccontextmanager
     async def dispatch_lease(self, provider_id: str, *, expected_hash: str, home=None):
         """Keep revocation serialized through async transport completion."""
-        if fcntl is None or not hasattr(fcntl, "flock"):
+        if not _locks_available():
             raise ProviderPackageError("safe provider registry locking is unavailable")
-        fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        locked = False
         task = asyncio.current_task()
         loop = asyncio.get_running_loop()
+        if os.name == "nt":
+            win_handle: int | None = None
+            try:
+                while win_handle is None:
+                    try:
+                        win_handle = _win_store.acquire_lock(
+                            self._lock_path, exclusive=True, blocking=False
+                        )
+                    except BlockingIOError:
+                        await asyncio.sleep(0.01)
+                    except OSError as exc:
+                        raise ProviderPackageError("provider registry lock is not regular") from exc
+                record = self._require_runnable_locked(provider_id, expected_hash, home)
+                with _DISPATCH_GUARD:
+                    _DISPATCH_TASKS.setdefault(self._root_identity, {}).setdefault(
+                        provider_id, set()
+                    ).add((loop, task))
+                token = _SIGNED_EGRESS_LEASE.set((self, record, task))
+                try:
+                    yield record
+                finally:
+                    _SIGNED_EGRESS_LEASE.reset(token)
+                    with _DISPATCH_GUARD:
+                        by_provider = _DISPATCH_TASKS[self._root_identity]
+                        current = by_provider[provider_id]
+                        current.discard((loop, task))
+                        if not current:
+                            by_provider.pop(provider_id, None)
+                        if not by_provider:
+                            _DISPATCH_TASKS.pop(self._root_identity, None)
+            finally:
+                if win_handle is not None:
+                    _win_store.release_lock(win_handle)
+            return
+        fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        locked = False
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise ProviderPackageError("provider registry lock is not regular")
