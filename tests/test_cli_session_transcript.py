@@ -218,11 +218,13 @@ def test_http_failure_preserves_existing_file(hub, tmp_path):
 
 
 def test_file_is_private_json_and_stdout_stays_empty(hub, tmp_path):
+    from tests.private_file_permissions import assert_private_file
+
     target = tmp_path / "private transcript.json"
     code, out, _err = run(hub, SID, "--out", str(target))
     assert code == EXIT_OK and not out
     assert json.loads(target.read_text()) == document()
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert_private_file(target)
     assert list(tmp_path.iterdir()) == [target]
 
 
@@ -230,10 +232,26 @@ def test_file_is_private_json_and_stdout_stays_empty(hub, tmp_path):
 def test_existing_output_is_never_clobbered(hub, tmp_path, kind):
     target, prior = tmp_path / "out.json", tmp_path / "prior.json"
     prior.write_text(SECRET)
+    used_junction = False
     if kind == "file":
         target.write_text(SECRET)
     elif kind in ("symlink", "dangling"):
-        target.symlink_to(prior if kind == "symlink" else tmp_path / "absent")
+        link_target = prior if kind == "symlink" else tmp_path / "absent"
+        try:
+            target.symlink_to(link_target)
+        except OSError:
+            if os.name != "nt":
+                raise
+            jdir = tmp_path / "jdir"
+            jdir.mkdir(exist_ok=True)
+            subprocess.check_call(
+                ["cmd", "/c", "mklink", "/J", str(target), str(jdir)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if kind == "dangling":
+                jdir.rmdir()
+            used_junction = True
     else:
         target.mkdir()
     names = set(tmp_path.iterdir())
@@ -245,7 +263,7 @@ def test_existing_output_is_never_clobbered(hub, tmp_path, kind):
     if kind == "file":
         assert target.read_text() == SECRET
     elif kind in ("symlink", "dangling"):
-        assert target.is_symlink()
+        assert (target.lstat().st_file_attributes & 0x400) if used_junction else target.is_symlink()
     else:
         assert target.is_dir()
 
@@ -269,13 +287,14 @@ def test_disk_sync_failure_leaves_no_partial_artifact(hub, tmp_path, monkeypatch
 
 def test_concurrent_destination_creation_wins_without_clobber(hub, tmp_path, monkeypatch):
     target = tmp_path / "out.json"
-    link = os.link
+    op_name = "rename" if os.name == "nt" else "link"
+    real_op = getattr(os, op_name)
 
-    def concurrent_link(source, destination, *args, **kwargs):
+    def concurrent_publish(source, destination, *args, **kwargs):
         target.write_text(SECRET)
-        return link(source, destination, *args, **kwargs)
+        return real_op(source, destination, *args, **kwargs)
 
-    monkeypatch.setattr(os, "link", concurrent_link)
+    monkeypatch.setattr(os, op_name, concurrent_publish)
     code, out, err = run(hub, SID, "-o", str(target))
     assert code == EXIT_FAILED and not out and err
     assert target.read_text() == SECRET
@@ -286,10 +305,11 @@ def test_concurrent_destination_creation_wins_without_clobber(hub, tmp_path, mon
 @pytest.mark.parametrize("feature", ["fchmod", "link"])
 @pytest.mark.parametrize("absent", [True, False])
 def test_unsupported_private_publish_fails_safely_and_stdout_still_works(hub, tmp_path, monkeypatch, feature, absent):
+    win_feature = "rename" if os.name == "nt" else feature
     if absent:
-        monkeypatch.delattr(os, feature)
+        monkeypatch.delattr(os, win_feature, raising=False)
     else:
-        monkeypatch.setattr(os, feature, None)
+        monkeypatch.setattr(os, win_feature, None, raising=False)
     code, out, err = run(hub, SID, "-o", str(tmp_path / "out.json"))
     assert code == EXIT_FAILED and not out and err
     assert "saved" not in err.lower() and SECRET not in err
@@ -298,11 +318,19 @@ def test_unsupported_private_publish_fails_safely_and_stdout_still_works(hub, tm
     assert code == EXIT_OK and json.loads(out) == document() and not err
 
 
+def _subproc_env() -> dict[str, str]:
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONIOENCODING": "utf-8"}
+    for key in ("SYSTEMROOT", "SystemDrive", "TEMP", "TMP"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    return env
+
+
 def test_real_entrypoint_help_discovers_transcript_options():
     root = Path(__file__).resolve().parents[1]
     result = subprocess.run([sys.executable, str(root / "scripts/nerva.py"), "sessions", "transcript", "--help"],
                             cwd=root, text=True, capture_output=True, timeout=15,
-                            env={"PATH": os.environ.get("PATH", ""), "PYTHONIOENCODING": "utf-8"})
+                            env=_subproc_env())
     assert result.returncode == 0, result.stderr
     assert "--out" in result.stdout and "session_id" in result.stdout.lower()
 
@@ -311,7 +339,7 @@ def test_real_entrypoint_requires_session_id_before_client_creation():
     root = Path(__file__).resolve().parents[1]
     result = subprocess.run([sys.executable, str(root / "scripts/nerva.py"), "sessions", "transcript"],
                             cwd=root, text=True, capture_output=True, timeout=15,
-                            env={"PATH": os.environ.get("PATH", ""), "PYTHONIOENCODING": "utf-8"})
+                            env=_subproc_env())
     assert result.returncode == EXIT_USAGE
     assert not result.stdout
     assert "required" in result.stderr and "session_id" in result.stderr.lower()
@@ -332,20 +360,24 @@ def test_publish_cancellation_cleans_private_temporary_files(tmp_path, monkeypat
 
     from agents.cli.session_transcript import write_transcript_file
 
+    actual_op = 'rename' if (os.name == 'nt' and operation == 'link') else operation
+
     def cancel(*args, **kwargs):
         raise asyncio.CancelledError()
 
-    monkeypatch.setattr(os, operation, cancel)
+    monkeypatch.setattr(os, actual_op, cancel)
     with pytest.raises(asyncio.CancelledError):
         write_transcript_file(str(tmp_path / 'out.json'), b'{}')
     assert list(tmp_path.iterdir()) == []
 
 
 def test_link_failure_has_no_overwrite_fallback(hub, tmp_path, monkeypatch):
+    op_name = 'rename' if os.name == 'nt' else 'link'
+
     def unsupported(*args, **kwargs):
         raise OSError('unsupported hard links ' + SECRET)
 
-    monkeypatch.setattr(os, 'link', unsupported)
+    monkeypatch.setattr(os, op_name, unsupported)
     code, out, err = run(hub, SID, '-o', str(tmp_path / 'out.json'))
     assert code == EXIT_FAILED and not out and SECRET not in err
     assert list(tmp_path.iterdir()) == []

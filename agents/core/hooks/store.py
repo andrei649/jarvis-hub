@@ -45,7 +45,6 @@ import os
 import re
 import secrets
 import shlex
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -339,23 +338,67 @@ def _read_file(path: Path) -> tuple[dict, int]:
     return data, dropped
 
 
+def _harden_hooks_dir(directory: Path) -> None:
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes as w
+
+        from agents.core.persistence.private_file import _windows_native
+
+        api, advapi, kernel, _ = _windows_native()
+        descriptor = ctypes.c_void_p()
+        sid = api._current_sid()
+        sddl = f"O:{sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})"
+        if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, 1, ctypes.byref(descriptor), None
+        ):
+            return
+        handle = kernel.CreateFileW(
+            str(directory), 0x80 | 0x20000 | 0x40000, 0x7, None, 3, 0x00200000 | 0x02000000, None
+        )
+        if handle == ctypes.c_void_p(-1).value:
+            kernel.LocalFree(descriptor)
+            return
+        try:
+            advapi.GetSecurityDescriptorDacl.argtypes = (
+                ctypes.c_void_p,
+                ctypes.POINTER(w.BOOL),
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.POINTER(w.BOOL),
+            )
+            advapi.GetSecurityDescriptorDacl.restype = w.BOOL
+            advapi.SetSecurityInfo.argtypes = (
+                w.HANDLE,
+                ctypes.c_int,
+                w.DWORD,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+            )
+            advapi.SetSecurityInfo.restype = w.DWORD
+            present, defaulted, dacl = w.BOOL(), w.BOOL(), ctypes.c_void_p()
+            if advapi.GetSecurityDescriptorDacl(
+                descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
+            ) and present.value:
+                advapi.SetSecurityInfo(handle, 1, 0x4 | 0x80000000, None, None, dacl, None)
+        finally:
+            kernel.CloseHandle(handle)
+            kernel.LocalFree(descriptor)
+    else:
+        with contextlib.suppress(OSError):
+            # Owner-only private dir: 0o700 is stricter than the rule's suggested 0o644.
+            os.chmod(directory, 0o700)  # nosec B103  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+
+
 def _write(data: dict) -> None:
+    from agents.core.persistence.private_file import atomic_private_write
+
     path = _store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        # Owner-only private dir: 0o700 is stricter than the rule's suggested 0o644.
-        os.chmod(path.parent, 0o700)  # nosec B103  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
-    fd, tmp = tempfile.mkstemp(prefix=".hooks-", dir=str(path.parent))   # created 0600
-    try:
-        with contextlib.suppress(OSError):
-            os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=1, sort_keys=True)
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    _harden_hooks_dir(path.parent)
+    payload = json.dumps(data, indent=1, sort_keys=True)
+    atomic_private_write(path, lambda stage: stage.write_text(payload, encoding="utf-8"))
 
 
 def _find(data: dict, ident: str) -> dict | None:

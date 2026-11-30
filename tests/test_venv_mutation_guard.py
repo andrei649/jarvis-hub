@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from agents.core import hub_update_apply as update
+from tests.platform_marks import venv_ownership_posix
 
 
 @pytest.fixture
@@ -38,6 +39,7 @@ def foreign_venv(tmp_path, monkeypatch):
     return tmp_path, python
 
 
+@venv_ownership_posix
 def test_update_refuses_pip_install_in_foreign_owned_venv(foreign_venv, monkeypatch):
     root, _ = foreign_venv
     monkeypatch.setattr(update.hub_update, 'repo_root', lambda: root)
@@ -47,6 +49,7 @@ def test_update_refuses_pip_install_in_foreign_owned_venv(foreign_venv, monkeypa
     assert calls == []
 
 
+@venv_ownership_posix
 def test_rollback_refuses_pip_uninstall_in_foreign_owned_venv(foreign_venv, monkeypatch):
     calls = []
     monkeypatch.setattr(update, '_run_command', lambda *args: calls.append(args) or (0, ''))
@@ -111,6 +114,7 @@ def test_external_active_venv_and_windows_limitation_are_explicit(monkeypatch, t
     assert any('without ACL parity' in line for line in lines)
 
 
+@venv_ownership_posix
 def test_bootstrap_refuses_real_foreign_owned_tree_before_pip(foreign_venv):
     from scripts import bootstrap
     root, python = foreign_venv

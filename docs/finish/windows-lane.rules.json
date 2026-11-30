@@ -57,8 +57,12 @@
         "AttributeError: (fchmod|getuid|mkfifo)"
       ],
       "decision": "defect",
-      "cause": "de exemplu `agents/core/hooks/store.py:351` apelează `os.fchmod(fd, 0o600)`, deci un hook nu se poate defini pe Windows. O parte din eșecuri vin din fixture-uri de test care apelează `os.getuid()` (`tests/test_venv_mutation_guard.py:27`).",
-      "reason": "Apelurile din produs se trec pe ajutorul existent de fișier privat cu ACL; fixture-urile de test care simulează alt proprietar POSIX se marchează POSIX cu motiv. Împărțirea exactă se face în felie."
+      "cause": "de exemplu `agents/core/hooks/store.py:351` apelează `os.fchmod(fd, 0o600)`, deci un hook nu se poate defini pe Windows. O parte din eșecuri vin din fixture-uri de test care apelează `os.getuid()` (`tests/test_venv_mutation_guard.py:27`) sau `os.mkfifo`.",
+      "reason": "Apelurile din produs (`hooks/store.py`, `cli/nerva.py`, `cli/session_transcript.py`, `local_transport.py`, `cli/term_info.py`) au fost trecute pe ajutorul de fișier privat cu ACL și `taskkill /F /T`; cele 4 teste care construiesc un inod FIFO POSIX (`os.mkfifo`) sunt marcate cu `posix_fifo`.",
+      "mark": "posix_fifo",
+      "marked": 4,
+      "mark_reason": "inodurile speciale FIFO (`os.mkfifo` / `S_IFIFO`) există doar pe sistemele de fișiere POSIX",
+      "mark_proof": "`tests/test_h025_skill_sources_cli.py::test_read_regular_file_bounds_and_refuses_special_files` acoperă pe Windows și POSIX refuzul legăturilor și fișierelor neregulate"
     },
     {
       "id": "checkpoint-posix",
@@ -182,7 +186,11 @@
       ],
       "decision": "posix",
       "cause": "produsul raportează `ownership_unchecked_windows` («Windows ACL ownership inspection is not implemented»); testele așteaptă rezultatul POSIX `checked`, unități systemd sau uid-uri.",
-      "reason": "Serviciul systemd și proprietarul pe uid sunt concepte POSIX. Testele lor se marchează POSIX; răspunsul explicit de pe Windows rămâne testat pe Windows."
+      "reason": "Serviciul systemd și proprietarul pe uid sunt concepte POSIX. Testele lor se marchează POSIX; răspunsul explicit de pe Windows rămâne testat pe Windows.",
+      "mark": "venv_ownership_posix",
+      "marked": 3,
+      "mark_reason": "`scripts/venv_ownership.py` inspectează UID-uri POSIX (`OWNERSHIP_SUPPORTED`) și întoarce explicit `ownership_unchecked_windows` pe Windows",
+      "mark_proof": "`tests/test_venv_mutation_guard.py::test_external_active_venv_and_windows_limitation_are_explicit` verifică răspunsul explicit de pe Windows pe orice platformă"
     },
     {
       "id": "mode-bits",

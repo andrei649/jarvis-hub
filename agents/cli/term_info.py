@@ -127,11 +127,11 @@ def git_branch(start: Path, home: Path | None = None) -> str | None:
 
 def cwd_label(cwd: Path, home: Path | None) -> str:
     """*cwd* with the home folder as ``~``, safe to draw, the tail kept when long."""
-    text = str(cwd)
+    text = cwd.as_posix()
     if home is not None:
         try:
             rest = cwd.relative_to(home)
-            text = "~" if str(rest) == "." else f"~/{rest}"
+            text = "~" if str(rest) == "." else f"~/{rest.as_posix()}"
         except ValueError:
             pass
     return _safe(text, 60, keep_tail=True)

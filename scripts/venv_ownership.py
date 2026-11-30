@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 _INTERPRETER_NAME = re.compile(r"python(?:3|[0-9]+\.[0-9]+)?\Z")
+OWNERSHIP_SUPPORTED = os.name != "nt"
 
 
 def _result(ok: bool, state: str, reason: str | None = None) -> dict[str, object]:

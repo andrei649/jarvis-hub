@@ -231,9 +231,22 @@ def test_read_regular_file_bounds_and_refuses_special_files(tmp_path):
         ss.read_regular_file(str(big), 10)
     assert ss.read_regular_file(str(big), 11) == b"x" * 11
     link = tmp_path / "link.json"
-    link.symlink_to(big)
+    try:
+        link.symlink_to(big)
+    except OSError:
+        if os.name != "nt":
+            raise
+        import subprocess
+
+        subprocess.check_call(
+            ["cmd", "/c", "mklink", "/J", str(link), str(tmp_path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     with pytest.raises(OSError):
         ss.read_regular_file(str(link), 100)
+    if not hasattr(os, "mkfifo"):
+        return
     fifo = tmp_path / "fifo"
     os.mkfifo(fifo)
     done = []
@@ -250,6 +263,10 @@ def test_read_regular_file_bounds_and_refuses_special_files(tmp_path):
     assert done == ["refused"], "reading a FIFO blocked or was not refused"
 
 
+from tests.platform_marks import posix_fifo
+
+
+@posix_fifo
 def test_import_refuses_a_fifo_without_blocking(tmp_path):
     fifo = tmp_path / "snap.json"
     os.mkfifo(fifo)
@@ -437,6 +454,7 @@ def test_diff_compares_a_nerva_optional_skill_with_its_shipped_copy(tmp_path):
     assert result["modified"] is False and result["behind"] is True
 
 
+@posix_fifo
 def test_diff_does_not_read_a_manifest_that_is_a_fifo(tmp_path):
     mine = tmp_path / "skills" / "email_triage"
     mine.mkdir(parents=True)

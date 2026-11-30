@@ -173,8 +173,10 @@ def test_nerva_support_bundle_reads_the_hub_route_and_writes_an_owner_only_file(
     assert main(["support", "bundle", "--out", str(target)], context=ctx) == EXIT_OK
     assert calls == ["/api/support/bundle"]
     assert "HUB" in out.getvalue() and "routes: 3" in out.getvalue()
+    from tests.private_file_permissions import assert_private_file
+
     assert target.read_text(encoding="utf-8") == out.getvalue()
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert_private_file(target)
     assert command_tree()["support"] == ["bundle"]
 
     out = io.StringIO()
@@ -276,9 +278,11 @@ def test_out_narrows_an_existing_wider_file(tmp_path):
         def get(self, path):
             return support_bundle.build_bundle(environ={})
 
+    from tests.private_file_permissions import assert_private_file
+
     ctx = Context(environ={}, out=io.StringIO(), err=io.StringIO(), client_factory=lambda env: _Hub())
     assert main(["support", "bundle", "--out", str(target)], context=ctx) == EXIT_OK
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert_private_file(target)
     ctx = Context(environ={}, out=io.StringIO(), err=io.StringIO(), client_factory=lambda env: _Hub())
     assert main(["support", "bundle", "--logs", "501"], context=ctx) == EXIT_USAGE
 

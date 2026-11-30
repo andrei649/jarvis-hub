@@ -208,6 +208,10 @@ def _repo(tmp_path):
     return tmp_path / ".git" / "HEAD"
 
 
+from tests.platform_marks import posix_fifo
+
+
+@posix_fifo
 def test_a_fifo_head_is_not_waited_on(tmp_path):
     import os
     import threading

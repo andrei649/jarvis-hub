@@ -383,6 +383,10 @@ async def test_review_r2_the_owner_in_a_group_gets_the_refusal_not_the_file(outp
     assert "private chat" in ch.client.texts()[-1]
 
 
+from tests.platform_marks import posix_fifo
+
+
+@posix_fifo
 def test_review_r3_a_fifo_is_refused_without_opening_it(outputs):
     os.mkfifo(outputs / "report.txt")
     assert media_delivery.resolve(str(outputs / "report.txt")).reason == media_delivery.REASON_NOT_FILE

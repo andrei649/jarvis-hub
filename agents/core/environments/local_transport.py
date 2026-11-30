@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import shutil
 import threading
 import time
 from collections.abc import Awaitable, Callable, Sequence
@@ -522,6 +523,17 @@ class LocalHostTransport:
                     return True
                 await asyncio.sleep(0.05)
             return True
+        if group and os.name == "nt" and isinstance(getattr(proc, "pid", None), int):
+            sys32 = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "taskkill.exe"
+            taskkill = shutil.which("taskkill") or (str(sys32) if sys32.is_file() else None)
+            if taskkill:
+                with contextlib.suppress(Exception):
+                    killer = await asyncio.create_subprocess_exec(
+                        taskkill, "/F", "/T", "/PID", str(proc.pid),
+                        stdout=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    await asyncio.wait_for(killer.wait(), timeout=3)
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
         try:
