@@ -89,13 +89,41 @@ llama-server -m qwen3-32b.gguf -md qwen3-4b-draft.gguf \
   --draft-max 16 --draft-min 4 --port 8001
 ```
 
-### Option C — LM Studio
-Load a `vlm`-type model in LM Studio (Models tab) — its server on
-`http://localhost:1234/v1` speaks the same OpenAI-vision contract:
+### Option C — LM Studio (`lms.exe` CLI speculative decoding & vision)
+LM Studio's CLI (`~/.lmstudio/bin/lms.exe` on Windows, `~/.lmstudio/bin/lms` on macOS/Linux)
+supports both **Draft Simple** (`--speculative-draft-simple --speculative-draft-model`) and
+**Multi-Token Prediction** (`--speculative-draft-mtp`) directly at load time over
+`http://127.0.0.1:1234/v1`:
+```powershell
+# Draft-model speculative decoding on GPU (same tokenizer family; keep draft <= 0.2x target size)
+& "$env:USERPROFILE\.lmstudio\bin\lms.exe" server start
+& "$env:USERPROFILE\.lmstudio\bin\lms.exe" load google/gemma-4-31b-qat `
+  --gpu max -c 16384 `
+  --speculative-draft-simple `
+  --speculative-draft-model google/gemma-4-e4b `
+  --speculative-draft-max-tokens 6 --speculative-draft-min-tokens 2 `
+  --identifier nerva-spec -y
+
+# Native MTP speculative decoding on Qwen 3.5 / 3.8 models
+& "$env:USERPROFILE\.lmstudio\bin\lms.exe" load qwen/qwen3.8-27b `
+  --gpu max -c 16384 --speculative-draft-mtp --speculative-draft-max-tokens 4 -y
+```
+For vision, load a `vlm`-type model in LM Studio:
 ```bash
 export JARVIS_VLM_BACKEND=lmstudio
 export JARVIS_VLM_MODEL=qwen2.5-vl-7b   # the exact loaded model id — never guessed
 ```
+
+### Host validation record (2026-11-30, RTX 5090 Laptop 24 GB + Core Ultra 9 275HX)
+- **Greedy output-identity check (`temperature=0`, `seed=42`):** Verified on `lms.exe` with
+  `google/gemma-4-12b-qat` (`--no-speculative-draft-mtp`) vs `--speculative-draft-simple
+  --speculative-draft-model google/gemma-4-e4b`: **`366 / 366` generated characters matched
+  100% byte-for-byte** across deterministic runs.
+- **Sizing & placement diagnostic:** Running `12B` target + `7.5B` draft (`0.62×` parameter
+  ratio) on CPU (`--gpu off`, while `andrei-twin:latest` 27B held `22,979 MiB` of RTX 5090 VRAM)
+  yielded **`0.83×`** (`3.59 tok/s` vs `4.31 tok/s` baseline) due to DDR5 bandwidth contention.
+  Only enable speculative draft models when **both** target and draft fit in GPU VRAM (`--gpu max`)
+  and the draft is `<= 0.2×` the target size (e.g. `4B` draft -> `27B/31B` target) or native MTP.
 
 ### Point the router / VLM backend at it
 Both servers expose an **OpenAI-compatible** API, which the existing backends
