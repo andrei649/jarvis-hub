@@ -124,6 +124,13 @@ def _run(tmp_path, *, uid="0", stat="0:0", **env):
     return result, log.read_text().splitlines()
 
 
+_CONTAINER_ENTRYPOINT_POSIX = pytest.mark.skipif(
+    os.name != "posix",
+    reason="windows-lane container-entrypoint: Linux Docker image entrypoint.sh requires POSIX sh/setpriv/usermod",
+)
+
+
+@_CONTAINER_ENTRYPOINT_POSIX
 def test_root_start_remaps_to_puid_pgid_hands_over_the_data_root_and_drops_privileges(tmp_path):
     result, calls = _run(tmp_path, PUID="1234", PGID="2345")
     assert result.returncode == 0, result.stderr
@@ -140,6 +147,7 @@ def test_root_start_remaps_to_puid_pgid_hands_over_the_data_root_and_drops_privi
     ]
 
 
+@_CONTAINER_ENTRYPOINT_POSIX
 def test_nerva_uid_beats_puid_and_an_already_owned_root_is_not_walked(tmp_path):
     result, calls = _run(tmp_path, stat="1500:1500", NERVA_UID="1500", NERVA_GID="1500",
                          PUID="1234", PGID="2345")
@@ -148,6 +156,7 @@ def test_nerva_uid_beats_puid_and_an_already_owned_root_is_not_walked(tmp_path):
     assert calls[-2].startswith("setpriv --reuid=1500 --regid=1500 ") and calls[-1] == "direct serve"
 
 
+@_CONTAINER_ENTRYPOINT_POSIX
 def test_default_ids_need_no_remap(tmp_path):
     result, calls = _run(tmp_path, stat="1000:1000")
     assert result.returncode == 0
@@ -155,6 +164,7 @@ def test_default_ids_need_no_remap(tmp_path):
                      "setpriv --reuid=1000 --regid=1000 --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs", "direct serve"]
 
 
+@_CONTAINER_ENTRYPOINT_POSIX
 @pytest.mark.parametrize("env", [{"PUID": "0"}, {"PGID": "0"}, {"NERVA_UID": "0", "PUID": "1000"},
                                  {"PUID": "1000; rm -rf /"}, {"PGID": "abc"}, {"PUID": "-5"}])
 def test_root_ids_and_non_numbers_are_refused_before_anything_changes(tmp_path, env):
@@ -162,6 +172,7 @@ def test_root_ids_and_non_numbers_are_refused_before_anything_changes(tmp_path, 
     assert result.returncode == 64 and calls == []
 
 
+@_CONTAINER_ENTRYPOINT_POSIX
 @pytest.mark.parametrize("env", [
     {"PUID": "4294967295", "PGID": "4294967295"},   # (uid_t)-1: setpriv would leave root
     {"NERVA_UID": "4294967295"},
@@ -176,24 +187,28 @@ def test_out_of_range_ids_are_refused_before_anything_changes(tmp_path, env):
     assert result.returncode == 64 and calls == [], (result.returncode, calls, result.stderr)
 
 
+@_CONTAINER_ENTRYPOINT_POSIX
 def test_the_largest_allowed_id_is_accepted(tmp_path):
     result, calls = _run(tmp_path, PUID="2147483647", PGID="2147483647", stat="2147483647:2147483647",
                          STUB_AFTER_U="2147483647", STUB_AFTER_G="2147483647")
     assert result.returncode == 0 and calls[-1] == "direct serve"
 
 
+@_CONTAINER_ENTRYPOINT_POSIX
 @pytest.mark.parametrize("env", [{"STUB_AFTER_U": "0"}, {"STUB_AFTER_G": "0"}])
 def test_a_process_still_root_after_the_drop_refuses_to_start(tmp_path, env):
     result, calls = _run(tmp_path, stat="1000:1000", **env)
     assert result.returncode == 70 and "direct serve" not in calls and "still root" in result.stderr
 
 
+@_CONTAINER_ENTRYPOINT_POSIX
 @pytest.mark.parametrize("root", ["/", "//", "/app", "/app/", "data", "/data/../app", "/srv/./x"])
 def test_a_data_root_that_would_hand_over_the_image_is_refused(tmp_path, root):
     result, calls = _run(tmp_path, JARVIS_HOME=root)
     assert result.returncode == 64 and calls == []
 
 
+@_CONTAINER_ENTRYPOINT_POSIX
 def test_nerva_home_is_the_data_root_it_names(tmp_path):
     result, calls = _run(tmp_path, stat="1000:1000", NERVA_HOME=str(tmp_path / "nerva-data"))
     assert result.returncode == 0 and calls[0] == f"mkdir -p {tmp_path / 'nerva-data'}"
@@ -212,6 +227,7 @@ def test_the_run_log_summary_reads_a_disabled_coordinator_as_down(tmp_path):
     assert "disabled" not in summarize(log, now=now)
 
 
+@_CONTAINER_ENTRYPOINT_POSIX
 def test_a_non_root_start_execs_the_command_unchanged(tmp_path):
     result, calls = _run(tmp_path, uid="1000", PUID="1234")
     assert result.returncode == 0 and calls == ["direct serve"]
