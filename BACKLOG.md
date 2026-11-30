@@ -6831,7 +6831,7 @@ written here when the review lands.
   availability) — owner validation with `JARVIS_PLAYWRIGHT_HOST=1` is the OWNER_TASKS packet, and
   `GovernedBrowser.run_step` still blocks `navigate` until the integrator edit lands (I1). The row
   therefore stays open on its live half.
-- [ ] 🟡 **SEC-B5 — taint by dataflow, not just declared origin.** **🟡 Partial, recounted 2026-08-29
+- [x] ✅ **SEC-B5 — taint by dataflow, not just declared origin.** **✅ Closed 2026-11-30 (C5 caller/returned-result boundary shipped).** Previously partial, recounted 2026-08-29
   (`DRA-02`) — do NOT tick this row.** #941 (`8179b38`) closed three of four legs: proactive
   (`tech_scout` submits `origin="websearch"`), ambient (`AmbientProposalSink` taint-marks derived
   payloads) and the *storage* side of recall (`WorldViewKGSync` taint-marks stored KG properties —
@@ -6906,9 +6906,13 @@ because they are **not** on that list:
   around real recall and agent execution. Direct tests preserve inherited untrusted provenance
   and prove taint is active inside the call. They also confirm that a clean entry origin is
   restored before tainted-derived text reaches its caller. No runtime authority policy was
-  changed. SEC-B5 stays partial pending the caller/returned-result authority-boundary review;
-  adding a second reset is not the remaining implementation. Evidence:
-  `tests/test_sec_b5_recall_scope_audit.py`, `tests/test_orchestrator_process_scope_audit.py`.
+  changed. **Closed 2026-11-30 (`C5`):** `Orchestrator.process_detailed` now wraps answers produced
+  under an untrusted internal `action_origin` in `TaintedStr` (preserving `str` equality and clean
+  entry-origin reset), `_subagent_runner` propagates child recall taint into the parent turn's
+  `action_origin` and result metadata, `_mark_task_output` marks autonomy fallback results, and
+  `_reflect_llm` withholds untrusted-derived nightly reflections from curated core memory. Evidence:
+  `tests/test_sec_b5_recall_scope_audit.py`, `tests/test_orchestrator_process_scope_audit.py`,
+  `tests/test_sec_b5_process_caller_taint.py`.
 
 - [x] ✅ **AUDIT-1 (High, confirmed) — the audit chain is forgeable in hardened mode.** **FIXED** — `verify_chain`
   recomputes each row with *the row's own* `hash_algo`, and `_digest` demands the key only when that
