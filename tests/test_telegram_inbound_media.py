@@ -178,18 +178,19 @@ def test_the_sentence_sent_back_never_carries_the_handle_or_the_caption():
 
 
 def test_only_kinds_with_a_reading_path_report_readable():
-    """Photos, voice notes, documents and static stickers have guarded readers.
+    """Photos, voice notes, documents, static stickers, and videos have guarded readers.
 
     This is the honesty invariant, not a snapshot of today's set: a kind belongs
     in READABLE_KINDS only once code exists that turns it into model input. Voice
-    needs a local speech engine; documents need matching bytes and stickers WebP.
+    needs a local speech engine; documents need matching bytes, stickers WebP, and
+    videos a proven-local VLM + ffmpeg.
     """
-    assert set(READABLE_KINDS) == {"photo", "voice", "document", "sticker"}
+    assert set(READABLE_KINDS) == {"photo", "voice", "document", "sticker", "video"}
     for kind in RECOGNISED_KINDS:
         att = classify({kind: {"file_id": "x"} if kind not in ("photo",)
                         else [{"file_id": "x"}]})
         assert att is not None
-        assert att.readable is (kind in ("photo", "voice", "document", "sticker")), kind
+        assert att.readable is (kind in ("photo", "voice", "document", "sticker", "video")), kind
 
 
 def test_a_photo_says_it_was_received_rather_than_that_nothing_can_read_it():
@@ -197,7 +198,7 @@ def test_a_photo_says_it_was_received_rather_than_that_nothing_can_read_it():
 
 
 def test_a_kind_with_no_reading_path_still_says_so():
-    assert "not wired up yet" in describe(classify({"video": {"file_id": "d"}}))
+    assert "not wired up yet" in describe(classify({"animation": {"file_id": "d"}}))
 
 
 def test_a_read_failure_beats_the_pipeline_answer(monkeypatch):
@@ -412,9 +413,9 @@ def test_the_channel_declares_what_it_now_recognises():
 
 def test_the_descriptor_separates_recognising_from_reading():
     d = TelegramChannel.descriptor
-    assert d.reads_media == ("document", "photo", "sticker", "voice")
+    assert d.reads_media == ("document", "photo", "sticker", "video", "voice")
     assert set(d.reads_media) < set(d.recognises_media)
-    assert "video" in d.recognises_media and "video" not in d.reads_media
+    assert "animation" in d.recognises_media and "animation" not in d.reads_media
 
 
 def test_a_descriptor_cannot_claim_to_read_what_it_never_recognised():

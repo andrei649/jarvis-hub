@@ -69,7 +69,9 @@ FILE_KINDS: frozenset[str] = frozenset(_FIELD_ORDER) - {KIND_LOCATION, KIND_CONT
 #: What Nerva can currently turn into model input — see the module docstring.
 #: Adding a kind here is how the capability is switched on, and it is only ever
 #: correct once that kind's reading path exists.
-READABLE_KINDS: frozenset[str] = frozenset({KIND_PHOTO, KIND_VOICE, KIND_DOCUMENT, KIND_STICKER})
+READABLE_KINDS: frozenset[str] = frozenset({
+    KIND_PHOTO, KIND_VOICE, KIND_DOCUMENT, KIND_STICKER, KIND_VIDEO,
+})
 
 #: Telegram's own ceiling for what a bot may download. A declared size above it
 #: can never be fetched, so it is refused here rather than at the wire.

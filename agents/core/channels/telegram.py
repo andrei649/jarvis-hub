@@ -38,6 +38,7 @@ from .inbound_media import (
     KIND_DOCUMENT,
     KIND_PHOTO,
     KIND_STICKER,
+    KIND_VIDEO,
     KIND_VOICE,
     READABLE_KINDS,
     RECOGNISED_KINDS,
@@ -45,6 +46,12 @@ from .inbound_media import (
     describe,
     turn_text,
 )
+from .inbound_video import (
+    InboundVideoReader,
+    VideoUnderstanding,
+)
+from .inbound_video import note as video_note
+from .inbound_video import turn_text as video_turn_text
 from .inbound_document import InboundDocumentReader
 from .inbound_document import DocumentText as InboundDocumentText
 from .inbound_document import REASON_DOWNLOAD as DOCUMENT_REASON_DOWNLOAD
@@ -515,6 +522,7 @@ class TelegramChannel(ChannelAdapter):
         # no local VLM costs nothing and simply refuses with a reason.
         self._image_reader: Optional[InboundImageReader] = None
         self._document_reader: Optional[InboundDocumentReader] = None
+        self._video_reader: Optional[InboundVideoReader] = None
         self._sticker_captioner = StickerCaptioner()
         # The same shape for a voice note, transcribed on the host's own speech
         # engine. Built on first use; a host without one simply refuses.
@@ -2643,6 +2651,11 @@ class TelegramChannel(ChannelAdapter):
             document = await self._read_document(attachment)
             return ((document_turn_text(document, spoken), "") if document.ok
                     else ("", document_note(document)))
+        if attachment.kind == KIND_VIDEO:
+            video_res = await self._read_video(attachment)
+            logger.info("Telegram video read: %s", video_res.to_dict())
+            return ((video_turn_text(video_res, spoken), "") if video_res.ok
+                    else ("", video_note(video_res)))
         if attachment.kind == KIND_VOICE:
             transcript = await self._read_voice(attachment)
             logger.info("Telegram voice read: %s", transcript.to_dict())
@@ -2704,6 +2717,28 @@ class TelegramChannel(ChannelAdapter):
             attachment, reader=self._image_reader, download=self._download_file,
             allowed=lambda: self._media_sender_allowed(uid),
         )
+
+    async def _read_video(self, attachment) -> VideoUnderstanding:
+        if self._video_reader is None:
+            if self._image_reader is None:
+                self._image_reader = InboundImageReader.from_env()
+            if self._voice_reader is None:
+                self._voice_reader = InboundVoiceReader()
+            self._video_reader = InboundVideoReader(
+                image_reader=self._image_reader,
+                voice_transcriber=self._voice_reader,
+            )
+        reader = self._video_reader
+        refused = reader.refusal()
+        if refused is not None:
+            return refused
+        try:
+            data = await self._download_file(attachment.file_id, reader.max_bytes)
+        except Exception:
+            return VideoUnderstanding(False, reason=REASON_DOWNLOAD)
+        if not data:
+            return VideoUnderstanding(False, reason=REASON_DOWNLOAD)
+        return await reader(data)
 
     async def _read_voice(self, attachment) -> Transcript:
         """Download and transcribe one voice note. Failures are Transcripts, not raises."""
