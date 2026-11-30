@@ -240,7 +240,7 @@ def shipped_unit(*, platform: str = sys.platform, env: Mapping[str, str] | None 
         scope, unreadable = None, False
         for name, dirs in (("system", SYSTEM_UNIT_DIRS), ("user", USER_UNIT_DIRS)):
             for folder in dirs:
-                found = _present(stat, os.path.join(expanduser(folder), SYSTEMD_UNIT))
+                found = _present(stat, posixpath.join(expanduser(folder), SYSTEMD_UNIT))
                 if found:
                     scope = name
                     break

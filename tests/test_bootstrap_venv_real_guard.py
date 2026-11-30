@@ -8,6 +8,11 @@ import pytest
 
 from scripts import bootstrap
 
+pytestmark = pytest.mark.skipif(
+    os.name != "posix",
+    reason="windows-lane install-ownership: venv UID ownership and symlink preflight is POSIX only",
+)
+
 
 @pytest.fixture
 def env(tmp_path):

@@ -219,7 +219,7 @@ def source_built_artifacts(app_root: Path | None = None, *, platform: str | None
     target = root / DESKTOP_SOURCE_TARGET
     if not target.is_dir():
         return []
-    exe = DESKTOP_BINARY + (".exe" if (platform or sys.platform).startswith("win") else "")
+    exe = DESKTOP_BINARY + (".exe" if (platform or _platform()).startswith("win") else "")
     found: list[Path] = []
     for pattern in ("*", "*/*"):  # <profile>/... and <triple>/<profile>/...
         for profile in sorted(target.glob(pattern)):
@@ -239,7 +239,7 @@ def gui_summary(**desktop) -> dict:
     offer "remove the app only" vs "remove everything" from this probe alone."""
     root = Path(desktop["app_root"]) if desktop.get("app_root") is not None else _paths.app_root()
     desktop = {**desktop, "app_root": root}
-    plat = desktop.get("platform") or sys.platform
+    plat = desktop.get("platform") or _platform()
     rows = [r for r in desktop_app_targets(**desktop) if r["exists"]]
     app = [r["path"] for r in rows if r["role"] == "app"]
     built = source_built_artifacts(root, platform=plat)

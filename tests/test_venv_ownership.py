@@ -3,7 +3,14 @@
 import os
 import sys
 
+import pytest
+
 from scripts import venv_ownership
+
+_POSIX_OWNERSHIP = pytest.mark.skipif(
+    os.name != "posix",
+    reason="windows-lane install-ownership: venv UID ownership inspection is POSIX only",
+)
 
 
 def _venv(tmp_path):
@@ -14,6 +21,7 @@ def _venv(tmp_path):
     return root
 
 
+@_POSIX_OWNERSHIP
 def test_current_owned_environment_passes_with_external_python_link(tmp_path):
     root = _venv(tmp_path)
     (root / "bin" / "python").symlink_to(sys.executable)
@@ -24,6 +32,7 @@ def test_current_owned_environment_passes_with_external_python_link(tmp_path):
     assert result == {"ok": True, "state": "checked", "reason": None}
 
 
+@_POSIX_OWNERSHIP
 def test_active_managed_interpreter_link_may_target_a_different_uid(monkeypatch, tmp_path):
     root = _venv(tmp_path)
     target = os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable)
@@ -47,6 +56,7 @@ def test_active_managed_interpreter_link_may_target_a_different_uid(monkeypatch,
     assert result["ok"] is True
 
 
+@_POSIX_OWNERSHIP
 def test_arbitrary_foreign_owned_python_link_is_refused(monkeypatch, tmp_path):
     root = _venv(tmp_path)
     external = tmp_path / "other-python"
@@ -72,6 +82,7 @@ def test_arbitrary_foreign_owned_python_link_is_refused(monkeypatch, tmp_path):
     assert "outward symlink" in result["reason"]
 
 
+@_POSIX_OWNERSHIP
 def test_outward_package_directory_symlink_is_refused(tmp_path):
     root = _venv(tmp_path)
     outside = tmp_path / "outside"
@@ -85,6 +96,7 @@ def test_outward_package_directory_symlink_is_refused(tmp_path):
     assert "outward symlink" in result["reason"]
 
 
+@_POSIX_OWNERSHIP
 def test_symlink_cycle_is_refused_with_a_named_result(tmp_path):
     root = _venv(tmp_path)
     loop = root / "lib" / "python3.12" / "site-packages" / "loop"
@@ -96,6 +108,7 @@ def test_symlink_cycle_is_refused_with_a_named_result(tmp_path):
     assert "symlink target cannot be inspected" in result["reason"]
 
 
+@_POSIX_OWNERSHIP
 def test_traversal_budget_is_enforced_before_scan_can_grow_unbounded(tmp_path):
     root = _venv(tmp_path)
     for index in range(8):
@@ -107,6 +120,7 @@ def test_traversal_budget_is_enforced_before_scan_can_grow_unbounded(tmp_path):
     assert result["reason"] == "environment traversal budget exceeded"
 
 
+@_POSIX_OWNERSHIP
 def test_scan_error_fails_closed(monkeypatch, tmp_path):
     root = _venv(tmp_path)
     real_scandir = os.scandir

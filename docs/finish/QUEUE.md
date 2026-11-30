@@ -190,11 +190,11 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - nota: măsurat pe main la `0fc3b045` (job 141272447897): F12 a lăsat 5 teste în `tests/test_hermes_kanban_child_cleanup.py` cu aceeași depășire, deci mai e un loc de scriere în kanban; lângă ele, 15 în `test_h011_checkpoint_inventory.py` și 1 în `test_h011_checkpoint_selection.py`.
 - nota: toate cele 21 sunt funcții ajutătoare de test care scriau identificatori bruți; produsul kanban era corect. Efect așteptat: 19 din 21, fiindcă două teste de checkpoint pică și local, și pe main, dintr-o a doua cauză necercetată.
 
-## F13 · banda Windows: install-ownership (32 teste, marcaj POSIX cu motiv)
+## F13 · banda Windows: install-ownership (32 teste, reparație + marcaj POSIX cu motiv)
 - item: 9
-- stare: urmeaza
-- ramura: claude/win-install-ownership
-- cai: testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- stare: in-review
+- ramura: feat/f13-win-install-ownership
+- cai: agents/core/install_identity.py, agents/core/service_status.py, agents/core/host_posture.py, tests/test_h089_service_install_and_exit78.py, tests/test_bootstrap_venv_real_guard.py, tests/test_venv_ownership.py, tests/test_h019_service_status.py, tests/test_h689_install_identity.py, tests/test_h501_host_posture.py, tests/test_uninstall.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h089_service_install_and_exit78.py tests/test_bootstrap_venv_real_guard.py tests/test_venv_ownership.py tests/test_h019_service_status.py tests/test_h689_install_identity.py tests/test_h501_host_posture.py tests/test_uninstall.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
 - rollback: revert la PR-ul feliei
