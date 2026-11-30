@@ -145,11 +145,11 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - depinde: F02
 - nota: pe Windows `local_providers.py` întărește acum DACL-ul protejat pe directorul și fișierele temporare (`_harden_windows_dir`, `_create_windows_private`), respinge punctele de reparse și omoară arborele de subprocese la timeout (`taskkill /F /T`); fixture-ul din `test_h613_piper_command_voice.py` rezolvă shebang-urile `#!` și `piper.exe` pe Windows. Toate cele ~140 de teste din ambele fișiere trec local pe Windows fără skip.
 
-## F10 · banda Windows: mem-trim-glibc (54 teste, marcaj POSIX cu motiv)
+## F10 · banda Windows: mem-trim-glibc (54 teste, reparație fixture confstr)
 - item: 9
-- stare: urmeaza
-- ramura: claude/win-mem-trim-glibc
-- cai: testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- stare: in-review
+- ramura: feat/f10-win-mem-trim
+- cai: tests/test_h448_mem_trim.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h448_mem_trim.py tests/test_g21_ops_surfaces.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
 - rollback: revert la PR-ul feliei
