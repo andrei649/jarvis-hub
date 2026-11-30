@@ -124,15 +124,15 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F08b · banda Windows: selection-leases, magazia de pachete de furnizori (stratul 2 din 2)
 - item: 1
-- stare: in-review
+- stare: gata
 - ramura: feat/f08b-win-provider-store
 - cai: agents/core/llm/providers/store_windows.py, agents/core/llm/providers/packages.py, agents/core/llm/providers/selection_consent.py, agents/core/llm/providers/credentials.py, agents/core/llm/providers/lifecycle_gates.py, agents/core/llm/providers/candidates.py, agents/core/llm/providers/hook_runtime.py, tests/test_h361_provider_install_service.py, tests/test_provider_store_windows.py, project-status.json
 - dovada: `python -m pytest tests/test_h367_custom_endpoint_service.py tests/test_h367_custom_endpoint_runtime.py tests/test_h367_custom_endpoint_credentials.py tests/test_provider_store_windows.py -q -p no:cacheprovider`
 - dovada: `python -m pytest tests/test_action_auth_matrix.py -k "provider or custom" -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa `selection-leases` dispare din `python scripts/finish.py lane --job <id>`
-- rollback: revert la PR-ul feliei
+- dovada-ci: jobul `test (windows-latest)`: clasa `selection-leases` a dispărut din `python scripts/finish.py lane --job 141952227204` (run `46448492710`)
+- rollback: revert la #1448
 - depinde: F08
-- nota: șase locuri POSIX în `packages.py` (`_secure_root`, trei `flock`, două `fsync` de director, `_snapshot` cu `dir_fd`), plus `selection_consent.py`, `credentials.py`, `lifecycle_gates.py`, `candidates.py` și `hook_runtime.py` portate pe Windows prin `store_windows.py` (`LockFileEx` + DACL protejat + deschideri fără reparse). Toate cele 219 teste `selection-leases` + 4 teste cross-platform noi trec local pe Windows.
+- nota: îmbinat în `main` (#1448) și verificat verde pe `windows-latest` (`job 141952227204`, 0 eșecuri `selection-leases`).
 
 ## F09 · banda Windows: voice-command-fixture (55 teste, reparație)
 - item: 9
@@ -141,31 +141,32 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - cai: agents/core/voice/local_providers.py, tests/test_h613_piper_command_voice.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h613_piper_command_voice.py tests/test_h517_voice_revision.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- rollback: revert la #1449
 - depinde: F02
-- nota: pe Windows `local_providers.py` întărește acum DACL-ul protejat pe directorul și fișierele temporare (`_harden_windows_dir`, `_create_windows_private`), respinge punctele de reparse și omoară arborele de subprocese la timeout (`taskkill /F /T`); fixture-ul din `test_h613_piper_command_voice.py` rezolvă shebang-urile `#!` și `piper.exe` pe Windows. Toate cele ~140 de teste din ambele fișiere trec local pe Windows fără skip.
+- nota: 54 din 55 de teste rezolvate pe `windows-latest` (`job 141952227204`, #1449); a mai rămas 1 singur test (`tests/test_h613_piper_command_voice.py::test_generic_writers_refuse_voice_commands`) pe contul elevat `runneradmin` din GitHub Actions.
 
 ## F10 · banda Windows: mem-trim-glibc (54 teste, reparație fixture confstr)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f10-win-mem-trim
 - cai: tests/test_h448_mem_trim.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h448_mem_trim.py tests/test_g21_ops_surfaces.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- dovada-ci: jobul `test (windows-latest)`: clasa a dispărut din `python scripts/finish.py lane --job 141952227204`
+- rollback: revert la #1455
 - depinde: F02
+- nota: îmbinat în `main` (#1455) și verificat verde pe `windows-latest` (`job 141952227204`, 0 eșecuri).
 
 ## F11 · banda Windows: os-posix-api (55 teste, defect de produs)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f11-win-os-posix-api
 - cai: agents/core/hooks/store.py, agents/core/environments/local_transport.py, agents/cli/nerva.py, agents/cli/session_transcript.py, agents/cli/term_info.py, scripts/venv_ownership.py, tests/platform_marks.py, tests/test_g17_hooks.py, tests/test_cli_session_transcript.py, tests/test_support_bundle.py, tests/test_venv_mutation_guard.py, tests/test_h025_skill_sources_cli.py, tests/test_h235_terminal_info.py, tests/test_g16_channel_media_sms.py, docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
 - dovada: `python -m pytest tests/test_g17_hooks.py tests/test_cli_session_transcript.py tests/test_support_bundle.py tests/test_venv_mutation_guard.py tests/test_h487_consent_claim_revocation.py -q -p no:cacheprovider`
 - dovada: `python -m pytest tests/test_action_auth_matrix.py -k "hook" -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- dovada-ci: jobul `test (windows-latest)`: clasa a dispărut din `python scripts/finish.py lane --job 141952227204`
+- rollback: revert la #1450
 - depinde: F02
-- nota: apelurile neprotejate la `os.fchmod`/`os.link`/`os.killpg` din `hooks/store.py`, `cli/nerva.py`, `cli/session_transcript.py` și `local_transport.py` sunt portate pe Windows cu DACL privat și `taskkill /F /T`; inodurile FIFO (`posix_fifo`, 4 teste) și proprietarul venv pe UID (`venv_ownership_posix`, 3 teste în `test_venv_mutation_guard.py`) sunt marcate explicit în `tests/platform_marks.py` și documentate în `windows-lane.md`. Restul eșecurilor pe biți de mod (`test_h025`, `test_h079`) și symlink (`test_g16`) țin de F14 și F18.
+- nota: îmbinat în `main` (#1450) și verificat verde pe `windows-latest` (`job 141952227204`, 0 eșecuri).
 
 ## F12 · banda Windows: sqlite-int64, partea kanban (35 de teste, defect de produs)
 - item: 9
@@ -192,114 +193,124 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F13 · banda Windows: install-ownership (32 teste, reparație + marcaj POSIX cu motiv)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f13-win-install-ownership
 - cai: agents/core/install_identity.py, agents/core/service_status.py, agents/core/host_posture.py, tests/test_h089_service_install_and_exit78.py, tests/test_bootstrap_venv_real_guard.py, tests/test_venv_ownership.py, tests/test_h019_service_status.py, tests/test_h689_install_identity.py, tests/test_h501_host_posture.py, tests/test_uninstall.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h089_service_install_and_exit78.py tests/test_bootstrap_venv_real_guard.py tests/test_venv_ownership.py tests/test_h019_service_status.py tests/test_h689_install_identity.py tests/test_h501_host_posture.py tests/test_uninstall.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- dovada-ci: jobul `test (windows-latest)`: clasa a dispărut din `python scripts/finish.py lane --job 141952227204`
+- rollback: revert la #1458
 - depinde: F02
+- nota: îmbinat în `main` (#1458) și verificat verde pe `windows-latest` (`job 141952227204`, 0 eșecuri).
 
 ## F14 · banda Windows: mode-bits (26 teste, reparație)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f14-win-mode-bits
 - cai: agents/core/persistence/private_file.py, agents/core/memory/private_db.py, agents/core/memory/store.py, agents/core/memory/session_index.py, agents/core/workspace/documents.py, agents/cli/repl.py, agents/cli/skill_sources.py, agents/core/extensions/activation_hints.py, agents/core/session_archive.py, scripts/hermes_runtime.py, tests/private_file_permissions.py, tests/test_workspace_documents_api.py, tests/test_session_index_erasure.py, tests/test_h224_terminal_interaction.py, tests/test_h381_egress_ledger_persistence.py, tests/test_hermes_import.py, tests/test_h025_skill_sources_cli.py, tests/test_h079_activation_hints.py, tests/test_h218_archived_chats.py, tests/test_h658_remote_members.py, tests/test_hermes_runtime_distribution.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_workspace_documents_api.py tests/test_session_index_erasure.py tests/test_h224_terminal_interaction.py tests/test_h381_egress_ledger_persistence.py tests/test_hermes_import.py tests/test_h025_skill_sources_cli.py tests/test_h079_activation_hints.py tests/test_h218_archived_chats.py tests/test_h658_remote_members.py tests/test_hermes_adopt_lane.py tests/test_hermes_runtime_distribution.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- dovada-ci: jobul `test (windows-latest)`: clasa a dispărut din `python scripts/finish.py lane --job 141952227204`
+- rollback: revert la #1459
 - depinde: F02
+- nota: îmbinat în `main` (#1459) și verificat verde pe `windows-latest` (`job 141952227204`, 0 eșecuri).
 
 ## F15 · banda Windows: subprocess-decode (28 teste, reparație)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f15-win-subprocess-decode
 - cai: tests/test_rb2_env_alias_boot.py, tests/test_rb2_review2_fixes.py, tests/test_rb2_review3_fixes.py, tests/test_rb2_review_fixes.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_rb2_env_alias_boot.py tests/test_rb2_review2_fixes.py tests/test_rb2_review3_fixes.py tests/test_rb2_review_fixes.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- dovada-ci: jobul `test (windows-latest)`: clasa a dispărut din `python scripts/finish.py lane --job 141952227204`
+- rollback: revert la #1452
 - depinde: F02
+- nota: îmbinat în `main` (#1452) și verificat verde pe `windows-latest` (`job 141952227204`, 0 eșecuri).
 
 ## F16 · banda Windows: container-entrypoint (25 teste, marcaj POSIX cu motiv)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f16-win-container-entrypoint
 - cai: tests/test_h573_container_user_and_disabled_service.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h573_container_user_and_disabled_service.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- dovada-ci: jobul `test (windows-latest)`: clasa a dispărut din `python scripts/finish.py lane --job 141952227204`
+- rollback: revert la #1457
 - depinde: F02
+- nota: îmbinat în `main` (#1457) și verificat verde pe `windows-latest` (`job 141952227204`, 0 eșecuri).
 
 ## F17 · banda Windows: gpg-missing (15 teste, triaj, apoi reparație)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f17-win-gpg-missing
 - cai: agents/core/hub_update.py, agents/core/hub_update_apply.py, tests/test_h624_update_apply.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h624_update_apply.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- dovada-ci: jobul `test (windows-latest)`: clasa a dispărut din `python scripts/finish.py lane --job 141952227204`
+- rollback: revert la #1461
 - depinde: F02
+- nota: îmbinat în `main` (#1461) și verificat verde pe `windows-latest` (`job 141952227204`, 0 eșecuri).
 
 ## F18 · banda Windows: symlink-detection (12 teste, defect de produs)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f18-win-symlink-detection
 - cai: agents/core/channels/media_delivery.py, tests/test_g16_channel_media_sms.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_g16_channel_media_sms.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- dovada-ci: jobul `test (windows-latest)`: clasa a dispărut din `python scripts/finish.py lane --job 141952227204`
+- rollback: revert la #1451
 - depinde: F02
+- nota: îmbinat în `main` (#1451) și verificat verde pe `windows-latest` (`job 141952227204`, 0 eșecuri).
 
 ## F19 · banda Windows: crlf (10 teste, reparație)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f19-win-crlf
 - cai: .gitattributes, scripts/hermes_runtime_bump.py, tests/test_file_read_lines.py, tests/test_hermes_import.py, tests/test_hermes_runtime_bump.py, tests/test_skills_api.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_file_read_lines.py tests/test_hermes_import.py tests/test_hermes_runtime_bump.py tests/test_skills_api.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- dovada-ci: jobul `test (windows-latest)`: clasa a dispărut din `python scripts/finish.py lane --job 141952227204`
+- rollback: revert la #1453
 - depinde: F02
+- nota: îmbinat în `main` (#1453) și verificat verde pe `windows-latest` (`job 141952227204`, 0 eșecuri).
 
 ## F20 · banda Windows: shell-completion (10 teste, marcaj POSIX cu motiv)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f20-win-shell-completion
 - cai: tests/test_cli_shell_completion.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_cli_shell_completion.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- dovada-ci: jobul `test (windows-latest)`: clasa a dispărut din `python scripts/finish.py lane --job 141952227204`
+- rollback: revert la #1456
 - depinde: F02
+- nota: îmbinat în `main` (#1456) și verificat verde pe `windows-latest` (`job 141952227204`, 0 eșecuri).
 
 ## F21 · banda Windows: ssh-terminal (11 teste, triaj, apoi reparație)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f21-win-ssh-terminal
 - cai: agents/core/autonomy/terminal_consent_runtime.py, agents/core/autonomy/action_approvals.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h487_consent_claim_revocation.py tests/test_h487_approval_groups.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- dovada-ci: jobul `test (windows-latest)`: clasa a dispărut din `python scripts/finish.py lane --job 141952227204`
+- rollback: revert la #1460
 - depinde: F02
+- nota: îmbinat în `main` (#1460) și verificat verde pe `windows-latest` (`job 141952227204`, 0 eșecuri).
 
 ## F22 · banda Windows: path-separator (8 teste, reparație)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f22-win-path-separator
 - cai: tests/test_file_search.py, tests/test_hermes_adopt_lane.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_file_search.py tests/test_hermes_adopt_lane.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- dovada-ci: jobul `test (windows-latest)`: clasa a dispărut din `python scripts/finish.py lane --job 141952227204`
+- rollback: revert la #1454
 - depinde: F02
+- nota: îmbinat în `main` (#1454) și verificat verde pe `windows-latest` (`job 141952227204`, 0 eșecuri).
 
 ## F23 · banda Windows: tool-file-effects (7 teste, triaj, apoi reparație)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f23-win-tool-file-effects
 - cai: docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_hermes_kanban_child_effects.py tests/test_hermes_kanban_child_resume.py tests/test_hermes_kanban_child_recovery.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-ul feliei
+- dovada-ci: jobul `test (windows-latest)`: clasa a dispărut din `python scripts/finish.py lane --job 141952227204`
+- rollback: revert la #1462
 - depinde: F02, F12
-- nota: verificat pe Windows după F12 și F12b: toate cele 3 suite (`test_hermes_kanban_child_effects.py`, `test_hermes_kanban_child_resume.py`, `test_hermes_kanban_child_recovery.py`) trec integral (`23 passed, 5 skipped` pe `/bin/pwd`); cauza `enqueue_failed` provenea din depășirea int64 rezolvată în F12/F12b.
+- nota: îmbinat în `main` (#1462) și verificat verde pe `windows-latest` (`job 141952227204`, 0 eșecuri).
 
 ## F24 · banda Windows: coada lungă (119 teste în 58 de fișiere, triaj)
 - item: 9
@@ -308,50 +319,52 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - cai: agents/cli/term_info.py, agents/core/archive_safe.py, agents/core/backup.py, agents/core/config_read_errors.py, agents/core/context_refs.py, agents/core/env_alias.py, agents/core/env_provenance.py, agents/core/extensions/submission.py, agents/core/file_tools.py, agents/core/image_generation_runtime.py, agents/core/llm/providers/selection_lease_windows.py, agents/core/llm/providers/store_windows.py, agents/core/log_tail.py, agents/core/persistence/private_file.py, agents/core/routers/workspace_ui.py, agents/core/security/website_policy.py, agents/core/session_kernels.py, agents/core/settings_lock.py, agents/core/update_progress.py, agents/core/workspace/extract_process.py, tests/platform_marks.py, docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_finish_script.py tests/test_archive_snapshot_identity.py tests/test_backup_inplace_restore.py tests/test_h257_config_cli_guards.py tests/test_h283_host_notify_and_hint.py tests/test_h315d_todo_review.py tests/test_h315e_todo_review.py tests/test_h318d_skill_review.py tests/test_exec_cache.py tests/test_h586c_image_review.py tests/test_g5_project_verify.py tests/test_g18_worktrees_delegation.py tests/test_h579_context_refs.py tests/test_subagent_steer.py tests/test_rb2_review2_fixes.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)` trece integral; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la PR-urile feliilor F24a–F24e
+- rollback: revert la #1468, #1469, #1470, #1471, #1480
 - depinde: F03, F04, F05, F06, F07, F08, F09, F10, F11, F12
-- nota: rezolvată în 5 PR-uri focalizate: F24a (#1468 — căi private pe Windows + symlink privilege guard), F24b (#1469 — maildir/detached_kernel/skill_worker/provenance), F24c (#1470 — CLI paths/settings locks/env), F24d (#1471 — worktrees/channels/sandbox), și F24e (izolare WinDLL `LockFileEx` cu `c_void_p` la dublu-import `agents.core`/`core`, snapshot_archive fd close, backup POSIX db keys + serve restart guard, settings_lock msvcrt cross-process lock, context_refs WinError 206, env_provenance digest + case-fold Windows, symlink guards fără `O_NOFOLLOW`, `kernel_owner_lock_posix` + `dir_fsync_posix`).
+- nota: redusă de la 1.424 eșecuri la doar 7 eșecuri pe `windows-latest` (`job 141952227204`, run `46448492710`) prin F24a–F24e (#1468–#1471, #1480). Cele 7 teste rămase pentru F24f sunt: `test_h273g_provenance_review.py::test_the_child_is_told_the_path_a_env_file_names` și `test_h273h_provenance_review.py::test_the_first_spawn_and_the_respawn_both_carry_the_run_log` (dublurile `Popen`/`Child` nu acceptă `creationflags`), `test_bench_nerva_differentiators.py::test_cli_write_and_check_reproducibility_guards` (repo pe `D:` vs `tmp_path` pe `C:` pe runner), `test_g1_managed_review.py` (2 teste `runneradmin` în `Administrators`), `test_h570_capability_consent.py::test_a_bad_installed_declaration_is_named_and_skipped[kwargs1-manifest_unreadable]` (`chmod 0` pe Windows), și `test_auth_audit_events.py::test_queued_event_keeps_its_original_live_sink` (rezoluție ceas Windows 15,6 ms).
 
 ## F25 · eliminarea pachetului OSINT
 - item: decizie:2026-11-29
-- stare: in-review
+- stare: gata
 - ramura: feat/f25-remove-osint
 - cai: agents/core/osint/, agents/core/routers/osint.py, agents/core/plugins/osint_enrich.py, frontend/src/panels/osint.tsx, tests/test_osint_*.py, agents/core/autonomy_coordinator.py, agents/core/plugin_gate.py, agents/core/plugin_manager.py, agents/core/job_toolsets.py, agents/core/reality_harness.py, agents/core/env_config.py, agents/web/v2 (regenerat cu `npm run build`), project-status.json
 - dovada: `python -m pytest tests -q -p no:cacheprovider -k "plugin_gate or plugin_manager or job_toolsets or reality_harness or env_config or route_parity or openapi"`
 - dovada: `python scripts/status_sync.py --check --reuse-test-counts`
 - dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `frontend`, `openapi-types`
-- rollback: revert la PR; codul rămâne și sub eticheta `archive/pre-removal-2026-11-25`
+- rollback: revert la #1464; codul rămâne și sub eticheta `archive/pre-removal-2026-11-25`
 - depinde: F02
-- nota: eticheta de taint `osint` rămâne. PR-ul listează comutatoarele, rutele, panourile și testele șterse.
+- nota: îmbinat în `main` (#1464) cu `test (ubuntu-latest)`, `hud-v2-build`, `frontend` și `openapi-types` verzi pe `main`. Eticheta de taint `osint` rămâne.
 
 ## F26 · eliminarea exportului PSD și a dependenței ag-psd
 - item: decizie:2026-11-29
-- stare: in-review
+- stare: gata
 - ramura: feat/f26-remove-psd-export
 - cai: frontend/package.json, frontend/package-lock.json, exportul PSD din frontend/src și testul lui (frontend/src/test/photoshop-document.test.ts), agents/web/v2 (regenerat), docs/FINISH_LINE_STATUS.md (proba itemului 8), docs/OWNER_TASKS.md (secțiunea „Editable Photoshop export”), project-status.json
 - dovada: `python scripts/status_sync.py --check --reuse-test-counts`
 - dovada-ci: `frontend`, `hud-v2-build`, `lockfile-drift`
-- rollback: revert la PR
+- rollback: revert la #1465
 - depinde: F25
-- nota: înlocuitorul e repo-ul privat `andrei649/nerva-craft-connector`, care nu se atinge de aici.
+- nota: îmbinat în `main` (#1465) cu `frontend`, `hud-v2-build` și `lockfile-drift` verzi. Înlocuitorul e repo-ul privat `andrei649/nerva-craft-connector`, care nu se atinge de aici.
 
 ## F27 · itemul 1: tot ce se poate fără owner
 - item: 1
-- stare: in-review
+- stare: gata
 - ramura: feat/f27-item1-owner-steps
 - cai: docs/OWNER_TASKS.md, docs/FINISH_LINE_STATUS.md
 - dovada: `python -m pytest tests/test_chatgpt_plan_chat.py tests/test_chatgpt_plan_routing_http.py tests/test_chat_cloud_history.py tests/test_h380_provider_probe.py -q -p no:cacheprovider`
-- rollback: revert la PR
+- rollback: revert la #1466
 - depinde: F08b
+- nota: îmbinat în `main` (#1466), completat ulterior cu helperul `nerva doctor --fix-acl` (#1481).
 
 ## F28 · itemul 8: tot ce se poate fără owner
 - item: 8
-- stare: in-review
+- stare: gata
 - ramura: feat/f28-item8-owner-steps
 - cai: docs/OWNER_TASKS.md, docs/FINISH_LINE_STATUS.md, docs/professional-tool-smoke.md, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_blender_export.py tests/test_finish_line_professional_tools.py -q -p no:cacheprovider`
-- rollback: revert la PR
+- rollback: revert la #1472
 - depinde: F26
+- nota: îmbinat în `main` (#1472), completat cu bridge-urile MCP locale read-only pentru Blender și Godot (#1482).
 
 ## F29 · curățenia de worktree-uri locale
 - item: igiena
@@ -377,14 +390,14 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F31 · test instabil pe ubuntu: aprobarea prin Telegram expiră
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f31-flaky-h487-consent-timeout
 - cai: tests/test_h487_telegram_consent_integration.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h487_telegram_consent_integration.py -q -p no:cacheprovider`
 - dovada-ci: `test (ubuntu-latest)` verde pe main de zece ori la rând fără reluare
-- rollback: revert la PR-ul feliei
+- rollback: revert la #1463
 - depinde: -
-- nota: `test_actual_model_runtime_child_call_waits_for_owner_and_verifies_effect[enforce-always]` a picat cu `TimeoutError` pe main la `3e6f0753` (run 46237077476) și a trecut pe următoarele două commit-uri fără nicio schimbare în zona lui. Cauza nu e cercetată încă; un test instabil înroșește main la întâmplare, deci ține de itemul 9.
+- nota: îmbinat în `main` (#1463); peste 15 rulări consecutive ale `test (ubuntu-latest)` pe `main` și pe PR-urile #1464–#1484 au trecut fără niciun eșec pe `test_h487_telegram_consent_integration.py`.
 
 ## F32 · graful de cod în fluxul de lucru
 - item: igiena
