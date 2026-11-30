@@ -21,9 +21,16 @@ from agents.cli.completion import completion_nodes, help_line
 from agents.cli.nerva import Context, _verb_index, build_parser, completion_script, main
 
 
+def _require_posix_shell(shell: str) -> None:
+    if os.name != "posix":
+        pytest.skip(f"windows-lane shell-completion: live {shell} completion requires a POSIX shell")
+    if not shutil.which(shell):
+        pytest.skip(f"{shell} is not installed")
+
+
 def _script(tmp_path, shell, parser, profiles_base=None):
     path = tmp_path / f"nerva.{shell}"
-    path.write_text(completion_script(shell, parser, profiles_base=profiles_base), encoding="utf-8")
+    path.write_text(completion_script(shell, parser, profiles_base=profiles_base), encoding="utf-8", newline="\n")
     return path
 
 
@@ -86,8 +93,7 @@ _nerva'''
 
 @pytest.mark.parametrize("shell", ["bash", "zsh"])
 def test_live_parser_completes_root_and_one_path_only(tmp_path, shell):
-    if not shutil.which(shell):
-        pytest.skip(f"{shell} is not installed")
+    _require_posix_shell(shell)
     script = _script(tmp_path, shell, build_parser())
     assert subprocess.run([shell, "-n", str(script)], capture_output=True, text=True).returncode == 0
     root = _complete(shell, script, "")
@@ -100,8 +106,7 @@ def test_live_parser_completes_root_and_one_path_only(tmp_path, shell):
 
 @pytest.mark.parametrize("shell", ["bash", "zsh"])
 def test_nested_parser_and_aliases_follow_exact_path(tmp_path, shell):
-    if not shutil.which(shell):
-        pytest.skip(f"{shell} is not installed")
+    _require_posix_shell(shell)
     parser = argparse.ArgumentParser()
     root = parser.add_subparsers()
     primary = root.add_parser("primary", aliases=["other"])
@@ -118,8 +123,7 @@ def test_nested_parser_and_aliases_follow_exact_path(tmp_path, shell):
 
 @pytest.mark.parametrize("shell", ["bash", "zsh"])
 def test_shell_sensitive_parser_names_are_literal_data(tmp_path, shell):
-    if not shutil.which(shell):
-        pytest.skip(f"{shell} is not installed")
+    _require_posix_shell(shell)
     marker = tmp_path / "executed"
     hostile = f"literal'$(touch {marker})"
     parser = argparse.ArgumentParser()
@@ -147,8 +151,7 @@ def _help_of(parser, path, name):
 
 @pytest.mark.parametrize("shell", ["bash", "zsh"])
 def test_listing_carries_each_commands_help_text(tmp_path, shell):
-    if not shutil.which(shell):
-        pytest.skip(f"{shell} is not installed")
+    _require_posix_shell(shell)
     parser = build_parser()
     script = _script(tmp_path, shell, parser)
     doctor_help = _help_of(parser, ("jobs",), "doctor")
@@ -178,8 +181,7 @@ def test_help_line_is_one_bounded_printable_line():
 
 @pytest.mark.parametrize("shell", ["bash", "zsh"])
 def test_hostile_help_text_is_literal_data(tmp_path, shell):
-    if not shutil.which(shell):
-        pytest.skip(f"{shell} is not installed")
+    _require_posix_shell(shell)
     marker = tmp_path / "executed"
     hostile = f"it's $(touch {marker}) `touch {marker}` \"%s"
     parser = argparse.ArgumentParser()
@@ -208,8 +210,7 @@ def _profiles(tmp_path):
 
 @pytest.mark.parametrize("shell", ["bash", "zsh"])
 def test_profile_option_completes_profiles_on_disk(tmp_path, shell):
-    if not shutil.which(shell):
-        pytest.skip(f"{shell} is not installed")
+    _require_posix_shell(shell)
     home = _profiles(tmp_path)
     script = _script(tmp_path, shell, build_parser(), profiles_base=str(tmp_path / "unused"))
     env = _env(JARVIS_HOME=str(home))
@@ -229,6 +230,7 @@ def test_profile_option_completes_profiles_on_disk(tmp_path, shell):
 
 
 def test_bash_completes_the_equals_form(tmp_path):
+    _require_posix_shell("bash")
     home = _profiles(tmp_path)
     script = _script(tmp_path, "bash", build_parser())
     env = _env(JARVIS_HOME=str(home))
@@ -238,8 +240,7 @@ def test_bash_completes_the_equals_form(tmp_path):
 
 
 def test_zsh_skips_the_equals_form_before_the_verb(tmp_path):
-    if not shutil.which("zsh"):
-        pytest.skip("zsh is not installed")
+    _require_posix_shell("zsh")
     script = _script(tmp_path, "zsh", build_parser())
     assert _complete("zsh", script, "--profile=work", "jobs", "doc") == ["doctor"]
     assert "jobs" in _complete("zsh", script, "--profile=work", "")
@@ -248,8 +249,7 @@ def test_zsh_skips_the_equals_form_before_the_verb(tmp_path):
 @pytest.mark.parametrize("shell", ["bash", "zsh"])
 def test_attached_short_profile_form_is_skipped_before_the_verb(tmp_path, shell):
     # H574 review round 4: nerva.py accepts `-pwork`; completion treated it as the verb.
-    if not shutil.which(shell):
-        pytest.skip(f"{shell} is not installed")
+    _require_posix_shell(shell)
     script = _script(tmp_path, shell, build_parser())
     assert _complete(shell, script, "-pwork", "jobs", "doc") == ["doctor"]
     assert "jobs" in _complete(shell, script, "-pwork", "")
@@ -258,8 +258,7 @@ def test_attached_short_profile_form_is_skipped_before_the_verb(tmp_path, shell)
 
 @pytest.mark.parametrize("shell", ["bash", "zsh"])
 def test_profile_root_falls_back_to_the_generated_install_root(tmp_path, shell):
-    if not shutil.which(shell):
-        pytest.skip(f"{shell} is not installed")
+    _require_posix_shell(shell)
     home = _profiles(tmp_path)
     script = _script(tmp_path, shell, build_parser(), profiles_base=str(home) + "/")
     assert sorted(_complete(shell, script, "-p", "")) == ["default", "lab-2", "work"]
@@ -272,8 +271,7 @@ def test_profile_root_falls_back_to_the_generated_install_root(tmp_path, shell):
 
 @pytest.mark.parametrize("shell", ["bash", "zsh"])
 def test_parser_without_profile_option_has_no_profile_completion(tmp_path, shell):
-    if not shutil.which(shell):
-        pytest.skip(f"{shell} is not installed")
+    _require_posix_shell(shell)
     parser = argparse.ArgumentParser()
     parser.add_subparsers().add_parser("only")
     script = _script(tmp_path, shell, parser)
