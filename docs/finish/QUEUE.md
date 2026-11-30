@@ -345,10 +345,10 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F28 · itemul 8: tot ce se poate fără owner
 - item: 8
-- stare: urmeaza
-- ramura: claude/item8-owner-steps
-- cai: docs/OWNER_TASKS.md, docs/FINISH_LINE_STATUS.md, docs/professional-tool-smoke.md
-- dovada: `python -m pytest tests/test_blender_export.py tests/test_professional_tool_mcp.py -q -p no:cacheprovider`
+- stare: in-review
+- ramura: feat/f28-item8-owner-steps
+- cai: docs/OWNER_TASKS.md, docs/FINISH_LINE_STATUS.md, docs/professional-tool-smoke.md, docs/finish/QUEUE.md
+- dovada: `python -m pytest tests/test_blender_export.py tests/test_finish_line_professional_tools.py -q -p no:cacheprovider`
 - rollback: revert la PR
 - depinde: F26
 
