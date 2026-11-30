@@ -926,6 +926,10 @@ if __name__ == "__main__":
             proc.kill()
         with contextlib.suppress(Exception):
             await proc.wait()
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            with contextlib.suppress(Exception):
+                transport.close()
 
     def _docker_writable_mount_args(self, paths: list[str | Path] | None) -> list[str]:
         args: list[str] = []
@@ -965,6 +969,7 @@ if __name__ == "__main__":
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(self.work_dir),
                 env=prepare_python_child_env(os.environ),
+                start_new_session=os.name != "nt",
             )
             try:
                 out_text, err_text = await asyncio.wait_for(
@@ -978,8 +983,7 @@ if __name__ == "__main__":
                     duration=duration,
                 )
             except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
+                await self._stop_host_context(proc)
                 duration = time.monotonic() - start
                 return SandboxResult(
                     stderr=f"Execution timed out after {self.timeout}s",
@@ -987,9 +991,7 @@ if __name__ == "__main__":
                     duration=duration, timed_out=True,
                 )
             except asyncio.CancelledError:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                await proc.wait()
+                await self._stop_host_context(proc)
                 raise
         except Exception as e:
             duration = time.monotonic() - start
@@ -1009,6 +1011,7 @@ if __name__ == "__main__":
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(self.work_dir),
                 env=prepare_python_child_env(os.environ),
+                start_new_session=os.name != "nt",
             )
             try:
                 out_text, err_text = await asyncio.wait_for(
@@ -1022,12 +1025,14 @@ if __name__ == "__main__":
                     duration=duration,
                 )
             except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
+                await self._stop_host_context(proc)
                 return SandboxResult(
                     stderr=f"Execution timed out after {self.timeout}s",
                     exit_code=-1,
                     duration=time.monotonic() - start, timed_out=True,
                 )
+            except asyncio.CancelledError:
+                await self._stop_host_context(proc)
+                raise
         except Exception as e:
             return SandboxResult(stderr=str(e), exit_code=-1, duration=time.monotonic() - start)
