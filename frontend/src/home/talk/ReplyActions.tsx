@@ -2,14 +2,14 @@
    (PHASE_B_PLAN.md §5.3 "Reply actions").
 
    A reply carries exactly Copy · Save · Read aloud · Create task · More; More holds Download
-   Word, Photoshop, Save to Obsidian, Teach skill, Review Blender model and Turn details, each
+   Word, Save to Obsidian, Teach skill, Review Blender model and Turn details, each
    only when it applies. The row is shown on the newest reply and on hover or focus elsewhere
    (talk.css), so it stays in the tab order. An owner turn carries only More (Remember message,
    Create task).
 
    The controls keep their logic where it lives: Conversation (cockpit.tsx) owns the dialogs and
-   passes ready nodes (SaveArtifactButton, the Read aloud button, the Word and Photoshop
-   exporters) or handlers; a handler gets the More button as its opener, because the item that
+   passes ready nodes (SaveArtifactButton, the Read aloud button, the Word
+   exporter) or handlers; a handler gets the More button as its opener, because the item that
    was pressed is hidden once the menu closes and the dialog returns focus to its opener. */
 import React, { useEffect, useRef, useState } from 'react';
 import { TalkMenu } from './TalkMenu';

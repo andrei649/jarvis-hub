@@ -32,7 +32,6 @@ export default defineConfig({
         manualChunks(id) {
           const norm = id.replace(/\\/g, '/');
           if (norm.includes('/node_modules/')) {
-            if (norm.includes('/ag-psd/') || norm.includes('/pako/')) return 'vendor-psd';
             if (norm.includes('/react/') || norm.includes('/react-dom/') || norm.includes('/scheduler/')) {
               return 'vendor-react';
             }

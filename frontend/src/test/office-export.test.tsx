@@ -59,11 +59,9 @@ describe('Office export from normal chat', () => {
       onSelectAgent={() => {}} />;
     const view = render(page(false));
     expect(within(more()).getByRole('button', { name: 'Download Word' })).toBeTruthy();
-    expect(within(more()).getByRole('button', { name: 'Photoshop' })).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Download Excel' })).toHaveLength(2);
     view.rerender(page(true));
     expect(offered('word')).toBe(0);
-    expect(offered('photoshop')).toBe(0);
     expect(screen.queryByRole('button', { name: 'Download Word' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Download Excel' })).toBeNull();
     resetPolling();
@@ -117,7 +115,6 @@ describe('Office export from normal chat', () => {
     ];
     const view = render(<Conversation messages={messages} thinking={null} exportAllowed messageActionsAllowed lang="en" />);
     expect(offered('word')).toBe(0);
-    expect(offered('photoshop')).toBe(0);
     expect(screen.queryByRole('button', { name: 'Download Excel' })).toBeNull();
     view.rerender(<Conversation messages={[reply]} thinking={null} exportAllowed={false} lang="en" />);
     expect(offered('word')).toBe(0);
