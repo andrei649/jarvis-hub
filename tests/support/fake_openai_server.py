@@ -496,6 +496,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     done = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: done.set())
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, lambda *_: done.set())
     server = FakeOpenAIServer(port=args.port, model=args.model, slow_seconds=args.slow_seconds,
                               token_delay=args.token_delay).start()
     print("READY", flush=True)

@@ -200,11 +200,14 @@ def _read_window(path: Path, budget: int) -> tuple[bytes, bool, int]:
     on a pipe, checked to be a regular file, and closed before anything is parsed."""
     flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
              | getattr(os, "O_BINARY", 0))
+    before = _listed(path)
+    if before is None:
+        raise OSError(0, "not a regular file")
     fd = os.open(path, flags)
     chunks: list[bytes] = []
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(info.st_mode) or (info.st_dev, info.st_ino) != (before.st_dev, before.st_ino):
             raise OSError(0, "not a regular file")
         size = info.st_size
         start = max(0, size - max(0, int(budget)))

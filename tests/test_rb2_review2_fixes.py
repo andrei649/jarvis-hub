@@ -87,13 +87,14 @@ def _dotenv_adds(text: str, environ: dict[str, str]) -> dict[str, str]:
             logging.disable(logging.CRITICAL)
             try:
                 values = DotEnv(dotenv_path=None, stream=io.StringIO(text), interpolate=True, override=False).dict()
+                added = {key: value for key, value in values.items() if key not in os.environ and value is not None}
             finally:
                 logging.disable(logging.NOTSET)
                 quiet.close()
     finally:
         os.environ.clear()
         os.environ.update(saved)
-    return {key: value for key, value in values.items() if key not in environ and value is not None}
+    return added
 
 
 # ── BLOCKER 1: a root the operator wrote out boots, loudly ─────────────────────────
@@ -526,8 +527,9 @@ def test_a_jarvis_only_file_loads_to_exactly_what_python_dotenv_gave_it(clean, t
             text, process = _document(rnd)
             if "\x00" in text:
                 continue
+            folded_keys = {k.upper() for k in (*_KEYS, *env_alias.PRIVATE_NAMES)}
             for key in list(os.environ):
-                if key in _KEYS or key in env_alias.PRIVATE_NAMES:
+                if key in _KEYS or key in env_alias.PRIVATE_NAMES or (os.name == "nt" and key.upper() in folded_keys):
                     del os.environ[key]
             os.environ.update(process)
             before = dict(os.environ)
@@ -544,6 +546,9 @@ def test_a_jarvis_only_file_loads_to_exactly_what_python_dotenv_gave_it(clean, t
                 assert dict(os.environ) == before, number                     # nothing of it in effect
                 ep.load_layered_env(repo, None, refuse=False)
             got = {key: value for key, value in os.environ.items() if key not in before}
+            if os.name == "nt":
+                expected = {key.upper(): value for key, value in expected.items()}
+                got = {key.upper(): value for key, value in got.items()}
             if got != expected:
                 different += 1
                 delta = {key: (got.get(key), expected.get(key)) for key in set(got) | set(expected)

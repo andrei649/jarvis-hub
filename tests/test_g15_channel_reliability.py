@@ -617,6 +617,7 @@ def test_the_ledger_keeps_nothing_derived_from_the_text(tmp_path):
 def test_the_store_reopens_after_the_data_root_is_purged(tmp_path):
     first = ReliabilityStore(tmp_path / "purged" / "r.db")
     delivery_ledger.set_store(first)
+    first._conn.close()
     first.path.unlink()
     second = delivery_ledger.store()
     assert second is not first

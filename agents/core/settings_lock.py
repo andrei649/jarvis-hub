@@ -18,6 +18,7 @@ in the log once.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import stat
@@ -35,6 +36,11 @@ try:  # pragma: no cover - platform
 except ImportError:  # pragma: no cover - Windows
     fcntl = None  # type: ignore[assignment]
 
+try:  # pragma: no cover - platform
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None  # type: ignore[assignment]
+
 
 class SettingsLockBusy(RuntimeError):
     """Another process held the settings-write lock past the bounded wait; nothing written."""
@@ -51,7 +57,8 @@ def lock_path(db_path: Path | None = None) -> Path:
 
 def _open_lock(path: Path) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
     fd = os.open(path, flags, 0o600)
     try:
         info = os.fstat(fd)
@@ -65,12 +72,19 @@ def _open_lock(path: Path) -> int:
 
 
 def _flock(path: Path, blocking: bool, timeout: float) -> int | None:
-    """An fd holding the exclusive flock, None when not blocking and busy."""
+    """An fd holding the exclusive lock, None when not blocking and busy."""
     fd = _open_lock(path)
+    if fcntl is None and msvcrt is not None and os.fstat(fd).st_size == 0:
+        with contextlib.suppress(OSError):
+            os.write(fd, b" ")
     deadline = time.monotonic() + (WAIT_SECONDS if timeout is None or timeout < 0 else timeout)
     while True:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             return fd
         except OSError:
             if not blocking:
@@ -84,7 +98,7 @@ def _flock(path: Path, blocking: bool, timeout: float) -> int | None:
 
 
 class SettingsWriteLock:
-    """A re-entrant lock: in-process (``threading.RLock``) plus cross-process (``flock``)."""
+    """A re-entrant lock: in-process (``threading.RLock``) plus cross-process (``flock``/``msvcrt``)."""
 
     def __init__(self, db_path: Path | None = None) -> None:
         self._rlock = threading.RLock()
@@ -98,9 +112,9 @@ class SettingsWriteLock:
         depth = getattr(self._local, "depth", 0)
         if depth == 0:
             fd = None
-            if fcntl is None:
+            if fcntl is None and msvcrt is None:
                 if not self._warned:
-                    logger.warning("settings-write lock: no fcntl here, so it serialises this process only")
+                    logger.warning("settings-write lock: no file lock here, so it serialises this process only")
                     self._warned = True
             else:
                 try:
@@ -125,7 +139,12 @@ class SettingsWriteLock:
             self._local.fd = None
             if fd is not None:
                 try:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
+                    if fcntl is not None:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    elif msvcrt is not None:
+                        with contextlib.suppress(OSError):
+                            os.lseek(fd, 0, os.SEEK_SET)
+                            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
                 finally:
                     os.close(fd)
         self._rlock.release()

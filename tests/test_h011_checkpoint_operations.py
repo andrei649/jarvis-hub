@@ -189,6 +189,7 @@ def test_bad_identity_and_bool_task_refuse_before_io(tmp_path, monkeypatch):
         journal.finish("a" * 32, task_id=1, intent_sha="UPPER", result={})
 
 
+@checkpoint_history_posix
 def test_symlinked_store_or_database_refuses_without_following(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()

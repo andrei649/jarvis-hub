@@ -30,6 +30,7 @@ import base64
 import hashlib
 import json
 import logging
+import mimetypes
 import os
 import re
 from pathlib import Path
@@ -41,6 +42,12 @@ from starlette.types import Receive, Scope, Send
 
 from agents.core.web_base_path import normalize_root_path
 from agents.core.workspace import config
+
+# Windows registry entries under HKCR\.js often override mimetypes to application/javascript
+# or text/plain, which breaks X-Content-Type-Options: nosniff module loading.
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("font/woff2", ".woff2")
 
 logger = logging.getLogger("nerva.workspace.ui")
 

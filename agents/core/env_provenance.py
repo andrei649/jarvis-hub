@@ -306,7 +306,7 @@ def env_file_keys(path) -> list[str]:
 
 
 @functools.lru_cache(maxsize=16)
-def _parse_cached(path: str, mtime_ns: int, size: int, inode: int, ctime_ns: int):
+def _parse_cached(path: str, mtime_ns: int, size: int, inode: int, ctime_ns: int, digest: bytes = b""):
     """One parse per file content: its keys (python-dotenv's, else the stdlib port's)
     and its raw bindings (``None`` without python-dotenv, which alone knows values)."""
     try:
@@ -358,8 +358,17 @@ def _file_bindings(path):
     except (OSError, ValueError, TypeError):
         return None
     # A rewrite can keep the size and put the mtime back; the inode and the change time
-    # still move, so the key holds them too.
-    return _parse_cached(real, info.st_mtime_ns, info.st_size, info.st_ino, info.st_ctime_ns)
+    # still move on POSIX, while on Windows NTFS st_ctime_ns is creation time, so hash the bytes.
+    digest = b""
+    if os.name == "nt":
+        try:
+            text = _bounded_text(real)
+        except (OSError, UnicodeDecodeError):
+            return None
+        if text is None:
+            return None
+        digest = hashlib.sha256(text.encode("utf-8")).digest()
+    return _parse_cached(real, info.st_mtime_ns, info.st_size, info.st_ino, info.st_ctime_ns, digest)
 
 
 def _same_file(a, b) -> bool:
@@ -460,6 +469,7 @@ def layer_values(raw, environ: Mapping[str, str]) -> LayerValues:
     seen_set: dict[str, str] = {}
     out: dict[str, str] = {}
     empty: dict[str, tuple[Reference, ...]] = {}
+    existing = {k.upper() for k in environ} if os.name == "nt" else environ
     for key, value in raw:                       # every binding in file order, rebinds too
         nothing: list[Reference] = []
         resolved = None if value is None else _expand(
@@ -469,7 +479,7 @@ def layer_values(raw, environ: Mapping[str, str]) -> LayerValues:
             seen_set.pop(key, None)
         else:
             seen_set[key] = resolved
-        if key in environ:
+        if (key.upper() if os.name == "nt" else key) in existing:
             continue
         if resolved is None:
             out.pop(key, None)                   # a last binding without "=" sets nothing

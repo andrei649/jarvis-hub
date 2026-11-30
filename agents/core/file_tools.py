@@ -512,6 +512,10 @@ class FileScope:
             raise FileScopeError("bad_path")
         if "\x00" in path or path != path.strip():
             raise FileScopeError("bad_path")
+        if os.name == "nt" and path.startswith("~") and path != "~" and not path.startswith(("~/", "~\\")):
+            home_prefix = path.split("/", 1)[0].split("\\", 1)[0]
+            if not Path(home_prefix).expanduser().is_dir():
+                raise FileScopeError("bad_path")
         candidate = Path(path).expanduser()
         if not candidate.is_absolute():
             candidate = self._roots[0] / candidate

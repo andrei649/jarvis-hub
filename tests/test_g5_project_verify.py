@@ -477,7 +477,7 @@ def _signed_head(root: Path) -> None:
 
 def _program(tmp_path: Path, marker: Path) -> str:
     prog = tmp_path / f"prog-{marker.name}.sh"
-    prog.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n", encoding="utf-8")
+    prog.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\ncat\n", encoding="utf-8", newline="\n")
     prog.chmod(0o755)
     return prog.as_posix()  # Git config treats backslashes in Windows paths as escapes.
 

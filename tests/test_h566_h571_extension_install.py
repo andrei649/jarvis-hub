@@ -86,9 +86,9 @@ class BoatsTest(unittest.TestCase):
 def author(tmp_path, name="boats", *, descriptor=None, source=SOURCE, test=TEST):
     folder = tmp_path / name
     folder.mkdir(parents=True)
-    (folder / "extension.json").write_text(json.dumps(descriptor or DESCRIPTOR))
-    (folder / "main.py").write_text(source)
-    (folder / "test_extension.py").write_text(test)
+    (folder / "extension.json").write_text(json.dumps(descriptor or DESCRIPTOR), newline="\n")
+    (folder / "main.py").write_text(source, newline="\n")
+    (folder / "test_extension.py").write_text(test, newline="\n")
     return folder
 
 
@@ -361,9 +361,9 @@ def _site(tmp_path):
     info.mkdir()
     sentinel = tmp_path / "imported"
     (package / "__init__.py").write_text(f"open({str(sentinel)!r}, 'w').write('x')\n")
-    (package / "extension.json").write_text(json.dumps(DESCRIPTOR))
-    (package / "main.py").write_text(SOURCE)
-    (package / "test_extension.py").write_text(TEST)
+    (package / "extension.json").write_text(json.dumps(DESCRIPTOR), newline="\n")
+    (package / "main.py").write_text(SOURCE, newline="\n")
+    (package / "test_extension.py").write_text(TEST, newline="\n")
     (info / "METADATA").write_text("Metadata-Version: 2.1\nName: nerva-boats\nVersion: 1.2.0\n")
     (info / "entry_points.txt").write_text("[nerva.extensions]\nboats = nerva_boats:extension\n")
     (info / "RECORD").write_text("\n".join(f"nerva_boats/{name},," for name in

@@ -6,6 +6,7 @@ import pytest
 
 from agents.core import settings_db
 from agents.core.config import JarvisConfig
+from tests.private_file_permissions import assert_private_file
 
 
 def test_yaml_keeps_last_good_and_snapshots_exact_corrupt_bytes(tmp_path, caplog):
@@ -22,7 +23,7 @@ def test_yaml_keeps_last_good_and_snapshots_exact_corrupt_bytes(tmp_path, caplog
     assert config.agents["sentinel"].status == "disabled"
     copies = list((tmp_path / "backups" / "config").glob("agents.yaml.corrupt.*"))
     assert len(copies) == 1 and copies[0].read_bytes() == broken
-    assert copies[0].stat().st_mode & 0o777 == 0o600
+    assert_private_file(copies[0])
     assert sum("agents.yaml" in r.message for r in caplog.records) == 1
     with pytest.raises(RuntimeError, match="agents.yaml"):
         JarvisConfig(str(path))

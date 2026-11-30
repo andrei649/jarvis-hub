@@ -50,7 +50,7 @@ def _win_ext():
     api, advapi, kernel, SecurityAttributes = _windows_native()
     _, _, _, Overlapped, *_ = _native()
 
-    kernel.CreateDirectoryW.argtypes = (w.LPCWSTR, ctypes.POINTER(SecurityAttributes))
+    kernel.CreateDirectoryW.argtypes = (w.LPCWSTR, ctypes.c_void_p)
     kernel.CreateDirectoryW.restype = w.BOOL
     kernel.ReadFile.argtypes = (
         w.HANDLE,

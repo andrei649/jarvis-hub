@@ -45,7 +45,9 @@ def _native():
 
     from agents.core.persistence.private_file import _windows_native
 
-    api, advapi, kernel, _attributes = _windows_native()
+    api, _shared_advapi, _shared_kernel, _attributes = _windows_native()
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
 
     class Overlapped(ctypes.Structure):
         _fields_ = [("Internal", ctypes.c_void_p), ("InternalHigh", ctypes.c_void_p),
@@ -57,10 +59,13 @@ def _native():
     class AclSize(ctypes.Structure):
         _fields_ = [("AceCount", w.DWORD), ("AclBytesInUse", w.DWORD), ("AclBytesFree", w.DWORD)]
 
-    kernel.LockFileEx.argtypes = (w.HANDLE, w.DWORD, w.DWORD, w.DWORD, w.DWORD,
-                                  ctypes.POINTER(Overlapped))
+    kernel.CreateFileW.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE)
+    kernel.CreateFileW.restype = w.HANDLE
+    kernel.CloseHandle.argtypes = (w.HANDLE,)
+    kernel.CloseHandle.restype = w.BOOL
+    kernel.LockFileEx.argtypes = (w.HANDLE, w.DWORD, w.DWORD, w.DWORD, w.DWORD, ctypes.c_void_p)
     kernel.LockFileEx.restype = w.BOOL
-    kernel.UnlockFileEx.argtypes = (w.HANDLE, w.DWORD, w.DWORD, w.DWORD, ctypes.POINTER(Overlapped))
+    kernel.UnlockFileEx.argtypes = (w.HANDLE, w.DWORD, w.DWORD, w.DWORD, ctypes.c_void_p)
     kernel.UnlockFileEx.restype = w.BOOL
     advapi.GetSecurityInfo.argtypes = (
         w.HANDLE, ctypes.c_int, w.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,

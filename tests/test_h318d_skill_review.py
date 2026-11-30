@@ -119,7 +119,7 @@ def test_a_keyed_signature_with_its_key_missing_waits(hub, monkeypatch):
 def test_the_file_list_is_bounded_in_the_bytes_the_answer_carries(hub):
     import json
 
-    hub.write("odd", files={("\x01" * 40 + f"-{i:04d}.md"): "x" for i in range(400)})
+    hub.write("odd", files={("\U0001f701" * 40 + f"-{i:04d}.md"): "x" for i in range(400)})
     hub.load()
     got = _call(hub.server, TOOL_VIEW, {"name": "odd"})
     assert got["files_more"] > 0

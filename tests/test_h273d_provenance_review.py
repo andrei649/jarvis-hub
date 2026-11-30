@@ -74,8 +74,13 @@ def _owned(names: set[str]) -> set[str]:
     # name the lists hold.
     from agents.core.env_alias import canonical
 
-    return {canonical(name) for name in names if name.startswith(("JARVIS_", "NERVA_", "NEO4J_"))
-            or name in declared or name in hub_names}
+    win_os_names = {"PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "WINDIR"}
+    return {
+        canonical(name)
+        for name in names
+        if name not in win_os_names
+        and (name.startswith(("JARVIS_", "NERVA_", "NEO4J_")) or name in declared or name in hub_names)
+    }
 
 
 # ── M2: nothing the start reads comes before the load ────────────────────────────
@@ -108,7 +113,12 @@ print("SPY" + json.dumps({key: sorted({n for n in value if isinstance(n, str)}) 
 
 
 def _reads_before_the_load(tmp_path, data_root: str) -> tuple[set[str], set[str]]:
-    env = {key: value for key, value in os.environ.items() if key not in ("JARVIS_HOME", "JARVIS_USER_HOME")}
+    owned_keys = {k.upper() for k in _owned(set(os.environ))}
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("JARVIS_HOME", "JARVIS_USER_HOME") and key.upper() not in owned_keys
+    }
     env.update({data_root: str(tmp_path / data_root), "PYTHONDONTWRITEBYTECODE": "1"})
     out = subprocess.run([sys.executable, "-c", _START_SPY], cwd=ROOT, env=env, capture_output=True,
                          text=True, timeout=300)

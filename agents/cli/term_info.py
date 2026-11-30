@@ -54,12 +54,16 @@ def _read_small(path: Path) -> str | None:
     opened non-blocking and without following a symlink (a FIFO, a device or a link to
     /dev/tty is refused, never waited on; review M2)."""
     try:
+        before = os.lstat(path)
+        if not stat.S_ISREG(before.st_mode) or not _trusted_owner(before):
+            return None
         fd = os.open(path, _OPEN_FLAGS)
     except OSError:
         return None
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or not _trusted_owner(info):
+        if (not stat.S_ISREG(info.st_mode) or not _trusted_owner(info)
+                or (info.st_dev, info.st_ino) != (before.st_dev, before.st_ino)):
             return None
         return os.read(fd, _GIT_READ).decode("utf-8", "replace")
     except OSError:

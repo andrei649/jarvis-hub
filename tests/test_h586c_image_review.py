@@ -171,7 +171,7 @@ def test_wsl_is_read_from_proc_version(monkeypatch, text, wsl):
     real = Path.read_text
 
     def read_text(self, *args, **kwargs):
-        if str(self) == "/proc/version":
+        if self.as_posix() == "/proc/version":
             return text
         return real(self, *args, **kwargs)
 

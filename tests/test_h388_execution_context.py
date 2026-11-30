@@ -57,7 +57,7 @@ def test_local_and_ssh_descriptions_use_transport_cwd_rules(monkeypatch, tmp_pat
     local_root = str(tmp_path.resolve())
     monkeypatch.setenv('JARVIS_TERMINAL_LOCAL_ROOTS', local_root)
     monkeypatch.setenv('JARVIS_TERMINAL_SSH_HOSTS', '{"remote":{"user":"test","hostname":"remote.example","roots":["/srv/work"]}}')
-    monkeypatch.setenv('JARVIS_TERMINAL_SSH_KNOWN_HOSTS', '/tmp/h388-known-hosts')
+    monkeypatch.setenv('JARVIS_TERMINAL_SSH_KNOWN_HOSTS', str(tmp_path / 'h388-known-hosts'))
     coordinator = _coordinator([_target('host', 'local'), _target('remote', 'ssh')])
     result = execution_guidance_context(coordinator, 'jarvis')
     text = result['environment']['targets']

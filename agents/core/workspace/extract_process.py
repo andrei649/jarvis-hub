@@ -285,11 +285,16 @@ async def _reap(process: asyncio.subprocess.Process) -> None:
     cleanup_error = None
     try:
         if sys.platform == "win32":
-            with suppress(OSError):
-                killer = await asyncio.create_subprocess_exec(
-                    "taskkill", "/F", "/T", "/PID", str(process.pid),
-                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-                await asyncio.wait_for(killer.wait(), timeout=_REAP_WAIT_SECONDS)
+            with suppress(OSError, subprocess.SubprocessError):
+                await asyncio.to_thread(
+                    subprocess.run,
+                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=_REAP_WAIT_SECONDS,
+                    check=False,
+                )
         else:
             _kill_session_groups(process.pid)
     except OSError as exc:

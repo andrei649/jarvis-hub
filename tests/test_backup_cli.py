@@ -199,7 +199,7 @@ def test_a_dangling_restore_target_names_the_link_and_changes_nothing(
     assert "dangling symlink" in line
     assert "nothing restored" in line
     assert "not empty" not in line
-    assert target.is_symlink() and target.readlink() == absent
+    assert target.is_symlink() and Path(str(target.readlink()).removeprefix("\\\\?\\")) == absent
     assert not absent.exists()
     assert archive.read_bytes() == original
 

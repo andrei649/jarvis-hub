@@ -208,6 +208,8 @@ def test_a_held_flock_still_keeps_the_directory(root):
 def test_without_a_flock_the_pid_is_asked(root, monkeypatch):
     monkeypatch.setattr(exec_cache, "_fcntl", None)
     monkeypatch.setattr(exec_cache, "_start_token", lambda _pid: "current-start")
+    if os.name == "nt":
+        monkeypatch.setattr(exec_cache, "_windows_process", lambda _pid: (True, "current-start"))
     old = _run_dir(root)
     lock = _lock(root, old, _record(os.getpid(), flock=0))
     assert exec_cache.prune(root)["deleted"] == []                        # alive: kept

@@ -534,9 +534,12 @@ def snapshot_archive(path: Path, *, max_bytes: int,
             identity = digest.hexdigest()
             if expected_sha256 is not None and identity != expected_sha256:
                 raise ArchiveRejected("archive snapshot differs from expected digest")
+            os.close(descriptor)
+            descriptor = -1
             yield ArchiveSnapshot(private, identity, size)
     finally:
-        os.close(descriptor)
+        if descriptor >= 0:
+            os.close(descriptor)
 
 
 # ── tar ────────────────────────────────────────────────────────────

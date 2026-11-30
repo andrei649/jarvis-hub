@@ -660,7 +660,14 @@ def test_one_huge_line_is_named_as_that_one_line(root):
     assert "[file huge.txt (line 1); attached" in got.text
 
 
-def test_completion_leaves_out_a_name_no_reference_could_name(root):
-    (root / 'say "hi" now.md').write_text("x\n", encoding="utf-8")
+def test_completion_leaves_out_a_name_no_reference_could_name(root, monkeypatch):
     (root / "say it.md").write_text("x\n", encoding="utf-8")
+    if cr.os.name != "nt":
+        (root / 'say "hi" now.md').write_text("x\n", encoding="utf-8")
+    else:
+        from types import SimpleNamespace
+
+        real_scandir = cr.os.scandir
+        fake = SimpleNamespace(name='say "hi" now.md', path=str(root / 'say "hi" now.md'), is_dir=lambda: False)
+        monkeypatch.setattr(cr.os, "scandir", lambda p: [*list(real_scandir(p)), fake])
     assert [item["ref"] for item in cr.complete("say")] == ['@file:"say it.md"']

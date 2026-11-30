@@ -126,6 +126,8 @@ try:                                     # POSIX; elsewhere owner directories ag
 except ImportError:                      # pragma: no cover - Windows
     _fcntl = None
 
+OWNER_LOCK_SUPPORTED = _fcntl is not None
+
 
 def _hold_owner_lock(owner_dir: Path):
     """Take this manager's owner lock and keep it for the process's life: an exclusive

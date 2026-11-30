@@ -156,14 +156,20 @@ def from_parts(descriptor, code, test_code, provenance=None) -> AuthoredExtensio
 
 
 def _read_bounded(path: Path, limit: int) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
+        before = os.lstat(path)
+        if stat.S_ISLNK(before.st_mode):
+            raise SubmissionError("file_unreadable", path.name)
         descriptor = os.open(path, flags)
     except OSError:
         raise SubmissionError("file_unreadable", path.name) from None
     try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
             raise SubmissionError("file_not_regular", path.name)
+        if (info.st_dev, info.st_ino) != (before.st_dev, before.st_ino):
+            raise SubmissionError("file_unreadable", path.name)
         with os.fdopen(descriptor, "rb", closefd=False) as handle:
             raw = handle.read(limit + 1)
     finally:

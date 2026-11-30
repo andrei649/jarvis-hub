@@ -141,7 +141,7 @@ def test_collision_refuses_without_touching_either_existing_path(tmp_path, monke
         comfyui.save_artifact(tmp_path, PNG, 1, 1)
     assert list(tmp_path.iterdir()) == [target]
     if target.is_symlink():
-        assert target.readlink() == tmp_path / "missing"
+        assert Path(str(target.readlink()).removeprefix("\\\\?\\")) == tmp_path / "missing"
     else:
         assert target.read_bytes() == b"preexisting"
 

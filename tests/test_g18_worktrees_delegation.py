@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import tarfile
 import threading
@@ -33,14 +34,14 @@ def _repo(root: Path, name: str = "repo") -> Path:
     repo = root / name
     repo.mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "main")
-    (repo / "app.py").write_text("print('hi')\n")
+    (repo / "app.py").write_text("print('hi')\n", encoding="utf-8", newline="\n")
     _git(repo, "add", "app.py")
     _git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=T", "commit", "-q", "-m", "base")
     return repo
 
 
 def _commit(path: Path, name: str, text: str) -> None:
-    (path / name).write_text(text)
+    (path / name).write_text(text, encoding="utf-8", newline="\n")
     _git(path, "add", name)
     _git(path, "-c", "user.email=t@example.invalid", "-c", "user.name=T", "commit", "-q", "-m", name)
 
@@ -150,7 +151,7 @@ def test_kanban_workspaces_use_the_shared_hardened_helper(owned):
     with pytest.raises(PermissionError):
         workspaces._reject_checkout_commands(repo)
     assert workspaces._git(repo, "rev-parse", "HEAD").returncode == 0
-    assert "core.hooksPath=/dev/null" in " ".join(worktrees._argv("status"))
+    assert f"core.hooksPath={os.devnull}" in " ".join(worktrees._argv("status"))
     assert not marker.exists()
 
 

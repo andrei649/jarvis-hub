@@ -29,9 +29,59 @@ def _signature(path: Path) -> tuple[str, int, int]:
         return str(path.absolute()), -1, -1
 
 
+def _is_win_reparse(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return stat.S_ISLNK(info.st_mode) or bool(reparse and getattr(info, "st_file_attributes", 0) & reparse)
+
+
+def _snapshot_corrupt_windows(path: Path) -> Path | None:
+    from agents.core.persistence.private_file import (
+        _close_windows_handle,
+        _create_windows_private,
+    )
+
+    if _is_win_reparse(path.parent) or _is_win_reparse(path):
+        return None
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode):
+        return None
+    backups = path.parent / "backups"
+    config_dir = backups / "config"
+    for directory in (backups, config_dir):
+        if _is_win_reparse(directory):
+            return None
+        if not directory.exists():
+            directory.mkdir(mode=0o700)
+        if _is_win_reparse(directory) or not directory.is_dir():
+            return None
+    dest = config_dir / f"{path.name}.corrupt.{time.time_ns()}"
+    source_fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    try:
+        opened = os.fstat(source_fd)
+        if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            return None
+        raw = os.read(source_fd, opened.st_size + 1)
+    finally:
+        os.close(source_fd)
+    handle = _create_windows_private(dest)
+    _close_windows_handle(handle)
+    try:
+        dest.write_bytes(raw)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+    return dest
+
+
 def _snapshot_corrupt(path: Path) -> Path | None:
     """Keep exact file bytes in a private, exclusive copy; never follow a planted link."""
     try:
+        if os.name == "nt":
+            return _snapshot_corrupt_windows(path)
         root = path.parent / "backups" / "config"
         dest = root / f"{path.name}.corrupt.{time.time_ns()}"
         nofollow = getattr(os, "O_NOFOLLOW", 0)

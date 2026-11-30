@@ -225,6 +225,53 @@ def normalize(environ: MutableMapping[str, str]) -> Fold:
 _FOLDED_FLAG = "_nerva_env_alias_folded"
 
 
+def _windows_venv_launcher_parent(ppid: int) -> str | None:
+    """On Windows inside a virtualenv, ``.venv\\Scripts\\python.exe`` is CPython's
+    ``venvlauncher.exe`` stub, which spawns the base ``python.exe`` as a child; return
+    that launcher's parent PID when ``ppid`` is a Python launcher executable."""
+    if os.name != "nt" or sys.prefix == sys.base_prefix or ppid <= 0:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        snap = kernel.CreateToolhelp32Snapshot(0x00000002, 0)
+        if snap in (-1, ctypes.c_void_p(-1).value):
+            return None
+
+        class _ProcessEntry32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        try:
+            entry = _ProcessEntry32W()
+            entry.dwSize = ctypes.sizeof(_ProcessEntry32W)
+            ok = kernel.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                if int(entry.th32ProcessID) == ppid:
+                    exe = entry.szExeFile.lower()
+                    if exe.startswith("python") and exe.endswith(".exe"):
+                        return str(int(entry.th32ParentProcessID))
+                    return None
+                ok = kernel.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            kernel.CloseHandle(snap)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 def normalize_process_env() -> Fold:
     """``normalize(os.environ)`` — the process-start step (see the module docstring). The
     first call in a process also discards a spelling marker it inherited, unless the
@@ -234,7 +281,12 @@ def normalize_process_env() -> Fold:
         vouched = os.environ.pop(HANDOFF, None)
         # the hub re-executing itself keeps its pid; a spawned coordinator or successor
         # names its parent (the successor may outlive it: serve.py records the same pid)
-        if not vouched or not (vouched in (str(os.getpid()), str(os.getppid()))
+        allowed = {str(os.getpid()), str(os.getppid())}
+        if vouched and vouched not in allowed:
+            launcher_parent = _windows_venv_launcher_parent(os.getppid())
+            if launcher_parent is not None:
+                allowed.add(launcher_parent)
+        if not vouched or not (vouched in allowed
                                or vouched == env_str("NERVA_RESTART_PREDECESSOR", None)):
             os.environ.pop(MARKER, None)
         setattr(sys, _FOLDED_FLAG, True)

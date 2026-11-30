@@ -13,6 +13,8 @@ from agents.core.autonomy.jobs_scripts import SCRIPTS_SUPPORTED
 from agents.core.detached_kernel import MAILBOX_HOST_POSIX
 from agents.core.file_browser import SUPPORTED as FILE_BROWSER_SUPPORTED
 from agents.core.file_checkpoint_history import HISTORY_SUPPORTED
+from agents.core.image_generation_runtime import DIR_FSYNC_SUPPORTED
+from agents.core.session_kernels import OWNER_LOCK_SUPPORTED
 from scripts.venv_ownership import OWNERSHIP_SUPPORTED as VENV_OWNERSHIP_SUPPORTED
 
 #: File checkpoint history locks through O_DIRECTORY directory descriptors. Where
@@ -60,4 +62,18 @@ venv_ownership_posix = pytest.mark.skipif(
 detached_mailbox_posix = pytest.mark.skipif(
     not MAILBOX_HOST_POSIX,
     reason="windows-lane detached-kernel-posix: container tmpfs mailbox uses O_DIRECTORY/O_NONBLOCK dir_fd",
+)
+
+#: ``agents/core/image_generation_runtime.py`` and ``activation_hints.py`` fsync parent
+#: directory descriptors only where ``DIR_FSYNC_SUPPORTED`` is True (POSIX).
+dir_fsync_posix = pytest.mark.skipif(
+    not DIR_FSYNC_SUPPORTED,
+    reason="windows-lane dir-fsync-posix: directory descriptor os.fsync requires POSIX",
+)
+
+#: ``agents/core/session_kernels.py`` holds ``<owner>/.lock`` with ``fcntl.flock`` where
+#: ``OWNER_LOCK_SUPPORTED`` is True; elsewhere owner directories age out.
+kernel_owner_lock_posix = pytest.mark.skipif(
+    not OWNER_LOCK_SUPPORTED,
+    reason="windows-lane kernel-owner-lock-posix: kernel owner .lock sweep uses fcntl.flock",
 )

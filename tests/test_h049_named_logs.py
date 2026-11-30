@@ -138,9 +138,16 @@ def test_selected_rotation_disappearing_or_becoming_symlink_fails_closed(
     assert "neighbor-secret-payload-049" not in err
 
 
-def test_list_does_not_emit_controls_in_configured_filename(tmp_path):
-    primary = tmp_path / "jarvis\n\u202ename.log"
-    primary.write_text("line\n")
+def test_list_does_not_emit_controls_in_configured_filename(tmp_path, monkeypatch):
+    import os
+
+    if os.name == "nt":
+        primary = tmp_path / "jarvis.log"
+        monkeypatch.setattr(log_tail, "list_files",
+                            lambda _p: [{"name": "jarvis\n\u202ename.log", "size": 5, "modified": 1}])
+    else:
+        primary = tmp_path / "jarvis\n\u202ename.log"
+        primary.write_text("line\n")
     code, out, err = _run(["list"], primary)
     assert code == nerva.EXIT_OK and err == ""
     assert len(out.splitlines()) == 1 and "jarvis name.log" in out
