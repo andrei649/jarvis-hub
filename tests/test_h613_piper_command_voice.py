@@ -36,12 +36,13 @@ from agents.core.voice import local_providers as lp
 from agents.core.voice import stt as stt_module
 from agents.core.voice import tts as tts_module
 from agents.core.voice.tts import TTSEngine
+from tests.private_file_permissions import assert_private_file
 
 WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x10\x00\x00\x00\x01\x00\x01\x00" + b"\x00" * 20
 ADMIN = {"X-Admin-Token": "adm-h613"}
 
 FAKE = r'''#!{python}
-import json, os, sys, time
+import json, os, subprocess, sys, time
 REC = {rec!r}
 MODE = {mode!r}
 mode = open(MODE).read().strip() if os.path.exists(MODE) else "ok"
@@ -49,16 +50,21 @@ argv = sys.argv
 data = b"" if {no_stdin} else sys.stdin.buffer.read()
 def opt(name):
     return argv[argv.index(name) + 1] if name in argv else None
+def priv_mode(p, expected):
+    if os.name != "nt":
+        return oct(os.stat(p).st_mode & 0o777)
+    out = subprocess.check_output(["icacls", p], text=True, stderr=subprocess.STDOUT)
+    return expected if ("(I)" not in out and "Everyone" not in out and "S-1-1-0" not in out) else out
 entry = {{"argv": argv, "stdin": data.decode("utf-8", "replace"), "cwd": os.getcwd(), "pid": os.getpid()}}
 tf = opt("--in")
 if tf:
     entry["text_file"] = open(tf, encoding="utf-8").read()
-    entry["text_file_mode"] = oct(os.stat(tf).st_mode & 0o777)
+    entry["text_file_mode"] = priv_mode(tf, "0o600")
 audio = opt("--audio")
 if audio:
     entry["audio"] = open(audio, "rb").read().hex()
-    entry["audio_mode"] = oct(os.stat(audio).st_mode & 0o777)
-    entry["run_dir_mode"] = oct(os.stat(os.path.dirname(audio)).st_mode & 0o777)
+    entry["audio_mode"] = priv_mode(audio, "0o600")
+    entry["run_dir_mode"] = priv_mode(os.path.dirname(audio), "0o700")
 with open(REC, "a") as fh:
     fh.write(json.dumps(entry) + "\n")
 out = opt("--output_file") or opt("--out")
@@ -79,7 +85,13 @@ if out:
     elif mode == "symlink":
         outside = os.path.join({outside!r}, "stolen.wav")
         open(outside, "wb").write({wav!r})
-        os.symlink(outside, out)
+        try:
+            os.symlink(outside, out)
+        except OSError:
+            subprocess.check_call(
+                ["cmd", "/c", "mklink", "/J", out, os.path.dirname(outside)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
     elif mode == "empty":
         pass
     else:
@@ -117,6 +129,68 @@ def _make_everyone_writable(path: Path) -> None:
     )
 
 
+def _remove_everyone_writable(path: Path) -> None:
+    if os.name != "nt":
+        return
+    subprocess.check_call(
+        ["icacls", os.fspath(path), "/remove", "*S-1-1-0"],
+        stdout=subprocess.DEVNULL,
+    )
+
+
+def _link_escape(link: Path, target_file: Path) -> None:
+    try:
+        link.symlink_to(target_file)
+    except OSError:
+        if os.name != "nt":
+            raise
+        subprocess.check_call(
+            ["cmd", "/c", "mklink", "/J", os.fspath(link), os.fspath(target_file.parent)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def _alive(pid: int) -> bool:
+    """Whether *pid* still runs (a zombie nobody reaps counts as gone)."""
+    if os.name == "nt":
+        import ctypes
+
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x00100000, False, int(pid))
+        if not handle:
+            return False
+        try:
+            return kernel.WaitForSingleObject(handle, 0) == 0x00000102
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+    return state not in ("Z", "X")
+
+
+async def _win_shebang_spawn(*argv: str, **kwargs):
+    """Windows CreateProcessW does not interpret `#!` lines in synthetic test fakes."""
+    if argv:
+        head = Path(argv[0])
+        try:
+            with open(head, "rb") as fh:
+                first = fh.readline(512)
+        except OSError:
+            first = b""
+        if first.startswith(b"#!"):
+            interp = first[2:].decode("utf-8", errors="replace").strip()
+            if interp and os.path.exists(interp):
+                return await asyncio.create_subprocess_exec(interp, *argv, **kwargs)
+    return await asyncio.create_subprocess_exec(*argv, **kwargs)
+
+
 def _fake(path: Path, tmp: Path, *, no_stdin: bool = False) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(FAKE.format(python=sys.executable, rec=str(tmp / "rec.jsonl"), mode=str(tmp / "mode.txt"),
@@ -151,6 +225,16 @@ def env(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     monkeypatch.setenv("PATH", str(bindir))
+    if os.name == "nt":
+        monkeypatch.setenv("PATHEXT", ";.EXE;.CMD;.BAT")
+        monkeypatch.setattr(lp, "_spawn", _win_shebang_spawn)
+        try:
+            import core.voice.local_providers as core_lp
+
+            monkeypatch.setattr(core_lp, "_spawn", _win_shebang_spawn)
+            monkeypatch.setattr(core_lp, "_logged", set())
+        except ImportError:
+            pass
     temp = tmp_path / "tts"
     monkeypatch.setattr(tts_module, "TEMP_DIR", temp)
     monkeypatch.setattr(stt_module, "TEMP_DIR", temp, raising=False)
@@ -168,7 +252,7 @@ def _model(env, name: str, *, config: bool = True) -> None:
 
 
 def _piper(env, *models: str) -> Path:
-    exe = _fake(env.bin / "piper", env.tmp)
+    exe = _fake(env.bin / ("piper.exe" if os.name == "nt" else "piper"), env.tmp)
     for name in models:
         _model(env, name)
     assert settings_db.put_category("voice", {"piper_model_dir": str(env.models)}) == (1, [])
@@ -203,7 +287,7 @@ async def test_piper_voice_invokes_piper_argv(env, monkeypatch):
     assert rec["stdin"] == "Bună ziua, lume.\n"
     assert path and Path(path).parent == env.temp and path.endswith(".wav")
     assert Path(path).read_bytes() == WAV
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert_private_file(path)
     assert _run_dirs(env) == []                      # the run directory is gone
 
 
@@ -259,8 +343,8 @@ async def test_piper_model_symlink_out_of_dir_and_missing_config_refused(env, mo
     outside = env.tmp / "outside"
     (outside / "evil.onnx").write_bytes(b"x")
     (outside / "evil.onnx.json").write_text("{}")
-    (env.models / "evil.onnx").symlink_to(outside / "evil.onnx")
-    (env.models / "evil.onnx.json").symlink_to(outside / "evil.onnx.json")
+    _link_escape(env.models / "evil.onnx", outside / "evil.onnx")
+    _link_escape(env.models / "evil.onnx.json", outside / "evil.onnx.json")
     _model(env, "noconf", config=False)
     assert lp.resolve_piper_model("evil") is None
     assert lp.resolve_piper_model("noconf") is None
@@ -297,8 +381,7 @@ async def test_piper_timeout_kills_reaps_and_falls_back(env, monkeypatch):
     assert time.monotonic() - start < 10
     [process] = spawned
     assert process.returncode is not None
-    with pytest.raises(ProcessLookupError):
-        os.kill(process.pid, 0)
+    assert not _alive(process.pid)
     assert _run_dirs(env) == []
 
 
@@ -527,7 +610,7 @@ async def test_command_tts_happy_path(armed, monkeypatch):
     assert rec["text_file"] == "Salut, lume." and rec["text_file_mode"] == "0o600"
     assert rec["stdin"] == ""
     assert path and Path(path).parent == env.temp and path.endswith(".wav")
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert_private_file(path)
     assert _run_dirs(env) == []
 
 
@@ -603,8 +686,7 @@ async def test_command_bad_run_or_output_falls_back(armed, monkeypatch, mode):
     assert (await engine.speak("hello", voice="command", lang="en")).startswith("edge:")
     if mode == "sleep":
         [pid] = spawned
-        with pytest.raises(ProcessLookupError):
-            os.kill(pid, 0)
+        assert not _alive(pid)
     else:
         assert len(_records(env.tmp)) == 1
     assert list(env.temp.glob("response_*")) == []
@@ -652,6 +734,7 @@ async def test_command_not_run_when_unarmed_safe_mode_changed_removed_or_world_w
     _make_everyone_writable(exe)
     assert lp.command_ready("tts").reason == lp.INVALID and not await spoke()
     exe.chmod(0o755)
+    _remove_everyone_writable(exe)
     assert await spoke()
     exe.write_text(exe.read_text() + "\n# upgraded\n")
     assert lp.command_ready("tts").reason == lp.CHANGED_SINCE_APPROVAL and not await spoke()
@@ -764,7 +847,11 @@ def _bad_argvs(env) -> list[tuple[str, list, str]]:
         ("relative program", ["prog", "{output}"], "absolute"),
         ("missing program", [str(env.tmp / "nope"), "{output}"], "does not exist"),
         ("a directory", [str(env.tmp / "opt"), "{output}"], "not a regular file"),
-        ("not executable", [str(plain), "{output}"], "not executable"),
+        *(
+            [("not executable", [str(plain), "{output}"], "not executable")]
+            if os.name != "nt"
+            else []
+        ),
         ("placeholder as program", ["{output}"], "placeholder"),
         ("placeholder inside program", ["/opt/{x}/bin", "{output}"], "placeholder"),
         ("unknown placeholder", [e, "{home}", "{output}"], "embedded_or_unknown_placeholder"),
@@ -1167,19 +1254,6 @@ def _script(env, body: str, *, parent: Path | None = None, name: str = "say.py")
     return path
 
 
-def _alive(pid: int) -> bool:
-    """Whether *pid* still runs (a zombie nobody reaps counts as gone)."""
-    try:
-        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-    except (OSError, IndexError):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        return True
-    return state not in ("Z", "X")
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("how", ["in_place", "replaced"])
 async def test_f0_interpreter_script_is_bound_and_a_rewrite_needs_approving_again(armed, how):
@@ -1239,6 +1313,7 @@ def test_f0_a_world_writable_script_or_script_dir_is_refused(env):
     problems = lp.validate_command([_py(), str(in_shared), "{output}"], "tts")[0]
     assert any(p.startswith("argv[1]") and "writable" in p for p in problems), problems
     shared.chmod(0o755)
+    _remove_everyone_writable(shared)
     big = env.tmp / "scripts" / "big.py"
     with open(big, "wb") as fh:
         fh.truncate(64 * 1024 * 1024 + 1)
@@ -1267,6 +1342,15 @@ def test_f1_an_ancestor_writable_by_others_without_the_sticky_bit_is_refused(env
     exe = _fake(anc / "bin" / "say", env.tmp)
     argv = [str(exe), "{output}"]
     assert lp.validate_command(argv, "tts")[0] == []
+    if os.name == "nt":
+        _make_everyone_writable(anc)
+        assert lp.validate_command(argv, "tts")[0]
+        _remove_everyone_writable(anc)
+        assert lp.validate_command(argv, "tts")[0] == []
+        _make_everyone_writable(anc / "bin")
+        assert lp.validate_command(argv, "tts")[0]
+        _remove_everyone_writable(anc / "bin")
+        return
     for mode, refused in ((0o777, True), (0o775, True), (0o1777, False), (0o755, False)):
         anc.chmod(mode)
         problems = lp.validate_command(argv, "tts")[0]
@@ -1307,7 +1391,16 @@ async def test_f2_a_timeout_kills_the_whole_process_group(armed, monkeypatch):
     pidfile = env.tmp / "grandchild.pid"
     wrapper = env.tmp / "opt" / "stt-wrapper"
     wrapper.parent.mkdir(parents=True, exist_ok=True)
-    wrapper.write_text(f"#!/bin/sh\n/bin/sleep 300 &\necho $! > {pidfile}\nwait\n")
+    if os.name == "nt":
+        wrapper.write_text(
+            f"#!{sys.executable}\nimport subprocess, sys, time\n"
+            f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
+            f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+            f"time.sleep(300)\n",
+            encoding="utf-8",
+        )
+    else:
+        wrapper.write_text(f"#!/bin/sh\n/bin/sleep 300 &\necho $! > {pidfile}\nwait\n")
     wrapper.chmod(0o755)
     await _approve(env, "stt", [str(wrapper), "{audio}"])
     monkeypatch.setattr(lp, "STT_TIMEOUT_S", 1)
@@ -1431,11 +1524,11 @@ async def test_f7_local_only_never_runs_the_tts_command(armed, client, monkeypat
     assert SpokenReply().backend_label() == "your TTS command (locality not checked)"
     caps = client.get("/api/voice/capabilities").json()
     assert caps["tts_local"] is False
-    _piper(env, "en_US-amy-low")
+    piper_exe = _piper(env, "en_US-amy-low")
     settings_db.put_category("voice", {"local_only": True})
     path = await _engine().speak("hello", voice="command", lang="en")
     assert path and path.endswith(".wav")
-    assert [r["argv"][0] for r in _records(env.tmp)] == [str((env.bin / "piper").resolve())]
+    assert [r["argv"][0] for r in _records(env.tmp)] == [str(piper_exe.resolve())]
     label = next(row["label"] for row in settings_db.DEFAULTS if row["key"] == "local_only")
     assert "command" in label.lower() and "xtts" in label.lower()
 
@@ -1817,8 +1910,13 @@ async def test_the_temp_root_is_made_private(env):
     env.temp.chmod(0o755)
     async with lp.private_workdir(env.temp) as workdir:
         assert workdir is not None
-        assert stat.S_IMODE(env.temp.stat().st_mode) == 0o700
-        assert stat.S_IMODE(workdir.stat().st_mode) == 0o700
+        if os.name == "nt":
+            for folder in (env.temp, workdir):
+                out = subprocess.check_output(["icacls", str(folder)], text=True)
+                assert "(I)" not in out and "Everyone" not in out and "S-1-1-0" not in out
+        else:
+            assert stat.S_IMODE(env.temp.stat().st_mode) == 0o700
+            assert stat.S_IMODE(workdir.stat().st_mode) == 0o700
 
 
 def test_claim_output_refuses_a_symlink_and_a_file_outside_the_run_dir(env):
@@ -1827,7 +1925,7 @@ def test_claim_output_refuses_a_symlink_and_a_file_outside_the_run_dir(env):
     outside = env.tmp / "outside" / "stolen.wav"
     outside.write_bytes(WAV)
     link = workdir / "out.wav"
-    link.symlink_to(outside)
+    _link_escape(link, outside)
     assert lp.claim_output(link, workdir, env.tmp, "tts") == (None, "not_a_regular_file")
     assert lp.claim_output(outside, workdir, env.tmp, "tts") == (None, "output_outside_run_dir")
 
@@ -1842,6 +1940,7 @@ def test_a_program_in_a_sticky_world_writable_directory_is_refused(env):
         assert any("writable by every user" in p for p in problems), problems
     finally:
         shared.chmod(0o755)
+        _remove_everyone_writable(shared)
 
 
 def test_stt_never_chooses_a_command_that_is_not_ready(env):
