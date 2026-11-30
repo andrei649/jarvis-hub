@@ -90,7 +90,8 @@ def child_env(state_dir: Path, *, extra_path: tuple[Path, ...] = (),
               source: Mapping[str, str] | None = None, offline: bool = True) -> dict[str, str]:
     from agents.core.environments import scrub_child_env
 
-    env = scrub_child_env(dict(os.environ if source is None else source))
+    raw_source = dict(os.environ if source is None else source)
+    env = scrub_child_env(raw_source)
     home = state_dir / "home"
     cache = state_dir / "cache"
     tmp = state_dir / "tmp"
@@ -103,6 +104,14 @@ def child_env(state_dir: Path, *, extra_path: tuple[Path, ...] = (),
         "NO_UPDATE_NOTIFIER": "1", "npm_config_update_notifier": "false",
         "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1",
     })
+    if os.name == "nt":
+        for key in ("SYSTEMROOT", "SystemRoot", "COMSPEC", "PATHEXT", "WINDIR"):
+            if key in raw_source and raw_source[key]:
+                env[key] = raw_source[key]
+        env.update({
+            "USERPROFILE": str(home), "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(cache), "TEMP": str(tmp), "TMP": str(tmp),
+        })
     if offline:
         env.update({"GOPROXY": "off", "npm_config_offline": "true", "PIP_NO_INDEX": "1"})
     # Absolute entries only: a relative one ("", ".", "bin") would resolve against the

@@ -17,11 +17,15 @@ import json
 import logging
 import os
 import signal
+import subprocess  # nosec B404 — fixed cmd/taskkill argv on Windows, never a shell
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
+
+from agents.core.env_config import env_str
 
 logger = logging.getLogger("jarvis.codeintel.lsp")
 
@@ -51,7 +55,8 @@ def uri_to_path(uri: object) -> Path | None:
     if parsed.scheme != "file":
         return None
     try:
-        return Path(unquote(parsed.path)).resolve()
+        raw = url2pathname(parsed.path) if os.name == "nt" else unquote(parsed.path)
+        return Path(raw).resolve()
     except (OSError, ValueError, RuntimeError):
         return None
 
@@ -157,11 +162,18 @@ class LspClient:
         self._write_lock = asyncio.Lock()
         self.state = "starting"
         kwargs: dict[str, Any] = {"start_new_session": True} if os.name == "posix" else {}
+        if os.name == "nt":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         if self._preexec is not None:
             kwargs["preexec_fn"] = self._preexec
+        spawn_argv = list(self.argv)
+        if os.name == "nt" and spawn_argv and Path(spawn_argv[0]).suffix.lower() in {".cmd", ".bat"}:
+            sysroot = env_str("SYSTEMROOT", r"C:\Windows") or r"C:\Windows"
+            cmd_exe = str(Path(sysroot) / "System32" / "cmd.exe")
+            spawn_argv = [cmd_exe, "/d", "/c", *spawn_argv]
         try:
             self.proc = await asyncio.create_subprocess_exec(  # nosec B603 — argv list, no shell
-                *self.argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                *spawn_argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE, cwd=str(self.cwd or self.root), env=self.env, limit=MAX_HEADER_BYTES,
                 **kwargs)
         except OSError as exc:
@@ -197,6 +209,7 @@ class LspClient:
             self.state = "broken"
             self.error = self.error or "initialize_failed"
             raise
+        self.last_used = time.time()
         self.state = "ready"
 
     async def stop(self) -> None:
@@ -221,6 +234,11 @@ class LspClient:
                 task.cancel()
                 with contextlib.suppress(BaseException):
                     await task
+        if proc is not None:
+            transport = getattr(proc, "_transport", None)
+            if transport is not None:
+                with contextlib.suppress(BaseException):
+                    transport.close()
         for future in self._pending.values():
             if not future.done():
                 future.set_exception(LspError("server_exited"))
@@ -437,12 +455,20 @@ class LspClient:
 
 
 def kill_group(pid: int) -> None:
-    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError, subprocess.SubprocessError):
         if os.name == "posix":
             # Started with start_new_session=True: its group id is its pid, never ours.
             os.killpg(pid, signal.SIGKILL)
         else:
-            os.kill(pid, signal.SIGTERM)
+            sysroot = env_str("SYSTEMROOT", r"C:\Windows") or r"C:\Windows"
+            taskkill = Path(sysroot) / "System32" / "taskkill.exe"
+            if taskkill.is_file():
+                subprocess.run(  # nosec B603 — fixed System32 binary and integer PID
+                    [str(taskkill), "/F", "/T", "/PID", str(int(pid))],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW, timeout=5, check=False)
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.kill(pid, signal.SIGTERM)
 
 
 __all__ = ["LspClient", "LspError", "encode", "kill_group", "path_to_uri", "read_frame", "uri_to_path"]

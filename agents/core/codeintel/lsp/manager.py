@@ -83,10 +83,13 @@ def tool_bin_dirs(base: Path, server_id: str | None = None) -> tuple[Path, ...]:
     """Where an approved install leaves runnable servers (see :mod:`.install`)."""
     dirs = [base / "npm" / "node_modules" / ".bin", base / "go" / "bin"]
     venvs = base / "venv"
+    venv_sub = ("Scripts", "bin") if os.name == "nt" else ("bin",)
     if server_id:
-        dirs.append(venvs / server_id / "bin")
+        dirs.extend(venvs / server_id / sub for sub in venv_sub)
     elif venvs.is_dir():
-        dirs += sorted(child / "bin" for child in venvs.iterdir() if child.is_dir())
+        for child in sorted(venvs.iterdir()):
+            if child.is_dir():
+                dirs.extend(child / sub for sub in venv_sub)
     return tuple(dirs)
 
 

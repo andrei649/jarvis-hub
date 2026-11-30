@@ -140,8 +140,9 @@ def plan(row: ServerSpec, base: Path) -> list[list[str]]:
                  "--no-fund", "--save-exact", "--registry", REGISTRIES["npm"], *recipe.packages]]
     if recipe.kind == "pip":
         venv = base / "venv" / row.id
+        venv_py = venv / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
         return [[program, "-m", "venv", "--clear", str(venv)],
-                [str(venv / "bin" / "python"), "-m", "pip", "install", "--disable-pip-version-check",
+                [str(venv_py), "-m", "pip", "install", "--disable-pip-version-check",
                  "--no-input", "--only-binary", ":all:", "--index-url", REGISTRIES["pip"], *recipe.packages]]
     if recipe.kind == "go":
         return [[program, "install", *recipe.packages]]
