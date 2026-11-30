@@ -132,8 +132,6 @@
     "/v2/console/injection-scan/",
     "/v2/console/permissions",
     "/v2/console/permissions/",
-    "/v2/console/osint",
-    "/v2/console/osint/",
     "/v2/console/marketplace-admin",
     "/v2/console/marketplace-admin/",
     "/v2/console/skills-import",

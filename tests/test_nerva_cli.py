@@ -1027,7 +1027,7 @@ _TRAIL = [
     {"at": "2026-09-08T06:11:02+00:00", "agent_id": "jarvis", "event": "tool_requested",
      "tool": "web_search", "status": "requested", "call_id": "c1"},
     {"at": "2026-09-08T06:11:09+00:00", "agent_id": "stark", "event": "tool_result_untrusted",
-     "tool": "osint_enrich", "status": "fenced", "reasons": ["untrusted_tool"],
+     "tool": "web_extract", "status": "fenced", "reasons": ["untrusted_tool"],
      "injection_flags": [], "suspicious": False},
 ]
 
@@ -1045,7 +1045,7 @@ def test_tools_prints_the_trail_and_the_since_boot_tally():
     hub = _tools_hub(counts={"tool_requested": 4, "tool_result_untrusted": 1})
     code, out, _err, hub = _run(["tools"], hub=hub)
     assert code == EXIT_OK
-    assert "tool_result_untrusted" in out and "osint_enrich" in out
+    assert "tool_result_untrusted" in out and "web_extract" in out
     assert "reasons=untrusted_tool" in out
     assert "5 events, 1 fenced as untrusted" in out
     assert any("/api/admin/tool-events" in call[1] for call in hub.calls)
@@ -1053,10 +1053,10 @@ def test_tools_prints_the_trail_and_the_since_boot_tally():
 
 def test_tools_filters_by_agent_and_by_fenced_only():
     code, out, _err, _hub = _run(["tools", "--agent", "stark"], hub=_tools_hub())
-    assert code == EXIT_OK and "osint_enrich" in out and "web_search" not in out
+    assert code == EXIT_OK and "web_extract" in out and "web_search" not in out
 
     code, out, _err, _hub = _run(["tools", "--untrusted"], hub=_tools_hub())
-    assert code == EXIT_OK and "osint_enrich" in out and "tool_requested" not in out
+    assert code == EXIT_OK and "web_extract" in out and "tool_requested" not in out
 
 
 def test_tools_says_so_when_nothing_has_used_the_loop():

@@ -1918,19 +1918,6 @@
    "required_when": "",
    "doc": ".env.example"
   },
-  "NERVA_OSINT_ENRICH": {
-   "aliases": [
-    "JARVIS_OSINT_ENRICH"
-   ],
-   "namespace": "hub",
-   "type": "text",
-   "default": null,
-   "default_varies": false,
-   "section": "",
-   "purpose": "",
-   "required_when": "",
-   "doc": ""
-  },
   "NERVA_OS_ALLOW_HARDLINKS": {
    "aliases": [
     "JARVIS_OS_ALLOW_HARDLINKS"

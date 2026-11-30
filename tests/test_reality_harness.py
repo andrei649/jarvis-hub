@@ -51,10 +51,10 @@ async def test_boot_registry_reality_cases_hold_for_every_wired_capability():
     # default-off cloud video providers (G19) and the SMS channel (G16) joined the registry.
     # - camera-frigate, - signal-layer, and the nine messaging manifests (ntfy, whatsapp-bridge,
     # sms-alerts, channel_sms and the five webhook channels), all removed 2026-11-25.
-    assert sum(record.kind == "plugin" for record in records.values()) == 43  # + room-peers (H658)
+    assert sum(record.kind == "plugin" for record in records.values()) == 42  # + room-peers (H658), - osint_enrich (F25)
     # H086 browser broker and H214/H238/H590 pets add construction-status probes.
     assert sum(record.kind == "component" for record in records.values()) == 26
-    assert len(cases) == len(records) == 81 - len(optional_sources) == 74
+    assert len(cases) == len(records) == 80 - len(optional_sources) == 73
     assert results["component:browser_broker"] is True
     assert results["component:pets"] is True
     assert results["plugin:a2a"] is True

@@ -116,7 +116,6 @@ RULES = [
     ("/api/trust/status", "topbar"),
     ("/api/auth/", "topbar"),  # H509 owner browser sign-in screen + corner sign-out (owner-sign-in.tsx)
     # memory & knowledge
-    ("/api/osint/", "knowledge"),  # P2 OSINT pack — the Knowledge/"Vision · OSINT" surface (modes4)
     ("/api/kg/", "memory"),
     ("/api/memory/", "memory"),
     ("/api/memory", "memory"),  # H422 the curated memory's status: the Long-Term Memory panel and `nerva memory`

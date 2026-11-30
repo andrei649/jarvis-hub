@@ -2709,46 +2709,6 @@ export interface paths {
         patch: operations["note_docs_update_block_api_notes_blocks__block_id__patch"];
         trace?: never;
     };
-    "/api/osint/correlate": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Osint Correlate
-         * @description Correlate provided evidence into the governed evidence-drawer (findings + taint).
-         */
-        post: operations["osint_correlate_api_osint_correlate_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/osint/brief": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Osint Brief
-         * @description The compact top-N world brief over provided evidence (headline + top findings).
-         */
-        post: operations["osint_brief_api_osint_brief_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/market/watchlist": {
         parameters: {
             query?: never;
@@ -18227,16 +18187,6 @@ export interface components {
              */
             request_id: string;
         };
-        /** CorrelateBody */
-        CorrelateBody: {
-            /** Evidence */
-            evidence?: components["schemas"]["EvidenceItem"][];
-            /**
-             * Top
-             * @default 8
-             */
-            top: number;
-        };
         /** CreateBoardBody */
         CreateBoardBody: {
             /** Slug */
@@ -18662,33 +18612,6 @@ export interface components {
             title: string;
             /** Body */
             body?: string | null;
-        };
-        /** EvidenceItem */
-        EvidenceItem: {
-            /**
-             * Source
-             * @default
-             */
-            source: string;
-            /** Kind */
-            kind: string;
-            /** Value */
-            value: string;
-            /**
-             * Observed At
-             * @default
-             */
-            observed_at: string;
-            /**
-             * Detail
-             * @default
-             */
-            detail: string;
-            /**
-             * Url
-             * @default
-             */
-            url: string;
         };
         /** ExportBoardBody */
         ExportBoardBody: {
@@ -26086,72 +26009,6 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["_BlockPatch"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    osint_correlate_api_osint_correlate_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CorrelateBody"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    osint_brief_api_osint_brief_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CorrelateBody"];
             };
         };
         responses: {

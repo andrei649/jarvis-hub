@@ -1,10 +1,9 @@
 """Hermes absorption 5a — the coordinator wires web_search / web_extract / search_memory
-onto the live ToolRPC registry, declares osint_enrich untrusted, and the research task
-kind reaches the web search plugin instead of being a permanent noop.
+onto the live ToolRPC registry and the research task kind reaches the web search plugin
+instead of being a permanent noop.
 
 Every test here fails on the checkout before the wiring: the three tools were not on
-the registry, osint_enrich rows were trusted, and ``_research`` tested for a ``handle``
-attribute the plugin never had.
+the registry, and ``_research`` tested for a ``handle`` attribute the plugin never had.
 """
 import os
 import sys
@@ -107,15 +106,6 @@ def test_live_registry_offers_web_and_memory_tools_to_the_owner_and_never_to_an_
     # A stranger on an inbound channel still sees only the guest allowlist: the two harmless
     # defaults and H315's checklist, which on a chat of its own is the stranger's own list.
     assert _offered(tools, "inbound", "guest") == ["echo", "time", "todo"]
-
-
-def test_osint_enrich_declares_untrusted_output(tmp_path, monkeypatch):
-    monkeypatch.setenv("JARVIS_FILE_TOOLS", "1")
-    monkeypatch.setenv("JARVIS_FILE_ROOTS", str(tmp_path))
-    by_name = {t["name"]: t for t in _live_registry(str(tmp_path))}
-    row = by_name["osint_enrich"]
-    assert row["gated"] is True
-    assert row["untrusted_output"] is True
 
 
 # ── the research task ────────────────────────────────────────────────────────

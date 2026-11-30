@@ -15,7 +15,6 @@ CATALOG = MappingProxyType({
     'skills': ('skills_list', 'skill_view', 'skill_propose'),
     'planning': ('desktop_plan', 'operator_plan'),
     'desktop': ('desktop_run',),
-    'osint': ('osint_enrich',),
     'image': ('image_generate',),
     'voice': ('speak',),
     'notes': ('memory',),

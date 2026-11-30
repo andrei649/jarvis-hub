@@ -352,7 +352,7 @@ job's configuration and its last attempts.
   desktop control — are offered only when `llm.internal_actuation` is on. The `memory`
   tool is never offered (only your own turns write memory). A job's toolsets come from a
   fixed catalog — `basic`, `files`, `terminal`, `video`, `web`, `recall`, `code`, `skills`,
-  `planning`, `desktop`, `osint`, `image`, `voice`, `notes`, `checklist`, `canvas`,
+  `planning`, `desktop`, `image`, `voice`, `notes`, `checklist`, `canvas`,
   `cronjob` — and only narrow what the posture allows, never widen it (`notes` holds the
   `memory` tool, which a job still does not get). The owner can also switch groups off for
   every job (`agents.disabled_toolsets`) or set the default list (`llm.platform_toolsets`).

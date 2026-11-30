@@ -1,7 +1,6 @@
 // @ts-nocheck
 /* MARKETPLACE ADMIN panel — POST /api/skills/marketplace/{publish,install-zip,uninstall}
-   (all admin tier) over the user-tier GET /skills read. fetch is mocked, like
-   src/panels/osint.test.tsx.
+   (all admin tier) over the user-tier GET /skills read. fetch is mocked per URL.
 
    The four traps this file exists to pin:
      · GET /skills is an OBJECT MAP — arr() yields [] for it, so a regression there paints

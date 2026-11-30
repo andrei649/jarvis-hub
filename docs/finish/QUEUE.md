@@ -313,8 +313,8 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F25 · eliminarea pachetului OSINT
 - item: decizie:2026-11-29
-- stare: urmeaza
-- ramura: claude/remove-osint
+- stare: in-review
+- ramura: feat/f25-remove-osint
 - cai: agents/core/osint/, agents/core/routers/osint.py, agents/core/plugins/osint_enrich.py, frontend/src/panels/osint.tsx, tests/test_osint_*.py, agents/core/autonomy_coordinator.py, agents/core/plugin_gate.py, agents/core/plugin_manager.py, agents/core/job_toolsets.py, agents/core/reality_harness.py, agents/core/env_config.py, agents/web/v2 (regenerat cu `npm run build`), project-status.json
 - dovada: `python -m pytest tests -q -p no:cacheprovider -k "plugin_gate or plugin_manager or job_toolsets or reality_harness or env_config or route_parity or openapi"`
 - dovada: `python scripts/status_sync.py --check --reuse-test-counts`
