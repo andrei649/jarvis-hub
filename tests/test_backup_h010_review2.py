@@ -19,6 +19,7 @@ Each test pins one finding from the second adversarial review:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import os
@@ -127,10 +128,8 @@ def _tree_pids(proc: subprocess.Popen) -> set[int]:
     import psutil
 
     pids = {proc.pid}
-    try:
+    with contextlib.suppress(psutil.Error):
         pids.update(c.pid for c in psutil.Process(proc.pid).children(recursive=True))
-    except psutil.Error:
-        pass
     return pids
 
 
