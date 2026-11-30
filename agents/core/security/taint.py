@@ -44,6 +44,38 @@ def mark_if_untrusted(metadata: dict | None, source: str | None) -> dict:
     return mark(meta, source) if is_untrusted_source(source) else meta
 
 
+class TaintedStr(str):
+    """A ``str`` carrying dataflow taint provenance across scope resets (SEC-B5).
+
+    Behaves identically to ``str`` for equality, formatting, and JSON serialization, while
+    preserving ``.tainted`` and ``.taint_source`` for callers inspecting returned text
+    after ``Orchestrator.process_detailed`` restores the entry ``action_origin``.
+    """
+
+    tainted: bool = True
+    taint_source: str = TAINTED_RECALL_ORIGIN
+
+    def __new__(cls, value: str, source: str = TAINTED_RECALL_ORIGIN):
+        inst = super().__new__(cls, value)
+        inst.tainted = True
+        inst.taint_source = source or TAINTED_RECALL_ORIGIN
+        return inst
+
+
+class TaintedDict(dict):
+    """A ``dict`` carrying dataflow taint provenance without mutating caller schema keys."""
+
+    tainted: bool = True
+    taint_source: str = TAINTED_RECALL_ORIGIN
+
+    def __init__(self, mapping=(), *, source: str = TAINTED_RECALL_ORIGIN):
+        super().__init__(mapping)
+        self.tainted = True
+        self.taint_source = source or TAINTED_RECALL_ORIGIN
+
+
 def is_tainted(obj) -> bool:
-    """True if *obj* (a metadata/payload dict) carries the taint flag."""
-    return bool(isinstance(obj, dict) and obj.get(TAINT_KEY))
+    """True if *obj* (a metadata/payload dict or TaintedStr/TaintedDict) carries the taint flag."""
+    if isinstance(obj, dict):
+        return bool(getattr(obj, "tainted", False) or obj.get(TAINT_KEY))
+    return bool(getattr(obj, "tainted", False))

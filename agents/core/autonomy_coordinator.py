@@ -2209,7 +2209,7 @@ class AutonomyCoordinator:
         async def _llm(task):
             prompt = (task.payload or {}).get("prompt") or task.title
             out = await self._orch.process(prompt, channel="autonomy")
-            return {"status": "ok", "kind": task.kind, "output": out}
+            return _mark_task_output({"status": "ok", "kind": task.kind, "output": out}, out)
 
         # K3 + H288: a finite per-task wall-time budget out of the box (JARVIS_TASK_MAX_SECONDS
         # > 0 overrides the validated autonomy.task_max_seconds setting; never unbounded).
@@ -2876,6 +2876,24 @@ def make_subagent_runner(orch):
                 error = None if (text or "").strip() else "empty reply"
         if error is not None:
             raise SubAgentProviderError(error, failures=list(failures))
-        return {"output": text, "session_id": session_id}
+        return _propagate_subagent_taint({"output": text, "session_id": session_id}, text)
 
     return _subagent_runner
+
+
+def _mark_task_output(payload: dict, out: object) -> dict:
+    from .security.taint import TAINTED_RECALL_ORIGIN, is_tainted, mark
+
+    if is_tainted(out):
+        return mark(payload, getattr(out, "taint_source", TAINTED_RECALL_ORIGIN))
+    return payload
+
+
+def _propagate_subagent_taint(payload: dict, out: object) -> dict:
+    from .security.recall_taint import mark_turn_recall_tainted
+    from .security.taint import TAINTED_RECALL_ORIGIN, TaintedDict, is_tainted
+
+    if is_tainted(out):
+        mark_turn_recall_tainted()
+        return TaintedDict(payload, source=getattr(out, "taint_source", TAINTED_RECALL_ORIGIN))
+    return payload

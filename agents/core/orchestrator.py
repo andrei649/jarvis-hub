@@ -2058,7 +2058,14 @@ class Orchestrator:
         from .paths import data_path
 
         async def _reflect_llm(prompt: str) -> str:
-            return await self.process(prompt, agent="jarvis", channel="reflection")
+            from .security.taint import is_tainted as _is_tainted
+
+            ans = await self.process(prompt, agent="jarvis", channel="reflection")
+            if _is_tainted(ans):
+                logger.warning("reflection skipped untrusted-derived output (source=%s)",
+                               getattr(ans, "taint_source", "recall:untrusted"))
+                return ""
+            return ans
 
         def _reflection_living_memory():
             cog = getattr(self, "cognition", None)
@@ -3405,9 +3412,11 @@ class Orchestrator:
         # H586: the completion reads this session's history too, so an image reading in it
         # taints this call's action origin; scoped here, it never leaks to the caller.
         origin_token = bind_action_origin(current_action_origin())
+        inner_origin = current_action_origin()
         try:
             await Orchestrator._guard_media_history(self, getattr(self, "session_id", None) or "default")
             responses = await self._call_agents_parallel([agent_id], prompt, {}, {})
+            inner_origin = current_action_origin()
         except CompactionClockRefused:
             return CONTEXT_REFUSED_REPLY, CONTEXT_REFUSED_REPLY
         except DataHandlingRefused as exc:
@@ -3438,6 +3447,10 @@ class Orchestrator:
         if is_failed_turn_reply(agent_id, resp) or resp in (NO_MODEL_REPLY, TURN_BUSY_REPLY, CONTEXT_REFUSED_REPLY,
                     CONTINUATION_REFUSED_REPLY) or is_backend_failure_reply(resp):
             return resp, resp
+        from .security.taint import TaintedStr, is_untrusted_source
+
+        if is_untrusted_source(inner_origin):
+            return TaintedStr(resp, source=inner_origin), None
         return resp, None
 
     # BUG-5, again, and this time it costs money. `_last_models`, `_last_routes`,
