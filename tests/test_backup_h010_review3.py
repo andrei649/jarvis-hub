@@ -481,6 +481,18 @@ def _patched_supervisor(tmp_path: Path, child: Path) -> Path:
     return script
 
 
+def _kill_proc(proc: subprocess.Popen, timeout: float = 30.0) -> None:
+    if proc.poll() is None:
+        if os.name == "nt":
+            subprocess.run(  # nosec B603, B607
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        else:
+            proc.send_signal(signal.SIGTERM)
+    proc.wait(timeout=timeout)
+
+
 def test_a_restore_yield_that_ran_nothing_still_backs_off(tmp_path):
     """A child exiting 75 at once (it never ran an orchestrator) cannot make the loop spin."""
     count = tmp_path / "count"
@@ -492,8 +504,7 @@ def test_a_restore_yield_that_ran_nothing_still_backs_off(tmp_path):
         time.sleep(3.0)
         assert int(count.read_text()) <= 2               # 2 s, then 4 s between spawns
     finally:
-        sup.send_signal(signal.SIGTERM)
-        sup.wait(timeout=30)
+        _kill_proc(sup)
     assert not [e for e in _events(log) if e.get("restore_yield")]
 
 
@@ -513,8 +524,7 @@ def test_the_supervisor_respawns_a_restore_yield_at_once(tmp_path):
         _wait_for(lambda: count.exists() and count.read_text() == "5", timeout=15.0,
                   what="five spawns")                # a 3 s backoff would need 3+6+12+24 s
     finally:
-        sup.send_signal(signal.SIGTERM)
-        sup.wait(timeout=30)
+        _kill_proc(sup)
     yields = [e for e in _events(log) if e.get("supervisor_event") == "child_exited"
               and e.get("exit_code") == coordinator.RESTORE_YIELD_EXIT]
     assert len(yields) == 4 and all(e.get("restore_yield") is True for e in yields)
@@ -546,8 +556,7 @@ def test_the_runtime_yields_to_a_fresh_stage_but_resumes_after_the_grace(root, m
         journal.write_text(json.dumps({"phase": "checking", "pid": helper.pid}), encoding="utf-8")
         assert bk.runtime_should_yield(root) is True
     finally:
-        helper.kill()
-        helper.wait()
+        _kill_proc(helper, timeout=5)
         journal.unlink()
 
 
@@ -628,5 +637,4 @@ def test_a_live_runtime_still_holds_the_root_when_proc_is_unavailable(root, monk
         assert bk.runtime_running_elsewhere(root) is True
         assert bk.wait_for_runtime_yield(root, timeout=0) is False
     finally:
-        child.terminate()
-        child.wait(timeout=5)
+        _kill_proc(child, timeout=5)
