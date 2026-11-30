@@ -74,7 +74,9 @@ def test_every_format_uploads_extracts_and_indexes(env, filename, build, mime, p
     assert body["publish_pending"] is False
     stored = documents.file_path(body["id"])
     assert stored.read_bytes() == data and stored.name == f"{body['id']}.bin"
-    assert (stored.stat().st_mode & 0o777) == 0o600
+    from tests.private_file_permissions import assert_private_file
+
+    assert_private_file(stored)
     assert sorted(os.listdir(stored.parent)) == [stored.name]  # no temp file, no user name
     count = conn.execute("SELECT COUNT(*) FROM chunks WHERE document_id = ?", (body["id"],))
     assert count.fetchone()[0] == body["chunk_count"]

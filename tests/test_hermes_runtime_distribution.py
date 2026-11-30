@@ -190,5 +190,7 @@ def test_cli_descriptor_is_private_and_names_fixed_layout(tmp_path) -> None:
     assert content["source"] == str(tmp_path / "source")
     assert content["home"] == str(tmp_path / "home")
     assert content["python"] == str(tmp_path / "home/python")
+    from tests.private_file_permissions import assert_private_file
+
     assert content["source_sha256"] == distribution.load_pin()["source_sha256"]
-    assert descriptor.stat().st_mode & 0o777 == 0o600
+    assert_private_file(descriptor)

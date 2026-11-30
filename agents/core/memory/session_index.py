@@ -269,6 +269,11 @@ def _record_pending(root: Path, stems: list[str]) -> None:
             os.write(fd, "".join(f"{stem}\n" for stem in stems).encode("ascii"))
         finally:
             os.close(fd)
+        if os.name == "nt":
+            from agents.core.persistence.private_file import harden_private_file
+
+            with contextlib.suppress(OSError):
+                harden_private_file(pending_path(root))
     except OSError as exc:
         logger.warning("session index: could not record a pending removal: %s", exc)
 

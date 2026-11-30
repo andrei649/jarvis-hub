@@ -264,6 +264,11 @@ def load_history(path: Path, limit: int = HISTORY_LIMIT) -> list[str]:
                 if os.fstat(handle.fileno()).st_mode & 0o077 and hasattr(os, "fchmod"):
                     os.fchmod(handle.fileno(), 0o600)
             raw = handle.read()
+        if os.name == "nt":
+            from agents.core.persistence.private_file import harden_private_file
+
+            with contextlib.suppress(OSError):
+                harden_private_file(path)
     except (OSError, UnicodeDecodeError):
         return []
     entries: list[str] = []
@@ -292,6 +297,10 @@ def append_history(path: Path, entry: str, limit: int = HISTORY_LIMIT) -> bool:
             if hasattr(os, "fchmod"):
                 os.fchmod(handle.fileno(), 0o600)
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        if os.name == "nt":
+            from agents.core.persistence.private_file import harden_private_file
+
+            harden_private_file(path)
         entries = load_history(path, limit=limit * 2)
         if len(entries) > limit:
             import secrets
@@ -301,6 +310,10 @@ def append_history(path: Path, entry: str, limit: int = HISTORY_LIMIT) -> bool:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
                     handle.writelines(json.dumps(e, ensure_ascii=False) + "\n" for e in entries[-limit:])
+                if os.name == "nt":
+                    from agents.core.persistence.private_file import harden_private_file
+
+                    harden_private_file(temp)
                 os.replace(temp, path)
             except OSError:
                 with contextlib.suppress(OSError):
@@ -328,6 +341,10 @@ def compose_in_editor(environ: Mapping[str, str], draft: str, *, err: Any,
             os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(draft)
+        if os.name == "nt":
+            from agents.core.persistence.private_file import harden_private_file
+
+            harden_private_file(temporary)
         try:
             status = (run or _run_editor)(argv, temporary)
         except OSError as exc:

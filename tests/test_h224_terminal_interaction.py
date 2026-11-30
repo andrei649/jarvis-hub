@@ -13,7 +13,6 @@ import asyncio
 import io
 import json
 import os
-import stat
 import sys
 import textwrap
 import time
@@ -26,6 +25,7 @@ from agents import web
 from agents.cli import repl as R
 from agents.cli.client import HubError
 from agents.cli.nerva import EXIT_USAGE, Context, build_parser, main
+from tests.private_file_permissions import assert_private_file, let_other_accounts_write
 
 # ── the Ctrl+C ladder ─────────────────────────────────────────────────────────
 
@@ -519,7 +519,7 @@ def test_history_file_is_owner_only_and_keeps_multiline_entries(tmp_path):
     path = tmp_path / "cli" / "chat_history.jsonl"
     assert R.append_history(path, "one")
     assert R.append_history(path, "two\nlines")
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert_private_file(path)
     assert R.load_history(path) == ["one", "two\nlines"]
 
 
@@ -533,8 +533,9 @@ def test_a_readable_history_file_is_repermissioned_and_bad_rows_skipped(tmp_path
     path = tmp_path / "h.jsonl"
     path.write_text('"ok"\nnot json\n42\n"also"\n', encoding="utf-8")
     os.chmod(path, 0o644)
+    let_other_accounts_write(path)
     assert R.load_history(path) == ["ok", "also"]
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert_private_file(path)
 
 
 def test_history_is_bounded(tmp_path):
@@ -632,14 +633,15 @@ def test_editor_gets_an_owner_only_temp_file_that_is_removed(tmp_path):
 
     def run(argv, path):
         seen["argv"], seen["path"] = argv, path
-        seen["mode"] = stat.S_IMODE(os.stat(path).st_mode)
+        assert_private_file(path)
+        seen["checked"] = True
         seen["before"] = Path(path).read_text(encoding="utf-8")
         Path(path).write_text("edited text\n", encoding="utf-8")
         return 0
 
     got = R.compose_in_editor({"EDITOR": "myeditor --wait"}, "draft", err=io.StringIO(), run=run)
     assert got == "edited text"
-    assert seen["argv"] == ["myeditor", "--wait"] and seen["mode"] == 0o600 and seen["before"] == "draft"
+    assert seen["argv"] == ["myeditor", "--wait"] and seen["checked"] and seen["before"] == "draft"
     assert not os.path.exists(seen["path"])
 
 
@@ -1030,5 +1032,5 @@ def test_real_terminal_keys(tmp_path):
     assert "press Ctrl+C again" in transcript
     assert "EXITED 0" in transcript
     history = tmp_path / "config" / "nerva" / "chat_history.jsonl"
-    assert stat.S_IMODE(history.stat().st_mode) == 0o600
+    assert_private_file(history)
     assert json.loads(history.read_text().splitlines()[0]) == "a\nb"

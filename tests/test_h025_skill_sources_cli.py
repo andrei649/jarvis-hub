@@ -11,7 +11,6 @@ import hashlib
 import io
 import json
 import os
-import stat
 import threading
 
 import pytest
@@ -20,6 +19,7 @@ from agents.cli import skill_sources as ss
 from agents.cli.client import HubError
 from agents.cli.nerva import EXIT_FAILED, EXIT_OK, EXIT_USAGE, Context, command_tree, main
 from agents.core.skills import hermes_catalog
+from tests.private_file_permissions import assert_private_file
 
 COMMIT = "a" * 40
 OTHER = "b" * 40
@@ -179,7 +179,7 @@ def test_export_writes_a_private_file(tmp_path):
     code, out, err, _ = run_cli(["snapshot", "export", str(target)],
                                 FakeHub(taps=[*BUILTINS, TAP_ROW], imported=IMPORTED))
     assert code == EXIT_OK and err == "", err
-    assert stat.S_IMODE(os.stat(target).st_mode) == 0o600
+    assert_private_file(target)
     assert json.loads(target.read_text())["format"] == ss.SNAPSHOT_FORMAT
     assert "3 skill(s), 1 tap(s)" in out and "not exported: mine" in out
 

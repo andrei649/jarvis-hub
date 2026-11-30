@@ -41,9 +41,20 @@ def _windows_native():
     advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = (
         w.LPCWSTR, w.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(w.DWORD))
     advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = w.BOOL
+    advapi.GetSecurityDescriptorOwner.argtypes = (
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(w.BOOL))
+    advapi.GetSecurityDescriptorOwner.restype = w.BOOL
+    advapi.GetSecurityDescriptorDacl.argtypes = (
+        ctypes.c_void_p, ctypes.POINTER(w.BOOL), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(w.BOOL))
+    advapi.GetSecurityDescriptorDacl.restype = w.BOOL
+    advapi.SetSecurityInfo.argtypes = (
+        w.HANDLE, w.DWORD, w.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+    advapi.SetSecurityInfo.restype = w.DWORD
     kernel.CreateFileW.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD,
                                     ctypes.POINTER(SecurityAttributes), w.DWORD, w.DWORD, w.HANDLE)
     kernel.CreateFileW.restype = w.HANDLE
+    kernel.GetFileType.argtypes = (w.HANDLE,)
+    kernel.GetFileType.restype = w.DWORD
     kernel.CloseHandle.argtypes = (w.HANDLE,)
     kernel.CloseHandle.restype = w.BOOL
     kernel.LocalFree.argtypes = (ctypes.c_void_p,)
@@ -118,6 +129,61 @@ def private_staging_path(target: Path) -> Iterator[Path]:
         yield stage
     finally:
         stage.unlink(missing_ok=True)
+
+
+def harden_private_file(target: Path | str) -> None:
+    """Narrow an existing regular file to owner-only (0600 on POSIX; protected owner DACL on Windows)."""
+    path = Path(target)
+    if os.name != "nt":
+        os.chmod(path, 0o600)
+        return
+    import ctypes
+    from ctypes import wintypes as w
+
+    info = os.lstat(path)
+    if getattr(info, "st_file_attributes", 0) & 0x410:  # REPARSE_POINT (0x400) | DIRECTORY (0x10)
+        raise OSError("refusing to harden non-regular file")
+    api, advapi, kernel, _ = _windows_native()
+    invalid = ctypes.c_void_p(-1).value
+    # Share read/write/delete (0x7) so open SQLite DB/WAL/SHM handles can be hardened in place.
+    with_owner = True
+    handle = kernel.CreateFileW(str(path), 0x000E0000, 0x7, None, 3, 0x00200000, None)
+    if handle == invalid:
+        with_owner = False
+        handle = kernel.CreateFileW(str(path), 0x00060000, 0x7, None, 3, 0x00200000, None)
+        if handle == invalid:
+            raise ctypes.WinError(ctypes.get_last_error())
+    descriptor = ctypes.c_void_p()
+    try:
+        if kernel.GetFileType(handle) != 1:
+            raise OSError("refusing to harden non-disk handle")
+        sid = api._current_sid()
+        sddl = f"O:{sid}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})"
+        if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl, 1, ctypes.byref(descriptor), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        present, defaulted = w.BOOL(), w.BOOL()
+        dacl = ctypes.c_void_p()
+        owner_psid = ctypes.c_void_p()
+        owner_defaulted = w.BOOL()
+        if not advapi.GetSecurityDescriptorDacl(
+                descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)) or not present.value:
+            raise ctypes.WinError(ctypes.get_last_error() or 1336)
+        sec_info = 0x80000004  # DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
+        if with_owner and advapi.GetSecurityDescriptorOwner(
+                descriptor, ctypes.byref(owner_psid), ctypes.byref(owner_defaulted)) and owner_psid.value:
+            err = advapi.SetSecurityInfo(handle, 1, sec_info | 0x1, owner_psid, None, dacl, None)
+            if err != 0:
+                err = advapi.SetSecurityInfo(handle, 1, sec_info, None, None, dacl, None)
+        else:
+            err = advapi.SetSecurityInfo(handle, 1, sec_info, None, None, dacl, None)
+        if err != 0:
+            raise ctypes.WinError(err)
+        _verify_windows_acl(api.acl_info(handle))
+    finally:
+        if descriptor.value:
+            kernel.LocalFree(descriptor)
+        kernel.CloseHandle(handle)
 
 
 def atomic_private_write(target: Path, write, *, exclusive: bool = False) -> None:

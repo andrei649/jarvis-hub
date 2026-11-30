@@ -10,13 +10,20 @@ def assert_private_file(path: str | Path) -> None:
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
         return
 
-    from agents.core.checkpoint_windows_fs import WindowsHistoryFs
+    import ctypes
 
-    fs = WindowsHistoryFs()
-    with fs.open_root(str(path.parent.resolve())) as parent, fs.open_child(
-        parent, path.name, directory=False
-    ) as file:
-        owner, current, protected, aces = fs.api.acl_info(file.raw)
+    from agents.core.persistence.private_file import _windows_native
+
+    info = os.lstat(path)
+    assert (getattr(info, "st_file_attributes", 0) & 0x410) == 0, f"{path} is not a regular file"
+    api, _, kernel, _ = _windows_native()
+    handle = kernel.CreateFileW(str(path), 0x00020000, 0x7, None, 3, 0x00200000, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        owner, current, protected, aces = api.acl_info(handle)
+    finally:
+        kernel.CloseHandle(handle)
     # OWNER RIGHTS is scoped to the checked owner. SYSTEM and Administrators are trusted on Windows.
     owner_sids = {current, "S-1-3-4"}
     trusted = owner_sids | {"S-1-5-18", "S-1-5-32-544"}

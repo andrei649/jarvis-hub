@@ -212,6 +212,9 @@ def _write_backup(record: dict, target: Path) -> Path:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
+        from agents.core.persistence.private_file import harden_private_file
+
+        harden_private_file(tmp)
         os.replace(tmp, target)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)

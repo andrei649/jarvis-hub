@@ -44,7 +44,9 @@ def _write_descriptor(root: Path, source: Path, home: Path, python: Path) -> Pat
             output.write("\n")
             output.flush()
             os.fsync(output.fileno())
-        os.chmod(temporary, 0o600)
+        from agents.core.persistence.private_file import harden_private_file
+
+        harden_private_file(temporary)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):

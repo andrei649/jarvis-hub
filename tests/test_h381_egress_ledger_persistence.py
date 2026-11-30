@@ -154,8 +154,10 @@ def test_the_ledger_file_is_owner_only_and_never_holds_the_prompt(data_root):
     ledger = data_root / "egress_ledger.db"
     assert ledger.is_file()
     files = [p for p in data_root.iterdir() if p.name.startswith("egress_ledger.db")]
+    from tests.private_file_permissions import assert_private_file
+
     for path in files:
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600, f"{path.name} is not owner-only"
+        assert_private_file(path)
         assert SECRET.encode() not in path.read_bytes(), f"{path.name} holds prompt content"
     blob = b"".join(p.read_bytes() for p in files)
     assert b"api.anthropic.com" in blob          # the destination is the proof
@@ -254,7 +256,10 @@ def test_a_directory_at_the_ledger_path_keeps_its_mode_and_contents_reachable(tm
     monitor.record("kanban.network", "example.com", "GET", allowed=True, local=False)
     assert monitor.flush(10)
 
-    assert stat.S_IMODE(home.stat().st_mode) == 0o755
+    if os.name != "nt":
+        assert stat.S_IMODE(home.stat().st_mode) == 0o755
+    else:
+        assert home.is_dir()
     sqlite3.connect(inner).close()                       # still reachable
     snap = monitor.snapshot()
     assert snap["plugins"]["kanban.network"]["total"] == 1
@@ -262,27 +267,36 @@ def test_a_directory_at_the_ledger_path_keeps_its_mode_and_contents_reachable(tm
 
 
 def test_ensure_private_narrows_regular_files_only(tmp_path):
-    from agents.core.memory.private_db import PRIVATE_MODE, ensure_private
+    from agents.core.memory.private_db import ensure_private
+    from tests.private_file_permissions import assert_private_file, let_other_accounts_write
 
     directory = tmp_path / "a-directory"
     directory.mkdir(mode=0o755)
     directory.chmod(0o755)
     ensure_private(directory)
-    assert stat.S_IMODE(directory.stat().st_mode) == 0o755
+    if os.name != "nt":
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o755
+    else:
+        assert directory.is_dir()
 
     loose = tmp_path / "loose.db"
     loose.write_bytes(b"")
     loose.chmod(0o644)
+    let_other_accounts_write(loose)
     sidecar_dir = tmp_path / "loose.db-wal"
     sidecar_dir.mkdir(mode=0o755)
     sidecar_dir.chmod(0o755)
     ensure_private(loose)
-    assert stat.S_IMODE(loose.stat().st_mode) == PRIVATE_MODE
-    assert stat.S_IMODE(sidecar_dir.stat().st_mode) == 0o755
+    assert_private_file(loose)
+    if os.name != "nt":
+        assert stat.S_IMODE(sidecar_dir.stat().st_mode) == 0o755
+    else:
+        assert sidecar_dir.is_dir()
 
     fresh = tmp_path / "fresh.db"
     ensure_private(fresh)
-    assert fresh.is_file() and stat.S_IMODE(fresh.stat().st_mode) == PRIVATE_MODE
+    assert fresh.is_file()
+    assert_private_file(fresh)
 
 
 def test_a_failed_write_is_kept_as_unsaved_beside_persisted_rows(tmp_path):

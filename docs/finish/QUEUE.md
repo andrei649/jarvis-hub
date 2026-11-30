@@ -202,9 +202,9 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F14 · banda Windows: mode-bits (26 teste, reparație)
 - item: 9
-- stare: urmeaza
-- ramura: claude/win-mode-bits
-- cai: testele clasei, codul indicat de triaj; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- stare: in-review
+- ramura: feat/f14-win-mode-bits
+- cai: agents/core/persistence/private_file.py, agents/core/memory/private_db.py, agents/core/memory/store.py, agents/core/memory/session_index.py, agents/core/workspace/documents.py, agents/cli/repl.py, agents/cli/skill_sources.py, agents/core/extensions/activation_hints.py, agents/core/session_archive.py, scripts/hermes_runtime.py, tests/private_file_permissions.py, tests/test_workspace_documents_api.py, tests/test_session_index_erasure.py, tests/test_h224_terminal_interaction.py, tests/test_h381_egress_ledger_persistence.py, tests/test_hermes_import.py, tests/test_h025_skill_sources_cli.py, tests/test_h079_activation_hints.py, tests/test_h218_archived_chats.py, tests/test_h658_remote_members.py, tests/test_hermes_runtime_distribution.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_workspace_documents_api.py tests/test_session_index_erasure.py tests/test_h224_terminal_interaction.py tests/test_h381_egress_ledger_persistence.py tests/test_hermes_import.py tests/test_h025_skill_sources_cli.py tests/test_h079_activation_hints.py tests/test_h218_archived_chats.py tests/test_h658_remote_members.py tests/test_hermes_adopt_lane.py tests/test_hermes_runtime_distribution.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
 - rollback: revert la PR-ul feliei
