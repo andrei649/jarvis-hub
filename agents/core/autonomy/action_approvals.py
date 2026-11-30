@@ -243,7 +243,7 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
                    if item.get('status') == 'pending'
                    and (metadata := self._group_metadata(item)) is not None
                    and metadata['id'] == group_id]
-        members.sort(key=lambda item: (item['created_at'], item['id']))
+        members.sort(key=lambda item: item['created_at'])
         if members:
             first = members[0]['_grouping']
             if any(any(item['_grouping'][key] != first[key]

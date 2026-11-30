@@ -42,7 +42,7 @@ def _file_identity(path: str) -> dict:
     stat = resolved.stat()
     if not resolved.is_file():
         raise ValueError('configured identity is not a file')
-    return {'path': str(resolved), 'device': stat.st_dev, 'inode': stat.st_ino,
+    return {'path': str(resolved), 'device': str(stat.st_dev), 'inode': str(stat.st_ino),
             'size': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
 
 
