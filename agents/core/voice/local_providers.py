@@ -205,16 +205,82 @@ def safe_lang(lang: Any, default: str = "en") -> str:
 
 # ── the private run directory ────────────────────────────────────────────────────────
 
+def _harden_windows_dir(path: Path) -> bool:
+    """Restrict *path* on Windows to current user, SYSTEM, and Administrators."""
+    import ctypes
+    from ctypes import wintypes as w
+
+    from agents.core.persistence.private_file import _windows_native
+
+    api, advapi, kernel, _ = _windows_native()
+    descriptor = ctypes.c_void_p()
+    sid = api._current_sid()
+    sddl = f"O:{sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})"
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl, 1, ctypes.byref(descriptor), None
+    ):
+        return False
+    handle = kernel.CreateFileW(
+        str(path), 0x80 | 0x20000 | 0x40000, 0x7, None, 3, 0x00200000 | 0x02000000, None
+    )
+    if handle == ctypes.c_void_p(-1).value:
+        kernel.LocalFree(descriptor)
+        return False
+    try:
+        stamp = api.stamp(handle)
+        if not stamp.is_directory or stamp.reparse_tag or (stamp.attributes & 0x400):
+            return False
+        advapi.GetSecurityDescriptorDacl.argtypes = (
+            ctypes.c_void_p,
+            ctypes.POINTER(w.BOOL),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(w.BOOL),
+        )
+        advapi.GetSecurityDescriptorDacl.restype = w.BOOL
+        advapi.SetSecurityInfo.argtypes = (
+            w.HANDLE,
+            ctypes.c_int,
+            w.DWORD,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        )
+        advapi.SetSecurityInfo.restype = w.DWORD
+        present, defaulted, dacl = w.BOOL(), w.BOOL(), ctypes.c_void_p()
+        if not advapi.GetSecurityDescriptorDacl(
+            descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
+        ) or not present.value:
+            return False
+        return advapi.SetSecurityInfo(handle, 1, 0x4 | 0x80000000, None, None, dacl, None) == 0
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        kernel.CloseHandle(handle)
+        kernel.LocalFree(descriptor)
+
+
+def _is_reparse(info: os.stat_result) -> bool:
+    return bool(
+        stat.S_ISLNK(info.st_mode)
+        or (getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+    )
+
+
 def _safe_temp_root(temp_dir: Path) -> Path | None:
     """*temp_dir* when it is a real directory this process owns (made 0700), else None."""
     try:
         temp_dir.mkdir(parents=True, exist_ok=True)
         info = os.lstat(temp_dir)
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        if _is_reparse(info) or not stat.S_ISDIR(info.st_mode):
             return None
         if hasattr(os, "getuid") and info.st_uid != os.getuid():
             return None
-        os.chmod(temp_dir, 0o700)  # nosec B103  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+        if os.name == "nt":
+            if not _harden_windows_dir(temp_dir):
+                return None
+        else:
+            os.chmod(temp_dir, 0o700)  # nosec B103  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
         return temp_dir
     except OSError:
         return None
@@ -230,6 +296,10 @@ async def private_workdir(temp_dir: Path):
         yield None
         return
     workdir = Path(tempfile.mkdtemp(dir=root, prefix="run-"))
+    if os.name == "nt" and not _harden_windows_dir(workdir):
+        shutil.rmtree(workdir, ignore_errors=True)
+        yield None
+        return
     try:
         yield workdir
     finally:
@@ -238,6 +308,19 @@ async def private_workdir(temp_dir: Path):
 
 def _write_private(path: Path, data: bytes) -> None:
     """A new file with mode 0600 (never an existing one, never through a link)."""
+    if os.name == "nt":
+        from agents.core.persistence.private_file import (
+            _close_windows_handle,
+            _create_windows_private,
+        )
+
+        handle = _create_windows_private(Path(path))
+        try:
+            with open(path, "wb") as fh:
+                fh.write(data)
+        finally:
+            _close_windows_handle(handle)
+        return
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, 0o600)
     with os.fdopen(fd, "wb") as fh:
@@ -294,6 +377,17 @@ async def _kill(proc: Any) -> None:
         with contextlib.suppress(TimeoutError, OSError):
             await asyncio.wait_for(proc.wait(), timeout=KILL_GRACE_S)
         _signal_group(proc, signal.SIGKILL)
+    elif os.name == "nt" and getattr(proc, "pid", None):
+        sys32 = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "taskkill.exe"
+        taskkill = shutil.which("taskkill") or (str(sys32) if sys32.is_file() else None)
+        if taskkill:
+            with contextlib.suppress(Exception):
+                killer = await asyncio.create_subprocess_exec(
+                    taskkill, "/F", "/T", "/PID", str(int(proc.pid)),
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                await asyncio.wait_for(killer.wait(), timeout=3)
     with contextlib.suppress(ProcessLookupError, OSError):
         proc.kill()
     with contextlib.suppress(TimeoutError, OSError):
@@ -420,7 +514,7 @@ def claim_output(path: Path, workdir: Path, temp_dir: Path, kind: str) -> tuple[
         info = os.lstat(path)
     except OSError:
         return None, "no_output"
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+    if _is_reparse(info) or not stat.S_ISREG(info.st_mode):
         return None, "not_a_regular_file"
     if info.st_size <= 0:
         return None, "empty_output"
