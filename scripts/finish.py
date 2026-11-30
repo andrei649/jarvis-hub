@@ -363,11 +363,25 @@ def changed_paths(base: str = "origin/main") -> list[str]:
     return sorted(set(found))
 
 
-def tests_for(paths: list[str], modules: dict[str, dict]) -> tuple[list[str], list[str]]:
-    """Test files the code graph ties to these paths, and the paths it knows nothing about.
+_MEGA_HUB_EXCLUSIONS = frozenset({
+    "agents/web.py",
+    "serve.py",
+    "agents/core/orchestrator.py",
+    "agents/core/app_state.py",
+    "agents/core/config.py",
+})
+
+
+def tests_for(
+    paths: list[str],
+    modules: dict[str, dict],
+    *,
+    depth: int = 2,
+) -> tuple[list[str], list[str]]:
+    """Test files the code graph ties to these paths (up to *depth* caller hops), and unknown paths.
 
     A changed test file is its own answer. A module answers with the tests that import it
-    directly; tests that reach it through another module are not in the graph.
+    directly, plus (when ``depth >= 2``) tests of non-hub caller modules that import it.
     """
     tests: set[str] = set()
     unknown: list[str] = []
@@ -378,9 +392,42 @@ def tests_for(paths: list[str], modules: dict[str, dict]) -> tuple[list[str], li
             tests.add(path)
         elif path in modules:
             tests.update(modules[path].get("tst", ()))
+            if depth >= 2:
+                visited = {path}
+                frontier = [path]
+                for hop in range(1, max(1, min(4, depth))):
+                    next_frontier: list[str] = []
+                    for mod_name in frontier:
+                        for caller in modules.get(mod_name, {}).get("by", ()):
+                            if caller in visited or caller not in modules or caller in _MEGA_HUB_EXCLUSIONS:
+                                continue
+                            visited.add(caller)
+                            c_info = modules[caller]
+                            tests.update(c_info.get("tst", ()))
+                            if hop + 1 < depth and len(c_info.get("by", ())) <= 40:
+                                next_frontier.append(caller)
+                    frontier = next_frontier
+                    if not frontier:
+                        break
         elif path.endswith(".py") and not path.startswith("tests/"):
             unknown.append(path)
     return sorted(tests), unknown
+
+
+def _fallback_tests_for_unknown(unknown: list[str], root: Path = ROOT) -> list[str]:
+    """Fast stem-match fallback when a brand-new module is not in docs/ai_graph.json yet."""
+    tests_dir = root / "tests"
+    if not unknown or not tests_dir.is_dir():
+        return []
+    found: set[str] = set()
+    stems = {Path(p).stem for p in unknown if Path(p).stem and Path(p).stem != "__init__"}
+    if not stems:
+        return []
+    for candidate in tests_dir.glob("test_*.py"):
+        cname = candidate.stem
+        if any(cname == f"test_{stem}" or cname.startswith(f"test_{stem}_") for stem in stems):
+            found.add(f"tests/{candidate.name}")
+    return sorted(found)
 
 
 def cmd_tests_for(args) -> int:
@@ -388,11 +435,23 @@ def cmd_tests_for(args) -> int:
         raise FinishError(f"{GRAPH.relative_to(ROOT).as_posix()} is missing; run `python scripts/ai_graph.py build`")
     modules = json.loads(GRAPH.read_text(encoding="utf-8"))["modules"]
     paths = args.paths or changed_paths(args.base)
-    tests, unknown = tests_for(paths, modules)
-    existing = [test for test in tests if (ROOT / test).is_file()]
+    depth = getattr(args, "depth", 2)
+    direct_only, _ = tests_for(paths, modules, depth=1)
+    tests, unknown = tests_for(paths, modules, depth=depth)
+    fallback = _fallback_tests_for_unknown(unknown, ROOT)
+    all_tests = sorted(set(tests) | set(fallback))
+    existing = [test for test in all_tests if (ROOT / test).is_file()]
     for path in unknown:
         print(f"# not in the graph (new file, or the graph is older than it): {path}", file=sys.stderr)
-    print("# direct importers only; a refusal reached through another module is not listed", file=sys.stderr)
+    transitive_added = len(set(tests) - set(direct_only))
+    if depth <= 1 or transitive_added == 0:
+        print("# direct importers only; a refusal reached through another module is not listed", file=sys.stderr)
+    else:
+        print(
+            f"# includes transitive caller tests up to depth={depth} "
+            f"({len(direct_only)} direct + {transitive_added} via callers)",
+            file=sys.stderr,
+        )
     if not existing:
         print("# no test file found for these paths", file=sys.stderr)
         return 0
@@ -480,6 +539,7 @@ def build_parser() -> argparse.ArgumentParser:
     tests = sub.add_parser("tests-for", help="tests the code graph ties to changed files")
     tests.add_argument("paths", nargs="*", help="repository paths (default: everything this branch changes)")
     tests.add_argument("--base", default="origin/main", help="branch to compare with")
+    tests.add_argument("--depth", type=int, default=2, help="caller hop depth in code graph (default: 2)")
     tests.add_argument("--run", action="store_true", help="run them instead of printing the command")
     tests.set_defaults(func=cmd_tests_for)
     lane = sub.add_parser("lane", help="triage a windows job log into root-cause classes")
