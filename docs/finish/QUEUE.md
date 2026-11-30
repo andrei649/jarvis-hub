@@ -232,9 +232,9 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F17 · banda Windows: gpg-missing (15 teste, triaj, apoi reparație)
 - item: 9
-- stare: urmeaza
-- ramura: claude/win-gpg-missing
-- cai: testele clasei, codul indicat de triaj; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- stare: in-review
+- ramura: feat/f17-win-gpg-missing
+- cai: agents/core/hub_update.py, agents/core/hub_update_apply.py, tests/test_h624_update_apply.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h624_update_apply.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
 - rollback: revert la PR-ul feliei

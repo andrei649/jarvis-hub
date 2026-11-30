@@ -415,8 +415,23 @@ def trust_status() -> dict:
     return view
 
 
+def gnupg_home_env(home: Path) -> str:
+    """Format ``GNUPGHOME`` for the active ``gpg`` binary (MSYS2 ``/c/...`` vs native path)."""
+    resolved = Path(home).resolve()
+    if os.name == "nt" and resolved.drive:
+        gpg_bin = shutil.which("gpg", path=hub_update._git_env().get("PATH")) or shutil.which("gpg")
+        if gpg_bin and (Path(gpg_bin).resolve().parent / "msys-2.0.dll").is_file():
+            return f"/{resolved.drive[0].lower()}{resolved.as_posix()[2:]}"
+    return str(resolved)
+
+
 def _gpg_env(home: Path) -> dict[str, str]:
-    return {"PATH": hub_update._git_env().get("PATH", os.defpath), "GNUPGHOME": str(home), "LC_ALL": "C"}
+    base = hub_update._git_env()
+    env = {"PATH": base.get("PATH", os.defpath), "GNUPGHOME": gnupg_home_env(home), "LC_ALL": "C"}
+    for key in ("SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR"):
+        if key in base:
+            env[key] = base[key]
+    return env
 
 
 def _gpg(home: Path, *args: str, data: str | None = None) -> tuple[int, str, str]:
@@ -555,7 +570,7 @@ def _verify_cfg(mode: str) -> tuple[tuple[str, ...], dict]:
         return (("gpg.ssh.program=ssh-keygen", f"gpg.ssh.allowedSignersFile={signers}",
                  f"gpg.program={_NO_PROGRAM}", f"gpg.x509.program={_NO_PROGRAM}"), {})
     return ((f"gpg.ssh.program={_NO_PROGRAM}", f"gpg.ssh.allowedSignersFile={signers}",
-             "gpg.program=gpg", f"gpg.x509.program={_NO_PROGRAM}"), {"GNUPGHOME": str(base / "gnupg")})
+             "gpg.program=gpg", f"gpg.x509.program={_NO_PROGRAM}"), {"GNUPGHOME": gnupg_home_env(base / "gnupg")})
 
 
 def verify_target(commit: str, tag: str | None = None) -> dict:
