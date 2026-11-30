@@ -6,15 +6,17 @@ from types import SimpleNamespace
 import pytest
 
 from agents.core import session_kernels as sk
+from tests.platform_marks import detached_mailbox_posix
 
 
 def local_backend(tmp_path):
     from agents.core.detached_kernel import MAILBOX_ROOT, DetachedDockerBackend
+    box_root = (tmp_path / 'box').as_posix()
 
     class LocalCLI(DetachedDockerBackend):
         async def _command(self, argv, *, data=None):
             if argv[1] == 'run':
-                source = argv[-1].replace(MAILBOX_ROOT, str(tmp_path / 'box'))
+                source = argv[-1].replace(MAILBOX_ROOT, box_root)
                 self.worker = await asyncio.create_subprocess_exec(sys.executable, '-c', source)
                 return b'container\n'
             if argv[1] == 'rm':
@@ -28,7 +30,7 @@ def local_backend(tmp_path):
                 return b'true\n' if self.worker.returncode is None else b'false\n'
             assert argv[:3] == ['docker', 'exec', '-i']
             proc = await asyncio.create_subprocess_exec(sys.executable, '-c',
-                argv[-1].replace(MAILBOX_ROOT, str(tmp_path / 'box')),
+                argv[-1].replace(MAILBOX_ROOT, box_root),
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
             try:
                 out, _ = await proc.communicate(data)
@@ -43,6 +45,7 @@ def local_backend(tmp_path):
     return LocalCLI('python@sha256:' + 'a' * 64)
 
 
+@detached_mailbox_posix
 @pytest.mark.asyncio
 async def test_detached_transport_preserves_state_over_completed_cli_calls(tmp_path):
     backend = local_backend(tmp_path)
@@ -60,6 +63,7 @@ async def test_detached_transport_preserves_state_over_completed_cli_calls(tmp_p
     finally:
         await manager.shutdown()
 
+@detached_mailbox_posix
 @pytest.mark.parametrize('kind', ['symlink', 'oversized', 'root_symlink'])
 def test_mailbox_rejects_unsafe_packets(tmp_path, kind):
     from agents.core.detached_kernel import MAILBOX_IO, MAILBOX_ROOT
@@ -78,7 +82,7 @@ def test_mailbox_rejects_unsafe_packets(tmp_path, kind):
         box.rmdir()
         box.symlink_to(target, target_is_directory=True)
     namespace = {}
-    exec(MAILBOX_IO.replace(MAILBOX_ROOT, str(box)), namespace)
+    exec(MAILBOX_IO.replace(MAILBOX_ROOT, box.as_posix()), namespace)
     with pytest.raises((OSError, ValueError)):
         namespace['read_packet']('response')
     assert outside.read_text() == 'private'
@@ -94,6 +98,7 @@ async def test_stale_cell_frame_is_rejected():
     with pytest.raises(sk.KernelRefused):
         await backend._read_reply(SimpleNamespace(stdout=reader), 'token', cell_id='current')
 
+@detached_mailbox_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize('end', ['cancel', 'timeout', 'kill'])
 async def test_detached_worker_loss_is_reported_before_reuse(tmp_path, end):
@@ -119,6 +124,7 @@ async def test_detached_worker_loss_is_reported_before_reuse(tmp_path, end):
     finally:
         await manager.shutdown()
 
+@detached_mailbox_posix
 @pytest.mark.asyncio
 async def test_detached_stream_and_current_broker(tmp_path):
     from agents.core.environments.output_limits import StreamSinks
@@ -161,6 +167,7 @@ def test_detached_container_disables_unbounded_daemon_logs():
     assert '--read-only' in argv and '-d' in argv and '-i' not in argv
     assert argv[argv.index('--memory') + 1] == '256m'
 
+@detached_mailbox_posix
 @pytest.mark.asyncio
 async def test_idle_status_liveness_updates_without_a_new_cell(tmp_path):
     backend = local_backend(tmp_path)
@@ -275,10 +282,18 @@ async def test_context_resolution_is_serialized_and_frozen(tmp_path, monkeypatch
 @pytest.mark.asyncio
 @pytest.mark.parametrize('endpoint', ['ssh://remote', 'tcp://host:2375', 'unix://host/socket', 'unix:///tmp/sock?query'])
 async def test_detached_refuses_nonlocal_or_ambiguous_endpoint(tmp_path, monkeypatch, endpoint):
+    import os
+
     from agents.core.detached_kernel import DetachedDockerBackend
-    docker_cli_fixture(tmp_path, monkeypatch)
-    monkeypatch.setenv('DOCKER_HOST', endpoint)
-    backend = DetachedDockerBackend('python@sha256:' + 'a' * 64)
+    if os.name == 'nt':
+        monkeypatch.delenv('DOCKER_CONTEXT', raising=False)
+        monkeypatch.setenv('DOCKER_HOST', endpoint)
+        backend = DetachedDockerBackend('python@sha256:' + 'a' * 64)
+        backend._docker_executable = sys.executable
+    else:
+        docker_cli_fixture(tmp_path, monkeypatch)
+        monkeypatch.setenv('DOCKER_HOST', endpoint)
+        backend = DetachedDockerBackend('python@sha256:' + 'a' * 64)
     with pytest.raises(sk.KernelRefused) as error:
         await backend.start(sk.KernelKey('a', 'p', 's', '*'))
     assert error.value.reason == sk.KERNEL_UNAVAILABLE
@@ -286,10 +301,18 @@ async def test_detached_refuses_nonlocal_or_ambiguous_endpoint(tmp_path, monkeyp
 
 @pytest.mark.asyncio
 async def test_missing_cli_fails_closed_without_late_path_fallback(tmp_path, monkeypatch):
+    import os
+
     from agents.core.detached_kernel import DetachedDockerBackend
     monkeypatch.setenv('PATH', str(tmp_path / 'missing'))
     backend = DetachedDockerBackend('python@sha256:' + 'a' * 64)
-    docker_cli_fixture(tmp_path, monkeypatch)
+    if os.name == 'nt':
+        late_bin = tmp_path / 'bin'
+        late_bin.mkdir()
+        (late_bin / 'docker.cmd').write_text('@echo off\r\necho "unix:///late.sock"\r\n')
+        monkeypatch.setenv('PATH', str(late_bin))
+    else:
+        docker_cli_fixture(tmp_path, monkeypatch)
     with pytest.raises(sk.KernelRefused) as error:
         await backend.start(sk.KernelKey('a', 'p', 's', '*'))
     assert error.value.reason == sk.KERNEL_UNAVAILABLE
