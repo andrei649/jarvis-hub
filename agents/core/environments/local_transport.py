@@ -524,7 +524,9 @@ class LocalHostTransport:
                 await asyncio.sleep(0.05)
             return True
         if group and os.name == "nt" and isinstance(getattr(proc, "pid", None), int):
-            sys32 = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "taskkill.exe"
+            from agents.core.env_config import env_str
+
+            sys32 = Path(env_str("SYSTEMROOT") or r"C:\Windows") / "System32" / "taskkill.exe"
             taskkill = shutil.which("taskkill") or (str(sys32) if sys32.is_file() else None)
             if taskkill:
                 with contextlib.suppress(Exception):
