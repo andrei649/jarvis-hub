@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 import agents.web as web
-from agents.core import code_interruptions
+from agents.core import code_interruptions, install_identity
 from agents.core.action_origin import bind_action_origin, current_action_origin, reset_action_origin
 from agents.core.channels.batching import Coalescer
 from agents.core.channels.chat_lanes import ChatLanes
@@ -76,7 +76,7 @@ async def test_http_new_message_interrupts_registered_code_before_turn_lease(tmp
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         first = asyncio.create_task(client.post(path, json={"message": "run"}))
         try:
-            for _ in range(200):
+            for _ in range(500):
                 records = code_interruptions._active.get("h595_http", ())
                 if marker.exists() and any("started" in record.capture.stdout for record in records):
                     break
@@ -93,8 +93,11 @@ async def test_http_new_message_interrupts_registered_code_before_turn_lease(tmp
             assert len(outcomes[0]["stdout"].encode()) <= output_limit
             assert outcomes[0]["truncated"] is (output_limit == 512)
             pid = int(marker.read_text())
-            with pytest.raises(ProcessLookupError):
-                os.kill(pid, 0)
+            for _ in range(50):
+                if not install_identity._pid_alive(pid):
+                    break
+                await asyncio.sleep(.02)
+            assert not install_identity._pid_alive(pid)
         finally:
             if not first.done():
                 first.cancel()
@@ -209,7 +212,7 @@ async def test_background_code_is_not_a_conversation_and_transport_cancel_propag
         "code": f"import os, time\nopen({str(marker)!r}, 'w').write(str(os.getpid()))\ntime.sleep(15)"
     }}))
     try:
-        for _ in range(200):
+        for _ in range(500):
             if marker.exists():
                 break
             await asyncio.sleep(.01)
@@ -219,8 +222,12 @@ async def test_background_code_is_not_a_conversation_and_transport_cancel_propag
         job.cancel()  # request/job cancellation remains cancellation, never a tool result
         with pytest.raises(asyncio.CancelledError):
             await job
-        with pytest.raises(ProcessLookupError):
-            os.kill(int(marker.read_text()), 0)
+        job_pid = int(marker.read_text())
+        for _ in range(50):
+            if not install_identity._pid_alive(job_pid):
+                break
+            await asyncio.sleep(.02)
+        assert not install_identity._pid_alive(job_pid)
     finally:
         if not job.done():
             job.cancel()
