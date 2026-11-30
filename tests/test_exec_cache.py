@@ -121,7 +121,7 @@ def test_the_setting_is_validated_on_write():
 
     for bad in ("rel", "~nosuchuser_h667/x", "/a\x00b", 5):
         assert settings_db.validate_category("security", {"sandbox_temp_dir": bad})
-    for good in ("", "/srv/nerva-exec"):
+    for good in ("", str(Path.cwd().anchor) + "srv/nerva-exec"):
         assert settings_db.validate_category("security", {"sandbox_temp_dir": good}) == []
     for bad in (0, -1, 0.5, 9000, float("nan"), True):
         assert settings_db.validate_category("security", {"sandbox_temp_max_age_hours": bad})

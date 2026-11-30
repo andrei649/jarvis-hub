@@ -707,7 +707,7 @@ def _write_tar(fileobj, src: Path, out: Path, files: list[Path], tmp: Path,
                     _sqlite_consistent_copy(path, snap)
                     added = _add_regular(tar, snap, arcname)
                 if added:
-                    manifest["dbs"].append(str(rel))
+                    manifest["dbs"].append(arcname)
             else:
                 added = _add_regular(tar, path, arcname)
             if added:
@@ -1032,7 +1032,7 @@ def verify_backup(archive: str, key: Optional[str] = None) -> dict:
             report["ok"] = False
         for db in _state_dbs(tmpp):
             res = _integrity_check(db)
-            report["dbs"][str(db.relative_to(tmpp))] = res
+            report["dbs"][db.relative_to(tmpp).as_posix()] = res
             if res != "ok":
                 report["ok"] = False
     return report
@@ -1181,7 +1181,7 @@ def _restore_into(arc: Path, target: Path, key: Optional[str],
     # Post-restore drill on the live target so a corrupt or shortened restore is caught now.
     problem = _manifest_problem(_read_manifest(target, written), written,
                                 stale=len(stale) + len(excluded))
-    dbs = {str(p.relative_to(target)): _integrity_check(p) for p in _state_dbs(target)}
+    dbs = {p.relative_to(target).as_posix(): _integrity_check(p) for p in _state_dbs(target)}
     return {"restored_to": str(target), "file_count": len(written), "dbs": dbs,
             "not_restored": sorted({parts[0] for parts in excluded}),
             "problem": problem,

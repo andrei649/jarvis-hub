@@ -225,6 +225,18 @@ Decizie: **reparăm codul ca să meargă pe Windows**. Defect de fixture, nu de 
 
 Fișiere: `test_h566_h571_extension_install.py` (3)
 
+## dir-fsync-posix
+
+**Durabilitatea pe descriptor de director (`os.fsync` pe director) este POSIX** — clasă extrasă din `coada-lunga` (`dir-fsync-posix`, `F24`).
+
+Decizie: **test legitim doar pe POSIX (marcat explicit, cu motiv)** (`dir_fsync_posix`, legat de `DIR_FSYNC_SUPPORTED`).
+
+## kernel-owner-lock-posix
+
+**Blocarea pe director a proprietarului de kernel folosește `fcntl.flock`** — clasă extrasă din `coada-lunga` (`kernel-owner-lock-posix`, `F24`).
+
+Decizie: **test legitim doar pe POSIX (marcat explicit, cu motiv)** (`kernel_owner_lock_posix`, legat de `OWNER_LOCK_SUPPORTED`).
+
 ## coada-lunga
 
 **Eșecuri fără semnătură comună** — 1187 teste în 211 fișiere.

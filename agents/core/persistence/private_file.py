@@ -51,7 +51,7 @@ def _windows_native():
         w.HANDLE, w.DWORD, w.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
     advapi.SetSecurityInfo.restype = w.DWORD
     kernel.CreateFileW.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD,
-                                    ctypes.POINTER(SecurityAttributes), w.DWORD, w.DWORD, w.HANDLE)
+                                    ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE)
     kernel.CreateFileW.restype = w.HANDLE
     kernel.GetFileType.argtypes = (w.HANDLE,)
     kernel.GetFileType.restype = w.DWORD

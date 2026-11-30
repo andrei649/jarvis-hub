@@ -303,13 +303,14 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F24 · banda Windows: coada lungă (119 teste în 58 de fișiere, triaj)
 - item: 9
-- stare: urmeaza
-- ramura: claude/win-coada-lunga
-- cai: docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md; apoi o felie nouă pentru fiecare clasă găsită
-- dovada: `python scripts/finish.py lane --job 141126565155`
-- dovada-ci: după F03–F23, jurnalul nou al jobului `test (windows-latest)` se retriază; ce rămâne în `coada-lunga` primește clasă și felie proprie
-- rollback: revert la PR-ul feliei
+- stare: in-review
+- ramura: feat/f24e-win-coada-lunga
+- cai: agents/cli/term_info.py, agents/core/archive_safe.py, agents/core/backup.py, agents/core/config_read_errors.py, agents/core/context_refs.py, agents/core/env_alias.py, agents/core/env_provenance.py, agents/core/extensions/submission.py, agents/core/file_tools.py, agents/core/image_generation_runtime.py, agents/core/llm/providers/selection_lease_windows.py, agents/core/llm/providers/store_windows.py, agents/core/log_tail.py, agents/core/persistence/private_file.py, agents/core/routers/workspace_ui.py, agents/core/security/website_policy.py, agents/core/session_kernels.py, agents/core/settings_lock.py, agents/core/update_progress.py, agents/core/workspace/extract_process.py, tests/platform_marks.py, docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md, docs/finish/QUEUE.md
+- dovada: `python -m pytest tests/test_finish_script.py tests/test_archive_snapshot_identity.py tests/test_backup_inplace_restore.py tests/test_h257_config_cli_guards.py tests/test_h283_host_notify_and_hint.py tests/test_h315d_todo_review.py tests/test_h315e_todo_review.py tests/test_h318d_skill_review.py tests/test_exec_cache.py tests/test_h586c_image_review.py tests/test_g5_project_verify.py tests/test_g18_worktrees_delegation.py tests/test_h579_context_refs.py tests/test_subagent_steer.py tests/test_rb2_review2_fixes.py -q -p no:cacheprovider`
+- dovada-ci: jobul `test (windows-latest)` trece integral; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- rollback: revert la PR-urile feliilor F24a–F24e
 - depinde: F03, F04, F05, F06, F07, F08, F09, F10, F11, F12
+- nota: rezolvată în 5 PR-uri focalizate: F24a (#1468 — căi private pe Windows + symlink privilege guard), F24b (#1469 — maildir/detached_kernel/skill_worker/provenance), F24c (#1470 — CLI paths/settings locks/env), F24d (#1471 — worktrees/channels/sandbox), și F24e (izolare WinDLL `LockFileEx` cu `c_void_p` la dublu-import `agents.core`/`core`, snapshot_archive fd close, backup POSIX db keys + serve restart guard, settings_lock msvcrt cross-process lock, context_refs WinError 206, env_provenance digest + case-fold Windows, symlink guards fără `O_NOFOLLOW`, `kernel_owner_lock_posix` + `dir_fsync_posix`).
 
 ## F25 · eliminarea pachetului OSINT
 - item: decizie:2026-11-29

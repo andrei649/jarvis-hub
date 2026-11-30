@@ -90,7 +90,8 @@ def _read_regular(path: Path, *, tail: bool, cap: int) -> tuple[bytes, bool] | N
         return None
     if not _safe_type(before, directory=False) or (not tail and before.st_size > cap):
         raise UpdateProgressUnavailable("update progress file unavailable")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+             | getattr(os, "O_BINARY", 0))
     fd = os.open(path, flags)
     try:
         opened = os.fstat(fd)

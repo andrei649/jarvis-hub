@@ -318,6 +318,45 @@
       "decision": "netriat",
       "cause": "același simptom ca la `sqlite-int64`, dar fără traceback-ul de overflow în secțiunea testului.",
       "reason": "Se reevaluează după F12; foarte probabil dispare odată cu ea."
+    },
+    {
+      "id": "dir-fsync-posix",
+      "slice": "F24",
+      "title": "Durabilitatea pe descriptor de director (`os.fsync` pe director) este POSIX",
+      "match": [
+        "directory durability unavailable",
+        "DID NOT RAISE ActivationHintStoreError"
+      ],
+      "files": [
+        "tests/test_h517_local_provider.py",
+        "tests/test_h079_activation_hints.py"
+      ],
+      "decision": "posix",
+      "cause": "Windows nu permite `os.open` pe un director pentru `os.fsync`; atât `image_generation_runtime._write_exclusive` cât și `activation_hints._write_atomic` sar explicit ramura de fsync pe director când `os.name != 'posix'` (`DIR_FSYNC_SUPPORTED`).",
+      "reason": "Scrierea exclusivă a fișierului și propriul `os.fsync` rămân testate pe Windows; doar cele 4 teste care injectează erori în `os.fsync` pe descriptorul de director sunt specifice POSIX.",
+      "mark": "dir_fsync_posix",
+      "marked": 4,
+      "mark_reason": "`os.fsync` pe descriptor de director există doar pe POSIX (`DIR_FSYNC_SUPPORTED`)",
+      "mark_proof": "restul testelor din `tests/test_h517_local_provider.py` și `tests/test_h079_activation_hints.py` verifică scrierea atomică/exclusivă și refuzul la reluare pe Windows"
+    },
+    {
+      "id": "kernel-owner-lock-posix",
+      "slice": "F24",
+      "title": "Blocarea pe director a proprietarului de kernel folosește `fcntl.flock`",
+      "match": [
+        "No module named 'fcntl'"
+      ],
+      "files": [
+        "tests/test_h315d_todo_review.py",
+        "tests/test_h315e_todo_review.py"
+      ],
+      "decision": "posix",
+      "cause": "`agents/core/session_kernels.py` blochează `<owner>/.lock` prin `fcntl.flock` pe POSIX (`OWNER_LOCK_SUPPORTED`), iar altundeva expiră directoarele după vârstă.",
+      "reason": "Cele 2 teste care verifică eliberarea pe baza `fcntl.flock` pe `.lock` sunt specifice ramurii POSIX; expirarea după vârstă și toate celelalte teste H315 rulează pe Windows.",
+      "mark": "kernel_owner_lock_posix",
+      "marked": 2,
+      "mark_reason": "blocarea `.lock` a proprietarului de kernel folosește `fcntl.flock` (`OWNER_LOCK_SUPPORTED`)",
+      "mark_proof": "`tests/test_h315d_todo_review.py` și `tests/test_h315e_todo_review.py` rulează restul suitelor pe Windows, iar `session_kernels._hold_owner_lock` cade controlat pe expirarea după vârstă când `_fcntl is None`"
     }
   ]
 }

@@ -298,6 +298,10 @@ def test_comfy_runtime_head_checks_registry_source(tmp_path, monkeypatch):
         service._head(config)
 
 
+from tests.platform_marks import dir_fsync_posix
+
+
+@dir_fsync_posix
 def test_exclusive_authority_write_syncs_file_then_entire_parent_chain(tmp_path, monkeypatch):
     import os
     import stat
@@ -318,6 +322,7 @@ def test_exclusive_authority_write_syncs_file_then_entire_parent_chain(tmp_path,
     assert json.loads(target.read_text()) == {'consumed': True}
 
 
+@dir_fsync_posix
 def test_directory_sync_failure_preserves_exclusive_marker_and_refuses_replay(tmp_path, monkeypatch):
     import os
     import stat
@@ -340,6 +345,7 @@ def test_directory_sync_failure_preserves_exclusive_marker_and_refuses_replay(tm
     assert target.read_bytes() == before
 
 
+@dir_fsync_posix
 @pytest.mark.parametrize('failure', ['fsync', 'open'])
 async def test_directory_durability_failure_refuses_actual_approved_post(rig, monkeypatch, failure):
     import os

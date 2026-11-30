@@ -49,8 +49,9 @@ class _SteerableRunner:
 async def test_steer_delivered_to_running_child():
     runner = _SteerableRunner()
     m = _mgr(runner=runner)
-    t = asyncio.create_task(m.spawn("long job"))
-    await asyncio.sleep(0.01)
+    admitted = asyncio.get_running_loop().create_future()
+    t = asyncio.create_task(m.spawn("long job", _admitted=admitted))
+    await admitted
     spawn_id = m.list()[0]["id"]
     out = m.steer(spawn_id, "focus on Q3", origin="agent")
     assert out["ok"] is True and out["delivered"] is True and out["origin"] == "agent"
@@ -69,8 +70,9 @@ async def test_steer_legacy_runner_is_recorded_but_not_delivered():
         return {"output": "ok"}
 
     m = _mgr(runner=runner)
-    t = asyncio.create_task(m.spawn("x"))
-    await asyncio.sleep(0.01)
+    admitted = asyncio.get_running_loop().create_future()
+    t = asyncio.create_task(m.spawn("x", _admitted=admitted))
+    await admitted
     sid = m.list()[0]["id"]
     out = m.steer(sid, "hello")
     assert out["ok"] is True and out["delivered"] is False
@@ -95,8 +97,9 @@ async def test_steer_rejects_bad_origin_and_empty_text():
         return {"output": "ok"}
 
     m = _mgr(runner=runner)
-    t = asyncio.create_task(m.spawn("x"))
-    await asyncio.sleep(0.01)
+    admitted = asyncio.get_running_loop().create_future()
+    t = asyncio.create_task(m.spawn("x", _admitted=admitted))
+    await admitted
     sid = m.list()[0]["id"]
     assert m.steer(sid, "x", origin="system")["reason"] == "invalid_steer"
     assert m.steer(sid, "   ")["reason"] == "invalid_steer"

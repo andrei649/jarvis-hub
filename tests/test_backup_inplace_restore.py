@@ -186,6 +186,7 @@ def test_serve_reexecs_itself_when_a_restart_was_requested(monkeypatch):
 
     calls = []
     released = []
+    monkeypatch.setattr(serve, "_restart_path", lambda: "exec")
     monkeypatch.setattr(serve.os, "execv", lambda exe, argv: calls.append((exe, list(argv))))
     monkeypatch.setattr(install_identity, "release_hub_lock", lambda: released.append(True))
 
@@ -205,6 +206,7 @@ def test_serve_does_not_reexec_on_a_plain_stop(monkeypatch):
     import serve
 
     calls = []
+    monkeypatch.setattr(serve, "_restart_path", lambda: "exec")
     monkeypatch.setattr(serve.os, "execv", lambda exe, argv: calls.append(exe))
 
     class _Server:

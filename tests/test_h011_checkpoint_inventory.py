@@ -287,6 +287,7 @@ def test_actual_group_begin_and_finish_inventory_lifecycle(tmp_path):
     assert inventory.list(ADMIN)["items"][0]["status"] == "finished"
 
 
+@checkpoint_history_posix
 def test_preview_protects_shared_refs_and_has_no_effect(tmp_path):
     inventory, root, store = service(tmp_path)
     with legacy_db(store) as db:

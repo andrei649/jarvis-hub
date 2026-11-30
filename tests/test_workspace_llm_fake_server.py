@@ -209,9 +209,12 @@ def test_embeddings_are_deterministic_unit_vectors(server):
 # ── as a script ──────────────────────────────────────────────────────────────────────
 
 def test_the_script_prints_ready_serves_and_stops_on_sigterm():
+    import os
+
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     process = subprocess.Popen(
         [sys.executable, str(SCRIPT), "--port", "0"], stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        stderr=subprocess.PIPE, text=True, encoding="utf-8", creationflags=flags)
     try:
         assert process.stdout is not None and process.stderr is not None
         assert process.stdout.readline().strip() == "READY"
@@ -219,7 +222,7 @@ def test_the_script_prints_ready_serves_and_stops_on_sigterm():
         assert address is not None
         models = httpx.get(f"{address.group(0)}/v1/models", timeout=5).json()
         assert models["data"][0]["id"] == fake.DEFAULT_MODEL
-        process.send_signal(signal.SIGTERM)
+        process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGTERM)
         assert process.wait(timeout=5) == 0
     finally:
         if process.poll() is None:

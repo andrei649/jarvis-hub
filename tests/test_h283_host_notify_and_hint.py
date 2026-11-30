@@ -161,6 +161,7 @@ def test_datagram_retry_is_bounded_and_only_for_full_buffers(monkeypatch, error,
             raise OSError(error, "controlled socket error")
 
     monkeypatch.setenv("NOTIFY_SOCKET", "/notify.sock")
+    monkeypatch.setattr(sd_notify.socket, "AF_UNIX", 1, raising=False)
     monkeypatch.setattr(sd_notify.socket, "socket", lambda *_: FullSocket())
     monkeypatch.setattr(sd_notify.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(sd_notify.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))

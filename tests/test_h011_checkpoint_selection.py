@@ -115,6 +115,7 @@ def test_absent_store_queries_do_not_create_it(tmp_path):
     assert not store.directory.exists()
 
 
+@checkpoint_history_posix
 def test_entries_only_index_is_read_only_and_refused_as_incomplete(tmp_path):
     from tests.test_h011_checkpoint_inventory import add_file, legacy_db
 

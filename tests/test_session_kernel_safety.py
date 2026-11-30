@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from agents.core import session_kernels as sk
+from tests.platform_marks import detached_mailbox_posix
 from tests.test_code_tools import _session_tool
 from tests.test_detached_kernel import local_backend
 from tests.test_session_kernels import _bind, _server
@@ -43,6 +44,7 @@ async def test_expiry_during_startup_cannot_advertise_safe_fallback(tmp_path):
     assert result.reason == sk.AUTHORITY_EXPIRED
 
 
+@detached_mailbox_posix
 @pytest.mark.asyncio
 async def test_failed_remove_quarantines_worker_until_confirmed_reset(tmp_path):
     backend = local_backend(tmp_path)
@@ -90,6 +92,7 @@ async def test_unhashable_stream_label_destroys_worker(tmp_path, label):
         await manager.shutdown()
 
 
+@detached_mailbox_posix
 @pytest.mark.asyncio
 @pytest.mark.parametrize('trigger', ['stop', 'timeout'])
 async def test_blocked_broker_does_not_block_cell_stop_or_deadline(tmp_path, trigger):
@@ -162,6 +165,7 @@ async def test_startup_with_unconfirmed_cleanup_remains_quarantined(tmp_path):
         await manager.shutdown()
 
 
+@detached_mailbox_posix
 @pytest.mark.asyncio
 async def test_cancel_resistant_broker_cannot_delay_teardown_or_write_late_reply(tmp_path):
     backend = local_backend(tmp_path)
@@ -231,6 +235,7 @@ async def test_old_cell_failure_after_reset_cannot_destroy_replacement(tmp_path)
             old.cancel()
         await manager.shutdown()
 
+@detached_mailbox_posix
 @pytest.mark.asyncio
 async def test_confirmed_daemon_absence_releases_quarantine(tmp_path):
     backend = local_backend(tmp_path)

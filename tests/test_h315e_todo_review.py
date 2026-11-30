@@ -32,6 +32,7 @@ from agents.core.session_kernels import (
     SessionKernelManager,
 )
 from agents.core.todo_tool import TodoStore
+from tests.platform_marks import kernel_owner_lock_posix
 from tests.test_h315c_todo_review import _fetching_server, _tool_messages, _turn
 from tests.test_h315d_todo_review import _k1
 
@@ -88,6 +89,7 @@ def _dead_pid():
     return proc.pid
 
 
+@kernel_owner_lock_posix
 def test_a_start_removes_only_a_dead_processs_mounts(tmp_path):
     """A live owner holds its directory's lock; a dead one's lock is free (review-H315f m1:
     the pid is not asked). A directory with no lock ages out like the flat layout."""

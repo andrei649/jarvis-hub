@@ -212,6 +212,10 @@ async def test_what_a_kernel_left_in_its_mount_is_gone_with_it(tmp_path, how):
         await kernels.shutdown()
 
 
+from tests.platform_marks import kernel_owner_lock_posix
+
+
+@kernel_owner_lock_posix
 @pytest.mark.asyncio
 async def test_a_new_manager_clears_what_an_earlier_process_left(tmp_path):
     import subprocess

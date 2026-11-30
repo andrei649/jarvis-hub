@@ -41,6 +41,7 @@ from .paths import data_path
 from .tool_rpc import ToolRPCValidationError
 
 _SOURCE_SHA = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+DIR_FSYNC_SUPPORTED = os.name == "posix"
 TOOL = "image_generate"
 KIND = "tool.rpc"
 TITLE = "Tool 'image_generate' via RPC"

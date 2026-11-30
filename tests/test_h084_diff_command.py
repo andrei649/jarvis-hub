@@ -11,6 +11,7 @@ import pytest
 from agents.core import worktrees
 from agents.core.channels import media_delivery, outbound_safety
 from agents.core.commands import Principal, build_default_registry
+from tests.platform_marks import checkpoint_history_posix
 
 OWNER = Principal(channel="web", admin=True)
 GUEST = Principal(channel="web", admin=False)
@@ -26,7 +27,7 @@ def repo(tmp_path, monkeypatch):
     path = tmp_path / "project"
     path.mkdir()
     _git(path, "init", "-q", "-b", "main")
-    (path / "app.py").write_text("before\n", encoding="utf-8")
+    (path / "app.py").write_text("before\n", encoding="utf-8", newline="\n")
     _git(path, "add", "app.py")
     _git(path, "-c", "user.email=t@example.invalid", "-c", "user.name=T",
          "commit", "-q", "-m", "base")
@@ -55,7 +56,7 @@ async def test_real_repo_empty_and_changed_diff(repo):
     clean = await _dispatch(_orch(repo))
     assert clean.status == "answered" and "no tracked changes" in clean.reply.lower()
     assert "new-untracked.txt" in clean.reply
-    (repo / "app.py").write_text("after\n", encoding="utf-8")
+    (repo / "app.py").write_text("after\n", encoding="utf-8", newline="\n")
     changed = await _dispatch(_orch(repo))
     assert "-before" in changed.reply and "+after" in changed.reply
     assert "not included" not in changed.reply
@@ -63,9 +64,9 @@ async def test_real_repo_empty_and_changed_diff(repo):
 
 
 async def test_working_staged_all_and_stat_modes(repo):
-    (repo / "app.py").write_text("staged\n", encoding="utf-8")
+    (repo / "app.py").write_text("staged\n", encoding="utf-8", newline="\n")
     _git(repo, "add", "app.py")
-    (repo / "app.py").write_text("working\n", encoding="utf-8")
+    (repo / "app.py").write_text("working\n", encoding="utf-8", newline="\n")
     working = (await _dispatch(_orch(repo))).reply
     staged = (await _dispatch(_orch(repo), "/diff staged")).reply
     both = (await _dispatch(_orch(repo), "/diff all")).reply
@@ -78,6 +79,7 @@ async def test_working_staged_all_and_stat_modes(repo):
     assert "app.py" in (await _dispatch(_orch(repo), "/diff all --stat")).reply
 
 
+@checkpoint_history_posix
 async def test_session_without_file_baseline_refuses_and_literal_paths_select(repo, monkeypatch):
     monkeypatch.setenv("JARVIS_FILE_ROOTS", str(repo))
     monkeypatch.setenv("JARVIS_TERMINAL_CHECKPOINTS", "1")

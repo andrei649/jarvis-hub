@@ -280,6 +280,10 @@ def test_open_path_identity_rejects_symlink_swap_without_nofollow(tmp_path, monk
     assert victim.read_text() == "secret"
 
 
+from tests.platform_marks import dir_fsync_posix
+
+
+@dir_fsync_posix
 def test_directory_fsync_failure_reports_uncertain_after_replace(tmp_path, monkeypatch):
     target = tmp_path / "hints.json"
     real_fsync = os.fsync

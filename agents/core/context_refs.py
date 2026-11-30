@@ -146,11 +146,18 @@ def _attach_one(scope, raw: str, start: int | None, end: int | None, budget: int
         return None, f"{label} — not attached: {_warn_reason('bad_path')}"
     try:
         # An over-long name or a directory the system will not search raises here too.
-        if not path.exists():
+        # Windows maps ENAMETOOLONG to FileNotFoundError (WinError 206), which Path.exists() swallows.
+        try:
+            st = path.stat()
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            if getattr(exc, "winerror", None) == 206:
+                raise OSError(exc.errno, exc.strerror) from exc
+            st = None
+        if st is None and not path.exists():
             return None, f"{label} — not attached: no such file"
         if not path.is_file():
             return None, f"{label} — not attached: not a file"
-        size = path.stat().st_size
+        size = st.st_size if st is not None else path.stat().st_size
         head = _read_head(path, BINARY_SNIFF_BYTES)
     except (OSError, ValueError):
         return None, f"{label} — not attached: could not be read"

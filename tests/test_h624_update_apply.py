@@ -73,14 +73,22 @@ def _armored(home: Path, fpr: str) -> str:
 
 
 @pytest.fixture(scope="module")
-def keys(tmp_path_factory):
+def keys():
+    import tempfile
+
     if not HAS_GPG:
         pytest.skip("gpg is not installed")
-    base = tmp_path_factory.mktemp("k")
-    owner = _gpg_key(base / "owner", "Owner <owner@example.org>")
-    other = _gpg_key(base / "other", "Other <other@example.org>")
-    return SimpleNamespace(owner_home=base / "owner", owner=owner, other_home=base / "other", other=other,
-                           armored=_armored(base / "owner", owner))
+    with tempfile.TemporaryDirectory(prefix="h624-", ignore_cleanup_errors=True) as raw:
+        base = Path(raw)
+        owner = _gpg_key(base / "owner", "Owner <owner@example.org>")
+        other = _gpg_key(base / "other", "Other <other@example.org>")
+        try:
+            yield SimpleNamespace(owner_home=base / "owner", owner=owner, other_home=base / "other", other=other,
+                                  armored=_armored(base / "owner", owner))
+        finally:
+            for sub in (base / "owner", base / "other"):
+                subprocess.run(["gpgconf", "--kill", "gpg-agent"], env=hub_update_apply._gpg_env(sub),
+                               capture_output=True, check=False)
 
 
 class _Autonomy:

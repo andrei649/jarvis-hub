@@ -283,7 +283,8 @@ def test_explicit_installer_accepts_pinned_archive_and_replaces_atomically(tmp_p
           patch.object(install.urllib.request, "urlopen", return_value=io.BytesIO(archive))):
         assert install.install_bws(destination=dest) == dest
     assert dest.read_bytes() == b"new-binary"
-    assert dest.stat().st_mode & 0o077 == 0
+    if os.name != "nt":
+        assert dest.stat().st_mode & 0o077 == 0
     assert list(tmp_path.glob("bws-install-*")) == []
 
 

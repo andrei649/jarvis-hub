@@ -327,6 +327,7 @@ def test_frontmatter_hermes_keys_are_kept_and_named_and_credentials_declared(syn
 
 
 def test_injected_text_gets_the_treatment_of_any_imported_text(synthetic, owner, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
     listed = owner.client.get("/skills/imported", headers=ADMIN).json()["hermes_catalog"]
     assert next(r for r in listed["skills"] if r["slug"] == "sneaky")["injection_flags"]
     reply = owner.client.post(IMPORT, json={"source": "hermes-catalog", "skill": "sneaky"}, headers=ADMIN)
