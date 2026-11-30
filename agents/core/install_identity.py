@@ -314,10 +314,21 @@ def acquire_hub_lock(root: str | Path | None = None):
         finally:
             handle.close()
         raise HubAlreadyRunning(base, pid) from None
-    handle.seek(0)
-    handle.truncate()
     pid = str(os.getpid())
-    handle.write(pid)
+    handle.seek(0)
+    if os.name == "nt":
+        import msvcrt
+
+        if hasattr(msvcrt, "get_osfhandle"):
+            handle.truncate()
+            handle.write(pid)
+        else:
+            padded = pid.ljust(_NT_LOCK_BYTE + 1)
+            handle.write(padded)
+            handle.truncate(len(padded))
+    else:
+        handle.truncate()
+        handle.write(pid)
     handle.flush()
     _hub_handle = handle
     return handle
