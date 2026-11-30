@@ -870,7 +870,13 @@ def _handle_attach(args: dict, **kw) -> str:
     _check(has_office != ("content_base64" in args),
            "kanban_attach requires exactly one of office or content_base64")
     if has_office:
-        from agents.core.office_export import EXCEL_MIME, WORD_MIME, create_docx, create_xlsx
+        from agents.core.office_export import (
+            EXCEL_MIME,
+            WORD_MIME,
+            create_docx,
+            create_xlsx,
+            create_xlsx_workbook,
+        )
 
         office = args["office"]
         _check(type(office) is dict, "office must be an object")
@@ -879,7 +885,9 @@ def _handle_attach(args: dict, **kw) -> str:
             _check(set(office) == {"format", "text"}, "office docx requires only format and text")
             mime, extension = WORD_MIME, ".docx"
         elif kind == "xlsx":
-            _check(set(office) == {"format", "rows"}, "office xlsx requires only format and rows")
+            allowed_xlsx = {"format", "rows", "sheets", "freeze_header", "bold_header", "allow_safe_formulas"}
+            _check(set(office) <= allowed_xlsx and ("rows" in office) != ("sheets" in office),
+                   "office xlsx requires format plus either rows or sheets")
             mime, extension = EXCEL_MIME, ".xlsx"
         else:
             raise _Reject("office format must be docx or xlsx")
@@ -891,7 +899,27 @@ def _handle_attach(args: dict, **kw) -> str:
                f"office filename must be a leaf name ending in {extension}")
         _check("content_type" not in args or args["content_type"] == mime,
                f"office content_type must be {mime}")
-        data = create_docx(office["text"]) if kind == "docx" else create_xlsx(office["rows"])
+        if kind == "docx":
+            data = create_docx(office["text"])
+        elif "sheets" in office:
+            raw_sheets = office["sheets"]
+            _check(type(raw_sheets) is list and 1 <= len(raw_sheets) <= 16
+                   and all(type(s) is dict and type(s.get("name")) is str and type(s.get("rows")) is list
+                           for s in raw_sheets),
+                   "office xlsx sheets must be 1..16 objects with name and rows")
+            data = create_xlsx_workbook(
+                [(s["name"], s["rows"]) for s in raw_sheets],
+                freeze_header=bool(office.get("freeze_header", True)),
+                bold_header=bool(office.get("bold_header", True)),
+                allow_safe_formulas=bool(office.get("allow_safe_formulas", False)),
+            )
+        else:
+            data = create_xlsx(
+                office["rows"],
+                freeze_header=bool(office.get("freeze_header", False)),
+                bold_header=bool(office.get("bold_header", False)),
+                allow_safe_formulas=bool(office.get("allow_safe_formulas", False)),
+            )
         return _store_attachment(args.get("board"), tid, filename, data, mime)
 
     content_b64 = _require_text(args, "content_base64")

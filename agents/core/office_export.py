@@ -14,10 +14,20 @@ WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
 EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*$")
-_LIST = re.compile(r"^\s*(?:([-*+])|(\d+)\.)\s+(.+)$")
+_LIST = re.compile(r"^(\s*)(?:([-*+])|(\d+)\.)\s+(.+)$")
+_TASK_BOX = re.compile(r"^\[([ xX])\]\s+(.+)$")
+_BLOCKQUOTE = re.compile(r"^\s{0,3}>\s?(.*)$")
+_HRULE = re.compile(r"^\s{0,3}(?:-\s*-\s*-[-\s]*|\*\s*\*\s*\*[\*\s]*)\s*$")
 _TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
 _NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?")
 _OOXML_ESCAPE = re.compile(r"_(?=[xX][0-9A-Fa-f]{4}_)")
+_SAFE_FORMULA = re.compile(
+    r"^=\s*(SUM|AVERAGE|MIN|MAX|COUNT|COUNTA|ROUND)\("
+    r"([A-Z]{1,3}[1-9][0-9]{0,5}(?::[A-Z]{1,3}[1-9][0-9]{0,5})?"
+    r"(?:\s*,\s*(?:[A-Z]{1,3}[1-9][0-9]{0,5}(?::[A-Z]{1,3}[1-9][0-9]{0,5})?|-?[0-9]{1,2}))*)\)\s*$",
+    re.IGNORECASE,
+)
+_BAD_SHEET_CHARS = re.compile(r"[:\\/?*\[\]\x00-\x1f]")
 
 
 def _valid_xml(text: str) -> bool:
@@ -105,6 +115,8 @@ def create_docx(text: str) -> bytes:
         line = lines[index]
         heading = _HEADING.match(line)
         item = _LIST.match(line)
+        quote = _BLOCKQUOTE.match(line)
+        hrule = _HRULE.match(line)
         fence = re.match(r"^\s*(`{3,})", line)
         if not line.strip():
             flush()
@@ -122,6 +134,22 @@ def create_docx(text: str) -> bytes:
         elif heading:
             flush()
             _add_inline_strong(document.add_heading(level=len(heading.group(1))), heading.group(2))
+        elif hrule:
+            flush()
+            hr_para = document.add_paragraph()
+            hr_run = hr_para.add_run("─" * 32)
+            hr_run.font.size = Pt(8)
+        elif quote:
+            flush()
+            q_lines = [quote.group(1)]
+            while index + 1 < len(lines) and (nxt_q := _BLOCKQUOTE.match(lines[index + 1])):
+                index += 1
+                q_lines.append(nxt_q.group(1))
+            q_para = document.add_paragraph()
+            q_para.paragraph_format.left_indent = Pt(18)
+            _add_inline_strong(q_para, "\n".join(q_lines))
+            for run in q_para.runs:
+                run.italic = True
         elif index + 1 < len(lines) and "|" in line and _TABLE_RULE.match(lines[index + 1]):
             flush()
             headers = _cells(line)
@@ -147,10 +175,25 @@ def create_docx(text: str) -> bytes:
             continue
         elif item:
             flush()
-            if item.group(1):
-                _add_inline_strong(document.add_paragraph(style="List Bullet"), item.group(3))
+            indent_spaces = len(item.group(1).expandtabs(2))
+            bullet_mark, num_mark, item_body = item.group(2), item.group(3), item.group(4)
+            if bullet_mark:
+                task_m = _TASK_BOX.match(item_body)
+                if task_m:
+                    box_char = "☑" if task_m.group(1).lower() == "x" else "☐"
+                    item_body = f"{box_char} {task_m.group(2)}"
+                style_name = "List Bullet"
+                if indent_spaces >= 4:
+                    style_name = "List Bullet 3"
+                elif indent_spaces >= 2:
+                    style_name = "List Bullet 2"
+                try:
+                    p_item = document.add_paragraph(style=style_name)
+                except KeyError:
+                    p_item = document.add_paragraph(style="List Bullet")
+                _add_inline_strong(p_item, item_body)
             else:
-                _add_inline_strong(document.add_paragraph(), f"{item.group(2)}. {item.group(3)}")
+                _add_inline_strong(document.add_paragraph(), f"{num_mark}. {item_body}")
         else:
             paragraph.append(line)
         index += 1
@@ -167,8 +210,31 @@ def _number(text: str) -> bool:
             and text != "-0")
 
 
-def create_xlsx(rows: list[list[str]]) -> bytes:
-    """Build a single-sheet XLSX, keeping ambiguous values and formulas as text."""
+def _safe_formula_expr(text: str) -> str | None:
+    match = _SAFE_FORMULA.fullmatch(text)
+    if match is None:
+        return None
+    fn_name = match.group(1).upper()
+    args_str = re.sub(r"\s+", "", match.group(2)).upper()
+    return f"{fn_name}({args_str})"
+
+
+def _sanitize_sheet_title(raw: str, used_lower: set[str], fallback_idx: int) -> str:
+    cleaned = _BAD_SHEET_CHARS.sub("_", (raw or "").strip()).strip("'")
+    if not cleaned:
+        cleaned = f"Sheet{fallback_idx}"
+    base = cleaned[:31]
+    candidate = base
+    suffix_num = 2
+    while candidate.lower() in used_lower:
+        suffix = f" ({suffix_num})"
+        candidate = f"{base[: 31 - len(suffix)]}{suffix}"
+        suffix_num += 1
+    used_lower.add(candidate.lower())
+    return candidate
+
+
+def _validate_rows(rows: list[list[str]]) -> int:
     if (not isinstance(rows, list) or not rows or len(rows) > 1001
             or any(not isinstance(row, list) or not row or len(row) > 64 for row in rows)):
         raise ValueError("invalid worksheet shape")
@@ -181,55 +247,218 @@ def create_xlsx(rows: list[list[str]]) -> bytes:
             total += len(value)
             if total > 100000:
                 raise ValueError("worksheet text limit exceeded")
+    return total
 
-    namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    package_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
-    office_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+def _build_sheet_xml(
+    rows: list[list[str]],
+    *,
+    namespace: str,
+    freeze_header: bool,
+    bold_header: bool,
+    allow_safe_formulas: bool,
+) -> str:
     cells = []
     widths = [10] * max(map(len, rows))
     for row_num, row in enumerate(rows, 1):
         columns = []
+        style_attr = ' s="1"' if (bold_header and row_num == 1) else ""
         for col_num, value in enumerate(row):
             widths[col_num] = max(widths[col_num], min(40, len(value) + 2))
             ref = f"{chr(65 + col_num) if col_num < 26 else chr(64 + col_num // 26) + chr(65 + col_num % 26)}{row_num}"
-            if _number(value):
-                columns.append(f'<c r="{ref}"><v>{value}</v></c>')
+            formula = _safe_formula_expr(value) if allow_safe_formulas else None
+            if formula is not None:
+                columns.append(f'<c r="{ref}"{style_attr}><f>{escape(formula, quote=False)}</f></c>')
+            elif _number(value):
+                columns.append(f'<c r="{ref}"{style_attr}><v>{value}</v></c>')
             else:
                 safe = escape(_OOXML_ESCAPE.sub("_x005F_", value), quote=False).replace("\r", "&#13;")
-                columns.append(f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{safe}</t></is></c>')
+                columns.append(
+                    f'<c r="{ref}"{style_attr} t="inlineStr"><is><t xml:space="preserve">{safe}</t></is></c>'
+                )
         cells.append(f'<row r="{row_num}">{"".join(columns)}</row>')
-    column_xml = "".join(f'<col min="{number}" max="{number}" width="{width}" customWidth="1"/>'
-                         for number, width in enumerate(widths, 1))
+    column_xml = "".join(
+        f'<col min="{number}" max="{number}" width="{width}" customWidth="1"/>'
+        for number, width in enumerate(widths, 1)
+    )
+    views_xml = (
+        '<sheetViews><sheetView workbookViewId="0">'
+        '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+        '</sheetView></sheetViews>'
+        if freeze_header and len(rows) >= 2
+        else ""
+    )
+    return (
+        f'<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="{namespace}">'
+        f"{views_xml}<cols>{column_xml}</cols><sheetData>{''.join(cells)}</sheetData></worksheet>"
+    )
 
-    parts = {
+
+def _styles_xml(namespace: str) -> str:
+    return (
+        f'<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="{namespace}">'
+        '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>'
+        '<font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
+        '<fills count="1"><fill><patternFill patternType="none"/></fill></fills>'
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="2">'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+        '</cellXfs></styleSheet>'
+    )
+
+
+def create_xlsx_workbook(
+    sheets: list[tuple[str, list[list[str]]]],
+    *,
+    freeze_header: bool = True,
+    bold_header: bool = True,
+    allow_safe_formulas: bool = False,
+) -> bytes:
+    """Build a multi-sheet XLSX workbook with optional frozen bold headers and allowlisted formulas."""
+    if not isinstance(sheets, list) or not (1 <= len(sheets) <= 16):
+        raise ValueError("workbook must contain 1..16 sheets")
+    total_chars = 0
+    for item in sheets:
+        if not isinstance(item, tuple) or len(item) != 2 or not isinstance(item[0], str):
+            raise ValueError("each sheet must be (name, rows)")
+        if not _valid_xml(item[0]):
+            raise ValueError("invalid sheet title")
+        total_chars += _validate_rows(item[1])
+        if total_chars > 500_000:
+            raise ValueError("workbook text limit exceeded")
+
+    namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    package_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    office_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    used_names: set[str] = set()
+    overrides = [
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+    ]
+    wb_sheets = []
+    wb_rels = []
+    parts: dict[str, str] = {}
+
+    for idx, (raw_title, rows) in enumerate(sheets, 1):
+        title = _sanitize_sheet_title(raw_title, used_names, idx)
+        rid = f"rId{idx}"
+        overrides.append(
+            f'<Override PartName="/xl/worksheets/sheet{idx}.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        )
+        wb_sheets.append(f'<sheet name="{escape(title, quote=True)}" sheetId="{idx}" r:id="{rid}"/>')
+        wb_rels.append(f'<Relationship Id="{rid}" Type="{office_ns}/worksheet" Target="worksheets/sheet{idx}.xml"/>')
+        parts[f"xl/worksheets/sheet{idx}.xml"] = _build_sheet_xml(
+            rows,
+            namespace=namespace,
+            freeze_header=freeze_header,
+            bold_header=bold_header,
+            allow_safe_formulas=allow_safe_formulas,
+        )
+
+    if bold_header:
+        style_rid = f"rId{len(sheets) + 1}"
+        overrides.append(
+            '<Override PartName="/xl/styles.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        )
+        wb_rels.append(f'<Relationship Id="{style_rid}" Type="{office_ns}/styles" Target="styles.xml"/>')
+        parts["xl/styles.xml"] = _styles_xml(namespace)
+
+    ordered_parts = {
         "[Content_Types].xml": (
             '<?xml version="1.0" encoding="UTF-8"?>'
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
             '<Default Extension="xml" ContentType="application/xml"/>'
-            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-            '</Types>'),
+            + "".join(overrides)
+            + "</Types>"
+        ),
         "_rels/.rels": (
             f'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{package_ns}">'
             f'<Relationship Id="rId1" Type="{office_ns}/officeDocument" Target="xl/workbook.xml"/>'
-            '</Relationships>'),
+            "</Relationships>"
+        ),
         "xl/workbook.xml": (
             f'<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="{namespace}" xmlns:r="{office_ns}">'
-            '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+            f'<sheets>{"".join(wb_sheets)}</sheets></workbook>'
+        ),
         "xl/_rels/workbook.xml.rels": (
             f'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{package_ns}">'
-            f'<Relationship Id="rId1" Type="{office_ns}/worksheet" Target="worksheets/sheet1.xml"/>'
-            '</Relationships>'),
-        "xl/worksheets/sheet1.xml": (
-            f'<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="{namespace}">'
-            f'<cols>{column_xml}</cols><sheetData>{"".join(cells)}</sheetData></worksheet>'),
+            f'{"".join(wb_rels)}</Relationships>'
+        ),
+        **parts,
     }
     output = BytesIO()
     with ZipFile(output, "w", ZIP_DEFLATED) as archive:
-        for name, content in parts.items():
-            archive.writestr(name, content.encode("utf-8"))
+        for name, content in ordered_parts.items():
+            archive.writestr(name, content.encode())
     return output.getvalue()
+
+
+def create_xlsx(
+    rows: list[list[str]],
+    *,
+    sheet_name: str = "Sheet1",
+    freeze_header: bool = False,
+    bold_header: bool = False,
+    allow_safe_formulas: bool = False,
+) -> bytes:
+    """Build a single-sheet XLSX, keeping ambiguous values and formulas as text by default."""
+    _validate_rows(rows)
+    return create_xlsx_workbook(
+        [(sheet_name, rows)],
+        freeze_header=freeze_header,
+        bold_header=bold_header,
+        allow_safe_formulas=allow_safe_formulas,
+    )
+
+
+def create_xlsx_from_markdown(
+    text: str,
+    *,
+    freeze_header: bool = True,
+    bold_header: bool = True,
+    allow_safe_formulas: bool = True,
+) -> bytes:
+    """Extract up to 16 Markdown pipe tables (named by preceding headings) into a multi-sheet XLSX."""
+    if not isinstance(text, str) or not text or len(text) > 200_000 or not _valid_xml(text):
+        raise ValueError("invalid markdown text")
+    lines = text.splitlines()
+    sheets: list[tuple[str, list[list[str]]]] = []
+    current_heading = ""
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        h_match = _HEADING.match(line)
+        if h_match:
+            current_heading = h_match.group(2).strip()
+            idx += 1
+            continue
+        if idx + 1 < len(lines) and "|" in line and _TABLE_RULE.match(lines[idx + 1]):
+            headers = _cells(line)
+            idx += 2
+            body: list[list[str]] = []
+            while idx < len(lines) and "|" in lines[idx] and lines[idx].strip():
+                body.append(_cells(lines[idx]))
+                idx += 1
+            title = current_heading or f"Sheet{len(sheets) + 1}"
+            current_heading = ""
+            sheets.append((title, [headers, *body]))
+            if len(sheets) >= 16:
+                break
+            continue
+        idx += 1
+    if not sheets:
+        raise ValueError("no markdown tables found")
+    return create_xlsx_workbook(
+        sheets,
+        freeze_header=freeze_header,
+        bold_header=bold_header,
+        allow_safe_formulas=allow_safe_formulas,
+    )
 
 
 _WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
