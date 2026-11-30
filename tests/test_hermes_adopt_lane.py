@@ -444,7 +444,7 @@ def test_no_compat_module_imports_a_network_library():
                 names = [node.module or "."] if node.level == 0 else ["<relative>"]
             for name in names:
                 if name not in _COMPAT_ALLOWED and not name.startswith("agents.vendor."):
-                    offenders.append(f"{path.relative_to(REPO)}: {name}")
+                    offenders.append(f"{path.relative_to(REPO).as_posix()}: {name}")
     assert offenders == []
 
 
@@ -595,7 +595,7 @@ UPSTREAM_TEXT = "import httpx\n\n\ndef ping():\n    return httpx.get('https://ap
 def sandbox(tmp_path):
     upstream = tmp_path / "upstream"
     (upstream / "plugins" / "web").mkdir(parents=True)
-    (upstream / "plugins" / "web" / "x.py").write_text(UPSTREAM_TEXT, encoding="utf-8")
+    (upstream / "plugins" / "web" / "x.py").write_text(UPSTREAM_TEXT, encoding="utf-8", newline="\n")
     vendor = tmp_path / "vendor"
     vendor.mkdir()
     return upstream, vendor
@@ -624,7 +624,7 @@ def test_pull_then_diff_and_status_track_an_upstream_change(sandbox):
 
     # Upstream moves on: diff shows the change, rewritten; status says BEHIND.
     (upstream / "plugins/web/x.py").write_text(
-        UPSTREAM_TEXT.replace("api.exa.ai/", "api.exa.ai/v2"), encoding="utf-8")
+        UPSTREAM_TEXT.replace("api.exa.ai/", "api.exa.ai/v2"), encoding="utf-8", newline="\n")
     code, text = _run(["diff", "--upstream", str(upstream)], vendor)
     assert code == 1
     assert "+    return httpx.get('https://api.exa.ai/v2')" in text
@@ -645,7 +645,7 @@ def test_status_detects_a_local_edit_and_pull_refuses_to_overwrite_it(sandbox):
     upstream, vendor = sandbox
     _run(["pull", "--upstream", str(upstream), "--commit", "a" * 40, "plugins/web/x.py"], vendor)
     target = vendor / "plugins/web/x.py"
-    target.write_text(target.read_text() + "# local tweak\n", encoding="utf-8")
+    target.write_text(target.read_text(encoding="utf-8") + "# local tweak\n", encoding="utf-8", newline="\n")
     code, text = _run(["status"], vendor)
     assert code == 1 and "EDITED" in text
     code, text = _run(["pull", "--upstream", str(upstream), "--commit", "a" * 40,
@@ -653,7 +653,7 @@ def test_status_detects_a_local_edit_and_pull_refuses_to_overwrite_it(sandbox):
     assert code == 2 and "local edits" in text
     assert _run(["pull", "--upstream", str(upstream), "--commit", "a" * 40, "--force",
                  "plugins/web/x.py"], vendor)[0] == 0
-    (vendor / "plugins/web/stray.py").write_text("x = 1\n", encoding="utf-8")
+    (vendor / "plugins/web/stray.py").write_text("x = 1\n", encoding="utf-8", newline="\n")
     code, text = _run(["status"], vendor)
     assert code == 1 and "EXTRA   plugins/web/stray.py" in text
 
@@ -661,7 +661,7 @@ def test_status_detects_a_local_edit_and_pull_refuses_to_overwrite_it(sandbox):
 def test_pull_refuses_a_file_the_compat_layer_does_not_cover(sandbox):
     upstream, vendor = sandbox
     (upstream / "plugins/web/bad.py").write_text(
-        "import requests\nfrom hermes_cli.setup import run_setup\n", encoding="utf-8")
+        "import requests\nfrom hermes_cli.setup import run_setup\n", encoding="utf-8", newline="\n")
     code, text = _run(["pull", "--upstream", str(upstream), "--commit", "a" * 40,
                        "plugins/web/bad.py"], vendor)
     assert code == 2 and "requests" in text and "hermes_cli.setup" in text

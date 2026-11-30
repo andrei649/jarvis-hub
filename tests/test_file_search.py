@@ -851,13 +851,17 @@ def _tree(tmp_path, *, noise_files=0):
     return root
 
 
+def _rel(path, root):
+    return Path(path).relative_to(root).as_posix()
+
+
 async def test_a_glob_finds_a_file_behind_a_5200_file_dependency_tree(tmp_path):
     root = _tree(tmp_path, noise_files=5200)
     (root / ".git").mkdir()
     (root / ".git" / "config").write_text("needle\n", encoding="utf-8")
     tools = _loose(root)
     out = await tools.search_files({"glob": "target_file.py"})
-    assert [os.path.relpath(f["path"], root) for f in out["files"]] == ["src/target_file.py"]
+    assert [_rel(f["path"], root) for f in out["files"]] == ["src/target_file.py"]
     assert out["truncated"] is False and out["stopped_by"] is None
     assert out["ignored"] == 1 and out["hidden"] == 1 and out["include_ignored"] is False
     # Opting in walks node_modules too, and still finds the target: a glob search is bounded
@@ -875,7 +879,7 @@ async def test_a_content_search_skips_noise_directories_unless_asked(tmp_path, m
     tools = _loose(root)
     for args in ({"pattern": "needle"}, {"pattern": "needle", "regex": True}):
         out = await tools.search_files(args)
-        assert [os.path.relpath(m["path"], root) for m in out["matches"]] == ["src/target_file.py"]
+        assert [_rel(m["path"], root) for m in out["matches"]] == ["src/target_file.py"]
         assert out["ignored"] == 1 and out["stopped_by"] is None
         # With the tree included, the 50-file budget runs out in node_modules first.
         out = await tools.search_files({**args, "include_ignored": True})
@@ -893,12 +897,12 @@ async def test_every_well_known_heavy_directory_is_pruned_and_a_path_inside_one_
     (root / "keep" / "f.txt").write_text("needle\n", encoding="utf-8")
     tools = _loose(root)
     out = await tools.search_files({"pattern": "needle"})
-    assert [os.path.relpath(m["path"], root) for m in out["matches"]] == ["keep/f.txt"]
+    assert [_rel(m["path"], root) for m in out["matches"]] == ["keep/f.txt"]
     assert out["ignored"] == len(names)
     assert len((await tools.search_files({"pattern": "needle", "include_ignored": True}))["matches"]) == 10
     # Pruning applies below the searched directory only: naming one searches it.
     inside = await tools.search_files({"pattern": "needle", "path": "node_modules"})
-    assert [os.path.relpath(m["path"], root) for m in inside["matches"]] == ["node_modules/f.txt"]
+    assert [_rel(m["path"], root) for m in inside["matches"]] == ["node_modules/f.txt"]
     assert inside["ignored"] == 0
     with pytest.raises(ToolRPCValidationError) as info:
         FILE_TOOL_SPECS["file_search"]["preflight"]({"pattern": "x", "include_ignored": "yes"})
@@ -918,7 +922,7 @@ async def test_plain_directory_names_in_the_root_gitignore_are_honoured(tmp_path
     out = await tools.search_files({"pattern": "needle"})
     # `generated` anywhere, `/out` and `docs/_build` only where they are written; the
     # wildcard line is not read, so root.log is searched.
-    assert sorted(os.path.relpath(m["path"], root) for m in out["matches"]) == [
+    assert sorted(_rel(m["path"], root) for m in out["matches"]) == [
         "a/out/z.txt", "docs/keep.txt", "root.log", "src/s.txt"]
     assert out["ignored"] == 3
     assert len((await tools.search_files({"pattern": "needle", "include_ignored": True}))["matches"]) == 7
@@ -959,7 +963,7 @@ def globs(tmp_path):
 
 
 def _found(result, root):
-    return sorted(os.path.relpath(f["path"], root) for f in result["files"])
+    return sorted(_rel(f["path"], root) for f in result["files"])
 
 
 async def test_brace_alternation_and_negation_are_supported(globs):
@@ -990,12 +994,12 @@ async def test_brace_alternation_and_negation_are_supported(globs):
 async def test_braces_and_negation_narrow_a_content_search_too(globs):
     tools = _loose(globs)
     out = await tools.search_files({"pattern": "needle", "glob": "*.{md,txt}"})
-    assert sorted(os.path.relpath(m["path"], globs) for m in out["matches"]) == [
+    assert sorted(_rel(m["path"], globs) for m in out["matches"]) == [
         "b.md", "c.txt", "src/n.md", "x{y}.txt"]
     out = await tools.search_files({"pattern": "needle", "glob": "!*.{py,md,txt}", "regex": True})
-    assert sorted(os.path.relpath(m["path"], globs) for m in out["matches"]) == ["app.js", "app.min.js"]
+    assert sorted(_rel(m["path"], globs) for m in out["matches"]) == ["app.js", "app.min.js"]
     out = await tools.search_files({"pattern": "needle", "glob": "!*.min.js"})
-    assert "app.min.js" not in {os.path.relpath(m["path"], globs) for m in out["matches"]}
+    assert "app.min.js" not in {_rel(m["path"], globs) for m in out["matches"]}
 
 
 @pytest.mark.parametrize("glob", [
@@ -1022,7 +1026,7 @@ async def test_embedded_globstar_matches_at_depth_zero(globs):
     tools = _loose(globs)
     assert _found(await tools.search_files({"glob": "src/**/*.py"}), globs) == ["src/deep/o.py", "src/m.py"]
     out = await tools.search_files({"pattern": "needle", "glob": "src/**/*.py"})
-    assert sorted(os.path.relpath(m["path"], globs) for m in out["matches"]) == ["src/deep/o.py", "src/m.py"]
+    assert sorted(_rel(m["path"], globs) for m in out["matches"]) == ["src/deep/o.py", "src/m.py"]
     assert _found(await tools.search_files({"glob": "!src/**/*.py"}), globs).count("src/m.py") == 0
     assert file_tools._zero_depth_variants("plain/*.py") == ["plain/*.py"]
     assert sorted(file_tools._zero_depth_variants("a/**/b/**/c")) == sorted(

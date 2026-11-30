@@ -278,9 +278,9 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F22 · banda Windows: path-separator (8 teste, reparație)
 - item: 9
-- stare: urmeaza
-- ramura: claude/win-path-separator
-- cai: agents/core/file_search.py (sau modulul uneltei), tests/test_file_search.py; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- stare: in-review
+- ramura: feat/f22-win-path-separator
+- cai: tests/test_file_search.py, tests/test_hermes_adopt_lane.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_file_search.py tests/test_hermes_adopt_lane.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
 - rollback: revert la PR-ul feliei
