@@ -260,9 +260,9 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F20 · banda Windows: shell-completion (10 teste, marcaj POSIX cu motiv)
 - item: 9
-- stare: urmeaza
-- ramura: claude/win-shell-completion
-- cai: testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- stare: in-review
+- ramura: feat/f20-win-shell-completion
+- cai: tests/test_cli_shell_completion.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_cli_shell_completion.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
 - rollback: revert la PR-ul feliei
