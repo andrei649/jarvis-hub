@@ -81,7 +81,7 @@ def glibc(monkeypatch):
     monkeypatch.setattr(mem_trim, "gc", SimpleNamespace(collect=collect), raising=False)
     monkeypatch.setattr(mem_trim, "perf_counter", lambda: next(ticks) * 0.0015, raising=False)
     monkeypatch.setattr(mem_trim, "sys", SimpleNamespace(platform="linux"))
-    monkeypatch.setattr(mem_trim.os, "confstr", lambda name: "glibc 2.39")
+    monkeypatch.setattr(mem_trim.os, "confstr", lambda name: "glibc 2.39", raising=False)
     monkeypatch.delenv("LD_PRELOAD", raising=False)
     monkeypatch.setattr(mem_trim, "_libc", libc)
     return host
@@ -153,7 +153,7 @@ def test_the_real_host_answers_honestly():
 @pytest.mark.parametrize("platform", ["darwin", "win32", "cygwin", "freebsd14", "emscripten"])
 def test_other_platforms_never_touch_ctypes(glibc, monkeypatch, platform):
     monkeypatch.setattr(mem_trim, "sys", SimpleNamespace(platform=platform))
-    monkeypatch.setattr(mem_trim.os, "confstr", lambda name: pytest.fail("confstr asked off Linux"))
+    monkeypatch.setattr(mem_trim.os, "confstr", lambda name: pytest.fail("confstr asked off Linux"), raising=False)
     assert mem_trim.maybe_trim(settings=_settings(cooldown_seconds=0.0)) is False
     assert glibc.loads == 0 and glibc.trim.calls == [] and glibc.order == []   # no collection either
     assert mem_trim.probe_reason == f"unsupported platform {platform}"
@@ -167,7 +167,7 @@ def test_musl_is_a_no_op(glibc, monkeypatch, answer):
             raise answer
         return answer
 
-    monkeypatch.setattr(mem_trim.os, "confstr", confstr)
+    monkeypatch.setattr(mem_trim.os, "confstr", confstr, raising=False)
     assert mem_trim.maybe_trim(settings=_settings(cooldown_seconds=0.0)) is False
     assert glibc.loads == 0 and mem_trim.probe_reason == "not glibc (musl or another C library)"
 

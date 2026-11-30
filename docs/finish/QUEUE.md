@@ -143,11 +143,11 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - rollback: revert la PR-ul feliei
 - depinde: F02
 
-## F10 · banda Windows: mem-trim-glibc (54 teste, marcaj POSIX cu motiv)
+## F10 · banda Windows: mem-trim-glibc (54 teste, reparație fixture confstr)
 - item: 9
-- stare: urmeaza
-- ramura: claude/win-mem-trim-glibc
-- cai: testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- stare: in-review
+- ramura: feat/f10-win-mem-trim
+- cai: tests/test_h448_mem_trim.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h448_mem_trim.py tests/test_g21_ops_surfaces.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
 - rollback: revert la PR-ul feliei
