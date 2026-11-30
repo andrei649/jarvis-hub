@@ -53,6 +53,8 @@ model_roles         advisory   informational: the H277 model roles (main, deep, 
                                legacy variable a ``JARVIS_ROLE_*`` name shadows, or an ignored
                                ``JARVIS_ROLE_MAIN_*`` / deep provider variable. Never a key
 smoke               advisory   the install smoke (only with ``--smoke``; ~30s) failed
+data_root_private   advisory   on Windows, the runtime-data root DACL grants access beyond
+                               this user, SYSTEM and Administrators (``--fix-acl`` repairs it)
 host_not_root       advisory   the hub runs as root, or elevated on Windows (H501)
 sshd_no_passwords   advisory   sshd accepts passwords, by its own reading of sshd_config and
                                its Include files (absent is the sshd default, yes) (H501)
@@ -109,6 +111,7 @@ import json
 import os
 import re
 import socket
+import subprocess  # nosec B404 - fixed argv only (System32/icacls.exe for --fix-acl on Windows)
 import sys
 import tempfile
 import urllib.error
@@ -137,7 +140,7 @@ LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "::1", "localhost", "::ffff:127.0.0
 
 REQUIRED = ("python", "venv", "locks_in_sync", "bind_is_loopback", "data_root_writable")
 ADVISORY = ("runtimes", "readyz", "runtime_resolves", "voice", "config_sources", "model_roles", "smoke",
-            "host_not_root", "sshd_no_passwords", "container_storage")
+            "data_root_private", "host_not_root", "sshd_no_passwords", "container_storage")
 
 OK, FAIL, WARN, SKIP = "ok", "fail", "warn", "skip"
 
@@ -158,6 +161,7 @@ HELP_SECTIONS = {
     "config_sources": "symptom-cause-fix",
     "model_roles": "my-agent-feels-dumber",
     "smoke": "recovery-sequence",
+    "data_root_private": "symptom-cause-fix",
     # `--local-pilot` rows (#1254)
     "hub": "local-pilot-check",
     "local_model": "local-pilot-check",
@@ -301,6 +305,140 @@ def check_data_root(root: Path, env=None) -> Check:
         return _result("data_root_writable", False, "data_root_not_writable",
                        f"{target}: {exc.strerror or exc}")
     return _result("data_root_writable", True, "writable", str(target))
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def check_data_root_private(root: Path, env=None) -> Check:
+    """Windows DACL check on the runtime-data root: warns when another local account has
+    allowing ACEs on the directory (so the settings lease refuses private-store writes)."""
+    if not _is_windows():
+        return Check("data_root_private", SKIP, "skipped:not_windows", "Windows DACL check")
+    target = resolve_data_root(root, env)
+    try:
+        from agents.core.llm.providers.selection_lease_windows import (
+            LeaseUnavailable,
+            _close,
+            _names_only_us,
+            _open,
+            _stamp,
+        )
+    except Exception as exc:  # noqa: BLE001 — broken install fallback
+        return _result("data_root_private", False, "data_root_acl_unavailable", type(exc).__name__)
+    try:
+        handle = _open(target, 0x80 | 0x20000, directory=True)
+    except LeaseUnavailable as exc:
+        return _result("data_root_private", False, "data_root_acl_unavailable", f"{target}: {exc}")
+    if handle is None:
+        return Check("data_root_private", SKIP, "skipped:missing", f"{target} does not exist yet")
+    try:
+        _stamp(handle, directory=True)
+        is_private = _names_only_us(handle)
+    except LeaseUnavailable as exc:
+        return _result("data_root_private", False, "data_root_acl_unavailable", f"{target}: {exc}")
+    finally:
+        _close(handle)
+    if is_private:
+        return _result("data_root_private", True, "private", str(target))
+    return _result("data_root_private", False, "data_root_not_private",
+                   f"{target}; run nerva doctor --fix-acl")
+
+
+def fix_data_root_acl(root: Path = REPO_ROOT, env=None, *, runner=None) -> dict:
+    """Restrict the runtime-data root directory DACL on Windows to the current user SID,
+    SYSTEM, and Administrators without recursing (/T is forbidden so child files stay intact)."""
+    target = resolve_data_root(root, env)
+    if not _is_windows():
+        return {"ok": True, "status": SKIP, "path": str(target),
+                "reason": "skipped:not_windows", "detail": "Windows DACL repair is not needed on POSIX"}
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"ok": False, "status": FAIL, "path": str(target),
+                "reason": "data_root_not_writable", "detail": str(exc.strerror or exc)}
+    try:
+        from agents.core.llm.providers.selection_lease_windows import (
+            _PLACEHOLDERS,
+            _TRUSTED,
+            LeaseUnavailable,
+            _close,
+            _native,
+            _open,
+            _stamp,
+        )
+        handle = _open(target, 0x80 | 0x20000, directory=True)
+        if handle is None:
+            return {"ok": False, "status": FAIL, "path": str(target),
+                    "reason": "data_root_acl_unavailable", "detail": "directory vanished"}
+        foreign_sids: list[str] = []
+        try:
+            _stamp(handle, directory=True)
+            native_tuple = _native()
+            api = native_tuple[0]
+            user_sid = api._current_sid()
+            advapi, kernel = native_tuple[1], native_tuple[2]
+            AceHeader, AclSize = native_tuple[4], native_tuple[5]
+            if advapi is not None and kernel is not None and AceHeader is not None and AclSize is not None:
+                import ctypes
+
+                owner, dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+                if advapi.GetSecurityInfo(handle, 1, 0x1 | 0x4, ctypes.byref(owner), None,
+                                          ctypes.byref(dacl), None, ctypes.byref(descriptor)) == 0:
+                    try:
+                        ours = _TRUSTED | _PLACEHOLDERS | {user_sid}
+                        size = AclSize()
+                        if dacl.value and advapi.GetAclInformation(
+                            dacl, ctypes.byref(size), ctypes.sizeof(size), 2
+                        ):
+                            seen_sids: set[str] = set()
+                            for idx in range(size.AceCount):
+                                ace = ctypes.c_void_p()
+                                if not advapi.GetAce(dacl, idx, ctypes.byref(ace)):
+                                    continue
+                                hdr = ctypes.cast(ace, ctypes.POINTER(AceHeader)).contents
+                                if hdr.AceType == 0 and hdr.AceSize >= 16 and advapi.IsValidSid(ace.value + 8):
+                                    sid_str = api._sid(ace.value + 8)
+                                    if sid_str not in ours and sid_str not in seen_sids:
+                                        seen_sids.add(sid_str)
+                                        foreign_sids.append(sid_str)
+                    finally:
+                        if descriptor.value:
+                            kernel.LocalFree(descriptor)
+        finally:
+            _close(handle)
+    except (LeaseUnavailable, Exception) as exc:  # noqa: BLE001
+        return {"ok": False, "status": FAIL, "path": str(target),
+                "reason": "data_root_acl_unavailable", "detail": str(exc)}
+    sys_root = Path(os.environ.get("SYSTEMROOT") or r"C:\Windows")
+    icacls_exe = sys_root / "System32" / "icacls.exe"
+    argv = [
+        str(icacls_exe if icacls_exe.exists() else "icacls"),
+        str(target),
+        "/inheritance:r",
+        "/grant:r",
+        f"*{user_sid}:(OI)(CI)F",
+        "*S-1-5-18:(OI)(CI)F",
+        "*S-1-5-32-544:(OI)(CI)F",
+    ]
+    if foreign_sids:
+        argv.append("/remove:g")
+        argv.extend(f"*{sid}" for sid in foreign_sids)
+    run_fn = runner or (lambda cmd: subprocess.run(cmd, capture_output=True, text=True, check=False))  # nosec B603
+    proc = run_fn(argv)
+    if getattr(proc, "returncode", 1) != 0:
+        err = (getattr(proc, "stderr", "") or getattr(proc, "stdout", "") or "").strip()
+        return {"ok": False, "status": FAIL, "path": str(target),
+                "reason": "icacls_failed", "detail": err or f"exit {proc.returncode}"}
+    verify = check_data_root_private(root, env)
+    return {
+        "ok": verify.status == OK,
+        "status": verify.status,
+        "path": str(target),
+        "reason": verify.reason,
+        "detail": verify.detail,
+    }
 
 
 #: H501 — the host checks (agents/core/host_posture.py), under the doctor's own names.
@@ -1209,6 +1347,7 @@ def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
         check_config_sources(root, env, opener=to_hub, readyz=readyz),
         check_model_roles(env),
         check_smoke(root, enabled=smoke, run=run),
+        check_data_root_private(root, env),
         *check_host_posture(root, env),   # H501: advisory, never a FAIL
     ]
     ok = all(c.status != FAIL for c in checks)
@@ -1248,9 +1387,19 @@ def main(argv=None) -> int:
                       help="also run the install smoke in the venv (~30s)")
     mode.add_argument("--local-pilot", action="store_true",
                       help="read-only local model, fallback and MCP memory prerequisites; no inference")
+    mode.add_argument("--fix-acl", action="store_true",
+                      help="restrict the runtime-data root DACL on Windows (directory only, never /T)")
     parser.add_argument("--json", action="store_true", help="machine-readable report")
     args = parser.parse_args(argv)
 
+    if args.fix_acl:
+        outcome = fix_data_root_acl(Path(args.root))
+        if args.json:
+            print(json.dumps(outcome, indent=2, sort_keys=True))
+        else:
+            mark = "ok" if outcome["ok"] else "FAIL"
+            print(f"[{mark}] data_root_private: {outcome['reason']} ({outcome['detail']})")
+        return 0 if outcome["ok"] else 1
     if args.local_pilot:
         report = run_local_pilot(Path(args.root))
         payload = {**report.to_dict(), "mode": "local_pilot", "inference_tested": False,

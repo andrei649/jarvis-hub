@@ -228,6 +228,8 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_mode.add_argument("--smoke", action="store_true", help="also run the install smoke (~30 s)")
     doctor_mode.add_argument("--local-pilot", action="store_true",
                              help="read-only local model and MCP memory prerequisite check")
+    doctor_mode.add_argument("--fix-acl", action="store_true",
+                             help="restrict the runtime-data root DACL on Windows (directory only)")
 
     support = verbs.add_parser("support", help="a pasteable, non-sensitive diagnostic report")
     support_verbs = support.add_subparsers(dest="action", required=True, metavar="action")
@@ -1346,6 +1348,8 @@ def cmd_doctor(ns: argparse.Namespace, ctx: Context) -> int:
         argv.append("--smoke")
     if ns.local_pilot:
         argv.append("--local-pilot")
+    if getattr(ns, "fix_acl", False):
+        argv.append("--fix-acl")
     return int(doctor.main(argv))
 
 
