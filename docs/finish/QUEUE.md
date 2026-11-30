@@ -376,9 +376,9 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F31 · test instabil pe ubuntu: aprobarea prin Telegram expiră
 - item: 9
-- stare: urmeaza
-- ramura: claude/flaky-h487-consent-timeout
-- cai: tests/test_h487_telegram_consent_integration.py și codul pe care îl așteaptă
+- stare: in-review
+- ramura: feat/f31-flaky-h487-consent-timeout
+- cai: tests/test_h487_telegram_consent_integration.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h487_telegram_consent_integration.py -q -p no:cacheprovider`
 - dovada-ci: `test (ubuntu-latest)` verde pe main de zece ori la rând fără reluare
 - rollback: revert la PR-ul feliei
