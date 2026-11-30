@@ -135,10 +135,12 @@ describe('VaultPanel — the encrypted blob vault is live', () => {
     fireEvent.change(screen.getByPlaceholderText('Search vault notes…'), { target: { value: 'Second Brain' } });
     fireEvent.click(screen.getByRole('button', { name: 'Search vault' }));
     expect(await screen.findByText('Projects/Roadmap.md')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open in 3D' }).getAttribute('href')).toContain('/os/?note=Projects%2FRoadmap.md');
 
     fireEvent.click(screen.getByRole('button', { name: 'Inspect note' }));
     expect(await screen.findByText('Tags: active, nerva')).toBeTruthy();
     expect(screen.getByText('Links: Architecture')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Focus in 3D' }).getAttribute('href')).toContain('/os/?note=Projects%2FRoadmap.md');
 
     fireEvent.change(screen.getByPlaceholderText('Note title'), { target: { value: 'Quick Idea' } });
     fireEvent.change(screen.getByPlaceholderText('Markdown note for vault inbox…'), { target: { value: 'Test capture body' } });
@@ -155,5 +157,6 @@ describe('VaultPanel — the encrypted blob vault is live', () => {
       });
     });
     expect(await screen.findByText('Saved Journal/Inbox/Quick Idea.md')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'View in 3D' }).getAttribute('href')).toContain('/os/?note=Journal%2FInbox%2FQuick%20Idea.md');
   });
 });

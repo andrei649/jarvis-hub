@@ -81,6 +81,7 @@ class JarvisOSApp {
         this.galaxy.setDataset(this.dataset);
         this._populateSidebarHubsAndFilters();
         this._renderDiscoveredSources(data.discoveredSources || []);
+        this._applyUrlDeepLink();
         const skipped = data.skipped && data.skipped.count ? data.skipped : null;
         const vaultMsg = document.getElementById("vault-status-msg");
         if (vaultMsg) vaultMsg.textContent = data.mode === "demo_550"
@@ -154,6 +155,28 @@ class JarvisOSApp {
     return escapeHtml(str);
   }
 
+  _applyUrlDeepLink() {
+    if (this._deepLinkApplied) return;
+    this._deepLinkApplied = true;
+    try {
+      const params = new URLSearchParams(window.location.search || "");
+      const noteParam = (params.get("note") || "").trim();
+      if (!noteParam || !Array.isArray(this.dataset?.nodes)) return;
+      const norm = noteParam.replace(/\\/g, "/").toLowerCase();
+      const stem = norm.replace(/\.md$/, "").split("/").pop() || norm;
+      const idx = this.dataset.nodes.findIndex((n) => {
+        const rel = String(n.relPath || "").replace(/\\/g, "/").toLowerCase();
+        const title = String(n.title || "").toLowerCase();
+        return rel === norm || rel === `${norm}.md` || title === norm || title === stem;
+      });
+      if (idx >= 0) {
+        this.galaxy.focusNode(idx, true);
+      }
+    } catch (_) {
+      // Ignore malformed URL parameters
+    }
+  }
+
   _renderInspectorDefault() {
     document.querySelectorAll("#top-hubs-list .hub-row").forEach((r) => r.classList.remove("active"));
     document.getElementById("inspector-card").innerHTML = `
@@ -180,7 +203,10 @@ class JarvisOSApp {
         <span>${neighborIndices.length} links</span>
       </div>
       ${node.relPath ? `<div class="inspector-path-badge">${this._escapeHtml(node.relPath)}</div>` : ""}
-      ${sourceUri ? `<a class="inspector-source-link" href="${this._escapeHtml(sourceUri)}">Open in Obsidian</a>` : ""}
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        ${sourceUri ? `<a class="inspector-source-link" href="${this._escapeHtml(sourceUri)}">Open in Obsidian</a>` : ""}
+        <a class="inspector-source-link" href="/v2/">HUD /v2</a>
+      </div>
       <div class="inspector-node-body" id="inspector-body-content">${this._escapeHtml(cleanBody)}</div>
       <div class="inspector-neighbors">
         ${topNeighbors

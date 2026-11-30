@@ -666,6 +666,7 @@ export function VaultPanel() {
   const [capLinks, setCapLinks] = useState('');
   const [capSaving, setCapSaving] = useState(false);
   const [capStatus, setCapStatus] = useState('');
+  const [capturedRelPath, setCapturedRelPath] = useState('');
 
   async function searchObsidian() {
     const q = vaultQuery.trim();
@@ -705,9 +706,11 @@ export function VaultPanel() {
       });
       if (res && res.ok !== false) {
         setCapStatus(`Saved ${res.relPath || 'note'}`);
+        setCapturedRelPath(res.relPath || '');
         setCapTitle(''); setCapBody(''); setCapLinks('');
         index.reload();
       } else {
+        setCapturedRelPath('');
         setCapStatus(res?.error || 'Could not capture note.');
       }
     } catch {
@@ -779,11 +782,17 @@ export function VaultPanel() {
                 <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{hit.text}</div>
               </div>
               <button className="tool-btn" onClick={() => inspectNote(hit.name)}>Inspect note</button>
+              {hit.name && <a className="tool-btn" href={internalLink('/os/?note=' + encodeURIComponent(hit.name))}>Open in 3D</a>}
             </Row>
           ))}
           {openedNote && (
             <div style={{ marginTop: 8, padding: 8, border: '1px solid var(--line)', borderRadius: 4 }}>
-              <div style={{ fontWeight: 600 }}>{openedNote.title || openedNote.relPath}</div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                <div style={{ fontWeight: 600 }}>{openedNote.title || openedNote.relPath}</div>
+                {openedNote.relPath && (
+                  <a className="tool-btn" href={internalLink('/os/?note=' + encodeURIComponent(openedNote.relPath))}>Focus in 3D</a>
+                )}
+              </div>
               {Array.isArray(openedNote.tags) && openedNote.tags.length > 0 && (
                 <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 2 }}>Tags: {openedNote.tags.join(', ')}</div>
               )}
@@ -805,7 +814,14 @@ export function VaultPanel() {
                 {capSaving ? 'Capturing…' : 'Capture to inbox'}
               </button>
             </div>
-            {capStatus && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>{capStatus}</div>}
+            {capStatus && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
+                <span>{capStatus}</span>
+                {capturedRelPath && (
+                  <a className="tool-btn" href={internalLink('/os/?note=' + encodeURIComponent(capturedRelPath))}>View in 3D</a>
+                )}
+              </div>
+            )}
           </div>
         </>
       )}
