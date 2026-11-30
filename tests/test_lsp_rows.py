@@ -170,6 +170,9 @@ def _install_fake(tools: Path, name: str = "pyright-langserver") -> Path:
     script = bin_dir / name
     script.write_text(f"#!{sys.executable}\n" + FAKE_SERVER, encoding="utf-8")
     script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    if os.name == "nt":
+        wrapper = bin_dir / f"{name}.cmd"
+        wrapper.write_text(f'@echo off\r\n"{sys.executable}" "%~dp0{name}" %*\r\n', encoding="utf-8")
     return script
 
 
@@ -193,6 +196,21 @@ def _manager(tmp_path: Path, *, trusted: bool = True, **kw) -> LspManager:
 
 
 def _alive(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -214,7 +232,7 @@ def test_discovery_prefers_nervas_tools_dir_and_reports_every_known_server(tmp_p
     assert not rows["gopls"]["available"] and rows["gopls"]["installable"]
     assert rows["gopls"]["recipe"]["version"] == "v0.16.2"
     assert not rows["clangd"]["installable"] and "package manager" in rows["clangd"]["recipe"]["hint"]
-    assert status["isolation"] == "rlimits" and status["running"] == []
+    assert status["isolation"] == confine.isolation() and status["running"] == []
     picked = manager.server_for(Path("/x/a.py"))
     assert picked is not None and picked[0].id == "pyright" and picked[1] == "python"
     assert manager.server_for(Path("/x/a.txt")) is None
@@ -546,7 +564,7 @@ def test_without_bwrap_no_server_starts_unless_the_owner_opts_out(tmp_path, monk
         await manager.shutdown()
         return isolation
 
-    assert asyncio.run(opted_out()) == "rlimits"
+    assert asyncio.run(opted_out()) == confine.isolation()
 
 
 def test_child_env_is_scrubbed_and_offline(tmp_path, monkeypatch):
@@ -620,7 +638,7 @@ def test_install_needs_admin_and_a_person_accepting_a_pinned_card(tmp_path, monk
     async def fake_run(argv, env, base):
         ran.append(argv)
         assert env["GOPROXY"] == "https://proxy.golang.org" and env["GOSUMDB"] == "sum.golang.org"
-        binary = base / "go" / "bin" / "gopls"
+        binary = base / "go" / "bin" / ("gopls.exe" if os.name == "nt" else "gopls")
         binary.parent.mkdir(parents=True, exist_ok=True)
         binary.write_text("#!/bin/sh\n", encoding="utf-8")
         binary.chmod(0o755)
@@ -738,7 +756,7 @@ def test_nerva_lsp_verbs(tmp_path, no_bwrap):
     code, out = _cli(["lsp", "which", "gopls"], hub)
     assert code == 1 and "not installed" in out
     code, out = _cli(["lsp", "status"], hub)
-    assert code == 0 and "isolation: rlimits" in out and "warning: no namespace sandbox" in out
+    assert code == 0 and f"isolation: {confine.isolation()}" in out and "warning: no namespace sandbox" in out
     code, out = _cli(["lsp", "install", "pyright"], hub)
     assert code == 0 and "approval card #7" in out
     code, out = _cli(["lsp", "start", "pyright", "--root", "/w"], hub)
@@ -939,12 +957,13 @@ def test_workspace_configuration_is_answered_from_nervas_settings_only():
 
 def test_path_is_sanitised_and_state_is_per_workspace(tmp_path, monkeypatch, no_bwrap):
     root = _workspace(tmp_path)
-    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "bin", str(root / "bin"), "/usr/bin"]))
+    sysbin = str(tmp_path / "sysbin") if os.name == "nt" else "/usr/bin"
+    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "bin", str(root / "bin"), sysbin]))
     manager = _manager(tmp_path)
     row, _, binary = manager.server_for(root / "a.py")
     _, env, _, state = manager._argv(row, binary, root)
     parts = env["PATH"].split(os.pathsep)
-    assert all(os.path.isabs(p) for p in parts) and str(root / "bin") not in parts and "/usr/bin" in parts
+    assert all(os.path.isabs(p) for p in parts) and str(root / "bin") not in parts and sysbin in parts
     other = tmp_path / "ws2"
     assert manager.state_dir("pyright", other) != state and state.parent.name == "pyright"
 
