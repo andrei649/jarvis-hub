@@ -225,8 +225,8 @@ def test_remote_hermes_passes_server_pin_and_authorization_to_importer(monkeypat
 def _optional_route_fixture(monkeypatch, tmp_path, verdict="queue"):
     source = tmp_path / "optional" / "calendar"
     source.mkdir(parents=True)
-    (source / "SKILL.md").write_text("# Calendar\n\n> Schedule tasks.\n", encoding="utf-8")
-    (source / "main.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (source / "SKILL.md").write_text("# Calendar\n\n> Schedule tasks.\n", encoding="utf-8", newline="\n")
+    (source / "main.py").write_text("VALUE = 1\n", encoding="utf-8", newline="\n")
     dest = tmp_path / "owner-skills"
     monkeypatch.setattr(web, "ADMIN_TOKEN", _TOKEN)
     monkeypatch.setattr(web, "orch", _mock_orch())

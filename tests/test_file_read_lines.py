@@ -45,7 +45,7 @@ def cut(more):
 # ── line numbers ─────────────────────────────────────────────────────────────
 
 async def test_line_numbers_prefix_each_line_with_its_1_based_number(root):
-    (root / "notes.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    (root / "notes.txt").write_text("one\ntwo\nthree\n", encoding="utf-8", newline="\n")
     page = await reader(root).read_file({"path": "notes.txt", "line_numbers": True, "line_limit": 2})
     assert page["ok"] is True and page["line_numbers"] is True
     assert page["content"] == "1\tone\n2\ttwo\n"
@@ -59,7 +59,7 @@ async def test_line_numbers_prefix_each_line_with_its_1_based_number(root):
 
 
 async def test_numbers_are_right_aligned_to_the_window_so_a_page_lines_up(root):
-    (root / "rows.txt").write_text("".join(f"r{i}\n" for i in range(1, 13)), encoding="utf-8")
+    (root / "rows.txt").write_text("".join(f"r{i}\n" for i in range(1, 13)), encoding="utf-8", newline="\n")
     page = await reader(root).read_file(
         {"path": "rows.txt", "line_offset": 9, "line_limit": 2, "line_numbers": True})
     assert page["content"] == " 9\tr9\n10\tr10\n"
@@ -69,7 +69,7 @@ async def test_numbers_are_right_aligned_to_the_window_so_a_page_lines_up(root):
 
 
 async def test_a_byte_page_is_never_numbered_and_numbers_beside_an_offset_are_refused(root):
-    (root / "notes.txt").write_text("one\ntwo\n", encoding="utf-8")
+    (root / "notes.txt").write_text("one\ntwo\n", encoding="utf-8", newline="\n")
     tools = reader(root)
     assert await tools.read_file({"path": "notes.txt", "offset": 4, "line_numbers": True}) == {
         "ok": False, "reason": "bad_window"}
@@ -83,7 +83,7 @@ async def test_a_byte_page_is_never_numbered_and_numbers_beside_an_offset_are_re
 
 
 async def test_the_byte_budget_counts_the_number_prefix(root):
-    (root / "rows.txt").write_text("aaaa\nbbbb\ncccc\n", encoding="utf-8")
+    (root / "rows.txt").write_text("aaaa\nbbbb\ncccc\n", encoding="utf-8", newline="\n")
     # "1\taaaa\n" is 7 bytes: two numbered lines (14) do not fit in 12, one does.
     page = await reader(root, max_bytes=12).read_file(
         {"path": "rows.txt", "line_limit": 3, "line_numbers": True})
@@ -94,7 +94,7 @@ async def test_the_byte_budget_counts_the_number_prefix(root):
 
 
 async def test_a_first_line_bigger_than_the_budget_is_cut_after_its_number(root):
-    (root / "wide.txt").write_text("head\n" + "é" * 40 + "\n" + "tail\n", encoding="utf-8")
+    (root / "wide.txt").write_text("head\n" + "é" * 40 + "\n" + "tail\n", encoding="utf-8", newline="\n")
     page = await reader(root, max_bytes=9).read_file(
         {"path": "wide.txt", "line_offset": 2, "line_limit": 1, "line_numbers": True})
     assert page["line_truncated"] is True and page["lines"] == 1
@@ -106,7 +106,7 @@ async def test_a_first_line_bigger_than_the_budget_is_cut_after_its_number(root)
 
 async def test_a_long_line_is_cut_with_a_marker_and_the_paging_stays_exact(root):
     text = "short\n" + "abcdefghijklmnopqrstuvwxyz\n" + "x" * 300 + "\n" + "end\n"
-    (root / "long.txt").write_text(text, encoding="utf-8")
+    (root / "long.txt").write_text(text, encoding="utf-8", newline="\n")
     page = await reader(root).read_file({"path": "long.txt", "max_line_chars": 10, "line_limit": 3})
     assert page["content"] == "short\n" + "abcdefghij" + cut(16) + "\n" + "x" * 10 + cut(290) + "\n"
     assert page["lines"] == 3 and page["lines_cut"] == 2 and page["max_line_chars"] == 10
@@ -115,7 +115,7 @@ async def test_a_long_line_is_cut_with_a_marker_and_the_paging_stays_exact(root)
     rest = await reader(root).read_file({"path": "long.txt", "line_offset": 4, "max_line_chars": 10})
     assert rest["content"] == "end\n" and rest["lines_cut"] == 0 and rest["total_lines"] == 4
     # A line of exactly the cap is intact; the newline does not count.
-    (root / "edge.txt").write_text("abcdefghij\nabcdefghijk\n", encoding="utf-8")
+    (root / "edge.txt").write_text("abcdefghij\nabcdefghijk\n", encoding="utf-8", newline="\n")
     edge = await reader(root).read_file({"path": "edge.txt", "max_line_chars": 10})
     assert edge["content"] == "abcdefghij\n" + "abcdefghij" + cut(1) + "\n" and edge["lines_cut"] == 1
 
@@ -131,7 +131,7 @@ async def test_the_cap_lets_a_page_hold_many_lines_after_an_over_long_one(root):
     # Before H303 the 5 000-char line filled a 4 096-byte page by itself (cut, with
     # line_truncated). With a cap it is one line among the others and the budget holds.
     lines = ["a" * 5000] + [f"line {i}" for i in range(1, 50)]
-    (root / "bundle.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (root / "bundle.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     page = await reader(root, max_bytes=4096).read_file(
         {"path": "bundle.txt", "max_line_chars": 80, "line_numbers": True})
     assert page["lines"] == 50 and page["lines_cut"] == 1 and page["truncated"] is False
@@ -142,7 +142,7 @@ async def test_the_cap_lets_a_page_hold_many_lines_after_an_over_long_one(root):
 
 
 async def test_numbered_output_caps_lines_by_default_and_a_plain_window_does_not(root):
-    (root / "w.txt").write_text("y" * 2500 + "\n", encoding="utf-8")
+    (root / "w.txt").write_text("y" * 2500 + "\n", encoding="utf-8", newline="\n")
     numbered = await reader(root).read_file({"path": "w.txt", "line_numbers": True})
     assert numbered["max_line_chars"] == file_tools.DEFAULT_LINE_CHARS == 2000
     assert numbered["content"] == "  1\t" + "y" * 2000 + cut(500) + "\n" and numbered["lines_cut"] == 1
@@ -155,7 +155,7 @@ async def test_numbered_output_caps_lines_by_default_and_a_plain_window_does_not
 
 async def test_following_next_line_offset_with_a_cap_visits_every_line_once(root):
     text = "".join(("z" * 400 if i % 5 == 0 else f"line {i}") + "\n" for i in range(1, 61))
-    (root / "mix.txt").write_text(text, encoding="utf-8")
+    (root / "mix.txt").write_text(text, encoding="utf-8", newline="\n")
     tools = reader(root, max_bytes=256)
     seen, line, guard = [], 1, 0
     while True:
@@ -210,7 +210,7 @@ async def test_a_document_is_numbered_and_capped_like_a_text_file(root, monkeypa
     ({"line_numbers": True, "offset": 1}, "bad_window"),
 ])
 async def test_bad_line_format_arguments_are_refused_by_name(root, args, reason):
-    (root / "notes.txt").write_text("x\n", encoding="utf-8")
+    (root / "notes.txt").write_text("x\n", encoding="utf-8", newline="\n")
     assert await reader(root).read_file({"path": "notes.txt", **args}) == {"ok": False, "reason": reason}
     with pytest.raises(ToolRPCValidationError) as info:
         FILE_TOOL_SPECS["file_read"]["preflight"]({"path": "notes.txt", **args})

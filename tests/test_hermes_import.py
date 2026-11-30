@@ -855,8 +855,8 @@ async def test_hermes_import_refuses_existing_owner_copy_and_link(tmp_path, monk
 async def test_repo_optional_install_is_snapshot_bound_and_quarantined(tmp_path, monkeypatch):
     source = tmp_path / "optional" / "calendar"
     source.mkdir(parents=True)
-    (source / "SKILL.md").write_text("# Calendar\n\n> Schedule tasks.\n", encoding="utf-8")
-    (source / "main.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (source / "SKILL.md").write_text("# Calendar\n\n> Schedule tasks.\n", encoding="utf-8", newline="\n")
+    (source / "main.py").write_text("VALUE = 1\n", encoding="utf-8", newline="\n")
     from agents.core.skills.signing import source_snapshot
 
     fingerprint = source_snapshot(source).fingerprint
@@ -938,8 +938,8 @@ async def test_repo_optional_publish_cannot_replace_racing_empty_owner_dir(tmp_p
 
     source = tmp_path / "optional" / "calendar"
     source.mkdir(parents=True)
-    (source / "SKILL.md").write_text("# Calendar\n\n> Schedule tasks.\n", encoding="utf-8")
-    (source / "main.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (source / "SKILL.md").write_text("# Calendar\n\n> Schedule tasks.\n", encoding="utf-8", newline="\n")
+    (source / "main.py").write_text("VALUE = 1\n", encoding="utf-8", newline="\n")
     installed = tmp_path / "installed"
     importer = SkillImporter(str(installed))
     native_publish = importer_module._publish_stage_no_replace
@@ -983,8 +983,8 @@ def test_exclusive_publish_fails_closed_on_unsupported_platform(tmp_path, monkey
 async def test_optional_pending_review_survives_restart_and_approves_exact_bytes(tmp_path, monkeypatch):
     source = tmp_path / "optional" / "calendar"
     source.mkdir(parents=True)
-    (source / "SKILL.md").write_text("# Calendar\n\n> Schedule tasks.\n", encoding="utf-8")
-    (source / "main.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (source / "SKILL.md").write_text("# Calendar\n\n> Schedule tasks.\n", encoding="utf-8", newline="\n")
+    (source / "main.py").write_text("VALUE = 1\n", encoding="utf-8", newline="\n")
     from agents.core.skills import loader as loader_mod
     from agents.core.skills.approval import SkillApprovalStore
     from agents.core.skills.signing import source_snapshot

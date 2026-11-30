@@ -8,6 +8,11 @@
 *.json text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+*.sh text eol=lf
+
+# Vendored Hermes tree is verified byte-for-byte against MANIFEST.json / SKILLS_CATALOG.json
+# (including .txt and extensionless LICENSE files); never convert line endings on checkout.
+agents/vendor/hermes/** -text
 
 # Lock headers hash the exact requirements source bytes. Keep them identical on
 # Windows (core.autocrlf=true) so doctor and lock_deps.sh agree after checkout.
