@@ -1323,11 +1323,10 @@ def cmd_support(ns: argparse.Namespace, ctx: Context) -> int:
             else support_bundle.render_text(bundle))
     ctx.out.write(text)
     if ns.out:
+        from agents.core.persistence.private_file import atomic_private_write
+
         path = Path(ns.out)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        os.fchmod(fd, 0o600)          # the create mode does not narrow a file that exists
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        atomic_private_write(path, lambda stage: stage.write_text(text, encoding="utf-8"))
         ctx.err.write(f"written to {path}\n")
     return EXIT_OK
 

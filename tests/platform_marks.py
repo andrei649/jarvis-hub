@@ -5,11 +5,14 @@ own support flag, so the tests run again the day the product supports the
 platform, and each names its class in docs/finish/windows-lane.md, where the
 reason is written out.
 """
+import os
+
 import pytest
 
 from agents.core.autonomy.jobs_scripts import SCRIPTS_SUPPORTED
 from agents.core.file_browser import SUPPORTED as FILE_BROWSER_SUPPORTED
 from agents.core.file_checkpoint_history import HISTORY_SUPPORTED
+from scripts.venv_ownership import OWNERSHIP_SUPPORTED as VENV_OWNERSHIP_SUPPORTED
 
 #: File checkpoint history locks through O_DIRECTORY directory descriptors. Where
 #: the platform has none (Windows) the product refuses with
@@ -34,4 +37,18 @@ scheduled_scripts_posix = pytest.mark.skipif(
 file_browser_posix = pytest.mark.skipif(
     not FILE_BROWSER_SUPPORTED,
     reason="windows-lane file-browser-roots: the file browser needs openat and O_NOFOLLOW (POSIX only)",
+)
+
+#: POSIX FIFO special files (``os.mkfifo`` / ``S_IFIFO``) do not exist as filesystem
+#: inodes on Windows; tests that specifically construct a FIFO inode run where supported.
+posix_fifo = pytest.mark.skipif(
+    not hasattr(os, "mkfifo"),
+    reason="windows-lane os-posix-api: POSIX FIFO special files require os.mkfifo",
+)
+
+#: ``scripts/venv_ownership.py`` inspects POSIX UIDs and explicitly returns
+#: ``ownership_unchecked_windows`` on Windows.
+venv_ownership_posix = pytest.mark.skipif(
+    not VENV_OWNERSHIP_SUPPORTED,
+    reason="windows-lane install-ownership: venv UID ownership inspection is POSIX only",
 )

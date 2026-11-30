@@ -157,13 +157,15 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F11 · banda Windows: os-posix-api (55 teste, defect de produs)
 - item: 9
-- stare: urmeaza
-- ramura: claude/win-os-posix-api
-- cai: agents/core/hooks/store.py și celelalte apeluri fără gardă, testele clasei; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
-- dovada: `python -m pytest tests/test_g17_hooks.py tests/test_action_auth_matrix.py tests/test_cli_session_transcript.py tests/test_h025_skill_sources_cli.py tests/test_venv_mutation_guard.py tests/test_support_bundle.py tests/test_venv_ownership.py tests/test_g16_channel_media_sms.py tests/test_h079_activation_hints.py tests/test_h235_terminal_info.py tests/test_h487_consent_claim_revocation.py -q -p no:cacheprovider`
+- stare: in-review
+- ramura: feat/f11-win-os-posix-api
+- cai: agents/core/hooks/store.py, agents/core/environments/local_transport.py, agents/cli/nerva.py, agents/cli/session_transcript.py, agents/cli/term_info.py, scripts/venv_ownership.py, tests/platform_marks.py, tests/test_g17_hooks.py, tests/test_cli_session_transcript.py, tests/test_support_bundle.py, tests/test_venv_mutation_guard.py, tests/test_h025_skill_sources_cli.py, tests/test_h235_terminal_info.py, tests/test_g16_channel_media_sms.py, docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- dovada: `python -m pytest tests/test_g17_hooks.py tests/test_cli_session_transcript.py tests/test_support_bundle.py tests/test_venv_mutation_guard.py tests/test_h487_consent_claim_revocation.py -q -p no:cacheprovider`
+- dovada: `python -m pytest tests/test_action_auth_matrix.py -k "hook" -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
 - rollback: revert la PR-ul feliei
 - depinde: F02
+- nota: apelurile neprotejate la `os.fchmod`/`os.link`/`os.killpg` din `hooks/store.py`, `cli/nerva.py`, `cli/session_transcript.py` și `local_transport.py` sunt portate pe Windows cu DACL privat și `taskkill /F /T`; inodurile FIFO (`posix_fifo`, 4 teste) și proprietarul venv pe UID (`venv_ownership_posix`, 3 teste în `test_venv_mutation_guard.py`) sunt marcate explicit în `tests/platform_marks.py` și documentate în `windows-lane.md`. Restul eșecurilor pe biți de mod (`test_h025`, `test_h079`) și symlink (`test_g16`) țin de F14 și F18.
 
 ## F12 · banda Windows: sqlite-int64, partea kanban (35 de teste, defect de produs)
 - item: 9

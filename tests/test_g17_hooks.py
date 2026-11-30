@@ -593,14 +593,40 @@ def test_a_machine_decided_task_in_the_queue_does_not_verify(orch, hook_files):
     assert store.approval_verified(store.get(hook_id), orch) is False
 
 
+def _alive_pid(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x00100000, False, int(pid))
+        if not handle:
+            return False
+        try:
+            return kernel.WaitForSingleObject(handle, 0) == 0x00000102
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
 def test_the_hooks_folder_is_closed_to_other_writers(orch, hook_files, tmp_path):
+    import subprocess
+
     from agents.core import file_browser
     from agents.core.file_tools import FileScope, FileTools, SnapshotStore
     from agents.core.paths import data_path, data_root
+    from tests.private_file_permissions import assert_private_file
 
     _active(orch, hook_files)
-    assert oct(os.stat(store._store_path()).st_mode & 0o777) == "0o600"
-    assert oct(os.stat(store.store_folder()).st_mode & 0o777) == "0o700"
+    assert_private_file(store._store_path())
+    if os.name == "nt":
+        out = subprocess.check_output(["icacls", str(store.store_folder())], text=True)
+        assert "(I)" not in out and "Everyone" not in out and "S-1-1-0" not in out
+    else:
+        assert oct(os.stat(store.store_folder()).st_mode & 0o777) == "0o700"
     assert any(str(p) == os.path.realpath(data_path("hooks")) for p in file_browser._code_locations())
     root = data_root()
     tools = FileTools(FileScope([root]), snapshots=SnapshotStore(tmp_path / "snaps"))
@@ -610,12 +636,23 @@ def test_the_hooks_folder_is_closed_to_other_writers(orch, hook_files, tmp_path)
 
 
 def test_a_switch_off_mid_run_kills_the_hooks_process_group(orch, tmp_path):
-    folder = tmp_path / "shhooks"
-    folder.mkdir(mode=0o755)
+    folder = trusted_dir(tmp_path / "shhooks")
     pidfile = tmp_path / "child.pid"
-    script = folder / "hook.sh"
-    script.write_text(f"sleep 60 &\necho $! > {pidfile}\nwait\n")
-    result = store.request_define(orch, event="tool.after", argv=["/bin/sh", str(script)], timeout_s=20)
+    if os.name == "nt":
+        script = folder / "hook.py"
+        script.write_text(
+            f"import subprocess, sys, time\n"
+            f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+            f"time.sleep(60)\n",
+            encoding="utf-8",
+        )
+        argv = [PY, str(script)]
+    else:
+        script = folder / "hook.sh"
+        script.write_text(f"sleep 60 &\necho $! > {pidfile}\nwait\n")
+        argv = ["/bin/sh", str(script)]
+    result = store.request_define(orch, event="tool.after", argv=argv, timeout_s=20)
     assert _accept(orch, result["pending"])["status"] == "ok"
     row = store.get(result["hook"]["id"])
 
@@ -635,35 +672,40 @@ def test_a_switch_off_mid_run_kills_the_hooks_process_group(orch, tmp_path):
     assert __import__("time").monotonic() - started < 10
     pid = int(pidfile.read_text())
     try:
-        os.kill(pid, 0)
-        alive = True
-    except ProcessLookupError:
-        alive = False
+        alive = _alive_pid(pid)
     finally:
-        with __import__("contextlib").suppress(ProcessLookupError):
+        with __import__("contextlib").suppress(ProcessLookupError, OSError):
             os.kill(pid, 9)
     assert not alive
 
 
 def test_the_timeout_kills_what_the_hook_started(orch, tmp_path):
-    folder = tmp_path / "shhooks"
-    folder.mkdir(mode=0o755)
+    folder = trusted_dir(tmp_path / "shhooks")
     pidfile = tmp_path / "child.pid"
-    script = folder / "hook.sh"
-    script.write_text(f"sleep 60 &\necho $! > {pidfile}\nwait\n")
-    result = store.request_define(orch, event="tool.after", argv=["/bin/sh", str(script)], timeout_s=1)
+    if os.name == "nt":
+        script = folder / "hook.py"
+        script.write_text(
+            f"import subprocess, sys, time\n"
+            f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+            f"time.sleep(60)\n",
+            encoding="utf-8",
+        )
+        argv = [PY, str(script)]
+    else:
+        script = folder / "hook.sh"
+        script.write_text(f"sleep 60 &\necho $! > {pidfile}\nwait\n")
+        argv = ["/bin/sh", str(script)]
+    result = store.request_define(orch, event="tool.after", argv=argv, timeout_s=1)
     assert _accept(orch, result["pending"])["status"] == "ok"
     run = asyncio.run(runner.run_hook(store.get(result["hook"]["id"]), "tool.after",
                                       {"tool_name": "x", "status": "ok"}, orch=orch))
     assert run["outcome"] == "timeout"
     pid = int(pidfile.read_text())
     try:
-        os.kill(pid, 0)
-        alive = True
-    except ProcessLookupError:
-        alive = False
+        alive = _alive_pid(pid)
     finally:
-        with __import__("contextlib").suppress(ProcessLookupError):
+        with __import__("contextlib").suppress(ProcessLookupError, OSError):
             os.kill(pid, 9)
     assert not alive
 

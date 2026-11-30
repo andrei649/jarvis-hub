@@ -67,12 +67,41 @@ def encode_transcript(raw: Any, session_id: str) -> bytes:
 def write_transcript_file(path: str, data: bytes) -> None:
     """Publish a fully written owner-only file atomically without replacing a path.
 
-    Hard-link support is required: a failure has no overwrite fallback. Temporary
-    cleanup happens inside a private directory and never unlinks the destination.
+    Hard-link (POSIX) or non-replacing rename (Windows) is required: a failure has no
+    overwrite fallback. Temporary cleanup happens inside a private directory and never
+    unlinks the destination.
     """
+    destination = Path(path)
+    if os.name == "nt":
+        if not callable(getattr(os, "rename", None)):
+            raise OSError("Secure retained transcript file export is unavailable")
+        from agents.core.persistence.private_file import (
+            _close_windows_handle,
+            _create_windows_private,
+        )
+
+        temporary = tempfile.TemporaryDirectory(
+            prefix=".nerva-transcript-", dir=destination.parent
+        )
+        try:
+            source = Path(temporary.name) / "transcript.json"
+            win_handle = _create_windows_private(source)
+            try:
+                with open(source, "wb") as handle:
+                    handle.write(data + b"\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            finally:
+                _close_windows_handle(win_handle)
+            if destination.exists() or destination.is_symlink():
+                raise FileExistsError(str(destination))
+            os.rename(source, destination)
+        finally:
+            with suppress(OSError):
+                temporary.cleanup()
+        return
     if not callable(getattr(os, "fchmod", None)) or not callable(getattr(os, "link", None)):
         raise OSError("Secure retained transcript file export is unavailable")
-    destination = Path(path)
     temporary = tempfile.TemporaryDirectory(prefix=".nerva-transcript-", dir=destination.parent)
     try:
         descriptor, source = tempfile.mkstemp(dir=temporary.name)
