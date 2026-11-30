@@ -391,7 +391,9 @@ def _write_private(target: Path, text: str) -> None:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(tmp, 0o600)
+        from agents.core.persistence.private_file import harden_private_file
+
+        harden_private_file(tmp)
         os.replace(tmp, target)
     except BaseException:
         with contextlib.suppress(OSError):

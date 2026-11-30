@@ -219,11 +219,10 @@ def _write_atomic(path: Path, data: bytes) -> None:
     replaced = False
     try:
         descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-        if os.name == "nt":  # pragma: no cover - Windows permission bits are limited
-            # Windows does not implement fchmod's POSIX mode semantics. The temp
-            # inherits the parent directory ACL; this store does not prove that ACL
-            # is owner-private, so deployments must provide a private data directory.
-            os.chmod(temporary, 0o600)
+        if os.name == "nt":
+            from agents.core.persistence.private_file import harden_private_file
+
+            harden_private_file(temporary)
         else:
             os.fchmod(descriptor, 0o600)
         handle = os.fdopen(descriptor, "wb")

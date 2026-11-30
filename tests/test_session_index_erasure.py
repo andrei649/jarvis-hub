@@ -234,54 +234,68 @@ def _mode(path: Path) -> int:
 
 
 def test_the_index_and_its_journal_are_owner_only(root, umask_022):
+    from tests.private_file_permissions import assert_private_file
+
     persistence.save_memory("sess-abc123", [_turn("user", f"明天去看牙医 {TOKEN}")])
-    assert _mode(root / "sess-abc123.json") == 0o600
+    assert_private_file(root / "sess-abc123.json")
     assert search_sessions("牙医", directory=root)["engine"] == "fts5"
     index = root / session_index.INDEX_NAME
-    assert _mode(index) == 0o600
+    assert_private_file(index)
     # the rollback journal of a live write transaction holds the pages it changes
     writer = sqlite3.connect(str(index), isolation_level=None)
     try:
         writer.execute("BEGIN IMMEDIATE")
         writer.execute("DELETE FROM turns")
         journal = Path(str(index) + "-journal")
-        assert journal.exists() and _mode(journal) == 0o600
+        assert journal.exists()
+        if os.name != "nt":
+            assert _mode(journal) == 0o600
     finally:
         writer.execute("ROLLBACK")
         writer.close()
 
 
 def test_an_index_planted_world_readable_is_narrowed_on_open(root, umask_022):
+    from tests.private_file_permissions import assert_private_file, let_other_accounts_write
+
     _write(root, "session_a", [_turn("user", "牙医 appointment")])
     assert search_sessions("牙医", directory=root)["engine"] == "fts5"
     index = root / session_index.INDEX_NAME
     os.chmod(index, 0o644)                       # as an earlier version created it
+    let_other_accounts_write(index)
     session_index.open_index(root).close()
-    assert _mode(index) == 0o600
+    assert_private_file(index)
 
 
 def test_a_rebuilt_corrupt_index_is_owner_only(root, umask_022):
+    from tests.private_file_permissions import assert_private_file, let_other_accounts_write
+
     _write(root, "session_a", [_turn("user", "牙医 appointment")])
     index = root / session_index.INDEX_NAME
     index.write_bytes(b"not a database" * 100)
     os.chmod(index, 0o644)
+    let_other_accounts_write(index)
     assert search_sessions("牙医", directory=root)["engine"] == "fts5"
-    assert _mode(index) == 0o600
+    assert_private_file(index)
 
 
 def test_memory_db_and_its_wal_are_owner_only(tmp_path, umask_022):
+    from tests.private_file_permissions import assert_private_file, let_other_accounts_write
+
     db = tmp_path / "memory.db"
     db.touch(mode=0o644)                         # planted world-readable
     os.chmod(db, 0o644)
+    let_other_accounts_write(db)
     store = _store(tmp_path)
     reader = sqlite3.connect(str(db))            # keeps the WAL from being removed
     try:
         reader.execute("SELECT count(*) FROM memory").fetchone()
         _fill(store)
-        assert _mode(db) == 0o600
+        assert_private_file(db)
         for suffix in ("-wal", "-shm"):
             sidecar = Path(str(db) + suffix)
-            assert sidecar.exists() and _mode(sidecar) == 0o600
+            assert sidecar.exists()
+            assert_private_file(sidecar)
     finally:
         reader.close()
 
@@ -289,6 +303,8 @@ def test_memory_db_and_its_wal_are_owner_only(tmp_path, umask_022):
 # ── a removal on a busy index is not forgotten (review round 4) ─────────────
 
 def test_a_removal_on_a_busy_index_is_erased_by_the_next_save(root, monkeypatch, umask_022):
+    from tests.private_file_permissions import assert_private_file
+
     index = _history(root)
     monkeypatch.setattr(session_index, "OPEN_TIMEOUT", 0.05)
     holder = _hold_exclusive(index)
@@ -298,7 +314,8 @@ def test_a_removal_on_a_busy_index_is_erased_by_the_next_save(root, monkeypatch,
         holder.rollback()
         holder.close()
     pending = root / session_index.PENDING_NAME
-    assert pending.read_text().split() == ["session_secret"] and _mode(pending) == 0o600
+    assert pending.read_text().split() == ["session_secret"]
+    assert_private_file(pending)
     assert _holds(index, TOKEN) == [session_index.INDEX_NAME]
     # no search runs: the next save opens the index and drops the pending removal
     persistence.save_memory("session_new", [_turn("user", "unrelated")])

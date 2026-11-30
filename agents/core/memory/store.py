@@ -305,6 +305,7 @@ class MemoryStore:
         conn.execute("PRAGMA journal_mode=WAL")
         # H574: a deleted fact's cells and freed pages are zeroed, not left in the file.
         conn.execute("PRAGMA secure_delete=ON")
+        ensure_private(self._path)
         return conn
 
     def _init_db(self):

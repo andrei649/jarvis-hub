@@ -51,8 +51,10 @@ def test_put_and_read_roundtrip_stores_normalized_complete_manifest(tmp_path):
     stored = json.loads(path.read_text())
     assert stored["hints"][0]["manifest"]["commands"] == ["alpha", "zeta"]
     assert stored["hints"][0]["grant_revision"] == REVISION
+    from tests.private_file_permissions import assert_private_file
+
     assert set(stored) == {"version", "hints"}
-    assert path.stat().st_mode & 0o777 == 0o600
+    assert_private_file(path)
 
 
 def test_put_rejects_forged_manifest_dataclass(tmp_path):
@@ -239,7 +241,12 @@ def test_temp_descriptor_is_closed_when_private_mode_setup_fails(tmp_path, monke
 
     monkeypatch.setattr(activation_hints.tempfile, "mkstemp", track_mkstemp)
     monkeypatch.setattr(activation_hints.os, "close", track_close)
-    monkeypatch.setattr(activation_hints.os, "fchmod", fail_fchmod)
+    if os.name == "nt":
+        from agents.core.persistence import private_file
+
+        monkeypatch.setattr(private_file, "harden_private_file", fail_fchmod)
+    else:
+        monkeypatch.setattr(activation_hints.os, "fchmod", fail_fchmod)
     with pytest.raises(ActivationHintStoreError):
         activation_hints._write_atomic(tmp_path / "hints.json", b"payload")
     assert opened and opened[-1] in closed

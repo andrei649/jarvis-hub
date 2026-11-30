@@ -30,6 +30,26 @@ def ensure_private(path: Path) -> None:
     path is left exactly as it is: ``0600`` on a directory drops its search bit and
     locks its owner out of everything inside it, and the connect fails on it anyway."""
     path = Path(path)
+    if os.name == "nt":
+        from agents.core.persistence.private_file import (
+            _close_windows_handle,
+            _create_windows_private,
+            harden_private_file,
+        )
+
+        if not path.exists() and not path.is_symlink():
+            with contextlib.suppress(OSError):
+                _close_windows_handle(_create_windows_private(path))
+        for candidate in (path, *(Path(str(path) + suffix) for suffix in _SIDECARS)):
+            try:
+                info = os.lstat(candidate)
+            except OSError:
+                continue
+            if getattr(info, "st_file_attributes", 0) & 0x410 or not stat.S_ISREG(info.st_mode):
+                continue
+            with contextlib.suppress(OSError):
+                harden_private_file(candidate)
+        return
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     with contextlib.suppress(OSError):
         os.close(os.open(path, flags, PRIVATE_MODE))

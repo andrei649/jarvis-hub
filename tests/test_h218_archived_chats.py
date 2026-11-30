@@ -259,8 +259,10 @@ async def test_a_delete_backs_up_every_trace_first_then_removes_them(cp, stores,
     assert record["snapshot"]["turns"] == [{"role": "user", "content": "hi"}]
     assert record["log"] == [{"role": "user", "content": "hi"}, "not json"]
     assert record["compaction_archive"] == [{"role": "assistant", "text": "old"}]
+    from tests.private_file_permissions import assert_private_file
+
     assert [item["content"] for item in record["todo"]["todos"]] == ["x"] and record["note"] == "call the bank"
-    assert (backup.stat().st_mode & 0o777) == 0o600
+    assert_private_file(backup)
     assert got["removed"]["rows"] == {"checkpoints": 1, "session_clock": 0, "session_continuations": 0,
                                       "session_history_instances": 1, "session_history_rewinds": 0,
                                       "session_imports": 0, "sessions": 1}

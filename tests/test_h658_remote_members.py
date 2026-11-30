@@ -521,12 +521,11 @@ async def test_accept_replay_and_same_install_refused(pair):
 
 
 def test_state_files_are_owner_only_and_keys_survive_restart(pair):
-    import os
-    import stat
+    from tests.private_file_permissions import assert_private_file
 
     for name in ("t_keys.json",):
         path = pair.tmp / name
-        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        assert_private_file(path)
     again = RoomPeerService(state_path=pair.tmp / "t_state.json", key_path=pair.tmp / "t_keys.json",
                             hub_id=HUB_T, enabled=lambda: True)
     assert again.public_key == pair.t.svc.public_key

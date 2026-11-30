@@ -197,6 +197,10 @@ def _write_temp(data: bytes) -> Path:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        if os.name == "nt":
+            from agents.core.persistence.private_file import harden_private_file
+
+            harden_private_file(name)
     except BaseException:
         with suppress(OSError):
             os.unlink(name)

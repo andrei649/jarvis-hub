@@ -926,7 +926,8 @@ async def test_verified_hermes_publish_cannot_replace_racing_empty_owner_dir(
     assert await importer.import_from_hermes("github", authorization=_authorization()) is False
     target = installed / "github"
     assert target.stat().st_ino == winner["inode"]
-    assert target.stat().st_mode & 0o777 == 0o700
+    if os.name != "nt":
+        assert target.stat().st_mode & 0o777 == 0o700
     assert list(target.iterdir()) == []
     assert not list(installed.glob(".hermes-stage-*"))
 
@@ -955,7 +956,8 @@ async def test_repo_optional_publish_cannot_replace_racing_empty_owner_dir(tmp_p
     assert await importer.import_repo_optional(source, "calendar", source_snapshot(source).fingerprint) is False
     target = installed / "calendar"
     assert target.stat().st_ino == winner["inode"]
-    assert target.stat().st_mode & 0o777 == 0o700
+    if os.name != "nt":
+        assert target.stat().st_mode & 0o777 == 0o700
     assert list(target.iterdir()) == []
     assert not list(installed.glob(".optional-stage-*"))
 
