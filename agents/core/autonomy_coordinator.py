@@ -1022,7 +1022,7 @@ class AutonomyCoordinator:
                     "video_analyze", args, getattr(task, "agent", None) or server.agent),
                 enqueue=self._governed_enqueue,
                 queue=getattr(self._orch, "autonomy_queue", None),
-                router=getattr(self._orch, "llm_router", None),
+                router=getattr(self._orch, "llm_router", None), stt=getattr(self._orch, "stt", None),
             )
             server.register_tool(
                 "video_analyze", video_tool.execute, gated=True,

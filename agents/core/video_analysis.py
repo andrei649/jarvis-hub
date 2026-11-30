@@ -54,6 +54,9 @@ MAX_PROXY_SOURCE_BYTES = 2 * 1024 * 1024 * 1024
 GEMINI_SAFE_VIDEO_BYTES = 13_500_000
 PROXY_TARGET_BYTES = 12_000_000
 MAX_OLLAMA_FRAMES = 6
+MAX_LOCAL_AUDIO_SECONDS = 600
+MAX_LOCAL_AUDIO_WAV_BYTES = 20_000_000
+MAX_LOCAL_TRANSCRIPT_CHARS = 4_000
 MAX_URL_CHARS = 2048
 MAX_QUESTION_CHARS = 4000
 MAX_ANSWER_CHARS = 16_000
@@ -303,8 +306,120 @@ def _prepare_scoped_video(path: Path, scope: FileScope, mime: str, *, inline_cap
             raise VideoPolicyRefused("video auto-proxy transcode failed")
 
 
-def _ollama_frame_messages(prompt: str, data_url: str) -> list[dict] | None:
-    """Sample bounded JPEG frames when sending to a local Ollama (:11434) OpenAI-compatible endpoint."""
+_LOCAL_WHISPER_CACHE: dict[str, object] = {}
+
+
+def _format_mmss(seconds: float) -> str:
+    whole = max(0, int(seconds))
+    mins, secs = divmod(whole, 60)
+    return f"{mins:02d}:{secs:02d}"
+
+
+def _clean_transcript_text(text: str) -> str:
+    cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", text or "")
+    cleaned = "\n".join(line.strip() for line in cleaned.splitlines() if line.strip())
+    return cleaned[:MAX_LOCAL_TRANSCRIPT_CHARS].strip()
+
+
+def _transcribe_whisper_segments(model, wav_path: Path, *, beam_size: int = 1) -> str:
+    from .voice.hallucination import is_hallucination
+
+    segments_iter, info = model.transcribe(
+        str(wav_path),
+        beam_size=max(1, int(beam_size)),
+        vad_filter=True,
+    )
+    seg_list = [(float(getattr(seg, "start", 0.0)), float(getattr(seg, "end", 0.0)), (seg.text or "").strip())
+                for seg in segments_iter if (seg.text or "").strip()]
+    if not seg_list:
+        return ""
+    joined = " ".join(text for _, _, text in seg_list).strip()
+    duration = getattr(info, "duration", None)
+    if not joined or is_hallucination(joined, audio_seconds=duration):
+        return ""
+    lines = [f"[{_format_mmss(start)}-{_format_mmss(end)}] {text}" for start, end, text in seg_list]
+    return _clean_transcript_text("\n".join(lines))
+
+
+def make_stt_audio_transcriber(stt):
+    """Build a bounded local-only audio transcriber from an STTEngine (or return None)."""
+    if stt is None:
+        return None
+
+    def _transcribe(wav_path: Path) -> str:
+        model = getattr(stt, "_model", None)
+        if model is not None:
+            try:
+                return _transcribe_whisper_segments(
+                    model, wav_path, beam_size=getattr(stt, "beam_size", 1) or 1,
+                )
+            except Exception:
+                return ""
+        transcribe_fn = getattr(stt, "transcribe", None)
+        if callable(transcribe_fn):
+            try:
+                from .voice import local_providers
+
+                raw = transcribe_fn(str(wav_path))
+                if not isinstance(raw, str) or local_providers.is_stt_sentinel(raw):
+                    return ""
+                return _clean_transcript_text(raw)
+            except Exception:
+                return ""
+        return ""
+
+    return _transcribe
+
+
+def _default_local_whisper_transcriber(wav_path: Path) -> str:
+    """Offline-only faster-whisper fallback (never downloads over the network)."""
+    if env_flag("JARVIS_TESTING", False):
+        return ""
+    model = _LOCAL_WHISPER_CACHE.get("model")
+    if model is False:
+        return ""
+    if model is None:
+        try:
+            from faster_whisper import WhisperModel
+
+            device = "cpu"
+            compute_type = "int8"
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    device = "cuda"
+                    compute_type = "int8_float16"
+            except Exception:
+                pass
+            model = WhisperModel("medium", device=device, compute_type=compute_type, local_files_only=True)
+            _LOCAL_WHISPER_CACHE["model"] = model
+        except Exception:
+            _LOCAL_WHISPER_CACHE["model"] = False
+            return ""
+    try:
+        return _transcribe_whisper_segments(model, wav_path, beam_size=1)
+    except Exception:
+        return ""
+
+
+def _extract_local_audio_wav(ffmpeg: str, clip_path: Path, wav_path: Path, env: dict[str, str]) -> bool:
+    """Extract bounded 16 kHz mono PCM WAV from a video clip; False when silent/absent."""
+    run = subprocess.run(  # nosec B603
+        [ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-i", str(clip_path),
+         "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+         "-t", str(MAX_LOCAL_AUDIO_SECONDS), str(wav_path)],
+        stdin=subprocess.DEVNULL, capture_output=True, shell=False, timeout=45, check=False, env=env,
+    )
+    if run.returncode != 0 or not wav_path.is_file():
+        return False
+    size = wav_path.stat().st_size
+    # Minimal WAV header is 44 bytes; reject empty or oversized outputs.
+    return 44 < size <= MAX_LOCAL_AUDIO_WAV_BYTES
+
+
+def _ollama_frame_messages(prompt: str, data_url: str, *, audio_transcriber=None) -> list[dict] | None:
+    """Sample bounded JPEG frames and fuse optional local audio transcript for local Ollama (:11434)."""
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return None
@@ -343,7 +458,17 @@ def _ollama_frame_messages(prompt: str, data_url: str) -> list[dict] | None:
         frames = sorted(tmp_root.glob("frame_*.jpg"))
         if run.returncode != 0 or not frames:
             return None
+        transcript = ""
+        wav_path = tmp_root / "audio_16k.wav"
+        transcriber = audio_transcriber or _default_local_whisper_transcriber
+        if callable(transcriber) and _extract_local_audio_wav(ffmpeg, clip, wav_path, env):
+            try:
+                transcript = _clean_transcript_text(transcriber(wav_path) or "")
+            except Exception:
+                transcript = ""
         parts: list[dict] = [{"type": "text", "text": prompt}]
+        if transcript:
+            parts.append({"type": "text", "text": f"[Audio transcript (local STT)]\n{transcript}"})
         for idx, frame_path in enumerate(frames[:MAX_OLLAMA_FRAMES], 1):
             b64 = base64.b64encode(frame_path.read_bytes()).decode("ascii")
             parts.append({"type": "text", "text": f"[Video frame {idx}/{len(frames)}]"})
@@ -415,6 +540,7 @@ class VideoAnalysisTool:
     """Registered gated ToolRPC handler with its own persisted-task proof."""
 
     def __init__(self, *, approved_task, execution_check, kernel_check, enqueue, queue, router=None,
+                 stt=None, audio_transcriber=None,
                  source_client_factory=VideoHTTPClient, model_client_factory=llm_async_client):
         self.approved_task = approved_task
         self.execution_check = execution_check
@@ -422,6 +548,7 @@ class VideoAnalysisTool:
         self.enqueue = enqueue
         self.queue = queue
         self.router = router
+        self.audio_transcriber = audio_transcriber or make_stt_audio_transcriber(stt)
         self.source_client_factory = source_client_factory
         self.model_client_factory = model_client_factory
 
@@ -565,7 +692,10 @@ class VideoAnalysisTool:
             content = None
             if (_auto_proxy_enabled() and identity.provider == "openai-compatible"
                     and identity.local and urlsplit(identity.request_url).port == 11434):
-                content = await asyncio.to_thread(_ollama_frame_messages, prompt, data_url)
+                content = await asyncio.to_thread(
+                    _ollama_frame_messages, prompt, data_url,
+                    audio_transcriber=self.audio_transcriber,
+                )
             if content is None:
                 content = [{"type": "text", "text": prompt}, {"type": "video_url", "video_url": {"url": data_url}}]
             body = {"model": identity.model, "messages": [{"role": "user", "content": content}], "stream": False}
