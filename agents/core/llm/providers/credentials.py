@@ -19,7 +19,8 @@ from urllib.parse import urlsplit
 
 from agents.core import secrets as secret_module
 
-from .packages import ProviderPackageError, ProviderRecord, _secure_root, fcntl
+from . import store_windows as _win_store
+from .packages import ProviderPackageError, ProviderRecord, _locks_available, _secure_root, fcntl
 
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _ARTIFACT = re.compile(r"[0-9a-f]{32}\Z")
@@ -108,6 +109,13 @@ class ProviderCredentialStore:
 
     @staticmethod
     def _safe_file(path: Path, *, maximum: int = _MAX_FILE):
+        if os.name == "nt":
+            return _win_store.check_private_file(
+                path,
+                maximum=maximum,
+                error_cls=ProviderPackageError,
+                message="unsafe host credential file",
+            )
         try:
             info = path.lstat()
         except FileNotFoundError:
@@ -120,12 +128,22 @@ class ProviderCredentialStore:
 
     @contextmanager
     def _locked(self):
-        if fcntl is None or not hasattr(fcntl, "flock"):
+        if not _locks_available():
             raise ProviderPackageError("host credential locking unavailable")
         if _secure_root(self.root)[1] != self._identity:
             raise ProviderPackageError("host credential root changed")
         lock = self.root / "credentials.lock"
         self._safe_file(lock)
+        if os.name == "nt":
+            with _win_store.exclusive_lock(
+                lock,
+                error_cls=ProviderPackageError,
+                message="unsafe host credential lock",
+            ):
+                if _secure_root(self.root)[1] != self._identity:
+                    raise ProviderPackageError("host credential root changed")
+                yield
+            return
         fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             info = os.fstat(fd)
@@ -151,6 +169,17 @@ class ProviderCredentialStore:
             raise ProviderPackageError("provider credential cipher unavailable") from None
         for name in ("cipher.json", "cipher.json.key", "cipher.json.salt"):
             self._safe_file(self.root / name, maximum=4096)
+        if os.name == "nt":
+            for name in ("cipher.json.key", "cipher.json.salt"):
+                path = self.root / name
+                if self._safe_file(path, maximum=4096):
+                    _win_store.sync_private_file(
+                        path,
+                        maximum=4096,
+                        error_cls=ProviderPackageError,
+                        message="unsafe host credential cipher material",
+                    )
+            return cipher
         # SecretStore's first-writer key/salt creation is atomic but does not
         # fsync. Sync the material and its directory entry before either the
         # high-water anchor or a credential envelope can be committed.
@@ -183,11 +212,14 @@ class ProviderCredentialStore:
                 raise ProviderPackageError("host credential high-water anchor unavailable")
             return None
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as source:
-                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                    raise ValueError
-                raw = source.read(_MAX_FILE + 1)
+            if os.name == "nt":
+                raw, _ = _win_store.read_regular_bytes(path, max_bytes=_MAX_FILE, require_private=True)
+            else:
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as source:
+                    if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                        raise ValueError
+                    raw = source.read(_MAX_FILE + 1)
             if len(raw) > _MAX_FILE or not raw or raw.startswith(b"xhmacb1:"):
                 raise ValueError
             anchor = json.loads(cipher.decrypt_bytes(raw))
@@ -210,11 +242,14 @@ class ProviderCredentialStore:
         if not self._safe_file(path):
             return None
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as source:
-                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                    raise ValueError
-                raw = source.read(_MAX_FILE + 1)
+            if os.name == "nt":
+                raw, _ = _win_store.read_regular_bytes(path, max_bytes=_MAX_FILE, require_private=True)
+            else:
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as source:
+                    if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                        raise ValueError
+                    raw = source.read(_MAX_FILE + 1)
             if len(raw) > _MAX_FILE or not raw or raw.startswith(b"xhmacb1:"):
                 raise ValueError
             envelope = json.loads(cipher.decrypt_bytes(raw))
@@ -261,6 +296,12 @@ class ProviderCredentialStore:
 
     def _write_file(self, path, content):
         self._safe_file(path)
+        if os.name == "nt":
+            try:
+                _win_store.atomic_write_bytes(path, content)
+            except OSError as exc:
+                raise ProviderPackageError("host credential write failed") from exc
+            return
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as target:

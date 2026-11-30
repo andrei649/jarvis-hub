@@ -28,8 +28,10 @@ def service(tmp_path, monkeypatch):
         actions.append(action)
         assert approval_check(action) is True
         return Decision(Verdict.GRANT, tier=3)
+    uid = os.getuid() if hasattr(os, 'getuid') else 65532
+    gid = os.getgid() if hasattr(os, 'getgid') else 65532
     svc = ProviderInstallService(root=tmp_path / 'providers', signing=signing,
-        profile=AcquisitionSandboxProfile(image=IMAGE, uid=os.getuid(), gid=os.getgid()),
+        profile=AcquisitionSandboxProfile(image=IMAGE, uid=uid, gid=gid),
         kernel=lambda: kernel, enabled=lambda: True, home='owner-home',
         runner=SimulatedSealedRunner())
     source = svc.incoming('user') / 'addon'

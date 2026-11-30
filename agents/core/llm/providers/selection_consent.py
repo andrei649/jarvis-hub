@@ -17,6 +17,7 @@ from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
 
+from . import store_windows as _win_store
 from .packages import ProviderPackageError, _secure_root
 
 _KEY_NAME = 'selection-consent.key'
@@ -131,6 +132,10 @@ def _read_key(fd: int, *, absent_ok: bool = False) -> bytes | None:
 
 
 def _key(root: Path, *, create: bool) -> bytes:
+    if os.name == 'nt':
+        return _win_store.selection_consent_key(
+            Path(root), _KEY_NAME, create=create, error_cls=ProviderPackageError
+        )
     fd, identity = _root_fd(root)
     try:
         _check_root(root, fd, identity)
