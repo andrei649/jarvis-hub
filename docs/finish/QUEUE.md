@@ -292,13 +292,14 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F23 · banda Windows: tool-file-effects (7 teste, triaj, apoi reparație)
 - item: 9
-- stare: urmeaza
-- ramura: claude/win-tool-file-effects
-- cai: testele clasei, codul indicat de triaj; docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md
+- stare: in-review
+- ramura: feat/f23-win-tool-file-effects
+- cai: docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_hermes_kanban_child_effects.py tests/test_hermes_kanban_child_resume.py tests/test_hermes_kanban_child_recovery.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
 - rollback: revert la PR-ul feliei
 - depinde: F02, F12
+- nota: verificat pe Windows după F12 și F12b: toate cele 3 suite (`test_hermes_kanban_child_effects.py`, `test_hermes_kanban_child_resume.py`, `test_hermes_kanban_child_recovery.py`) trec integral (`23 passed, 5 skipped` pe `/bin/pwd`); cauza `enqueue_failed` provenea din depășirea int64 rezolvată în F12/F12b.
 
 ## F24 · banda Windows: coada lungă (119 teste în 58 de fișiere, triaj)
 - item: 9
