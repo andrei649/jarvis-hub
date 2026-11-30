@@ -6751,9 +6751,11 @@ exactly what landed and what did not.
   says "skeleton — awaiting measured runs on real hardware". Both now point at the measurement protocol
   and the *unfilled* table and say plainly that no numbers are measured yet. No counter or badge line was
   touched and no cell was invented.
-  **Remaining — the MEASUREMENT, which is this row's actual deliverable.** Every cell of the throughput
-  table is still blank; filling it needs runs on the owner's hardware (the reproducible protocol is
-  already written at `docs/HARDWARE_BENCHMARKS.md:12-17`) and stays parked. The spec-based hardware
+  **Measured 2026-11-30 (`C2`) on reference 24 GB + CPU host (`RTX 5090 Laptop 24 GB` + `Core Ultra 9 275HX`, 192 GB RAM):**
+  filled the 24 GB GPU tier (`andrei-twin:latest` 27B @ 32K ctx: `237 ms` TTFT p50, `74.4 tok/s` thinking / `44.3 tok/s` direct)
+  and CPU-only tier (`nemotron-3-nano-4b` `--gpu off`: `5.61 s` TTFT p50, `7.9 tok/s` p50), plus SQLite WAL/FTS5, 649-note Vault
+  indexing (`92.8 ms` p50), and Blender 5.3.0 headless inspection (`2.31 s` p50) in `docs/HARDWARE_BENCHMARKS.md`. The row stays
+  open only for physical `8 GB` / `12 GB` / `16 GB` discrete GPU cards (`— to measure —` preserved honestly). The spec-based hardware
   *score* shipped under DRA-44 is explicitly not a substitute and says so in its own `basis` field.
 
 ---

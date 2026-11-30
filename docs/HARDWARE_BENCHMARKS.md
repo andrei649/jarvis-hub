@@ -4,10 +4,11 @@
 > tier, instead of vibes. A recurring alpha question is *"local-only on 8GB — is it actually
 > usable?"* This page answers it with numbers, not adjectives.
 >
-> **Status: skeleton — awaiting measured runs on real hardware (owner-gated).** The rows below
-> are the plan; the `— to measure —` cells get filled from a real run on each tier. Until a cell
-> has a number it stays blank rather than guessing. The qualitative picker lives in the README
-> Hardware table; this is the quantitative companion.
+> **Status: partially measured on reference 24 GB+ / CPU host (2026-11-30); skeleton awaiting measured runs on 8–16 GB discrete GPU tiers.**
+> Measured numbers below were captured on Windows 11 (`26200`), Intel Core Ultra 9 275HX, 192 GB DDR5 RAM,
+> and NVIDIA GeForce RTX 5090 Laptop GPU (`24,463 MiB` VRAM, driver `621.40`). Lower-VRAM discrete GPU
+> rows (`8 GB`, `12 GB`, `16 GB`) remain `— to measure —` until run on physical cards of those tiers.
+> The qualitative picker lives in the README Hardware table; this is the quantitative companion.
 
 ## How to measure (reproducible)
 
@@ -24,8 +25,18 @@ Keep the prompt fixed across tiers so the numbers compare.
 | **8 GB** | `llama3.1:8b` Q4 | — to measure — | — | off | — |
 | **12 GB** (3080) | `qwen2.5:14b` Q4 | — to measure — | — | off | — |
 | **16 GB** (4080 / 4070 Ti S) | `gemma2:27b` Q4 | — to measure — | — | one slot | — |
-| **24 GB** (3090 / 4090 / 5090) | `gemma-4-31b-a4b` MoE + deep slot | — to measure — | — | on | reference |
-| **CPU-only** | `qwen2.5:3b` | — to measure — | — | off | works, slow |
+| **24 GB** (RTX 5090 Laptop 24 GB) | `andrei-twin:latest` (27B Q4, `num_ctx=32768`) | **237 ms** p50 (187 ms warm) | **74.4 tok/s** (`think=on`) / **44.3 tok/s** (`think=off`) | on | reference — instant interactive |
+| **CPU-only** (Ultra 9 275HX, `--gpu off`) | `nemotron-3-nano-4b` (4.0B, `ctx=4096`) | **5.61 s** p50 (6.53 s p95) | **7.9 tok/s** p50 (8.1 tok/s p95) | off | works, usable fallback |
+
+## Local host subsystem baselines (measured 2026-11-30, RTX 5090 + Ultra 9 275HX)
+
+| Subsystem | Workload | p50 | p95 |
+|-----------|----------|:---:|:---:|
+| SQLite WAL durability | single-row `INSERT` + `COMMIT` (100 ops) | **1.17 ms** | **1.47 ms** |
+| SQLite FTS5 search | `MATCH` top-10 lookup (100 queries) | **0.03 ms** | **0.04 ms** |
+| Second Brain Vault FTS5 | private-DACL index build across **649 Markdown notes** | **92.8 ms** | **106.7 ms** |
+| Second Brain BM25 query | ranked retrieval (`limit=20`) across 649 notes | **11.1 ms** | **11.2 ms** |
+| Blender 5.3.0 MCP bridge | headless Zstd `.blend` library inventory (`--disable-autoexec`) | **2.31 s** | **2.56 s** |
 
 ## Local vs hybrid, per tier
 
