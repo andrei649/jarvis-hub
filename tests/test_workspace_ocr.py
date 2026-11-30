@@ -181,7 +181,6 @@ async def test_enabled_child_without_engine_keeps_no_text(monkeypatch):
     assert caught.value.code == "no_text"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="native OCR is disabled on Windows")
 async def test_real_child_reports_ocr_marker_and_page_text(monkeypatch):
     script = (
         "import sys; from agents.core.workspace import extract; "
@@ -208,7 +207,6 @@ async def test_text_layer_never_calls_ocr_engine(monkeypatch):
     assert "ocr" not in result.limits
 
 
-@pytest.mark.skipif(os.name == "nt", reason="native OCR is disabled on Windows")
 async def test_failed_second_ocr_page_fails_whole_document(monkeypatch):
     script = (
         "import sys; from agents.core.workspace import extract; "
@@ -223,7 +221,6 @@ async def test_failed_second_ocr_page_fails_whole_document(monkeypatch):
     assert caught.value.page_count == 2
 
 
-@pytest.mark.skipif(os.name == "nt", reason="native OCR is disabled on Windows")
 async def test_native_c_page_timeout_fails_whole_child_and_frees_slot(monkeypatch):
     from agents.core.workspace import extract_process
 
@@ -240,7 +237,7 @@ async def test_native_c_page_timeout_fails_whole_child_and_frees_slot(monkeypatc
     with pytest.raises(extract.ExtractionError) as caught:
         await extract.extract_document(samples.build_blank_pdf(2), "pdf", timeout=3)
     assert caught.value.code == "timeout" and caught.value.page_count == 2
-    assert time.monotonic() - started < 1.5
+    assert time.monotonic() - started < (3.0 if os.name == "nt" else 1.5)
     monkeypatch.setattr(extract_process, "_owned_command", real_owned_command)
     monkeypatch.delenv("NERVA_TEST_OCR_MODE")
     assert (await extract.extract_document(samples.build_docx(), "docx")).char_count > 0
@@ -801,7 +798,6 @@ async def test_session_memory_watchdog_sums_document_and_page_groups(monkeypatch
     assert killed == [101]
 
 
-@pytest.mark.skipif(os.name == "nt", reason="native OCR is disabled on Windows")
 def test_scanned_pdf_upload_retrieval_original_and_reindex(ws, monkeypatch):
     from agents.core.workspace import documents, retrieval
 
