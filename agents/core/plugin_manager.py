@@ -47,7 +47,6 @@ _PLUGIN_CLASSES = {
     "N8NPlugin": "n8n",
     "NewsPlugin": "news",
     "OracleBridgePlugin": "oracle_bridge",
-    "OsintEnrichPlugin": "osint_enrich",
     "PostizPlugin": "postiz",
     "RevenueCatPlugin": "revenuecat",
     "SpotifyPlugin": "spotify_plugin",
@@ -323,10 +322,6 @@ class PluginManager:
                 tavily_api_key=env_str("TAVILY_API_KEY"),
                 searxng_url=env_str("SEARXNG_URL"),
             )
-        # DRA-05: OSINT pivot enrichment stays dark until the owner sets
-        # JARVIS_OSINT_ENRICH; the load set may also exclude construction.
-        if permitted("osint_enrich"):
-            self.plugins["osint_enrich"] = _plugin_class("OsintEnrichPlugin")()
 
         if permitted("balance"):
             self.plugins["balance"] = _plugin_class("BalanceReaderPlugin")(

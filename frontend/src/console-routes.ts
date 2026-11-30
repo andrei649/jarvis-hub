@@ -43,7 +43,6 @@ export const CONSOLE_PANELS = [
   {"id": "pairing", "label": "Pairing", "group": "Trust", "component": "PairingPanel"},
   {"id": "injection-scan", "label": "Injection Scan", "group": "Trust", "component": "InjectionScanPanel"},
   {"id": "permissions", "label": "Permissions", "group": "Trust", "component": "PermissionsPanel"},
-  {"id": "osint", "label": "Osint", "group": "Interop", "component": "OsintPanel"},
   {"id": "marketplace-admin", "label": "Marketplace Admin", "group": "Interop", "component": "MarketplaceAdminPanel"},
   {"id": "skills-import", "label": "Skills Import", "group": "Interop", "component": "SkillsImportPanel"},
   {"id": "writeback-digest", "label": "Writeback Digest", "group": "Interop", "component": "WritebackDigestPanel"},

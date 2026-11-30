@@ -481,7 +481,6 @@ under `agents/core/routers/<name>.py`.
 
 | Path | Purpose | Key symbols |
 |------|---------|-------------|
-| `agents/core/osint/correlate.py` | P2 OSINT — governed correlation over provided evidence | `correlate`, `build_brief`, `writeback_payload` |
 | `agents/core/market/analyze.py` | P3 Market Intel — watchlist alerts + portfolio snapshot + daily brief (honest `no_quote`) | `evaluate_watchlist`, `portfolio_snapshot`, `daily_brief`, `DISCLAIMER` |
 | `agents/core/creative/pipeline.py` | P4 Creative — pipeline planner + export packs; release held by the kernel | `plan_pipeline`, `build_export_packs`, `release_action_payload` |
 | `agents/core/security_skills/pack.py` | 0.42 Security Skills — curated ATT&CK/D3FEND/NIST taxonomy + behavior→technique heuristic + playbook | `tactics`, `techniques`, `map_behavior`, `build_playbook` |
@@ -763,7 +762,6 @@ table, the snapshot, or a tool named in these docs drifts from the registry.
 | `kanban_unblock` | ungated | sensitive | compensate | untrusted | static | `tool:kanban_unblock` |
 | `memory` | ungated | reversible | restore | trusted | narrowed live | `tool:memory` |
 | `operator_plan` | ungated | read_only | none | trusted | static | `tool:operator_plan` |
-| `osint_enrich` | gated | sensitive | implementation_specific | untrusted | static | `tool:osint_enrich` |
 | `request_secret` | ungated | read_only | none | untrusted | static | `tool:request_secret` |
 | `search_memory` | ungated | read_only | none | trusted | static | `tool:search_memory` |
 | `session_search` | ungated | read_only | none | trusted | static | `tool:session_search` |

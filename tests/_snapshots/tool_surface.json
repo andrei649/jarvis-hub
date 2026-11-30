@@ -1817,46 +1817,6 @@
       }
     },
     {
-      "name": "osint_enrich",
-      "gated": true,
-      "capability_id": "tool:osint_enrich",
-      "untrusted_output": true,
-      "live_overrides": false,
-      "risk": "sensitive",
-      "rollback": {
-        "mode": "implementation_specific",
-        "description": "Use the rollback declared by the selected tool.",
-        "automatic": false,
-        "handler_ref": null,
-        "limitations": "The action is not reversible when the tool declares no rollback."
-      },
-      "description": "Follow OSINT pivot suggestions with bounded live lookups; untrusted results stay tainted.",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "evidence": {
-            "type": "array",
-            "maxItems": 2000,
-            "items": {
-              "type": "object",
-              "maxProperties": 8,
-              "additionalProperties": true
-            }
-          },
-          "top": {
-            "type": "integer"
-          },
-          "max_lookups": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "evidence"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "name": "request_secret",
       "gated": false,
       "capability_id": "tool:request_secret",
@@ -2603,7 +2563,9 @@
     }
   },
   "retired": {
-    "tools": [],
+    "tools": [
+      "osint_enrich"
+    ],
     "properties": {}
   }
 }

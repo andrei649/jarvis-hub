@@ -740,8 +740,6 @@
   "POST /api/os/brain/reindex": "user",
   "POST /api/os/workshop/edit": "user",
   "POST /api/os/workshop/projects": "user",
-  "POST /api/osint/brief": "user",
-  "POST /api/osint/correlate": "user",
   "POST /api/payments/mandates": "admin",
   "POST /api/payments/request": "admin",
   "POST /api/payments/{payment_id}/approve": "admin",

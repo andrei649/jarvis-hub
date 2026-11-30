@@ -2488,7 +2488,6 @@ from agents.core.routers.notes import router as _notes_router  # noqa: E402
 from agents.core.routers.provenance import router as _provenance_router  # noqa: E402
 from agents.core.routers.oauth import router as _oauth_router  # noqa: E402
 from agents.core.routers.chatgpt_plan import router as _chatgpt_plan_router  # noqa: E402
-from agents.core.routers.osint import router as _osint_router  # noqa: E402
 from agents.core.routers.market import router as _market_router  # noqa: E402
 from agents.core.routers.market_watchlist import router as _market_watchlist_router  # noqa: E402
 from agents.core.routers.creative import router as _creative_router  # noqa: E402
@@ -2549,7 +2548,6 @@ app.include_router(_capture_router)
 app.include_router(_jarvis_os_router)
 app.include_router(_rooms_router)
 app.include_router(_notes_router)
-app.include_router(_osint_router)
 app.include_router(_market_router)
 app.include_router(_market_watchlist_router)
 app.include_router(_creative_router)

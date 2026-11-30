@@ -48,7 +48,7 @@ OWNER = {
     "integrations": "11", "jobs": "07", "kg": "09", "learning": "07", "llm": "02", "local-docs": "09",
     "market": "05", "mcp": "08", "media": "12", "memory": "09", "mesh": "04",
     "metrics": "07", "missions": "07", "models": "02", "multimodal": "05", "nodes": "04",
-    "notes": "09", "oauth": "05", "onboarding": "05", "oracle": "04", "osint": "04",
+    "notes": "09", "oauth": "05", "onboarding": "05", "oracle": "04",
     "pairing": "08", "payments": "07", "plugins": "02", "presence": "07",
     "provenance": "09", "quality": "10", "reflection": "09", "resilience": "01",
     "review": "10", "room-peers": "08", "rooms": "09", "sandbox": "08", "satellites": "04", "schedule": "07",

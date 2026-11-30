@@ -55,7 +55,7 @@ describe('the §3.3 placement table', () => {
     expect(panels.filter((p) => p.auto).map(idOf)).toEqual([]);
     const count = (area: AreaId) => panels.filter((p) => p.area === area).length;
     expect(Object.fromEntries(AREA_IDS.map((a) => [a, count(a)]))).toEqual({
-      home: 7, work: 13, agents: 9, memory: 14, trust: 20, build: 22, connect: 16, observe: 16, settings: 17,
+      home: 7, work: 13, agents: 9, memory: 14, trust: 20, build: 22, connect: 15, observe: 16, settings: 17,
     });
     expect(panels).toHaveLength(CONSOLE_PANELS.length);
   });
@@ -155,7 +155,7 @@ describe('placement defaults (nav/placement.ts)', () => {
     const explicit = new Map<string, AreaId>(panels.map((p) => [idOf(p), p.area as AreaId]));
     expect(placePanel('model-setup', explicit)).toBe('settings');
     expect(placePanel('model-setup', new Map())).toBe('home');
-    expect(placePanel('osint', new Map())).toBe('connect');
+    expect(placePanel('oracle', new Map())).toBe('connect');
     expect(placePanel('no-such-panel', explicit)).toBeNull();
   });
 });

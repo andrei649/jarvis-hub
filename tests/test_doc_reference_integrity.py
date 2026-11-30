@@ -167,7 +167,6 @@ def _reads(rel: str) -> str:
 
 # DRA id → the artifact in the tree that proves the item shipped.
 SHIPPED_PROBES = {
-    "DRA-05": lambda: (REPO / "agents/core/plugins/osint_enrich.py").is_file(),
     "DRA-06": lambda: "/api/screen/reflex" in _reads("agents/core/routers/multimodal.py"),
     "DRA-21": lambda: "stock-quotes" in _reads("agents/core/routers/market.py"),
     "DRA-23": lambda: "def llm_async_client" in _reads("agents/core/llm/egress.py"),

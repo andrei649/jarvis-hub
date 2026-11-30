@@ -301,19 +301,19 @@ def test_every_boot_registry_verification_ref_matches_one_real_case():
     # the boot registry; + plugin:room-peers (H658 remote room members' egress).
     # H086 browser_broker and H214/H238/H590 pets add two constructed-component probes.
     # - plugin:signal-layer and the nine messaging manifests (ntfy, whatsapp-bridge, sms-alerts,
-    # channel_sms and the five webhook channels), removed 2026-11-25.
-    assert len(records) == len(cases) == len(by_ref) == 81 - len(H696_OPTIONAL_SKILL_TITLES) == 74
+    # channel_sms and the five webhook channels), removed 2026-11-25; - plugin:osint_enrich (F25).
+    assert len(records) == len(cases) == len(by_ref) == 80 - len(H696_OPTIONAL_SKILL_TITLES) == 73
     assert by_ref["reality-v1:plugin:cloud-image"].capability_id == "plugin:cloud-image"
     assert by_ref["reality-v1:plugin:kanban-attachments"].capability_id == "plugin:kanban-attachments"
     assert {
         kind: sum(case.capability_id.startswith(f"{kind}:") for case in cases)
         for kind in ("plugin", "component", "skill")
     } == {
-        "plugin": 43,
+        "plugin": 42,
         "component": 26,
         "skill": 5,
     }
-    assert len({case.capability_id for case in cases}) == 74
+    assert len({case.capability_id for case in cases}) == 73
     for name in ("browser_broker", "pets"):
         assert orch.components.status[name] == "ok"
         assert getattr(orch, name) is not None
@@ -324,7 +324,7 @@ def test_every_boot_registry_verification_ref_matches_one_real_case():
 
     combined = all_reality_cases(orch)
     assert combined[: len(CASES)] == CASES
-    assert len(combined) == len(CASES) + 74
+    assert len(combined) == len(CASES) + 73
     all_refs = [case.ref for case in combined]
     assert len(all_refs) == len(set(all_refs))
 
@@ -340,8 +340,8 @@ def test_every_boot_registry_verification_ref_matches_one_real_case():
     assert len(ACTION_CAPABILITY_MANIFESTS) == 60
     assert len(tool_records) == 2
     # + the three default-off cloud video providers, + channel_sms (G16), + hook.exec (G17),
-    # + plugin:room-peers (H658), browser_broker, pets, and 18 DRA-59 ordinary task kinds
-    assert len(verification_pairs) == 60 + 2 + 74 == 136
+    # + plugin:room-peers (H658), browser_broker, pets, and 18 DRA-59 ordinary task kinds; - osint_enrich (F25)
+    assert len(verification_pairs) == 60 + 2 + 73 == 135
     for verification_ref, capability_id in verification_pairs:
         matches = [case for case in combined if case.ref == verification_ref]
         assert len(matches) == 1
@@ -359,8 +359,8 @@ async def test_registry_policy_cases_pass_while_default_off_plugins_remain_seams
     by_id = {item["capability_id"]: item for item in result["results"]}
 
     _assert_h696_boot_skill_split(records.values())
-    assert result["total"] == 74   # + browser_broker and pets construction probes; - signal-layer; - nine messaging manifests
-    assert result["passed"] == 73
+    assert result["total"] == 73   # + browser_broker and pets construction probes; - signal-layer; - nine messaging manifests; - osint_enrich
+    assert result["passed"] == 72
     assert by_id["component:browser_broker"]["passed"] is True
     assert by_id["component:pets"]["passed"] is True
     assert result["skipped"] == 0

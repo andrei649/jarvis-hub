@@ -44,7 +44,6 @@ import { CreativePanel } from './panels/creative';
 import { BinaryCard, downloadMediaBundle } from './panels/binary-artifacts';
 import { ImagesPanel } from './panels/images';
 import { KanbanView } from './panels/kanban/KanbanView';
-import { OsintPanel } from './panels/osint';
 import { MarketplaceAdminPanel } from './panels/marketplace-admin';
 import { SecuritySkillsMapPanel } from './panels/security-skills-map';
 import { PaymentsPanel } from './panels/payments';
@@ -5881,7 +5880,6 @@ const PANEL_COMPONENTS = {
   PairingPanel,
   InjectionScanPanel,
   PermissionsPanel,
-  OsintPanel,
   MarketplaceAdminPanel,
   SkillsImportPanel,
   WritebackDigestPanel,

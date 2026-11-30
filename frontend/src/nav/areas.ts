@@ -312,7 +312,6 @@ const SPEC: readonly AreaSpec[] = [
         panel('webhooks', 'Webhooks', 'Webhook-uri'),
         panel('hooks', 'Hooks', 'Hook-uri', MORE),
         panel('oracle', 'Oracle', 'Oracol', MORE),
-        panel('osint', 'OSINT', 'OSINT', MORE),
         panel('watchlist', 'Watchlist', 'Listă de urmărire', MORE),
         panel('writeback-digest', 'Writeback digest', 'Rezumatul scrierilor externe', MORE),
       ] },

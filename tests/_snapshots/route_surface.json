@@ -736,8 +736,6 @@
   "POST /api/os/brain/reindex",
   "POST /api/os/workshop/edit",
   "POST /api/os/workshop/projects",
-  "POST /api/osint/brief",
-  "POST /api/osint/correlate",
   "POST /api/payments/mandates",
   "POST /api/payments/request",
   "POST /api/payments/{payment_id}/approve",
