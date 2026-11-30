@@ -16,18 +16,28 @@
 Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS_PROFILE=finish-check`) and synthetic content for live checks. Full verification details live in [FINISH_LINE_STATUS.md](FINISH_LINE_STATUS.md).
 
 - [ ] **Item 1 — live ChatGPT account turn pair (local → cloud → cloud with history consent).**
-  All routing, receipt, history-omission and local-note isolation tests pass synthetically on Windows and Linux. To complete the live account check:
-  1. Start the hub in a disposable profile (`$env:JARVIS_PROFILE="finish-check"; .\START.bat` or `python serve.py`) and open Ledger → **Console → Integrations**.
+  All routing, receipt, history-omission, local-note isolation, signed Windows selection lease (`F08`), Windows provider package store (`F08b`), and private-file SDDL hardening (`F14`) tests pass synthetically on Windows and Linux. Because `%LOCALAPPDATA%` on this machine inherits `SYSTEM76\CodexSandboxUsers:(RX)` and a capability SID (`S-1-15-3-...`), create an explicitly owner-private disposable folder for the check so `C:\dev\jarvis-hub\memory_logs` is left untouched:
+  1. Run in PowerShell from `C:\dev\jarvis-hub`:
+     ```powershell
+     $dir = Join-Path $env:LOCALAPPDATA "NervaFinishCheck"
+     New-Item -ItemType Directory -Force -Path $dir | Out-Null
+     icacls $dir /inheritance:r /grant:r "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+     $env:JARVIS_HOME = $dir; .\START.bat
+     ```
+     Then open Ledger → **Console → Start → Integrations**.
   2. Connect **ChatGPT**, click **Refresh**, verify in [ChatGPT usage settings](https://chatgpt.com/settings/usage) that a short test fits your included plan allowance, and select an included ChatGPT model.
   3. Open a new chat: send turn 1 on an installed **local** Ollama model and confirm the local model receipt on the reply.
   4. Switch the chat picker to the selected **ChatGPT** model and send turn 2 **without** ticking history sharing — confirm the reply receipt names the ChatGPT model and that turn 1 was not sent.
   5. Send turn 3 on **ChatGPT** **with** the per-send history confirmation ticked — confirm it recalls turn 1 and displays the ChatGPT model receipt.
-- [ ] **Item 1 — make the data folder private, so signed provider selection can work on Windows.**
-  Measured 2026-11-29: the hub's data is in `C:\dev\jarvis-hub\memory_logs` (no `JARVIS_HOME` is set). That folder and `settings.db` inherit `Authenticated Users: Modify` from `C:\dev`, and this machine has two more enabled local accounts, `CodexSandboxOffline` and `CodexSandboxOnline`. Either can rewrite the settings store today, so a signed choice proves nothing there. Since F08 the hub checks this on Windows: built-in settings keep working, signed selection (a custom endpoint, a signed provider) answers "not private" until the folder names only you, SYSTEM and Administrators.
+- [ ] **Item 1 — make the daily data folder private so signed provider selection works outside the disposable check.**
+  Measured 2026-11-29 / 2026-11-30: by default `C:\dev\jarvis-hub\memory_logs` (when `JARVIS_HOME` is unset) inherits `NT AUTHORITY\Authenticated Users:(OI)(CI)(M)` and `BUILTIN\Users:(OI)(CI)(RX)` from `C:\dev`, and `%LOCALAPPDATA%` inherits `SYSTEM76\CodexSandboxUsers:(OI)(CI)(RX)` plus capability SID `S-1-15-3-...`. Both signed selection (`selection_lease_windows.py`, `F08`) and the Windows provider package store (`store_windows.py`, `F08b`, merged in `#1448`) require the data root and `settings.db` to name only your account, `SYSTEM` (`*S-1-5-18`), and `Administrators` (`*S-1-5-32-544`).
   1. Stop the hub.
-  2. Either run, in PowerShell: `icacls C:\dev\jarvis-hub\memory_logs /inheritance:r /grant:r "andrei649:(OI)(CI)F" "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F"` — or set `JARVIS_HOME` to a folder inside `%LOCALAPPDATA%` and move the data there.
-  3. Not checked: whether the Codex sandbox accounts need to read `memory_logs`. If they do, the command cuts them off.
-  A custom endpoint also needs F08b (the provider package store on Windows), which is not merged yet.
+  2. Either harden `memory_logs` in place (do **not** pass `/T` with `(OI)(CI)F` — directory-level inheritance propagates `(I)(F)` cleanly to `settings.db`):
+     ```powershell
+     icacls "C:\dev\jarvis-hub\memory_logs" /inheritance:r /grant:r "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+     ```
+     — or create `D:\NervaData` / `%LOCALAPPDATA%\Nerva\memory`, run the same `icacls` command on that folder, move `memory_logs\*` into it, and set `JARVIS_HOME` to that path.
+  3. Note: hardening `C:\dev\jarvis-hub\memory_logs` removes read/write access for local `CodexSandboxOffline` / `CodexSandboxOnline` accounts on `memory_logs` (which is the intended boundary for private runtime state).
 - [x] **Item 6 — Windows governed browser on standard Chrome (done 2026-11-27).** Standard Google Chrome `158.0.8127.37` passed all 18 native governed Chromium runtime tests (`tests/test_browser_chromium_runtime.py`, including `test_session_snapshot_ref_survives_separate_owner_approved_call`) on Windows after the UAC split-token SDDL owner and Crashpad cleanup fix in `agents/core/browser_profile.py`.
 - [ ] **Item 8 — optional live MCP read against an open Godot, Photoshop or Figma session.**
   Blender's native roundtrip already passed on Windows, as did HUD PSD/Godot exports and local MCP responder tests. Whenever you want to exercise a live editor bridge:

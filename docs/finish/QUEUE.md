@@ -336,8 +336,8 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F27 · itemul 1: tot ce se poate fără owner
 - item: 1
-- stare: urmeaza
-- ramura: claude/item1-owner-steps
+- stare: in-review
+- ramura: feat/f27-item1-owner-steps
 - cai: docs/OWNER_TASKS.md, docs/FINISH_LINE_STATUS.md
 - dovada: `python -m pytest tests/test_chatgpt_plan_chat.py tests/test_chatgpt_plan_routing_http.py tests/test_chat_cloud_history.py tests/test_h380_provider_probe.py -q -p no:cacheprovider`
 - rollback: revert la PR
