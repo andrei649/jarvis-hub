@@ -123,16 +123,20 @@ def _restore_poll_seconds() -> float:
 
 
 def _install_stop_handlers(stop: asyncio.Event) -> None:
+    loop = asyncio.get_running_loop()
+
     def _request_stop(*_args) -> None:
         logger.info("coordinator received shutdown signal")
         stop.set()
 
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGTERM, signal.SIGINT):
+    signals = [signal.SIGTERM, signal.SIGINT]
+    if hasattr(signal, "SIGBREAK"):
+        signals.append(signal.SIGBREAK)
+    for sig in signals:
         try:
             loop.add_signal_handler(sig, _request_stop)
         except (NotImplementedError, RuntimeError):
-            signal.signal(sig, lambda *_a: _request_stop())
+            signal.signal(sig, lambda *_a: loop.call_soon_threadsafe(_request_stop))
 
 
 async def _sleep_or_stop(stop: asyncio.Event, seconds: float) -> None:

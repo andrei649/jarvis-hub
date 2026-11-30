@@ -51,6 +51,7 @@ Env (forwarded to the child; also read directly):
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -160,7 +161,28 @@ def _child_env() -> dict[str, str]:
 def _spawn() -> subprocess.Popen:
     # Fixed argv (this interpreter + a repo-relative script path) — no shell,
     # no untrusted input; matches the repo's other internal subprocess seams.
-    return subprocess.Popen([sys.executable, _COORDINATOR], env=_child_env())  # noqa: S603  # nosec B603
+    kwargs: dict = {"env": _child_env()}
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    return subprocess.Popen([sys.executable, _COORDINATOR], **kwargs)  # noqa: S603  # nosec B603
+
+
+def _stop_child(proc: subprocess.Popen, signum: int | None = None) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        if signum == getattr(signal, "SIGBREAK", None):
+            with contextlib.suppress(OSError):
+                proc.send_signal(signal.CTRL_BREAK_EVENT)
+                return
+        subprocess.run(  # noqa: S603, S607  # nosec B603, B607
+            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    elif signum is not None:
+        proc.send_signal(signum)
+    else:
+        proc.terminate()
 
 
 #: The coordinator's exit status for a configuration it refuses (sysexits' EX_CONFIG;
@@ -192,14 +214,15 @@ def main() -> int:
     def _request_stop(signum, _frame) -> None:
         nonlocal stopping
         stopping = True
-        if child.poll() is None:
-            child.send_signal(signum)
+        _stop_child(child, signum)
 
     child = _spawn()
     started_at = time.monotonic()
     _append_supervisor_event("spawned", pid=child.pid)
     signal.signal(signal.SIGTERM, _request_stop)
     signal.signal(signal.SIGINT, _request_stop)
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, _request_stop)
 
     try:
         while True:
@@ -244,8 +267,7 @@ def main() -> int:
             started_at = time.monotonic()
             _append_supervisor_event("respawned", pid=child.pid)
     finally:
-        if child.poll() is None:
-            child.terminate()
+        _stop_child(child)
 
 
 if __name__ == "__main__":

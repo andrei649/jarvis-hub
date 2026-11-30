@@ -19,6 +19,7 @@ Each test pins one finding from the second adversarial review:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import os
@@ -122,6 +123,52 @@ asyncio.run(coordinator.run())
 """
 
 
+def _tree_pids(proc: subprocess.Popen) -> set[int]:
+    """Include Windows venvlauncher.exe child python.exe PID alongside proc.pid."""
+    import psutil
+
+    pids = {proc.pid}
+    with contextlib.suppress(psutil.Error):
+        pids.update(c.pid for c in psutil.Process(proc.pid).children(recursive=True))
+    return pids
+
+
+def _mark_matches(mark: Path, proc: subprocess.Popen) -> bool:
+    if not mark.exists():
+        return False
+    raw = mark.read_text(encoding="ascii", errors="ignore").strip()
+    return raw.isdigit() and int(raw) in _tree_pids(proc)
+
+
+def _spawn_coordinator(script: Path, env: dict[str, str], cwd: Path) -> subprocess.Popen:
+    kwargs: dict = {"env": env, "cwd": str(cwd)}
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    return subprocess.Popen([sys.executable, str(script)], **kwargs)  # nosec B603
+
+
+def _stop_coordinator(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        proc.send_signal(signal.CTRL_BREAK_EVENT)
+    else:
+        proc.send_signal(signal.SIGTERM)
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(  # nosec B603, B607
+            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    else:
+        proc.send_signal(signal.SIGTERM)
+    proc.wait(timeout=30)
+
+
 def test_a_running_coordinator_yields_and_the_staged_restore_completes(root, tmp_path):
     name = _name(bk.create_backup(source_root=str(root)))       # settings.db: 1 row
     builds = tmp_path / "builds.log"
@@ -130,10 +177,10 @@ def test_a_running_coordinator_yields_and_the_staged_restore_completes(root, tmp
     env = {**os.environ, "JARVIS_HOME": str(root), "JARVIS_RUNTIME_RESTORE_POLL": "0.1",
            "JARVIS_RUNTIME_LOG": str(tmp_path / "run.jsonl"),
            "JARVIS_RUNTIME_STATE": str(tmp_path / "state.json")}
-    child = subprocess.Popen([sys.executable, str(script)], env=env, cwd=str(tmp_path))  # nosec B603
+    child = _spawn_coordinator(script, env, tmp_path)
     mark = root / "runtime.pid"
     try:
-        _wait_for(lambda: mark.exists() and mark.read_text().strip() == str(child.pid)
+        _wait_for(lambda: _mark_matches(mark, child)
                   and builds.exists() and builds.read_text().count("start") == 1)
         assert bk.runtime_running_elsewhere(root) is True
         _seed(root / "settings.db", 2)                           # 3 rows live
@@ -149,21 +196,22 @@ def test_a_running_coordinator_yields_and_the_staged_restore_completes(root, tmp
         assert child.wait(timeout=30) == coordinator_exit_code()
         assert builds.read_text().count("start") == 1
     finally:
-        if child.poll() is None:
-            child.send_signal(signal.SIGTERM)
-            child.wait(timeout=30)
+        _kill_tree(child)
     # A fresh process (what the supervisor spawns) builds once on the restored root.
-    fresh = subprocess.Popen([sys.executable, str(script)], env=env, cwd=str(tmp_path))  # nosec B603
+    fresh = _spawn_coordinator(script, env, tmp_path)
+    fresh_pids: set[int] = set()
     try:
         _wait_for(lambda: builds.read_text().count("start") == 2
-                  and mark.exists() and mark.read_text().strip() == str(fresh.pid))
-    finally:
-        fresh.send_signal(signal.SIGTERM)
+                  and _mark_matches(mark, fresh))
+        fresh_pids = _tree_pids(fresh)
+        _stop_coordinator(fresh)
         fresh.wait(timeout=30)
+    finally:
+        _kill_tree(fresh)
     assert fresh.returncode == 0
     # H010 review r4: a coordinator that built an orchestrator leaves its mark on a stop
     # too; its dead pid is what releases the root.
-    assert mark.read_text().strip() == str(fresh.pid)
+    assert int(mark.read_text().strip()) in fresh_pids
     assert bk.runtime_running_elsewhere(root) is False
 
 
