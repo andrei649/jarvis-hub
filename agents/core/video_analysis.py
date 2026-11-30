@@ -391,7 +391,7 @@ def _default_local_whisper_transcriber(wav_path: Path) -> str:
                     device = "cuda"
                     compute_type = "int8_float16"
             except Exception:
-                pass
+                device = "cpu"
             model = WhisperModel("medium", device=device, compute_type=compute_type, local_files_only=True)
             _LOCAL_WHISPER_CACHE["model"] = model
         except Exception:
