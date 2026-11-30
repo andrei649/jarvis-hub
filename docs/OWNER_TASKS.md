@@ -40,14 +40,14 @@ Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS
   3. Note: hardening `C:\dev\jarvis-hub\memory_logs` removes read/write access for local `CodexSandboxOffline` / `CodexSandboxOnline` accounts on `memory_logs` (which is the intended boundary for private runtime state).
 - [x] **Item 6 — Windows governed browser on standard Chrome (done 2026-11-27).** Standard Google Chrome `158.0.8127.37` passed all 18 native governed Chromium runtime tests (`tests/test_browser_chromium_runtime.py`, including `test_session_snapshot_ref_survives_separate_owner_approved_call`) on Windows after the UAC split-token SDDL owner and Crashpad cleanup fix in `agents/core/browser_profile.py`.
 - [ ] **Item 8 — optional live MCP read against an open Godot, Photoshop or Figma session.**
-  Blender's native roundtrip already passed on Windows, as did HUD PSD/Godot exports and local MCP responder tests. Whenever you want to exercise a live editor bridge:
+  Blender's native roundtrip already passed on Windows, as did HUD Godot exports and local MCP responder tests. Whenever you want to exercise a live editor bridge:
   1. Follow [`docs/professional-tool-smoke.md`](professional-tool-smoke.md) in a disposable synthetic project (for Godot 4.7.2, an optional read-only scene-tree bridge; for Photoshop, your chosen local layer-listing bridge; for Figma Desktop, the local MCP server with an eligible seat).
   2. Name one synthetic child node/layer uniquely in the open app and run the corresponding read-only smoke command from [`docs/professional-tool-smoke.md`](professional-tool-smoke.md) to confirm Nerva's MCP client reads that exact marker.
 - [x] **Item 9 — Ledger HUD, removals and finish-line stack integrated onto `main` (2026-11-27).** Worldview/Argus removal, non-Telegram messaging removal, `#1392`–`#1426`, incremental Obsidian vault live memory, regenerated `v2` + `workspace` bundles, and Windows/Ubuntu CI fixes are integrated onto `main`.
 
 ## Editable Photoshop export
 
-- [ ] The merged harness and HUD include `ag-psd@34.2.2` for **Download PSD** with editable text layers. The earlier request to remove it from draft candidates predates their merge. If you want to revisit this existing dependency, choose whether to evaluate a native PSD writer or authorize a change in editable export support. Any new dependency exception needs the four finish-line conditions and your approval. The professional-tools acceptance covers reading a real Photoshop document through an optional MCP bridge. [Current package](https://github.com/andrei649/jarvis-hub/blob/02334d9a/frontend/package.json)
+- [x] **Decided and removed 2026-11-29 (owner):** Browser-local **Download PSD** and `ag-psd@34.2.2` were removed from `jarvis-hub` (`F26`); editable craft/Photoshop document workflows live in the separate private repository `andrei649/nerva-craft-connector`, while Finish-Line Item 8 covers reading an open Photoshop document through Nerva's optional MCP client.
 
 ## 🔴 Owner gates that block tagging a release (and ultimately 1.0)
 

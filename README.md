@@ -92,7 +92,7 @@ support: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md); tester-level answers:
 ## Run
 
 <!-- project-status:run:start -->
-Generated test matrix: backend **37,341** · frontend **5,033** · mobile **535**. Route surface: **939**.
+Generated test matrix: backend **37,341** · frontend **5,023** · mobile **535**. Route surface: **939**.
 <!-- project-status:run:end -->
 
 **One step per OS.** Every path ends the same way: a `.venv` with the **hash-pinned**
@@ -234,15 +234,6 @@ In a long Word document, choose **Next page** or **Previous page** to review
 12,000 characters at a time. Excel previews show up to 32 nonempty worksheets
 and the first 12,000 characters of each. Choose **Download Word** below
 the completed reply to save the comparison as an editable document.
-
-### Edit an agent reply in Photoshop
-
-In web Chat or Cockpit, choose **Photoshop** below a completed reply. Edit the
-title and body, optionally choose a local PNG or JPEG, and check the preview.
-Choose **Download PSD** to save a 1200 × 800 document. In Photoshop you can edit
-the text layers or move the image independently. Photoshop may ask to update a
-text layer on its first edit. Check the line breaks afterward. The browser
-builds the PSD locally.
 
 ### Ask for a reply in another language
 
@@ -416,7 +407,7 @@ Details: [`apps/jarvis-os/README.md`](apps/jarvis-os/README.md).
 ## Status
 
 <!-- project-status:readme-status:start -->
-Generated status: **v1.0.0** · backend **37,341** · frontend **5,033** · mobile **535** · **939** routes · **16** active agents · open release gates: **A1, A3, A4, A6** · backlog: **308 done · 6 open or blocked of 314 horizon rows** (proof status: [`docs/OWNER_TASKS.md`](docs/OWNER_TASKS.md) → Production-verification checklist) · source commit `0d6df2c7a802`. Full data: [`project-status.json`](project-status.json).
+Generated status: **v1.0.0** · backend **37,341** · frontend **5,023** · mobile **535** · **939** routes · **16** active agents · open release gates: **A1, A3, A4, A6** · backlog: **308 done · 6 open or blocked of 314 horizon rows** (proof status: [`docs/OWNER_TASKS.md`](docs/OWNER_TASKS.md) → Production-verification checklist) · source commit `0d6df2c7a802`. Full data: [`project-status.json`](project-status.json).
 <!-- project-status:readme-status:end -->
 
 **v1.0.0 — the proof track is closed** (the version line is the roadmap — see [BACKLOG.md](BACKLOG.md#version-roadmap): productionization done, the 72h soak now grades itself, design partners running on non-owner installs, owner-host proof passed. The AI-OS capability program, [`NERVA_VISION.md`](NERVA_VISION.md), continues past 1.0 as roadmap rather than as a gate). 16 specialist agents (incl. **Howard**, the emerging digital twin; + 14 bench) across 4 tiers; real-embeddings recall (LM Studio) + fused recall +
