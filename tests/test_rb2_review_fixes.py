@@ -58,8 +58,9 @@ def _child_env(extra: dict[str, str]) -> dict[str, str]:
     # only what an interpreter needs: nothing an earlier test's load left in this worker
     env = {key: value for key, value in os.environ.items()
            if key in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "WINDIR",
+                      "SystemDrive", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATHEXT", "COMSPEC",
                       "VIRTUAL_ENV", "USER", "LOGNAME", "PYTHONUTF8", "PYTHONIOENCODING")}
-    env.update({"PYTHONDONTWRITEBYTECODE": "1", **extra})
+    env.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", **extra})
     return env
 
 
@@ -202,9 +203,15 @@ def test_the_launcher_scripts_never_turn_a_new_spelling_into_a_conflict(tmp_path
     assert len(lines) == 2
     script = "\n".join(lines) + '\necho "HUD=${JARVIS_HUD-unset} NEW=${NERVA_HUD-unset} PORT=$PORT"\n'
 
+    bash_bin = "bash"
+    if os.name == "nt":
+        git_bash = Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Git" / "bin" / "bash.exe"
+        if git_bash.is_file():
+            bash_bin = str(git_bash)
+
     def run(extra):
-        out = subprocess.run(["bash", "-c", script], env={"PATH": os.environ["PATH"], **extra},
-                             capture_output=True, text=True, timeout=30)
+        out = subprocess.run([bash_bin, "-c", script], env=_child_env(extra),
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         assert out.returncode == 0, out.stderr
         return out.stdout.strip()
 
@@ -224,7 +231,7 @@ def test_the_supervisor_stops_on_a_refused_configuration_instead_of_respawning(t
                       "JARVIS_RUNTIME_RESPAWN_DELAY": "0.05", "JARVIS_RUNTIME_FAKE_LLM": "1",
                       "NERVA_ADMIN_TOKEN": "one-token-aa11bb", "JARVIS_ADMIN_TOKEN": "another-token-cc22dd"})
     out = subprocess.run([sys.executable, "scripts/runtime_supervisor.py"], cwd=ROOT, env=env,
-                         capture_output=True, text=True, timeout=120)
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     assert out.returncode == 78, (out.returncode, out.stderr[-1500:])      # a PROCESS pair: permanent
     assert out.stderr.count("Refusing to start: NERVA_ADMIN_TOKEN / JARVIS_ADMIN_TOKEN") == 1     # once
     assert "not respawning" in out.stderr
@@ -263,7 +270,7 @@ def test_the_stdio_bridge_refuses_a_variable_set_twice(tmp_path):
     """m3: it read the JARVIS_ value and went on. Every entry point applies the rule."""
     env = _child_env({"NERVA_USER_TOKEN": "a-user-token-0101", "JARVIS_USER_TOKEN": "a-user-token-0202"})
     out = subprocess.run([sys.executable, "scripts/nerva_mcp_stdio.py"], cwd=ROOT, env=env, input="",
-                         capture_output=True, text=True, timeout=120)
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     assert out.returncode == 2 and "NERVA_USER_TOKEN / JARVIS_USER_TOKEN" in out.stderr
     assert "bridging stdio" not in out.stderr
     assert "a-user-token-0101" not in out.stderr and "a-user-token-0202" not in out.stderr
@@ -341,13 +348,13 @@ def test_every_entry_point_refuses_a_variable_set_twice(tmp_path):
     }
     for label, argv in commands.items():
         out = subprocess.run([sys.executable, *argv], cwd=ROOT, env=_child_env(pair), input="",
-                             capture_output=True, text=True, timeout=180)
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
         said = out.stdout + out.stderr
         assert out.returncode != 0, label
         assert "NERVA_ADMIN_TOKEN" in said and "JARVIS_ADMIN_TOKEN" in said, (label, said[-600:])
         assert "tok-n-000111" not in said and "tok-j-222333" not in said, label
     coordinator = subprocess.run([sys.executable, "scripts/coordinator.py"], cwd=ROOT, env=_child_env(pair),
-                                 capture_output=True, text=True, timeout=180)
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
     assert coordinator.returncode == env_alias.CONFIG_REFUSED_EXIT
 
 
@@ -362,7 +369,7 @@ def test_an_inherited_spelling_marker_is_discarded_and_the_fold_still_runs(tmp_p
     env = _child_env({env_alias.MARKER: "JARVIS_PORT,JARVIS_ADMIN_TOKEN", "JARVIS_PORT": "8080",
                       "NERVA_HOST": "127.0.0.1"})
     out = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, 'agents')\n" + probe], cwd=ROOT,
-                         env=env, capture_output=True, text=True, timeout=120)
+                         env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     assert out.returncode == 0, out.stderr[-1500:]
     assert json.loads(out.stdout.strip().splitlines()[-1]) == {"marker": "JARVIS_HOST", "port": True, "host": False}
 
