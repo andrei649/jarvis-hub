@@ -62,9 +62,9 @@ def checkout(tmp_path):
     runtime.mkdir(parents=True)
     code = root / "agents/core/hermes_runtime"
     code.mkdir(parents=True)
-    (code / "distribution.py").write_text(f'PINNED_COMMIT = "{OLD}"\n')
-    (code / "worker.py").write_text(f'SOURCE_SHA = "{OLD}"\n')
-    (runtime / "NOTICE.md").write_text(f"MIT\nCommit: {OLD}\n")
+    (code / "distribution.py").write_text(f'PINNED_COMMIT = "{OLD}"\n', encoding="utf-8", newline="\n")
+    (code / "worker.py").write_text(f'SOURCE_SHA = "{OLD}"\n', encoding="utf-8", newline="\n")
+    (runtime / "NOTICE.md").write_text(f"MIT\nCommit: {OLD}\n", encoding="utf-8", newline="\n")
     archives = tmp_path / "archives"
     archives.mkdir()
     old_contract = _contract({"session.list": {"type": "object", "properties": {}},
@@ -82,11 +82,11 @@ def checkout(tmp_path):
     (runtime / "upstream.lock.json").write_text(json.dumps({
         "project": bump.PROJECT, "commit": OLD, "tree_sha1": old["tree_sha1"], "source_sha256": old["source_sha256"],
         "git_tree_sha1": "c" * 40, "archive_url": distribution.ARCHIVE_URL.format(commit=OLD),
-        "archive_sha256": old["archive_sha256"], "archive_root": f"hermes-agent-{OLD}", "license": "MIT"}, indent=2) + "\n")
-    (runtime / "executable-paths.json").write_text(json.dumps(old["executables"]))
-    (runtime / "gateway-catalog.json").write_text(bump.render_catalog(bump.build_catalog(old_contract, OLD)))
+        "archive_sha256": old["archive_sha256"], "archive_root": f"hermes-agent-{OLD}", "license": "MIT"}, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (runtime / "executable-paths.json").write_text(json.dumps(old["executables"]), encoding="utf-8", newline="\n")
+    (runtime / "gateway-catalog.json").write_text(bump.render_catalog(bump.build_catalog(old_contract, OLD)), encoding="utf-8", newline="\n")
     (runtime / "rpc-policy.json").write_text(json.dumps({"source_sha": OLD, "tiers": {
-        "gone.method": 3, "session.list": 0, "shell.exec": 3}}, indent=2) + "\n")
+        "gone.method": 3, "session.list": 0, "shell.exec": 3}}, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     def fetch(commit, destination):
         shutil.copyfile(archives / commit, destination)

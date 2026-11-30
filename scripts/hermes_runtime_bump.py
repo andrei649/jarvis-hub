@@ -248,7 +248,7 @@ def _read_json(path: Path):
 
 def _write(path: Path, text: str) -> None:
     temporary = path.with_name(f".{path.name}.bump")
-    temporary.write_text(text, encoding="utf-8")
+    temporary.write_text(text, encoding="utf-8", newline="\n")
     temporary.replace(path)
 
 
