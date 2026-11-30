@@ -76,6 +76,7 @@ MIME_TYPES: dict[str, str] = {
     "pdf": "application/pdf",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "csv": "text/csv",
     "txt": "text/plain",
     "md": "text/markdown",
@@ -105,7 +106,7 @@ ERROR_CODES = frozenset({
     "invalid_file", "encrypted_pdf", "too_many_pages", "no_text", "timeout", "too_much_text",
 })
 
-_OOXML_MARKERS = {"docx": b"word/", "xlsx": b"xl/"}
+_OOXML_MARKERS = {"docx": b"word/", "xlsx": b"xl/", "pptx": b"ppt/"}
 _ZIP_MAGIC = b"PK\x03\x04"
 _PDF_MAGIC = b"%PDF-"
 _PDF_HEADER_WINDOW = 1024  # readers accept the header anywhere in the first KiB
@@ -1193,6 +1194,140 @@ def _xlsx(data: bytes, guard: _Guard) -> Extracted:
     return Extracted(tuple(segments), page_count=None)
 
 
+# ── PPTX ─────────────────────────────────────────────────────────────────────────────
+
+def _pptx_txbody_lines(tx_body: _XmlNode) -> list[str]:
+    lines: list[str] = []
+    for child in tx_body:
+        if _local(child.tag) != "p":
+            continue
+        level = 0
+        bullet_prefix = ""
+        for p_child in child:
+            if _local(p_child.tag) == "pPr":
+                raw_lvl = p_child.get("lvl") or "0"
+                if raw_lvl.isdigit():
+                    level = min(6, int(raw_lvl))
+                for b_node in p_child:
+                    b_tag = _local(b_node.tag)
+                    if b_tag == "buNone":
+                        bullet_prefix = ""
+                        break
+                    if b_tag in ("buChar", "buAutoNum"):
+                        bullet_prefix = "- "
+                if level > 0 and not bullet_prefix:
+                    bullet_prefix = "- "
+        para = _paragraph_text(child).strip()
+        if para:
+            indent = "  " * level if bullet_prefix else ""
+            lines.append(f"{indent}{bullet_prefix}{para}")
+    return lines
+
+
+def _pptx_placeholder_kind(shape: _XmlNode) -> str:
+    nv_sp = _first(shape, "nvSpPr")
+    nv_pr = _first(nv_sp, "nvPr") if nv_sp is not None else None
+    ph = _first(nv_pr, "ph") if nv_pr is not None else None
+    if ph is None:
+        return ""
+    return (ph.get("type") or "body").strip()
+
+
+def _pptx_walk_sp_tree(container: _XmlNode) -> tuple[str, list[str]]:
+    title = ""
+    blocks: list[str] = []
+    for child in container:
+        name = _local(child.tag)
+        if name == "sp":
+            ph_kind = _pptx_placeholder_kind(child)
+            if ph_kind in ("sldNum", "dt", "ftr"):
+                continue
+            tx_body = _first(child, "txBody")
+            if tx_body is None:
+                continue
+            tx_lines = _pptx_txbody_lines(tx_body)
+            if not tx_lines:
+                continue
+            if ph_kind in ("title", "ctrTitle") and not title:
+                title = " ".join(item.lstrip("- ").strip() for item in tx_lines).strip()
+            else:
+                blocks.extend(tx_lines)
+        elif name == "graphicFrame":
+            graphic = _first(child, "graphic")
+            gdata = _first(graphic, "graphicData") if graphic is not None else None
+            tbl = _first(gdata, "tbl") if gdata is not None else None
+            if tbl is not None:
+                table_md = _docx_table(tbl)
+                if table_md:
+                    blocks.append(table_md)
+        elif name == "grpSp":
+            sub_title, sub_blocks = _pptx_walk_sp_tree(child)
+            if sub_title and not title:
+                title = sub_title
+            blocks.extend(sub_blocks)
+    return title, blocks
+
+
+def _pptx_slide_parts(package: _Package, pres_part: str) -> list[str]:
+    rels = {rel_id: part for rel_id, kind, part in package.relationships(pres_part) if kind == "slide"}
+    pres = package.xml(pres_part)
+    sld_id_lst = _first(pres, "sldIdLst")
+    ordered: list[str] = []
+    if sld_id_lst is not None:
+        for sld_id in _children(sld_id_lst, "sldId"):
+            part = rels.get(_attr(sld_id, "id") or "")
+            if part and package.has(part):
+                ordered.append(part)
+    if ordered:
+        return ordered
+    return sorted(
+        (part for part in rels.values() if package.has(part)),
+        key=lambda p: (int(m.group(1)) if (m := re.search(r"slide(\d+)\.xml$", p)) else 10**9, p),
+    )
+
+
+def _pptx(data: bytes, guard: _Guard) -> Extracted:
+    segments: list[Segment] = []
+    with _ooxml_package(data, guard) as package:
+        pres_part = package.main_part("ppt/presentation.xml")
+        if not package.has(pres_part):
+            raise ExtractionError("invalid_file", "the presentation has no presentation.xml")
+        slide_parts = _pptx_slide_parts(package, pres_part)
+        count = len(slide_parts)
+        if count > MAX_PDF_PAGES:
+            raise ExtractionError("too_many_pages", f"{count} slides", page_count=count)
+        for index, part in enumerate(slide_parts, start=1):
+            guard.tick()
+            slide_root = package.xml(part)
+            csld = _first(slide_root, "cSld")
+            sp_tree = _first(csld, "spTree") if csld is not None else None
+            title, blocks = _pptx_walk_sp_tree(sp_tree) if sp_tree is not None else ("", [])
+            notes_blocks: list[str] = []
+            for _rid, rel_kind, target in package.relationships(part):
+                if rel_kind == "notesSlide" and package.has(target):
+                    notes_root = package.xml(target)
+                    ncsld = _first(notes_root, "cSld")
+                    nsp = _first(ncsld, "spTree") if ncsld is not None else None
+                    if nsp is not None:
+                        ntitle, nlines = _pptx_walk_sp_tree(nsp)
+                        if ntitle:
+                            notes_blocks.append(ntitle)
+                        notes_blocks.extend(nlines)
+                    break
+            if not (title or blocks or notes_blocks):
+                continue
+            header = f"## Slide {index}: {title}" if title else f"## Slide {index}"
+            parts_txt = [header, *blocks]
+            if notes_blocks:
+                parts_txt.append("### Speaker Notes")
+                parts_txt.extend(notes_blocks)
+            text = clean_text("\n\n".join(parts_txt))
+            if text:
+                guard.spend(len(text))
+                segments.append(Segment(index, text))
+    return Extracted(tuple(segments), page_count=count)
+
+
 # ── CSV and plain text ───────────────────────────────────────────────────────────────
 
 def sniff_delimiter(text: str) -> str:
@@ -1233,7 +1368,7 @@ def _plain(data: bytes, guard: _Guard) -> Extracted:
 
 
 _HANDLERS: dict[str, Callable[[bytes, _Guard], Extracted]] = {
-    "pdf": _pdf, "docx": _docx, "xlsx": _xlsx, "csv": _csv, "txt": _plain, "md": _plain,
+    "pdf": _pdf, "docx": _docx, "xlsx": _xlsx, "pptx": _pptx, "csv": _csv, "txt": _plain, "md": _plain,
 }
 
 

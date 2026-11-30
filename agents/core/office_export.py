@@ -12,6 +12,7 @@ from agents.core.archive_safe import ArchiveLimits, ArchiveRejected, extract_zip
 
 WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*$")
 _LIST = re.compile(r"^(\s*)(?:([-*+])|(\d+)\.)\s+(.+)$")
@@ -459,6 +460,346 @@ def create_xlsx_from_markdown(
         bold_header=bold_header,
         allow_safe_formulas=allow_safe_formulas,
     )
+
+
+_PPT_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+_DRAWING_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+
+def _pptx_para_xml(text: str, *, level: int = 0, bullet: bool = False, bold: bool = False, sz: int = 1800) -> str:
+    lvl = max(0, min(4, int(level)))
+    indent_attrs = f' lvl="{lvl}"' if lvl > 0 or bullet else ""
+    bullet_xml = '<a:buChar char="&#8226;"/>' if bullet else "<a:buNone/>"
+    ppr = f"<a:pPr{indent_attrs}>{bullet_xml}</a:pPr>"
+    b_attr = ' b="1"' if bold else ""
+    safe = escape(text, quote=False).replace("\r", "&#13;")
+    return (
+        f"<a:p>{ppr}"
+        f'<a:r><a:rPr lang="en-US" sz="{sz}"{b_attr} dirty="0"/>'
+        f'<a:t xml:space="preserve">{safe}</a:t></a:r></a:p>'
+    )
+
+
+def _pptx_slide_xml(title: str, bullets: list[tuple[int, str]]) -> str:
+    title_para = _pptx_para_xml(title or " ", bullet=False, bold=True, sz=3200)
+    if bullets:
+        body_paras = "".join(_pptx_para_xml(item, level=lvl, bullet=True, sz=2000) for lvl, item in bullets)
+    else:
+        body_paras = _pptx_para_xml(" ", bullet=False, sz=2000)
+    return (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<p:sld xmlns:a="{_DRAWING_NS}" xmlns:r="{_OFFICE_REL_NS}" xmlns:p="{_PPT_NS}">'
+        "<p:cSld><p:spTree>"
+        '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
+        "<p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/>"
+        "<a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>"
+        "<p:sp>"
+        '<p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>'
+        '<p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
+        '<p:spPr><a:xfrm><a:off x="685800" y="365125"/><a:ext cx="10820400" cy="1143000"/></a:xfrm></p:spPr>'
+        f"<p:txBody><a:bodyPr/><a:lstStyle/>{title_para}</p:txBody>"
+        "</p:sp>"
+        + (
+            "<p:sp>"
+            '<p:nvSpPr><p:cNvPr id="3" name="Content Placeholder 2"/>'
+            '<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>'
+            '<p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr>'
+            '<p:spPr><a:xfrm><a:off x="685800" y="1600200"/><a:ext cx="10820400" cy="4572000"/></a:xfrm></p:spPr>'
+            f"<p:txBody><a:bodyPr/><a:lstStyle/>{body_paras}</p:txBody>"
+            "</p:sp>"
+            if bullets
+            else ""
+        )
+        + "</p:spTree></p:cSld>"
+        "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>"
+    )
+
+
+def _pptx_notes_xml(notes: str) -> str:
+    lines = [line.strip() for line in notes.splitlines() if line.strip()] or [" "]
+    paras = "".join(_pptx_para_xml(line, bullet=False, sz=1400) for line in lines)
+    return (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<p:notes xmlns:a="{_DRAWING_NS}" xmlns:r="{_OFFICE_REL_NS}" xmlns:p="{_PPT_NS}">'
+        "<p:cSld><p:spTree>"
+        '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
+        "<p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/>"
+        "<a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>"
+        "<p:sp>"
+        '<p:nvSpPr><p:cNvPr id="2" name="Notes Placeholder 1"/>'
+        '<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>'
+        '<p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>'
+        "<p:spPr/>"
+        f"<p:txBody><a:bodyPr/><a:lstStyle/>{paras}</p:txBody>"
+        "</p:sp></p:spTree></p:cSld></p:notes>"
+    )
+
+
+def _pptx_minimal_master_parts() -> dict[str, str]:
+    return {
+        "ppt/slideMasters/slideMaster1.xml": (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<p:sldMaster xmlns:a="{_DRAWING_NS}" xmlns:r="{_OFFICE_REL_NS}" xmlns:p="{_PPT_NS}">'
+            "<p:cSld><p:spTree>"
+            '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
+            "<p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/>"
+            "<a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>"
+            "</p:spTree></p:cSld>"
+            '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" '
+            'accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'
+            '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>'
+            "</p:sldMaster>"
+        ),
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels": (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<Relationships xmlns="{_PACKAGE_REL_NS}">'
+            f'<Relationship Id="rId1" Type="{_OFFICE_REL_NS}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
+            f'<Relationship Id="rId2" Type="{_OFFICE_REL_NS}/theme" Target="../theme/theme1.xml"/>'
+            "</Relationships>"
+        ),
+        "ppt/slideLayouts/slideLayout1.xml": (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<p:sldLayout xmlns:a="{_DRAWING_NS}" xmlns:r="{_OFFICE_REL_NS}" xmlns:p="{_PPT_NS}" type="obj" preserve="1">'
+            "<p:cSld name=\"Title and Content\"><p:spTree>"
+            '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
+            "<p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/>"
+            "<a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>"
+            "</p:spTree></p:cSld>"
+            "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>"
+        ),
+        "ppt/slideLayouts/_rels/slideLayout1.xml.rels": (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<Relationships xmlns="{_PACKAGE_REL_NS}">'
+            f'<Relationship Id="rId1" Type="{_OFFICE_REL_NS}/slideMaster" Target="../slideMasters/slideMaster1.xml"/>'
+            "</Relationships>"
+        ),
+        "ppt/theme/theme1.xml": (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<a:theme xmlns:a="{_DRAWING_NS}" name="Nerva Theme"><a:themeElements>'
+            '<a:clrScheme name="Office">'
+            '<a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1>'
+            '<a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>'
+            '<a:dk2><a:srgbClr val="1F497D"/></a:dk2><a:lt2><a:srgbClr val="EEECE1"/></a:lt2>'
+            '<a:accent1><a:srgbClr val="4F81BD"/></a:accent1><a:accent2><a:srgbClr val="C0504D"/></a:accent2>'
+            '<a:accent3><a:srgbClr val="9BBB59"/></a:accent3><a:accent4><a:srgbClr val="8064A2"/></a:accent4>'
+            '<a:accent5><a:srgbClr val="4BACC6"/></a:accent5><a:accent6><a:srgbClr val="F79646"/></a:accent6>'
+            '<a:hlink><a:srgbClr val="0000FF"/></a:hlink><a:folHlink><a:srgbClr val="800080"/></a:folHlink>'
+            "</a:clrScheme>"
+            '<a:fontScheme name="Office">'
+            '<a:majorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>'
+            '<a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>'
+            "</a:fontScheme>"
+            '<a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>'
+            '<a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>'
+            "<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>"
+            '<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>'
+            "</a:themeElements></a:theme>"
+        ),
+    }
+
+
+def create_pptx(slides: list[dict[str, object]]) -> bytes:
+    """Build a zero-dependency PresentationML (.pptx) deck from bounded slide dicts."""
+    if not isinstance(slides, list) or not (1 <= len(slides) <= 64):
+        raise ValueError("presentation must contain 1..64 slides")
+
+    normalized: list[tuple[str, list[tuple[int, str]], str]] = []
+    total_chars = 0
+    for item in slides:
+        if not isinstance(item, dict):
+            raise ValueError("each slide must be a mapping")
+        raw_title = item.get("title", "")
+        raw_bullets = item.get("bullets", [])
+        raw_notes = item.get("notes", "")
+        if not isinstance(raw_title, str) or len(raw_title) > 512 or not _valid_xml(raw_title):
+            raise ValueError("invalid slide title")
+        if not isinstance(raw_bullets, list) or len(raw_bullets) > 32:
+            raise ValueError("slide bullets must be a list of at most 32 items")
+        if not isinstance(raw_notes, str) or len(raw_notes) > 8192 or not _valid_xml(raw_notes):
+            raise ValueError("invalid speaker notes")
+        title = raw_title.strip()
+        parsed_bullets: list[tuple[int, str]] = []
+        for b in raw_bullets:
+            if isinstance(b, tuple) and len(b) == 2 and isinstance(b[0], int) and isinstance(b[1], str):
+                lvl, btxt = max(0, min(4, b[0])), b[1]
+            elif isinstance(b, str):
+                stripped = b.lstrip(" ")
+                lvl = min(4, (len(b) - len(stripped)) // 2)
+                btxt = stripped.removeprefix("- ").removeprefix("* ").strip()
+            else:
+                raise ValueError("invalid slide bullet item")
+            if not btxt or len(btxt) > 2048 or not _valid_xml(btxt):
+                raise ValueError("invalid slide bullet text")
+            parsed_bullets.append((lvl, btxt))
+            total_chars += len(btxt)
+        notes = raw_notes.strip()
+        if not title and not parsed_bullets and not notes:
+            raise ValueError("slide must contain a title, bullets, or notes")
+        total_chars += len(title) + len(notes)
+        if total_chars > 200_000:
+            raise ValueError("presentation text limit exceeded")
+        normalized.append((title, parsed_bullets, notes))
+
+    overrides = [
+        '<Override PartName="/ppt/presentation.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>',
+        '<Override PartName="/ppt/slideMasters/slideMaster1.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>',
+        '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>',
+        '<Override PartName="/ppt/theme/theme1.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>',
+    ]
+    pres_rels = [
+        f'<Relationship Id="rId1" Type="{_OFFICE_REL_NS}/slideMaster" Target="slideMasters/slideMaster1.xml"/>',
+        f'<Relationship Id="rId2" Type="{_OFFICE_REL_NS}/theme" Target="theme/theme1.xml"/>',
+    ]
+    sld_ids = []
+    parts: dict[str, str] = _pptx_minimal_master_parts()
+
+    for idx, (title, bullets, notes) in enumerate(normalized, 1):
+        rid = f"rId{idx + 2}"
+        sld_ids.append(f'<p:sldId id="{255 + idx}" r:id="{rid}"/>')
+        pres_rels.append(f'<Relationship Id="{rid}" Type="{_OFFICE_REL_NS}/slide" Target="slides/slide{idx}.xml"/>')
+        overrides.append(
+            f'<Override PartName="/ppt/slides/slide{idx}.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+        )
+        parts[f"ppt/slides/slide{idx}.xml"] = _pptx_slide_xml(title, bullets)
+        slide_rels = [
+            f'<Relationship Id="rId1" Type="{_OFFICE_REL_NS}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
+        ]
+        if notes:
+            slide_rels.append(
+                f'<Relationship Id="rId2" Type="{_OFFICE_REL_NS}/notesSlide" Target="../notesSlides/notesSlide{idx}.xml"/>'
+            )
+            overrides.append(
+                f'<Override PartName="/ppt/notesSlides/notesSlide{idx}.xml" '
+                'ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>'
+            )
+            parts[f"ppt/notesSlides/notesSlide{idx}.xml"] = _pptx_notes_xml(notes)
+            parts[f"ppt/notesSlides/_rels/notesSlide{idx}.xml.rels"] = (
+                f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                f'<Relationships xmlns="{_PACKAGE_REL_NS}">'
+                f'<Relationship Id="rId1" Type="{_OFFICE_REL_NS}/slide" Target="../slides/slide{idx}.xml"/>'
+                "</Relationships>"
+            )
+        parts[f"ppt/slides/_rels/slide{idx}.xml.rels"] = (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<Relationships xmlns="{_PACKAGE_REL_NS}">{"".join(slide_rels)}</Relationships>'
+        )
+
+    ordered_parts = {
+        "[Content_Types].xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            + "".join(overrides)
+            + "</Types>"
+        ),
+        "_rels/.rels": (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<Relationships xmlns="{_PACKAGE_REL_NS}">'
+            f'<Relationship Id="rId1" Type="{_OFFICE_REL_NS}/officeDocument" Target="ppt/presentation.xml"/>'
+            "</Relationships>"
+        ),
+        "ppt/presentation.xml": (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<p:presentation xmlns:a="{_DRAWING_NS}" xmlns:r="{_OFFICE_REL_NS}" xmlns:p="{_PPT_NS}">'
+            '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>'
+            f'<p:sldIdLst>{"".join(sld_ids)}</p:sldIdLst>'
+            '<p:sldSz cx="12192000" cy="6858000" type="screen16x9"/>'
+            '<p:notesSz cx="6858000" cy="9144000"/>'
+            "</p:presentation>"
+        ),
+        "ppt/_rels/presentation.xml.rels": (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<Relationships xmlns="{_PACKAGE_REL_NS}">{"".join(pres_rels)}</Relationships>'
+        ),
+        **parts,
+    }
+    output = BytesIO()
+    with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+        for name, content in ordered_parts.items():
+            archive.writestr(name, content.encode("utf-8"))
+    return output.getvalue()
+
+
+def create_pptx_from_markdown(text: str) -> bytes:
+    """Convert bounded Markdown into a 1..64 slide PresentationML (.pptx) deck."""
+    if not isinstance(text, str) or not text.strip() or len(text) > 65536 or not _valid_xml(text):
+        raise ValueError("invalid presentation markdown text")
+
+    slides: list[dict[str, object]] = []
+    title = ""
+    bullets: list[tuple[int, str]] = []
+    notes_lines: list[str] = []
+    in_notes = False
+
+    def flush_slide() -> None:
+        nonlocal title, bullets, notes_lines, in_notes
+        if title or bullets or notes_lines:
+            slides.append({
+                "title": title or f"Slide {len(slides) + 1}",
+                "bullets": list(bullets[:32]),
+                "notes": "\n".join(notes_lines)[:8192],
+            })
+        title = ""
+        bullets = []
+        notes_lines = []
+        in_notes = False
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if _HRULE.match(raw_line):
+            flush_slide()
+            if len(slides) >= 64:
+                break
+            continue
+        h_match = _HEADING.match(raw_line)
+        if h_match:
+            lvl = len(h_match.group(1))
+            heading_txt = h_match.group(2).strip()
+            if lvl >= 3 and heading_txt.lower() in ("speaker notes", "notes", "note"):
+                in_notes = True
+                continue
+            if lvl <= 2:
+                if title or bullets or notes_lines:
+                    flush_slide()
+                    if len(slides) >= 64:
+                        break
+                title = heading_txt[:512]
+                in_notes = False
+                continue
+            bullets.append((0, heading_txt[:2048]))
+            continue
+        q_match = _BLOCKQUOTE.match(raw_line)
+        if q_match:
+            q_body = q_match.group(1).strip()
+            if q_body:
+                cleaned_note = re.sub(r"^(?:speaker\s+notes?|notes?)\s*:\s*", "", q_body, flags=re.IGNORECASE)
+                notes_lines.append((cleaned_note or q_body)[:2048])
+            continue
+        if in_notes:
+            notes_lines.append(stripped.lstrip("-*+ ").strip()[:2048])
+            continue
+        l_match = _LIST.match(raw_line)
+        if l_match:
+            indent_lvl = min(4, len(l_match.group(1).expandtabs(2)) // 2)
+            body_txt = l_match.group(4).strip()[:2048]
+            if body_txt:
+                bullets.append((indent_lvl, body_txt))
+            continue
+        bullets.append((0, stripped[:2048]))
+
+    if len(slides) < 64:
+        flush_slide()
+    if not slides:
+        raise ValueError("no slide content found")
+    return create_pptx(slides[:64])
 
 
 _WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"

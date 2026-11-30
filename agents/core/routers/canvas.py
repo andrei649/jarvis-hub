@@ -10,7 +10,14 @@ from typing import Annotated, Literal, Optional
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from agents.core.office_export import EXCEL_MIME, WORD_MIME, create_docx, create_xlsx
+from agents.core.office_export import (
+    EXCEL_MIME,
+    PPTX_MIME,
+    WORD_MIME,
+    create_docx,
+    create_pptx_from_markdown,
+    create_xlsx,
+)
 from agents.core.routers._deps import _web, admin_guard, user_guard
 
 from agents.core.web_helpers import nocache_json, error_json, read_bounded_body
@@ -36,7 +43,7 @@ class OfficePreviewSegment(BaseModel):
 
 
 class OfficePreview(BaseModel):
-    kind: Literal["docx", "xlsx"]
+    kind: Literal["docx", "xlsx", "pptx"]
     segments: list[OfficePreviewSegment]
     total_segments: int
 
@@ -82,6 +89,11 @@ class ExcelExport(BaseModel, extra="forbid"):
     rows: list[Annotated[list[str], Field(max_length=64)]] = Field(min_length=1, max_length=1001)
 
 
+class PptxExport(BaseModel, extra="forbid"):
+    format: Literal["pptx"]
+    text: str = Field(min_length=1, max_length=65536)
+
+
 class OfficeEdit(BaseModel, extra="forbid"):
     kind: Literal["docx", "xlsx"]
     source_base64: str = Field(min_length=4, max_length=_OFFICE_BASE64)
@@ -90,16 +102,16 @@ class OfficeEdit(BaseModel, extra="forbid"):
     sheet: str | None = Field(default=None, min_length=1, max_length=31)
 
 
-_EXPORT_BODY = TypeAdapter(Annotated[WordExport | ExcelExport, Field(discriminator="format")])
+_EXPORT_BODY = TypeAdapter(Annotated[WordExport | ExcelExport | PptxExport, Field(discriminator="format")])
 
 
 @router.post(
     "/api/canvas/export", dependencies=[Depends(user_guard)], response_class=Response,
     openapi_extra={"requestBody": {"required": True, "content": {"application/json": {"schema": {
-        "oneOf": [WordExport.model_json_schema(), ExcelExport.model_json_schema()],
+        "oneOf": [WordExport.model_json_schema(), ExcelExport.model_json_schema(), PptxExport.model_json_schema()],
     }}}}},
     responses={200: {"content": {mime: {"schema": {"type": "string", "format": "binary"}}
-                                for mime in (WORD_MIME, EXCEL_MIME)}}},
+                                for mime in (WORD_MIME, EXCEL_MIME, PPTX_MIME)}}},
 )
 async def canvas_export(request: Request):
     """Download the supplied reply or table without storing its contents."""
@@ -111,12 +123,15 @@ async def canvas_export(request: Request):
     try:
         body = _EXPORT_BODY.validate_json(raw)
     except ValidationError:
-        return nocache_json({"error": "Supply a Word reply or an Excel table within the export limits"}, 422)
+        return nocache_json({"error": "Supply a Word reply, Excel table, or PowerPoint deck within the export limits"}, 422)
 
     try:
         if isinstance(body, WordExport):
             data = await asyncio.to_thread(create_docx, body.text)
             mime, filename = WORD_MIME, "Nerva reply.docx"
+        elif isinstance(body, PptxExport):
+            data = await asyncio.to_thread(create_pptx_from_markdown, body.text)
+            mime, filename = PPTX_MIME, "Nerva slides.pptx"
         else:
             data = await asyncio.to_thread(create_xlsx, body.rows)
             mime, filename = EXCEL_MIME, "Nerva table.xlsx"
@@ -193,11 +208,11 @@ async def canvas_office_edit(request: Request):
     }}},
 )
 async def canvas_office_preview(request: Request, kind: str = Query(..., json_schema_extra={
-    "enum": ["docx", "xlsx"],
+    "enum": ["docx", "xlsx", "pptx"],
 }), offset: int = 0):
     """Read an owner-supplied Office file without saving or sending it to a model."""
-    if kind not in ("docx", "xlsx"):
-        return nocache_json({"error": "Choose docx or xlsx"}, 422)
+    if kind not in ("docx", "xlsx", "pptx"):
+        return nocache_json({"error": "Choose docx, xlsx, or pptx"}, 422)
     if offset < 0 or offset > extract.MAX_TEXT_CHARS or offset % 12000 or (kind != "docx" and offset):
         return nocache_json({"error": "Invalid preview offset"}, 422)
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/octet-stream":
