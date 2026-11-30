@@ -10,6 +10,7 @@ import os
 import pytest
 
 from agents.core.autonomy.jobs_scripts import SCRIPTS_SUPPORTED
+from agents.core.detached_kernel import MAILBOX_HOST_POSIX
 from agents.core.file_browser import SUPPORTED as FILE_BROWSER_SUPPORTED
 from agents.core.file_checkpoint_history import HISTORY_SUPPORTED
 from scripts.venv_ownership import OWNERSHIP_SUPPORTED as VENV_OWNERSHIP_SUPPORTED
@@ -51,4 +52,12 @@ posix_fifo = pytest.mark.skipif(
 venv_ownership_posix = pytest.mark.skipif(
     not VENV_OWNERSHIP_SUPPORTED,
     reason="windows-lane install-ownership: venv UID ownership inspection is POSIX only",
+)
+
+#: ``agents/core/detached_kernel.py::MAILBOX_IO`` runs inside the Linux Docker container
+#: tmpfs over ``O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK`` directory descriptors; host-interpreter
+#: mailbox tests run where those container descriptors exist.
+detached_mailbox_posix = pytest.mark.skipif(
+    not MAILBOX_HOST_POSIX,
+    reason="windows-lane detached-kernel-posix: container tmpfs mailbox uses O_DIRECTORY/O_NONBLOCK dir_fd",
 )

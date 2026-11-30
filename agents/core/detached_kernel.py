@@ -35,6 +35,10 @@ from .session_kernels import (
 # Private size-limited container tmpfs; never a host path.
 MAILBOX_ROOT = '/tmp/nerva-kernel'  # noqa: S108  # nosec B108
 MAX_PACKET = 262144
+# MAILBOX_IO runs inside the Linux container tmpfs over O_DIRECTORY/O_NOFOLLOW/O_NONBLOCK dir_fds.
+MAILBOX_HOST_POSIX = (
+    hasattr(os, 'O_DIRECTORY') and hasattr(os, 'O_NOFOLLOW') and hasattr(os, 'O_NONBLOCK')
+)
 
 # Shared by the worker and the fixed exec helpers. Refuse links, non-regular files
 # and oversized packets before reading. Creation never follows or replaces a link.
