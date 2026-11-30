@@ -404,7 +404,9 @@ async def test_a_slow_summary_does_not_hold_the_turn_and_seeds_the_next_one(capl
     assert "summary" in notices[0]["text"].lower()
     assert any("compaction summary deferred" in r.getMessage() for r in caplog.records)
     assert "s" not in o._ctx_summary_cache, "a digest never becomes the merge prior of a deferral"
-    await asyncio.sleep(0.5)
+    deadline = time.monotonic() + 3.0
+    while "s" not in o._ctx_summary_cache and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
     assert o._ctx_summary_cache["s"]["summary"] == "Historical context: the real summary."
     assert o._ctx_summary_cache["s"]["covered"] == 6
     # The next turn merges from the real summary and is in time.

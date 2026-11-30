@@ -208,7 +208,21 @@ def _site(tmp_path, *, entry="boats = nerva_boats:extension", record=True, descr
     if symlink:
         real = tmp_path / "elsewhere.json"
         real.write_text(content)
-        target.symlink_to(real)
+        try:
+            target.symlink_to(real)
+        except OSError as exc:
+            import os
+            import subprocess
+
+            if os.name != "nt" or getattr(exc, "winerror", None) != 1314:
+                raise
+            real_dir = tmp_path / "elsewhere_dir"
+            real_dir.mkdir()
+            subprocess.check_call(
+                ["cmd", "/c", "mklink", "/J", os.fspath(target), os.fspath(real_dir)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
     else:
         target.write_text(content)
     (info / "METADATA").write_text("Metadata-Version: 2.1\nName: nerva-boats\nVersion: 1.0.0\n")
