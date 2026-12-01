@@ -418,6 +418,10 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "agent_promotion": (),
     "calendar_event": (),
     "restart_service": (),
+    "email_send": (),
+    "message": (),
+    "channel_send": (),
+    "skill_install": (),
 }
 REFUSAL_REASONS_BY_KIND: dict[str, frozenset[str]] = {
     kind: frozenset(reasons) for kind, reasons in _REFUSALS_BY_KIND.items()}

@@ -843,7 +843,7 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
             description="Disable or delete the installed skill from the owner's skills directory.",
             limitations="Effects of turns that already ran with the skill are not automatically undone.",
         ),
-        implementation="agents.core.skills.switches:apply_approved",
+        implementation="agents.core.autonomy_coordinator:AutonomyCoordinator.build_executor",
     ),
 }
 
