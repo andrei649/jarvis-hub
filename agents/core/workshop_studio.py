@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import logging
 import os
 import threading
 import time
@@ -23,6 +24,8 @@ from pathlib import Path
 from typing import Any
 
 from agents.core.paths import data_path
+
+logger = logging.getLogger("jarvis.workshop_studio")
 
 CARD_KINDS = ("diagram", "data", "markdown", "code", "checklist", "note")
 CONTEXT_REF_KINDS = ("vault", "file", "skill", "session")
@@ -321,8 +324,8 @@ class WorkshopStudioStore:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
             if isinstance(raw, dict) and isinstance(raw.get("boards"), list):
                 return raw
-        except Exception:
-            pass
+        except (OSError, ValueError) as exc:
+            logger.warning("Failed to parse workshop studio state at %s: %s", self._path, exc)
         return {"boards": []}
 
     def _save_unlocked(self, state: dict[str, Any]) -> None:
@@ -739,8 +742,8 @@ class WorkshopStudioStore:
                 parsed = json.loads(current) if current else []
                 if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
                     return json.dumps(parsed, indent=2)
-            except Exception:
-                pass
+            except (TypeError, ValueError) as exc:
+                logger.debug("Workshop data card JSON fallback triggered: %s", exc)
             return json.dumps(
                 [
                     {"Stage": "Baseline", "Score": 72, "LatencyMs": 420},
