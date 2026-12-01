@@ -18,7 +18,7 @@ Reguli:
 
 ## Itemi
 
-Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt în
+Starea e cea verificată la 2026-12-01 pe `7fc29eb71`; detaliile probelor sunt în
 [FINISH_LINE_STATUS.md](../FINISH_LINE_STATUS.md).
 
 | # | Comportament | Stare |
@@ -31,7 +31,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 | 6 | Folosește un dispozitiv (browser guvernat) | trecut pe Windows |
 | 7 | Word și Excel din chat | trecut pe Windows |
 | 8 | Unelte profesionale (Blender, MCP) | așteaptă ownerul (aplicații deschise) |
-| 9 | HUD Ledger pe main cu CI verde | NEÎNDEPLINIT: main e roșu |
+| 9 | HUD Ledger pe main cu CI verde | trecut pe main (Ubuntu + Windows + Frontend + HUD v2) |
 
 ## F01 · scheletul: coada, banda Windows, scripts/finish.py
 - item: igiena
@@ -65,7 +65,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - dovada-ci: jobul `test (windows-latest)`: cele 189 de teste apar ca sărite, nu ca picate; `test (ubuntu-latest)` rămâne verde cu același număr de teste
 - rollback: revert la PR-ul feliei
 - depinde: F01, F02
-- nota: 9 din cele 198 de eșecuri atribuite inițial clasei nu citesc steagul `HISTORY_SUPPORTED` și pică din alt motiv; nu sunt marcate și rămân în bandă.
+- nota: 9 din cele 198 de eșecuri atribuite inițial clasei nu citesc steagul `HISTORY_SUPPORTED` și pică din alt motiv; nu sunt marcate și rămân în bandă. Actualizare 2026-12-01 (#1496): istoricul complet de checkpoint-uri și restaurarea `H011` au fost implementate nativ pe Windows 11 NTFS (`checkpoint_windows_write.py`, `HISTORY_SUPPORTED = True`), activând toate cele 189+ teste pe Windows.
 
 ## F04 · banda Windows: video-posix (180 de teste, reparație)
 - item: 9
@@ -98,7 +98,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` verde cu un test în plus (dovada refuzului)
 - rollback: revert la PR-ul feliei
 - depinde: F02
-- nota: marcajul e legat de `SCRIPTS_SUPPORTED`, un steag nou în produs care înlocuiește verificarea directă a numelui platformei, fără schimbare de comportament. Limită cunoscută: pe Windows scripturile Python programate nu rulează.
+- nota: marcajul e legat de `SCRIPTS_SUPPORTED`, un steag nou în produs care înlocuiește verificarea directă a numelui platformei, fără schimbare de comportament. Actualizare 2026-12-01 (#1492): scripturile Python programate rulează acum nativ și guvernat pe Windows NTFS (`SCRIPTS_SUPPORTED = True` peste `WindowsHistoryFs`, verificat verde pe `windows-latest` în `run 46605162181`).
 
 ## F07 · banda Windows: file-browser-roots (66 de teste, marcaj POSIX cu motiv)
 - item: 9
@@ -109,7 +109,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` verde cu un test în plus (dovada refuzului)
 - rollback: revert la PR-ul feliei
 - depinde: F02
-- nota: marcajul e legat de `file_browser.SUPPORTED`, steagul existent al produsului; niciun cod de produs nu se schimbă. Limită cunoscută: pe Windows panoul Files din HUD nu arată niciun folder.
+- nota: marcajul e legat de `file_browser.SUPPORTED`, steagul existent al produsului; niciun cod de produs nu se schimbă. Actualizare 2026-12-01 (#1493): panoul Files din HUD `/v2` funcționează acum nativ pe Windows NTFS (`file_browser_windows.py`, `file_browser.SUPPORTED = True`).
 
 ## F08 · banda Windows: selection-leases, lease-ul de selecție (stratul 1 din 2)
 - item: 1
@@ -136,14 +136,14 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F09 · banda Windows: voice-command-fixture (55 teste, reparație)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f09-win-voice-command
 - cai: agents/core/voice/local_providers.py, tests/test_h613_piper_command_voice.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h613_piper_command_voice.py tests/test_h517_voice_revision.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
+- dovada-ci: jobul `test (windows-latest)` verde în rulările `46599805250` și `46605162181`; `test (ubuntu-latest)` verde
 - rollback: revert la #1449, #1486
 - depinde: F02
-- nota: 54 din 55 de teste rezolvate în #1449 (`job 141952227204`), iar ultimul test rămas (`tests/test_h613_piper_command_voice.py::test_generic_writers_refuse_voice_commands` — identificatori `dev`/`ino` unsigned 64-bit ca șir zecimal în `settings_db._voice_command_shape_problem`) a fost închis în #1486 (2026-12-01); așteaptă doar confirmarea rulării complete `test (windows-latest)` pe `main`.
+- nota: 54 din 55 de teste rezolvate în #1449 (`job 141952227204`), iar ultimul test rămas (`tests/test_h613_piper_command_voice.py::test_generic_writers_refuse_voice_commands` — identificatori `dev`/`ino` unsigned 64-bit ca șir zecimal în `settings_db._voice_command_shape_problem`) a fost închis în #1486 și confirmat 100% verde pe `main` în rulările complete `test (windows-latest)` (`46599805250`, `46605162181`).
 
 ## F10 · banda Windows: mem-trim-glibc (54 teste, reparație fixture confstr)
 - item: 9
@@ -314,14 +314,14 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 
 ## F24 · banda Windows: coada lungă (119 teste în 58 de fișiere, triaj)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: feat/f24e-win-coada-lunga
-- cai: agents/cli/term_info.py, agents/core/archive_safe.py, agents/core/backup.py, agents/core/config_read_errors.py, agents/core/context_refs.py, agents/core/env_alias.py, agents/core/env_provenance.py, agents/core/extensions/submission.py, agents/core/file_tools.py, agents/core/image_generation_runtime.py, agents/core/llm/providers/selection_lease_windows.py, agents/core/llm/providers/store_windows.py, agents/core/log_tail.py, agents/core/persistence/private_file.py, agents/core/routers/workspace_ui.py, agents/core/security/website_policy.py, agents/core/session_kernels.py, agents/core/settings_lock.py, agents/core/update_progress.py, agents/core/workspace/extract_process.py, tests/platform_marks.py, docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md, docs/finish/QUEUE.md
+- cai: agents/cli/term_info.py, agents/core/archive_safe.py, agents/core/backup.py, agents/core/config_read_errors.py, agents/core/context_refs.py, agents/core/env_alias.py, agents/core/env_provenance.py, agents/core/extensions/submission.py, agents/core/file_tools.py, agents/core/image_generation_runtime.py, agents/core/learning/memory_proposals.py, agents/core/llm/providers/selection_lease_windows.py, agents/core/llm/providers/store_windows.py, agents/core/log_tail.py, agents/core/persistence/private_file.py, agents/core/routers/workspace_ui.py, agents/core/sandbox.py, agents/core/security/website_policy.py, agents/core/session_kernels.py, agents/core/settings_lock.py, agents/core/update_progress.py, agents/core/workspace/extract_process.py, frontend/native-tests/session-search.test.tsx, tests/platform_marks.py, docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_finish_script.py tests/test_archive_snapshot_identity.py tests/test_backup_inplace_restore.py tests/test_h257_config_cli_guards.py tests/test_h283_host_notify_and_hint.py tests/test_h315d_todo_review.py tests/test_h315e_todo_review.py tests/test_h318d_skill_review.py tests/test_exec_cache.py tests/test_h586c_image_review.py tests/test_g5_project_verify.py tests/test_g18_worktrees_delegation.py tests/test_h579_context_refs.py tests/test_subagent_steer.py tests/test_rb2_review2_fixes.py -q -p no:cacheprovider`
-- dovada-ci: jobul `test (windows-latest)` trece integral; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la #1468, #1469, #1470, #1471, #1480, #1486
+- dovada-ci: jobul `test (windows-latest)` trece integral (`run 46599805250`, `run 46605162181`); `test (ubuntu-latest)` și `frontend` verzi pe `main`
+- rollback: revert la #1468, #1469, #1470, #1471, #1480, #1486, #1491, #1497
 - depinde: F03, F04, F05, F06, F07, F08, F09, F10, F11, F12
-- nota: redusă de la 1.424 eșecuri la 7–8 eșecuri prin F24a–F24e (#1468–#1471, #1480), iar toate cele 10 eșecuri reziduale observate cumulat pe `windows-latest` (`test_h613_piper_command_voice.py`, `test_h273g_provenance_review.py`, `test_h273h_provenance_review.py`, `test_bench_nerva_differentiators.py`, `test_g1_managed_review.py`, `test_h570_capability_consent.py`, `test_auth_audit_events.py`, `test_archive_snapshot_identity.py`, `test_h674_compaction_hold.py`) plus plafonul `timeout-minutes: 240` din `.github/workflows/ci.yml` au fost îmbinate în `main` prin #1486 (2026-12-01); așteaptă confirmarea finală a rulării `test (windows-latest)` pe `main`.
+- nota: redusă de la 1.424 eșecuri la 0 eșecuri pe `windows-latest` prin F24a–F24e (#1468–#1471, #1480), #1486 și #1491 (terminare instantă de arbore subproces prin Win32 Job Object în `sandbox.py`, rezoluție microsecundă în `memory_proposals.py`, izolare `JARVIS_HOME` în `test_h443_review_loop.py`, închidere SQLite în `test_h465_refine.py`, toleranță `ProactorEventLoop` în `test_workspace_foundation_fixtures.py` și de-flake `session-search.test.tsx`), plus eliminarea cursei NTFS `st_ctime_ns` din `update_progress.py` (#1497). Confirmat 100% verde pe toate cele 6 joburi din `ci.yml` pe `main` în rulările `46599805250` (`204ab76cb`) și `46605162181` (`911ee6ecc`).
 
 ## F25 · eliminarea pachetului OSINT
 - item: decizie:2026-11-29
