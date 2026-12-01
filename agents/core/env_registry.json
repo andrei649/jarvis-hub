@@ -1052,7 +1052,7 @@
     "JARVIS_FILE_WRITE_ROOTS"
    ],
    "namespace": "hub",
-   "type": "text",
+   "type": "path",
    "default": null,
    "default_varies": false,
    "section": "",
