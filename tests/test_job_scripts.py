@@ -78,8 +78,40 @@ def test_an_unsupported_platform_refuses_before_the_source_is_opened(scripts, mo
 
     monkeypatch.setattr(jobs_scripts, 'SCRIPTS_SUPPORTED', False)
     monkeypatch.setattr(jobs_scripts.os, 'open', lambda *_a, **_kw: pytest.fail('source was opened'))
-    with pytest.raises(ValueError, match='currently require a POSIX local target'):
+    with pytest.raises(ValueError, match='currently require a POSIX or Windows local target'):
         jobs_scripts.snapshot_script('watch.py')
+
+
+def test_windows_argv_quoting_preserves_backslashes_and_quotes():
+    from agents.core.autonomy.jobs_scripts import _quote_for_parse_argv
+    from agents.core.environments.execution import parse_argv
+
+    argv = [
+        r'C:\Users\andrei 649\AppData\Local\Programs\Python\Python312\python.exe',
+        '-I',
+        '-c',
+        'import os\nprint("a\\nb", \'single\', "pipe|semi;amp&")\n',
+    ]
+    command = ' '.join(_quote_for_parse_argv(arg, windows=True) for arg in argv)
+    parsed, refusal = parse_argv(command, windows=True)
+    assert refusal is None
+    assert parsed == argv
+
+
+@pytest.mark.skipif(__import__('os').name != 'nt', reason='Windows NTFS junction check')
+def test_windows_ntfs_junction_in_scripts_root_is_refused(tmp_path, scripts):
+    import subprocess
+
+    from agents.core.autonomy.jobs_scripts import script_problem, snapshot_script
+
+    outside = tmp_path / 'outside_dir'
+    outside.mkdir()
+    (outside / 'sneak.py').write_text("print('escaped')\n")
+    junction = scripts / 'junc'
+    subprocess.run(['cmd', '/c', 'mklink', '/J', str(junction), str(outside)], check=True, capture_output=True)
+    assert script_problem('junc/sneak.py') == 'script symlinks are not supported'
+    with pytest.raises(ValueError, match='symlinks are not supported'):
+        snapshot_script('junc/sneak.py')
 
 
 @pytest.mark.parametrize('kind', ['missing', 'outside', 'symlink', 'oversized', 'shell'])
@@ -370,12 +402,13 @@ async def test_approved_literal_source_runs_after_original_file_changes(tmp_path
         assert denied['ok'] is False
         (scripts / 'watch.py').write_text("raise RuntimeError('changed file executed')")
         approved = True
+        expected_out = f"ready{__import__('os').linesep}"
         result = await terminal.run(agent='jarvis', approved_task_id=1, **args)
-        assert result['ok'] is True and result['stdout'] == 'ready\n'
+        assert result['ok'] is True and result['stdout'] == expected_out
         tasks[1].status = 'done'
         tasks[1].result = {'status': 'ok', 'tool': 'terminal_run', 'result': result}
         await jobs.reconcile_scripts()
-        assert outputs == ['ready\n']
+        assert outputs == [expected_out]
     finally:
         store.close()
 

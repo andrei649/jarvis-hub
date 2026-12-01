@@ -21,9 +21,78 @@ from agents.core.paths import data_path
 
 MAX_SOURCE = 2000
 LEASE_SECONDS = 300
-# Sources are read through no-follow directory descriptors and run on the POSIX terminal rail.
-SCRIPTS_SUPPORTED = os.name == 'posix'
+# Sources are read through no-follow directory/NTFS descriptors and run on the governed local rail.
+SCRIPTS_SUPPORTED = os.name == 'posix' or sys.platform == 'win32'
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def _is_reparse_or_symlink(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, 'is_junction', None)
+    return bool(callable(is_junction) and is_junction())
+
+
+def _quote_for_parse_argv(token: str, *, windows: bool) -> str:
+    if not windows:
+        return shlex.quote(token)
+    if not token:
+        return "''"
+    pieces = []
+    idx = 0
+    length = len(token)
+    while idx < length:
+        ch = token[idx]
+        if ch == '\\':
+            end = idx
+            while end < length and token[end] == '\\':
+                end += 1
+            pieces.append('"' + ('\\' * (end - idx)) + '"')
+            idx = end
+        elif ch == "'":
+            pieces.append('"\'"')
+            idx += 1
+        else:
+            end = idx
+            while end < length and token[end] not in ('\\', "'"):
+                end += 1
+            pieces.append("'" + token[idx:end] + "'")
+            idx = end
+    return ''.join(pieces)
+
+
+def _read_script_windows(root: Path, relative: Path) -> bytes:
+    from agents.core.checkpoint_windows_fs import WindowsFsRefusal, WindowsHistoryFs
+
+    fs = WindowsHistoryFs()
+    real_root = str(Path(os.path.realpath(root)))
+    try:
+        with fs.open_root(real_root) as root_handle:
+            parent = root_handle
+            owned = []
+            try:
+                for component in relative.parts[:-1]:
+                    nxt = fs.open_child(parent, component, directory=True)
+                    if nxt is None:
+                        raise ValueError('script is missing or not a regular file')
+                    owned.append(nxt)
+                    parent = nxt
+                leaf = fs.open_child(parent, relative.name, directory=False)
+                if leaf is None:
+                    raise ValueError('script is missing or not a regular file')
+                with leaf:
+                    if leaf.stamp.size > MAX_SOURCE:
+                        raise ValueError('script must be a regular file of at most 2000 bytes')
+                    return fs.read_exact_bounded(leaf, MAX_SOURCE)
+            finally:
+                for handle in reversed(owned):
+                    handle.close()
+    except WindowsFsRefusal as exc:
+        if exc.reason == 'read_too_large':
+            raise ValueError('script must be a regular file of at most 2000 bytes') from None
+        if 'reparse' in exc.reason:
+            raise ValueError('script symlinks are not supported') from None
+        raise ValueError(f'script cannot be read safely ({exc.reason})') from None
 
 
 def complete_stdout(result: dict) -> str:
@@ -64,7 +133,7 @@ def script_problem(script):
         cursor = root
         for part in relative.parts:
             cursor = cursor / part
-            if cursor.is_symlink():
+            if _is_reparse_or_symlink(cursor):
                 return 'script symlinks are not supported'
         if not candidate.is_file():
             return 'script is missing or not a regular file'
@@ -82,31 +151,35 @@ def snapshot_script(script, *, cwd=None):
     if problem:
         raise ValueError(problem)
     if not SCRIPTS_SUPPORTED:
-        raise ValueError('scheduled Python scripts currently require a POSIX local target')
+        raise ValueError('scheduled Python scripts currently require a POSIX or Windows local target')
     root = data_path('scripts').resolve()
     path = Path(script)
     relative = (path if path.is_absolute() else root / path).relative_to(root)
-    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        for component in relative.parts[:-1]:
-            child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    if os.name == 'nt':
+        raw = _read_script_windows(root, relative)
+    else:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for component in relative.parts[:-1]:
+                child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            child = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            with os.fdopen(child, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SOURCE:
+                    raise ValueError('script must be a regular file of at most 2000 bytes')
+                raw = stream.read(MAX_SOURCE + 1)
+        finally:
             os.close(fd)
-            fd = child
-        child = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-        with os.fdopen(child, 'rb') as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SOURCE:
-                raise ValueError('script must be a regular file of at most 2000 bytes')
-            raw = stream.read(MAX_SOURCE + 1)
-    finally:
-        os.close(fd)
     if len(raw) > MAX_SOURCE:
         raise ValueError('script exceeds 2000 bytes')
-    source = raw.decode('utf-8')
+    source = raw.decode('utf-8').replace('\r\n', '\n')
     compile(source, str(root / relative), 'exec')
     argv = [sys.executable, '-I', '-c', source]
-    command = shlex.join(argv)
-    parsed, refusal = parse_argv(command)
+    windows = os.name == 'nt'
+    command = ' '.join(_quote_for_parse_argv(arg, windows=windows) for arg in argv)
+    parsed, refusal = parse_argv(command, windows=windows)
     if len(command) > 4000 or refusal or parsed != argv or hardline_match(argv):
         raise ValueError('script cannot cross the existing terminal command contract')
     from .jobs_guard import check_lifecycle

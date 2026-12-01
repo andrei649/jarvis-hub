@@ -12,7 +12,10 @@ def validate_workdir(value):
     if not path.is_absolute():
         raise ValueError("workdir must be an absolute directory")
     try:
-        if any(part.is_symlink() for part in (path, *path.parents)):
+        if any(
+            part.is_symlink() or bool(getattr(part, "is_junction", lambda: False)())
+            for part in (path, *path.parents)
+        ):
             raise ValueError("workdir symlinks are not supported")
         resolved = path.resolve(strict=True)
         roots = [Path(root).expanduser().resolve() for root in default_roots()]
