@@ -20,8 +20,19 @@ For **cloud** LLMs, no. For **local** models, a GPU makes larger models comforta
 small models run on CPU. Jarvis tiers work by complexity to fit your hardware.
 
 ### Which models can I use?
-Local via **LM Studio** or **Ollama**, and/or **cloud** providers (Anthropic, OpenAI,
-Google) opted in **per agent**. Strict-local agents never make a cloud hop.
+Local via **LM Studio** or **Ollama**, **OpenRouter** (`openrouter.py` / `/model`), custom
+**OpenAI-compatible** endpoints, and/or **cloud** providers (Anthropic, OpenAI, Google) opted
+in **per agent**. Strict-local agents never make a cloud hop, and low-RAM hosts can also run
+the lightweight **`headless`** profile (`JARVIS_SYSTEM_PROFILE=headless`) with the interactive
+CLI (`nerva chat -i`).
+
+### Is Nerva just a chat window?
+**No — it includes a spatial Visual Workshop (`/v2/workshop`).** Beyond linear chat threads,
+Build → **Visual Workshop** gives you persistent multi-card boards with Context Lens chips
+(Vault notes, files, skills, sessions), Style Presets (`Architect`, `Visual-First`, `Concise`,
+`Critical Audit`), pure-SVG flowcharts, interactive KPI table & chart lenses, side-by-side
+version diffs (`v1..vN`) with 1-click rollback, inline margin review comments compiled into
+targeted AI revisions, and live `H011` file-checkpoint diff inspection.
 
 ### Windows, macOS, or Linux?
 All three. **Windows is first-class** (one-click `INSTALL.bat` / `START.bat`); Python 3.12+

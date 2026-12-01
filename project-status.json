@@ -199,7 +199,7 @@
       "total": 4
     }
   },
-  "latest_ci_commit": "bfbe419088bb7493a313805ce4def1f1da14c221",
+  "latest_ci_commit": "504d218da3ec58d879c60379a6e410c5cc6965fc",
   "open_release_gates": [
     {
       "id": "A1",
