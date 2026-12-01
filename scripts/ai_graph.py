@@ -10,9 +10,10 @@ Commands (all print compact, token-frugal text < 2 KB by default, or `--json`):
     python scripts/ai_graph.py stats             # counts & posture overview
     python scripts/ai_graph.py domains           # domain clusters & hub entrypoints
     python scripts/ai_graph.py find <term>       # search modules, symbols, routes, skills, env
-    python scripts/ai_graph.py impact <target>   # 1-hop imports, imported_by, routes, env, caps, tests
+    python scripts/ai_graph.py impact <target>   # 1-hop imports, imported_by, routes, env, caps, direct+2-hop tests
     python scripts/ai_graph.py route <pattern>   # HTTP route -> router:line, guards, frontend callers
     python scripts/ai_graph.py traps             # planner-only, POSIX-only, optional-dep & capped modules
+    python scripts/ai_graph.py verify-fast       # <50ms structural drift check vs disk (--strict exits 1)
     python scripts/ai_graph.py build [--check]   # regenerate or verify docs/ai_graph.json
 
 Stdlib only; zero runtime dependencies; never reads `.env` or secret values.
@@ -898,6 +899,129 @@ def cmd_domains(args: argparse.Namespace) -> int:
     return 0
 
 
+_MEGA_HUB_EXCLUSIONS = frozenset({
+    "agents/web.py",
+    "serve.py",
+    "agents/core/orchestrator.py",
+    "agents/core/app_state.py",
+    "agents/core/config.py",
+})
+
+
+def collect_repo_py_paths(root: Path = REPO) -> set[str]:
+    """Fast filesystem-only enumeration of tracked Python module paths (<50ms)."""
+    found: set[str] = set()
+    for base_name in ("agents", "apps/jarvis-os", "scripts"):
+        base = root / base_name
+        if not base.exists():
+            continue
+        for p in base.rglob("*.py"):
+            rel_parts = p.relative_to(root).parts
+            if any(part in _SKIP_DIRS for part in rel_parts):
+                continue
+            found.add(p.relative_to(root).as_posix())
+    if (root / "serve.py").is_file():
+        found.add("serve.py")
+    return found
+
+
+def verify_fast(root: Path = REPO, graph_path: Path = GRAPH_PATH) -> dict[str, Any]:
+    """Sub-50ms structural drift check comparing disk modules/skills to docs/ai_graph.json."""
+    if not graph_path.is_file():
+        return {
+            "in_sync": False,
+            "missing_graph": True,
+            "added_modules": sorted(collect_repo_py_paths(root)),
+            "removed_modules": [],
+            "added_skills": [],
+            "removed_skills": [],
+        }
+    data = json.loads(graph_path.read_text(encoding="utf-8"))
+    graph_mods = set(data.get("modules", {}).keys())
+    disk_mods = collect_repo_py_paths(root)
+
+    graph_skills = {s["name"] for s in data.get("skills", ()) if "name" in s}
+    skills_dir = root / "skills"
+    disk_skills = {md.parent.name for md in skills_dir.glob("*/SKILL.md")} if skills_dir.is_dir() else set()
+
+    added_mods = sorted(disk_mods - graph_mods)
+    removed_mods = sorted(graph_mods - disk_mods)
+    added_skills = sorted(disk_skills - graph_skills)
+    removed_skills = sorted(graph_skills - disk_skills)
+    in_sync = not (added_mods or removed_mods or added_skills or removed_skills)
+    return {
+        "in_sync": in_sync,
+        "missing_graph": False,
+        "module_count": len(disk_mods),
+        "skill_count": len(disk_skills),
+        "added_modules": added_mods,
+        "removed_modules": removed_mods,
+        "added_skills": added_skills,
+        "removed_skills": removed_skills,
+    }
+
+
+def transitive_tests_for_module(
+    chosen: str,
+    mods: dict[str, dict[str, Any]],
+    *,
+    depth: int = 2,
+    max_hub_importers: int = 40,
+) -> list[str]:
+    """Return sorted caller tests reachable in 2..depth hops via `by` edges (excluding direct `tst`)."""
+    if depth <= 1 or chosen not in mods:
+        return []
+    direct = set(mods[chosen].get("tst", ()))
+    visited = {chosen}
+    frontier = [chosen]
+    extra: set[str] = set()
+    for hop in range(1, max(1, min(4, depth))):
+        next_frontier: list[str] = []
+        for mod_name in frontier:
+            for caller in mods.get(mod_name, {}).get("by", ()):
+                if caller in visited or caller not in mods or caller in _MEGA_HUB_EXCLUSIONS:
+                    continue
+                visited.add(caller)
+                caller_info = mods[caller]
+                for tpath in caller_info.get("tst", ()):
+                    if tpath not in direct:
+                        extra.add(tpath)
+                if hop + 1 < depth and len(caller_info.get("by", ())) <= max_hub_importers:
+                    next_frontier.append(caller)
+        frontier = next_frontier
+        if not frontier:
+            break
+    return sorted(extra)
+
+
+def cmd_verify_fast(args: argparse.Namespace) -> int:
+    report = verify_fast(REPO, GRAPH_PATH)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    elif report["in_sync"]:
+        print(
+            f"AI graph structural check: IN SYNC "
+            f"({report['module_count']} modules, {report['skill_count']} skills)."
+        )
+    elif report.get("missing_graph"):
+        print("AI graph structural check: MISSING docs/ai_graph.json — run `python scripts/ai_graph.py build`", file=sys.stderr)
+    else:
+        parts = []
+        if report["added_modules"]:
+            parts.append(f"+{len(report['added_modules'])} new modules ({', '.join(report['added_modules'][:5])})")
+        if report["removed_modules"]:
+            parts.append(f"-{len(report['removed_modules'])} removed modules ({', '.join(report['removed_modules'][:5])})")
+        if report["added_skills"] or report["removed_skills"]:
+            parts.append(f"skills +{len(report['added_skills'])}/-{len(report['removed_skills'])}")
+        print(
+            f"AI graph structural check: DRIFT ({'; '.join(parts)}) — run `python scripts/ai_graph.py build`",
+            file=sys.stderr,
+        )
+    if args.strict and not report["in_sync"]:
+        return 1
+    return 0
+
+
 def cmd_impact(args: argparse.Namespace) -> int:
     g = _load_or_build()
     mods = g["modules"]
@@ -914,6 +1038,8 @@ def cmd_impact(args: argparse.Namespace) -> int:
     # Also find routes in router files that directly import `chosen`
     caller_set = set(info.get("by", ()))
     upstream_routes = [r for r in g["routes"] if r["f"] in caller_set][:12]
+    depth = getattr(args, "depth", 2)
+    trans_tests = transitive_tests_for_module(chosen, mods, depth=depth)
 
     payload = {
         "module": chosen,
@@ -921,6 +1047,7 @@ def cmd_impact(args: argparse.Namespace) -> int:
         **info,
         "direct_routes": file_routes,
         "caller_routes": upstream_routes,
+        "transitive_tests": trans_tests,
     }
     if args.json:
         print(json.dumps(payload, indent=2))
@@ -962,6 +1089,12 @@ def cmd_impact(args: argparse.Namespace) -> int:
         print(f"TESTS   ({total_t}): " + ", ".join(tst[:10]) + (" ..." if total_t > 10 else ""))
     else:
         print("TESTS   : (no direct import found; run `ai_graph.py find <stem>`)")
+    if trans_tests:
+        print(
+            f"CALLER_TESTS ({len(trans_tests)}, depth={depth}): "
+            + ", ".join(trans_tests[:10])
+            + (" ..." if len(trans_tests) > 10 else "")
+        )
     return 0
 
 
@@ -1108,10 +1241,16 @@ def main(argv: list[str] | None = None) -> int:
     p_find.add_argument("--json", action="store_true")
     p_find.set_defaults(func=cmd_find)
 
-    p_imp = sub.add_parser("impact", help="1-hop imports, callers, routes, env, limits, and exact tests for a module")
+    p_imp = sub.add_parser("impact", help="1-hop imports, callers, routes, env, limits, and direct+2-hop tests for a module")
     p_imp.add_argument("target", help="module path or stem (e.g. video_analysis or agents/core/memory/second_brain.py)")
+    p_imp.add_argument("--depth", type=int, default=2, help="caller hop depth for transitive tests (default: 2)")
     p_imp.add_argument("--json", action="store_true")
     p_imp.set_defaults(func=cmd_impact)
+
+    p_vf = sub.add_parser("verify-fast", help="sub-50ms structural freshness check of docs/ai_graph.json vs disk")
+    p_vf.add_argument("--strict", action="store_true", help="exit 1 if modules or skills drifted since last build")
+    p_vf.add_argument("--json", action="store_true")
+    p_vf.set_defaults(func=cmd_verify_fast)
 
     p_rt = sub.add_parser("route", help="lookup HTTP routes, guards, handlers, and frontend TS/JS callers")
     p_rt.add_argument("pattern", help="route path or handler substring (e.g. /api/os/brain or canvas)")
