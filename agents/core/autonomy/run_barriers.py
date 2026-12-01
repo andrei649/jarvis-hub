@@ -337,6 +337,11 @@ class RunBarriers:
             raise WorkRunError("unknown_run")
         if run.status not in _PARKABLE:
             raise RunBarriersError("run_not_parkable")
+        # H462: a planner, judge, or hub tick cannot silently replace an active owner pause.
+        if source != "owner":
+            current = self.state(run_id)
+            if isinstance(current, Mapping) and current.get("source") == "owner":
+                raise RunBarriersError("owner_paused")
         budget = self._ledger.budget_state(run_id)
         if budget["exceeded"]:
             raise RunBarriersError("budget_spent")

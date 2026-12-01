@@ -184,6 +184,10 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     "agent_promotion": Mediation.KERNEL,
     "calendar_event": Mediation.KERNEL,
     "restart_service": Mediation.KERNEL,
+    "email_send": Mediation.KERNEL,
+    "message": Mediation.KERNEL,
+    "channel_send": Mediation.KERNEL,
+    "skill_install": Mediation.KERNEL,
 }
 
 

@@ -1043,6 +1043,10 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         "agent_promotion",
         "calendar_event",
         "restart_service",
+        "email_send",
+        "message",
+        "channel_send",
+        "skill_install",
     }:
         # A governed autonomy task proposal crosses the injected kernel
         # before it can reach the queue. The task is never dispatched here, so

@@ -358,6 +358,55 @@ async def _walk(checklist: ChecklistPlanner, context: Any) -> Any:
     return action
 
 
+def _default_graders(ledger: Any, read_task: Callable[[int], Any] | None):
+    """H462: deterministic fail-closed verifier and WorkJudge for scheduled company-mode runs."""
+    from types import SimpleNamespace
+
+    from agents.core.autonomy.work_judge import GoalTerms, WorkJudge
+
+    def _verify_run(run_id: str):
+        snap = ledger.snapshot(run_id)
+        seen_subgoals = [
+            str(row.get("id"))
+            for row in list(snap.get("subgoals") or ())
+            if isinstance(row, dict) and row.get("id")
+        ]
+        if snap.get("tampered"):
+            ledger.record_verdict(
+                run_id, role="verifier", passed=False, reason="tampered ledger",
+                subgoals_seen=seen_subgoals,
+            )
+            return SimpleNamespace(passed=False, reason="tampered ledger")
+        steps = list(snap.get("steps") or ())
+        failed = [s for s in steps if s.get("outcome") in {"failed", "refused"}]
+        if failed:
+            reason = f"{len(failed)} step(s) failed or were refused"
+            ledger.record_verdict(
+                run_id, role="verifier", passed=False, reason=reason,
+                subgoals_seen=seen_subgoals,
+            )
+            return SimpleNamespace(passed=False, reason=reason)
+        ledger.record_verdict(
+            run_id, role="verifier", passed=True, reason="all checklist steps verified",
+            evidence=[f"steps:{len(steps)}"], subgoals_seen=seen_subgoals,
+        )
+        return SimpleNamespace(passed=True, reason="all checklist steps verified")
+
+    async def _judge_run(run_id: str):
+        run = ledger.get(run_id)
+        found = _read_back(run, read_task) if run is not None else None
+        goal = getattr(found, "goal", None)
+        terms = GoalTerms(
+            goal_id=str(getattr(run, "goal_id", "") or ""),
+            title=str(getattr(goal, "title", None) or getattr(run, "title", "") or ""),
+            scope_kinds=getattr(goal, "scope_kinds", frozenset()) or frozenset(),
+            deliverable=str(getattr(goal, "deliverable", "") or ""),
+        )
+        return await WorkJudge(ledger).judge(run_id, terms)
+
+    return _verify_run, _judge_run
+
+
 def build_company_runtime(
     orch: Any,
     *,
@@ -371,6 +420,7 @@ def build_company_runtime(
     config: ScheduleConfig | None = None,
     supervisor_config: SupervisorConfig | None = None,
     sweep_seconds: float | None = None,
+    use_default_graders: bool = False,
 ) -> CompanyRuntime | None:
     """Build the chain, or return ``None`` and say why in the log.
 
@@ -437,6 +487,8 @@ def build_company_runtime(
     barriers = RunBarriers(
         ledger, read_task=reader, hooks=_webhook_store, grade_floor=grade_floor,
     )
+    if use_default_graders and verify is None and judge is None:
+        verify, judge = _default_graders(ledger, reader)
     supervisor = CompanySupervisor(
         ledger,
         enqueue=intake,

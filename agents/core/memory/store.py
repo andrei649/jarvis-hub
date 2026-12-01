@@ -660,17 +660,61 @@ class MemoryStore:
                 conn.close()
 
     async def search(self, query: str, limit: int = 10) -> list[dict]:
-        """Basic text search — semantic search stubbed for H8.3."""
+        """FTS5 BM25 + CJK lexical search with LIKE substring fallback (H432/H447/H574)."""
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, self._search_sync, query, limit)
 
-    def _search_sync(self, query: str, limit: int) -> list[dict]:
-        match = cjk_fts.match_expression(query) if self._fts else None
-        if match is not None:
-            try:
-                return self._search_fts(query, match, limit)
-            except sqlite3.DatabaseError as exc:
-                self._fts_failed(exc)
+    async def search_bm25(self, query: str, limit: int = 10) -> list[dict]:
+        """Explicit BM25-ranked FTS5 recall over ``memory_fts`` (H432/H447)."""
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, self.search_bm25_sync, query, limit)
+
+    @staticmethod
+    def _fts_word_expression(query: str) -> str | None:
+        import re
+
+        tokens = [tok for tok in re.findall(r"\w+", str(query or ""), flags=re.UNICODE) if len(tok) >= 2]
+        if not tokens:
+            return None
+        escaped = ['"' + tok.replace('"', '""') + '"' for tok in tokens[:16]]
+        return " OR ".join(escaped)
+
+    def search_bm25_sync(self, query: str, limit: int = 10) -> list[dict]:
+        """Rank matching facts in ``memory_fts`` by SQLite FTS5 BM25 score."""
+        if not query or not str(query).strip():
+            return []
+        if self._fts:
+            cjk_expr = cjk_fts.match_expression(query)
+            if cjk_expr is not None:
+                try:
+                    return self._search_fts(query, cjk_expr, limit)
+                except sqlite3.DatabaseError as exc:
+                    self._fts_failed(exc)
+            expr = self._fts_word_expression(query)
+            if expr is not None and self._fts:
+                try:
+                    with self._lock:
+                        with self._conn() as conn:
+                            rows = conn.execute(
+                                "SELECT m.*, bm25(memory_fts) AS _bm25 "
+                                "FROM memory_fts f JOIN memory m ON m.id = f.rowid "
+                                "WHERE memory_fts MATCH ? "
+                                "ORDER BY _bm25 ASC, m.updated_at DESC, m.id DESC LIMIT ?",
+                                (expr, limit),
+                            ).fetchall()
+                    if rows:
+                        out = []
+                        for row in rows:
+                            d = dict(row)
+                            raw_bm25 = float(d.pop("_bm25", 0.0) or 0.0)
+                            d["bm25_score"] = round(-raw_bm25, 6)
+                            out.append(d)
+                        return out
+                except sqlite3.DatabaseError as exc:
+                    self._fts_failed(exc)
+        return self._search_like_sync(query, limit)
+
+    def _search_like_sync(self, query: str, limit: int) -> list[dict]:
         with self._lock:
             with self._conn() as conn:
                 pattern = f"%{query}%"
@@ -680,6 +724,23 @@ class MemoryStore:
                     (pattern, pattern, limit),
                 ).fetchall()
                 return [dict(r) for r in rows]
+
+    def _search_sync(self, query: str, limit: int) -> list[dict]:
+        match = cjk_fts.match_expression(query) if self._fts else None
+        if match is not None:
+            try:
+                return self._search_fts(query, match, limit)
+            except sqlite3.DatabaseError as exc:
+                self._fts_failed(exc)
+        # H432: for multi-term queries where LIKE's contiguous substring fails, use FTS5 BM25;
+        # for single-term / substring queries, preserve exact substring coverage via LIKE when
+        # FTS5 misses mid-word substrings, and enrich exact FTS5 matches first.
+        stripped = str(query or "").strip()
+        if self._fts and " " in stripped:
+            bm25_hits = self.search_bm25_sync(query, limit)
+            if bm25_hits:
+                return bm25_hits
+        return self._search_like_sync(query, limit)
 
     def _search_fts(self, query: str, match: str, limit: int) -> list[dict]:
         """A CJK query through ``memory_fts``: the index narrows, the substring decides.

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import shutil
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
@@ -66,10 +65,12 @@ class DriveAISync:
     def from_env(cls, runner: Optional[Runner] = None) -> "DriveAISync":
         """Build from env. `JARVIS_DRIVE_AI_REMOTE` is e.g. `gdrive:AI` (an rclone
         remote + path). Dest defaults to the gitignored `data_path("drive_ai")`."""
-        remote = os.environ.get("JARVIS_DRIVE_AI_REMOTE", "").strip()
-        dest = os.environ.get("JARVIS_DRIVE_AI_DEST", "").strip() or str(data_path("drive_ai"))
-        mode = os.environ.get("JARVIS_DRIVE_AI_MODE", "copy").strip().lower()
-        raw_flags = os.environ.get("JARVIS_DRIVE_AI_FLAGS", "").strip()
+        from agents.core.env_config import env_str
+
+        remote = env_str("JARVIS_DRIVE_AI_REMOTE", "").strip()
+        dest = env_str("JARVIS_DRIVE_AI_DEST", "").strip() or str(data_path("drive_ai"))
+        mode = env_str("JARVIS_DRIVE_AI_MODE", "copy").strip().lower()
+        raw_flags = env_str("JARVIS_DRIVE_AI_FLAGS", "").strip()
         flags = raw_flags.split() if raw_flags else None
         return cls(remote=remote, dest=dest, mode=mode, flags=flags, runner=runner)
 

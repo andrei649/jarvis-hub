@@ -128,3 +128,100 @@ async def install_pack(folder: str | Path, indexer, *, manifest: dict | None = N
     result = await indexer.index(folder)
     return {"installed": "error" not in result, "pack": m.get("name"),
             "version": m.get("version"), "verify": check, "index": result}
+
+
+CURATED_PACK_CATALOG: tuple[dict[str, object], ...] = (
+    {
+        "id": "python-stdlib-ref",
+        "name": "Python 3.12 Standard Library Digest",
+        "domain": "engineering",
+        "format": "markdown",
+        "offline_ready": True,
+        "description": "Offline reference notes for core Python stdlib modules, asyncio, sqlite3, and pathlib.",
+    },
+    {
+        "id": "owasp-agentic-security",
+        "name": "OWASP Agentic & LLM Top-10 Playbook",
+        "domain": "security",
+        "format": "markdown",
+        "offline_ready": True,
+        "description": "Curated threat models, prompt-injection defenses, capability scoping, and SSRF controls.",
+    },
+    {
+        "id": "nerva-ops-handbook",
+        "name": "Nerva Local-First Operations Handbook",
+        "domain": "operations",
+        "format": "markdown",
+        "offline_ready": True,
+        "description": "Offline runbooks for backup/restore, H011 checkpoints, safe mode, and air-gapped recovery.",
+    },
+)
+
+
+def list_curated_catalog() -> list[dict[str, object]]:
+    """Return the built-in curated offline pack catalog (0.21)."""
+    return [dict(item) for item in CURATED_PACK_CATALOG]
+
+
+def list_installed_packs(packs_root: str | Path) -> list[dict[str, object]]:
+    """Inspect all verified/unverified pack folders under *packs_root*."""
+    root = Path(packs_root).expanduser()
+    if not root.is_dir():
+        return []
+    out: list[dict[str, object]] = []
+    for child in sorted(root.iterdir()):
+        if not child.is_dir():
+            continue
+        manifest = load_manifest(child)
+        if manifest is None:
+            out.append({"name": child.name, "path": str(child), "verified": False, "reason": "no_manifest"})
+            continue
+        verdict = verify_pack(child, manifest)
+        out.append({
+            "name": str(manifest.get("name") or child.name),
+            "version": str(manifest.get("version") or "0.1.0"),
+            "path": str(child),
+            "files": int(manifest.get("count") or len(manifest.get("files") or [])),
+            "total_bytes": int(manifest.get("total_bytes") or 0),
+            "verified": bool(verdict["ok"]),
+            "verify": verdict,
+        })
+    return out
+
+
+def stage_local_pack(
+    source_folder: str | Path,
+    packs_root: str | Path,
+    *,
+    owner_approved: bool = False,
+) -> dict[str, object]:
+    """Owner-gated offline pack staging: verifies SHA-256 manifest before copying into *packs_root*."""
+    import re
+    import shutil
+
+    if not owner_approved:
+        return {"staged": False, "reason": "owner_approval_required"}
+    src = Path(source_folder).expanduser()
+    manifest = load_manifest(src)
+    if not manifest:
+        return {"staged": False, "reason": "no_manifest"}
+    check = verify_pack(src, manifest)
+    if not check["ok"]:
+        return {"staged": False, "reason": "verification_failed", "verify": check}
+    slug = re.sub(r"[^a-z0-9._-]+", "-", str(manifest.get("name") or src.name).strip().lower()).strip("-")
+    if not slug:
+        return {"staged": False, "reason": "invalid_pack_name"}
+    dest_root = Path(packs_root).expanduser()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    dest = dest_root / slug
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(src, dest)
+    recheck = verify_pack(dest, load_manifest(dest) or {})
+    return {
+        "staged": bool(recheck["ok"]),
+        "pack": slug,
+        "version": manifest.get("version", "0.1.0"),
+        "destination": str(dest),
+        "verify": recheck,
+    }

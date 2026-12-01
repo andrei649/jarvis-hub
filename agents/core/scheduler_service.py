@@ -370,7 +370,9 @@ class SchedulerService:
             interval = max(60, int(self._orch.get_setting("autonomy.company_tick_seconds", 300)))
             # H464c: the runtime is told the sweep's cadence, so the hub's park before
             # grading leaves at least one sweep in which the run can still be graded.
-            runtime = build_company_runtime(self._orch, sweep_seconds=interval)
+            runtime = build_company_runtime(
+                self._orch, sweep_seconds=interval, use_default_graders=True
+            )
             if runtime is None:
                 # build_company_runtime already logged the named reason. Registering
                 # a job that can only no-op would report a working night shift.
