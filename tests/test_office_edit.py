@@ -248,3 +248,39 @@ def test_utf16_content_type_attribute_is_checked_after_xml_decoding():
     parts["[Content_Types].xml"] = types.encode("utf-16")
     with pytest.raises(ValueError, match="active"):
         edit_office(_package(parts), "xlsx", "A1", "new")
+
+
+def test_pptx_edits_selected_slide_or_unique_deck_match_and_preserves_other_slides():
+    from agents.core.office_export import create_pptx
+    from agents.core.workspace import extract
+
+    original = create_pptx([
+        {"title": "Slide Unu", "bullets": ["Metric: OLD", "Obiectiv stabil"]},
+        {"title": "Slide Doi", "bullets": ["Metric: OLD", "Unic pe slide doi"]},
+    ])
+    before = _parts(original)
+
+    # Ambiguous across deck when slide is omitted, but unique when Slide 2 is selected.
+    with pytest.raises(ValueError, match="unique"):
+        edit_office(original, "pptx", "Metric: OLD", "Metric: NEW")
+
+    edited = edit_office(original, "pptx", "Metric: OLD", "Metric: 99.9%", sheet="Slide 2: Slide Doi")
+    after = _parts(edited)
+    assert all(before[name] == after[name] for name in before if name != "ppt/slides/slide2.xml")
+
+    extracted = extract.extract_bytes(edited, "pptx")
+    assert "Metric: OLD" in extracted.segments[0].text
+    assert "Metric: 99.9%" in extracted.segments[1].text
+
+    # Unique match across whole deck with sheet=None also works.
+    edited2 = edit_office(edited, "pptx", "Unic pe slide doi", "Actualizat complet")
+    extracted2 = extract.extract_bytes(edited2, "pptx")
+    assert "Actualizat complet" in extracted2.segments[1].text
+
+    # Rejects out-of-range slide and macro-enabled content types.
+    with pytest.raises(ValueError, match="slide"):
+        edit_office(original, "pptx", "Slide Unu", "X", sheet="Slide 9")
+    tampered = dict(before)
+    tampered["ppt/vbaProject.bin"] = b"macro"
+    with pytest.raises(ValueError, match="active"):
+        edit_office(_package(tampered), "pptx", "Slide Unu", "X", sheet="Slide 1")

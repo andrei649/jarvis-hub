@@ -136,3 +136,22 @@ def test_canvas_export_and_office_preview_support_pptx():
     assert body["segments"][0]["label"] == "Slide 1: Prezentare Test"
     assert "Punct A" in body["segments"][0]["text"]
     assert body["segments"][1]["label"] == "Slide 2: Slide Doi"
+
+    import base64
+
+    edit_res = client.post(
+        "/api/canvas/office-edit",
+        json={
+            "kind": "pptx",
+            "source_base64": base64.b64encode(export_res.content).decode(),
+            "target": "Punct A",
+            "replacement": "Punct A Revizuit",
+            "sheet": body["segments"][0]["label"],
+        },
+    )
+    assert edit_res.status_code == 200
+    assert edit_res.headers["content-type"].startswith(PPTX_MIME)
+    assert 'filename="Nerva edited copy.pptx"' in edit_res.headers["content-disposition"]
+    edited_preview = extract.extract_bytes(edit_res.content, "pptx")
+    assert "Punct A Revizuit" in edited_preview.segments[0].text
+    assert "Punct C" in edited_preview.segments[1].text

@@ -24235,7 +24235,7 @@ export interface operations {
                      * Kind
                      * @enum {string}
                      */
-                    kind: "docx" | "xlsx";
+                    kind: "docx" | "xlsx" | "pptx";
                     /** Source Base64 */
                     source_base64: string;
                     /** Target */
@@ -24256,6 +24256,7 @@ export interface operations {
                 content: {
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": string;
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": string;
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation": string;
                 };
             };
         };
