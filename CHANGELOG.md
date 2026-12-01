@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### What changed for you — 2026-12-01
+
+**A spatial workbench beyond chat (`/v2/workshop`)**
+- Open **Build › Workshop** (`/v2/workshop`) — or click **Open in Workshop** from Artifacts and Quickbar — to work with Nerva on persistent multi-card spatial boards instead of a scrolling chat thread (`#1506`).
+- Boards hold versioned cards (`diagram`, `data`, `markdown`, `code`, `checklist`, `note`) with **Context Lens** chips (Obsidian vault notes, workspace files, skills, sessions), **Style Presets** (`architect`, `visual`, `concise`, `audit`, `custom`), pure-SVG flowcharts, sortable KPI tables with SVG bar/line charts, side-by-side `v1..vN` version diffs with one-click rollback, inline margin comments compiled into targeted AI refinement turns, and a live Mission, Sub-agents & `H011` Checkpoint Diff strip.
+
+**Full Windows 11 NTFS parity, PowerPoint `.pptx` editing & local video rendering**
+- Signed provider selection and the provider package store (`#1448`), `nerva doctor --fix-acl` (`#1481`), governed scheduled Python scripts (`#1492`), the HUD `/v2` file browser (`#1493`), and `H011` file checkpoint history, payloads, restore (`#1496`) and HTTP diff preview (`#1506`) all run natively on Windows 11 NTFS with reparse-point refusal and explicit owner SDDL ACLs.
+- Read (`#1475`), export, preview, upload (`#1489`, `#1495`), and surgically edit PowerPoint `.pptx` slide text (`#1494`) with zero new runtime dependencies, alongside native Windows 11 WinRT PDF OCR inside `OwnedJobProcess` containment (`#1487`), deterministic `.srt`/`.vtt` subtitle export + governed local `ffmpeg` video rendering (`#1497`), and local stdio MCP bridges for Blender and Godot (`#1482`).
+
+**Surgical `file_patch`, hybrid BM25 recall, `@diff`, `/goal` graders & security hardening**
+- Governed `file_patch` (`H304`, `#1500`) applies exact, whitespace-fuzzy, multi-hunk, or V4A patches inside `FileScope` (including `JARVIS_FILE_WRITE_ROOTS` / `NERVA_FILE_WRITE_ROOTS`, `#1499`) with post-edit `.py`/`.json` syntax checks and automatic snapshot capture.
+- Memory recall fuses SQLite FTS5 `bm25` lexical ranking into `HybridRetriever` RRF (`H432`/`H447`), `@diff` attaches bounded git working-tree diffs (`H412`), company-mode `/goal` runs enforce owner-pause barriers and deterministic default graders (`H462`), cross-agent `SharedKnowledgeRegistry` enforces `DataSpaces` ACLs (`0.37`), and `nerva` stages verified offline knowledge packs (`0.21`, `#1500`).
+- External webhook and email-watcher inputs carry `TaintedStr`/`TaintedValue` quarantine checks at `ToolRPCServer` intake (`TASK-3`), `/metrics` and `/readyz` guard untrusted `Host` headers (`H510`), and command/provider TTS wrappers enforce `voice.persona_voice_consent` on cloned voices (`H525`, `#1499`).
+
 ### What changed for you — 2026-11-17
 
 **Extensions: install one somebody else wrote, safely**
