@@ -59,6 +59,7 @@ automatic memory writes, never the actions.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 import uuid
@@ -780,9 +781,12 @@ class MemoryProposalStore(JsonStore):
         admitted = self._clean.get(str(session_id or ""))
         if admitted is None:
             return False
+        # Turn timestamps are serialized through datetime.isoformat() (microsecond precision),
+        # whereas time.time() on Windows carries 100ns ticks; compare at microsecond floor.
+        admitted_us = math.floor(admitted * 1_000_000) / 1_000_000
         for turn in turns or []:
             stamp = _turn_time(turn.get("timestamp") if isinstance(turn, dict) else None)
-            if stamp is None or stamp < admitted:
+            if stamp is None or stamp < admitted_us:
                 return False
         return True
 

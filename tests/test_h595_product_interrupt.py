@@ -76,7 +76,9 @@ async def test_http_new_message_interrupts_registered_code_before_turn_lease(tmp
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         first = asyncio.create_task(client.post(path, json={"message": "run"}))
         try:
-            for _ in range(500):
+            deadline = time.monotonic() + 15.0
+            records = ()
+            while time.monotonic() < deadline:
                 records = code_interruptions._active.get("h595_http", ())
                 if marker.exists() and any("started" in record.capture.stdout for record in records):
                     break

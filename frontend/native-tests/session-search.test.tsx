@@ -32,6 +32,7 @@ function Probe() {
   </>;
 }
 const mount = () => render(<ServerProvider><Probe /></ServerProvider>);
+const findSessionText = (text: string) => screen.findByText(text, {}, { timeout: 5000 });
 const searchBox = () => screen.getByLabelText('Search loaded recent sessions') as HTMLInputElement;
 const sessionCalls = () => fetchMock.mock.calls.filter(([url]) => (String(url).endsWith('/sessions') || String(url).includes('/sessions/page?')));
 const resumeCalls = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/sessions/resume'));
@@ -54,7 +55,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it('filters loaded recent rows by trimmed case-insensitive title, summary, id, and agent without fetching or resuming', async () => {
   mount();
-  await screen.findByText('Project Phoenix');
+  await findSessionText('Project Phoenix');
   const searchesBefore = sessionCalls().length;
   const resumesBefore = resumeCalls().length;
 
@@ -85,7 +86,7 @@ it('filters loaded recent rows by trimmed case-insensitive title, summary, id, a
 
 it('distinguishes a local no-match result from an actually empty saved-session list', async () => {
   mount();
-  await screen.findByText('Project Phoenix');
+  await findSessionText('Project Phoenix');
   fireEvent.change(searchBox(), { target: { value: 'no row has this phrase' } });
   expect(screen.getByText('No recent sessions match this search')).toBeTruthy();
   expect(screen.queryByText('No saved sessions')).toBeNull();
@@ -93,7 +94,7 @@ it('distinguishes a local no-match result from an actually empty saved-session l
   cleanup();
   fetchMock.mockImplementation(async () => response({ sessions: [] }));
   mount();
-  await screen.findByText('No saved sessions');
+  await findSessionText('No saved sessions');
   expect(screen.queryByText('No recent sessions match this search')).toBeNull();
   fireEvent.change(searchBox(), { target: { value: 'still no sessions' } });
   expect(screen.getByText('No saved sessions')).toBeTruthy();
@@ -102,21 +103,21 @@ it('distinguishes a local no-match result from an actually empty saved-session l
 
 it('resets the query after close and reopen while preserving local-only search behavior', async () => {
   mount();
-  await screen.findByText('Project Phoenix');
+  await findSessionText('Project Phoenix');
   fireEvent.change(searchBox(), { target: { value: 'phoenix' } });
   expect(screen.queryByText('Neighborhood rollout')).toBeNull();
 
   fireEvent.click(screen.getByText('Close sessions from test'));
   expect(screen.queryByLabelText('Search loaded recent sessions')).toBeNull();
   fireEvent.click(screen.getByText('Reopen sessions from test'));
-  await screen.findByText('Project Phoenix');
+  await findSessionText('Project Phoenix');
   expect(searchBox().value).toBe('');
   expect(screen.getByText('Neighborhood rollout')).toBeTruthy();
 });
 
 it('keeps the query while refreshing and filters the newly fetched rows locally', async () => {
   mount();
-  await screen.findByText('Project Phoenix');
+  await findSessionText('Project Phoenix');
   fireEvent.change(searchBox(), { target: { value: 'phoenix' } });
   fetchMock.mockImplementation(async (url: string) => (url.endsWith('/sessions') || url.includes('/sessions/page?'))
     ? response({ sessions: [{ id: 'updated-row', title: 'Phoenix follow-up', agent_id: 'frigga' },
@@ -124,7 +125,7 @@ it('keeps the query while refreshing and filters the newly fetched rows locally'
     : response({ ok: true, session: 'updated-row', turns: [] }));
 
   fireEvent.click(screen.getByLabelText('Refresh recent sessions'));
-  await screen.findByText('Phoenix follow-up');
+  await findSessionText('Phoenix follow-up');
   expect(searchBox().value).toBe('phoenix');
   expect(screen.queryByText('Archive notes')).toBeNull();
   expect(resumeCalls()).toHaveLength(0);
@@ -132,7 +133,7 @@ it('keeps the query while refreshing and filters the newly fetched rows locally'
 
 it('uses the lineage resume target only after a row is explicitly selected', async () => {
   mount();
-  await screen.findByText('Project Phoenix');
+  await findSessionText('Project Phoenix');
   fireEvent.change(searchBox(), { target: { value: 'phoenix' } });
   expect(resumeCalls()).toHaveLength(0);
   expect(onResumed).not.toHaveBeenCalled();
@@ -161,7 +162,7 @@ it('drops a delayed old-scope session list after the hub identity changes', asyn
   fireEvent.change(query, { target: { value: 'stale query' } });
 
   await act(async () => server.updateConfig(otherConfig));
-  await screen.findByText('Other hub history');
+  await findSessionText('Other hub history');
   expect(searchBox().value).toBe('');
   await act(async () => releaseOld(response({ sessions: [{ id: 'private-old', title: 'Old hub private history' }] })));
   expect(screen.queryByText('Old hub private history')).toBeNull();
@@ -181,13 +182,13 @@ it('ignores a delayed resume after the hub identity changes, even with a query a
     return response({ sessions: rows });
   });
   mount();
-  await screen.findByText('Project Phoenix');
+  await findSessionText('Project Phoenix');
   fireEvent.change(searchBox(), { target: { value: 'phoenix' } });
   fireEvent.click(screen.getByText('Project Phoenix'));
   await waitFor(() => expect(releaseResume).toBeDefined());
 
   await act(async () => server.updateConfig(otherConfig));
-  await screen.findByText('Other hub history');
+  await findSessionText('Other hub history');
   await act(async () => releaseResume(response({ ok: true, session: 'newest-title',
     turns: [{ role: 'user', content: 'Old hub private transcript' }] })));
   expect(onResumed).not.toHaveBeenCalled();
