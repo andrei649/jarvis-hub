@@ -54,6 +54,16 @@ PERSONA_VOICE_CONSENT_MESSAGE = (
     "Cloned/persona voice playback requires recorded owner consent; using default voice."
 )
 PERSONA_VOICE_MARKERS = ("xtts", "elevenlabs", "fish")
+CLONED_ENGINE_MARKERS = PERSONA_VOICE_MARKERS + (
+    "neutts",
+    "chatterbox",
+    "f5-tts",
+    "f5_tts",
+    "cosyvoice",
+    "openvoice",
+    "zonos",
+    "so-vits",
+)
 
 
 def local_voice_kind(voice: object) -> str | None:
@@ -108,7 +118,33 @@ def is_persona_or_cloned_voice(voice: str | None) -> bool:
     if not isinstance(voice, str):
         return False
     normalized = voice.lower()
-    return any(marker in normalized for marker in PERSONA_VOICE_MARKERS)
+    return any(marker in normalized for marker in CLONED_ENGINE_MARKERS)
+
+
+def _command_record_uses_cloned_engine(voice: str | None) -> bool:
+    """H525: inspect approved H613 command/provider TTS records for cloning engines."""
+    kind = local_voice_kind(voice)
+    if kind not in {"command", "provider"} or not isinstance(voice, str):
+        return False
+    provider_id = voice.strip()[len("provider:"):].strip().lower() if kind == "provider" else None
+    try:
+        record = local_providers.stored_command("tts", provider_id=provider_id or None)
+    except Exception:
+        return False
+    if not isinstance(record, dict):
+        return False
+    if record.get("cloned") is True or record.get("persona") is True:
+        return True
+    argv = record.get("argv")
+    if not isinstance(argv, list):
+        return False
+    for arg in argv:
+        if not isinstance(arg, str) or not arg:
+            continue
+        tail = "/".join(Path(arg).parts[-2:]) if ("/" in arg or "\\" in arg) else arg
+        if is_persona_or_cloned_voice(tail):
+            return True
+    return False
 
 
 def voice_persona_consent_granted(consent_getter: Optional[Callable[[], bool]] = None) -> bool:
@@ -274,7 +310,9 @@ class TTSEngine:
         }
         _record_last_consent_status(self.last_consent_status)
 
-        if is_persona_or_cloned_voice(v) and not self._persona_voice_allowed(v, lang):
+        if (
+            is_persona_or_cloned_voice(v) or _command_record_uses_cloned_engine(v)
+        ) and not self._persona_voice_allowed(v, lang):
             v = self._safe_default_voice(lang)
 
         # H613 — read now: the owner can flip it at any time.

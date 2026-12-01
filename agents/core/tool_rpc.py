@@ -54,10 +54,18 @@ from copy import deepcopy
 from typing import Awaitable, Callable, Optional
 
 from . import project_context
+from .action_origin import INBOUND_ACTION_ORIGIN, current_action_origin
 from .automation_contracts import ContractTemplate, predicate
 from .autonomy.consent_registration import trusted_registration_key
 from .capability_manifests import RISK_LEVELS, RollbackContract
-from .security.quarantine import strip_invisible, strip_invisible_deep
+from .security.quarantine import (
+    IRREVERSIBLE_DEFAULT,
+    QuarantinePolicy,
+    TaintedValue,
+    strip_invisible,
+    strip_invisible_deep,
+)
+from .security.taint import TAINTED_RECALL_ORIGIN, is_tainted
 from .tool_search import BRIDGE_TOOL_NAMES
 from .turn_approvals import record_pending_approval
 
@@ -98,6 +106,37 @@ def reset_tool_turn(token) -> None:
 def current_tool_turn() -> Optional[str]:
     """The model turn of the call in flight, or ``None`` (no loop run, or a script)."""
     return _tool_turn.get()
+
+
+def _quarantine_inputs_for_call(args: object, *, _depth: int = 0) -> list[TaintedValue]:
+    """TASK-3: collect tainted values from tool arguments and inbound turn origin."""
+    found: list[TaintedValue] = []
+
+    def _walk(item: object, depth: int) -> None:
+        if depth > 4 or len(found) >= 16:
+            return
+        if isinstance(item, TaintedValue):
+            if item.tainted:
+                found.append(item)
+            return
+        if is_tainted(item):
+            source = getattr(item, "taint_source", None)
+            if not source and isinstance(item, Mapping):
+                source = item.get("taint_source")
+            found.append(TaintedValue.from_untrusted(item, source=str(source or "untrusted")))
+        if isinstance(item, Mapping):
+            for val in item.values():
+                _walk(val, depth + 1)
+        elif isinstance(item, (list, tuple)):
+            for val in item:
+                _walk(val, depth + 1)
+
+    _walk(args, _depth)
+    if _depth == 0:
+        origin = current_action_origin()
+        if origin in (INBOUND_ACTION_ORIGIN, TAINTED_RECALL_ORIGIN):
+            found.append(TaintedValue.from_untrusted("<turn>", source=origin))
+    return found
 
 
 #: H400 — where a sync handler's worker-thread future is also noted, when the call runs
@@ -1048,6 +1087,12 @@ class ToolRPCServer:
                 return refused(denial)
             payload = {"tool": name, "args": args, "target": name}
             payload.update(labels)
+            q_inputs = _quarantine_inputs_for_call(args)
+            if q_inputs:
+                irrev = IRREVERSIBLE_DEFAULT | ({name} if spec.get("irreversible") else set())
+                q_verdict = QuarantinePolicy(irreversible=irrev).check_step(name, q_inputs)
+                if q_verdict["requires_approval"]:
+                    payload["quarantine_reason"] = q_verdict["reason"]
             title = f"Tool '{name}' via RPC"
             notice = labels.get("notice")
             if isinstance(notice, str) and notice:
@@ -1083,6 +1128,25 @@ class ToolRPCServer:
             # a gated call ends the model's turn, so this answer is where it reads them.
             answer.update({key: labels[key] for key in _ANSWER_LABEL_KEYS if key in labels})
             return answer
+
+        # TASK-3: block tainted data / inbound turn origins from auto-executing an
+        # ungated irreversible tool without explicit human approval.
+        q_inputs = _quarantine_inputs_for_call(args)
+        if q_inputs:
+            irrev = IRREVERSIBLE_DEFAULT | ({name} if spec.get("irreversible") else set())
+            q_verdict = QuarantinePolicy(irreversible=irrev).check_step(name, q_inputs)
+            if q_verdict["requires_approval"]:
+                self._record(
+                    "toolrpc.quarantine_blocked",
+                    f"{name}: {q_verdict['reason']}",
+                    agent=effective_actor,
+                )
+                return {
+                    "ok": False,
+                    "reason": "approval_required",
+                    "tool": name,
+                    "quarantine_reason": q_verdict["reason"],
+                }
 
         try:
             result = await self._invoke_handler(spec, args, effective_actor, name=name)

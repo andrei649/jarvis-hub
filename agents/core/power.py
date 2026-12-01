@@ -28,6 +28,7 @@ from __future__ import annotations
 import atexit
 import logging
 import os
+import queue
 import shutil
 import signal
 import subprocess  # nosec B404 - a fixed argv (backend_argv), never a shell
@@ -162,6 +163,8 @@ class KeepAwake:
         self._holders = 0
         self._proc: Any = None
         self._win_held = False
+        self._win_queue: queue.Queue[tuple[int, queue.Queue[tuple[Any, BaseException | None]]]] | None = None
+        self._win_thread: threading.Thread | None = None
         self._authorized = False
         self._refused: str | None = None
         self._error: str | None = None
@@ -169,13 +172,52 @@ class KeepAwake:
     def _backend(self) -> str:
         return backend_name(self._platform, self._which)
 
+    def _call_windows_state(self, flags: int) -> Any:
+        """Run ``SetThreadExecutionState`` on one dedicated thread (H182).
+
+        Win32 execution-state assertions are per calling thread: releasing from a
+        different turn or shutdown thread would not clear the hold. Dispatching
+        both acquire and release onto one worker thread guarantees thread affinity.
+        """
+        if self._win_thread is None or not self._win_thread.is_alive():
+            cmd_q: queue.Queue[tuple[int, queue.Queue[tuple[Any, BaseException | None]]]] = queue.Queue()
+            self._win_queue = cmd_q
+
+            def _worker() -> None:
+                while True:
+                    req_flags, reply_q = cmd_q.get()
+                    try:
+                        out = (self._set_state or _windows_set_state)(req_flags)
+                        reply_q.put((out, None))
+                    except BaseException as exc:  # noqa: BLE001
+                        reply_q.put((None, exc))
+
+            self._win_thread = threading.Thread(
+                target=_worker, name="nerva-keep-awake-win", daemon=True
+            )
+            self._win_thread.start()
+        reply_q: queue.Queue[tuple[Any, BaseException | None]] = queue.Queue(maxsize=1)
+        assert_q = self._win_queue
+        if assert_q is None:
+            return (self._set_state or _windows_set_state)(flags)
+        assert_q.put((flags, reply_q))
+        result, err = reply_q.get(timeout=5.0)
+        if err is not None:
+            raise err
+        return result
+
     def _start(self) -> None:
         name = self._backend()
         self._error = None
         try:
             if name == "windows":
-                (self._set_state or _windows_set_state)(_ES_CONTINUOUS | _ES_SYSTEM_REQUIRED)
-                self._win_held = True
+                res = self._call_windows_state(_ES_CONTINUOUS | _ES_SYSTEM_REQUIRED)
+                if res is False or (type(res) is int and res == 0):
+                    self._win_held = False
+                    self._error = "keep-awake failed (SetThreadExecutionState returned 0)"
+                    logger.warning("keep-awake: %s", self._error)
+                else:
+                    self._win_held = True
             elif name:                                     # its own group, so release reaches its child too
                 self._proc = self._spawn(backend_argv(name, self._pid()), stdin=subprocess.DEVNULL,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -184,6 +226,7 @@ class KeepAwake:
                 self._error = "no keep-awake mechanism on this system"
         except Exception as exc:                            # a missing binary never fails a turn
             self._proc = None
+            self._win_held = False
             self._error = f"keep-awake did not start ({type(exc).__name__})"
             logger.warning("keep-awake: %s", self._error)
 
@@ -204,7 +247,7 @@ class KeepAwake:
         if self._win_held:
             self._win_held = False
             try:
-                (self._set_state or _windows_set_state)(_ES_CONTINUOUS)
+                self._call_windows_state(_ES_CONTINUOUS)
             except Exception:
                 logger.debug("keep-awake: releasing the execution state failed", exc_info=True)
 
@@ -268,10 +311,13 @@ class KeepAwake:
             self._error = None
 
 
-def _windows_set_state(flags: int) -> None:                 # pragma: no cover - Windows only
+def _windows_set_state(flags: int) -> int:                  # pragma: no cover - Windows only
     import ctypes
 
-    ctypes.windll.kernel32.SetThreadExecutionState(flags)
+    kernel32 = ctypes.windll.kernel32
+    kernel32.SetThreadExecutionState.argtypes = (ctypes.c_uint32,)
+    kernel32.SetThreadExecutionState.restype = ctypes.c_uint32
+    return int(kernel32.SetThreadExecutionState(flags))
 
 
 def read_battery(sensors: Callable[[], Any] | None = None) -> dict:

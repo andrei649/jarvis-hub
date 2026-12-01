@@ -23,6 +23,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Callable, Optional
 
 from .observer import Signal, Severity, Finding, RiskTier
+from ..security.taint import TaintedStr
 
 logger = logging.getLogger("jarvis.autonomy.watchers")
 
@@ -86,7 +87,10 @@ class EmailProbe:
                         key=f"email.urgent.{msg_id}",
                         healthy=False,
                         severity=severity,
-                        detail=f"Urgent email from {msg.get('from')}: '{msg.get('subject')}'",
+                        detail=TaintedStr(
+                            f"Urgent email from {msg.get('from')}: '{msg.get('subject')}'",
+                            source=f"email:{msg_id}",
+                        ),
                         agent="stark"
                     ))
                 else:

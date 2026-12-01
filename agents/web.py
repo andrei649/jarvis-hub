@@ -947,6 +947,7 @@ async def _no_store_for_polling(request: Request, call_next):
 # from that same source IP could 429 a probe and make a load balancer evict a
 # perfectly healthy instance (the opposite of the operability goal).
 _PROBE_PATHS = {"/healthz", "/readyz", "/metrics"}
+_HOST_EXEMPT_PROBES = {"/healthz", "/readyz"}
 
 # Nerva Workspace (/api/workspace/*, /workspace*) is not counted here: it serves many
 # people of one company, often behind one NAT address, and enforces its own per-account
@@ -1014,8 +1015,6 @@ def _peer_trust_class(peer: str) -> str:
 async def _host_guard(request: Request, call_next):
     """Refuse a request whose Host header does not name this box (DNS rebinding)."""
     global _host_refusals
-    if request.url.path in _PROBE_PATHS:
-        return await call_next(request)
     server = request.scope.get("server") or ("", 0)
     accepted = host_accepted(
         request.headers.get("host", ""),
@@ -1023,7 +1022,12 @@ async def _host_guard(request: Request, call_next):
         server_host=server[0] or "",
         allowed=allowed_hosts(),
     )
+    request.state.untrusted_host = not accepted
     if accepted:
+        return await call_next(request)
+    if request.url.path in _HOST_EXEMPT_PROBES:
+        return await call_next(request)
+    if request.url.path == "/metrics" and env_flag("JARVIS_METRICS_ALLOW_ANY_HOST", False):
         return await call_next(request)
     _host_refusals += 1
     if _host_refusals <= _HOST_REFUSAL_LOG_FIRST or _host_refusals % _HOST_REFUSAL_LOG_EVERY == 0:

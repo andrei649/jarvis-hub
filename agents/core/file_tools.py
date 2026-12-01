@@ -166,6 +166,7 @@ logger = logging.getLogger("jarvis.file_tools")
 KIND = "file.write"
 FLAG = "JARVIS_FILE_TOOLS"
 ROOTS_ENV = "JARVIS_FILE_ROOTS"
+WRITE_ROOTS_ENV = "JARVIS_FILE_WRITE_ROOTS"
 MAX_BYTES_ENV = "JARVIS_FILE_MAX_BYTES"
 DEFAULT_MAX_BYTES = 2_000_000
 MAX_DOCUMENT_BYTES = 50_000_000
@@ -275,7 +276,7 @@ SECRET_FILE_NAMES = frozenset({
     ".env", ".envrc", ".netrc", ".npmrc", ".pypirc", ".htpasswd", ".pgpass",
     ".git-credentials", "credentials", "credentials.json", "secrets.yaml",
     "secrets.yml", "secrets.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
-    "known_hosts", "authorized_keys", "shadow", "master.key",
+    "known_hosts", "authorized_keys", "shadow", "passwd", "sudoers", "master.key",
 })
 SECRET_FILE_PREFIXES = (".env.", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa")
 SECRET_FILE_SUFFIXES = (
@@ -284,7 +285,15 @@ SECRET_FILE_SUFFIXES = (
 )
 SECRET_PATH_PARTS = frozenset({
     ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".password-store",
-    "Keychains", ".config/gcloud", ".git",
+    "Keychains", ".config/gcloud", ".config/gh", "sudoers.d", ".git",
+})
+_HUB_SELF_STATE_DIRS = frozenset({
+    "keys", "checkpoints", "file_snapshots", "sessions", "oauth",
+    "mcp_tokens", "mcp-tokens", "pairing", "secrets", "audit",
+})
+_HUB_SELF_STATE_FILES = frozenset({
+    "settings.db", "memory.db", "autonomy.db", "audit.db", "sessions.db",
+    "state.db", "webhooks.json", "pairing.json", "auth_profiles.json",
 })
 
 SECRET_NAME_TOKENS = frozenset(
@@ -335,6 +344,35 @@ def looks_secret_name(name: str) -> bool:
     if lowered.startswith(SECRET_FILE_PREFIXES) or lowered.endswith(SECRET_FILE_SUFFIXES):
         return True
     return any(token in SECRET_NAME_TOKENS for token in _name_tokens(lowered))
+
+
+def _is_denied_system_or_hub_state(resolved: Path) -> bool:
+    """H505: deny system credential/service trees and Nerva's own runtime state under JARVIS_HOME."""
+    posix = resolved.as_posix()
+    if posix == "/etc/systemd" or posix.startswith("/etc/systemd/"):
+        return True
+    try:
+        data_root = data_path().resolve()
+        ws_root = data_path("workspace").resolve()
+    except (OSError, RuntimeError):
+        return False
+    if resolved == ws_root or ws_root in resolved.parents:
+        return False
+    if data_root not in resolved.parents:
+        return False
+    rel_parts = resolved.relative_to(data_root).parts
+    if not rel_parts:
+        return False
+    first = rel_parts[0].lower()
+    if first in _HUB_SELF_STATE_DIRS:
+        return True
+    if len(rel_parts) == 1:
+        if first in _HUB_SELF_STATE_FILES:
+            return True
+        if any(first == f"{db}{ext}" for db in _HUB_SELF_STATE_FILES if db.endswith(".db")
+               for ext in ("-wal", "-shm", "-journal")):
+            return True
+    return False
 
 
 def _has_secret_part(relative_parts: Sequence[str]) -> bool:
@@ -530,7 +568,7 @@ class FileScope:
         if root is None:
             raise FileScopeError("symlink_escape")
         relative = resolved.relative_to(root).parts
-        if _has_secret_part(relative):
+        if _has_secret_part(relative) or _is_denied_system_or_hub_state(resolved):
             raise FileScopeError("secret_path")
         return resolved
 
@@ -836,6 +874,7 @@ class FileTools:
         self,
         scope: FileScope | None = None,
         *,
+        write_scope: FileScope | None = None,
         snapshots: SnapshotStore | None = None,
         max_bytes: int | None = None,
         authorizer: Callable[..., Any] | None = None,
@@ -844,6 +883,13 @@ class FileTools:
         spill_dirs: Sequence[str | Path] = (),
     ) -> None:
         self.scope = scope if scope is not None else FileScope.from_env()
+        if write_scope is not None:
+            self.write_scope: FileScope | None = write_scope
+        elif scope is None:
+            raw_write = _without_workspace_data(WRITE_ROOTS_ENV, env_list(WRITE_ROOTS_ENV))
+            self.write_scope = FileScope(raw_write) if raw_write else None
+        else:
+            self.write_scope = None
         self.snapshots = snapshots if snapshots is not None else SnapshotStore()
         # Private storage/effect primitive. Owner-facing rollback still requires a
         # separately mediated command; this is not registered as a ToolRPC tool.
@@ -878,8 +924,10 @@ class FileTools:
     @classmethod
     def from_env(cls, *, authorizer: Callable[..., Any] | None = None, audit: Any = None,
                  spill_dirs: Sequence[str | Path] = ()) -> FileTools:
-        return cls(FileScope.from_env(), authorizer=authorizer, audit=audit,
-                   spill_dirs=spill_dirs)
+        raw_write = _without_workspace_data(WRITE_ROOTS_ENV, env_list(WRITE_ROOTS_ENV))
+        write_scope = FileScope(raw_write) if raw_write else None
+        return cls(FileScope.from_env(), write_scope=write_scope, authorizer=authorizer,
+                   audit=audit, spill_dirs=spill_dirs)
 
     # ── what file_read may open ──────────────────────────────────────────────
 
@@ -1440,6 +1488,10 @@ class FileTools:
         root = self.scope.root_for(target)
         if root is None or target == root:
             return {"ok": False, "reason": "outside_scope"}
+        if self.write_scope is not None:
+            wroot = self.write_scope.root_for(target)
+            if wroot is None or target == wroot:
+                return {"ok": False, "reason": "outside_scope"}
         # G17: the owner's hook definitions are written only by the hooks store, behind an
         # approval card. No model file write may create or change one, whatever the roots.
         from .hooks.store import is_store_path
@@ -1794,6 +1846,10 @@ class FileTools:
             raise ToolRPCValidationError(exc.reason) from None
         if tree is not None and target != tree and tree not in target.parents:
             raise ToolRPCValidationError("outside_scope")
+        if self.write_scope is not None:
+            wroot = self.write_scope.root_for(target)
+            if wroot is None or target == wroot:
+                raise ToolRPCValidationError("outside_scope")
         # Stored as the absolute *spelling* (lexical, not symlink-followed): the name the
         # caller wrote still classes the card (H506), and the scope re-resolves it at
         # execution exactly as here.

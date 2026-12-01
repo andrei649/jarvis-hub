@@ -61,6 +61,12 @@ class TaintedStr(str):
         inst.taint_source = source or TAINTED_RECALL_ORIGIN
         return inst
 
+    def as_tainted_value(self):
+        """Convert to a ``quarantine.TaintedValue`` preserving provenance (TASK-3)."""
+        from .quarantine import TaintedValue
+
+        return TaintedValue.from_untrusted(str(self), source=self.taint_source)
+
 
 class TaintedDict(dict):
     """A ``dict`` carrying dataflow taint provenance without mutating caller schema keys."""
