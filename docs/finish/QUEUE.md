@@ -141,9 +141,9 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - cai: agents/core/voice/local_providers.py, tests/test_h613_piper_command_voice.py, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_h613_piper_command_voice.py tests/test_h517_voice_revision.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)`: clasa dispare din `python scripts/finish.py lane --job <id>`; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la #1449
+- rollback: revert la #1449, #1486
 - depinde: F02
-- nota: 54 din 55 de teste rezolvate pe `windows-latest` (`job 141952227204`, #1449); a mai rămas 1 singur test (`tests/test_h613_piper_command_voice.py::test_generic_writers_refuse_voice_commands`) pe contul elevat `runneradmin` din GitHub Actions.
+- nota: 54 din 55 de teste rezolvate în #1449 (`job 141952227204`), iar ultimul test rămas (`tests/test_h613_piper_command_voice.py::test_generic_writers_refuse_voice_commands` — identificatori `dev`/`ino` unsigned 64-bit ca șir zecimal în `settings_db._voice_command_shape_problem`) a fost închis în #1486 (2026-12-01); așteaptă doar confirmarea rulării complete `test (windows-latest)` pe `main`.
 
 ## F10 · banda Windows: mem-trim-glibc (54 teste, reparație fixture confstr)
 - item: 9
@@ -319,9 +319,9 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - cai: agents/cli/term_info.py, agents/core/archive_safe.py, agents/core/backup.py, agents/core/config_read_errors.py, agents/core/context_refs.py, agents/core/env_alias.py, agents/core/env_provenance.py, agents/core/extensions/submission.py, agents/core/file_tools.py, agents/core/image_generation_runtime.py, agents/core/llm/providers/selection_lease_windows.py, agents/core/llm/providers/store_windows.py, agents/core/log_tail.py, agents/core/persistence/private_file.py, agents/core/routers/workspace_ui.py, agents/core/security/website_policy.py, agents/core/session_kernels.py, agents/core/settings_lock.py, agents/core/update_progress.py, agents/core/workspace/extract_process.py, tests/platform_marks.py, docs/finish/windows-lane.rules.json, docs/finish/windows-lane.md, docs/finish/QUEUE.md
 - dovada: `python -m pytest tests/test_finish_script.py tests/test_archive_snapshot_identity.py tests/test_backup_inplace_restore.py tests/test_h257_config_cli_guards.py tests/test_h283_host_notify_and_hint.py tests/test_h315d_todo_review.py tests/test_h315e_todo_review.py tests/test_h318d_skill_review.py tests/test_exec_cache.py tests/test_h586c_image_review.py tests/test_g5_project_verify.py tests/test_g18_worktrees_delegation.py tests/test_h579_context_refs.py tests/test_subagent_steer.py tests/test_rb2_review2_fixes.py -q -p no:cacheprovider`
 - dovada-ci: jobul `test (windows-latest)` trece integral; `test (ubuntu-latest)` rămâne verde cu același număr de teste
-- rollback: revert la #1468, #1469, #1470, #1471, #1480
+- rollback: revert la #1468, #1469, #1470, #1471, #1480, #1486
 - depinde: F03, F04, F05, F06, F07, F08, F09, F10, F11, F12
-- nota: redusă de la 1.424 eșecuri la doar 7 eșecuri pe `windows-latest` (`job 141952227204`, run `46448492710`) prin F24a–F24e (#1468–#1471, #1480). Cele 7 teste rămase pentru F24f sunt: `test_h273g_provenance_review.py::test_the_child_is_told_the_path_a_env_file_names` și `test_h273h_provenance_review.py::test_the_first_spawn_and_the_respawn_both_carry_the_run_log` (dublurile `Popen`/`Child` nu acceptă `creationflags`), `test_bench_nerva_differentiators.py::test_cli_write_and_check_reproducibility_guards` (repo pe `D:` vs `tmp_path` pe `C:` pe runner), `test_g1_managed_review.py` (2 teste `runneradmin` în `Administrators`), `test_h570_capability_consent.py::test_a_bad_installed_declaration_is_named_and_skipped[kwargs1-manifest_unreadable]` (`chmod 0` pe Windows), și `test_auth_audit_events.py::test_queued_event_keeps_its_original_live_sink` (rezoluție ceas Windows 15,6 ms).
+- nota: redusă de la 1.424 eșecuri la 7–8 eșecuri prin F24a–F24e (#1468–#1471, #1480), iar toate cele 10 eșecuri reziduale observate cumulat pe `windows-latest` (`test_h613_piper_command_voice.py`, `test_h273g_provenance_review.py`, `test_h273h_provenance_review.py`, `test_bench_nerva_differentiators.py`, `test_g1_managed_review.py`, `test_h570_capability_consent.py`, `test_auth_audit_events.py`, `test_archive_snapshot_identity.py`, `test_h674_compaction_hold.py`) plus plafonul `timeout-minutes: 240` din `.github/workflows/ci.yml` au fost îmbinate în `main` prin #1486 (2026-12-01); așteaptă confirmarea finală a rulării `test (windows-latest)` pe `main`.
 
 ## F25 · eliminarea pachetului OSINT
 - item: decizie:2026-11-29
@@ -408,7 +408,7 @@ Starea e cea verificată la 2026-11-29 pe `947ce335`; detaliile probelor sunt î
 - dovada: `python scripts/finish.py tests-for agents/core/video_analysis.py`
 - rollback: revert la PR-ul feliei
 - depinde: -
-- nota: cerut de owner la 2026-11-29, peste PR #1444. `finish.py tests-for` scoate din graf testele legate de fișierele schimbate; AGENTS.md cere interogarea grafului înaintea citirii codului. Limite: graful e un instantaneu (se învechește la prima îmbinare care mută cod; regenerarea durează circa un minut și nimic nu o impune) și știe doar importurile directe.
+- nota: cerut de owner la 2026-11-29, peste PR #1444, și extins la 2026-12-01 în #1488: `finish.py tests-for` și `ai_graph.py impact` parcurg acum tranzitiv apelurile pe 2 salturi (`--depth 2`, excluzând mega-hub-urile `agents/web.py` și `orchestrator.py`) plus fallback rapid după stem pentru module nou create, iar `python scripts/ai_graph.py verify-fast [--strict]` detectează în sub 50 ms orice derivă structurală față de `docs/ai_graph.json`.
 
 ## Verificat și lăsat în afara cozii
 

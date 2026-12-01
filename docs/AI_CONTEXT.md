@@ -33,7 +33,7 @@ have a query tool. Use it; open the file only when you are *writing* to it.
 
 | Instead of | Run | Costs |
 |---|---|---|
-| blind-grepping `agents/` + `frontend/` (**~4.15M tokens**) or reading `docs/ARCHITECTURE.md` whole | **Local models (~5K tok):** read **`docs/AI_MAP.md`** · **Cloud models (~60K–70K tok, full uncompacted Python+UI+Routes+Tools):** read **`docs/AI_MAP_CLOUD.md`** · **CLI (`< 2 KB`):** `scripts/ai_graph.py impact <mod>` · `find <term>` · `route <path>` · `traps` | ~5K tok (local) / ~65K tok (full cloud) / `~1.1 KB` per CLI query |
+| blind-grepping `agents/` + `frontend/` (**~4.15M tokens**) or reading `docs/ARCHITECTURE.md` whole | **Local models (<5K tok):** read **`docs/AI_MAP.md`** · **Cloud models (~85K tok, full uncompacted Python+UI+Routes+Tools):** read **`docs/AI_MAP_CLOUD.md`** · **CLI (`< 2 KB`):** `scripts/ai_graph.py impact <mod> [--depth 2]` · `find <term>` · `route <path>` · `traps` · `verify-fast [--strict]` | <5K tok (local) / ~85K tok (full cloud) / `~1.1 KB` per CLI query |
 | reading `BACKLOG.md` (957 KB, **176K tokens**) | `scripts/backlog.py counts` · `open` · `show HA-4i SEC-B5` · `sections` · `find "taint"` | every open row ≈ **3.7 KB** — a 258× reduction |
 | reading the Hermes ledger (1.4 MB, **~355K tokens**) | `scripts/ledger.py stats` · `clusters` · `list --cluster cli --effort S` · `show "nerva doctor"` | totals + all 20 clusters ≈ **1.1 KB** |
 
