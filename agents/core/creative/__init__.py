@@ -18,15 +18,27 @@ from .publishing import (
     validate_asset,
     validate_metadata,
 )
+from .video_renderer import (
+    VideoRenderError,
+    export_localization_subtitles,
+    format_srt,
+    format_vtt,
+    render_video_plan_local,
+)
 
 __all__ = [
     "EXPORT_TARGETS",
     "PLATFORM_RULES",
+    "VideoRenderError",
     "build_export_packs",
     "build_publish_package",
+    "export_localization_subtitles",
+    "format_srt",
+    "format_vtt",
     "plan_pipeline",
     "prepublish_checklist",
     "release_action_payload",
+    "render_video_plan_local",
     "validate_asset",
     "validate_metadata",
 ]

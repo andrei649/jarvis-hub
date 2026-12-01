@@ -11,6 +11,8 @@ campaign is an irreversible side-effect the Action Kernel QUEUEs for approval, s
 goes out on your behalf. Live render/publish wiring is in `docs/OWNER_TASKS.md`.
 """
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
@@ -120,3 +122,29 @@ async def creative_publish_package(body: PublishBody):
     return nocache_json(build_publish_package(
         target, body.meta, asset=body.asset, confirmations=body.confirmations
     ))
+
+
+class SubtitleCueBody(BaseModel):
+    start: float = Field(0.0, ge=0.0, le=86400.0)
+    end: float = Field(0.0, ge=0.0, le=86400.0)
+    text: str = Field("", max_length=500)
+
+
+class SubtitleExportBody(BaseModel):
+    format: Literal["srt", "vtt"] = "srt"
+    lang: str = Field("en", min_length=1, max_length=12)
+    cues: list[SubtitleCueBody] = Field(default_factory=list, max_length=2000)
+
+
+@router.post("/api/creative/subtitles", dependencies=[Depends(user_guard)])
+async def creative_export_subtitles(body: SubtitleExportBody):
+    """Export deterministic SubRip (.srt) or WebVTT (.vtt) subtitle text from timed cues."""
+    from agents.core.creative.video_renderer import export_localization_subtitles
+
+    return nocache_json(
+        export_localization_subtitles(
+            [cue.model_dump() for cue in body.cues],
+            fmt=body.format,
+            base_lang=body.lang,
+        )
+    )

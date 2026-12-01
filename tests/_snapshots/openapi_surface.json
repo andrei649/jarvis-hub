@@ -610,6 +610,7 @@
   "POST /api/creative/plan": "creative_plan_api_creative_plan_post",
   "POST /api/creative/publish/checklist": "creative_publish_checklist_api_creative_publish_checklist_post",
   "POST /api/creative/publish/package": "creative_publish_package_api_creative_publish_package_post",
+  "POST /api/creative/subtitles": "creative_export_subtitles_api_creative_subtitles_post",
   "POST /api/curator/preview": "preview_api_curator_preview_post",
   "POST /api/curator/request": "request_operation_api_curator_request_post",
   "POST /api/dashboard/today/entries": "dashboard_today_entry_create_api_dashboard_today_entries_post",

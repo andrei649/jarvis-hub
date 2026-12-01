@@ -612,6 +612,7 @@
   "POST /api/creative/plan",
   "POST /api/creative/publish/checklist",
   "POST /api/creative/publish/package",
+  "POST /api/creative/subtitles",
   "POST /api/curator/preview",
   "POST /api/curator/request",
   "POST /api/dashboard/today/entries",
