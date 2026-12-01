@@ -110,8 +110,13 @@ def hub(tmp_path, monkeypatch):
     from agents.core.cognition.facade import CognitionFacade
     from agents.core.cognition.learning import LearningModule
     from agents.core.cognition.memory import LivingMemory
+    from agents.core.memory import conversation as conv_module
+    from agents.core.memory import persistence as persistence_module
     from agents.core.security.anchor import IntentLog
 
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setattr(conv_module, "MEMORY_DIR", tmp_path / "memory")
+    monkeypatch.setattr(persistence_module, "MEMORY_DIR", tmp_path / "memory")
     monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
     monkeypatch.setattr(settings_db, "_initialized", False, raising=False)
     settings_db.init_db(force=True)

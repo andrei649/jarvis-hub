@@ -164,11 +164,16 @@ class _FakeReviewer:
 
 
 def _orch(turns=(), reviewer=None):
+    import weakref
+
     orch = Orchestrator.__new__(Orchestrator)
-    orch._native_root = TemporaryDirectory(prefix="refine-native-")
-    orch.checkpoints = CheckpointManager(str(Path(orch._native_root.name) / "checkpoints.db"))
-    orch.checkpoints.initialize()
-    orch.checkpoints.create_session_record("web-1")
+    native_root = TemporaryDirectory(prefix="refine-native-", ignore_cleanup_errors=True)
+    orch._native_root = native_root
+    checkpoints = CheckpointManager(str(Path(native_root.name) / "checkpoints.db"))
+    checkpoints.initialize()
+    checkpoints.create_session_record("web-1")
+    weakref.finalize(orch, checkpoints.close)
+    orch.checkpoints = checkpoints
     orch.memory = _Memory(list(turns))
     orch.reviewer = reviewer if reviewer is not None else _FakeReviewer()
     orch._session_id_default = "web-1"

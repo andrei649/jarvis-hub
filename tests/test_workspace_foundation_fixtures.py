@@ -135,7 +135,8 @@ async def test_failures_and_delays():
     assert timed_out.value.code == "model_timeout" and timed_out.value.status == 504
     started = asyncio.get_running_loop().time()
     assert (await FakeEngine("ok", delay=0.05).complete(system="", prompt="x", policy="p")).text == "ok"
-    assert asyncio.get_running_loop().time() - started >= 0.05
+    # Windows ProactorEventLoop.time() advances in 15.625ms ticks (3 ticks = 0.046875s for 0.05s sleep).
+    assert asyncio.get_running_loop().time() - started >= 0.04
 
 
 async def test_posture():

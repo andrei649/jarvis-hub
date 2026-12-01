@@ -876,6 +876,7 @@ if __name__ == "__main__":
             cwd=str(self.work_dir), env={"PATH": os.defpath, "PYTHONIOENCODING": "utf-8"},
             start_new_session=os.name != "nt",
         )
+        self._bind_windows_job(proc)
         try:
             refusal = self._context_refusal(check_current)
             if refusal:
@@ -908,18 +909,119 @@ if __name__ == "__main__":
             await self._stop_host_context(proc)
             return SandboxResult(stderr="Execution context worker failed",
                                  refusal_reason="context_worker_failed")
+        finally:
+            self._release_windows_job(proc, terminate=False)
+
+    @staticmethod
+    def _win32_job_kernel():
+        import ctypes
+        import ctypes.wintypes as wt
+
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class BasicLimits(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wt.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wt.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wt.DWORD),
+                ("SchedulingClass", wt.DWORD),
+            ]
+
+        class IoCounters(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+            )]
+
+        class ExtendedLimits(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", BasicLimits),
+                ("IoInfo", IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        k.CreateJobObjectW.argtypes = (ctypes.c_void_p, wt.LPCWSTR)
+        k.CreateJobObjectW.restype = wt.HANDLE
+        k.SetInformationJobObject.argtypes = (wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD)
+        k.SetInformationJobObject.restype = wt.BOOL
+        k.OpenProcess.argtypes = (wt.DWORD, wt.BOOL, wt.DWORD)
+        k.OpenProcess.restype = wt.HANDLE
+        k.AssignProcessToJobObject.argtypes = (wt.HANDLE, wt.HANDLE)
+        k.AssignProcessToJobObject.restype = wt.BOOL
+        k.TerminateJobObject.argtypes = (wt.HANDLE, wt.UINT)
+        k.TerminateJobObject.restype = wt.BOOL
+        k.CloseHandle.argtypes = (wt.HANDLE,)
+        k.CloseHandle.restype = wt.BOOL
+        return ctypes, k, ExtendedLimits
+
+    @classmethod
+    def _bind_windows_job(cls, proc) -> None:
+        if os.name != "nt" or not getattr(proc, "pid", None):
+            return
+        with contextlib.suppress(Exception):
+            ctypes, k, ExtendedLimits = cls._win32_job_kernel()
+            job = k.CreateJobObjectW(None, None)
+            if not job:
+                return
+            info = ExtendedLimits()
+            # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000) | JOB_OBJECT_LIMIT_BREAKAWAY_OK (0x0800)
+            info.BasicLimitInformation.LimitFlags = 0x2800
+            if not k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                k.CloseHandle(job)
+                return
+            hproc = k.OpenProcess(0x0101, False, int(proc.pid))  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+            if not hproc:
+                k.CloseHandle(job)
+                return
+            try:
+                assigned = bool(k.AssignProcessToJobObject(job, hproc))
+            finally:
+                k.CloseHandle(hproc)
+            if not assigned:
+                k.CloseHandle(job)
+                return
+            proc._nerva_win_job = job
+
+    @classmethod
+    def _release_windows_job(cls, proc, *, terminate: bool) -> bool:
+        job = getattr(proc, "_nerva_win_job", None)
+        if not job:
+            return False
+        proc._nerva_win_job = None
+        killed = False
+        with contextlib.suppress(Exception):
+            _, k, _ = cls._win32_job_kernel()
+            if terminate:
+                killed = bool(k.TerminateJobObject(job, 1))
+            k.CloseHandle(job)
+        return killed
 
     @staticmethod
     async def _stop_host_context(proc) -> None:
         """Test-only host worker and its selected-interpreter descendant form one group."""
-        if os.name == "nt" and getattr(proc, "pid", None):
+        killed_by_job = Sandbox._release_windows_job(proc, terminate=True)
+        if os.name == "nt" and not killed_by_job and getattr(proc, "pid", None):
             with contextlib.suppress(OSError):
                 killer = await asyncio.create_subprocess_exec(
                     "taskkill", "/PID", str(proc.pid), "/T", "/F",
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.DEVNULL)
-                await asyncio.wait_for(killer.wait(), 5)
-        elif getattr(proc, "pid", None):
+                try:
+                    await asyncio.wait_for(killer.wait(), 5)
+                finally:
+                    k_tr = getattr(killer, "_transport", None)
+                    if k_tr is not None:
+                        with contextlib.suppress(Exception):
+                            k_tr.close()
+        elif os.name != "nt" and getattr(proc, "pid", None):
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
         with contextlib.suppress(ProcessLookupError):
@@ -930,6 +1032,7 @@ if __name__ == "__main__":
         if transport is not None:
             with contextlib.suppress(Exception):
                 transport.close()
+        await asyncio.sleep(0)
 
     def _docker_writable_mount_args(self, paths: list[str | Path] | None) -> list[str]:
         args: list[str] = []
@@ -971,6 +1074,7 @@ if __name__ == "__main__":
                 env=prepare_python_child_env(os.environ),
                 start_new_session=os.name != "nt",
             )
+            self._bind_windows_job(proc)
             try:
                 out_text, err_text = await asyncio.wait_for(
                     self._read_output_capped(proc, sinks), timeout=self.timeout
@@ -993,6 +1097,8 @@ if __name__ == "__main__":
             except asyncio.CancelledError:
                 await self._stop_host_context(proc)
                 raise
+            finally:
+                self._release_windows_job(proc, terminate=False)
         except Exception as e:
             duration = time.monotonic() - start
             return SandboxResult(stderr=str(e), exit_code=-1, duration=duration)
@@ -1013,6 +1119,7 @@ if __name__ == "__main__":
                 env=prepare_python_child_env(os.environ),
                 start_new_session=os.name != "nt",
             )
+            self._bind_windows_job(proc)
             try:
                 out_text, err_text = await asyncio.wait_for(
                     self._read_output_capped(proc, sinks), timeout=self.timeout
@@ -1034,5 +1141,7 @@ if __name__ == "__main__":
             except asyncio.CancelledError:
                 await self._stop_host_context(proc)
                 raise
+            finally:
+                self._release_windows_job(proc, terminate=False)
         except Exception as e:
             return SandboxResult(stderr=str(e), exit_code=-1, duration=time.monotonic() - start)
