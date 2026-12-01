@@ -160,7 +160,9 @@ RULES = [
     ("/api/reflection", "autonomy"),
     ("/api/schedule/parse", "autonomy"),
     ("/api/transcripts", "autonomy"),
-    # build (workflows / skills / sandbox / grammar / creative pipeline)
+    # build (workflows / skills / sandbox / grammar / creative pipeline / visual workshop)
+    ("/api/workshop/", "build"),
+    ("/api/workshop", "build"),
     ("/api/creative/", "build"),  # P4 Creative pack — the Build surface (asset pipeline, modes2)
     ("/api/workflows", "build"),
     ("/api/skills", "build"),

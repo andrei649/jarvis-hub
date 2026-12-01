@@ -74,7 +74,7 @@ describe('the §3.3 placement table', () => {
       cockpit: 'home', chat: 'home', glance: 'home',
       work: 'work', timeline: 'work', projects: 'work', jobs: 'work', autonomy: 'work',
       agents: 'agents', finance: 'agents', health: 'agents', knowledge: 'agents', family: 'agents',
-      memory: 'memory', artifacts: 'memory', trust: 'trust', build: 'build',
+      memory: 'memory', artifacts: 'memory', trust: 'trust', build: 'build', workshop: 'build',
       interop: 'connect', comms: 'connect', observe: 'observe', admin: 'settings',
     });
   });

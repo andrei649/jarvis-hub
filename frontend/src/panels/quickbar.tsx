@@ -27,6 +27,8 @@
    tests/test_hud_v2_parity.py:_has_caller matches comment text as a caller. */
 import React, { useState } from 'react';
 import { apiPost } from '../api/client';
+import { HUD_MODES_SET } from '../hud-modes';
+import { navigateHud } from '../hud-routing';
 import { useApi, arr, mono, note, Card, State, Row, Tag, inpS } from '../panel-kit';
 import { LABEL } from '../theme/type';
 
@@ -161,6 +163,28 @@ export function QuickbarPanel() {
             <Note c="var(--ink-2)">
               The agent is a <b>guess</b> — routing is decided when you actually send it.
             </Note>
+          )}
+          {plan.kind === 'navigate' && HUD_MODES_SET.has(String(plan.mode || plan.tab || '')) && (
+            <Row>
+              <button
+                type="button"
+                className="tool-btn"
+                onClick={() => navigateHud(`/v2/${String(plan.mode || plan.tab)}`)}
+              >
+                open view
+              </button>
+            </Row>
+          )}
+          {(plan.kind === 'query' || plan.kind === 'summon') && (
+            <Row>
+              <button
+                type="button"
+                className="tool-btn"
+                onClick={() => navigateHud('/v2/workshop')}
+              >
+                open in workshop
+              </button>
+            </Row>
           )}
         </>
       )}

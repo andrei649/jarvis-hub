@@ -14960,6 +14960,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/backup/checkpoints/{checkpoint_id}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Backup Checkpoint Diff
+         * @description Read-only diff preview of one file/git checkpoint for the HUD inspector (H011).
+         */
+        get: operations["backup_checkpoint_diff_api_admin_backup_checkpoints__checkpoint_id__diff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/export": {
         parameters: {
             query?: never;
@@ -16085,6 +16105,132 @@ export interface paths {
         post?: never;
         /** Channel Secret Delete */
         delete: operations["channel_secret_delete_api_admin_channels__channel_id__secret__name__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Workshop List Boards */
+        get: operations["workshop_list_boards_api_workshop_boards_get"];
+        put?: never;
+        /** Workshop Create Board */
+        post: operations["workshop_create_board_api_workshop_boards_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards/{board_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Workshop Get Board */
+        get: operations["workshop_get_board_api_workshop_boards__board_id__get"];
+        /** Workshop Update Board */
+        put: operations["workshop_update_board_api_workshop_boards__board_id__put"];
+        post?: never;
+        /** Workshop Delete Board */
+        delete: operations["workshop_delete_board_api_workshop_boards__board_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards/{board_id}/cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Workshop Create Card */
+        post: operations["workshop_create_card_api_workshop_boards__board_id__cards_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards/{board_id}/cards/{card_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Workshop Update Card */
+        put: operations["workshop_update_card_api_workshop_boards__board_id__cards__card_id__put"];
+        post?: never;
+        /** Workshop Delete Card */
+        delete: operations["workshop_delete_card_api_workshop_boards__board_id__cards__card_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards/{board_id}/cards/{card_id}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Workshop Diff Card */
+        get: operations["workshop_diff_card_api_workshop_boards__board_id__cards__card_id__diff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards/{board_id}/cards/{card_id}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Workshop Mutate Comment */
+        post: operations["workshop_mutate_comment_api_workshop_boards__board_id__cards__card_id__comments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards/{board_id}/refine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Workshop Refine Board
+         * @description Compile Context Lens + Style Preset + Margin Comments and co-create/refine a card.
+         */
+        post: operations["workshop_refine_board_api_workshop_boards__board_id__refine_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -17605,6 +17751,23 @@ export interface components {
             /** Thumbnail Png */
             thumbnail_png?: string | null;
         };
+        /** BoardLinkModel */
+        BoardLinkModel: {
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /** From Card Id */
+            from_card_id: string;
+            /** To Card Id */
+            to_card_id: string;
+            /**
+             * Label
+             * @default relates
+             */
+            label: string;
+        };
         /** BoardNotePreviewBody */
         BoardNotePreviewBody: {
             /** References */
@@ -18114,6 +18277,26 @@ export interface components {
             /** Body */
             body: string;
         };
+        /** CommentMutationBody */
+        CommentMutationBody: {
+            /**
+             * Anchor
+             * @default general
+             */
+            anchor: string;
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+            /** Resolve Comment Id */
+            resolve_comment_id?: string | null;
+            /**
+             * Resolved
+             * @default true
+             */
+            resolved: boolean;
+        };
         /** ComposerPrepareBody */
         ComposerPrepareBody: {
             /** Prompt */
@@ -18197,6 +18380,22 @@ export interface components {
             /** Items */
             items: components["schemas"]["ContextRef"][];
         };
+        /** ContextRefModel */
+        ContextRefModel: {
+            /**
+             * Kind
+             * @default vault
+             * @enum {string}
+             */
+            kind: "vault" | "file" | "skill" | "session";
+            /** Ref */
+            ref: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+        };
         /** ContinueSessionRequest */
         ContinueSessionRequest: {
             /** Source Session Id */
@@ -18206,28 +18405,6 @@ export interface components {
              * Format: uuid
              */
             request_id: string;
-        };
-        /** CreateBoardBody */
-        CreateBoardBody: {
-            /** Slug */
-            slug: string;
-            /** Name */
-            name?: string | null;
-            /** Description */
-            description?: string | null;
-            /** Icon */
-            icon?: string | null;
-            /** Color */
-            color?: string | null;
-            /** Default Workdir */
-            default_workdir?: string | null;
-            /** Project Id */
-            project_id?: string | null;
-            /**
-             * Switch
-             * @default false
-             */
-            switch: boolean;
         };
         /** CreateBody */
         CreateBody: {
@@ -18248,6 +18425,45 @@ export interface components {
              * @default false
              */
             grant_destination: boolean;
+        };
+        /** CreateCardBody */
+        CreateCardBody: {
+            /** Title */
+            title: string;
+            /**
+             * Kind
+             * @default markdown
+             * @enum {string}
+             */
+            kind: "diagram" | "data" | "markdown" | "code" | "checklist" | "note";
+            /**
+             * Content
+             * @default
+             */
+            content: string;
+            /**
+             * Col Span
+             * @default 1
+             * @enum {integer}
+             */
+            col_span: 1 | 2;
+            /**
+             * Pinned
+             * @default false
+             */
+            pinned: boolean;
+            /**
+             * Summary
+             * @default Initial version
+             */
+            summary: string;
+            /** Link From Card Id */
+            link_from_card_id?: string | null;
+            /**
+             * Link Label
+             * @default derives
+             */
+            link_label: string;
         };
         /** CreateMandateBody */
         CreateMandateBody: {
@@ -20053,6 +20269,32 @@ export interface components {
             /** Reason */
             reason?: string | null;
         };
+        /** RefineBoardBody */
+        RefineBoardBody: {
+            /** Instruction */
+            instruction: string;
+            /** Card Id */
+            card_id?: string | null;
+            /**
+             * New Card Title
+             * @default
+             */
+            new_card_title: string;
+            /** Target Kind */
+            target_kind?: ("diagram" | "data" | "markdown" | "code" | "checklist" | "note") | null;
+            /** Link From Card Id */
+            link_from_card_id?: string | null;
+            /**
+             * Agent
+             * @default jarvis
+             */
+            agent: string;
+            /**
+             * Resolve Comments
+             * @default true
+             */
+            resolve_comments: boolean;
+        };
         /** RegisterControllerBody */
         RegisterControllerBody: {
             /**
@@ -21109,6 +21351,46 @@ export interface components {
              */
             dirty_policy: string;
         };
+        /** UpdateBoardBody */
+        UpdateBoardBody: {
+            /** Title */
+            title?: string | null;
+            /** Goal */
+            goal?: string | null;
+            /** Instructions */
+            instructions?: string | null;
+            /** Style Preset */
+            style_preset?: ("architect" | "visual" | "concise" | "audit" | "custom") | null;
+            /** Context Refs */
+            context_refs?: components["schemas"]["ContextRefModel"][] | null;
+            /** Links */
+            links?: components["schemas"]["BoardLinkModel"][] | null;
+        };
+        /** UpdateCardBody */
+        UpdateCardBody: {
+            /** Title */
+            title?: string | null;
+            /** Kind */
+            kind?: ("diagram" | "data" | "markdown" | "code" | "checklist" | "note") | null;
+            /** Content */
+            content?: string | null;
+            /** Col Span */
+            col_span?: (1 | 2) | null;
+            /** Pinned */
+            pinned?: boolean | null;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /** Rollback To Version */
+            rollback_to_version?: number | null;
+            /**
+             * Resolve Open Comments
+             * @default false
+             */
+            resolve_open_comments: boolean;
+        };
         /** UpdateRollbackBody */
         UpdateRollbackBody: {
             /** Restore Data */
@@ -21537,6 +21819,28 @@ export interface components {
              */
             content: string;
         };
+        /** CreateBoardBody */
+        agents__core__kanban__dashboard_api__CreateBoardBody: {
+            /** Slug */
+            slug: string;
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Icon */
+            icon?: string | null;
+            /** Color */
+            color?: string | null;
+            /** Default Workdir */
+            default_workdir?: string | null;
+            /** Project Id */
+            project_id?: string | null;
+            /**
+             * Switch
+             * @default false
+             */
+            switch: boolean;
+        };
         /** BriefBody */
         agents__core__routers__creative__BriefBody: {
             /**
@@ -21579,6 +21883,29 @@ export interface components {
         agents__core__routers__provider_selection__ClearBody: {
             /** Expected Revision */
             expected_revision: number;
+        };
+        /** CreateBoardBody */
+        agents__core__routers__workshop_studio__CreateBoardBody: {
+            /** Title */
+            title: string;
+            /**
+             * Goal
+             * @default
+             */
+            goal: string;
+            /**
+             * Instructions
+             * @default
+             */
+            instructions: string;
+            /**
+             * Style Preset
+             * @default architect
+             * @enum {string}
+             */
+            style_preset: "architect" | "visual" | "concise" | "audit" | "custom";
+            /** Context Refs */
+            context_refs?: components["schemas"]["ContextRefModel"][];
         };
     };
     responses: never;
@@ -32380,7 +32707,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateBoardBody"];
+                "application/json": components["schemas"]["agents__core__kanban__dashboard_api__CreateBoardBody"];
             };
         };
         responses: {
@@ -44524,6 +44851,39 @@ export interface operations {
             };
         };
     };
+    backup_checkpoint_diff_api_admin_backup_checkpoints__checkpoint_id__diff_get: {
+        parameters: {
+            query?: {
+                project?: string | null;
+            };
+            header?: never;
+            path: {
+                checkpoint_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     export_data_api_admin_export_post: {
         parameters: {
             query?: never;
@@ -46119,6 +46479,365 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workshop_list_boards_api_workshop_boards_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    workshop_create_board_api_workshop_boards_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agents__core__routers__workshop_studio__CreateBoardBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workshop_get_board_api_workshop_boards__board_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workshop_update_board_api_workshop_boards__board_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateBoardBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workshop_delete_board_api_workshop_boards__board_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workshop_create_card_api_workshop_boards__board_id__cards_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCardBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workshop_update_card_api_workshop_boards__board_id__cards__card_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+                card_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCardBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workshop_delete_card_api_workshop_boards__board_id__cards__card_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+                card_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workshop_diff_card_api_workshop_boards__board_id__cards__card_id__diff_get: {
+        parameters: {
+            query?: {
+                from_v?: number | null;
+                to_v?: number | null;
+            };
+            header?: never;
+            path: {
+                board_id: string;
+                card_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workshop_mutate_comment_api_workshop_boards__board_id__cards__card_id__comments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+                card_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommentMutationBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workshop_refine_board_api_workshop_boards__board_id__refine_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RefineBoardBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

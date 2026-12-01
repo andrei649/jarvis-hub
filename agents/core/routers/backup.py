@@ -301,6 +301,23 @@ async def backup_checkpoints(limit: int = Query(20, ge=1, le=500)):
     return nocache_json(result)
 
 
+@router.get("/api/admin/backup/checkpoints/{checkpoint_id}/diff", dependencies=[Depends(admin_guard)])
+async def backup_checkpoint_diff(checkpoint_id: str, project: str | None = Query(None, max_length=512)):
+    """Read-only diff preview of one file/git checkpoint for the HUD inspector (H011)."""
+    from agents.core.checkpoint_commands import diff_checkpoint
+
+    try:
+        result = await asyncio.to_thread(diff_checkpoint, checkpoint_id, project=project)
+    except ValueError:
+        return JSONResponse({"error": "invalid checkpoint identifier"}, status_code=400)
+    except Exception:
+        logger.warning("checkpoint diff unavailable", exc_info=True)
+        return JSONResponse({"error": "checkpoint diff unavailable"}, status_code=503)
+    if result.get("ok") is False and result.get("reason") in {"not_found", "unknown_checkpoint"}:
+        return JSONResponse(result, status_code=404)
+    return nocache_json(result)
+
+
 @router.post("/api/admin/export", dependencies=[Depends(admin_guard)])
 async def export_data(req: Request):
     """Write a portable JSON export of the user's content DBs (H23.9).

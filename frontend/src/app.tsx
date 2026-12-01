@@ -93,6 +93,7 @@ const WorkOverview = lazy(() => import('./pages/WorkOverview').then(m => ({ defa
 const Timeline = lazy(() => import('./pages/Timeline').then(m => ({ default: m.Timeline })));
 const TrustOverview = lazy(() => import('./pages/TrustOverview').then(m => ({ default: m.TrustOverview })));
 const ArtifactsPage = lazy(() => import('./pages/ArtifactsPage').then(m => ({ default: m.ArtifactsPage })));
+const WorkshopPage = lazy(() => import('./pages/WorkshopPage').then(m => ({ default: m.WorkshopPage })));
 const Glance = lazy(() => import('./pages/Glance').then(m => ({ default: m.Glance })));
 /** The Ledger frame moves between pages with hud-routing's own functions. */
 const FRAME_NAVIGATION: FrameNavigation = { navigate: navigateHud, closeOverlay: closeHudOverlay };
@@ -1355,6 +1356,7 @@ function ledgerModeBody(mode: string, t: any, ctx: LedgerModeContext): React.Rea
     // Saved replies: the Artifacts panel as a page; "Discuss in chat" stages the project and goes Home.
     case 'artifacts': return <ArtifactsPage lang={ctx.frameLang} demo={ctx.demo} refreshKey={ctx.artifactsRefresh}
       onInspectBlend={ctx.onInspectBlend} onDiscussProject={ctx.onDiscussProject} />;
+    case 'workshop': return <WorkshopPage lang={ctx.frameLang} demo={ctx.demo} />;
     case 'memory': return <MemoryMode t={t} demo={ctx.demo} />;
     // demo (§1.4) disables its mode control; lang words its looser-mode confirmation as the running head does
     case 'autonomy': return <AutonomyMode t={t} demo={ctx.demo} lang={ctx.frameLang} />;
@@ -1391,7 +1393,7 @@ interface LedgerPageProps {
 /* The Ledger frame's own pages: every section carries its own source label and its own refused,
    unknown and empty states, so the page is drawn whatever the V2 live keys say (no empty-state
    gate: Trust's MODE_LIVE_KEYS would hide its honest per-section states behind one). */
-const OWN_PAGES: ReadonlySet<string> = new Set(['work', 'timeline', 'trust', 'artifacts']);
+const OWN_PAGES: ReadonlySet<string> = new Set(['work', 'timeline', 'trust', 'artifacts', 'workshop']);
 
 /* The page body inside the Frame (PHASE_B_PLAN.md §2.1): pageForRoute decides. Its own component,
    so the attention readings are asked only where a page body is drawn (not in Glance or the

@@ -82,7 +82,7 @@ export async function apiPostBlenderPreview(file: File, signal: AbortSignal): Pr
 
 let _prompted = false;
 
-type ReadOptions = { admin?: boolean; cache?: RequestCache; redirect?: RequestRedirect };
+type ReadOptions = { admin?: boolean; cache?: RequestCache; redirect?: RequestRedirect; timeoutMs?: number };
 
 async function request(
   method: string,
@@ -93,13 +93,29 @@ async function request(
   // Awaited only when needed: on loopback the fetch still starts synchronously.
   if (needsOwnerSession(method)) await loadOwnerSession();
   const mergedHeaders: Record<string, string> = { ...buildHeaders(opts.admin, method), ...(opts.headers || {}) };
-  const init: RequestInit = { method, headers: mergedHeaders, signal: opts.signal, credentials: 'same-origin',
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  let signal = opts.signal;
+  if (opts.timeoutMs && opts.timeoutMs > 0) {
+    const ctrl = new AbortController();
+    if (opts.signal) {
+      if (opts.signal.aborted) ctrl.abort(opts.signal.reason);
+      else opts.signal.addEventListener('abort', () => ctrl.abort(opts.signal?.reason), { once: true });
+    }
+    timerId = setTimeout(() => ctrl.abort(new DOMException('Request timed out', 'TimeoutError')), opts.timeoutMs);
+    signal = ctrl.signal;
+  }
+  const init: RequestInit = { method, headers: mergedHeaders, signal, credentials: 'same-origin',
     cache: opts.cache, redirect: opts.redirect };
   if (body !== undefined) {
     (init.headers as Record<string, string>)['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
-  const res = await fetch(appUrl(path), init);
+  let res: Response;
+  try {
+    res = await fetch(appUrl(path), init);
+  } finally {
+    if (timerId !== undefined) clearTimeout(timerId);
+  }
   if (isNetworkedOrigin() && typeof window !== 'undefined') {
     // H509: a stale CSRF token (the session was re-opened in another tab) is re-read once.
     if (res.status === 403 && WRITES.has(method) && !opts._retried && csrfToken()) {
@@ -335,8 +351,11 @@ export async function apiPutBytes<T = unknown>(path: string, data: Blob, opts?: 
 }
 
 export async function apiPost<T = unknown>(path: string, body?: unknown,
-  opts?: { admin?: boolean; accept?: AcceptRefusal }): Promise<T> {
-  const res = await request('POST', path, body, opts?.admin === undefined ? undefined : { admin: opts.admin });
+  opts?: { admin?: boolean; accept?: AcceptRefusal; timeoutMs?: number }): Promise<T> {
+  const reqOpts = (opts?.admin !== undefined || opts?.timeoutMs !== undefined)
+    ? { admin: opts?.admin, timeoutMs: opts?.timeoutMs }
+    : undefined;
+  const res = await request('POST', path, body, reqOpts);
   if (!res.ok) {
     if (!opts?.accept) await failMutation('POST', path, res);
     let refusal: unknown;
@@ -382,7 +401,7 @@ export async function postStream(
   if (buf) flush(buf);
 }
 
-export async function apiPut<T = unknown>(path: string, body?: unknown, opts?: { admin?: boolean; conflictIsExpected?: boolean }): Promise<T> {
+export async function apiPut<T = unknown>(path: string, body?: unknown, opts?: { admin?: boolean; conflictIsExpected?: boolean; timeoutMs?: number }): Promise<T> {
   const res = await request('PUT', path, body, opts);
   if (res.status === 409 && opts?.conflictIsExpected) throw Object.assign(new Error('Revision changed'), {status:409});
   if (!res.ok) await failMutation('PUT', path, res);
@@ -391,12 +410,12 @@ export async function apiPut<T = unknown>(path: string, body?: unknown, opts?: {
 /* PATCH is the repo's first partial-update verb (DRA-53, `/api/notes/blocks/{id}`):
    a block edit sends only the fields that changed, and a PUT would imply the caller
    is replacing the whole block. Same failure accounting as the other mutators. */
-export async function apiPatch<T = unknown>(path: string, body?: unknown, opts?: { admin?: boolean }): Promise<T> {
+export async function apiPatch<T = unknown>(path: string, body?: unknown, opts?: { admin?: boolean; timeoutMs?: number }): Promise<T> {
   const res = await request('PATCH', path, body, opts);
   if (!res.ok) await failMutation('PATCH', path, res);
   return res.json() as Promise<T>;
 }
-export async function apiDelete<T = unknown>(path: string, opts?: { admin?: boolean }): Promise<T> {
+export async function apiDelete<T = unknown>(path: string, opts?: { admin?: boolean; timeoutMs?: number }): Promise<T> {
   const res = await request('DELETE', path, undefined, opts);
   if (!res.ok) await failMutation('DELETE', path, res);
   return res.json() as Promise<T>;
