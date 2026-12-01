@@ -33,7 +33,7 @@ _KINDS = {
     "file_read": "read", "skill_view": "read",
     "file_list": "search", "file_search": "search", "web_search": "search",
     "session_search": "search", "search_memory": "search", "skills_list": "search",
-    "file_write": "edit",
+    "file_write": "edit", "file_patch": "edit",
     "file_delete": "delete",
     "terminal_run": "execute", "execute_code": "execute", "browser_run": "execute",
     "desktop_run": "execute",

@@ -307,7 +307,7 @@ def test_the_completion_route(hub):
     client, _ = hub
     got = client.get("/api/context-refs", params={"prefix": "src/m"})
     assert got.status_code == 200
-    assert got.json() == {"ok": True, "types": ["file"], "items": [{"ref": "@file:src/main.py", "kind": "file"}]}
+    assert got.json() == {"ok": True, "types": ["file", "diff"], "items": [{"ref": "@file:src/main.py", "kind": "file"}]}
     assert "no-store" in got.headers["Cache-Control"]
 
 
@@ -379,7 +379,7 @@ async def test_the_expansion_runs_off_the_event_loop_in_the_routes(golden, monke
             assert '"type": "end"' in await _stream(message)
         assert len(observed) == 1 and observed[0][0] == message, path
         assert observed[0][1] != event_loop_thread, path
-    assert cr.REFERENCE_TYPES == ("file",)
+    assert cr.REFERENCE_TYPES == ("file", "diff")
 
 
 # ── review round: what the turn reads, and the edges of the parser and the reader ─

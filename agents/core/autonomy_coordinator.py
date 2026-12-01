@@ -63,6 +63,7 @@ _TRUSTED_TOOL_RPC_KINDS = frozenset({
     "toolrpc.desktop_run",
     "toolrpc.terminal_run",
     "toolrpc.file_write",
+    "toolrpc.file_patch",
     "toolrpc.file_delete",
     # H313 — speaking into a room presents through the kernel-mediated
     # media.present facade, only from the owner-accepted durable row.
@@ -866,7 +867,7 @@ class AutonomyCoordinator:
                         and queue.validate_mediated_execution(task, fingerprint))
                 except Exception:
                     return False
-            if persisted.kind in {'toolrpc.file_write', 'toolrpc.file_delete'} and queue.mediation_mode != 'off':
+            if persisted.kind in {'toolrpc.file_write', 'toolrpc.file_patch', 'toolrpc.file_delete'} and queue.mediation_mode != 'off':
                 worker = getattr(self._orch, 'autonomy', None)
                 if queue.mediation_mode != 'enforce' or getattr(worker, 'queue', None) is not queue:
                     return False
@@ -1584,7 +1585,7 @@ class AutonomyCoordinator:
             child_adapter = ChildToolAdapter(self.kanban_dispatcher())
             child = child_adapter.prepare(actor, name, args, labels)
             worker = getattr(self._orch, 'autonomy', None)
-            if name not in {'file_write', 'file_delete'} or not callable(getattr(worker, 'govern_enqueue', None)):
+            if name not in {'file_write', 'file_patch', 'file_delete'} or not callable(getattr(worker, 'govern_enqueue', None)):
                 raise ToolRPCValidationError('file_intake_unavailable')
             title = f"Tool '{name}' via RPC"
             notice = (labels or {}).get('notice')
@@ -2474,6 +2475,10 @@ class AutonomyCoordinator:
         # execution path: a gated tool only runs from the durable approved task.
         executor.register(
             "toolrpc.file_write",
+            self._approved_desktop_tool_rpc_execute,
+        )
+        executor.register(
+            "toolrpc.file_patch",
             self._approved_desktop_tool_rpc_execute,
         )
         executor.register(

@@ -742,6 +742,7 @@ table, the snapshot, or a tool named in these docs drifts from the registry.
 | `execute_code` | ungated | sensitive | implementation_specific | untrusted | static; other shape per host: `session_kernels` | `tool:execute_code` |
 | `file_delete` | gated | sensitive | implementation_specific | trusted | static | `tool:file_delete` |
 | `file_list` | ungated | read_only | none | trusted | static | `tool:file_list` |
+| `file_patch` | gated | sensitive | implementation_specific | trusted | static | `tool:file_patch` |
 | `file_read` | ungated | read_only | none | trusted | static | `tool:file_read` |
 | `file_search` | ungated | read_only | none | trusted | static | `tool:file_search` |
 | `file_write` | gated | sensitive | implementation_specific | trusted | static | `tool:file_write` |

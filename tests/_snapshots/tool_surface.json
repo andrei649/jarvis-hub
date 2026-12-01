@@ -653,6 +653,74 @@
       }
     },
     {
+      "name": "file_patch",
+      "gated": true,
+      "capability_id": "tool:file_patch",
+      "untrusted_output": false,
+      "live_overrides": false,
+      "risk": "sensitive",
+      "rollback": {
+        "mode": "implementation_specific",
+        "description": "Use the rollback declared by the selected tool.",
+        "automatic": false,
+        "handler_ref": null,
+        "limitations": "The action is not reversible when the tool declares no rollback."
+      },
+      "description": "Propose a targeted edit to one UTF-8 file inside the owner's file roots (old_text/new_text, a patches list of hunks, or V4A '*** Begin Patch' text); runs only after approval with preimage snapshot restore, fuzzy line-trimmed matching when exact whitespace drifted, unified diff output, and post-edit Python/JSON syntax checks. Instruction files (SOUL.md, AGENTS.md, ...) are classed like file_write.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "old_text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "new_text": {
+            "type": "string"
+          },
+          "replace_all": {
+            "type": "boolean"
+          },
+          "patch": {
+            "type": "string",
+            "minLength": 1
+          },
+          "patches": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "properties": {
+                "old_text": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "new_text": {
+                  "type": "string"
+                },
+                "replace_all": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "old_text",
+                "new_text"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "file_read",
       "gated": false,
       "capability_id": "tool:file_read",

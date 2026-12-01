@@ -101,7 +101,7 @@ def _server(tools, *, queue=None, kernel=None, trusted=True):
         execution_context_check=ctx_check,
     )
     names = register_file_tools(server, tools, enabled=True)
-    assert names == ["file_read", "file_list", "file_search", "file_write", "file_delete"]
+    assert names == ["file_read", "file_list", "file_search", "file_write", "file_patch", "file_delete"]
     return server, token
 
 
@@ -366,9 +366,9 @@ def test_specs_are_closed_schemas():
     for name, spec in FILE_TOOL_SPECS.items():
         assert spec["input_schema"]["additionalProperties"] is False, name
         assert spec["capability_id"] == f"tool:{name}"
-        assert spec["gated"] == (name in ("file_write", "file_delete"))
+        assert spec["gated"] == (name in ("file_write", "file_patch", "file_delete"))
         assert spec["trusted_execution"] == spec["gated"]
-    assert GATED_TOOL_KINDS == ("toolrpc.file_write", "toolrpc.file_delete")
+    assert GATED_TOOL_KINDS == ("toolrpc.file_write", "toolrpc.file_patch", "toolrpc.file_delete")
     with pytest.raises(ToolRPCValidationError) as info:
         FILE_TOOL_SPECS["file_write"]["preflight"]({"path": "x", "content": 3})
     assert info.value.reason == "bad_content"
@@ -382,9 +382,9 @@ def test_register_is_noop_when_flag_off(tools, monkeypatch):
     assert register_file_tools(server, tools) == []
     assert server.tools() == []
     monkeypatch.setenv("JARVIS_FILE_TOOLS", "1")
-    assert len(register_file_tools(server, tools)) == 5
+    assert len(register_file_tools(server, tools)) == 6
     assert [t["name"] for t in server.tools()] == [
-        "file_delete", "file_list", "file_read", "file_search", "file_write",
+        "file_delete", "file_list", "file_patch", "file_read", "file_search", "file_write",
     ]
 
 

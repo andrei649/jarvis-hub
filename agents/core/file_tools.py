@@ -782,6 +782,55 @@ class SnapshotStore:
             return None
         return data
 
+    def prune(
+        self,
+        *,
+        max_count: int = 500,
+        max_age_seconds: float | None = None,
+        protected_refs: Sequence[str] = (),
+        now: float | None = None,
+    ) -> dict[str, int]:
+        """H304 — prune old/excess snapshot records and unreferenced blobs."""
+        if not self._dir.is_dir():
+            return {"removed_records": 0, "removed_blobs": 0, "kept_records": 0}
+        ts_now = float(time.time() if now is None else now)
+        protected = {str(r) for r in protected_refs if _is_ref(r)}
+        records: list[tuple[float, str, Path, str]] = []
+        for entry in sorted(self._dir.glob("*.json")):
+            ref = entry.stem
+            snap = self.load(ref)
+            if snap is None:
+                continue
+            records.append((snap.created_at, ref, entry, snap.blob_sha))
+        records.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        keep_cap = max(0, int(max_count))
+        kept_shas: set[str] = set()
+        removed_records = 0
+        kept_records = 0
+        for idx, (created_at, ref, record_path, blob_sha) in enumerate(records):
+            expired = max_age_seconds is not None and (ts_now - created_at) > float(max_age_seconds)
+            over_cap = idx >= keep_cap
+            if ref not in protected and (expired or over_cap):
+                with contextlib.suppress(OSError):
+                    record_path.unlink()
+                    removed_records += 1
+                continue
+            kept_records += 1
+            kept_shas.add(blob_sha)
+        removed_blobs = 0
+        blobs_dir = self._dir / "blobs"
+        if blobs_dir.is_dir():
+            for blob_file in sorted(blobs_dir.iterdir()):
+                if blob_file.is_file() and blob_file.name not in kept_shas:
+                    with contextlib.suppress(OSError):
+                        blob_file.unlink()
+                        removed_blobs += 1
+        return {
+            "removed_records": removed_records,
+            "removed_blobs": removed_blobs,
+            "kept_records": kept_records,
+        }
+
 
 def _atomic_write(target: Path, data: bytes, *, mode: int | None = None) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -807,6 +856,160 @@ def _atomic_write(target: Path, data: bytes, *, mode: int | None = None) -> None
 
 
 # ── the tools ────────────────────────────────────────────────────────────────
+
+def _parse_v4a_hunks(patch_text: str) -> list[dict[str, Any]]:
+    """H304: parse V4A ``*** Begin Patch`` / ``@@`` hunks into ``{old_text, new_text}`` pairs."""
+    lines = patch_text.splitlines()
+    hunks: list[dict[str, Any]] = []
+    cur_old: list[str] = []
+    cur_new: list[str] = []
+    in_hunk = False
+
+    def _flush() -> None:
+        if cur_old or cur_new:
+            hunks.append({"old_text": "\n".join(cur_old), "new_text": "\n".join(cur_new)})
+            cur_old.clear()
+            cur_new.clear()
+
+    for raw in lines:
+        if raw.startswith(("*** Begin Patch", "*** End Patch", "*** Update File:", "*** Add File:")):
+            _flush()
+            in_hunk = True
+            continue
+        if raw.startswith("@@"):
+            _flush()
+            in_hunk = True
+            continue
+        if not in_hunk:
+            continue
+        if raw.startswith("-"):
+            cur_old.append(raw[1:])
+        elif raw.startswith("+"):
+            cur_new.append(raw[1:])
+        elif raw.startswith(" "):
+            cur_old.append(raw[1:])
+            cur_new.append(raw[1:])
+        elif raw == "":
+            cur_old.append("")
+            cur_new.append("")
+    _flush()
+    if not hunks:
+        raise ValueError("invalid_v4a_patch")
+    return hunks
+
+
+def _fuzzy_line_replace(text: str, old_text: str, new_text: str) -> tuple[str, int] | None:
+    """Line-trimmed fuzzy fallback when exact ``old_text`` differs only in trailing/leading indent."""
+    src_lines = text.splitlines(keepends=True)
+    needle_lines = [ln.strip() for ln in old_text.splitlines()]
+    if not needle_lines or not any(needle_lines):
+        return None
+    n = len(needle_lines)
+    matches: list[int] = []
+    for i in range(len(src_lines) - n + 1):
+        if [src_lines[i + j].strip() for j in range(n)] == needle_lines:
+            matches.append(i)
+    if len(matches) != 1:
+        return None
+    idx = matches[0]
+    ending = "\r\n" if src_lines[idx].endswith("\r\n") else ("\n" if src_lines[idx].endswith("\n") else "")
+    rep_lines = new_text.splitlines()
+    rebuilt = [ln + (ending or "\n") for ln in rep_lines]
+    if rebuilt and not src_lines[idx + n - 1].endswith(("\n", "\r\n")) and not new_text.endswith("\n"):
+        rebuilt[-1] = rep_lines[-1]
+    updated = "".join(src_lines[:idx] + rebuilt + src_lines[idx + n :])
+    return updated, 1
+
+
+def _apply_patch_args(original: str, args: Mapping[str, Any]) -> tuple[str, int, bool]:
+    """Apply ``old_text``/``new_text``, ``patches`` list, or V4A ``patch`` to *original*."""
+    v4a = args.get("patch")
+    raw_patches = args.get("patches")
+    if isinstance(v4a, str) and v4a.strip():
+        hunks = _parse_v4a_hunks(v4a)
+    elif isinstance(raw_patches, list) and raw_patches:
+        hunks = list(raw_patches)
+    elif isinstance(args.get("old_text"), str) and isinstance(args.get("new_text"), str):
+        hunks = [{
+            "old_text": args["old_text"],
+            "new_text": args["new_text"],
+            "replace_all": bool(args.get("replace_all")),
+        }]
+    else:
+        raise ValueError("bad_patch")
+
+    current = original
+    total_replacements = 0
+    used_fuzzy = False
+    for hunk in hunks:
+        if not isinstance(hunk, Mapping):
+            raise ValueError("bad_patch")
+        old_t = hunk.get("old_text")
+        new_t = hunk.get("new_text")
+        rep_all = hunk.get("replace_all") is True
+        if not isinstance(old_t, str) or not old_t or not isinstance(new_t, str):
+            raise ValueError("bad_patch")
+        count = current.count(old_t)
+        if count == 1 or (count > 1 and rep_all):
+            current = current.replace(old_t, new_t) if rep_all else current.replace(old_t, new_t, 1)
+            total_replacements += count if rep_all else 1
+            continue
+        if count > 1 and not rep_all:
+            raise ValueError("ambiguous_patch")
+        fuzzy = _fuzzy_line_replace(current, old_t, new_t)
+        if fuzzy is None:
+            raise ValueError("patch_not_found")
+        current, added = fuzzy
+        total_replacements += added
+        used_fuzzy = True
+    return current, total_replacements, used_fuzzy
+
+
+def _unified_diff_preview(label: str, before: str, after: str, *, max_chars: int = 4000) -> str:
+    import difflib
+
+    diff_lines = list(
+        difflib.unified_diff(
+            before.splitlines(keepends=True),
+            after.splitlines(keepends=True),
+            fromfile=f"a/{label}",
+            tofile=f"b/{label}",
+            n=3,
+        )
+    )
+    rendered = "".join(diff_lines)
+    if len(rendered) > max_chars:
+        return rendered[:max_chars] + "\n... [diff truncated]"
+    return rendered
+
+
+def _post_edit_syntax_check(target: Path, content: str) -> dict[str, Any]:
+    """H304: lightweight deterministic syntax check on Python and JSON edits."""
+    suffix = target.suffix.lower()
+    if suffix == ".py":
+        import ast
+
+        try:
+            ast.parse(content, filename=target.name)
+            return {"syntax_checked": True, "syntax_ok": True}
+        except SyntaxError as exc:
+            return {
+                "syntax_checked": True,
+                "syntax_ok": False,
+                "syntax_error": f"line {exc.lineno}: {exc.msg}",
+            }
+    if suffix == ".json":
+        try:
+            json.loads(content)
+            return {"syntax_checked": True, "syntax_ok": True}
+        except ValueError as exc:
+            return {
+                "syntax_checked": True,
+                "syntax_ok": False,
+                "syntax_error": str(exc)[:200],
+            }
+    return {"syntax_checked": False, "syntax_ok": True}
+
 
 def _bounded_int(value: object, default: int, *, minimum: int, maximum: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
@@ -1456,6 +1659,39 @@ class FileTools:
                 logger.warning("code guidance for a file write failed", exc_info=True)
         return result
 
+    async def patch_file(self, args: Mapping[str, Any], *, approved: bool = False) -> dict:
+        """H304 — targeted find-and-replace / V4A patch with unified diff & syntax check."""
+        try:
+            target = self.scope.resolve(args.get("path"))
+        except FileScopeError as exc:
+            return {"ok": False, "reason": exc.reason}
+        if not target.exists():
+            return {"ok": False, "reason": "not_found"}
+        if not target.is_file():
+            return {"ok": False, "reason": "not_a_file"}
+        try:
+            raw_bytes = await asyncio.to_thread(target.read_bytes)
+        except OSError as exc:
+            return {"ok": False, "reason": "io_error", "detail": exc.__class__.__name__}
+        if len(raw_bytes) > self.max_bytes:
+            return {"ok": False, "reason": "too_large"}
+        try:
+            original = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            return {"ok": False, "reason": "not_utf8"}
+        try:
+            updated, replacements, used_fuzzy = _apply_patch_args(original, args)
+        except ValueError as exc:
+            return {"ok": False, "reason": str(exc) or "bad_patch"}
+        result = await self.write_file({"path": str(target), "content": updated}, approved=approved)
+        if result.get("ok") is True:
+            result["op"] = "patch"
+            result["replacements"] = replacements
+            result["fuzzy_matched"] = used_fuzzy
+            result["diff"] = _unified_diff_preview(target.name, original, updated)
+            result.update(_post_edit_syntax_check(target, updated))
+        return result
+
     def _lsp_target(self, raw_path: object) -> tuple[Path, Path] | None:
         """``(target, scope root)`` when a language server could check this write; None (no
         cost, nothing started) when LSP is off or nothing serves the file's type.
@@ -1787,7 +2023,7 @@ class FileTools:
         shape = spec["preflight"]
 
         def _bound(args: dict) -> Mapping:
-            if name in ("file_write", "file_delete"):
+            if name in ("file_write", "file_patch", "file_delete"):
                 return self._preflight_mutation(name, shape, args)
             clean = dict(shape(args))
             path = clean.get("path")
@@ -3074,6 +3310,49 @@ def _preflight_write(args: dict) -> Mapping:
     return {"path": path, "content": content}
 
 
+def _preflight_patch(args: dict) -> Mapping:
+    path = _path_arg(args, required=True)
+    clean: dict[str, Any] = {"path": path}
+    v4a = args.get("patch")
+    patches = args.get("patches")
+    old_text = args.get("old_text")
+    new_text = args.get("new_text")
+    if isinstance(v4a, str) and v4a.strip():
+        try:
+            _parse_v4a_hunks(v4a)
+        except ValueError as exc:
+            raise ToolRPCValidationError(str(exc) or "bad_patch") from None
+        clean["patch"] = v4a
+        return clean
+    if isinstance(patches, list) and patches:
+        if len(patches) > 64:
+            raise ToolRPCValidationError("bad_patch")
+        out_hunks: list[dict[str, Any]] = []
+        for hunk in patches:
+            if not isinstance(hunk, Mapping):
+                raise ToolRPCValidationError("bad_patch")
+            ot, nt = hunk.get("old_text"), hunk.get("new_text")
+            if not isinstance(ot, str) or not ot or not isinstance(nt, str):
+                raise ToolRPCValidationError("bad_patch")
+            item: dict[str, Any] = {"old_text": ot, "new_text": nt}
+            if "replace_all" in hunk:
+                if not isinstance(hunk["replace_all"], bool):
+                    raise ToolRPCValidationError("bad_patch")
+                item["replace_all"] = hunk["replace_all"]
+            out_hunks.append(item)
+        clean["patches"] = out_hunks
+        return clean
+    if isinstance(old_text, str) and old_text and isinstance(new_text, str):
+        clean["old_text"] = old_text
+        clean["new_text"] = new_text
+        if "replace_all" in args:
+            if not isinstance(args["replace_all"], bool):
+                raise ToolRPCValidationError("bad_patch")
+            clean["replace_all"] = args["replace_all"]
+        return clean
+    raise ToolRPCValidationError("bad_patch")
+
+
 def _preflight_delete(args: dict) -> Mapping:
     return {"path": _path_arg(args, required=True)}
 
@@ -3208,6 +3487,47 @@ FILE_TOOL_SPECS: dict[str, dict[str, Any]] = {
         },
         "preflight": _preflight_write,
     },
+    "file_patch": {
+        "description": (
+            "Propose a targeted edit to one UTF-8 file inside the owner's file roots "
+            "(old_text/new_text, a patches list of hunks, or V4A '*** Begin Patch' text); "
+            "runs only after approval with preimage snapshot restore, fuzzy line-trimmed "
+            "matching when exact whitespace drifted, unified diff output, and post-edit "
+            "Python/JSON syntax checks. Instruction files (SOUL.md, AGENTS.md, ...) are "
+            "classed like file_write."
+        ),
+        "gated": True,
+        "trusted_execution": True,
+        "capability_id": "tool:file_patch",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": _PATH_SCHEMA,
+                "old_text": {"type": "string", "minLength": 1},
+                "new_text": {"type": "string"},
+                "replace_all": {"type": "boolean"},
+                "patch": {"type": "string", "minLength": 1},
+                "patches": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old_text": {"type": "string", "minLength": 1},
+                            "new_text": {"type": "string"},
+                            "replace_all": {"type": "boolean"},
+                        },
+                        "required": ["old_text", "new_text"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+        "preflight": _preflight_patch,
+    },
     "file_delete": {
         "description": (
             "Propose deleting one file inside the owner's file roots; runs only after "
@@ -3296,6 +3616,9 @@ def register_file_tools(
         # execute matched the call's H506 class against the approved card.
         return await _in_recorded_tree(args, lambda tools, call: tools.write_file(call, approved=True))
 
+    async def _patch(args: dict) -> dict:
+        return await _in_recorded_tree(args, lambda tools, call: tools.patch_file(call, approved=True))
+
     async def _delete(args: dict) -> dict:
         return await _in_recorded_tree(args, lambda tools, call: tools.delete_file(call, approved=True))
 
@@ -3322,10 +3645,10 @@ def register_file_tools(
 
     handlers = {
         "file_read": _read, "file_list": _list, "file_search": _search,
-        "file_write": _write, "file_delete": _delete,
+        "file_write": _write, "file_patch": _patch, "file_delete": _delete,
     }
     classifiers: dict[str, Callable[[dict], Mapping[str, Any] | None]] = {
-        "file_write": _classify, "file_delete": _classify,
+        "file_write": _classify, "file_patch": _classify, "file_delete": _classify,
     }
     registered: list[str] = []
     for name, spec in FILE_TOOL_SPECS.items():

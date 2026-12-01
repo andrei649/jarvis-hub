@@ -224,7 +224,7 @@ def test_spec_is_closed_ungated_and_literal_by_default():
 async def test_registered_ungated_and_runs_inline_through_tool_rpc(tools):
     server = ToolRPCServer()
     names = register_file_tools(server, tools, enabled=True)
-    assert names == ["file_read", "file_list", "file_search", "file_write", "file_delete"]
+    assert names == ["file_read", "file_list", "file_search", "file_write", "file_patch", "file_delete"]
     row = next(t for t in server.tools() if t["name"] == "file_search")
     assert row["gated"] is False and row["capability_id"] == "tool:file_search"
     out = await server.handle({"tool": "file_search", "args": {"pattern": "plan", "glob": "*.md"}})

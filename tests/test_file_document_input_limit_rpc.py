@@ -32,7 +32,7 @@ def registered(tmp_path):
                       max_bytes=16)
     server = ToolRPCServer()
     assert register_file_tools(server, tools, enabled=True) == [
-        "file_read", "file_list", "file_search", "file_write", "file_delete",
+        "file_read", "file_list", "file_search", "file_write", "file_patch", "file_delete",
     ]
     return root, server
 

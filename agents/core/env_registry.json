@@ -68,9 +68,9 @@
    "default": "",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Pinned container image digest used to evaluate acquired skills in an isolated sandbox.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_ACTION_KERNEL": {
    "aliases": [
@@ -133,9 +133,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Allow owner sign-in cookies over plain HTTP on non-loopback development setups.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_ANALYTICS_MAX_EVENTS": {
    "aliases": [
@@ -146,9 +146,9 @@
    "default": 200000,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Maximum number of analytics telemetry events retained in the local ring buffer.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_APP_ROOT": {
    "aliases": [
@@ -159,9 +159,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Application checkout or bundle root directory when launched from outside the repo.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_AUDIT_KEY": {
    "aliases": [
@@ -341,9 +341,9 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Maximum number of quick backup archives retained before automatic rotation.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_BINARY_ARTIFACTS": {
    "aliases": [
@@ -354,9 +354,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Enable serving and storing binary artifact blobs alongside text session artifacts.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_BROWSER_ALLOWED_DOMAINS": {
    "aliases": [
@@ -367,9 +367,9 @@
    "default": "",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Comma-separated domain allowlist for the governed Playwright browser operator.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_BROWSER_ALLOW_PRIVATE_URLS": {
    "aliases": [
@@ -393,9 +393,9 @@
    "default": true,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Permit loopback HTTP URLs for the remote browser broker during local testing.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_BUDGET_MAX_DEPTH": {
    "aliases": [
@@ -406,9 +406,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Maximum sub-agent recursion depth allowed within a single governed turn.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_BUDGET_MAX_TOKENS": {
    "aliases": [
@@ -419,9 +419,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Maximum total LLM tokens a single turn or autonomous run may spend.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_BUDGET_MAX_WALL_SECONDS": {
    "aliases": [
@@ -432,9 +432,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Maximum wall-clock duration in seconds allowed for one turn's budget.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_CALL_CONFIG": {
    "aliases": [
@@ -445,9 +445,9 @@
    "default": {},
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "JSON configuration mapping outbound voice-call providers (Twilio/Telnyx) and caller IDs.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_CALL_LIVE": {
    "aliases": [
@@ -484,9 +484,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Maximum missed inbound channel messages replayed after a reconnect.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_CHANNEL_BACKFILL_WINDOW_S": {
    "aliases": [
@@ -497,9 +497,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Time window in seconds within which missed channel messages qualify for backfill.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_CHANNEL_LATE_DELIVERY_S": {
    "aliases": [
@@ -510,9 +510,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Maximum age in seconds before an inbound channel message is treated as stale.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_CHANNEL_OPEN": {
    "aliases": [
@@ -549,9 +549,9 @@
    "default": 0,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Global outbound channel message cap per minute (0 or unset disables the cap).",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_CHANNEL_SEND_RATES": {
    "aliases": [
@@ -562,9 +562,9 @@
    "default": {},
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Per-channel outbound message rate map (for example telegram:20).",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_CHAT_HISTORY": {
    "aliases": [
@@ -575,9 +575,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Enable persistent multi-turn chat session history on disk.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_COMFYUI_CHECKPOINT": {
    "aliases": [
@@ -588,9 +588,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Default local ComfyUI diffusion checkpoint filename.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_COMFYUI_CHECKPOINTS": {
    "aliases": [
@@ -601,9 +601,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Comma-separated list of allowed ComfyUI checkpoints.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_COMFYUI_URL": {
    "aliases": [
@@ -614,9 +614,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Base URL of the local ComfyUI server for offline image generation.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_COMPANY_MODE": {
    "aliases": [
@@ -640,9 +640,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Marks that the hub is running inside a container environment.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_CORS_ORIGINS": {
    "aliases": [
@@ -666,9 +666,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Override Content-Security-Policy header directives served on HUD responses.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_DEEP_MODEL": {
    "aliases": [
@@ -692,9 +692,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Enable host desktop automation primitives behind the governed desktop allowlist.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_DESKTOP_ISOLATED": {
    "aliases": [
@@ -705,9 +705,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Run desktop operator actions inside an isolated display/VM session.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_DEVICE_ID": {
    "aliases": [
@@ -718,9 +718,9 @@
    "default": "",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Stable identifier for this Nerva node in multi-device sync and mesh views.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_DEVICE_LABEL": {
    "aliases": [
@@ -731,9 +731,9 @@
    "default": "",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Human-readable display name for this Nerva device.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_DISABLE_CSP": {
    "aliases": [
@@ -744,9 +744,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Disable Content-Security-Policy headers (development debugging only).",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_DRIVE_AI_DEST": {
    "aliases": [
@@ -754,7 +754,7 @@
    ],
    "namespace": "hub",
    "type": "path",
-   "default": null,
+   "default": "",
    "default_varies": false,
    "section": "Personal Drive import (PRIVATE personalization — rclone)",
    "purpose": "override local dest (default: memory_logs/drive_ai)",
@@ -767,7 +767,7 @@
    ],
    "namespace": "hub",
    "type": "text",
-   "default": null,
+   "default": "",
    "default_varies": false,
    "section": "Personal Drive import (PRIVATE personalization — rclone)",
    "purpose": "extra rclone flags, space-separated",
@@ -793,7 +793,7 @@
    ],
    "namespace": "hub",
    "type": "text",
-   "default": null,
+   "default": "copy",
    "default_varies": false,
    "section": "Personal Drive import (PRIVATE personalization — rclone)",
    "purpose": "copy (non-destructive) | sync (mirror)",
@@ -806,7 +806,7 @@
    ],
    "namespace": "hub",
    "type": "text",
-   "default": null,
+   "default": "",
    "default_varies": false,
    "section": "Personal Drive import (PRIVATE personalization — rclone)",
    "purpose": "Fast-import an owner-configured Google Drive folder (e.g. the root \"AI\" folder) into a GITIGNORED local dir, then ingest it into memory (local-docs indexer).",
@@ -835,9 +835,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Enable end-to-end encrypted device synchronization.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_E2E_SYNC_DIR": {
    "aliases": [
@@ -848,9 +848,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Local staging directory for encrypted device-sync manifests and blobs.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_E2E_SYNC_KEY": {
    "aliases": [
@@ -861,9 +861,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Symmetric encryption key protecting E2E device-sync payloads.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_ENV": {
    "aliases": [
@@ -874,9 +874,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Deployment environment name (development, staging, production).",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_ENVIRONMENT_HINT": {
    "aliases": [
@@ -887,9 +887,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Short host environment hint surfaced to operator diagnostics.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_EVAL_LIVE": {
    "aliases": [
@@ -952,9 +952,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Directory or SQLite path storing offline evaluation benchmark runs.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_EXEC_TEMP_DIR": {
    "aliases": [
@@ -965,9 +965,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Scratch directory used for bounded code-execution sandboxes.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_FAULT_INJECT": {
    "aliases": [
@@ -991,9 +991,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Comma-separated root directories exposed to the owner's HUD /v2 file browser.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_FILE_BROWSER_MAX_BYTES": {
    "aliases": [
@@ -1004,9 +1004,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Maximum file size in bytes readable or previewable in the HUD file browser.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_FILE_MAX_BYTES": {
    "aliases": [
@@ -1056,9 +1056,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Optional narrower root directories confining file_write, file_patch, and file_delete while keeping JARVIS_FILE_ROOTS readable.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_FORGET_ARCHIVE_DIR": {
    "aliases": [
@@ -1108,9 +1108,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Shared authentication secret for the Hermes runtime RPC bridge.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_HERMES_BRIDGE_URL": {
    "aliases": [
@@ -1121,9 +1121,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Endpoint URL of an external Hermes runtime bridge.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_HERMES_ENABLED": {
    "aliases": [
@@ -1147,9 +1147,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Expected generation token binding active Hermes runtime leases.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_HOME": {
    "aliases": [
@@ -1173,9 +1173,9 @@
    "default": true,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Enable owner-approved lifecycle event hooks (tool.before, turn.after, etc.).",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_HOOKS_MAX_TIMEOUT_S": {
    "aliases": [
@@ -1186,9 +1186,9 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Upper bound in seconds for any owner-defined hook execution.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_HOST": {
    "aliases": [
@@ -1212,9 +1212,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Stable host identifier bound into runtime and checkpoint provenance records.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_HUD": {
    "aliases": [
@@ -1225,9 +1225,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Select HUD shell generation ('v2' default Ledger HUD, or legacy 'v1').",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_INBOUND_BATCH_MAX_MS": {
    "aliases": [
@@ -1238,9 +1238,9 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Maximum coalescing delay in milliseconds for rapid inbound channel bursts.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_INBOUND_BATCH_MS": {
    "aliases": [
@@ -1251,9 +1251,9 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Debounce window in milliseconds for batching consecutive inbound messages.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_KEEP_AWAKE": {
    "aliases": [
@@ -1290,9 +1290,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Commit SHA of the most recent green CI run reported on ops surfaces.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LLM_WARMUP": {
    "aliases": [
@@ -1303,9 +1303,9 @@
    "default": true,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Pre-warm the configured local LLM backend during hub startup.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LMSTUDIO_CHAT_CONTROL": {
    "aliases": [
@@ -1342,9 +1342,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Base URL of the local LM Studio OpenAI-compatible inference server.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LOCAL_IMAGE_BACKENDS": {
    "aliases": [
@@ -1355,9 +1355,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Comma-separated enabled local image backends (comfyui, automatic1111, diffusers).",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LOCAL_IMAGE_DEFAULT_BACKEND": {
    "aliases": [
@@ -1368,9 +1368,9 @@
    "default": "comfyui",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Preferred local image generation backend when none is specified per call.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LOCAL_IMAGE_GENERATION": {
    "aliases": [
@@ -1381,9 +1381,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Enable local image generation tools and routes.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LOCAL_IMAGE_PROVIDERS": {
    "aliases": [
@@ -1394,9 +1394,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "JSON or comma-separated local image provider definitions.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LOG_BACKUPS": {
    "aliases": [
@@ -1407,9 +1407,9 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Number of rotated log files kept on disk.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LOG_FILE": {
    "aliases": [
@@ -1420,9 +1420,9 @@
    "default": "",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Filesystem path for the rotating structured hub log file.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LOG_LEVEL": {
    "aliases": [
@@ -1433,9 +1433,9 @@
    "default": "info",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Minimum Python logging level (DEBUG, INFO, WARNING, ERROR).",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LOG_MAX_MB": {
    "aliases": [
@@ -1446,9 +1446,9 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Maximum size in megabytes of the active log file before rotation.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LOG_REDACTION": {
    "aliases": [
@@ -1459,9 +1459,9 @@
    "default": true,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Secret and PII redaction mode applied to emitted log lines.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LSP": {
    "aliases": [
@@ -1472,9 +1472,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Enable Language Server Protocol post-edit diagnostics on governed file writes.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LSP_DISABLED": {
    "aliases": [
@@ -1485,9 +1485,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Comma-separated language server IDs explicitly disabled on this host.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LSP_IDLE_SECONDS": {
    "aliases": [
@@ -1498,9 +1498,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Idle timeout in seconds before a warm language server is stopped.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LSP_MEMORY_MB": {
    "aliases": [
@@ -1511,9 +1511,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Per-server RSS memory ceiling in megabytes for managed language servers.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LSP_REQUIRE_SANDBOX": {
    "aliases": [
@@ -1524,9 +1524,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Require OS sandbox isolation before spawning any language server.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LSP_TIMEOUT_SECONDS": {
    "aliases": [
@@ -1537,9 +1537,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Request timeout in seconds for language server diagnostics queries.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_LSP_TOOLS_DIR": {
    "aliases": [
@@ -1550,9 +1550,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Directory where managed language server binaries are installed.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MACHINE_ID": {
    "aliases": [
@@ -1563,9 +1563,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Host machine identity override used for hardware-bound leases.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MANAGED": {
    "aliases": [
@@ -1576,9 +1576,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Enable enterprise/administrator managed configuration enforcement.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MANAGED_DIR": {
    "aliases": [
@@ -1589,9 +1589,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Directory holding administrator-pinned .env and policy files.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MCP_AUTOCONNECT": {
    "aliases": [
@@ -1628,9 +1628,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Allow governed execution of mutating tools exposed by connected MCP servers.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MCP_ROUTE_TOOLS": {
    "aliases": [
@@ -1641,9 +1641,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Expose allowlisted Nerva HTTP routes as internal MCP tools.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MCP_SAMPLING_DAILY_TOKENS": {
    "aliases": [
@@ -1693,9 +1693,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Path to the indexed local media catalog database.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MEDIA_DELIVERY_DIRS": {
    "aliases": [
@@ -1706,9 +1706,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Allowed source directories for outbound channel media attachments.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MEDIA_DELIVERY_MAX_BYTES": {
    "aliases": [
@@ -1719,9 +1719,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Maximum byte size of a media attachment sent over a channel.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MEDIA_DIRECTOR": {
    "aliases": [
@@ -1732,9 +1732,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Enable the governed Media Director capability facade.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MEDIA_DRIVERS": {
    "aliases": [
@@ -1745,9 +1745,9 @@
    "default": "",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Configured playback drivers available to the Media Director.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MEDIA_PRESENCE_ROOM": {
    "aliases": [
@@ -1758,9 +1758,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Default room name targeted by presence-aware media playback.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MEDIA_ROOTS": {
    "aliases": [
@@ -1771,9 +1771,9 @@
    "default": "",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Comma-separated directories scanned for local audio and video libraries.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MEDIA_URL_ALLOWLIST": {
    "aliases": [
@@ -1784,9 +1784,9 @@
    "default": "",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Allowed remote origins for streaming media URLs.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MEMORY_DIR": {
    "aliases": [
@@ -1797,9 +1797,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Directory storing SQLite memory databases, logs, and FTS5 indexes.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_METRICS_ALLOW_ANY_HOST": {
    "aliases": [
@@ -1810,9 +1810,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Allow Prometheus /metrics scrapes with an unlisted Host header (off by default).",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MIC_MUTED": {
    "aliases": [
@@ -1823,9 +1823,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Hardware/software microphone mute posture flag enforced at voice ingress.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MODEL_INFO": {
    "aliases": [
@@ -1836,9 +1836,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "JSON override supplying context window and capability metadata for custom models.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MODEL_MANAGER": {
    "aliases": [
@@ -1849,9 +1849,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Enable dynamic local model loading, unloading, and VRAM LRU management.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_MODEL_PULL": {
    "aliases": [
@@ -1927,9 +1927,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Base URL of the local Ollama server (default http://127.0.0.1:11434).",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_ORACLE_WATCH": {
    "aliases": [
@@ -2057,9 +2057,9 @@
    "default": true,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Index repository documentation into the Nerva OS knowledge graph.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_OS_VAULT_EXCLUDE": {
    "aliases": [
@@ -2083,9 +2083,9 @@
    "default": "(computed)",
    "default_varies": true,
    "section": "",
-   "purpose": "",
+   "purpose": "Subfolder inside the Obsidian/Markdown vault receiving quick captures.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_OS_VAULT_INCLUDE": {
    "aliases": [
@@ -2148,9 +2148,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Master switch for opt-in passive clipboard/context capture into the Capture Inbox.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_PERMISSION_LEDGER": {
    "aliases": [
@@ -2174,9 +2174,9 @@
    "default": "chromium",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Browser engine used by Playwright ('chromium', 'firefox', or 'webkit').",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_PLAYWRIGHT_DOWNLOAD_DIR": {
    "aliases": [
@@ -2187,9 +2187,9 @@
    "default": "",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Directory confining files downloaded by the governed browser.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_PLAYWRIGHT_HEADLESS": {
    "aliases": [
@@ -2200,9 +2200,9 @@
    "default": true,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Run the Playwright browser operator in headless mode (default true).",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_PLAYWRIGHT_HOST": {
    "aliases": [
@@ -2226,9 +2226,9 @@
    "default": [],
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Comma-separated initial plugin permissions granted at startup.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_PLUGIN_LEAST_PRIVILEGE": {
    "aliases": [
@@ -2239,9 +2239,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Enforce per-agent plugin permission allowlists before plugin gather calls.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_PORT": {
    "aliases": [
@@ -2265,9 +2265,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Named configuration profile selecting an isolated data subdirectory.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_PROVENANCE": {
    "aliases": [
@@ -2278,9 +2278,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Record SHA-256 tamper-evident ingestion provenance across memory phases.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_PROVIDER_PLUGINS": {
    "aliases": [
@@ -2317,9 +2317,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Enable live integration reality-harness probes during verification runs.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_REQUIRE_REVIEWED_SKILLS": {
    "aliases": [
@@ -2369,9 +2369,9 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Seconds to wait for the runtime coordinator during backup restore.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_RESTORE_STAGE_TTL_HOURS": {
    "aliases": [
@@ -2382,9 +2382,9 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Hours before an unapplied staged backup restore directory expires.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_ROOM_AWARE_VOICE": {
    "aliases": [
@@ -2395,9 +2395,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Route spoken replies and wake-word turns to the active room satellite.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_ROOM_FENCING_SECRET": {
    "aliases": [
@@ -2408,9 +2408,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "HMAC secret authenticating cross-room peer messages.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_ROOM_PEERS": {
    "aliases": [
@@ -2421,9 +2421,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Configured LAN peer endpoints participating in shared rooms.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_ROOM_PEERS_ALLOW_HTTP": {
    "aliases": [
@@ -2434,9 +2434,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Allow plain HTTP transport to trusted LAN room peers.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_ROOT_PATH": {
    "aliases": [
@@ -2447,9 +2447,9 @@
    "default": "",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "ASGI root_path prefix when serving Nerva behind a subpath reverse proxy.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_RUNTIME_COORDINATOR": {
    "aliases": [
@@ -2473,9 +2473,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Heartbeat interval in seconds of the external runtime supervisor.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_RUNTIME_FAKE_LLM": {
    "aliases": [
@@ -2486,9 +2486,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Use deterministic offline stub replies inside runtime supervisor tests.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_RUNTIME_LOG": {
    "aliases": [
@@ -2499,9 +2499,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Path to the runtime coordinator's lifecycle log file.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_RUNTIME_RESPAWN_DELAY": {
    "aliases": [
@@ -2512,9 +2512,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Backoff delay in seconds before respawning an exited hub worker.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_RUNTIME_RESTORE_GRACE_SECONDS": {
    "aliases": [
@@ -2525,9 +2525,9 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Grace period in seconds given to in-flight requests before restore swap.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_RUNTIME_RESTORE_POLL": {
    "aliases": [
@@ -2538,9 +2538,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Polling interval in seconds while awaiting staged restore readiness.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_RUNTIME_STATE": {
    "aliases": [
@@ -2551,9 +2551,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Path to the runtime coordinator state JSON file.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_SAFE_MODE": {
    "aliases": [
@@ -2577,9 +2577,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "JSON object of custom regex patterns added to the SecretScanner.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_SECRET_KEY": {
    "aliases": [
@@ -2590,9 +2590,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Master symmetric key encrypting secrets at rest in the local vault.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_SELF_RESTART": {
    "aliases": [
@@ -2603,9 +2603,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Allow admin-approved hub self-restart operations.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_SESSION_BACKUP_KEEP": {
    "aliases": [
@@ -2616,9 +2616,9 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Number of automatic session backup snapshots retained per chat.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_SHUTDOWN_TIMEOUT": {
    "aliases": [
@@ -2629,9 +2629,9 @@
    "default": 10,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Maximum seconds to drain in-flight tasks during graceful shutdown.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_SKILL_ENVIRONMENTS": {
    "aliases": [
@@ -2642,9 +2642,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Allow isolated virtual environments per installed skill bundle.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_SKILL_HISTORY": {
    "aliases": [
@@ -2655,9 +2655,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Persist versioned skill edit history for rollback and audit.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_SKILL_SIGNING_KEY": {
    "aliases": [
@@ -2746,9 +2746,9 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Maximum character budget loaded from an agent's SOUL.md instruction file.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_STRICT_EGRESS": {
    "aliases": [
@@ -2798,9 +2798,9 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Whisper speech-to-text beam search width.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_STT_COMPUTE_TYPE": {
    "aliases": [
@@ -2811,9 +2811,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "CTranslate2/faster-whisper quantization compute type (int8, float16, float32).",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_SUBAGENT_SPAWN_LOG": {
    "aliases": [
@@ -2824,9 +2824,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Persist structured audit records of spawned sub-agent runs.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_SYSTEM_PROFILE": {
    "aliases": [
@@ -2837,9 +2837,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Active usage profile ('personal', 'developer', 'family', or 'enterprise').",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_TASK_MAX_SECONDS": {
    "aliases": [
@@ -2850,9 +2850,9 @@
    "default": 0.0,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Hard wall-clock timeout in seconds for a single queued autonomy task.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_TASK_MEDIATION": {
    "aliases": [
@@ -2863,9 +2863,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Persistence mode ('off', 'shadow', 'hold', 'enforce') for Ultron task mediation receipts.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_TERMINAL_CHECKPOINTS": {
    "aliases": [
@@ -2876,9 +2876,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Capture H011 file checkpoints around governed local terminal commands.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_TERMINAL_LOCAL_HOST": {
    "aliases": [
@@ -2941,9 +2941,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Test-suite isolation flag disabling background network pollers and timers.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_TLS_INSECURE_TARGETS": {
    "aliases": [
@@ -2993,9 +2993,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Single trusted reverse-proxy IP allowed to supply X-Forwarded-For headers.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_TZ": {
    "aliases": [
@@ -3006,9 +3006,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "IANA timezone name used for schedules, digests, and prompt timestamps.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_UNIFIED_ACTION_API": {
    "aliases": [
@@ -3149,9 +3149,9 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "GPU VRAM headroom in megabytes kept free when scheduling local models.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_VRAM_TOTAL_MB": {
    "aliases": [
@@ -3162,9 +3162,9 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Override detected total GPU VRAM in megabytes for model fit planning.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_WASM_PYTHON": {
    "aliases": [
@@ -3175,9 +3175,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Run untrusted Python code snippets inside the WASM guest sandbox.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_WEB_BACKEND": {
    "aliases": [
@@ -3188,9 +3188,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Preferred web search provider ('searxng', 'tavily', 'brave', 'ddg').",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_WEB_BLOCKED_DOMAINS": {
    "aliases": [
@@ -3201,9 +3201,9 @@
    "default": "",
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Comma-separated domains excluded from web search and page extraction.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_WEB_PROVIDER_TIER": {
    "aliases": [
@@ -3214,9 +3214,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Allowed cost/privacy tier for web search backends ('local', 'free', 'paid').",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_WEB_RESCUE": {
    "aliases": [
@@ -3227,9 +3227,9 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Fallback web extraction rescue mode when primary reader parsing fails.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_WORKFLOW_PERSIST": {
    "aliases": [
@@ -3240,9 +3240,9 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "",
+   "purpose": "Persist workflow run history and durable pending-run queues on disk.",
    "required_when": "",
-   "doc": ""
+   "doc": "scripts/gen_env_registry.py"
   },
   "NERVA_WRITEBACK_LIVE": {
    "aliases": [

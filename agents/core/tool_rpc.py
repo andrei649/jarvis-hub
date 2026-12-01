@@ -1265,7 +1265,7 @@ class ToolRPCServer:
             from .turn_outcome import file_execution_scope
 
             origin = None
-            if name in {'file_write', 'file_delete'} and callable(self._file_origin_lookup):
+            if name in {'file_write', 'file_patch', 'file_delete'} and callable(self._file_origin_lookup):
                 try:
                     origin = self._file_origin_lookup(task)
                 except Exception:
@@ -1306,7 +1306,7 @@ class ToolRPCServer:
                 failed["detail"] = self._scrub(detail)
             return failed
         self._record("toolrpc.execute", name, agent=effective_actor)
-        if name in {"file_write", "file_delete"} and isinstance(result, Mapping):
+        if name in {"file_write", "file_patch", "file_delete"} and isinstance(result, Mapping):
             # G5 — an applied edit makes the project's verification evidence stale.
             from .verify.evidence import mark_edited
 

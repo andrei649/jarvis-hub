@@ -99,7 +99,7 @@ class ChildToolAdapter:
             if worker is None or queue is None or not self._permit_current(task, worker, queue):
                 raise ValueError("independent child permit required")
             intent = task.payload["kanban_child"]
-            if type(intent) is not dict or intent.get("tool") not in {"file_write", "file_delete", "terminal_run"}:
+            if type(intent) is not dict or intent.get("tool") not in {"file_write", "file_patch", "file_delete", "terminal_run"}:
                 raise ValueError("invalid child tool intent")
             context = KanbanContext(self.controller.home, task.agent, board=intent["board"],
                                     task_id=intent["task_id"], run_id=intent["run_id"],

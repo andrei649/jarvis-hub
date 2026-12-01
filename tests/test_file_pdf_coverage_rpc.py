@@ -41,7 +41,7 @@ def registered(tmp_path):
                       max_bytes=64)
     server = ToolRPCServer()
     assert register_file_tools(server, tools, enabled=True) == [
-        "file_read", "file_list", "file_search", "file_write", "file_delete",
+        "file_read", "file_list", "file_search", "file_write", "file_patch", "file_delete",
     ]
     assert server.declares_untrusted_output("file_read") is False
     return SimpleNamespace(root=root, path=path, server=server, calls=[])

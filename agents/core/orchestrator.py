@@ -5480,15 +5480,14 @@ class Orchestrator:
         return "\n\n".join(parts)
 
     def _build_agent_prompt(self, agent, text: str, context: dict) -> str:
-        build_prompt = getattr(agent, "build_prompt", None)
-        if callable(build_prompt):
-            return build_prompt(text, self._prompt_context(agent, context))
-        name = getattr(agent, "name", "agent")
-        return f"User said: {text}\nRespond as {name}."
+        from .prompt_builder import PromptBuilder
+
+        return PromptBuilder.build_agent_prompt(self, agent, text, context)
 
     def _prompt_context(self, agent, context: dict) -> dict:
         """The per-agent prompt context (:meth:`_skills_prompt_context`), with this turn's
         ``/<bundle>`` load (H026) ahead of the session's carried skills in ``skills_loaded``."""
+
         # Called on the class: a caller may hand in a bare stand-in for the orchestrator.
         merged = Orchestrator._skills_prompt_context(self, agent, context)
         loaded = Orchestrator._bundle_prompt_block(self, agent)
@@ -5501,102 +5500,16 @@ class Orchestrator:
         return merged
 
     def _skills_prompt_context(self, agent, context: dict) -> dict:
-        """The per-agent prompt context: the intent context plus the skills the model may name.
+        """The per-agent prompt context: the intent context plus the skills the model may name."""
+        from .prompt_builder import PromptBuilder
 
-        Hermes absorption 0.2. ``Agent.build_prompt`` has rendered ``context["skills"]`` since
-        the beginning and nothing set it. The intent context is shared by every agent in the
-        turn and recorded in the cognition trace, so it is copied, never mutated.
-        """
-        merged = dict(context or {})
-        if "skills" in merged or not self.get_setting("llm.skills_in_prompt", True):
-            return merged
-        loader = getattr(self, "skills", None)
-        catalog = getattr(loader, "prompt_catalog", None)
-        if not callable(catalog):
-            return merged
-        from .skills import visibility as skill_visibility
-
-        agent_id = getattr(agent, "id", None)
-        # H328: the catalog shows a skill by the tools this turn is offered.
-        runtime = getattr(self, "agent_tool_runtime", None)
-        probe = getattr(runtime, "offered_names", None)
-        try:
-            offer = frozenset(probe(agent_id)) if callable(probe) else None
-        except Exception:
-            offer = None                                   # unknown: the tool gates stand aside
-        token = skill_visibility.bind_offer(offer)
-        index = ""
-        try:
-            rows = catalog(agent_id)
-            # H326: the category-grouped name-and-description index, cached by the loader.
-            build_index = getattr(loader, "prompt_index", None)
-            if callable(build_index):
-                try:
-                    index = build_index(agent_id)
-                except Exception:
-                    logger.warning("skills index for the prompt failed; the flat rows stand", exc_info=True)
-                    index = ""
-        except Exception:
-            logger.warning("skills catalog for the prompt failed closed", exc_info=True)
-            return merged
-        finally:
-            skill_visibility.reset_offer(token)
-        if rows:
-            merged["skills"] = rows
-        if isinstance(index, str) and index:
-            merged["skills_index"] = index
-        # H326: the skills this session's agent loaded in its last turns, still current under
-        # today's template variables, within a share of the model's window. Never into an
-        # inbound non-owner turn on the shared session (H315: what it keeps is the owner's).
-        try:
-            from .context_compressor import window_for
-            from .skills.template_vars import SETTING as TEMPLATE_VARS_SETTING
-            from .skills.tools import LEDGER, carry_budget, guest_on_shared_session
-
-            if guest_on_shared_session(self.on_shared_session(), current_action_origin(), current_principal()):
-                carried = ""
-            else:
-                try:
-                    window = window_for(self._agent_default_model(str(agent_id or ""), agent))
-                except Exception:
-                    window = None                          # unknown: the carry's own cap
-                carried = LEDGER.carry_block(
-                    str(self.session_id or ""), str(agent_id or ""), loader,
-                    template_vars=self.get_setting(TEMPLATE_VARS_SETTING, {}),
-                    max_bytes=carry_budget(window))
-        except Exception:
-            logger.warning("loaded-skills carry failed; none carried", exc_info=True)
-            carried = ""
-        if carried:
-            merged["skills_loaded"] = carried
-        return merged
+        return PromptBuilder.skills_prompt_context(self, agent, context)
 
     def _bundle_prompt_block(self, agent) -> str:
-        """H026 — the owner's ``/<bundle>`` load of this turn as ``agent`` reads it, or ""
-        (no load bound). It does not depend on ``llm.skills_in_prompt``: that setting is
-        about the catalog every turn pays for, and a load is the owner asking for these
-        skills now. Sized to the agent's model window like the carry."""
-        if skill_bundles.current_load() is None:
-            return ""
-        agent_id = str(getattr(agent, "id", "") or "")
-        try:
-            from .context_compressor import window_for
-            from .skills.template_vars import SETTING as TEMPLATE_VARS_SETTING
+        """H026 — the owner's ``/<bundle>`` load of this turn as ``agent`` reads it, or ""."""
+        from .prompt_builder import PromptBuilder
 
-            try:
-                window = window_for(self._agent_default_model(agent_id, agent))
-            except Exception:
-                window = None                          # unknown: the load's own cap
-            return skill_bundles.turn_block(
-                getattr(self, "skills", None), agent_id, session=str(self.session_id or ""),
-                template_vars=self.get_setting(TEMPLATE_VARS_SETTING, {}),
-                max_bytes=skill_bundles.load_budget(window),
-                environment_registry=getattr(self, "code_environment", None),
-                principal_tag=current_principal(),
-                current_loader=lambda: getattr(self, "skills", None))
-        except Exception:
-            logger.warning("skill bundle load failed; none loaded", exc_info=True)
-            return ""
+        return PromptBuilder.bundle_prompt_block(self, agent)
 
     def _agent_default_model(self, agent_id: str, agent) -> str:
         default_model = getattr(agent, "default_model", None)
