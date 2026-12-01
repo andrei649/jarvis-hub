@@ -849,7 +849,7 @@ def _xml_bytes(root) -> bytes:
 
 def _edit_package(data: bytes, kind: str) -> dict[str, bytes]:
     if type(data) is not bytes or not data.startswith(b"PK\x03\x04") or len(data) > _MAX_EDIT_INPUT:
-        raise ValueError("Supply a bounded DOCX or XLSX file")
+        raise ValueError("Supply a bounded DOCX, XLSX, or PPTX file")
     try:
         with tempfile.TemporaryDirectory(prefix="nerva-office-edit-") as temporary:
             root = Path(temporary)
@@ -861,7 +861,9 @@ def _edit_package(data: bytes, kind: str) -> dict[str, bytes]:
     if ("[Content_Types].xml" not in parts or "_rels/.rels" not in parts
             or (kind == "docx" and "word/document.xml" not in parts)
             or (kind == "xlsx" and ("xl/workbook.xml" not in parts
-                                    or "xl/_rels/workbook.xml.rels" not in parts))):
+                                    or "xl/_rels/workbook.xml.rels" not in parts))
+            or (kind == "pptx" and ("ppt/presentation.xml" not in parts
+                                    or "ppt/_rels/presentation.xml.rels" not in parts))):
         raise ValueError("Office package is missing required parts")
     types = None
     for name, content in parts.items():
@@ -913,10 +915,20 @@ def _edit_package(data: bytes, kind: str) -> dict[str, bytes]:
                ("macroenabled", "activex", "oleobject", "vbaproject")):
             raise ValueError("Office active content cannot be edited safely")
     declared = {part.get("PartName"): part.get("ContentType") for part in overrides}
-    main = ("/word/document.xml" if kind == "docx" else "/xl/workbook.xml")
-    expected = ("application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
-                if kind == "docx" else
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml")
+    main = (
+        "/word/document.xml"
+        if kind == "docx"
+        else "/ppt/presentation.xml"
+        if kind == "pptx"
+        else "/xl/workbook.xml"
+    )
+    expected = (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+        if kind == "docx"
+        else "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+        if kind == "pptx"
+        else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+    )
     if declared.get(main) != expected or sum(part.get("PartName") == main for part in overrides) != 1:
         raise ValueError("Office package declares the wrong document type")
     return parts
@@ -1048,25 +1060,117 @@ def _replace_xlsx(parts: dict[str, bytes], target: str, replacement: str,
     parts[name] = _xml_bytes(root)
 
 
+def _slide_parts(parts: dict[str, bytes], slide_selector: str | None) -> list[str]:
+    presentation = _edit_xml(parts["ppt/presentation.xml"])
+    rels = _edit_xml(parts["ppt/_rels/presentation.xml.rels"])
+    rel_map = {
+        rel.get("Id"): rel.get("Target", "")
+        for rel in rels.iter(f"{{{_PACKAGE_REL_NS}}}Relationship")
+        if rel.get("Type") == f"{_OFFICE_REL_NS}/slide"
+    }
+    ordered: list[str] = []
+    for sld_id in presentation.iter(f"{{{_PPT_NS}}}sldId"):
+        rid = sld_id.get(f"{{{_OFFICE_REL_NS}}}id")
+        raw_target = rel_map.get(rid, "")
+        if raw_target.startswith("/ppt/"):
+            name = raw_target[1:]
+        elif raw_target and not raw_target.startswith("/") and ".." not in raw_target.split("/"):
+            name = "ppt/" + raw_target
+        else:
+            raise ValueError("Presentation slide has no safe slide part")
+        if name not in parts or not name.startswith("ppt/slides/"):
+            raise ValueError("Presentation slide has no safe slide part")
+        ordered.append(name)
+    if not ordered:
+        raise ValueError("Presentation has no editable slides")
+    if slide_selector is None:
+        return ordered
+    label = slide_selector.strip()
+    match = re.match(r"^(?:slide\s+)?(\d+)(?:\s*[:—\-].*)?$", label, re.IGNORECASE)
+    if match is None:
+        raise ValueError("Select an existing slide (for example, 'Slide 1')")
+    idx_num = int(match.group(1))
+    if not (1 <= idx_num <= len(ordered)):
+        raise ValueError("Select an existing slide")
+    return [ordered[idx_num - 1]]
+
+
+def _replace_pptx(parts: dict[str, bytes], target: str, replacement: str,
+                  slide: str | None) -> None:
+    candidate_parts = _slide_parts(parts, slide)
+    paragraph_tag = f"{{{_DRAWING_NS}}}p"
+    text_tag = f"{{{_DRAWING_NS}}}t"
+    hit = None
+    for part_name in candidate_parts:
+        root = _edit_xml(parts[part_name])
+        for paragraph in root.iter(paragraph_tag):
+            nodes = list(paragraph.iter(text_tag))
+            joined = "".join(node.text or "" for node in nodes)
+            at = joined.find(target)
+            if at >= 0:
+                if hit is not None or joined.find(target, at + 1) >= 0:
+                    raise ValueError("Select a unique text match in one slide paragraph")
+                hit = (part_name, root, paragraph, nodes, at)
+    if hit is None:
+        raise ValueError("Select a unique text match in one slide paragraph")
+    part_name, root, paragraph, nodes, at = hit
+    allowed_para_children = {
+        f"{{{_DRAWING_NS}}}pPr",
+        f"{{{_DRAWING_NS}}}endParaRPr",
+        f"{{{_DRAWING_NS}}}r",
+    }
+    for child in paragraph:
+        if child.tag in (f"{{{_DRAWING_NS}}}pPr", f"{{{_DRAWING_NS}}}endParaRPr"):
+            continue
+        if child.tag not in allowed_para_children or any(
+            node.tag not in (f"{{{_DRAWING_NS}}}rPr", text_tag) for node in child
+        ):
+            raise ValueError("Selected slide paragraph contains non-text content")
+    stop = at + len(target)
+    cursor = 0
+    inserted = False
+    for node in nodes:
+        text = node.text or ""
+        end = cursor + len(text)
+        if end > at and cursor < stop:
+            left = text[:max(0, at - cursor)]
+            right = text[max(0, stop - cursor):]
+            node.text = left + (replacement if not inserted else "") + right
+            inserted = True
+            if node.text and (node.text[0].isspace() or node.text[-1].isspace()):
+                node.set(_XML_SPACE, "preserve")
+        cursor = end
+    parts[part_name] = _xml_bytes(root)
+
+
 def edit_office(data: bytes, kind: str, target: str, replacement: str,
                 sheet: str | None = None) -> bytes:
-    """Edit one exact DOCX paragraph match or one XLSX cell in a bounded OOXML package."""
-    if kind not in ("docx", "xlsx"):
-        raise ValueError("Choose docx or xlsx")
+    """Edit one exact DOCX/PPTX paragraph match or one XLSX cell in a bounded OOXML package."""
+    if kind not in ("docx", "xlsx", "pptx"):
+        raise ValueError("Choose docx, xlsx, or pptx")
     if (not isinstance(replacement, str) or not _valid_xml(replacement)
-            or (kind == "docx" and (len(replacement) > 65_536
-                                   or any(char in replacement for char in "\t\n\r")))
+            or (kind in ("docx", "pptx") and (len(replacement) > 65_536
+                                              or any(char in replacement for char in "\t\n\r")))
             or (kind == "xlsx" and (len(replacement) > 32_767
-                                   or len(replacement.encode("utf-16-le")) > 65_534))):
+                                    or len(replacement.encode("utf-16-le")) > 65_534))):
         raise ValueError("Replacement text is invalid or too long")
     if kind == "docx" and (not isinstance(target, str) or not target or len(target) > 8_192
                             or sheet is not None):
         raise ValueError("Select text in one document paragraph")
-    if kind == "xlsx" and sheet is not None and (not isinstance(sheet, str) or not sheet):
+    if kind == "pptx":
+        if not isinstance(target, str) or not target or len(target) > 8_192:
+            raise ValueError("Select text in one slide paragraph")
+        if sheet is not None and (not isinstance(sheet, str) or not sheet.strip() or len(sheet) > 200):
+            raise ValueError("Select an existing slide")
+    if kind == "xlsx" and sheet is not None and (
+        not isinstance(sheet, str) or not sheet or len(sheet) > 31
+    ):
         raise ValueError("Select one existing sheet by name")
     parts = _edit_package(data, kind)
     if kind == "docx":
         _replace_docx(parts, target, replacement)
+    elif kind == "pptx":
+        _replace_pptx(parts, target, replacement, sheet)
     else:
         _replace_xlsx(parts, target, replacement, sheet)
     return _write_edited_package(parts)

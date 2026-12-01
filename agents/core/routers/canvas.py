@@ -95,11 +95,11 @@ class PptxExport(BaseModel, extra="forbid"):
 
 
 class OfficeEdit(BaseModel, extra="forbid"):
-    kind: Literal["docx", "xlsx"]
+    kind: Literal["docx", "xlsx", "pptx"]
     source_base64: str = Field(min_length=4, max_length=_OFFICE_BASE64)
     target: str = Field(min_length=1, max_length=2048)
     replacement: str = Field(max_length=8192)
-    sheet: str | None = Field(default=None, min_length=1, max_length=31)
+    sheet: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 _EXPORT_BODY = TypeAdapter(Annotated[WordExport | ExcelExport | PptxExport, Field(discriminator="format")])
@@ -158,7 +158,7 @@ def _office_download(data: bytes, mime: str, filename: str) -> Response:
         "application/json": {"schema": OfficeEdit.model_json_schema()},
     }}},
     responses={200: {"content": {mime: {"schema": {"type": "string", "format": "binary"}}
-                                for mime in (WORD_MIME, EXCEL_MIME)}}},
+                                for mime in (WORD_MIME, EXCEL_MIME, PPTX_MIME)}}},
 )
 async def canvas_office_edit(request: Request):
     """Return an edited copy of a supplied Office file."""
@@ -180,7 +180,9 @@ async def canvas_office_edit(request: Request):
             return nocache_json({"error": "Supply a valid Office file, target and replacement"}, 422)
         if len(source) > _OFFICE_BYTES:
             return nocache_json({"error": "Office file exceeds 8 MiB"}, 413)
-        if (edit.kind == "xlsx") != (edit.sheet is not None):
+        if edit.kind == "xlsx" and (edit.sheet is None or len(edit.sheet) > 31):
+            return nocache_json({"error": "Select a worksheet for an Excel edit"}, 422)
+        if edit.kind == "docx" and edit.sheet is not None:
             return nocache_json({"error": "Select a worksheet for an Excel edit"}, 422)
         processing = asyncio.create_task(asyncio.to_thread(
             edit_office, source, edit.kind, edit.target, edit.replacement, edit.sheet))
@@ -193,7 +195,7 @@ async def canvas_office_edit(request: Request):
             return nocache_json({"error": "The Office editor is unavailable on this hub"}, 503)
         except ValueError:
             return nocache_json({"error": "Cannot edit that target. Choose unique text or an editable cell."}, 422)
-        mime = WORD_MIME if edit.kind == "docx" else EXCEL_MIME
+        mime = WORD_MIME if edit.kind == "docx" else PPTX_MIME if edit.kind == "pptx" else EXCEL_MIME
         return _office_download(data, mime, f"Nerva edited copy.{edit.kind}")
     finally:
         if processing is None:
