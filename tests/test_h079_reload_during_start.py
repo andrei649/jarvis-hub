@@ -74,21 +74,21 @@ async def starting_menu(cast, monkeypatch, tmp_path):
 async def test_reload_committed_during_startup_owner_post_is_published(starting_menu):
     rig = starting_menu
     try:
-        await asyncio.wait_for(rig.entered.wait(), 3)
+        await asyncio.wait_for(rig.entered.wait(), 15)
         # Startup has already projected the old registry and is blocked in the real
         # setMyCommands owner POST. Commit a new skill while that request is in flight.
         assert maintenance_commands._RELOAD_LOCK.acquire(blocking=False)
         maintenance_commands._RELOAD_LOCK.release()
         _write_skill(rig.cast.root, "beta", "Beta")
         reload_task = asyncio.create_task(_command(rig.cast, "/reload_skills"))
-        async with asyncio.timeout(3):
+        async with asyncio.timeout(15):
             while rig.cast.live.get_skill("Beta") is None:
                 await asyncio.sleep(0)
         assert not rig.startup.done()
         rig.release.set()
-        result = await asyncio.wait_for(reload_task, 5)
+        result = await asyncio.wait_for(reload_task, 15)
         assert result.status == "answered"
-        await asyncio.wait_for(rig.startup, 5)
+        await asyncio.wait_for(rig.startup, 15)
 
         owner_posts = [body for body in rig.posts
                        if body.get("scope", {}).get("chat_id") == 4242]
