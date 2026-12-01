@@ -44,10 +44,16 @@ class ProgressSnapshot:
     last: ProgressRecord | None
 
 
+_SAME_ATTRS = (
+    ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns")
+    if os.name == "nt"
+    else ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
+)
+
+
 def _same(before, after) -> bool:
     return before is not None and after is not None and all(
-        getattr(before, name) == getattr(after, name) for name in (
-        "st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns"))
+        getattr(before, name) == getattr(after, name) for name in _SAME_ATTRS)
 
 
 def _safe_type(value, *, directory: bool) -> bool:

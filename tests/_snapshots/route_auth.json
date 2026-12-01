@@ -616,6 +616,7 @@
   "POST /api/creative/plan": "user",
   "POST /api/creative/publish/checklist": "user",
   "POST /api/creative/publish/package": "user",
+  "POST /api/creative/subtitles": "user",
   "POST /api/curator/preview": "admin",
   "POST /api/curator/request": "admin",
   "POST /api/dashboard/today/entries": "admin",

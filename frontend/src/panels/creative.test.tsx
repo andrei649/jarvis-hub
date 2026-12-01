@@ -121,6 +121,45 @@ describe('CreativePanel — the planner never claims to have generated anything'
     )).toBeTruthy());
     expect(container.textContent).not.toContain('refused');
   });
+
+  it('exports deterministic WebVTT cues via /api/creative/subtitles and rejects malformed cue lines locally', async () => {
+    const fn = routes({
+      '/api/market/watchlist/saved': SAVED([]),
+      '/api/creative/subtitles': {
+        body: {
+          format: 'vtt',
+          lang: 'ro',
+          cue_count: 1,
+          content: 'WEBVTT\n\n00:00:00.000 --> 00:00:02.500\nSalut Nerva\n',
+          sha256: 'deadbeef1234567890',
+        },
+      },
+    });
+    render(<CreativePanel />);
+
+    fireEvent.change(
+      screen.getByPlaceholderText(/timed cues — one per line/),
+      { target: { value: 'bad-line-without-pipe' } },
+    );
+    fireEvent.click(screen.getByText('subtitles'));
+    expect(screen.getByText(/not sent · line 1: expected "start-end \| text"/)).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText('subtitle format vtt'));
+    fireEvent.change(screen.getByPlaceholderText('lang (en)'), { target: { value: 'ro' } });
+    fireEvent.change(
+      screen.getByPlaceholderText(/timed cues — one per line/),
+      { target: { value: '0-2.5 | Salut Nerva' } },
+    );
+    fireEvent.click(screen.getByText('subtitles'));
+
+    await waitFor(() => expect(screen.getByText(/00:00:00\.000 --> 00:00:02\.500/)).toBeTruthy());
+    expect(bodyOf(fn, '/api/creative/subtitles')).toEqual({
+      format: 'vtt',
+      lang: 'ro',
+      cues: [{ start: 0, end: 2.5, text: 'Salut Nerva' }],
+    });
+    expect(screen.getByText('1 cue(s)')).toBeTruthy();
+  });
 });
 
 describe('CreativePanel — the market brief reads the body, not the status', () => {

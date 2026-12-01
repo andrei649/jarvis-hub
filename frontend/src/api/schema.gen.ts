@@ -2881,6 +2881,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/creative/subtitles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Creative Export Subtitles
+         * @description Export deterministic SubRip (.srt) or WebVTT (.vtt) subtitle text from timed cues.
+         */
+        post: operations["creative_export_subtitles_api_creative_subtitles_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/security-skills/frameworks": {
         parameters: {
             query?: never;
@@ -20668,6 +20688,40 @@ export interface components {
             /** Text */
             text: string;
         };
+        /** SubtitleCueBody */
+        SubtitleCueBody: {
+            /**
+             * Start
+             * @default 0
+             */
+            start: number;
+            /**
+             * End
+             * @default 0
+             */
+            end: number;
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+        };
+        /** SubtitleExportBody */
+        SubtitleExportBody: {
+            /**
+             * Format
+             * @default srt
+             * @enum {string}
+             */
+            format: "srt" | "vtt";
+            /**
+             * Lang
+             * @default en
+             */
+            lang: string;
+            /** Cues */
+            cues?: components["schemas"]["SubtitleCueBody"][];
+        };
         /** SyncDeviceLabelBody */
         SyncDeviceLabelBody: {
             /** Label */
@@ -26301,6 +26355,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PublishBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    creative_export_subtitles_api_creative_subtitles_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleExportBody"];
             };
         };
         responses: {

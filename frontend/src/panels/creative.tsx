@@ -141,6 +141,13 @@ export function CreativePanel() {
   const [packsRan, setPacksRan] = useState(false);
   const [packsErr, setPacksErr] = useState('');
 
+  // ── 2b · subtitle export (deterministic .srt / .vtt from timed cues) ──
+  const [subFormat, setSubFormat] = useState<'srt' | 'vtt'>('srt');
+  const [subLang, setSubLang] = useState('en');
+  const [subLines, setSubLines] = useState('');
+  const [subOut, setSubOut] = useState<any>(null);
+  const [subErr, setSubErr] = useState('');
+
   // ── 3 · market brief ─────────────────────────────────────────────
   const saved = useApi('/api/market/watchlist/saved');
   const seeded = useRef(false);
@@ -226,6 +233,37 @@ export function CreativePanel() {
       { title: packTitle.trim(), targets: packTargets },
       (r: any) => { setPacks(arr(r, 'packs')); setPacksRan(true); setPacksErr(''); },
       (err: any) => { setPacks([]); setPacksRan(false); setPacksErr(why(err)); });
+  };
+
+  // ── subtitles ────────────────────────────────────────────────────
+  const runSubtitles = () => {
+    const rawLines = subLines.split('\n').map((s) => s.trim()).filter(Boolean);
+    if (rawLines.length > 2000) {
+      setSubOut(null);
+      setSubErr('not sent · cues cap is max_length=2000 (SubtitleExportBody, creative.py)');
+      return;
+    }
+    const cues: { start: number; end: number; text: string }[] = [];
+    for (let i = 0; i < rawLines.length; i += 1) {
+      const m = rawLines[i].match(/^(\S+)\s*-\s*(\S+)\s*\|\s*(.+)$/);
+      if (!m) {
+        setSubOut(null);
+        setSubErr(`not sent · line ${i + 1}: expected "start-end | text" (seconds, e.g. "0-2.5 | Hello")`);
+        return;
+      }
+      const start = Number(m[1]);
+      const end = Number(m[2]);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > 86400) {
+        setSubOut(null);
+        setSubErr(`not sent · line ${i + 1}: start/end must be finite seconds with 0 <= start < end <= 86400`);
+        return;
+      }
+      cues.push({ start, end, text: m[3] });
+    }
+    act('/api/creative/subtitles',
+      { format: subFormat, lang: subLang.trim() || 'en', cues },
+      (r: any) => { setSubOut(r); setSubErr(''); },
+      (err: any) => { setSubOut(null); setSubErr(why(err)); });
   };
 
   // ── market ───────────────────────────────────────────────────────
@@ -452,6 +490,48 @@ export function CreativePanel() {
           filename title instead of the goal slug — and with no readme substitution: an
           unmodelled target answers an empty list here, where /plan quietly plans readme instead.
         </Note>
+
+        {/* ── subtitle export — deterministic .srt / .vtt over timed cues ── */}
+        <Head>SUBTITLES · <span style={IDENT}>POST /api/creative/subtitles</span></Head>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', padding: '5px 0' }}>
+          {(['srt', 'vtt'] as const).map((fmt) => (
+            <button
+              key={fmt}
+              className={'tool-btn' + (subFormat === fmt ? ' on' : '')}
+              aria-label={`subtitle format ${fmt}`}
+              aria-pressed={subFormat === fmt}
+              onClick={() => setSubFormat(fmt)}
+            >{fmt}</button>
+          ))}
+          <input
+            style={{ ...inpS, flex: '0 1 90px' }}
+            placeholder="lang (en)"
+            maxLength={12}
+            value={subLang}
+            onChange={(e) => setSubLang(e.target.value)}
+          />
+          <button className="tool-btn" onClick={runSubtitles}>subtitles</button>
+        </div>
+        <textarea
+          style={{ ...taS, minHeight: 48, fontSize: 'var(--n-fs-meta)' }}
+          placeholder="timed cues — one per line: start-end | text (e.g. 0-2.5 | Welcome to Nerva)"
+          value={subLines}
+          onChange={(e) => setSubLines(e.target.value)}
+        />
+        {subErr && <Amber>{subErr}</Amber>}
+        {subOut && (
+          <>
+            <Row>
+              <Tag c="var(--accent-light)">{String(subOut.format ?? subFormat)}</Tag>
+              <Tag>{String(subOut.lang ?? 'en')}</Tag>
+              <Tag>{Number(subOut.cue_count ?? 0)} cue(s)</Tag>
+              {subOut.sha256 ? <span style={{ ...mono, color: 'var(--ink-2)' }}>{String(subOut.sha256).slice(0, 12)}</span> : null}
+            </Row>
+            <pre style={{ ...mono, margin: '4px 0', padding: 6, background: 'var(--bg-2)', whiteSpace: 'pre-wrap' }}>
+              {String(subOut.content ?? '(empty subtitle track)')}
+            </pre>
+          </>
+        )}
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', paddingTop: 6 }}>
           <label style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', display: 'flex', gap: 4, alignItems: 'center' }}>
