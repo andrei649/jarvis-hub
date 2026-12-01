@@ -13,8 +13,14 @@ import type { WorkshopRef } from '../workshop-projects';
 import './pages.css';
 
 export const ARTIFACTS_STRINGS = defineStrings({
-  en: { demoNote: 'Demo sample: saved replies are not read in demo mode.' },
-  ro: { demoNote: 'Mostră demo: răspunsurile salvate nu sunt citite în modul demo.' },
+  en: {
+    demoNote: 'Demo sample: saved replies are not read in demo mode.',
+    openWorkshop: 'Open Visual Workshop',
+  },
+  ro: {
+    demoNote: 'Mostră demo: răspunsurile salvate nu sunt citite în modul demo.',
+    openWorkshop: 'Deschide Atelierul vizual',
+  },
 });
 
 export interface ArtifactsPageProps {
@@ -36,6 +42,11 @@ export function ArtifactsPage({ lang, demo, refreshKey, onInspectBlend, onDiscus
   }
   return (
     <div className="n-artifacts" data-page="artifacts">
+      <div style={{ marginBottom: 'var(--n-s-3)' }}>
+        <button type="button" className="n-btn" onClick={() => navigateHud('/v2/workshop')}>
+          {s.openWorkshop}
+        </button>
+      </div>
       <ArtifactsPanel refreshKey={refreshKey} lang={lang as string} exportAllowed={true} onInspectBlend={onInspectBlend}
         onDiscussProject={(project) => { onDiscussProject(project); navigateHud('/v2/cockpit'); }} />
     </div>

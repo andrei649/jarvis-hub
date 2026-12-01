@@ -1,5 +1,13 @@
 # Mobile ⇄ Browser parity ledger
 
+**Beyond-Chat Visual Workshop (`/v2/workshop`, 2026-12-01, mobile: frozen, 2026-11-25).**
+Desktop HUD Build → Visual Workshop (`/v2/workshop`) adds persistent spatial
+boards, Context Lens chips, Style Presets, pure-SVG flowchart and KPI chart
+lenses, side-by-side version diffs with rollback, inline margin review comments,
+and H011 checkpoint diff previews (`/api/workshop/*`,
+`GET /api/admin/backup/checkpoints/{checkpoint_id}/diff`). Native mobile
+workbench editing is deferred under the 2026-11-25 mobile freeze.
+
 **Mid-turn turn steering (2026-11-28, mobile: frozen).** Desktop HUD (`InputBar`
 **Steer** button), CLI (`nerva chat -i` `/steer`), and owner slash commands
 (`/steer`) can deliver mid-turn guidance to an active chat turn via

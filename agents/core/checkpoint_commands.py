@@ -131,6 +131,16 @@ def list_checkpoints(limit: int = 20) -> dict:
     return _query(Principal(channel="hud", admin=True), query)
 
 
+def diff_checkpoint(identifier: str, *, project: str | None = None) -> dict:
+    """Read-only checkpoint diff preview for the HUD Visual Workshop & Backup inspector (H011)."""
+    ident = str(identifier or "").strip()
+    if not ident or len(ident) > 256 or CheckpointSelection._identifier(ident) == (None, None):
+        raise ValueError("invalid checkpoint")
+    CheckpointInventory._arguments(project, 20)
+    query = {"action": "diff", "identifier": ident, "project": project, "limit": 20}
+    return _query(Principal(channel="hud", admin=True), query)
+
+
 def _notice(code: str, text: str) -> str:
     record_turn_notice(code, text)
     return text

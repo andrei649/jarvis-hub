@@ -2645,6 +2645,9 @@ app.include_router(_hooks_router)
 # through the integration-key store and never echoed; .env and managed pins win.
 app.include_router(_channel_config_router)
 
+from agents.core.routers.workshop_studio import router as _workshop_studio_router  # noqa: E402
+app.include_router(_workshop_studio_router)
+
 # Nerva Workspace — the B2B pilot app (docs/business/WORKSPACE_PILOT_SPEC.md). Every
 # /api/workspace route answers 404 workspace_disabled while NERVA_WORKSPACE is off and
 # authenticates with its own session cookie (ws_user_guard / ws_admin_guard), never the

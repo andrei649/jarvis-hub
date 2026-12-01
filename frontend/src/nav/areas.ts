@@ -253,7 +253,9 @@ const SPEC: readonly AreaSpec[] = [
   {
     id: 'build', en: 'Build', ro: 'Construire',
     landing: mode('build', OVERVIEW[0], OVERVIEW[1], { aliases: ['Build', 'Construire', 'Builds'] }),
-    lead: [],
+    lead: [
+      mode('workshop', 'Visual Workshop', 'Atelier vizual', { aliases: ['Workshop', 'Atelier', 'Canvas', 'Workbench'] }),
+    ],
     groups: [
       { id: 'create', en: 'Create', ro: 'Creează', pages: [
         panel('images', 'Images', 'Imagini'),

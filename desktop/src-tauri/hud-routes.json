@@ -44,6 +44,8 @@
     "/v2/artifacts/",
     "/v2/glance",
     "/v2/glance/",
+    "/v2/workshop",
+    "/v2/workshop/",
     "/v2/console",
     "/v2/console/",
     "/v2/console/command-center",
