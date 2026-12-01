@@ -696,6 +696,10 @@ class SnapshotStore:
             _atomic_write(blob, data, mode=0o600)
         # Capture already knows the exact size. A corrupt existing blob must
         # not expand a bounded preimage into an unbounded verification read.
+        from .checkpoint_windows_write import is_reparse_or_link
+
+        if is_reparse_or_link(blob):
+            raise OSError("snapshot verification failed")
         fd = os.open(blob, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
                      | getattr(os, "O_NONBLOCK", 0))
         try:

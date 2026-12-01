@@ -20,6 +20,7 @@ from pathlib import Path
 
 from .checkpoint_inventory import MAX_INDEX_ROWS, CheckpointInventory
 from .checkpoint_payloads import CheckpointPayloadStore
+from .checkpoint_windows_write import is_reparse_or_link
 from .commands import Principal
 from .file_checkpoint_history import HISTORY_SUPPORTED, _locked
 from .file_tools import FileScope, SnapshotStore
@@ -278,14 +279,14 @@ class CheckpointMaintenance:
             return _refused("stale_preview")
         except OSError:
             return _refused("store_unavailable")
-        if not stat.S_ISDIR(store_info.st_mode):
+        if is_reparse_or_link(directory) or not stat.S_ISDIR(store_info.st_mode):
             return _refused("store_invalid")
         db_path = directory / "history.sqlite3"
         try:
             db_info = os.stat(db_path, follow_symlinks=False)
         except OSError:
             return _refused("index_unavailable")
-        if not stat.S_ISREG(db_info.st_mode):
+        if is_reparse_or_link(db_path) or not stat.S_ISREG(db_info.st_mode):
             return _refused("index_invalid")
         intent_sha = self._intent(action, project, generation, candidates,
                                   include_orphans, keep_last, max_bytes)

@@ -135,8 +135,9 @@ async def test_invalid_owned_payload_is_never_masked_by_valid_generic_copy(tmp_p
     if damage == "record":
         record.write_bytes(b"{}")
     elif damage == "record_symlink":
+        from tests.platform_marks import make_reparse_link
         record.unlink()
-        record.symlink_to(tools.snapshots.directory / record.name)
+        make_reparse_link(record, tools.snapshots.directory / record.name, scratch_root=tmp_path)
     elif damage == "record_hardlink":
         record.unlink()
         os.link(tools.snapshots.directory / record.name, record)
@@ -200,22 +201,40 @@ async def test_postimage_hash_is_owned_and_deduplicated_across_files(tmp_path):
 
 @checkpoint_history_posix
 def test_history_lock_cannot_create_lock_in_swapped_symlink_root(tmp_path, monkeypatch):
+    from tests.platform_marks import make_reparse_link
+
     store = tmp_path / "snapshots"
     store.mkdir()
     unrelated = tmp_path / "unrelated"
     unrelated.mkdir()
-    original = os.open
     swapped = False
 
-    def swap_before_lock_open(path, flags, *args, **kwargs):
-        nonlocal swapped
-        if not swapped and Path(path).name == "history.lock":
-            swapped = True
-            store.rename(tmp_path / "original-store")
-            store.symlink_to(unrelated, target_is_directory=True)
-        return original(path, flags, *args, **kwargs)
+    if os.name == "nt":
+        from agents.core import checkpoint_windows_write as win_module
 
-    monkeypatch.setattr(history_module.os, "open", swap_before_lock_open)
+        original_win = win_module.open_lock_file_in_dir
+
+        def swap_before_win_lock(dir_handle, name="history.lock"):
+            nonlocal swapped
+            if not swapped and name == "history.lock":
+                swapped = True
+                store.rename(tmp_path / "original-store")
+                make_reparse_link(store, unrelated, target_is_directory=True)
+            return original_win(dir_handle, name)
+
+        monkeypatch.setattr(win_module, "open_lock_file_in_dir", swap_before_win_lock)
+    else:
+        original = os.open
+
+        def swap_before_lock_open(path, flags, *args, **kwargs):
+            nonlocal swapped
+            if not swapped and Path(path).name == "history.lock":
+                swapped = True
+                store.rename(tmp_path / "original-store")
+                store.symlink_to(unrelated, target_is_directory=True)
+            return original(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(history_module.os, "open", swap_before_lock_open)
     entered = False
     try:
         with history_module._locked(store):

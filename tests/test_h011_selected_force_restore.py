@@ -115,6 +115,7 @@ def test_force_group_plan_drift_and_revoked_effect_check_never_overwrite(tmp_pat
 
 @checkpoint_history_posix
 def test_force_refuses_root_swap_symlink_hardlink_oversize_and_incomplete(tmp_path):
+    from tests.platform_marks import make_reparse_link, unlink_reparse_link
     root, history = group(tmp_path)
     note = root / "note.txt"
     note.write_text("before", encoding="utf-8")
@@ -124,9 +125,9 @@ def test_force_refuses_root_swap_symlink_hardlink_oversize_and_incomplete(tmp_pa
     outside = tmp_path / "outside.txt"
     outside.write_text("outside", encoding="utf-8")
     note.unlink()
-    note.symlink_to(outside)
+    make_reparse_link(note, outside, scratch_root=tmp_path)
     assert history.plan_group_restore(capture["id"], force=True)["eligible"] == 0
-    note.unlink()
+    unlink_reparse_link(note)
     note.write_text("owner", encoding="utf-8")
     (root / "second-link.txt").hardlink_to(note)
     assert history.plan_group_restore(capture["id"], force=True)["eligible"] == 0
@@ -210,27 +211,33 @@ def test_group_effect_checker_revocation_after_first_file_is_partial_and_resumab
 
 @checkpoint_history_posix
 def test_force_accepts_bounded_larger_owner_edit_and_preserves_mode(tmp_path):
+    import os
+    before_mode = 0o444 if os.name == "nt" else 0o600
+    agent_mode = 0o666 if os.name == "nt" else 0o644
+    owner_mode = 0o666 if os.name == "nt" else 0o700
     root, history = group(tmp_path)
     note = root / "note.txt"
     note.write_text("before", encoding="utf-8")
-    note.chmod(0o600)
+    note.chmod(before_mode)
     capture = history.begin_scope(root, source_kind="terminal_invocation", source_key="test")
+    note.chmod(agent_mode)
     note.write_text("agent", encoding="utf-8")
-    note.chmod(0o644)
     history.finish_scope(capture["id"], reaped=True)
     owner_bytes = b"owner" * 200_000
     note.write_bytes(owner_bytes)
-    note.chmod(0o700)
+    note.chmod(owner_mode)
     plan = history.plan_group_restore(capture["id"], paths=["note.txt"], force=True)
     assert plan["eligible"] == 1 and plan["current"]["note.txt"][2] == len(owner_bytes)
-    assert plan["current"]["note.txt"][3] == 0o700
+    assert plan["current"]["note.txt"][3] == owner_mode
     restored = history.restore_group(capture["id"], paths=["note.txt"], force=True,
                                      expected_current=plan["current"], effect_check=lambda: True)
     assert restored["ok"] is True and note.read_text() == "before"
-    assert note.stat().st_mode & 0o777 == 0o600
+    assert note.stat().st_mode & 0o777 == before_mode
     undo = history.load_snapshot(restored["undo_snapshot_refs"][0])
-    assert undo is not None and undo.mode == 0o700
+    assert undo is not None and undo.mode == owner_mode
     assert history.snapshot_blob(undo) == owner_bytes
+    if os.name == "nt":
+        note.chmod(0o666)
 
 
 @checkpoint_history_posix

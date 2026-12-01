@@ -18,6 +18,7 @@ from .checkpoint_inventory import CheckpointInventory
 from .checkpoint_maintenance import CheckpointMaintenance
 from .checkpoint_operations import CheckpointOperationStore
 from .checkpoint_selection import CheckpointSelection
+from .checkpoint_windows_write import is_reparse_or_link, stat_file_ids
 from .commands import Principal
 from .file_checkpoint_history import FileCheckpointHistory
 from .file_tools import FileScope, SnapshotStore
@@ -292,8 +293,8 @@ class CheckpointController:
                         if ticket is not None:
                             root = Path(intent["plan"]["root"])
                             info = os.stat(root, follow_symlinks=False)
-                            if (not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) !=
-                                    (intent["plan"]["root_dev"], intent["plan"]["root_ino"])):
+                            if (not stat.S_ISDIR(info.st_mode) or is_reparse_or_link(root)
+                                    or stat_file_ids(info) != (intent["plan"]["root_dev"], intent["plan"]["root_ino"])):
                                 return False
                             if not self._tail_current(ticket, ticket_memory, ticket_checkpoints):
                                 return False

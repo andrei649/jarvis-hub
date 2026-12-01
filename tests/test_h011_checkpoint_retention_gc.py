@@ -252,19 +252,20 @@ def test_byte_budget_reports_unattainable_minimum_checkpoint(tmp_path):
 
 @checkpoint_history_posix
 def test_post_row_unlink_failure_is_uncertain_and_fresh_preview_can_collect_leftovers(tmp_path, monkeypatch):
+    from agents.core import checkpoint_payloads as payload_module
+
     roots, store, scope, history, payloads = _setup(tmp_path)
     snap = _add(history, payloads, roots[0], 1)
     executor = CheckpointMaintenance(store, scope)
     preview = CheckpointInventory(store, scope).maintenance_preview(OWNER, "clear")
-    original_unlink = os.unlink
+    original_unlink_at = payload_module._unlink_at
 
-    def fail_record(path, *args, **kwargs):
-        if (isinstance(path, str) and len(path) == 64 and path != snap.blob_sha
-                and kwargs.get("dir_fd") is not None):
+    def fail_record(path, *, dir_fd):
+        if isinstance(path, str) and len(path) == 64 and path != snap.blob_sha:
             raise OSError("synthetic unlink failure")
-        return original_unlink(path, *args, **kwargs)
+        return original_unlink_at(path, dir_fd=dir_fd)
 
-    monkeypatch.setattr(os, "unlink", fail_record)
+    monkeypatch.setattr(payload_module, "_unlink_at", fail_record)
     failed = executor.apply(OWNER, action="clear", project=None,
                             generation=preview["generation"], candidates=["file:1"],
                             operation_key=_key("failed"), authority_check=lambda: True)
@@ -277,7 +278,7 @@ def test_post_row_unlink_failure_is_uncertain_and_fresh_preview_can_collect_left
                             generation=preview["generation"], candidates=["file:1"],
                             operation_key=_key("failed"), authority_check=lambda: True)
     assert replay["status"] == "refused" and replay["reason"] == "operation_uncertain"
-    monkeypatch.setattr(os, "unlink", original_unlink)
+    monkeypatch.setattr(payload_module, "_unlink_at", original_unlink_at)
     # The failed target is retained under an unlistable quarantine. An owner
     # manually restores this synthetic record before requesting fresh GC.
     quarantine = next(payloads.directory.glob(".nerva-gc-*"))
@@ -348,13 +349,16 @@ def test_owner_command_retention_options_are_exact_and_bounded():
 @checkpoint_history_posix
 @pytest.mark.parametrize("kind", ["record", "blob"])
 def test_interposed_target_replacement_cannot_be_counted_as_verified_gc(tmp_path, monkeypatch, kind):
+    from agents.core import checkpoint_payloads as payload_module
+
     roots, store, scope, history, payloads = _setup(tmp_path)
     snap = _add(history, payloads, roots[0], 1)
     plan = CheckpointInventory(store, scope).maintenance_preview(OWNER, "clear")
     parent = payloads.directory / ("records" if kind == "record" else "blobs")
     name = snap.ref + ".json" if kind == "record" else snap.blob_sha
     original = (parent / name).read_bytes()
-    original_rename, original_unlink = os.rename, os.unlink
+    original_os_rename = os.rename
+    original_rename_at, original_unlink_at = payload_module._rename_at, payload_module._unlink_at
     interposed = False
 
     def swap():
@@ -362,21 +366,21 @@ def test_interposed_target_replacement_cannot_be_counted_as_verified_gc(tmp_path
         if interposed:
             return
         interposed = True
-        original_rename(parent / name, parent / (name + ".aside"))
+        original_os_rename(parent / name, parent / (name + ".aside"))
         (parent / name).write_bytes(b"unverified replacement")
 
-    def rename(src, dst, *args, **kwargs):
-        if src == name and kwargs.get("src_dir_fd") is not None:
+    def rename_at(src, dst, *, src_dir_fd, dst_dir_fd):
+        if src == name:
             swap()
-        return original_rename(src, dst, *args, **kwargs)
+        return original_rename_at(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
-    def unlink(path, *args, **kwargs):
-        if path == name and kwargs.get("dir_fd") is not None:
+    def unlink_at(path, *, dir_fd):
+        if path == name:
             swap()
-        return original_unlink(path, *args, **kwargs)
+        return original_unlink_at(path, dir_fd=dir_fd)
 
-    monkeypatch.setattr(os, "rename", rename)
-    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr(payload_module, "_rename_at", rename_at)
+    monkeypatch.setattr(payload_module, "_unlink_at", unlink_at)
     result = CheckpointMaintenance(store, scope).apply(
         OWNER, action="clear", project=None, generation=plan["generation"],
         candidates=["file:1"], operation_key=_key(f"swap-{kind}"),
@@ -385,8 +389,8 @@ def test_interposed_target_replacement_cannot_be_counted_as_verified_gc(tmp_path
     assert result["status"] == "partial" and result["journal_state"] == "uncertain"
     assert (parent / (name + ".aside")).read_bytes() == original
     assert result["removed_assets"] is None
-    monkeypatch.setattr(os, "rename", original_rename)
-    monkeypatch.setattr(os, "unlink", original_unlink)
+    monkeypatch.setattr(payload_module, "_rename_at", original_rename_at)
+    monkeypatch.setattr(payload_module, "_unlink_at", original_unlink_at)
     quarantine = next(payloads.directory.glob(".nerva-gc-*"))
     quarantine.chmod(0o700)
     next(quarantine.iterdir()).unlink()  # explicit synthetic owner recovery

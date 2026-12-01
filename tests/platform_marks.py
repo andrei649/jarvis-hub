@@ -6,6 +6,7 @@ platform, and each names its class in docs/finish/windows-lane.md, where the
 reason is written out.
 """
 import os
+from pathlib import Path
 
 import pytest
 
@@ -77,3 +78,35 @@ kernel_owner_lock_posix = pytest.mark.skipif(
     not OWNER_LOCK_SUPPORTED,
     reason="windows-lane kernel-owner-lock-posix: kernel owner .lock sweep uses fcntl.flock",
 )
+
+
+def make_reparse_link(
+    link: Path,
+    target: Path,
+    *,
+    target_is_directory: bool = False,
+    scratch_root: Path | None = None,
+) -> None:
+    """Create a symlink, or an NTFS junction when non-admin Windows lacks WinError 1314 privilege."""
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except OSError as exc:
+        if os.name != "nt" or getattr(exc, "winerror", None) != 1314:
+            raise
+        import _winapi
+
+        if target_is_directory or target.is_dir():
+            junction_target = target
+        else:
+            base = scratch_root if scratch_root is not None else target.parent
+            junction_target = base / ".ntfs-junction-target"
+            junction_target.mkdir(exist_ok=True)
+        _winapi.CreateJunction(str(junction_target), str(link))
+
+
+def unlink_reparse_link(link: Path) -> None:
+    """Remove a symlink or NTFS directory junction created by ``make_reparse_link``."""
+    if os.name == "nt" and not link.is_symlink():
+        os.rmdir(link)
+    else:
+        link.unlink()

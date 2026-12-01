@@ -12,10 +12,11 @@ import os
 import sqlite3
 import stat
 from pathlib import Path
-from urllib.parse import quote
 
 from .checkpoint_payloads import EMPTY_BLOB_SHA, CheckpointPayloadStore, PayloadRefusal, _ref
+from .checkpoint_windows_write import is_reparse_or_link, sqlite_ro_uri
 from .commands import Principal
+from .file_checkpoint_history import HISTORY_SUPPORTED
 from .file_tools import FileScope, SnapshotStore
 
 MAX_LIMIT = 500
@@ -80,7 +81,8 @@ class CheckpointInventory:
             info = os.stat(root, follow_symlinks=False)
         except OSError:
             return "unreachable"
-        if not stat.S_ISDIR(info.st_mode) or stored_file_ids(info.st_dev, info.st_ino) != (dev, ino):
+        if (is_reparse_or_link(Path(root)) or not stat.S_ISDIR(info.st_mode)
+                or stored_file_ids(info.st_dev, info.st_ino) != (dev, ino)):
             return "changed"
         return "live"
 
@@ -92,7 +94,7 @@ class CheckpointInventory:
             return {"state": "absent", "bytes": 0, "bytes_exact": True}, [], True
         except OSError:
             return {"state": "unreachable", "bytes": None, "bytes_exact": False}, [], False
-        if not stat.S_ISDIR(root_info.st_mode):
+        if is_reparse_or_link(directory) or not stat.S_ISDIR(root_info.st_mode):
             return {"state": "invalid", "bytes": None, "bytes_exact": False}, [], False
         names: list[tuple] = []
         total = 0
@@ -108,12 +110,16 @@ class CheckpointInventory:
                             break
                         relative = prefix + entry.name
                         try:
-                            info = entry.stat(follow_symlinks=False)
+                            info = (os.stat(entry.path, follow_symlinks=False)
+                                    if os.name == "nt" else entry.stat(follow_symlinks=False))
                         except OSError:
                             names.append((relative, None))
                             exact = False
                             continue
-                        if stat.S_ISDIR(info.st_mode):
+                        if is_reparse_or_link(Path(entry.path)):
+                            names.append((relative, None))
+                            exact = False
+                        elif stat.S_ISDIR(info.st_mode):
                             names.append((relative + "/", info.st_dev, info.st_ino,
                                           info.st_mtime_ns))
                             pending.append((Path(entry.path), relative + "/"))
@@ -141,11 +147,11 @@ class CheckpointInventory:
             return [], [], False, True, "absent"
         except OSError:
             return [], [], False, False, "unreachable"
-        if not stat.S_ISREG(info.st_mode):
+        if is_reparse_or_link(db_path) or not stat.S_ISREG(info.st_mode):
             return [], [], False, False, "invalid"
         connection = None
         try:
-            uri = "file:" + quote(str(db_path), safe="/") + "?mode=ro"
+            uri = sqlite_ro_uri(db_path)
             connection = sqlite3.connect(uri, uri=True, timeout=0)
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA query_only=ON")
@@ -462,15 +468,15 @@ class CheckpointInventory:
             "index_state": view["index_state"], "counts": counts,
             "counts_exact": view["index_complete"],
             "features": {
-                "file_history": {"platform_supported": os.name == "posix",
-                                 "supported": os.name == "posix",
+                "file_history": {"platform_supported": HISTORY_SUPPORTED,
+                                 "supported": HISTORY_SUPPORTED,
                                  "enabled": ((view["index_state"] == "ready"
                                               if self.file_enabled is None else bool(self.file_enabled))
-                                             and os.name == "posix")},
-                "terminal_groups": {"platform_supported": os.name == "posix",
-                                    "supported": os.name == "posix",
+                                             and HISTORY_SUPPORTED)},
+                "terminal_groups": {"platform_supported": HISTORY_SUPPORTED,
+                                    "supported": HISTORY_SUPPORTED,
                                     "schema_present": view["groups_supported"],
-                                    "enabled": bool(self.terminal_enabled) and os.name == "posix"},
+                                    "enabled": bool(self.terminal_enabled) and HISTORY_SUPPORTED},
             },
             "projects": ordered[:limit], "omitted": max(0, len(ordered) - limit),
             "truncated": not view["complete"] or len(ordered) > limit,

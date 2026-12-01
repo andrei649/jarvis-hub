@@ -130,6 +130,7 @@ def test_excluded_private_secret_and_oversize_are_not_diffed(tmp_path):
 
 
 def test_baseline_oversize_now_readable_and_captured_now_excluded_are_not_changes(tmp_path):
+    from tests.platform_marks import make_reparse_link
     root, _store, history = _history(tmp_path)
     oversized = root / "large.txt"
     oversized.write_bytes(b"x" * (MAX_CAPTURE_BYTES + 1))
@@ -138,7 +139,7 @@ def test_baseline_oversize_now_readable_and_captured_now_excluded_are_not_change
     _finished(history, root)
     oversized.write_text("now small\n")
     captured.unlink()
-    captured.symlink_to(tmp_path / "outside")
+    make_reparse_link(captured, tmp_path / "outside", scratch_root=tmp_path)
     result = history.session_diff(root)
     assert result["ok"] is True
     assert "large.txt" not in result["diff"] and "captured.txt" not in result["diff"]
@@ -157,18 +158,21 @@ def test_read_only_comparison_does_not_create_history_files(tmp_path):
 
 
 def test_binary_and_mode_only_changes_are_reported_without_binary_content(tmp_path):
+    import os
     root, _store, history = _history(tmp_path)
     mode = root / "mode.txt"
     mode.write_text("same\n")
-    mode.chmod(0o644)
+    mode.chmod(0o666 if os.name == "nt" else 0o644)
     data = root / "data.txt"
     data.write_text("initial\n")
     _finished(history, root)
-    mode.chmod(0o600)
+    mode.chmod(0o444 if os.name == "nt" else 0o600)
     # The scope scanner excludes NULs in its first 4096 bytes; place one
     # beyond that prefix to exercise the comparator's binary display guard.
     data.write_bytes(b"new" * 1500 + b"\x00binary")
     result = history.session_diff(root)
+    if os.name == "nt":
+        mode.chmod(0o666)
     assert result["ok"] is True
     assert "Mode changed: mode.txt" in result["diff"]
     assert "\x00binary" not in result["diff"]
