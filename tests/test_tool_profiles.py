@@ -210,7 +210,7 @@ def test_postures_over_the_live_registry_match_the_snapshot(tmp_path, monkeypatc
         "tests/_snapshots/tool_profiles.json with `python tests/test_tool_profiles.py --update`."
     )
     gated = {t["name"] for t in _live_registry(str(tmp_path)) if t["gated"]}
-    assert gated == {"desktop_run", "terminal_run", "file_write", "file_delete",
+    assert gated == {"desktop_run", "terminal_run", "file_write", "file_patch", "file_delete",
                      "image_generate", "speak", "video_generate"}
     for key, names in snap["postures"].items():
         if key != "operator/owner":
@@ -361,7 +361,7 @@ def test_coordinator_resolves_from_the_turn_principal_and_the_agent_config(tmp_p
         # The agent's own list narrows the owner's posture — which includes the gated file
         # tools, so `file_*` keeps them; a guest posture would have dropped them first.
         assert [t["name"] for t in offered] == [
-            "file_delete", "file_list", "file_read", "file_search", "file_write", "time",
+            "file_delete", "file_list", "file_patch", "file_read", "file_search", "file_write", "time",
         ]
     finally:
         reset_turn_principal(token)

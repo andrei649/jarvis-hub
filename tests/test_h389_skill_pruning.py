@@ -1161,8 +1161,8 @@ def _tool_server():
     async def noop(args):
         return {}
 
-    for name in ("file_read", "file_list", "file_search", "file_write", "file_delete", "terminal_run",
-                 "canvas_point", "speak"):
+    for name in ("file_read", "file_list", "file_search", "file_write", "file_patch", "file_delete",
+                 "terminal_run", "canvas_point", "speak"):
         server.register_tool(name, noop, description=name, input_schema={"type": "object", "properties": {}})
     _register(server, _index_loader())
     return server

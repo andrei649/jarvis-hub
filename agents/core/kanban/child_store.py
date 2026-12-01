@@ -17,7 +17,7 @@ from .context import require_mutation
 from .upstream import kanban_db as kb
 from .workspace_context import current_workspace
 
-_TOOLS = frozenset({"file_write", "file_delete", "terminal_run"})
+_TOOLS = frozenset({"file_write", "file_patch", "file_delete", "terminal_run"})
 _ACTIVE = ("prepared", "queued", "executing")
 
 

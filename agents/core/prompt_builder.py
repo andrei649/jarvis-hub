@@ -15,13 +15,13 @@ from .skills import bundles as skill_bundles
 logger = logging.getLogger("jarvis.prompt_builder")
 
 
-def _principal() -> str:
+def _principal() -> Any:
     try:
         from .orchestrator import current_principal
 
-        return str(current_principal() or "")
+        return current_principal()
     except Exception:
-        return ""
+        return None
 
 
 class PromptBuilder:

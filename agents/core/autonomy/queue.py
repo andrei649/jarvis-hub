@@ -195,6 +195,7 @@ def _canonical_mediation_classification(kind: str) -> bool | None:
         registry_kind = {
             "toolrpc.terminal_run": "terminal.exec",
             "toolrpc.file_write": "file.write",
+            "toolrpc.file_patch": "file.write",
             "toolrpc.file_delete": "file.write",
             "toolrpc.browser_run": "browser.step",
         }.get(kind, kind)
@@ -2787,7 +2788,7 @@ class TaskQueue:
                                           'target_sha256', 'operation', 'outcome', 'recorded_at')}})
 
     def _file_execution_origin_locked(self, task: Task) -> str | None:
-        if not isinstance(task, Task) or task.kind not in {'toolrpc.file_write', 'toolrpc.file_delete'}:
+        if not isinstance(task, Task) or task.kind not in {'toolrpc.file_write', 'toolrpc.file_patch', 'toolrpc.file_delete'}:
             return None
         try:
             row = self._conn.execute('SELECT * FROM tasks WHERE id=?', (task.id,)).fetchone()
@@ -2824,7 +2825,7 @@ class TaskQueue:
         if (type(origin_id) is not str or type(attempt_id) is not str
                 or not re.fullmatch(r'[0-9a-f]{32}', attempt_id)
                 or type(target_sha256) is not str or _SHA256_HEX.fullmatch(target_sha256) is None
-                or operation not in {'write', 'delete'}
+                or operation not in {'write', 'patch', 'delete'}
                 or outcome not in {'refused', 'unknown', 'applied_unverified', 'verified'}
                 or not isinstance(task, Task) or task.kind != f'toolrpc.file_{operation}'):
             return False
@@ -2874,7 +2875,7 @@ class TaskQueue:
             return
         signature = (self._mediation_signer.sign(
             self._file_origin_message(task, producer.turn.turn_id, digest))
-            if task.kind in {'toolrpc.file_write', 'toolrpc.file_delete'} else None)
+            if task.kind in {'toolrpc.file_write', 'toolrpc.file_patch', 'toolrpc.file_delete'} else None)
         self._conn.execute('''UPDATE chat_approval_tasks SET ready=1,intent_sha256=?,h396_signature=?
             WHERE task_id=? AND origin_id=? AND task_birth=? AND ready=0''',
             (digest, signature, task.id, producer.turn.turn_id, task.created_at))

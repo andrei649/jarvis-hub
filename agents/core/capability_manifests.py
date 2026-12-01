@@ -793,6 +793,58 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
         ),
         implementation="agents.core.autonomy_coordinator:AutonomyCoordinator.build_executor",
     ),
+    "email_send": _action(
+        "email_send",
+        "Send a governed outbound email message after explicit owner approval.",
+        required=("to", "subject", "body"),
+        risk="irreversible_or_money",
+        supports=("send",),
+        rollback=RollbackContract(
+            mode="cancel",
+            description="Reject or cancel the queued email before SMTP or provider transmission.",
+            limitations="Once transmitted to the mail provider, an email cannot be recalled.",
+        ),
+        implementation="agents.core.autonomy_coordinator:AutonomyCoordinator.build_executor",
+    ),
+    "message": _action(
+        "message",
+        "Send a governed outbound message to a configured recipient after explicit approval.",
+        required=("to", "text"),
+        risk="irreversible_or_money",
+        supports=("send",),
+        rollback=RollbackContract(
+            mode="cancel",
+            description="Reject or cancel the queued message before channel delivery.",
+            limitations="Once delivered to the remote recipient, a message cannot be unsent.",
+        ),
+        implementation="agents.core.autonomy_coordinator:AutonomyCoordinator.build_executor",
+    ),
+    "channel_send": _action(
+        "channel_send",
+        "Send a governed outbound reply or notification through a configured messaging channel.",
+        required=("channel", "text"),
+        risk="irreversible_or_money",
+        supports=("send",),
+        rollback=RollbackContract(
+            mode="cancel",
+            description="Reject or cancel the queued channel message before adapter dispatch.",
+            limitations="Once accepted by the external messaging transport, delivery cannot be undone.",
+        ),
+        implementation="agents.core.autonomy_coordinator:AutonomyCoordinator.build_executor",
+    ),
+    "skill_install": _action(
+        "skill_install",
+        "Install or promote an external skill bundle into the owner's skills directory after approval.",
+        required=("name",),
+        risk="sensitive",
+        supports=("install",),
+        rollback=RollbackContract(
+            mode="disable",
+            description="Disable or delete the installed skill from the owner's skills directory.",
+            limitations="Effects of turns that already ran with the skill are not automatically undone.",
+        ),
+        implementation="agents.core.skills.switches:apply_approved",
+    ),
 }
 
 
