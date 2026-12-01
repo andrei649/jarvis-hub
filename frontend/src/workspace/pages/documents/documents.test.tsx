@@ -38,6 +38,8 @@ describe('Documents → upload', () => {
     let listed: WorkspaceDocument[] = [];
     const mock = boot('/workspace/documents', { 'GET /api/workspace/documents': () => ({ documents: listed }) });
     expect(await screen.findByText('Niciun document încă')).toBeTruthy();
+    expect(fileInput().accept).toContain('.pptx');
+    expect(screen.getByText(/PDF, DOCX, XLSX, PPTX, CSV, TXT/)).toBeTruthy();
     const pdf = new File(['%PDF-1.7 test'], 'Politica concedii.pdf', { type: 'application/pdf' });
     const exe = new File(['MZ'], 'setup.exe', { type: 'application/octet-stream' });
     fireEvent.change(fileInput(), { target: { files: [pdf, exe] } });

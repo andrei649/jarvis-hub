@@ -62,15 +62,17 @@ test('chat creates and edits Word and Excel copies and reopens each download', a
   for (const item of [
     { kind: 'docx', action: 'Download Word', targetLabel: 'Text to replace', target: 'Delivery in May.',
       valueLabel: 'Replacement text', original: 'Delivery in May.', revision: 'Delivery in June.', keep: 'Keep this paragraph.' },
+    { kind: 'pptx', action: 'Download PowerPoint', targetLabel: 'Text to replace', target: 'Delivery in May.',
+      valueLabel: 'Replacement text', original: 'Delivery in May.', revision: 'Delivery in June.', keep: 'Keep this paragraph.' },
     { kind: 'xlsx', action: 'Download Excel', targetLabel: 'Cell (A1)', target: 'B2',
       valueLabel: 'New value', original: 'May', revision: 'June', keep: 'Apples' },
   ]) {
-    if (item.kind === 'docx') await reply.locator('[data-talk-menu="more"] button').first().click();
+    if (item.kind === 'docx' || item.kind === 'pptx') await reply.locator('[data-talk-menu="more"] button').first().click();
     const download = page.waitForEvent('download');
     await reply.getByRole('button', { name: item.action }).click();
     const original = testInfo.outputPath('original.' + item.kind);
     await (await download).saveAs(original);
-    if (item.kind === 'docx') await page.keyboard.press('Escape');
+    if (item.kind === 'docx' || item.kind === 'pptx') await page.keyboard.press('Escape');
     await openFile(original);
     await expect(preview.getByLabel('Select a passage')).toHaveValue(new RegExp(item.original));
     await preview.getByRole('button', { name: 'Edit a copy' }).click();

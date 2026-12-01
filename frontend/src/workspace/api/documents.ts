@@ -36,7 +36,7 @@ export const reindexDocument = async (id: number): Promise<WorkspaceDocument> =>
   unwrapOne<WorkspaceDocument>(await api.post(appUrl(`/api/workspace/documents/${id}/reindex`), {}), ['document']);
 
 /** The extensions the server accepts (spec §6); anything else is refused before upload. */
-export const ACCEPTED_EXTENSIONS = ['.pdf', '.docx', '.xlsx', '.csv', '.txt', '.md'] as const;
+export const ACCEPTED_EXTENSIONS = ['.pdf', '.docx', '.xlsx', '.pptx', '.csv', '.txt', '.md'] as const;
 
 export function hasAcceptedExtension(filename: string): boolean {
   const lower = filename.toLowerCase();
