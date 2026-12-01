@@ -62,7 +62,13 @@ def test_a_root_that_reaches_company_data_is_dropped_for_the_default(ws, tmp_pat
     business = config.workspace_dir()
     (business / "files").mkdir(exist_ok=True)
     link = tmp_path / "shortcut"
-    link.symlink_to(business, target_is_directory=True)
+    if which == "symlink":
+        try:
+            link.symlink_to(business, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Windows symlink privilege not enabled")
+            raise
     root = {"business": business, "data root": ws.data_dir, "files folder": business / "files",
             "dotdot": f"{ws.data_dir}/workspace/../business", "symlink": link}[which]
     default = (ws.data_dir / "workspace").resolve()

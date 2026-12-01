@@ -42,6 +42,7 @@ from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, StrictBool, 
 from pydantic.json_schema import SkipJsonSchema
 
 from agents.core.action_origin import INBOUND_ACTION_ORIGIN, bind_action_origin, reset_action_origin
+from agents.core.security.taint import TaintedStr
 from agents.core.web_helpers import nocache_json, error_json
 from agents.core.app_state import get_orch
 from agents.core.routers._deps import admin_guard
@@ -791,14 +792,17 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
     # pane never shows an earlier success for a call that delivered nothing.
     channel = store.destination(live)
 
+    # TASK-3: wrap external webhook payload text with taint provenance at ingress.
+    tainted_text = TaintedStr(text, source=f"webhook:{hook_id}")
+
     if store.delivers_only(live):
         # Deliver only: the rendered text goes where the hook says, and no turn runs.
-        delivery = await _deliver(orch, store, live, text, event, in_session=False)
+        delivery = await _deliver(orch, store, live, tainted_text, event, in_session=False)
         return _answer({"ok": True, "target": hook["target"], "delivery": delivery})
 
     if hook["target_type"] == "agent":
         try:
-            reply = await orch.handle_input(text, channel="webhook", agent_override=hook["target"])
+            reply = await orch.handle_input(tainted_text, channel="webhook", agent_override=hook["target"])
         except Exception as exc:
             # The turn did not finish: say so on the hook, and let the sender's retry run it.
             _record(store, hook_id, channel, False, f"the turn failed: {type(exc).__name__}")
@@ -827,7 +831,7 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
     # downgrades an inbound parent, so this binding is what the kernel sees.
     origin_token = bind_action_origin(INBOUND_ACTION_ORIGIN)
     try:
-        result = await engine.run(pipeline, initial_input=text)
+        result = await engine.run(pipeline, initial_input=tainted_text)
     except Exception as exc:
         _record(store, hook_id, channel, False, f"the workflow run failed: {type(exc).__name__}")
         return error_json(exc, 200, "workflow run failed", extra={"ok": False, "target": hook["target"]})

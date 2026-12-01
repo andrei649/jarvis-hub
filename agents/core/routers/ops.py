@@ -148,13 +148,16 @@ def readiness_snapshot() -> dict:
 
 
 @router.get("/readyz")
-async def readyz():
+async def readyz(request: Request = None):
     """Readiness probe — 200 once boot finished, **503** while still starting."""
     body = readiness_snapshot()
-    if not body["ready"]:
-        # 503 so a load balancer holds traffic back; never cache a readiness verdict.
-        return nocache_json(body, status_code=503)
-    return nocache_json(body)
+    status_code = 200 if body["ready"] else 503
+    if request is not None and getattr(request.state, "untrusted_host", False):
+        # H510: keep liveness/readiness probes operable for unlisted probe Hosts,
+        # while stripping backend names and internal agent/channel counts.
+        return nocache_json({"ready": bool(body["ready"])}, status_code=status_code)
+    # 503 so a load balancer holds traffic back; never cache a readiness verdict.
+    return nocache_json(body, status_code=status_code)
 
 
 @router.get("/metrics", response_class=PlainTextResponse)

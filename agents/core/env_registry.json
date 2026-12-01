@@ -1047,6 +1047,19 @@
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
+  "NERVA_FILE_WRITE_ROOTS": {
+   "aliases": [
+    "JARVIS_FILE_WRITE_ROOTS"
+   ],
+   "namespace": "hub",
+   "type": "path",
+   "default": null,
+   "default_varies": false,
+   "section": "",
+   "purpose": "",
+   "required_when": "",
+   "doc": ""
+  },
   "NERVA_FORGET_ARCHIVE_DIR": {
    "aliases": [
     "JARVIS_FORGET_ARCHIVE_DIR"
@@ -1782,6 +1795,19 @@
    "namespace": "hub",
    "type": "path",
    "default": null,
+   "default_varies": false,
+   "section": "",
+   "purpose": "",
+   "required_when": "",
+   "doc": ""
+  },
+  "NERVA_METRICS_ALLOW_ANY_HOST": {
+   "aliases": [
+    "JARVIS_METRICS_ALLOW_ANY_HOST"
+   ],
+   "namespace": "hub",
+   "type": "flag",
+   "default": false,
    "default_varies": false,
    "section": "",
    "purpose": "",
