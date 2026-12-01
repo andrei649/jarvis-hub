@@ -277,13 +277,17 @@
   and mixed digital+scanned PDF page-level OCR (`agents/core/workspace/extract.py`,
   `tests/test_workspace_ocr.py`, 2026-11-27 — OCRs only textless pages in reading order within
   `MAX_OCR_PAGES` / `OCR_PAGE_TIMEOUT_SECONDS` without touching digital pages) are built and tested.
-  macOS aggregate memory is sampled RSS, not a hard kernel ceiling; Linux's per-process `RLIMIT_AS`
-  plus aggregate sampling still needs native proof. The separate `file_read` reader stays unchanged.
+  **2026-12-01 (`#1487` — native Windows 11 host proof verified):** zero-dependency built-in Windows WinRT
+  (`Windows.Data.Pdf.PdfDocument` + `Windows.Media.Ocr.OcrEngine`) fallback landed inside the owned Windows
+  Job child (`_WINDOWS_OCR_NATIVE_ACCEPTED = True`, `512 MiB` `job_commit`, IOCP pipe drain, `ActiveProcesses == 0`),
+  passing live generated `SCANNEDWORD` raster PDF OCR, C-stall page timeout kill, and Workspace upload/FTS5/reindex
+  on Windows 11. macOS aggregate memory remains sampled RSS, and Linux's per-process `RLIMIT_AS` plus aggregate
+  sampling still needs native real-engine proof. The separate `file_read` reader stays unchanged.
 - [x] ✅ **NWS-11 — a killable extraction subprocess.** PR #1296: opt-in
   `NERVA_WORKSPACE_KILLABLE_EXTRACTION=1` (default off) runs PDF/DOCX in at most two killable children;
   the existing 60 s bound includes queue/startup time, and timeout/cancellation kills and reaps the child.
   Linux applies a 512 MiB `RLIMIT_AS`; macOS uses sampled aggregate RSS when `RLIMIT_AS` is refused.
-  Windows reports `memory_unavailable` and enforces time only; native OCR stays disabled there.
+  Windows enforces time-only on the legacy non-OCR child and enforces `512 MiB` `job_commit` + native WinRT OCR in the owned Job child (`#1487`).
   Real-format, pathological-page, cancellation, queue and persisted-timeout regressions prove the path.
 - [x] ✅ **NWS-12 — route-level code splitting of the web app.** Admin and report routes now load
   through `React.lazy`/`Suspense`, with unchanged admin guards, deep-link/focus behavior and an
@@ -5987,8 +5991,12 @@ absorbed them, not as independently shipped work.
   preview/download. The prompt is readable before approval; changing it needs a fresh proposal.
   No automatic POST retry, raw task JSON, host paths or backend URLs are rendered. Reopening
   can resume by task ID; this owner-instance surface adds no browser prompt/task persistence.
-  The actual call removes this route from `UNCALLED_BACKLOG`. The row stays open for real
-  owner-host image/VLM proof; ComfyUI was unavailable and no live image generation is claimed.
+  The actual call removes this route from `UNCALLED_BACKLOG`. **2026-12-01 (`D4` — live Windows 11 RTX 5090 VLM host proof verified):**
+  loopback `GET /api/vlm/status` (`200`, `local: true`), `POST /api/vlm/describe` (`200` in `7.79 s`, accurately reading `"NERVA RTX 5090 OK"`
+  and green border via resident `andrei-twin:latest` 27.3B + 460.7M CLIP projector on `http://127.0.0.1:11434/v1`), and
+  `POST /api/screen/reflex` (`200` in `4.39 s` on loopback; `503` refusal on non-loopback `192.168.1.50`) all passed on the owner host,
+  while `GET /api/media` (`200`) honestly reports `local_image.configured: false` (`reason: "disabled"`). The row stays open solely for
+  live ComfyUI image generation proof; ComfyUI is not installed on this host and no live image generation is claimed.
 - [x] ✅ **DRA-30 — Issue #242 (CI/F-10): the SEC-4 required-checks posture contradicts itself across four
   in-repo files after the owner applied the settings on 2026-08-28.** Issue #242's second half asks to
   "Update OWNER_TASKS.md, BACKLOG.md, and workflow comments so they agree", to document required-check names
