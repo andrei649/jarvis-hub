@@ -704,14 +704,12 @@ async def test_native_windows_grandchild_held_pipe_drains_after_leader_exit():
 @pytest.mark.skipif(sys.platform != 'win32', reason='requires native Windows Job and OCR engine')
 @pytest.mark.asyncio
 async def test_native_windows_generated_pdf_ocr_all_pages(monkeypatch):
-    from agents.core.workspace import extract_process
-
-    pytest.importorskip('pypdfium2')
-    pytest.importorskip('pytesseract')
     from PIL import Image, ImageDraw, ImageFont
 
-    if shutil.which('tesseract') is None:
-        pytest.skip('local Tesseract engine unavailable')
+    from agents.core.workspace import extract, extract_process
+
+    if extract._ocr_engine() is None:
+        pytest.skip('no Windows OCR engine (Tesseract or built-in WinRT) available')
     font_path = 'C:\\Windows\\Fonts\\arial.ttf'
     if not os.path.isfile(font_path):
         pytest.skip('generated-input test font unavailable')
@@ -722,6 +720,7 @@ async def test_native_windows_generated_pdf_ocr_all_pages(monkeypatch):
     image.save(output, format='PDF', resolution=200)
     monkeypatch.setenv('NERVA_WORKSPACE_OCR', '1')
     monkeypatch.setenv('NERVA_WORKSPACE_KILLABLE_EXTRACTION', '1')
-    result = await extract_process._extract_windows_ocr(output.getvalue(), 'pdf', timeout=60)
+    result = await extract.extract_document(output.getvalue(), 'pdf', timeout=60)
     assert result.page_count == 1 and 'SCANNEDWORD' in result.segments[0].text.upper()
     assert 'ocr' in result.limits and 'job_commit' in result.limits
+    assert extract_process._WINDOWS_OCR_NATIVE_ACCEPTED is True

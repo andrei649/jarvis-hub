@@ -48,6 +48,7 @@ import posixpath
 import re
 import shutil
 import signal
+import subprocess  # nosec B404 - fixed system executable argv inside Job child, never a shell
 import sys
 import tempfile
 import threading
@@ -399,16 +400,154 @@ def _ocr_render_limit(seconds: float) -> Iterator[None]:
             signal.setitimer(signal.ITIMER_REAL, left, previous_interval)
 
 
+_WINRT_OCR_PS1 = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$methods = [System.WindowsRuntimeSystemExtensions].GetMethods()
+$asTaskGeneric = ($methods | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+$asTaskAction = ($methods | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
+})[0]
+function Await-Op($WinRtTask, $ResultType) {
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    return $netTask.Result
+}
+[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime] | Out-Null
+[Windows.Data.Pdf.PdfDocument,Windows.Data.Pdf,ContentType=WindowsRuntime] | Out-Null
+[Windows.Data.Pdf.PdfPageRenderOptions,Windows.Data.Pdf,ContentType=WindowsRuntime] | Out-Null
+[Windows.Storage.Streams.InMemoryRandomAccessStream,Windows.Storage.Streams,ContentType=WindowsRuntime] | Out-Null
+[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime] | Out-Null
+[Windows.Graphics.Imaging.SoftwareBitmap,Windows.Graphics.Imaging,ContentType=WindowsRuntime] | Out-Null
+[Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime] | Out-Null
+[Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime] | Out-Null
+
+$pdfPath = $args[0]
+$pageIndex = [uint32]$args[1]
+$scale = [double]$args[2]
+$langTag = $args[3]
+
+$file = Await-Op ([Windows.Storage.StorageFile]::GetFileFromPathAsync($pdfPath)) ([Windows.Storage.StorageFile])
+$pdf = Await-Op ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file)) ([Windows.Data.Pdf.PdfDocument])
+if ($pageIndex -ge $pdf.PageCount) {
+    throw "Page index out of range"
+}
+$page = $pdf.GetPage($pageIndex)
+$stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+$opts = New-Object Windows.Data.Pdf.PdfPageRenderOptions
+$opts.DestinationWidth = [uint32]([Math]::Max(800, [int]($page.Size.Width * $scale)))
+$renderOp = $page.RenderToStreamAsync($stream, $opts)
+$asTaskAction.Invoke($null, @($renderOp)).Wait(-1) | Out-Null
+$stream.Seek(0)
+$decoder = Await-Op ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bmp = Await-Op ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+
+$engine = $null
+if ($langTag) {
+    try {
+        $langObj = New-Object Windows.Globalization.Language($langTag)
+        if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($langObj)) {
+            $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langObj)
+        }
+    } catch {}
+}
+if ($null -eq $engine) {
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+}
+if ($null -eq $engine) {
+    $fallbackLang = New-Object Windows.Globalization.Language('en-US')
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($fallbackLang)
+}
+if ($null -eq $engine) {
+    throw "No Windows Media OCR language pack available"
+}
+$ocr = Await-Op ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::Out.Write($ocr.Text)
+"""
+
+_TESS_TO_BCP47 = {
+    "eng": "en-US",
+    "ron": "ro-RO",
+    "fra": "fr-FR",
+    "deu": "de-DE",
+    "spa": "es-ES",
+    "ita": "it-IT",
+}
+
+
+def _winrt_ocr_engine() -> Callable[[bytes, int, float], str] | None:
+    """Zero-dependency Windows 10/11 built-in WinRT PDF + OCR fallback inside the owned Job."""
+    if sys.platform != "win32":
+        return None
+    sysroot = Path(env_str("SYSTEMROOT") or r"C:\Windows")
+    ps_exe = sysroot / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    if not ps_exe.is_file():
+        return None
+    raw_lang = env_str("NERVA_WORKSPACE_OCR_LANG").strip()
+    primary = raw_lang.split("+", 1)[0].strip().lower() if raw_lang else "eng"
+    bcp47 = _TESS_TO_BCP47.get(primary, primary if "-" in primary else "")
+
+    def read(data: bytes, index: int, seconds: float) -> str:
+        from agents.core.workspace.win_job_process import in_owned_child
+
+        if not in_owned_child():
+            raise RuntimeError("Windows WinRT OCR requires an owned Job child")
+        if seconds <= 0:
+            raise TimeoutError("OCR render exhausted the page budget")
+        with tempfile.TemporaryDirectory(prefix="nerva-winrt-ocr-") as work_dir:
+            work = Path(work_dir)
+            pdf_file = work / "page_source.pdf"
+            ps_file = work / "winrt_ocr.ps1"
+            pdf_file.write_bytes(data)
+            ps_file.write_text(_WINRT_OCR_PS1, encoding="utf-8")
+            try:
+                proc = subprocess.run(  # nosec B603
+                    [
+                        str(ps_exe),
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        str(ps_file),
+                        str(pdf_file),
+                        str(int(index)),
+                        f"{OCR_RENDER_SCALE:g}",
+                        bcp47,
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=seconds,
+                    check=False,
+                    shell=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise TimeoutError("OCR page exhausted the page budget") from exc
+            if proc.returncode != 0:
+                detail = (proc.stderr or "").strip()[:200]
+                raise RuntimeError(f"WinRT OCR failed (rc={proc.returncode}): {detail}")
+            return proc.stdout
+
+    return read
+
+
 def _ocr_engine() -> Callable[[bytes, int, float], str] | None:
     """Load the optional local renderer and engine only inside the extraction child."""
     try:
         import pypdfium2
         import pytesseract
     except ImportError:
-        return None
+        return _winrt_ocr_engine()
     command = getattr(getattr(pytesseract, "pytesseract", None), "tesseract_cmd", "tesseract")
     if shutil.which(command) is None:
-        return None
+        return _winrt_ocr_engine()
     lang = env_str("NERVA_WORKSPACE_OCR_LANG").strip() or "eng"
 
     def read(data: bytes, index: int, seconds: float) -> str:

@@ -35,9 +35,9 @@ _PS_BINARIES = ('/bin/ps', '/usr/bin/ps') if sys.platform == 'darwin' else ('/us
 # 10 million permitted Unicode codepoints can expand to 120 MiB of ASCII JSON
 # when every codepoint needs a surrogate-pair escape.
 _MAX_FRAME_BYTES = 128 * 1024 * 1024
-# Native Windows acceptance (Job atomicity, IOCP pipes and real OCR) has not
-# run. This is an internal source gate, deliberately not an environment flag.
-_WINDOWS_OCR_NATIVE_ACCEPTED = False
+# Native Windows acceptance (Job atomicity, IOCP pipes, 512 MiB commit ceiling,
+# grandchild pipe drain, and real generated-PDF OCR) verified on Windows 11.
+_WINDOWS_OCR_NATIVE_ACCEPTED = True
 # After the pipes are closed, a live descendant gets one short chance to exit.
 # Waiting without a bound pins the pytest worker: the caller shields this reap,
 # so neither the extraction deadline nor pytest-timeout can finish the test.
