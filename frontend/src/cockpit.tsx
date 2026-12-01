@@ -270,7 +270,10 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
                   more={[
                     ...(canFindSource ? [{ key: 'saved-source', label: s.findSavedSource,
                       onPick: (opener: HTMLElement) => setAction({ kind: 'saved-source', message: m, scope: messageScope, opener, credential: historyOwnerKey() }) }] : []),
-                    ...(canExport(m, i) ? [{ key: 'word', node: <OfficeExportButton data={{ format: 'docx', text: m.text as string }} lang={lang} /> }] : []),
+                    ...(canExport(m, i) ? [
+                      { key: 'word', node: <OfficeExportButton data={{ format: 'docx', text: m.text as string }} lang={lang} /> },
+                      { key: 'powerpoint', node: <OfficeExportButton data={{ format: 'pptx', text: m.text as string }} lang={lang} /> },
+                    ] : []),
                     ...(actionable && !m._unattributed ? [{ key: 'obsidian', label: s.saveObsidian,
                       onPick: (opener: HTMLElement) => setAction({ kind: 'obsidian', message: m, scope: messageScope, opener }) }] : []),
                     ...(actionable && !m._unattributed ? [{ key: 'teach', label: s.teach,

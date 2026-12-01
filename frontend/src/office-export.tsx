@@ -1,15 +1,18 @@
 import React, { useRef, useState } from 'react';
 import { apiExportOffice } from './api/client';
 
-type OfficeExport = { format: 'docx'; text: string } | { format: 'xlsx'; rows: string[][] };
+type OfficeExport = { format: 'docx'; text: string } | { format: 'xlsx'; rows: string[][] } | { format: 'pptx'; text: string };
 
 export function OfficeExportButton({ data, lang }: { data: OfficeExport; lang?: string }) {
   const [failure, setFailure] = useState<'retry' | 'content' | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const word = data.format === 'docx';
   const ro = lang === 'ro';
-  const label = word ? (ro ? 'Descarcă Word' : 'Download Word') : (ro ? 'Descarcă Excel' : 'Download Excel');
+  const label = data.format === 'docx'
+    ? (ro ? 'Descarcă Word' : 'Download Word')
+    : data.format === 'pptx'
+      ? (ro ? 'Descarcă PowerPoint' : 'Download PowerPoint')
+      : (ro ? 'Descarcă Excel' : 'Download Excel');
   const download = async () => {
     if (pending.current) return;
     pending.current = true;
@@ -21,7 +24,7 @@ export function OfficeExportButton({ data, lang }: { data: OfficeExport; lang?: 
       try {
         const link = document.createElement('a');
         link.href = url;
-        link.download = word ? 'Nerva reply.docx' : 'Nerva table.xlsx';
+        link.download = data.format === 'docx' ? 'Nerva reply.docx' : data.format === 'pptx' ? 'Nerva slides.pptx' : 'Nerva table.xlsx';
         document.body.appendChild(link);
         link.click();
         link.remove();

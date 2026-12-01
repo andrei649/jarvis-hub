@@ -59,7 +59,7 @@ export function apiFetchOnce(path: string, opts: {
 }
 
 /** One-attempt, same-origin Office preview. The raw file carries no local name or path. */
-export async function apiPostOfficePreview(file: File, kind: 'docx' | 'xlsx', signal: AbortSignal, offset = 0): Promise<Response> {
+export async function apiPostOfficePreview(file: File, kind: 'docx' | 'xlsx' | 'pptx', signal: AbortSignal, offset = 0): Promise<Response> {
   if (needsOwnerSession('POST')) await loadOwnerSession();
   const headers = buildHeaders(false, 'POST');
   headers['Content-Type'] = 'application/octet-stream';
@@ -214,12 +214,14 @@ export async function apiGetBlob(path: string, opts?: { admin?: boolean }): Prom
 }
 
 /** Same guarded write path as apiPost, for the Canvas Office export's binary response. */
-export async function apiExportOffice(body: { format: 'docx'; text: string } | { format: 'xlsx'; rows: string[][] }): Promise<Blob> {
+export async function apiExportOffice(body: { format: 'docx'; text: string } | { format: 'xlsx'; rows: string[][] } | { format: 'pptx'; text: string }): Promise<Blob> {
   const res = await request('POST', '/api/canvas/export', body);
   if (!res.ok) await failMutation('POST', '/api/canvas/export', res);
   const expected = body.format === 'docx'
     ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-    : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    : body.format === 'pptx'
+      ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+      : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   if (res.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase() !== expected) {
     throw new Error('unexpected Office export response');
   }
@@ -227,18 +229,21 @@ export async function apiExportOffice(body: { format: 'docx'; text: string } | {
 }
 
 /** Send the reviewed source to this hub once and receive an edited copy. */
-export async function apiEditOffice(body: { kind: 'docx' | 'xlsx'; source_base64: string; target: string;
+export async function apiEditOffice(body: { kind: 'docx' | 'xlsx' | 'pptx'; source_base64: string; target: string;
   replacement: string; sheet?: string }, signal: AbortSignal): Promise<Blob> {
   if (body.source_base64.length > Math.ceil(8 * 1024 * 1024 / 3) * 4 || !body.source_base64
     || body.replacement.length > 8192 || !body.target ||
     (body.kind === 'docx' ? body.target.length > 2048 || body.sheet !== undefined
-      : !/^[A-Z]+[1-9][0-9]*$/.test(body.target) || body.target.length > 2048 || !body.sheet || body.sheet.length > 31))
+      : body.kind === 'pptx' ? body.target.length > 2048 || (body.sheet !== undefined && (!body.sheet || body.sheet.length > 200))
+        : !/^[A-Z]+[1-9][0-9]*$/.test(body.target) || body.target.length > 2048 || !body.sheet || body.sheet.length > 31))
     throw new Error('invalid Office edit request');
   if (needsOwnerSession('POST')) await loadOwnerSession();
   if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
   const expected = body.kind === 'docx'
     ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-    : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    : body.kind === 'pptx'
+      ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+      : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   const res = await apiFetchOnce('/api/canvas/office-edit', { method: 'POST', body, signal, accept: expected });
   if (!res.ok) throw Object.assign(new Error('Office edit refused'), { status: res.status });
   if (res.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase() !== expected)

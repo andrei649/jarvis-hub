@@ -193,8 +193,10 @@ function ArtifactCard({ el, L, onPin, onDelete, lang, exportAllowed }) {
       </div>
       <div className="art-body"><ArtifactBody el={el} L={L} /></div>
       <div className="art-actions">
-        {exportAllowed && el.type === 'markdown' && typeof p.body === 'string' && p.body &&
-          <OfficeExportButton data={{ format: 'docx', text: Array.from(p.body).slice(0, MARKDOWN_LIMIT).join('') }} lang={lang} />}
+        {exportAllowed && el.type === 'markdown' && typeof p.body === 'string' && p.body && <>
+          <OfficeExportButton data={{ format: 'docx', text: Array.from(p.body).slice(0, MARKDOWN_LIMIT).join('') }} lang={lang} />
+          <OfficeExportButton data={{ format: 'pptx', text: Array.from(p.body).slice(0, MARKDOWN_LIMIT).join('') }} lang={lang} />
+        </>}
         {exportAllowed && el.type === 'table' && Array.isArray(p.columns) && p.columns.length > 0 &&
           <OfficeExportButton data={{ format: 'xlsx', rows: [p.columns.map(String), ...(Array.isArray(p.rows) ? p.rows : []).map(row => Array.isArray(row) ? row.map(String) : [])] }} lang={lang} />}
         <button className="tool-btn" onClick={() => onPin(el)}>{el.pinned ? L.unpin : L.pin}</button>

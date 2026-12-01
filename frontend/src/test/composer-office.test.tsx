@@ -101,7 +101,7 @@ it('keeps a saved passage when an edit is canceled and restores plain messages a
   fireEvent.click(screen.getByRole('button', { name: 'Close document preview' }));
   expect(screen.getByText('Saved')).toBeTruthy();
   choose(container, blendFile());
-  expect(screen.getByRole('alert').textContent).toContain('DOCX or XLSX');
+  expect(screen.getByRole('alert').textContent).toContain('DOCX, XLSX, or PPTX');
   fireEvent.click(screen.getByRole('button', { name: 'Keep selected passages' }));
   expect(screen.getByText('Saved')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Remove passage' }));
@@ -709,4 +709,54 @@ it('drops a prepared Blender passage if credentials rotate before Transmit', asy
   fireEvent.click(screen.getByRole('button', { name: 'Transmit' }));
   expect(submit).not.toHaveBeenCalled();
   expect(screen.queryByText(/Selected passage to send:/)).toBeNull();
+});
+
+it('previews a PPTX deck by slide, attaches a slide passage, and downloads an edited PPTX copy', async () => {
+  const original = new File(['deck-bytes'], 'Pitch.pptx');
+  Object.defineProperty(original, 'arrayBuffer', { value: async () => new TextEncoder().encode('deck-bytes').buffer });
+  const requests = vi.fn(async (url: string) => url.includes('office-preview')
+    ? preview('pptx', [
+        { label: 'Slide 1 — Overview', text: '## Slide 1 — Overview\n\nLaunch Q3', truncated: false },
+        { label: 'Slide 2 — Budget', text: '## Slide 2 — Budget\n\nTarget: 42k', truncated: false },
+      ])
+    : new Response('revised-deck',
+      { headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' } }));
+  vi.stubGlobal('fetch', requests);
+  const previousCreate = URL.createObjectURL;
+  const previousRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = vi.fn(() => 'blob:revised-pptx');
+  URL.revokeObjectURL = vi.fn();
+  const downloaded = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
+    expect(this.download).toBe('Pitch edited.pptx');
+  });
+  try {
+    const submit = vi.fn();
+    const { container } = render(<InputBar onSubmit={submit} t={t} selectedTurn sessionId="s1"/>);
+    choose(container, original);
+    await screen.findByRole('textbox', { name: 'Select a passage' });
+    expect(screen.getByText(/2 \/ 2 slides/)).toBeTruthy();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Choose a sheet or document' }), { target: { value: '1' } });
+    const area = screen.getByRole('textbox', { name: 'Select a passage' }) as HTMLTextAreaElement;
+    const idx = area.value.indexOf('Target: 42k');
+    area.setSelectionRange(idx, idx + 'Target: 42k'.length);
+    fireEvent.click(screen.getByRole('button', { name: 'Attach selected text' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit a copy' }));
+    expect((screen.getByRole('textbox', { name: 'Text to replace' }) as HTMLTextAreaElement).value).toBe('Target: 42k');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Replacement text' }), { target: { value: 'Target: 50k' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Download edited copy' }));
+    await waitFor(() => expect(downloaded).toHaveBeenCalledTimes(1));
+    const edit = requests.mock.calls.find(([url]) => url.includes('office-edit')) as unknown as [string, RequestInit];
+    expect(JSON.parse(String(edit[1].body))).toEqual({
+      kind: 'pptx',
+      source_base64: btoa('deck-bytes'),
+      target: 'Target: 42k',
+      replacement: 'Target: 50k',
+      sheet: 'Slide 2 — Budget',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Done reviewing' }));
+    fireEvent.change(screen.getByPlaceholderText('Message'), { target: { value: 'Review slide 2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Transmit' }));
+    expect(submit).toHaveBeenCalledExactlyOnceWith('Review slide 2', undefined,
+      [{ name: 'Pitch.pptx · Slide 2 — Budget', text: 'Target: 42k' }]);
+  } finally { URL.createObjectURL = previousCreate; URL.revokeObjectURL = previousRevoke; downloaded.mockRestore(); }
 });

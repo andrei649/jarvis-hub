@@ -12,8 +12,9 @@ const file = new Blob(['office-bytes'], { type: 'application/octet-stream' });
 const mime = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
-const ok = (format: 'docx' | 'xlsx' = 'docx') => ({ ok: true, status: 200,
+const ok = (format: 'docx' | 'xlsx' | 'pptx' = 'docx') => ({ ok: true, status: 200,
   headers: { get: () => mime[format] }, blob: async () => file });
 const clicked: { href: string; name: string }[] = [];
 let oldCreate: typeof URL.createObjectURL;
@@ -46,7 +47,7 @@ const reply = { role: 'agent', who: 'jarvis', text: 'Full **reply**\n\n| a | b |
    More menu, whose items stay mounted while it is closed; a table's "Download Excel" stays beside
    its table in the reply's words. `more()` opens the first reply's More and returns it. */
 const more = () => openComposerMenu('more', document.querySelector('[data-turn="reply"]') as HTMLElement);
-const offered = (key: 'word' | 'photoshop') => document.querySelectorAll(`[data-turn="reply"] [data-act="${key}"]`).length;
+const offered = (key: 'word' | 'powerpoint' | 'photoshop') => document.querySelectorAll(`[data-turn="reply"] [data-act="${key}"]`).length;
 
 describe('Office export from normal chat', () => {
   it('shows exports on the conversation page only for a live turn, never in the demo sample', () => {
@@ -58,11 +59,15 @@ describe('Office export from normal chat', () => {
       messageScope="jarvis:s" recipientStatus="ready" demo={demo} exportAllowed={!demo} messageActionsAllowed={!demo} selectedTurn={!demo}
       onSelectAgent={() => {}} />;
     const view = render(page(false));
-    expect(within(more()).getByRole('button', { name: 'Download Word' })).toBeTruthy();
+    const menu = more();
+    expect(within(menu).getByRole('button', { name: 'Download Word' })).toBeTruthy();
+    expect(within(menu).getByRole('button', { name: 'Download PowerPoint' })).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Download Excel' })).toHaveLength(2);
     view.rerender(page(true));
     expect(offered('word')).toBe(0);
+    expect(offered('powerpoint')).toBe(0);
     expect(screen.queryByRole('button', { name: 'Download Word' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Download PowerPoint' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Download Excel' })).toBeNull();
     resetPolling();
   });
@@ -74,21 +79,25 @@ describe('Office export from normal chat', () => {
     render(<Conversation messages={[{ role: 'user', text: 'private prompt' }, reply]} thinking={null} exportAllowed lang="en" />);
     const buttons = screen.getAllByRole('button', { name: 'Download Excel' });
     expect(buttons).toHaveLength(2);
-    fireEvent.click(within(more()).getByRole('button', { name: 'Download Word' }));
+    const menu = more();
+    fireEvent.click(within(menu).getByRole('button', { name: 'Download Word' }));
+    fireEvent.click(within(menu).getByRole('button', { name: 'Download PowerPoint' }));
     fireEvent.click(buttons[0]);
     fireEvent.click(buttons[1]);
-    await waitFor(() => expect(clicked).toHaveLength(3));
+    await waitFor(() => expect(clicked).toHaveLength(4));
     expect(clicked).toEqual([
       { href: 'blob:office-test', name: 'Nerva reply.docx' },
+      { href: 'blob:office-test', name: 'Nerva slides.pptx' },
       { href: 'blob:office-test', name: 'Nerva table.xlsx' },
       { href: 'blob:office-test', name: 'Nerva table.xlsx' },
     ]);
     expect(fetchMock.mock.calls.map(([path, init]) => ({ path, method: init.method, credentials: init.credentials, body: JSON.parse(init.body as string), token: (init.headers as Record<string, string>)['X-User-Token'] }))).toEqual([
       { path: '/api/canvas/export', method: 'POST', credentials: 'same-origin', body: { format: 'docx', text: reply.text }, token: 'owner-token' },
+      { path: '/api/canvas/export', method: 'POST', credentials: 'same-origin', body: { format: 'pptx', text: reply.text }, token: 'owner-token' },
       { path: '/api/canvas/export', method: 'POST', credentials: 'same-origin', body: { format: 'xlsx', rows: [['a', 'b'], ['one', '1']] }, token: 'owner-token' },
       { path: '/api/canvas/export', method: 'POST', credentials: 'same-origin', body: { format: 'xlsx', rows: [['x', 'y'], ['two', '2']] }, token: 'owner-token' },
     ]);
-    await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledTimes(3), { timeout: 1800 });
+    await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledTimes(4), { timeout: 1800 });
   });
 
   it('sends the signed-in owner CSRF token with a cookie-backed export', async () => {
@@ -167,12 +176,14 @@ describe('Office export from saved Canvas', () => {
     const view = render(<ArtifactsPanel lang="en" />);
     await screen.findByText('Saved');
     fireEvent.click(screen.getByRole('button', { name: 'Download Word' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Download PowerPoint' }));
     fireEvent.click(screen.getByRole('button', { name: 'Download Excel' }));
-    await waitFor(() => expect(clicked).toHaveLength(2));
+    await waitFor(() => expect(clicked).toHaveLength(3));
     const bodies = fetchMock.mock.calls.filter(([path]) => String(path) === '/api/canvas/export').map(([, init]) => JSON.parse(init.body));
-    expect(bodies).toEqual([{ format: 'docx', text: '# Saved' }, { format: 'xlsx', rows: [['task', 'owner'], ['ship', 'me']] }]);
+    expect(bodies).toEqual([{ format: 'docx', text: '# Saved' }, { format: 'pptx', text: '# Saved' }, { format: 'xlsx', rows: [['task', 'owner'], ['ship', 'me']] }]);
     view.rerender(<ArtifactsPanel lang="en" exportAllowed={false} />);
     expect(screen.queryByRole('button', { name: 'Download Word' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Download PowerPoint' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Download Excel' })).toBeNull();
   });
 });
