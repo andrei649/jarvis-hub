@@ -19577,7 +19577,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "docx" | "xlsx";
+            kind: "docx" | "xlsx" | "pptx";
             /** Segments */
             segments: components["schemas"]["OfficePreviewSegment"][];
             /** Total Segments */
@@ -24196,6 +24196,14 @@ export interface operations {
                     format: "xlsx";
                     /** Rows */
                     rows: string[][];
+                } | {
+                    /**
+                     * Format
+                     * @constant
+                     */
+                    format: "pptx";
+                    /** Text */
+                    text: string;
                 };
             };
         };
@@ -24208,6 +24216,7 @@ export interface operations {
                 content: {
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": string;
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": string;
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation": string;
                 };
             };
         };
@@ -24254,7 +24263,7 @@ export interface operations {
     canvas_office_preview_api_canvas_office_preview_post: {
         parameters: {
             query: {
-                kind: "docx" | "xlsx";
+                kind: "docx" | "xlsx" | "pptx";
                 offset?: number;
             };
             header?: never;

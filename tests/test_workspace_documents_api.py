@@ -227,7 +227,7 @@ def test_disallowed_types_and_mismatched_content_are_415(env, filename, data, re
     assert response.status_code == 415
     body = response.json()
     assert body["error"] == "unsupported_file_type" and body["reason"] == reason
-    assert body["allowed"] == [".pdf", ".docx", ".xlsx", ".csv", ".txt", ".md"]
+    assert body["allowed"] == [".pdf", ".docx", ".xlsx", ".pptx", ".csv", ".txt", ".md"]
     assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 0
     assert not os.listdir(documents.files_dir())
 

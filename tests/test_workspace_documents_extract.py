@@ -35,7 +35,8 @@ def _code(data: bytes, kind: str, **kwargs) -> str:
 
 @pytest.mark.parametrize(("name", "kind"), [
     ("raport.pdf", "pdf"), ("RAPORT.PDF", "pdf"), ("Ofertă.Docx", "docx"), ("buget.xlsx", "xlsx"),
-    ("contacte.csv", "csv"), ("note.txt", "txt"), ("politica.md", "md"), ("arhiva.tar.pdf", "pdf"),
+    ("prezentare.pptx", "pptx"), ("contacte.csv", "csv"), ("note.txt", "txt"), ("politica.md", "md"),
+    ("arhiva.tar.pdf", "pdf"),
     ("vechi.doc", None), ("vechi.xls", None), ("poza.png", None), ("script.pdf.exe", None),
     ("fara-extensie", None), (".pdf", None),
 ])
@@ -44,8 +45,9 @@ def test_kind_follows_the_extension_case_insensitively(name, kind):
 
 
 def test_the_allow_list_is_exactly_the_six_spec_formats():
-    assert set(extract.ALLOWED_EXTENSIONS) == {".pdf", ".docx", ".xlsx", ".csv", ".txt", ".md"}
+    assert set(extract.ALLOWED_EXTENSIONS) == {".pdf", ".docx", ".xlsx", ".pptx", ".csv", ".txt", ".md"}
     assert extract.MIME_TYPES["pdf"] == "application/pdf"
+    assert extract.MIME_TYPES["pptx"] == "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
 
 def test_magic_numbers_must_match_the_extension():
