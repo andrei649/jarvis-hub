@@ -93,7 +93,7 @@ PURPOSES = {
     "FILE_BROWSER_DIRS": "Comma-separated root directories exposed to the owner's HUD /v2 file browser.",
     "FILE_BROWSER_MAX_BYTES": "Maximum file size in bytes readable or previewable in the HUD file browser.",
     "FILE_WRITE_ROOTS": "Optional narrower root directories confining file_write, file_patch, and file_delete while keeping JARVIS_FILE_ROOTS readable.",
-    "HERMES_BRIDGE_TOKEN": "Shared authentication secret for the Hermes runtime RPC bridge.",
+    "HERMES_BRIDGE_TOKEN": "Shared authentication secret for the Hermes runtime RPC bridge.",  # nosec B105
     "HERMES_BRIDGE_URL": "Endpoint URL of an external Hermes runtime bridge.",
     "HERMES_GENERATION": "Expected generation token binding active Hermes runtime leases.",
     "HOOKS": "Enable owner-approved lifecycle event hooks (tool.before, turn.after, etc.).",
@@ -154,7 +154,7 @@ PURPOSES = {
     "RESTORE_RUNTIME_WAIT_SECONDS": "Seconds to wait for the runtime coordinator during backup restore.",
     "RESTORE_STAGE_TTL_HOURS": "Hours before an unapplied staged backup restore directory expires.",
     "ROOM_AWARE_VOICE": "Route spoken replies and wake-word turns to the active room satellite.",
-    "ROOM_FENCING_SECRET": "HMAC secret authenticating cross-room peer messages.",
+    "ROOM_FENCING_SECRET": "HMAC secret authenticating cross-room peer messages.",  # nosec B105
     "ROOM_PEERS": "Configured LAN peer endpoints participating in shared rooms.",
     "ROOM_PEERS_ALLOW_HTTP": "Allow plain HTTP transport to trusted LAN room peers.",
     "ROOT_PATH": "ASGI root_path prefix when serving Nerva behind a subpath reverse proxy.",
@@ -166,7 +166,7 @@ PURPOSES = {
     "RUNTIME_RESTORE_POLL": "Polling interval in seconds while awaiting staged restore readiness.",
     "RUNTIME_STATE": "Path to the runtime coordinator state JSON file.",
     "SCANNER_EXTRA_PATTERNS": "JSON object of custom regex patterns added to the SecretScanner.",
-    "SECRET_KEY": "Master symmetric key encrypting secrets at rest in the local vault.",
+    "SECRET_KEY": "Master symmetric key encrypting secrets at rest in the local vault.",  # nosec B105
     "SELF_RESTART": "Allow admin-approved hub self-restart operations.",
     "SESSION_BACKUP_KEEP": "Number of automatic session backup snapshots retained per chat.",
     "SHUTDOWN_TIMEOUT": "Maximum seconds to drain in-flight tasks during graceful shutdown.",
