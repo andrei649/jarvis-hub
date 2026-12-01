@@ -196,7 +196,8 @@ async def test_monitor_real_approved_capture(tmp_path, scripts, monkeypatch):
     try:
         await runner.fire(job.id)
         result = await terminal.run(agent='jarvis', approved_task_id=1, **tasks[1].payload['args'])
-        assert result['stdout_capture']['sha256'] == hashlib.sha256(b'ready\n').hexdigest()
+        expected_raw = f"ready{__import__('os').linesep}".encode()
+        assert result['stdout_capture']['sha256'] == hashlib.sha256(expected_raw).hexdigest()
         tasks[1].status = 'done'
         tasks[1].result = {'status': 'ok', 'tool': 'terminal_run', 'result': result}
         await runner.reconcile_scripts()
