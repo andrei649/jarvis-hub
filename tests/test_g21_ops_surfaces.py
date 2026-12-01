@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from agents.core import file_browser as fb
-from tests.platform_marks import file_browser_posix
+from tests.platform_marks import file_browser_posix, posix_fifo
 
 ADMIN = {"X-Admin-Token": "adm-g21"}
 USER = {"X-User-Token": "usr-g21"}
@@ -49,9 +49,9 @@ def env(tmp_path, monkeypatch):
     approved.mkdir()
     monkeypatch.delenv("NERVA_FILE_BROWSER_DIRS", raising=False)
     monkeypatch.setenv("JARVIS_FILE_BROWSER_DIRS", str(approved))
-    (approved / "notes.txt").write_text("hello owner\n", encoding="utf-8")
+    (approved / "notes.txt").write_text("hello owner\n", encoding="utf-8", newline="\n")
     (approved / "docs").mkdir()
-    (approved / "docs" / "plan.md").write_text("# plan\n", encoding="utf-8")
+    (approved / "docs" / "plan.md").write_text("# plan\n", encoding="utf-8", newline="\n")
     for secret in (".env", "id_rsa", "api_key.txt", "credentials.json", "hub.db", "server.pem",
                    "telegram_token.txt", "store.sqlite3", "secrets.enc"):
         (approved / secret).write_text("SECRET=1\n", encoding="utf-8")
@@ -204,17 +204,34 @@ def test_a_symlinked_file_or_folder_is_never_followed(env, client):
 
 @file_browser_posix
 def test_a_folder_swapped_for_a_link_mid_walk_fails_the_walk(env, monkeypatch):
-    real_open = os.open
     swapped = []
+    if os.name == "nt":
+        import subprocess
 
-    def swap_then_open(path, flags, *args, **kwargs):
-        if path == "docs" and not swapped:
-            (env.approved / "docs").rename(env.approved / "docs-real")
-            (env.approved / "docs").symlink_to(env.outside, target_is_directory=True)
-            swapped.append(True)
-        return real_open(path, flags, *args, **kwargs)
+        from agents.core import file_browser_windows as fbw
 
-    monkeypatch.setattr(fb.os, "open", swap_then_open)
+        def swap_before_step(part: str):
+            if part == "docs" and not swapped:
+                (env.approved / "docs").rename(env.approved / "docs-real")
+                subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(env.approved / "docs"), str(env.outside)],
+                    check=True,
+                    capture_output=True,
+                )
+                swapped.append(True)
+
+        monkeypatch.setattr(fbw, "_before_step_hook", swap_before_step)
+    else:
+        real_open = os.open
+
+        def swap_then_open(path, flags, *args, **kwargs):
+            if path == "docs" and not swapped:
+                (env.approved / "docs").rename(env.approved / "docs-real")
+                (env.approved / "docs").symlink_to(env.outside, target_is_directory=True)
+                swapped.append(True)
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(fb.os, "open", swap_then_open)
     with pytest.raises(fb.FileBrowserError) as caught:
         fb.read_preview(env.root, "docs/private.txt")
     assert caught.value.reason == "symlink" and swapped
@@ -230,6 +247,7 @@ def test_a_hard_link_is_never_read_or_downloaded(env, client):
 
 
 @file_browser_posix
+@posix_fifo
 def test_a_fifo_is_not_a_file(env, client):
     os.mkfifo(env.approved / "pipe")
     response = client.get("/api/files/read", headers=ADMIN, params={"root": env.root, "path": "pipe"})
@@ -901,4 +919,32 @@ def test_an_unsupported_platform_approves_no_folder_and_probes_nothing(tmp_path,
     monkeypatch.setenv(fb.DIRS_ENV, str(folder))
     monkeypatch.setattr(fb, "SUPPORTED", False)
     monkeypatch.setattr(fb.os, "open", lambda *_a, **_kw: pytest.fail("a folder was opened"))
+    assert fb.roots() == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows NTFS junction containment")
+def test_windows_ntfs_junction_is_listed_as_link_never_followed_and_deletable(env, client, monkeypatch, tmp_path):
+    import subprocess
+
+    junc = env.approved / "juncdir"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(junc), str(env.outside)], check=True, capture_output=True)
+    rows = {row["name"]: row for row in _names(client, env)["entries"]}
+    assert rows["juncdir"]["kind"] == "link" and "size" not in rows["juncdir"]
+    for route in ("read", "download"):
+        res = client.get(f"/api/files/{route}", headers=ADMIN, params={"root": env.root, "path": "juncdir/private.txt"})
+        assert res.status_code == 403 and res.json()["error"] == "symlink"
+    assert client.get("/api/files/list", headers=ADMIN, params={"root": env.root, "path": "juncdir"}).status_code == 403
+    up = client.put("/api/files/upload", headers=ADMIN, params={"root": env.root, "path": "juncdir", "name": "a.txt"}, content=b"x")
+    assert up.status_code == 403 and not (env.outside / "a.txt").exists()
+
+    # Deleting the junction removes only the junction, leaving outside/private.txt intact.
+    task_id = client.post("/api/files/delete", headers=ADMIN, json={"root": env.root, "path": "juncdir"}).json()["pending"]
+    assert _accept(env, task_id)["status"] == "ok"
+    assert not junc.exists()
+    assert (env.outside / "private.txt").read_text(encoding="utf-8") == "not for the browser"
+
+    # A junction root is never approved.
+    root_junc = tmp_path / "root-junc"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(root_junc), str(env.approved)], check=True, capture_output=True)
+    monkeypatch.setenv(fb.DIRS_ENV, str(root_junc))
     assert fb.roots() == []

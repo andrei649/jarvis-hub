@@ -218,9 +218,12 @@ def _default_dirs() -> list[str]:
     return [str(data_path("workspace")), str(data_path("outputs")), str(data_path("reports"))]
 
 
-#: Review nit: the walk needs ``openat`` beneath a folder with ``O_NOFOLLOW``. Where the
-#: platform has neither (Windows), no folder is approved: the browser fails closed.
-SUPPORTED = bool(getattr(os, "O_NOFOLLOW", 0)) and os.open in os.supports_dir_fd and os.stat in os.supports_dir_fd
+#: Review nit: the walk needs ``openat`` beneath a folder with ``O_NOFOLLOW`` (POSIX) or
+#: ``NtCreateFile`` with ``RootDirectory`` and ``OBJ_DONT_REPARSE`` (Windows NTFS).
+SUPPORTED = (
+    (bool(getattr(os, "O_NOFOLLOW", 0)) and os.open in os.supports_dir_fd and os.stat in os.supports_dir_fd)
+    or os.name == "nt"
+)
 
 
 def _code_locations() -> list[Path]:
@@ -276,7 +279,7 @@ def roots() -> list[Root]:
         if not candidate.is_absolute():
             logger.warning("%s: an entry is not an absolute path; ignored", DIRS_ENV)
             continue
-        if candidate.is_symlink():
+        if candidate.is_symlink() or bool(getattr(candidate, "is_junction", lambda: False)()):
             logger.warning("%s: an entry is a link; ignored (name the folder it points to)", DIRS_ENV)
             continue
         real = md._real(candidate)
@@ -290,7 +293,7 @@ def roots() -> list[Root]:
         if _hidden_part(real):
             logger.warning("%s: an entry is inside a hidden folder; ignored", DIRS_ENV)
             continue
-        if any(real == bad or md._within(bad, real) for bad in forbidden):
+        if real.parent == real or any(real == bad or md._within(bad, real) for bad in forbidden):
             logger.warning("%s: an entry is or contains a protected folder; ignored", DIRS_ENV)
             continue
         if any(md._within(real, bad) for bad in inside_forbidden):
@@ -372,8 +375,15 @@ def _kind(mode: int) -> str:
     return "other"
 
 
-def _open_file(root: Root, parts: tuple[str, ...]) -> tuple[int, os.stat_result]:
+def _open_file(root: Root, parts: tuple[str, ...]) -> tuple[int, Any]:
     """An fd on the regular, single-named file at ``root/parts…`` (the caller closes it)."""
+    if os.name == "nt":
+        from types import SimpleNamespace
+
+        from .file_browser_windows import open_file_win
+
+        fd, size, mtime = open_file_win(root.path, parts)
+        return fd, SimpleNamespace(st_size=size, st_mtime=mtime)
     if not parts:
         raise FileBrowserError("not_a_file")
     dfd = _open_dir(root, parts[:-1])
@@ -429,6 +439,21 @@ def list_dir(root_id: object, rel: object = "") -> dict:
     """The entries of a folder: dirs first, then files; denied names hidden and counted."""
     root = root_for(root_id)
     parts = split_path(rel)
+    if os.name == "nt":
+        from .file_browser_windows import list_dir_win
+
+        entries, hidden, truncated = list_dir_win(
+            root.path,
+            parts,
+            denied_fn=denied_name,
+            max_scan=MAX_SCAN_ENTRIES,
+            max_list=MAX_LIST_ENTRIES,
+            upload_prefix=_UPLOAD_PREFIX,
+            stale_upload_s=STALE_UPLOAD_S,
+        )
+        entries.sort(key=lambda r: (r["kind"] != "dir", r["name"].casefold()))
+        return {"root": root.view(), "path": "/".join(parts), "entries": entries, "hidden": hidden,
+                "truncated": truncated, "max_bytes": max_bytes()}
     fd = _open_dir(root, parts)
     entries: list[dict] = []
     hidden = 0
@@ -546,6 +571,11 @@ def make_dir(root_id: object, rel_dir: object, name: object) -> dict:
     root = root_for(root_id)
     parts = split_path(rel_dir)
     name = _check_write_name(name)
+    if os.name == "nt":
+        from .file_browser_windows import make_dir_win
+
+        make_dir_win(root.path, parts, name)
+        return {"root": root.id, "path": "/".join((*parts, name)), "kind": "dir"}
     dfd = _open_dir(root, parts)
     try:
         os.mkdir(name, 0o700, dir_fd=dfd)
@@ -568,6 +598,16 @@ class Upload:
         self.name = _check_write_name(name)
         self.limit = max_bytes() if limit is None else int(limit)
         self.size = 0
+        self._win = None
+        if os.name == "nt":
+            from .file_browser_windows import WinUploadBackend
+
+            self._win = WinUploadBackend(self.root.path, self.parts, self.name, _UPLOAD_PREFIX)
+            self._dfd = None
+            self._fd = None
+            self._tmp = ""
+            self._linked = False
+            return
         self._tmp = f"{_UPLOAD_PREFIX}{uuid.uuid4().hex}.part"
         self._dfd = _open_dir(self.root, self.parts)
         try:
@@ -590,6 +630,12 @@ class Upload:
             return False
 
     def write(self, data: bytes) -> None:
+        if self._win is not None:
+            self.size += len(data)
+            if self.size > self.limit:
+                raise FileBrowserError("too_large")
+            self._win.write(data)
+            return
         if self._fd is None:
             raise FileBrowserError("unwritable")
         self.size += len(data)
@@ -604,6 +650,11 @@ class Upload:
             raise FileBrowserError("unwritable") from None
 
     def commit(self) -> dict:
+        if self._win is not None:
+            self._win.commit()
+            self._linked = True
+            return {"root": self.root.id, "path": "/".join((*self.parts, self.name)), "kind": "file",
+                    "size": self.size}
         if self._fd is None:
             raise FileBrowserError("unwritable")
         try:
@@ -633,6 +684,10 @@ class Upload:
                 "size": self.size}
 
     def close(self) -> None:
+        if self._win is not None:
+            self._win.close()
+            self._win = None
+            return
         if self._fd is not None:
             os.close(self._fd)
             self._fd = None
@@ -689,6 +744,20 @@ def delete_request(root_id: object, rel: object) -> dict:
     """``{title, payload, preview}`` for a ``files.delete`` card (nothing is deleted)."""
     root = root_for(root_id)
     parts = split_path(rel)
+    if os.name == "nt":
+        from .file_browser_windows import target_identity_win
+
+        target_id = target_identity_win(root.path, parts, check_empty_dir=True)
+        kind = target_id["kind"]
+        path = "/".join(parts)
+        what = {"file": "file", "dir": "empty folder", "link": "link"}[kind]
+        preview = {"action": f"Delete the {what}", "folder": root.label, "folder_path": str(root.path),
+                   "path": path, "kind": kind, "irreversible": True}
+        if kind == "file":
+            preview["size"] = _human_size(target_id["size"])
+        payload = {"op": "delete", "root_id": root.id, "root_path": str(root.path), "path": path,
+                   "target": target_id}
+        return {"title": f"Delete {path} in {root.label}", "payload": payload, "preview": preview}
     dfd, st = _target(root, parts)
     try:
         kind = _kind(st.st_mode)
@@ -718,6 +787,18 @@ def rename_request(root_id: object, rel: object, new_name: object) -> dict:
     new_name = _check_write_name(new_name)
     if parts and new_name == parts[-1]:
         raise FileBrowserError("exists")
+    if os.name == "nt":
+        from .file_browser_windows import check_not_exists_in_parent_win
+
+        target_id = check_not_exists_in_parent_win(root.path, parts, new_name)
+        path = "/".join(parts)
+        new_path = "/".join((*parts[:-1], new_name))
+        preview = {"action": "Rename", "folder": root.label, "folder_path": str(root.path),
+                   "path": path, "new_path": new_path, "kind": target_id["kind"], "irreversible": True}
+        payload = {"op": "rename", "root_id": root.id, "root_path": str(root.path), "path": path,
+                   "new_name": new_name, "target": target_id}
+        return {"title": f"Rename {path} to {new_name} in {root.label}", "payload": payload,
+                "preview": preview}
     dfd, st = _target(root, parts)
     try:
         if _kind(st.st_mode) == "other":
@@ -762,6 +843,17 @@ def apply_payload(payload: object, *, kind: str) -> dict:
             return _refused("root_changed")
         parts = split_path(payload.get("path"))
         new_name = _check_write_name(payload.get("new_name")) if op == "rename" else None
+        if os.name == "nt":
+            from .file_browser_windows import apply_payload_win
+
+            return apply_payload_win(
+                root.path,
+                parts,
+                op=op,
+                kind=kind,
+                expected_target=payload["target"],
+                new_name=new_name,
+            )
         dfd, st = _target(root, parts)
     except FileBrowserError as exc:
         return _refused("root_changed" if exc.reason == "unknown_root" else exc.reason)
