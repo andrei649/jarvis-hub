@@ -782,7 +782,8 @@ def apply_payload_win(
                     return _refused("not_empty")
                 api.delete_handle(h)
                 return {"status": "ok", "kind": kind, "deleted": "/".join(parts)}
-            assert new_name is not None
+            if not new_name:
+                return _refused("invalid_payload")
             if _exists_in_dir(dfd, new_name):
                 return _refused("exists")
             api.rename_in_dir(h, dfd, new_name)
