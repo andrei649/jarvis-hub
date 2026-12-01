@@ -26,10 +26,25 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .file_tools import FileScope, Snapshot, SnapshotStore
 
+from .checkpoint_windows_write import (
+    close_handle,
+    is_reparse_or_link,
+    open_dir_child,
+    open_dir_path,
+    stat_child,
+    stat_file_ids,
+    win_locked,
+    win_parent_fd,
+    win_replace,
+    win_state,
+    win_unlink_at,
+)
+
 if sys.platform != "win32":
     import fcntl
 
-HISTORY_SUPPORTED = sys.platform != "win32" and hasattr(os, "O_DIRECTORY")
+HISTORY_SUPPORTED = sys.platform == "win32" or hasattr(os, "O_DIRECTORY")
+_DEFAULT_FILE_MODE = 0o666 if os.name == "nt" else 0o644
 MAX_CAPTURE_BYTES = 16 * 1024 * 1024
 MAX_SCOPE_BYTES = 128 * 1024 * 1024
 MAX_SCOPE_FILES = 2000
@@ -60,8 +75,8 @@ class CapturedPreimage:
     """Snapshot plus the exact scope-root inode observed before authorization."""
 
     snapshot: Snapshot
-    root_dev: int
-    root_ino: int
+    root_dev: int | str
+    root_ino: int | str
 
 
 def _sha(data: bytes) -> str:
@@ -102,6 +117,14 @@ def _canonical_selection(paths: object) -> bool:
 def _locked(directory: Path):
     if not HISTORY_SUPPORTED:
         raise CheckpointRefusal("history_unsupported_platform")
+    if sys.platform == "win32":
+        held = getattr(_lock_state, "held", None)
+        if held is None:
+            held = {}
+            _lock_state.held = held
+        with win_locked(directory, held, CheckpointRefusal):
+            yield
+        return
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY
                            | getattr(os, "O_NOFOLLOW", 0))
@@ -163,7 +186,11 @@ def _locked(directory: Path):
 
 
 @contextlib.contextmanager
-def _parent_fd(root: Path, target: Path, identity: tuple[int, int], *, create: bool):
+def _parent_fd(root: Path, target: Path, identity: tuple[int | str, int | str], *, create: bool):
+    if sys.platform == "win32":
+        with win_parent_fd(root, target, identity, create=create, refusal_cls=CheckpointRefusal) as item:
+            yield item
+        return
     try:
         relative = target.relative_to(root)
     except ValueError as exc:
@@ -175,7 +202,7 @@ def _parent_fd(root: Path, target: Path, identity: tuple[int, int], *, create: b
     opened = [directory]
     try:
         info = os.fstat(directory)
-        if (info.st_dev, info.st_ino) != identity:
+        if stat_file_ids(info) != identity:
             raise CheckpointRefusal("root_changed")
         for part in relative.parts[:-1]:
             if create:
@@ -193,8 +220,13 @@ def _parent_fd(root: Path, target: Path, identity: tuple[int, int], *, create: b
 
 
 def _state(parent: int, name: str, *, max_bytes: int,
-           expected_dev: int | None = None,
+           expected_dev: int | str | None = None,
            single_link: bool = False) -> tuple[bool, str, int, int, bytes]:
+    if sys.platform == "win32":
+        return win_state(
+            parent, name, max_bytes=max_bytes, max_capture_bytes=MAX_CAPTURE_BYTES,
+            refusal_cls=CheckpointRefusal, expected_dev=expected_dev, single_link=single_link,
+        )
     if type(max_bytes) is not int or max_bytes < 0 or max_bytes > MAX_CAPTURE_BYTES:
         raise CheckpointRefusal("checkpoint_too_large")
     nofollow = getattr(os, "O_NOFOLLOW", 0)
@@ -207,7 +239,7 @@ def _state(parent: int, name: str, *, max_bytes: int,
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise CheckpointRefusal("not_a_file")
-        if expected_dev is not None and info.st_dev != expected_dev:
+        if expected_dev is not None and stat_file_ids(info)[0] != expected_dev:
             raise CheckpointRefusal("different_device")
         if single_link and info.st_nlink != 1:
             raise CheckpointRefusal("hard_link_excluded")
@@ -229,6 +261,9 @@ def _state(parent: int, name: str, *, max_bytes: int,
 
 
 def _replace(parent: int, name: str, data: bytes, mode: int) -> None:
+    if sys.platform == "win32":
+        win_replace(parent, name, data, mode)
+        return
     temp = f".nerva-history-{secrets.token_hex(12)}"
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
     try:
@@ -243,6 +278,14 @@ def _replace(parent: int, name: str, data: bytes, mode: int) -> None:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(temp, dir_fd=parent)
         raise
+
+
+def _unlink_in_parent(parent: int, name: str) -> None:
+    if sys.platform == "win32":
+        win_unlink_at(name, dir_fd=parent)
+    else:
+        os.unlink(name, dir_fd=parent)
+        os.fsync(parent)
 
 
 class FileCheckpointHistory:
@@ -274,7 +317,7 @@ class FileCheckpointHistory:
     def _connection(self):
         directory = self.snapshots.directory
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if self._db.is_symlink():
+        if is_reparse_or_link(self._db):
             raise CheckpointRefusal("history_store_invalid")
         if not self._db.exists():
             fd = os.open(self._db, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -356,6 +399,40 @@ class FileCheckpointHistory:
 
         if not _is_ref(ref):
             return None
+        if sys.platform == "win32":
+            directory = None
+            try:
+                directory = open_dir_path(self.snapshots.directory, create=False)
+                if directory is None:
+                    return None
+                exists, _, _, _, data = win_state(
+                    directory, f"{ref}.json", max_bytes=65536, max_capture_bytes=MAX_CAPTURE_BYTES,
+                    refusal_cls=CheckpointRefusal, single_link=True,
+                )
+                if not exists:
+                    return None
+                raw = json.loads(data)
+                if (not isinstance(raw, dict)
+                        or set(raw) != {"path", "existed", "blob_sha", "size", "mode", "created_at"}
+                        or not isinstance(raw["path"], str) or len(raw["path"]) > 4096
+                        or not Path(raw["path"]).is_absolute()
+                        or str(Path(raw["path"])) != raw["path"]
+                        or ".." in Path(raw["path"]).parts
+                        or any(ord(c) < 32 or ord(c) == 127 for c in raw["path"])
+                        or type(raw["existed"]) is not bool or not _is_ref(raw["blob_sha"])
+                        or type(raw["size"]) is not int or not 0 <= raw["size"] <= MAX_CAPTURE_BYTES
+                        or type(raw["mode"]) is not int or not 0 <= raw["mode"] <= 0o7777
+                        or type(raw["created_at"]) not in (int, float)
+                        or not math.isfinite(raw["created_at"]) or raw["created_at"] < 0
+                        or (not raw["existed"] and (raw["blob_sha"], raw["size"], raw["mode"])
+                            != (_sha(b""), 0, 0))):
+                    return None
+                snap = Snapshot(**{**raw, "created_at": float(raw["created_at"])})
+                return snap if snap.ref == ref else None
+            except (OSError, CheckpointRefusal, ValueError, TypeError, OverflowError):
+                return None
+            finally:
+                close_handle(directory)
         directory = record = None
         try:
             directory = os.open(self.snapshots.directory, os.O_RDONLY | os.O_DIRECTORY
@@ -418,6 +495,23 @@ class FileCheckpointHistory:
 
         if not _is_ref(sha) or type(size) is not int or not 0 <= size <= MAX_CAPTURE_BYTES:
             return None
+        if sys.platform == "win32":
+            directory = parent = None
+            try:
+                directory = open_dir_path(self.snapshots.directory, create=False)
+                if directory is None:
+                    return None
+                parent = open_dir_child(directory, "blobs", create=False)
+                if parent is None:
+                    return None
+                exists, actual_sha, actual_size, _, data = _state(
+                    parent, sha, max_bytes=size, single_link=True)
+                return data if exists and actual_sha == sha and actual_size == size else None
+            except (OSError, CheckpointRefusal):
+                return None
+            finally:
+                close_handle(parent)
+                close_handle(directory)
         directory = parent = None
         try:
             directory = os.open(self.snapshots.directory, os.O_RDONLY | os.O_DIRECTORY
@@ -436,14 +530,18 @@ class FileCheckpointHistory:
                 os.close(directory)
 
     @staticmethod
-    def _group_root(root: Path) -> tuple[Path, tuple[int, int]]:
+    def _group_root(root: Path) -> tuple[Path, tuple[int | str, int | str]]:
         root = Path(root)
-        if not root.is_absolute() or root == Path("/") or root == Path.home():
+        if (not root.is_absolute() or root == Path("/")
+                or (root.drive and root == Path(root.drive.upper() + "\\"))
+                or root == Path.home()):
             raise CheckpointRefusal("scope_too_broad")
+        if is_reparse_or_link(root):
+            raise CheckpointRefusal("scope_changed")
         info = os.stat(root, follow_symlinks=False)
         if not stat.S_ISDIR(info.st_mode):
             raise CheckpointRefusal("scope_changed")
-        return root, (info.st_dev, info.st_ino)
+        return root, stat_file_ids(info)
 
     def _protected_scope_paths(self, root: Path) -> set[str]:
         """Exclude this store and runtime state, including not-yet-created paths."""
@@ -456,10 +554,10 @@ class FileCheckpointHistory:
         protected = set()
         for path in (store, runtime):
             if root in path.parents:
-                protected.add(str(path.relative_to(root)))
+                protected.add(path.relative_to(root).as_posix())
         return protected
 
-    def _scan_group(self, root: Path, identity: tuple[int, int]) -> tuple[dict, set[str]]:
+    def _scan_group(self, root: Path, identity: tuple[int | str, int | str]) -> tuple[dict, set[str]]:
         """Bounded observed regular files. Unknown paths are never restore candidates."""
         from .file_tools import FileScopeError
 
@@ -480,13 +578,13 @@ class FileCheckpointHistory:
             kept = []
             for name in dirs:
                 child = Path(directory) / name
-                rel_child = str(relative_dir / name)
+                rel_child = (relative_dir / name).as_posix()
                 try:
-                    other_device = os.stat(child, follow_symlinks=False).st_dev != identity[0]
+                    other_device = stat_file_ids(os.stat(child, follow_symlinks=False))[0] != identity[0]
                 except OSError:
                     other_device = True
                 if (name in _EXCLUDED_DIRS or name.startswith(".nerva-history-")
-                        or child.is_symlink() or other_device
+                        or is_reparse_or_link(child) or other_device
                         or len(relative_dir.parts) >= MAX_SCOPE_DEPTH
                         or any(rel_child == prefix or rel_child.startswith(prefix + "/")
                                for prefix in excluded)):
@@ -499,7 +597,7 @@ class FileCheckpointHistory:
                 if visited > MAX_SCOPE_FILES:
                     raise CheckpointRefusal("scope_file_limit")
                 path = Path(directory) / name
-                rel = str(path.relative_to(root))
+                rel = path.relative_to(root).as_posix()
                 if (path.suffix.lower() in _EXCLUDED_SUFFIXES
                         or any(rel == prefix or rel.startswith(prefix + "/")
                                for prefix in excluded)):
@@ -510,7 +608,10 @@ class FileCheckpointHistory:
                         excluded.add(rel)
                         continue
                     with _parent_fd(root, path, identity, create=False) as (parent, leaf):
-                        info = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+                        info = (
+                            stat_child(parent, leaf) if sys.platform == "win32"
+                            else os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+                        )
                         if info.st_size > MAX_CAPTURE_BYTES:
                             excluded.add(rel)
                             continue
@@ -537,7 +638,7 @@ class FileCheckpointHistory:
                 if total > MAX_SCOPE_BYTES:
                     raise CheckpointRefusal("scope_byte_limit")
         info = os.stat(root, follow_symlinks=False)
-        if (info.st_dev, info.st_ino) != identity:
+        if is_reparse_or_link(root) or stat_file_ids(info) != identity:
             raise CheckpointRefusal("root_changed")
         return found, excluded
 
@@ -728,7 +829,7 @@ class FileCheckpointHistory:
                     if post is None:
                         # A now-excluded/oversized path is unknown, never a deletion.
                         if (outside_coverage(rel) or rel in excluded_paths
-                                or (root / rel).exists() or (root / rel).is_symlink()):
+                                or (root / rel).exists() or is_reparse_or_link(root / rel)):
                             excluded_paths.add(rel)
                             continue
                         self._put_blob(b"")
@@ -1144,11 +1245,10 @@ class FileCheckpointHistory:
                                 raise CheckpointRefusal("effect_check_failed")
                         if item["pre_existed"]:
                             physical_started = True
-                            _replace(parent, name, before, pre_mode or 0o644)
+                            _replace(parent, name, before, pre_mode or _DEFAULT_FILE_MODE)
                         elif current[0]:
                             physical_started = True
-                            os.unlink(name, dir_fd=parent)
-                            os.fsync(parent)
+                            _unlink_in_parent(parent, name)
                     db.execute("""UPDATE group_files SET restore_status='restored'
                         WHERE group_id=? AND path=?""", (group_id, item["path"]))
                     db.commit()
@@ -1194,8 +1294,10 @@ class FileCheckpointHistory:
     def capture_preimage(self, target: Path, root: Path, *, op: str) -> CapturedPreimage:
         """Capture a bounded preimage through a no-follow scoped descriptor."""
         with _locked(self.snapshots.directory):
+            if is_reparse_or_link(root):
+                raise CheckpointRefusal("path_changed")
             root_info = os.stat(root, follow_symlinks=False)
-            identity = root_info.st_dev, root_info.st_ino
+            identity = stat_file_ids(root_info)
             if not stat.S_ISDIR(root_info.st_mode) or self.scope.resolve(str(target)) != target:
                 raise CheckpointRefusal("path_changed")
             try:
@@ -1208,7 +1310,7 @@ class FileCheckpointHistory:
                             raise CheckpointRefusal("checkpoint_too_large") from exc
                         raise
             except CheckpointRefusal as exc:
-                if exc.reason != "path_changed" or target.exists():
+                if exc.reason != "path_changed" or target.exists() or is_reparse_or_link(target):
                     raise
                 # An absent nested parent is okay for a *future* write; the
                 # physical apply creates it through no-follow dirfds later.
@@ -1219,16 +1321,18 @@ class FileCheckpointHistory:
             return CapturedPreimage(snap, *identity)
 
     def apply_mutation(self, target: Path, root: Path, snap: Snapshot,
-                       op: str, data: bytes, *, expected_root: tuple[int, int],
+                       op: str, data: bytes, *, expected_root: tuple[int | str, int | str],
                        tool_turn: str | None = None,
                        verification: list[bool] | None = None,
                        observed: Callable[[str], object] | None = None) -> int:
         """Prepare durably, compare exact preimage, then perform one physical effect."""
         with _locked(self.snapshots.directory), self._connection() as db:
+            if is_reparse_or_link(root):
+                raise CheckpointRefusal("root_changed")
             root_info = os.stat(root, follow_symlinks=False)
             if not stat.S_ISDIR(root_info.st_mode):
                 raise CheckpointRefusal("root_changed")
-            identity = (root_info.st_dev, root_info.st_ino)
+            identity = stat_file_ids(root_info)
             if identity != expected_root:
                 raise CheckpointRefusal("root_changed")
             if self.scope.resolve(str(target)) != target:
@@ -1275,11 +1379,11 @@ class FileCheckpointHistory:
                     if self.scope.resolve(str(target)) != target:
                         raise CheckpointRefusal("path_changed")
                     effect_started = True
+                    target_mode = snap.mode if snap.existed else _DEFAULT_FILE_MODE
                     if op == "delete":
-                        os.unlink(name, dir_fd=parent)
-                        os.fsync(parent)
+                        _unlink_in_parent(parent, name)
                     else:
-                        _replace(parent, name, data, snap.mode if snap.existed else 0o644)
+                        _replace(parent, name, data, target_mode)
                     # Read back through the same validated no-follow parent fd,
                     # before leaving the effect boundary or scrubbing a result.
                     verified = False
@@ -1290,7 +1394,7 @@ class FileCheckpointHistory:
                         verified = (not after_exists if op == 'delete' else
                                     (after_exists and after_sha == _sha(data)
                                      and after_size == len(data)
-                                     and after_mode == (snap.mode if snap.existed else 0o644)))
+                                     and after_mode == target_mode))
                     except (OSError, CheckpointRefusal):
                         pass
                     if verification is not None:
@@ -1299,7 +1403,7 @@ class FileCheckpointHistory:
                         post_sha=?, post_size=?, post_mode=? WHERE id=?""",
                         (int(op == "write"), post_sha,
                          len(data) if op == "write" else 0,
-                         (snap.mode if snap.existed else 0o644) if op == "write" else 0,
+                         target_mode if op == "write" else 0,
                          entry_id))
                     db.commit()
                     if observed is not None:
@@ -1322,10 +1426,12 @@ class FileCheckpointHistory:
         try:
             target = self.scope.resolve(row["path"])
             root = self.scope.root_for(target)
+            if is_reparse_or_link(Path(row["root"])):
+                return False
             info = os.stat(row["root"], follow_symlinks=False)
             return (str(target) == row["path"] and str(root) == row["root"]
                     and stat.S_ISDIR(info.st_mode)
-                    and (info.st_dev, info.st_ino) == (row["root_dev"], row["root_ino"]))
+                    and stat_file_ids(info) == (row["root_dev"], row["root_ino"]))
         except (OSError, ValueError):
             return False
 
@@ -1506,10 +1612,9 @@ class FileCheckpointHistory:
                             db.commit()
                             return {"ok": False, "reason": "effect_check_failed"}
                     if snap.existed:
-                        _replace(parent, name, before, snap.mode or 0o644)
+                        _replace(parent, name, before, snap.mode or _DEFAULT_FILE_MODE)
                     elif exists:
-                        os.unlink(name, dir_fd=parent)
-                        os.fsync(parent)
+                        _unlink_in_parent(parent, name)
                     db.execute("UPDATE entries SET status='restored' WHERE id=?", (entry_id,))
                     db.commit()
                     return {"ok": True, "undo_snapshot_ref": undo.ref}
@@ -1536,7 +1641,7 @@ class FileCheckpointHistory:
             # record makes ownership ambiguous, so retain every blob in that case.
             protected: set[str] = set()
             for record in self.snapshots.directory.glob("*.json"):
-                if record.is_symlink():
+                if is_reparse_or_link(record):
                     return {"removed_entries": len(found), "reclaimed_bytes": 0,
                             "blob_gc": "retained_ambiguous_record"}
                 snap = self.snapshots.load(record.stem)
@@ -1559,7 +1664,7 @@ class FileCheckpointHistory:
                 if (len(blob.name) == 64
                     and all(c in "0123456789abcdef" for c in blob.name)
                     and blob.name not in protected and blob.is_file()
-                    and not blob.is_symlink()):
+                    and not is_reparse_or_link(blob)):
                     reclaimable.append(blob)
             reclaimed = sum(blob.stat().st_size for blob in reclaimable)
             if not dry_run:

@@ -374,12 +374,13 @@ def test_clear_removes_complete_rows_across_changed_and_unconfigured_roots(tmp_p
 
 @checkpoint_history_posix
 def test_malformed_storage_refuses_and_retains_history(tmp_path):
+    from tests.platform_marks import make_reparse_link
     root, note, store, scope, history = environment(tmp_path)
     add_file(root, note, store, history)
     plan = preview(store, scope)
     outside = tmp_path / "outside"
     outside.write_text("private")
-    (store.directory / "bad-link").symlink_to(outside)
+    make_reparse_link(store.directory / "bad-link", outside, scratch_root=tmp_path)
     result = apply(CheckpointMaintenance(store, scope), plan)
     assert result["status"] == "refused"
     assert count(store.directory / "history.sqlite3", "entries") == 1

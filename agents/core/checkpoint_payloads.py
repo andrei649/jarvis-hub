@@ -13,10 +13,25 @@ import math
 import os
 import secrets
 import stat
+import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from .checkpoint_windows_write import (
+    WinStat,
+    close_handle,
+    fstat_handle,
+    listdir_handle,
+    open_dir_child,
+    open_dir_path,
+    stat_child,
+    win_install_payload_file,
+    win_read_payload_file,
+    win_rename_at,
+    win_rmdir_at,
+    win_unlink_at,
+)
 from .file_checkpoint_history import HISTORY_SUPPORTED, MAX_CAPTURE_BYTES, _locked
 from .file_tools import Snapshot, SnapshotStore
 
@@ -55,11 +70,11 @@ def _ref(value: object) -> bool:
     )
 
 
-def _identity(info: os.stat_result) -> tuple[int, int]:
+def _identity(info: os.stat_result | WinStat) -> tuple[int, int]:
     return info.st_dev, info.st_ino
 
 
-def _fingerprint(info: os.stat_result) -> dict:
+def _fingerprint(info: os.stat_result | WinStat) -> dict:
     return {"dev": info.st_dev, "ino": info.st_ino, "size": info.st_size,
             "mode": stat.S_IMODE(info.st_mode), "nlink": info.st_nlink,
             "uid": info.st_uid, "mtime_ns": info.st_mtime_ns,
@@ -67,14 +82,58 @@ def _fingerprint(info: os.stat_result) -> dict:
 
 
 def _require_supported() -> None:
-    if not HISTORY_SUPPORTED or not hasattr(os, "O_NOFOLLOW"):
+    if not HISTORY_SUPPORTED or (sys.platform != "win32" and not hasattr(os, "O_NOFOLLOW")):
         raise PayloadRefusal("unsupported_platform")
 
 
-def _dir_info(fd: int, *, private: bool, owned: bool = True) -> os.stat_result:
-    info = os.fstat(fd)
+def _close_fd(fd: int | None) -> None:
+    if fd is not None:
+        if sys.platform == "win32":
+            close_handle(fd)
+        else:
+            os.close(fd)
+
+
+def _fstat_fd(fd: int) -> os.stat_result | WinStat:
+    return fstat_handle(fd) if sys.platform == "win32" else os.fstat(fd)
+
+
+def _listdir_fd(fd: int) -> list[str]:
+    return listdir_handle(fd) if sys.platform == "win32" else os.listdir(fd)
+
+
+def _stat_in_dir(parent: int, name: str) -> os.stat_result | WinStat:
+    if sys.platform == "win32":
+        return stat_child(parent, name)
+    return os.stat(name, dir_fd=parent, follow_symlinks=False)
+
+
+def _rename_at(src: str, dst: str, *, src_dir_fd: int, dst_dir_fd: int) -> None:
+    if sys.platform == "win32":
+        win_rename_at(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd, replace=False)
+    else:
+        os.rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+
+def _unlink_at(name: str, *, dir_fd: int) -> None:
+    if sys.platform == "win32":
+        win_unlink_at(name, dir_fd=dir_fd)
+    else:
+        os.unlink(name, dir_fd=dir_fd)
+
+
+def _rmdir_at(name: str, *, dir_fd: int) -> None:
+    if sys.platform == "win32":
+        win_rmdir_at(name, dir_fd=dir_fd)
+    else:
+        os.rmdir(name, dir_fd=dir_fd)
+
+
+def _dir_info(fd: int, *, private: bool, owned: bool = True) -> os.stat_result | WinStat:
+    info = _fstat_fd(fd)
     if (not stat.S_ISDIR(info.st_mode)
-            or (private and (info.st_mode & 0o077))
+            or getattr(info, "is_reparse", False)
+            or (sys.platform != "win32" and private and (info.st_mode & 0o077))
             or (owned and hasattr(os, "geteuid") and info.st_uid != os.geteuid())):
         raise PayloadRefusal("directory_invalid")
     return info
@@ -83,6 +142,24 @@ def _dir_info(fd: int, *, private: bool, owned: bool = True) -> os.stat_result:
 def _open_path(path: Path, *, create: bool) -> int | None:
     """Walk from / with dirfds so even ancestors cannot redirect via symlinks."""
     _require_supported()
+    if sys.platform == "win32":
+        if (not path.is_absolute() or str(path) != os.path.normpath(str(path))
+                or not path.drive or path == Path(path.drive.upper() + "\\")):
+            raise PayloadRefusal("invalid_store_path")
+        if any(part in {"", ".", ".."} for part in path.parts[1:]):
+            raise PayloadRefusal("invalid_store_path")
+        try:
+            fd = open_dir_path(path, create=create)
+        except OSError as exc:
+            raise PayloadRefusal("directory_invalid") from exc
+        if fd is None:
+            return None
+        try:
+            _dir_info(fd, private=False)
+            return fd
+        except BaseException:
+            _close_fd(fd)
+            raise
     if not path.is_absolute() or str(path) != os.path.normpath(str(path)) or path == Path("/"):
         raise PayloadRefusal("invalid_store_path")
     try:
@@ -123,6 +200,19 @@ def _open_path(path: Path, *, create: bool) -> int | None:
 
 
 def _open_child(parent: int, name: str, *, create: bool, private: bool) -> int | None:
+    if sys.platform == "win32":
+        try:
+            fd = open_dir_child(parent, name, create=create)
+        except OSError as exc:
+            raise PayloadRefusal("directory_invalid") from exc
+        if fd is None:
+            return None
+        try:
+            _dir_info(fd, private=private)
+            return fd
+        except BaseException:
+            _close_fd(fd)
+            raise
     try:
         fd = os.open(name, _OPEN_DIR, dir_fd=parent)
     except FileNotFoundError:
@@ -147,7 +237,11 @@ def _open_child(parent: int, name: str, *, create: bool, private: bool) -> int |
         raise
 
 
-def _read_file(parent: int, name: str, *, cap: int) -> tuple[bytes, os.stat_result] | None:
+def _read_file(parent: int, name: str, *, cap: int) -> tuple[bytes, os.stat_result | WinStat] | None:
+    if sys.platform == "win32":
+        return win_read_payload_file(
+            parent, name, cap=cap, fingerprint_fn=_fingerprint, refusal_cls=PayloadRefusal
+        )
     try:
         fd = os.open(name, _OPEN_FILE, dir_fd=parent)
     except FileNotFoundError:
@@ -181,7 +275,11 @@ def _read_file(parent: int, name: str, *, cap: int) -> tuple[bytes, os.stat_resu
         os.close(fd)
 
 
-def _install(parent: int, name: str, data: bytes, *, cap: int) -> os.stat_result:
+def _install(parent: int, name: str, data: bytes, *, cap: int) -> os.stat_result | WinStat:
+    if sys.platform == "win32":
+        return win_install_payload_file(
+            parent, name, data, cap=cap, fingerprint_fn=_fingerprint, refusal_cls=PayloadRefusal
+        )
     if len(data) > cap:
         raise PayloadRefusal("asset_too_large")
     previous = _read_file(parent, name, cap=cap)
@@ -249,7 +347,7 @@ class CheckpointPayloadStore:
                 yield None
                 return
             self._pin("namespace", namespace)
-            names = set(os.listdir(namespace))
+            names = set(_listdir_fd(namespace))
             if "format.json" not in names:
                 if not create or names:
                     raise PayloadRefusal("marker_missing")
@@ -271,8 +369,7 @@ class CheckpointPayloadStore:
             raise PayloadRefusal("namespace_invalid") from exc
         finally:
             for fd in (blobs, records, namespace):
-                if fd is not None:
-                    os.close(fd)
+                _close_fd(fd)
 
     @contextlib.contextmanager
     def _read(self) -> Iterator[tuple[int, int, int, int] | None]:
@@ -287,7 +384,7 @@ class CheckpointPayloadStore:
                 if child is not None:
                     self._check_paths()
         finally:
-            os.close(generic)
+            _close_fd(generic)
 
     @contextlib.contextmanager
     def _write(self) -> Iterator[tuple[int, int, int, int]]:
@@ -296,9 +393,9 @@ class CheckpointPayloadStore:
             raise PayloadRefusal("directory_changed")
         try:
             self._pin("generic", generic)
-            original = _identity(os.fstat(generic))
+            original = _identity(_fstat_fd(generic))
         finally:
-            os.close(generic)
+            _close_fd(generic)
         # _locked is the existing index/journal lock. Its own path-based open has a
         # precheck-to-acquisition race; no owned asset uses that path after locking.
         with _locked(self.snapshots.directory):
@@ -306,7 +403,7 @@ class CheckpointPayloadStore:
             if generic is None:
                 raise PayloadRefusal("directory_changed")
             try:
-                if _identity(os.fstat(generic)) != original:
+                if _identity(_fstat_fd(generic)) != original:
                     raise PayloadRefusal("directory_changed")
                 self._pin("generic", generic)
                 with self._owned(generic, create=True) as child:
@@ -316,7 +413,7 @@ class CheckpointPayloadStore:
                     yield generic, *child
                     self._check_paths()
             finally:
-                os.close(generic)
+                _close_fd(generic)
 
     def _check_paths(self) -> None:
         generic = _open_path(self.snapshots.directory, create=False)
@@ -332,7 +429,7 @@ class CheckpointPayloadStore:
                 marker = _read_file(namespace, "format.json", cap=MAX_METADATA_BYTES)
                 if marker is None or marker[0] != _MARKER:
                     raise PayloadRefusal("marker_invalid")
-                if set(os.listdir(namespace)) != {"format.json", "records", "blobs"}:
+                if set(_listdir_fd(namespace)) != {"format.json", "records", "blobs"}:
                     raise PayloadRefusal("namespace_unknown_content")
                 for name in ("records", "blobs"):
                     child = _open_child(namespace, name, create=False, private=True)
@@ -341,11 +438,11 @@ class CheckpointPayloadStore:
                     try:
                         self._pin(name, child)
                     finally:
-                        os.close(child)
+                        _close_fd(child)
             finally:
-                os.close(namespace)
+                _close_fd(namespace)
         finally:
-            os.close(generic)
+            _close_fd(generic)
 
     @staticmethod
     def _captured(target: Path, existed: bool, data: bytes, mode: int,
@@ -454,8 +551,8 @@ class CheckpointPayloadStore:
             marker = _read_file(namespace, "format.json", cap=MAX_METADATA_BYTES)
             if marker is None:
                 raise PayloadRefusal("marker_missing")
-            record_names = sorted(os.listdir(records_dir))
-            blob_names = sorted(os.listdir(blobs_dir))
+            record_names = sorted(_listdir_fd(records_dir))
+            blob_names = sorted(_listdir_fd(blobs_dir))
             if len(record_names) + len(blob_names) > MAX_INVENTORY_ASSETS:
                 return {"complete": False, "state": "limit_exceeded",
                         "physical_bytes": None, "records": {}, "blobs": {},
@@ -467,7 +564,7 @@ class CheckpointPayloadStore:
                 ref = name[:-5] if name.endswith(".json") else None
                 if not _ref(ref):
                     raise PayloadRefusal("record_name_invalid")
-                info = os.stat(name, dir_fd=records_dir, follow_symlinks=False)
+                info = _stat_in_dir(records_dir, name)
                 if (not stat.S_ISREG(info.st_mode) or info.st_size > MAX_METADATA_BYTES):
                     raise PayloadRefusal("record_invalid")
                 if record_bytes + info.st_size > MAX_INVENTORY_READ_BYTES:
@@ -486,7 +583,7 @@ class CheckpointPayloadStore:
             for name in blob_names:
                 if not _ref(name):
                     raise PayloadRefusal("blob_name_invalid")
-                info = os.stat(name, dir_fd=blobs_dir, follow_symlinks=False)
+                info = _stat_in_dir(blobs_dir, name)
                 if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_CAPTURE_BYTES:
                     raise PayloadRefusal("blob_invalid")
                 if record_bytes + hashed_bytes + info.st_size > MAX_INVENTORY_READ_BYTES:
@@ -506,15 +603,15 @@ class CheckpointPayloadStore:
                 blob_bytes += found[1].st_size
                 blob_rows[name] = {"physical_size": found[1].st_size,
                                    "fingerprint": _fingerprint(found[1])}
-            if (sorted(os.listdir(records_dir)) != record_names
-                    or sorted(os.listdir(blobs_dir)) != blob_names):
+            if (sorted(_listdir_fd(records_dir)) != record_names
+                    or sorted(_listdir_fd(blobs_dir)) != blob_names):
                 raise PayloadRefusal("inventory_changed")
             for ref, row in record_rows.items():
-                info = os.stat(ref + ".json", dir_fd=records_dir, follow_symlinks=False)
+                info = _stat_in_dir(records_dir, ref + ".json")
                 if _fingerprint(info) != row["fingerprint"]:
                     raise PayloadRefusal("inventory_changed")
             for sha, row in blob_rows.items():
-                info = os.stat(sha, dir_fd=blobs_dir, follow_symlinks=False)
+                info = _stat_in_dir(blobs_dir, sha)
                 if _fingerprint(info) != row["fingerprint"]:
                     raise PayloadRefusal("inventory_changed")
             return {"complete": all(row["blob_sha"] in blob_rows for row in record_rows.values()),
@@ -524,10 +621,10 @@ class CheckpointPayloadStore:
                     "unverified_blobs": unverified,
                     "marker_bytes": marker[1].st_size, "records": record_rows,
                     "blobs": blob_rows,
-                    "identity": {"generic": _fingerprint(os.fstat(generic)),
-                                 "namespace": _fingerprint(os.fstat(namespace)),
-                                 "records": _fingerprint(os.fstat(records_dir)),
-                                 "blobs": _fingerprint(os.fstat(blobs_dir)),
+                    "identity": {"generic": _fingerprint(_fstat_fd(generic)),
+                                 "namespace": _fingerprint(_fstat_fd(namespace)),
+                                 "records": _fingerprint(_fstat_fd(records_dir)),
+                                 "blobs": _fingerprint(_fstat_fd(blobs_dir)),
                                  "marker": _fingerprint(marker[1])}}
 
     def collect_unreferenced(self, expected: dict, *, records: list[str],
@@ -577,7 +674,7 @@ class CheckpointPayloadStore:
                     if not current_check():
                         raise PayloadRefusal("authority_changed")
                     self._check_paths()
-                    present = set(os.listdir(parent))
+                    present = set(_listdir_fd(parent))
                     expected_names = {item + (".json" if kind == "records" else "")
                                       for item in pending}
                     if present != expected_names:
@@ -613,6 +710,40 @@ class CheckpointPayloadStore:
         """
         claim_dir_name = ".nerva-gc-" + secrets.token_hex(16)
         claim_name = secrets.token_hex(32)
+        if sys.platform == "win32":
+            claim_dir = _open_child(namespace, claim_dir_name, create=True, private=True)
+            if claim_dir is None:
+                raise PayloadRefusal("directory_invalid")
+            moved = False
+            removed = False
+            try:
+                if not current_check():
+                    raise PayloadRefusal("authority_changed")
+                _rename_at(name, claim_name, src_dir_fd=parent, dst_dir_fd=claim_dir)
+                moved = True
+                cap = MAX_METADATA_BYTES if name.endswith(".json") else MAX_CAPTURE_BYTES
+                claimed = _read_file(claim_dir, claim_name, cap=cap)
+                if claimed is None or claimed[0] != expected_data:
+                    raise PayloadRefusal("claimed_asset_changed")
+                for key in ("dev", "ino", "size", "mode", "nlink", "uid", "mtime_ns"):
+                    if _fingerprint(claimed[1])[key] != expected_fingerprint[key]:
+                        raise PayloadRefusal("claimed_asset_changed")
+                if not current_check():
+                    raise PayloadRefusal("authority_changed")
+                before = _stat_in_dir(claim_dir, claim_name)
+                if _fingerprint(before) != _fingerprint(claimed[1]):
+                    raise PayloadRefusal("claimed_asset_changed")
+                _unlink_at(claim_name, dir_fd=claim_dir)
+                removed = True
+                _close_fd(claim_dir)
+                claim_dir = None
+                _rmdir_at(claim_dir_name, dir_fd=namespace)
+            finally:
+                _close_fd(claim_dir)
+                if not moved and not removed:
+                    with contextlib.suppress(OSError):
+                        _rmdir_at(claim_dir_name, dir_fd=namespace)
+            return
         os.mkdir(claim_dir_name, mode=0o700, dir_fd=namespace)
         claim_dir = None
         moved = False
@@ -624,7 +755,7 @@ class CheckpointPayloadStore:
             os.fsync(namespace)
             if not current_check():
                 raise PayloadRefusal("authority_changed")
-            os.rename(name, claim_name, src_dir_fd=parent, dst_dir_fd=claim_dir)
+            _rename_at(name, claim_name, src_dir_fd=parent, dst_dir_fd=claim_dir)
             moved = True
             os.fsync(parent)
             os.fsync(claim_dir)
@@ -644,7 +775,7 @@ class CheckpointPayloadStore:
                 before = os.fstat(fd)
                 if _fingerprint(before) != _fingerprint(claimed[1]):
                     raise PayloadRefusal("claimed_asset_changed")
-                os.unlink(claim_name, dir_fd=claim_dir)
+                _unlink_at(claim_name, dir_fd=claim_dir)
                 removed = True
                 after = os.fstat(fd)
                 if _identity(after) != _identity(before) or after.st_nlink != 0:

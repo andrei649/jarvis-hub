@@ -8,8 +8,8 @@ import sqlite3
 import stat
 from contextlib import closing
 from pathlib import Path
-from urllib.parse import quote
 
+from .checkpoint_windows_write import is_reparse_or_link, sqlite_ro_uri
 from .diff_paths import validate_paths
 from .file_checkpoint_history import (
     HISTORY_SUPPORTED,
@@ -47,13 +47,13 @@ def _read_baseline(history, root: Path, identity: tuple[int, int]):
         return None, None, None, "baseline_unavailable"
     if (not stat.S_ISDIR(directory_info.st_mode) or not stat.S_ISREG(db_info.st_mode)
             or db_info.st_nlink != 1 or db_info.st_size > 64 * 1024 * 1024
-            or os.path.islink(db_path)):
+            or is_reparse_or_link(directory) or is_reparse_or_link(db_path)):
         return None, None, None, "baseline_corrupt"
     # immutable=1 cannot create a journal or shared-memory file. A live WAL
     # would make this static view stale, so refuse rather than guess the oldest.
     if (db_path.parent / "history.sqlite3-wal").exists():
         return None, None, None, "baseline_unavailable"
-    uri = "file:" + quote(str(db_path), safe="/") + "?mode=ro&immutable=1"
+    uri = sqlite_ro_uri(db_path, immutable=True)
     try:
         with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
             db.row_factory = sqlite3.Row
@@ -172,7 +172,7 @@ def session_diff(history, root: Path, *, stat_only: bool = False,
             added += 1
         elif old is not None and new is None:
             # A now-unreadable path is not proof of deletion.
-            if (root / path).exists() or (root / path).is_symlink():
+            if (root / path).exists() or is_reparse_or_link(root / path):
                 excluded.add(path)
                 continue
             deleted += 1

@@ -17,8 +17,8 @@ import stat
 import time
 from collections.abc import Callable
 from contextlib import closing
-from urllib.parse import quote
 
+from .checkpoint_windows_write import is_reparse_or_link, sqlite_ro_uri, stat_file_ids
 from .file_checkpoint_history import HISTORY_SUPPORTED, CheckpointRefusal, _locked
 from .file_tools import SnapshotStore
 
@@ -140,11 +140,14 @@ class CheckpointOperationStore:
                 raise CheckpointOperationError("store_invalid") from exc
         except OSError as exc:
             raise CheckpointOperationError("store_invalid") from exc
-        if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077:
+        if (not stat.S_ISDIR(info.st_mode) or is_reparse_or_link(directory)
+                or (os.name != "nt" and (info.st_mode & 0o077))):
             raise CheckpointOperationError("store_invalid")
         return True
 
-    def _db_identity(self, *, create: bool) -> tuple[int, int] | None:
+    def _db_identity(self, *, create: bool) -> tuple[int | str, int | str] | None:
+        if is_reparse_or_link(self._db):
+            raise CheckpointOperationError("store_invalid")
         try:
             info = os.stat(self._db, follow_symlinks=False)
         except FileNotFoundError:
@@ -159,20 +162,22 @@ class CheckpointOperationStore:
                 raise CheckpointOperationError("store_invalid") from exc
         except OSError as exc:
             raise CheckpointOperationError("store_invalid") from exc
-        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+        if (not stat.S_ISREG(info.st_mode) or is_reparse_or_link(self._db)
+                or (os.name != "nt" and (info.st_mode & 0o077))):
             raise CheckpointOperationError("store_invalid")
-        return info.st_dev, info.st_ino
+        return stat_file_ids(info)
 
-    def _connect(self, identity: tuple[int, int], *, readonly: bool) -> sqlite3.Connection:
+    def _connect(self, identity: tuple[int | str, int | str], *, readonly: bool) -> sqlite3.Connection:
         try:
             if readonly:
-                uri = "file:" + quote(str(self._db), safe="/") + "?mode=ro"
+                uri = sqlite_ro_uri(self._db)
                 db = sqlite3.connect(uri, uri=True, timeout=5)
             else:
                 db = sqlite3.connect(self._db, timeout=5)
             info = os.stat(self._db, follow_symlinks=False)
-            if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077
-                    or (info.st_dev, info.st_ino) != identity):
+            if (not stat.S_ISREG(info.st_mode) or is_reparse_or_link(self._db)
+                    or (os.name != "nt" and (info.st_mode & 0o077))
+                    or stat_file_ids(info) != identity):
                 db.close()
                 raise CheckpointOperationError("store_invalid")
             db.row_factory = sqlite3.Row

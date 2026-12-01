@@ -285,3 +285,41 @@ async def test_fifo_preimage_refuses_without_blocking(tmp_path):
         "mutation_receipt": {"path": str(fifo), "op": "delete", "outcome": "refused"},
     }
     assert fifo.exists() and tools.history.list_entries() == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows NTFS junction and handle-relative checkpoint test")
+@pytest.mark.asyncio
+async def test_windows_ntfs_checkpoint_roundtrip_and_junction_refusal(tmp_path):
+    import _winapi
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    target = root / "nested" / "note.txt"
+    target.parent.mkdir()
+    target.write_text("before", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "note.txt").write_text("secret", encoding="utf-8")
+
+    tools = FileTools(FileScope([root]), snapshots=SnapshotStore(tmp_path / "snapshots"))
+    written = await tools.write_file({"path": str(target), "content": "after"}, approved=True)
+    assert written["ok"] is True and target.read_text(encoding="utf-8") == "after"
+    entries = tools.history.list_entries()
+    assert len(entries) == 1 and entries[0]["status"] == "applied"
+    diff = tools.history.diff(entries[0]["id"])
+    assert diff["ok"] is True and "-before" in diff["diff"] and "+after" in diff["diff"]
+
+    # Replace nested directory with an NTFS junction: restore must refuse without touching outside.
+    moved = tmp_path / "nested-moved"
+    target.parent.rename(moved)
+    _winapi.CreateJunction(str(outside), str(root / "nested"))
+    try:
+        refused = tools.history.restore(entries[0]["id"])
+        assert refused["ok"] is False
+        assert (outside / "note.txt").read_text(encoding="utf-8") == "secret"
+    finally:
+        os.rmdir(root / "nested")
+        moved.rename(root / "nested")
+
+    restored = tools.history.restore(entries[0]["id"])
+    assert restored["ok"] is True and target.read_text(encoding="utf-8") == "before"

@@ -333,13 +333,14 @@ def test_invalid_query_arguments_refuse_without_creating_store(tmp_path, method,
 
 def test_storage_scan_is_bounded_and_never_follows_symlink(tmp_path, monkeypatch):
     from agents.core import checkpoint_inventory as module
+    from tests.platform_marks import make_reparse_link
     inventory, root, store = service(tmp_path)
     store.mkdir()
     (store / "one.json").write_text("{}")
     (store / "two.json").write_text("{}")
     secret = tmp_path / "secret"
     secret.write_bytes(b"secret")
-    (store / "three.json").symlink_to(secret)
+    make_reparse_link(store / "three.json", secret, scratch_root=tmp_path)
     monkeypatch.setattr(module, "MAX_STORAGE_FILES", 1)
     status = inventory.status(ADMIN)
     assert status["store"]["bytes_exact"] is False

@@ -191,15 +191,18 @@ def test_bad_identity_and_bool_task_refuse_before_io(tmp_path, monkeypatch):
 
 @checkpoint_history_posix
 def test_symlinked_store_or_database_refuses_without_following(tmp_path):
+    import os
+
+    from tests.platform_marks import make_reparse_link, unlink_reparse_link
     outside = tmp_path / "outside"
     outside.mkdir()
     linked = tmp_path / "snapshots"
-    linked.symlink_to(outside, target_is_directory=True)
+    make_reparse_link(linked, outside, target_is_directory=True)
     journal = CheckpointOperationStore(SnapshotStore(linked))
     with pytest.raises(CheckpointOperationError, match="store_invalid"):
         journal.prepare({"action": "clear"})
     assert list(outside.iterdir()) == []
-    linked.unlink()
+    unlink_reparse_link(linked)
 
     journal = store(tmp_path)
     prepared = journal.prepare({"action": "clear"})
@@ -207,7 +210,7 @@ def test_symlinked_store_or_database_refuses_without_following(tmp_path):
     db.unlink()
     outside_db = tmp_path / "outside.sqlite3"
     outside_db.write_text("private")
-    db.symlink_to(outside_db)
+    make_reparse_link(db, outside_db, scratch_root=tmp_path)
     with pytest.raises(CheckpointOperationError, match="store_invalid"):
         journal.get(prepared["request_id"])
     with pytest.raises(CheckpointOperationError, match="store_invalid"):
@@ -217,13 +220,15 @@ def test_symlinked_store_or_database_refuses_without_following(tmp_path):
 
 @checkpoint_history_posix
 def test_private_permissions_and_no_history_or_blob_mutation(tmp_path):
+    import os
     journal = store(tmp_path)
     prepared = journal.prepare({"action": "clear"})
     directory = journal.snapshots.directory
     db = directory / "checkpoint_operations.sqlite3"
     assert directory.is_dir() and db.is_file()
-    assert directory.stat().st_mode & 0o077 == 0
-    assert db.stat().st_mode & 0o077 == 0
+    if os.name != "nt":
+        assert directory.stat().st_mode & 0o077 == 0
+        assert db.stat().st_mode & 0o077 == 0
     assert db.exists() and not (directory / "history.sqlite3").exists()
     assert not (directory / "blobs").exists()
     assert journal.get(prepared["request_id"])["state"] == "prepared"
@@ -231,6 +236,7 @@ def test_private_permissions_and_no_history_or_blob_mutation(tmp_path):
 
 @checkpoint_history_posix
 def test_corrupt_stored_intent_and_loose_directory_permissions_refuse(tmp_path):
+    import os
     journal = store(tmp_path)
     prepared = journal.prepare({"action": "clear"})
     db_path = journal.snapshots.directory / "checkpoint_operations.sqlite3"
@@ -239,6 +245,7 @@ def test_corrupt_stored_intent_and_loose_directory_permissions_refuse(tmp_path):
                    ('{"action":"prune"}', prepared["request_id"]))
     with pytest.raises(CheckpointOperationError, match="store_invalid"):
         journal.get(prepared["request_id"])
-    journal.snapshots.directory.chmod(0o755)
-    with pytest.raises(CheckpointOperationError, match="store_invalid"):
-        journal.prepare({"action": "other"})
+    if os.name != "nt":
+        journal.snapshots.directory.chmod(0o755)
+        with pytest.raises(CheckpointOperationError, match="store_invalid"):
+            journal.prepare({"action": "other"})

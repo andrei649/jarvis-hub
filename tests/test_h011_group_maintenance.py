@@ -59,6 +59,7 @@ def test_group_prune_keeps_generic_refs_and_remaining_group_postblobs(tmp_path):
 
 
 def test_oversized_hardlinked_and_symlinked_preimages_never_become_created(tmp_path):
+    from tests.platform_marks import make_reparse_link, unlink_reparse_link
     root = tmp_path / "workspace"
     root.mkdir()
     large = root / "large.txt"
@@ -69,12 +70,12 @@ def test_oversized_hardlinked_and_symlinked_preimages_never_become_created(tmp_p
     (root / "other-link.txt").hardlink_to(linked)
     target = tmp_path / "outside.txt"
     target.write_text("outside", encoding="utf-8")
-    (root / "symlink.txt").symlink_to(target)
+    make_reparse_link(root / "symlink.txt", target, scratch_root=tmp_path)
     history = FileCheckpointHistory(SnapshotStore(tmp_path / "store"), FileScope([root]))
     capture = history.begin_scope(root, source_kind="terminal_invocation", source_key="test")
     large.write_text("small now", encoding="utf-8")
     linked.write_text("changed", encoding="utf-8")
-    (root / "symlink.txt").unlink()
+    unlink_reparse_link(root / "symlink.txt")
     result = history.finish_scope(capture["id"], reaped=True)
     assert result["created"] == 0 and result["excluded"] >= 3
     assert history.plan_group_restore(capture["id"])["paths"] == []

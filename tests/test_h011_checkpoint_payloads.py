@@ -17,7 +17,7 @@ import pytest
 from agents.core.checkpoint_payloads import CheckpointPayloadStore, PayloadRefusal
 from agents.core.file_checkpoint_history import _locked
 from agents.core.file_tools import SnapshotStore
-from tests.platform_marks import checkpoint_history_posix
+from tests.platform_marks import checkpoint_history_posix, make_reparse_link, unlink_reparse_link
 
 
 def owned(tmp_path):
@@ -54,7 +54,7 @@ def test_real_captured_bytes_roundtrip_and_complete_physical_inventory(tmp_path)
     assert not (generic.directory / "blobs" / snap.blob_sha).exists()
     for path in (directory / "format.json", directory / "records" / f"{snap.ref}.json",
                  directory / "blobs" / snap.blob_sha):
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(path.stat().st_mode) == (0o666 if os.name == "nt" else 0o600)
         assert path.stat().st_nlink == 1
 
 
@@ -169,13 +169,13 @@ def test_symlink_and_hardlink_assets_refuse_without_touching_outside(tmp_path):
     outside = tmp_path / "outside.txt"
     outside.write_bytes(b"outside")
     blob.unlink()
-    blob.symlink_to(outside)
+    make_reparse_link(blob, outside, scratch_root=tmp_path)
     with pytest.raises(PayloadRefusal):
         service.blob(snap.blob_sha, snap.size)
     with pytest.raises(PayloadRefusal):
         service.put_blob(b"payload")
     assert outside.read_bytes() == b"outside"
-    blob.unlink()
+    unlink_reparse_link(blob)
     blob.write_bytes(b"payload")
     extra = tmp_path / "extra-link"
     os.link(blob, extra)
@@ -192,14 +192,14 @@ def test_generic_root_and_owned_child_symlinks_refuse_before_write(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
     generic = SnapshotStore(tmp_path / "snapshots")
-    generic.directory.symlink_to(outside, target_is_directory=True)
+    make_reparse_link(generic.directory, outside, target_is_directory=True)
     with pytest.raises(PayloadRefusal):
         CheckpointPayloadStore(generic).put_blob(b"secret")
     assert list(outside.iterdir()) == []
-    generic.directory.unlink()
+    unlink_reparse_link(generic.directory)
     generic.directory.mkdir()
-    (generic.directory / "checkpoint_payloads-v1").symlink_to(outside,
-                                                                 target_is_directory=True)
+    make_reparse_link(generic.directory / "checkpoint_payloads-v1", outside,
+                      target_is_directory=True)
     with pytest.raises(PayloadRefusal):
         CheckpointPayloadStore(generic).put_blob(b"secret")
     assert list(outside.iterdir()) == []
@@ -261,7 +261,7 @@ def test_child_swap_during_write_cannot_redirect_blob_outside_owned_dir(tmp_path
         if not swapped and name == sha(b"next"):
             swapped = True
             (directory / "blobs").rename(directory / "old-blobs")
-            (directory / "blobs").symlink_to(outside, target_is_directory=True)
+            make_reparse_link(directory / "blobs", outside, target_is_directory=True)
         return original(parent, name, data, cap=cap)
 
     monkeypatch.setattr(module, "_install", swap_before_install)

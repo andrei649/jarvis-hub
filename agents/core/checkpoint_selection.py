@@ -14,9 +14,9 @@ import sqlite3
 import stat
 from contextlib import closing
 from pathlib import Path
-from urllib.parse import quote
 
 from .checkpoint_inventory import CheckpointInventory
+from .checkpoint_windows_write import is_reparse_or_link, sqlite_ro_uri
 from .commands import Principal
 from .file_checkpoint_history import FileCheckpointHistory
 from .file_tools import (
@@ -62,9 +62,9 @@ class CheckpointSelection:
         db_path = self.snapshots.directory / "history.sqlite3"
         try:
             info = os.stat(db_path, follow_symlinks=False)
-            if not stat.S_ISREG(info.st_mode):
+            if is_reparse_or_link(db_path) or not stat.S_ISREG(info.st_mode):
                 return None
-            uri = "file:" + quote(str(db_path), safe="/") + "?mode=ro"
+            uri = sqlite_ro_uri(db_path)
             with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
                 db.row_factory = sqlite3.Row
                 db.execute("PRAGMA query_only=ON")
