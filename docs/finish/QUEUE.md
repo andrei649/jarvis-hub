@@ -18,7 +18,7 @@ Reguli:
 
 ## Itemi
 
-Starea e cea verificată la 2026-12-01 pe `7fc29eb71`; detaliile probelor sunt în
+Starea e cea verificată la 2026-12-02 pe `5d782cd40`; detaliile probelor sunt în
 [FINISH_LINE_STATUS.md](../FINISH_LINE_STATUS.md).
 
 | # | Comportament | Stare |
@@ -409,6 +409,19 @@ Starea e cea verificată la 2026-12-01 pe `7fc29eb71`; detaliile probelor sunt �
 - rollback: revert la PR-ul feliei
 - depinde: -
 - nota: cerut de owner la 2026-11-29, peste PR #1444, și extins la 2026-12-01 în #1488: `finish.py tests-for` și `ai_graph.py impact` parcurg acum tranzitiv apelurile pe 2 salturi (`--depth 2`, excluzând mega-hub-urile `agents/web.py` și `orchestrator.py`) plus fallback rapid după stem pentru module nou create, iar `python scripts/ai_graph.py verify-fast [--strict]` detectează în sub 50 ms orice derivă structurală față de `docs/ai_graph.json`.
+
+## F33 · atelierul vizual Beyond-Chat (/v2/workshop), integrarea Hermes și închiderea backlog-ului construibil
+- item: igiena
+- stare: gata
+- ramura: feat/g3-visual-workshop-workbench
+- cai: agents/core/workshop_studio.py, agents/core/routers/workshop_studio.py, frontend/src/pages/WorkshopPage.tsx, frontend/src/workshop-studio, agents/core/file_tools.py, agents/core/memory/store.py, agents/core/memory/fusion.py, agents/core/context_refs.py, agents/core/autonomy/run_barriers.py, agents/core/autonomy/company_runtime.py, agents/core/ingestion/ontology.py, agents/core/knowledge_packs.py, agents/core/prompt_builder.py, BACKLOG.md, docs/FAQ.md, docs/AI_MAP.md, project-status.json
+- dovada: `python -m pytest tests/test_workshop_studio.py tests/test_g2_hermes_and_backlog_backend.py -q -p no:cacheprovider`
+- dovada: `python scripts/ai_graph.py verify-fast --strict`
+- dovada: `python scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `in-sync` și `SAST (bandit — blocking gate)` verzi pe PR-urile #1499, #1500, #1506 și #1507
+- rollback: revert la #1499, #1500, #1506, #1507
+- depinde: F32
+- nota: îmbinat în `main` prin PR-urile #1499 (`c0de8c45b`), #1500 (`bfbe41908`), #1506 (`504d218da`) și #1507 (`5d782cd40`); toate taskurile construibile din `BACKLOG.md` sunt închise și contoarele sunt sincronizate (`37,425` backend, `5,029` frontend, `535` mobile, `952` rute HTTP).
 
 ## Verificat și lăsat în afara cozii
 
