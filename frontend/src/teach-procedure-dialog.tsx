@@ -28,19 +28,21 @@ function requestId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export function TeachProcedureDialog({ message, agent, lang, opener, onClose }: {
-  message: { text: string }; agent: string; lang?: string; opener: HTMLElement; onClose: () => void;
+export function TeachProcedureDialog({ message, agent, lang, opener, onClose, importedFrom, initialDescription }: {
+  message: { text: string }; agent: string; lang?: string; opener: HTMLElement; onClose: (finished: boolean) => void;
+  importedFrom?: { agent: string; skill: string }; initialDescription?: string;
 }) {
   const ro = lang === 'ro';
   const previous = unresolved.get(message);
   const draft = drafts.get(message);
-  const [description, setDescription] = useState(previous?.description ?? draft?.description ?? '');
+  const [description, setDescription] = useState(previous?.description ?? draft?.description ?? initialDescription ?? '');
   const [stepsText, setStepsText] = useState(previous ? previous.steps.join('\n') : draft?.stepsText ?? message.text);
   const [uncertain, setUncertain] = useState(!!previous);
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [skill, setSkill] = useState('');
+  const [reviewDeferred, setReviewDeferred] = useState(false);
   const [decided, setDecided] = useState(false);
   const [conflict, setConflict] = useState(false);
   const inFlight = useRef(false);
@@ -73,6 +75,7 @@ export function TeachProcedureDialog({ message, agent, lang, opener, onClose }: 
         unresolved.delete(message);
         drafts.delete(message);
         setSkill(body.skill);
+        setReviewDeferred(body.review_deferred === true);
       } else if (response.status === 409 && (body?.reason || body?.detail?.reason) === 'procedure_decided') {
         unresolved.delete(message);
         setDecided(true);
@@ -119,35 +122,43 @@ export function TeachProcedureDialog({ message, agent, lang, opener, onClose }: 
     }
   }
 
+  const dismiss = () => onClose(!!skill || decided || conflict);
   return <dialog ref={dialog} className="chat-task-dialog teach-procedure-dialog" aria-modal="true" aria-labelledby={titleId}
     style={{ width: 'min(520px, calc(100vw - 32px))', boxSizing: 'border-box' }}
-    onCancel={event => { event.preventDefault(); if (!inFlight.current) onClose(); }}
-    onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') { event.preventDefault(); if (!inFlight.current) onClose(); } }}>
-    <h2 id={titleId}>{ro ? `Învață o abilitate din răspunsul lui ${agent}` : `Teach skill from ${agent}`}</h2>
+    onCancel={event => { event.preventDefault(); if (!inFlight.current) dismiss(); }}
+    onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') { event.preventDefault(); if (!inFlight.current) dismiss(); } }}>
+    <h2 id={titleId}>{importedFrom ? (ro ? 'Creează o copie a procedurii importate' : 'Create a copy of imported procedure')
+      : (ro ? `Învață o abilitate din răspunsul lui ${agent}` : `Teach skill from ${agent}`)}</h2>
+    {importedFrom && <p>{ro ? `Sursă: ${importedFrom.skill} · ${importedFrom.agent}. Destinație: ${agent}. Copia nouă va primi un ID nou și necesită aprobare.`
+      : `Source: ${importedFrom.skill} · ${importedFrom.agent}. Destination: ${agent}. The new copy gets a fresh ID and requires review.`}</p>}
     {skill ? <>
-      <p role="status">{ro ? `${skill} așteaptă verificarea proprietarului. Nu este activă încă.` : `${skill} is pending owner review. It is not active yet.`}</p>
-      <p><a href={`${appUrl('/v2/console/pending-skills')}#skill=${encodeURIComponent(skill)}`}>{ro ? 'Verifică abilitățile în așteptare' : 'Review pending skills'}</a></p>
-      <button type="button" onClick={onClose}>{ro ? 'Închide' : 'Close'}</button>
+      <p role="status">{reviewDeferred
+        ? (ro ? `${skill} a fost salvată și rămâne inactivă. Revizuirea devine disponibilă la următoarea pornire normală, în afara modului sigur.`
+          : `${skill} was saved and remains inactive. Review becomes available on the next normal startup outside safe mode.`)
+        : (ro ? `${skill} așteaptă verificarea proprietarului. Nu este activă încă.` : `${skill} is pending owner review. It is not active yet.`)}</p>
+      {!reviewDeferred && <p><a href={`${appUrl('/v2/console/pending-skills')}#skill=${encodeURIComponent(skill)}`}>{ro ? 'Verifică abilitățile în așteptare' : 'Review pending skills'}</a></p>}
+      <button type="button" onClick={dismiss}>{ro ? 'Închide' : 'Close'}</button>
     </> : decided ? <>
       <p role="status">{ro ? 'Această cerere a fost deja aprobată sau respinsă. Verifică starea abilității înainte de a crea alta.' : 'This request was already approved or discarded. Check the skill before creating another.'}</p>
-      <button type="button" onClick={onClose}>{ro ? 'Închide' : 'Close'}</button>
+      <button type="button" onClick={dismiss}>{ro ? 'Închide' : 'Close'}</button>
     </> : conflict ? <>
       <p role="alert">{ro ? 'Acest ID de cerere a fost folosit cu alt conținut. Verifică propunerile existente înainte de a crea o cerere nouă.' : 'This request ID was used with different content. Check existing proposals before creating a new request.'}</p>
-      <button type="button" onClick={onClose}>{ro ? 'Închide' : 'Close'}</button>
+      <button type="button" onClick={dismiss}>{ro ? 'Închide' : 'Close'}</button>
     </> : <form onSubmit={event => void submit(event)} noValidate>
-      <p>{ro ? 'Editează răspunsul în pași reutilizabili. Fiecare rând devine un pas.' : 'Edit the reply into reusable steps. Each line becomes one step.'}</p>
+      <p>{importedFrom ? (ro ? 'Verifică și editează copia înainte de a o propune.' : 'Review and edit the copy before proposing it.')
+        : (ro ? 'Editează răspunsul în pași reutilizabili. Fiecare rând devine un pas.' : 'Edit the reply into reusable steps. Each line becomes one step.')}</p>
       <label>{ro ? 'Când este utilă această abilitate?' : 'When is this skill useful?'}
         <input value={description} onChange={event => { setDescription(event.target.value); drafts.set(message, { description: event.target.value, stepsText }); setTouched(true); }} disabled={busy || uncertain} placeholder={ro ? 'Descriere reutilizabilă scurtă' : 'Brief reusable description'} />
       </label>
-      <label>{ro ? `Pași din răspunsul lui ${agent}` : `Steps from ${agent}'s reply`}
+      <label>{importedFrom ? (ro ? 'Pași pentru copia nouă' : 'Steps for new copy') : (ro ? `Pași din răspunsul lui ${agent}` : `Steps from ${agent}'s reply`)}
         <textarea value={stepsText} onChange={event => { setStepsText(event.target.value); drafts.set(message, { description, stepsText: event.target.value }); setTouched(true); }} disabled={busy || uncertain} rows={10} />
       </label>
       {validation && !uncertain && <p role={touched ? 'alert' : 'status'}>{validation}</p>}
       {error && <p role="alert">{error}</p>}
       {uncertain && !error && <p role="status">{ro ? 'Rezultatul cererii este necunoscut. Reîncercarea trimite același conținut și ID de cerere.' : 'This request has an unconfirmed outcome. Retry sends the same content and request ID.'}</p>}
       <footer>
-        <button type="button" onClick={onClose} disabled={busy}>{ro ? 'Anulează' : 'Cancel'}</button>
-        <button type="submit" disabled={busy || !!validation}>{busy ? (ro ? 'Se trimite…' : 'Submitting…') : uncertain ? (ro ? 'Reîncearcă aceeași cerere' : 'Retry same request') : (ro ? 'Învață abilitatea' : 'Teach skill')}</button>
+        <button type="button" onClick={dismiss} disabled={busy}>{ro ? 'Anulează' : 'Cancel'}</button>
+        <button type="submit" disabled={busy || !!validation}>{busy ? (ro ? 'Se trimite…' : 'Submitting…') : uncertain ? (ro ? 'Reîncearcă aceeași cerere' : 'Retry same request') : importedFrom ? (ro ? 'Propune copia nouă' : 'Propose new copy') : (ro ? 'Învață abilitatea' : 'Teach skill')}</button>
       </footer>
     </form>}
   </dialog>;

@@ -59,7 +59,9 @@ async def test_native_assistant_model_calls_survive_restart_and_resume(tmp_path,
     memory = ConversationMemory(persist=True)
     await memory.new_session("session_calls")
     await memory.add_turn("session_calls", "user", "hello")
-    await memory.add_turn("session_calls", "assistant", "answer", model_calls=calls)
+    usage = {"api_calls": 1, "input_tokens": 20, "output_tokens": 4, "cache_read_tokens": 7,
+             "estimated_cost_usd": 0, "cost_basis": "local_zero", "price_verified_at": None}
+    await memory.add_turn("session_calls", "assistant", "answer", model_calls=calls, reply_usage=usage)
     await memory.new_session("session_other")
     await memory.add_turn("session_other", "user", "other")
 
@@ -68,6 +70,23 @@ async def test_native_assistant_model_calls_survive_restart_and_resume(tmp_path,
     rows = await restarted.get_history("session_calls")
     assert "model_calls" not in rows[0]
     assert rows[1]["model_calls"] == calls
+    assert rows[1]["reply_usage"] == usage
+
+
+def test_only_native_assistant_receipts_can_carry_bounded_reply_usage():
+    from agents.core.memory.conversation import Turn
+
+    calls = [{"provider": "ollama", "model": "model"}]
+    usage = {"api_calls": 1, "input_tokens": 12, "output_tokens": 3, "cache_read_tokens": 0,
+             "estimated_cost_usd": 0, "cost_basis": "local_zero", "price_verified_at": None}
+    for options in ({}, {"model_calls": calls, "foreign_origin": "claude"}):
+        assert "reply_usage" not in Turn("assistant", "x", reply_usage=usage, **options).to_dict()
+    assert "reply_usage" not in Turn("user", "x", model_calls=calls, reply_usage=usage).to_dict()
+    for invalid in ({"cache_read_tokens": 13}, {"input_tokens": True}, {"cost_basis": "unknown"},
+                    {"estimated_cost_usd": 2}, {"api_calls": 0}, {"price_verified_at": "arbitrary"},
+                    {"extra": "do not retain"}):
+        assert "reply_usage" not in Turn("assistant", "x", model_calls=calls,
+                                         reply_usage={**usage, **invalid}).to_dict()
 
 
 def test_imported_turn_extras_cannot_supply_model_calls():

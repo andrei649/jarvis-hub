@@ -92,8 +92,17 @@ it('distinguishes a local no-match result from an actually empty saved-session l
   expect(screen.queryByText('No saved sessions')).toBeNull();
 
   cleanup();
-  fetchMock.mockImplementation(async () => response({ sessions: [] }));
+  // The initial render can show the empty label before the first request starts.
+  let finish!: () => void;
+  fetchMock.mockImplementation(async (url: string) => {
+    if (!url.endsWith('/sessions') && !url.includes('/sessions/page?')) return response({});
+    await new Promise<void>(resolve => { finish = resolve; });
+    return response({ sessions: [] });
+  });
   mount();
+  await waitFor(() => expect(finish).toBeDefined());
+  expect(screen.queryByText('No saved sessions')).toBeNull();
+  await act(async () => { finish(); });
   await findSessionText('No saved sessions');
   expect(screen.queryByText('No recent sessions match this search')).toBeNull();
   fireEvent.change(searchBox(), { target: { value: 'still no sessions' } });

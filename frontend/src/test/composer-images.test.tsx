@@ -6,16 +6,24 @@ import {InputBar} from '../cockpit';
 import {describeImages} from '../vision-turn';
 import {openComposerMenu} from '../home/talk/test-support';
 const t={channel:'NERVA',placeholder:'Ask Nerva',transmit:'Send'};
-// "Use previous image" is in the composer's Options menu since the re-lay (PHASE_B_PLAN.md §5.3)
 const usePreviousImage=()=>{openComposerMenu('options');fireEvent.click(screen.getByRole('button',{name:'Use previous image'}));};
 const status={configured:true,destination:'http://127.0.0.1:1234/v1',binding:'a'.repeat(64),review_token:'r'.repeat(43),model:'vision-test',backend:'custom',local:true,selected_turn:true,session_id:'image_session'};
+it('explains remote image sharing in Romanian before consent',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({...status,local:false,destination:'https://vision.example/v1'}))));
+  render(<InputBar t={t} lang="ro" onSubmit={vi.fn()}/>);
+  fireEvent.change(screen.getByLabelText('Attach images'),{target:{files:[new File(['image'],'shot.png',{type:'image/png'})]}});
+  const consent=await screen.findByRole('checkbox',{name:/Trimit imaginile.*vision\.example.*mesaje anterioare/});
+  expect((consent as HTMLInputElement).checked).toBe(false);
+  expect(screen.getByText(/serviciu extern/)).toBeTruthy();
+});
+
 const retryNotice='May retry once with the same images and model after an empty response (at most two model calls).';
 beforeEach(()=>{
   vi.stubGlobal('crypto',webcrypto);
   vi.stubGlobal('fetch',vi.fn().mockImplementation(async()=>new Response(JSON.stringify(status))));
   URL.createObjectURL=vi.fn(()=> 'blob:preview');URL.revokeObjectURL=vi.fn();
 });
-afterEach(()=>{cleanup();vi.unstubAllGlobals();});
+afterEach(()=>{cleanup();localStorage.removeItem('hud.admin_token');vi.unstubAllGlobals();});
 const file=(name='shot.png',type='image/png',size=16)=>new File([new Uint8Array(size)],name,{type,lastModified:1});
 it('requires an explicit active-image choice and a new reviewed follow-up',async()=>{
   const handle='h'.repeat(32);
@@ -348,6 +356,7 @@ it('shows a remote policy warning without replacing the current destination chec
 });
 
 it('requires independent remote, training, and cost confirmations for one image turn',async()=>{
+  localStorage.setItem('hud.admin_token','fixture-owner');
   const guarded={...status,local:false,destination:'https://vision.example/v1',selection_requirements:[
     {needs:'acknowledge_training',message:'Images may be used to train the provider model.'},
     {needs:'confirm_expensive',message:'This image model exceeds the configured cost threshold.'},
@@ -378,6 +387,10 @@ it('requires independent remote, training, and cost confirmations for one image 
   expect(answer.text).toBe('A test image.');
   const request=requests.find(item=>item.url.includes('/composer/describe-prepared'));
   expect(request?.url).toContain('/api/vlm/composer/describe-prepared');
+  for(const call of [requests.find(item=>item.url.includes('/composer/prepare')),request]){
+    expect(new Headers(call?.init.headers).get('X-Admin-Token')).toBe('fixture-owner');
+    expect(call?.init.redirect).toBe('error');
+  }
   const body=JSON.parse(String(request?.init.body));
   expect(body).toMatchObject({prompt:'Describe it.',remote_ack:true,acknowledge_training:true,confirm_expensive:true,expected_binding:guarded.binding});
   expect(Object.keys(body).sort()).toEqual(['acknowledge_training','agent','confirm_expensive','expected_binding','expected_destination','images','prompt','remote_ack','review_token','selected_turn','session_id']);

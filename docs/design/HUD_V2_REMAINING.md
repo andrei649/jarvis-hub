@@ -1,5 +1,11 @@
 # HUD v2 — Remaining work (next PR)
 
+December 3. Chat shows **Tokens and cost** on saved replies with usage evidence, including after reopening the conversation. The web view supports phone widths. The frozen native app does not display this detail.
+
+December 3. Console → Sub Agents offers **show retained jobs** to administrators on demand. The latest 50 summaries and individual transcript and result reads survive a hub restart. Inspection leaves delivery pending. The web panel works at phone widths. The frozen native mobile app has no equivalent history view.
+
+> The [Visual Workshop roadmap](../WORKSHOP_ROADMAP.md) now tracks the next user-facing changes and acceptance cases.
+
 ## The HUD's structure: the Ledger frame (Phase B, 2026-11-24, branch `claude/hud-redesign`, not merged)
 
 The HUD v2 shell is deleted: the top bar with its badges and 40px clock, the scrolling ticker and
@@ -713,7 +719,30 @@ cards also offer the applicable download. These actions use the authenticated
 `POST /api/canvas/export`. The response goes directly to the browser and creates
 no saved Canvas item. Native mobile export remains open.
 
-## ANDREI OS (post-merge review, 2026-11-17)
+## Reviewed work in the browser HUD
+
+These workflows are available in the browser. Native mobile remains frozen and
+has no corresponding controls.
+
+- In Workshop, choose a newly attached Galaxy note under **Source passage**.
+  Use **Compare and refresh from Galaxy** to read the current note beside the
+  saved passage. Select the replacement and confirm. Existing cards and earlier
+  quotes keep their original text. Reattach older sources from Galaxy once to
+  bind them to the vault. A private or missing note cannot supply a replacement.
+- Open **Review meeting notes** on the destination board. Paste text or choose
+  a UTF-8 text file. Local rules suggest explicit English and Romanian decisions
+  and assignments. Check the source lines, edit or add items, then select what
+  to keep. Saving creates one editable Markdown card. Preview does not capture
+  calls, queue tasks or send the transcript to a model.
+- In **Images**, use **Edit an image** with one saved PNG and a configured
+  local ComfyUI backend. Enable **Edit selected region only**, drag a rectangle
+  or enter pixel coordinates, and inspect it in the Decision Inbox. Approval
+  applies to that source image. The new PNG preserves pixels outside the
+  rectangle. Model output inside it can vary.
+
+## Nerva Galaxy (formerly ANDREI OS)
+
+The browser HUD opens Galaxy from Home and command search. The visible tab follows the scoped vault index and shows indexed and filtered Markdown counts. The standalone demo stays separate. Native mobile remains frozen.
 
 The Artifacts tab opens the 3D workshop at `/os/?studio=robot`. Both workshop
 models offer editable GLB downloads for Blender and Godot, including the furnished miniature. The house
@@ -764,6 +793,27 @@ ten entries. Approval signs the version the owner inspected. To revise a procedu
 learned from a reply, select **Edit steps** in the agent’s Skills picker. The Console
 link opens the proposed diff. The current instructions remain active until approval
 and application succeed.
+
+The web picker exports the approved description and steps from the same revision.
+**Import procedure file** creates an editable copy. **Load saved steps** previews a
+replacement draft for the same procedure. Both require owner review. In safe mode
+a saved copy waits for normal startup. The web controls work at phone widths.
+The frozen native mobile app still lacks procedure file transfer.
+
+Console → MCP Servers lists tool descriptions, read-only declarations, unknown
+cost and connection scope. The admin list adds a conversation-only flag without
+a conversation identifier. Restart / Update marks an unknown fetch time when
+the record is empty. Both web panels were checked down to 320 pixels. These
+changes leave the frozen native client unchanged.
+
+Console → Settings → **Move a configuration** offers selective export of stored,
+exportable settings. The owner can filter by key or label, review checked values
+across searches and download only that selection. The destination previews the
+import before applying it. A [Windows browser trial](../benchmarks/2026-12-02-workshop-comparison.md#selective-profile-transfer)
+covered 320, 390 and 1280 px, two separate profile homes and a restarted transfer
+of one setting plus a separately reviewed procedure. Shared user skills directories
+remain untested. The frozen native mobile app has no equivalent transfer flow.
+
 Local V24 extends the HUD command catalog with owner-only quick commands,
 web-enabled unambiguous skills and explicit `/bundle <slug>` entries. It shows fixed
 metadata and partial/truncated notices without executing or loading skill bodies.

@@ -11,7 +11,7 @@
 import React from 'react';
 import { Mark } from '../../frame/kit';
 import type { MarkKind } from '../../frame/kit/marks';
-import { plural } from '../../frame/strings';
+import { fmt, plural } from '../../frame/strings';
 import { replyMarker, replyMarkerWords } from '../../signals/provenance';
 import type { ReplyMarkerKind } from '../../signals/types';
 import type { ToolCard } from '../../turn-tools';
@@ -35,6 +35,7 @@ export interface ReplyFootnoteProps {
 export function ReplyFootnote({ message, onProv, outcome, lang }: ReplyFootnoteProps) {
   const s = talkStrings(lang);
   const models = Array.isArray(message.prov?.models) ? message.prov!.models : [];
+  const usage = models.length ? message.replyUsage : undefined;
   const marker = replyMarker({ models, usageBasis: outcome?.usage_detail?.usage_basis ?? null });
   const words = replyMarkerWords(marker, lang);
   const mark = WHERE_MARK[marker.kind];
@@ -68,6 +69,17 @@ export function ReplyFootnote({ message, onProv, outcome, lang }: ReplyFootnoteP
           </span>
         )}
       </p>
+      {usage && <details className="n-footnote__usage">
+        <summary>{s.usageTitle}</summary>
+        <div>{fmt(s.usageCalls, { n: usage.api_calls })}</div>
+        <div>{usage.input_tokens === null ? s.usageUnknown
+          : fmt(s.usageTokens, { input: usage.input_tokens, output: usage.output_tokens! })}</div>
+        <div>{usage.cache_read_tokens === null ? s.cacheUnknown
+          : fmt(s.usageCache, { cached: usage.cache_read_tokens })}</div>
+        <div>{usage.cost_basis === 'price_table'
+          ? fmt(s.usagePrice, { cost: usage.estimated_cost_usd!.toLocaleString(lang === 'ro' ? 'ro-RO' : 'en-US', { maximumFractionDigits: 12 }), date: usage.price_verified_at! })
+          : usage.cost_basis === 'local_zero' ? s.usageLocal : s.priceUnknown}</div>
+      </details>}
       <TurnToolActivity activity={message.toolActivity as TurnOutcome['tools']} lang={lang} />
     </div>
   );

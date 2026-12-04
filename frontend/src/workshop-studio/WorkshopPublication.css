@@ -1,0 +1,9 @@
+.n-ws-publication { border-top: 1px solid var(--border, #b8bbc0); margin-top: 1rem; padding-top: 1rem; }
+.n-ws-publication h4 { margin: 0 0 .5rem; }
+.n-ws-publication label { display: block; margin: .4rem 0; }
+.n-ws-publication select { max-width: 100%; margin-left: .3rem; }
+.n-ws-publication fieldset { max-height: 12rem; overflow: auto; margin: .5rem 0; }
+.n-ws-publication ul { padding-left: 1.4rem; overflow-wrap: anywhere; }
+.n-ws-publication li { margin: .4rem 0; }
+.n-ws-publication code { overflow-wrap: anywhere; }
+.n-ws-publication button { margin: .3rem; }

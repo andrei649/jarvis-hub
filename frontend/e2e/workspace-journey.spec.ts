@@ -739,6 +739,44 @@ test('the member creates a daily report and runs it now: it succeeds as Markdown
   }
 });
 
+test('two signed-in clients continue one saved report in the same private conversation', async ({ browser }) => {
+  const first = need(state.member, 'member page');
+  const runId = need(state.runId, 'run id');
+  const runPath = `/workspace/report-runs/${runId}`;
+  await first.goto(runPath);
+  await first.getByRole('button', { name: 'Continuă în Asistent' }).click();
+  await expect(first).toHaveURL(/\/workspace\/assistant\/\d+$/);
+  const chatPath = new URL(first.url()).pathname;
+  const chatApi = chatPath.replace('/workspace/assistant/', '/api/workspace/conversations/');
+  const chat = await pageGet<{ conversation: { report_run_id: number }; messages: unknown[] }>(first, chatApi);
+  expect(chat.body).toMatchObject({ conversation: { report_run_id: runId }, messages: [] });
+
+  const question = 'Ce arată raportul salvat?';
+  await first.getByLabel('Întrebarea ta').fill(question);
+  await first.getByRole('button', { name: 'Trimite', exact: true }).click();
+  const answer = first.locator('.ws-msg--assistant').last();
+  const chip = answer.getByRole('button', { name: `Sursa 1: ${REPORT_NAME}` }).first();
+  await expect(chip).toBeVisible();
+  await expect(answer.locator('.ws-msg__answer')).not.toHaveAttribute('aria-busy', 'true');
+  await chip.click();
+  const source = first.getByRole('dialog', { name: 'Sursa [1]' });
+  await expect(source.getByRole('link', { name: 'Deschide raportul' })).toHaveAttribute('href', runPath);
+  await expect(source.locator('a[download]')).toHaveAttribute('href', `/api/workspace/report-runs/${runId}/export?format=md`);
+
+  const second = await newPage(browser, 'returning report reader');
+  await signIn(second, SALES_MEMBER, SALES_MEMBER.password);
+  await second.goto(runPath);
+  await second.getByRole('button', { name: 'Continuă în Asistent' }).click();
+  await expect(second).toHaveURL(first.url());
+  await expect(second.locator('.ws-msg--user .ws-msg__bubble')).toHaveText(question);
+  const saved = await pageGet<{ messages: { role: string; citations: unknown[] }[] }>(second, chatApi);
+  expect(saved.body.messages).toHaveLength(2);
+  expect(saved.body.messages[1]).toMatchObject({ role: 'assistant', citations: [{ n: 1, report_run_id: runId, can_open: true }] });
+  await userMenu(second, SALES_MEMBER.name).click();
+  await second.getByRole('menuitem', { name: 'Deconectare' }).click();
+  await expect(second.getByRole('heading', { name: 'Conectează-te' })).toBeVisible();
+});
+
 test('a company-wide share request is approved by the admin, and the Financiar member reads the shared report', async () => {
   const docs = need(state.docs, 'documents');
   const member = need(state.member, 'member page');
@@ -951,19 +989,18 @@ test('usage shows the real activity, and the organisation page tests the model',
   await sections.getByRole('link', { name: 'Utilizare' }).click();
   await expect(page).toHaveURL(/\/workspace\/admin\/usage$/);
   const stats = await pageGet<{ totals: Record<string, number>; daily: { questions: number; report_runs: number }[] }>(page, '/api/workspace/admin/stats?days=30');
-  // Three questions were asked (two of their conversations were deleted since: still counted)
-  // and one report ran; one answer was rated helpful.
+  // Four questions include the report follow-up and two from since-deleted conversations.
   expect(stats.body.totals).toMatchObject({
-    users: 4, active_users_7d: 4, documents: 4, conversations: 1, questions: 3, reports: 1, report_runs: 1,
+    users: 4, active_users_7d: 4, documents: 4, conversations: 2, questions: 4, reports: 1, report_runs: 1,
     feedback_up: 1, feedback_down: 0, approvals_pending: 0,
   });
-  expect(stats.body.daily.reduce((n, d) => n + d.questions, 0)).toBe(3);
+  expect(stats.body.daily.reduce((n, d) => n + d.questions, 0)).toBe(4);
   expect(stats.body.daily.reduce((n, d) => n + d.report_runs, 0)).toBe(1);
   const kpi = (label: string) => page.locator('.ws-kpi').filter({ has: page.locator('.ws-kpi__label', { hasText: new RegExp(`^${label}$`) }) }).locator('.ws-kpi__value');
   await expect(kpi('Utilizatori')).toHaveText('4');
   await expect(kpi('Documente')).toHaveText('4');
   await expect(kpi('Rapoarte')).toHaveText('1');
-  await expect(kpi('Întrebări în perioadă')).toHaveText('3');
+  await expect(kpi('Întrebări în perioadă')).toHaveText('4');
   await expect(kpi('Răspunsuri apreciate')).toHaveText(/^100\s?%$/);
   await expect(page.getByRole('table', { name: 'Pe departamente' }).getByRole('row').filter({ hasText: SALES })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1573,6 +1610,69 @@ test('with the model server stopped, the chat and a report run say why in Romani
   expect(await page.evaluate(() => (window as unknown as { __sameDocument?: boolean }).__sameDocument), 'the page was never reloaded').toBe(true);
   const posture = await pageGet<{ available: boolean }>(page, '/api/workspace/model');
   expect(posture.body.available, 'the server reports the model available again').toBe(true);
+});
+
+test('a scheduled result returns its owner to the original chat on another client', async ({ browser }) => {
+  // Use the real scheduler. Allow a minute boundary, its 30-second poll and model time.
+  test.setTimeout(230_000);
+  const first = need(state.member, 'member page');
+  const origin = need(state.conversationId, 'original conversation');
+  const chat = `/workspace/assistant/${origin}`;
+  const api = `/api/workspace/conversations/${origin}`;
+  const before = (await pageGet<{ messages: ApiMessage[] }>(first, api)).body.messages;
+  expect(before.length).toBeGreaterThan(0);
+  await first.goto(chat);
+  await first.getByRole('button', { name: 'Programează un raport din conversație' }).click();
+  const form = first.getByRole('dialog', { name: 'Raport nou' });
+  const name = 'Rezumat pentru conversația inițială';
+  const instructions = form.getByLabel('Ce trebuie să conțină raportul');
+  await expect(instructions).toHaveValue('');
+  await instructions.fill('Rezumă cifrele din documentul selectat.');
+  await form.getByLabel('Nume', { exact: true }).fill(name);
+  await form.getByRole('checkbox', { name: need(state.docs, 'documents').csv.title, exact: true }).check();
+  await form.getByRole('radio', { name: /^Zilnic/ }).check();
+  await expect(form.getByLabel('Fus orar')).toHaveValue('Europe/Bucharest');
+  const time = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Bucharest', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(Date.now() + 95_000);
+  await form.getByLabel('Ora', { exact: true }).fill(time);
+  await form.getByRole('button', { name: 'Creează raportul' }).click();
+  await expect(first).toHaveURL(/\/workspace\/reports\/\d+$/);
+  const reportId = Number(new URL(first.url()).pathname.split('/').pop());
+  const second = await newPage(browser, 'scheduled report owner');
+  await signIn(second, SALES_MEMBER, NEW_MEMBER_PASSWORD);
+  const notifications = async (page: Page) => (await pageGet<{ items: {
+    title: string; link: string; read_at: number | null;
+  }[] }>(page, '/api/workspace/notifications')).body.items.filter((item) => item.title.includes(name));
+  await expect.poll(() => notifications(second), { timeout: 155_000, intervals: [2000] })
+    .toMatchObject([{ title: expect.stringContaining('Raport gata'), link: expect.any(String), read_at: null }]);
+  const [{ link }] = await notifications(second);
+  const runId = Number(link.split('/').pop());
+  await second.reload();
+  await second.getByRole('button', { name: /^Notificări — \d+ necitit/ }).click();
+  await second.getByRole('dialog', { name: 'Notificări' }).getByRole('button', { name: new RegExp(name) }).click();
+  await expect(second).toHaveURL(new URL(link, first.url()).href);
+  await second.getByRole('button', { name: 'Continuă în Asistent' }).click();
+  await expect(second).toHaveURL(new URL(`${chat}?reportRun=${runId}`, first.url()).href);
+  await second.reload();
+  await second.setViewportSize({ width: 390, height: 780 });
+  const edition = second.getByRole('link', { name: `${name} · #${runId}` });
+  await second.getByLabel('Întrebarea ta').focus();
+  await expect(edition).toBeInViewport({ ratio: 1 });
+  await expect(second.getByRole('button', { name: 'Revino la întrebări obișnuite' })).toBeInViewport({ ratio: 1 });
+  expect(await second.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await second.getByLabel('Întrebarea ta').fill('Ce arată acest raport? Citează sursa.');
+  await second.getByRole('button', { name: 'Trimite', exact: true }).click();
+  await expect(second.locator('.ws-msg--assistant').last().getByRole('button', { name: `Sursa 1: ${name}` }).first()).toBeVisible();
+  await second.getByRole('button', { name: 'Revino la întrebări obișnuite' }).click();
+  await expect(second).toHaveURL(new URL(chat, first.url()).href);
+  await first.goto(chat);
+  const after = (await pageGet<{ messages: ApiMessage[] }>(first, api)).body.messages;
+  expect(after.slice(0, before.length)).toEqual(before);
+  expect(after).toHaveLength(before.length + 2);
+  await expect.poll(async () => (await notifications(first))[0]?.read_at).toEqual(expect.any(Number));
+  const runs = await pageGet<{ runs: unknown[] }>(first, `/api/workspace/reports/${reportId}/runs`);
+  expect(runs.body.runs).toEqual([expect.objectContaining({ id: runId, trigger: 'schedule', status: 'succeeded' })]);
 });
 
 test('an archived department takes no uploads, and the toggle that shows it appears only then', async () => {

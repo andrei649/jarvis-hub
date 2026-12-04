@@ -54,8 +54,8 @@ async def stream_host(tmp_path, monkeypatch, *, choices=None, multi=False, heade
     return orch, cap, answers, response.body_iterator
 
 
-async def event(stream):
-    frame = await asyncio.wait_for(anext(stream), 2)
+async def event(stream, *, timeout=2):
+    frame = await asyncio.wait_for(anext(stream), timeout)
     if isinstance(frame, bytes):
         frame = frame.decode()
     return json.loads(frame.removeprefix("data: ").strip())
@@ -120,10 +120,12 @@ async def test_actual_managed_tokens_cannot_answer_another_actors_question(tmp_p
     another = store.issue("user")
     orch, cap, answers, stream = await stream_host(tmp_path, monkeypatch, choices=["Local", "Remote"],
                                                  store=store, headers={"x-user-token": owner})
+    following = None
     try:
         await event(stream)
         question = await event(stream)
-        following = asyncio.create_task(event(stream))
+        # Keep the question live through validation. A response is due only after cancellation.
+        following = asyncio.create_task(event(stream, timeout=None))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url="http://localhost") as client:
             for _ in range(20):
                 if orch._pending_input_service()._delivered:
@@ -137,12 +139,15 @@ async def test_actual_managed_tokens_cannot_answer_another_actors_question(tmp_p
                 assert (await client.post(path, json=body, headers={"x-user-token": owner})).status_code == 422
                 assert not answers
             assert (await client.post(path, json={"cancel": True}, headers={"x-user-token": owner})).status_code == 200
-            assert (await following)["type"] == "token"
+            assert (await asyncio.wait_for(following, 2))["type"] == "token"
             await visible_progress_then_end(stream)
             assert (await client.post(path, json={"answer": "1"}, headers={"x-user-token": owner})).status_code == 404
         assert cap["calls"] == 1
         assert answers[0]["reason"] == "clarify_cancelled_or_timed_out"
     finally:
+        if following is not None:
+            following.cancel()
+            await asyncio.gather(following, return_exceptions=True)
         await stream.aclose()
         orch._pending_input_service().close()
         store._conn.close()

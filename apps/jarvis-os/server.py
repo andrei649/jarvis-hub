@@ -773,7 +773,7 @@ def _skip_category(reason: str) -> str:
 
 def sync_vault_index(cfg: dict) -> dict:
     """Reconcile one private FTS database with the allowed current vault inventory."""
-    status = {"ok": False, "indexedNotes": 0, "skippedHardlinks": 0,
+    status = {"ok": False, "indexedNotes": 0, "filteredNotes": 0, "filterReasons": {}, "skippedHardlinks": 0,
               "lastIndexedAt": None, "excludedZones": 0, "sourceMtimeNs": 0,
               "sourceSignature": "", "skippedReasons": {}}
     if cfg.get("vaultMode") == "demo_550":
@@ -802,7 +802,7 @@ def sync_vault_index(cfg: dict) -> dict:
                     vault_index.clear(db)
                     db.execute("INSERT OR REPLACE INTO meta VALUES ('policy', ?)", (policy,))
                 old = {row[0]: row[1:] for row in db.execute("SELECT path,mtime_ns,size FROM notes")}
-                hidden = {row[0]: row[1:] for row in db.execute("SELECT path,mtime_ns,size FROM hidden")}
+                hidden = {row[0]: row[1:] for row in db.execute("SELECT path,mtime_ns,size,reason FROM hidden")}
                 seen = set()
                 changed = saved is None or saved[0] != policy
                 source_dirs = cfg.get("buildSourceDirs") or ()
@@ -822,9 +822,18 @@ def sync_vault_index(cfg: dict) -> dict:
                     rel = "/".join(parts)
                     seen.add(rel)
                     selected_source = any(rel.casefold().startswith(prefix) for prefix in source_prefixes)
-                    if entry.dataless or entry.size >= _NOTE_READ_CAP:
-                        if hidden.get(rel) != (entry.mtime_ns, entry.size):
-                            vault_index.hide(db, rel, entry.mtime_ns, entry.size)
+                    # Apply before cache hits so previously indexed local notes disappear too.
+                    reason = None
+                    if rel.lower().endswith(".local.md"):
+                        reason = "local"
+                    elif entry.size >= _NOTE_READ_CAP:
+                        reason = "size"
+                    elif entry.dataless:
+                        reason = "offline"
+                    cached = hidden.get(rel)
+                    if reason:
+                        if cached != (entry.mtime_ns, entry.size, reason):
+                            vault_index.hide(db, rel, entry.mtime_ns, entry.size, reason)
                             changed = True
                         continue
                     if old.get(rel) == (entry.mtime_ns, entry.size):
@@ -832,12 +841,16 @@ def sync_vault_index(cfg: dict) -> dict:
                             status["sourceMtimeNs"] = max(status["sourceMtimeNs"], entry.mtime_ns)
                             source_hash.update(repr((rel, entry.mtime_ns, entry.size)).encode())
                         continue
-                    if hidden.get(rel) == (entry.mtime_ns, entry.size):
+                    # A cloud file can return with identical metadata. Recheck legacy and short reads too.
+                    if cached and cached[:2] == (entry.mtime_ns, entry.size) and cached[2] in ("privacy", "format"):
                         continue
                     meta, data = files.read_file(parts, _NOTE_READ_CAP)
-                    if meta.size != len(data) or (parts[-1].lower().endswith(".md")
-                                                  and not _markdown_is_visible(data, meta.size)):
-                        vault_index.hide(db, rel, meta.mtime_ns, meta.size)
+                    if meta.size != len(data):
+                        reason = "incomplete"
+                    elif rel.lower().endswith(".md"):
+                        reason = _markdown_filter_reason(data, meta.size)
+                    if reason:
+                        vault_index.hide(db, rel, meta.mtime_ns, meta.size, reason)
                         changed = True
                         continue
                     if parts[-1].lower().endswith(".md"):
@@ -883,6 +896,9 @@ def sync_vault_index(cfg: dict) -> dict:
                 status["lastIndexedAt"] = (db.execute("SELECT value FROM meta WHERE key='lastIndexedAt'")
                                            .fetchone() or (None,))[0]
                 status["indexedNotes"] = db.execute("SELECT COUNT(*) FROM notes WHERE path LIKE '%.md'").fetchone()[0]
+                reasons = dict(db.execute("SELECT reason, COUNT(*) FROM hidden WHERE path LIKE '%.md' GROUP BY reason"))
+                status["filterReasons"] = reasons
+                status["filteredNotes"] = sum(reasons.values())
                 status["ok"] = True
     except (OSError, ValueError, UnicodeError, sqlite3.Error):
         return status
@@ -890,76 +906,80 @@ def sync_vault_index(cfg: dict) -> dict:
 
 
 def _markdown_is_visible(data: bytes, size: int) -> bool:
-    """Accept plain notes and simple public YAML headers; refuse undecidable headers."""
+    return _markdown_filter_reason(data, size) is None
+
+
+def _markdown_filter_reason(data: bytes, size: int) -> str | None:
+    """Return the first reason a note is withheld, without retaining header contents."""
     if size >= _NOTE_READ_CAP or len(data) < size:
-        return False
+        return "format"
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
-        return False
+        return "format"
     lines = text.splitlines()
     first = next((i for i, line in enumerate(lines) if line.strip()), None)
     if first is None or not lines[first].strip().startswith("---"):
-        return True
+        return None
     if lines[first].strip() != "---":
-        return False
+        return "format"
     closing = next((i for i in range(first + 1, len(lines)) if lines[i].strip() in ("---", "...")), None)
     if closing is None or closing - first > 256 or sum(len(line) for line in lines[first + 1:closing]) > 16_384:
-        return False
+        return "format"
     header = [line.strip() for line in lines[first + 1:closing] if line.strip() and not line.lstrip().startswith("#")]
     if not header:
-        return True
+        return None
     pairs = []
     if len(header) == 1 and header[0].startswith("{"):
         try:
             expression = ast.parse(header[0], mode="eval").body
             if not isinstance(expression, ast.Dict):
-                return False
+                return "format"
             pairs = [(ast.literal_eval(key), ast.literal_eval(expression.values[index]))
                      for index, key in enumerate(expression.keys)]
         except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
-            return False
+            return "format"
     else:
         block_key = None
         for line in header:
             if line.startswith("-"):
                 if block_key != "tags" or not re.fullmatch(r"-[ \t]+[\w .,/+@-]+", line):
-                    return False
+                    return "format"
                 continue
             if line.startswith(("?", "[", "{")) or ":" not in line:
-                return False
+                return "format"
             key, value = (part.strip() for part in line.split(":", 1))
             block_key = key.casefold() if isinstance(key, str) else None
             if key.startswith(("'", '"')):
                 try:
                     key = ast.literal_eval(key)
                 except (SyntaxError, ValueError):
-                    return False
+                    return "format"
             value = value.split(" #", 1)[0].strip()
             if value.startswith(("'", '"')):
                 try:
                     value = ast.literal_eval(value)
                 except (SyntaxError, ValueError):
-                    return False
+                    return "format"
             elif value.startswith("[") and value.endswith("]"):
                 pass  # ordinary inline tags; privacy below rejects non-scalars
             elif not re.fullmatch(r"[\w .,/:+@-]*", value, flags=re.UNICODE):
-                return False
+                return "format"
             pairs.append((key, value))
     for key, value in pairs:
         if not isinstance(key, str):
-            return False
+            return "format"
         if isinstance(value, (dict, tuple, set)) or (isinstance(value, list) and
                                                     (key.casefold().strip() != "tags" or
                                                      any(not isinstance(tag, str) for tag in value))):
-            return False
+            return "format"
         if unicodedata.normalize("NFKC", key).casefold().strip() == "privacy":
             if not isinstance(value, str):
-                return False
+                return "privacy"
             label = re.sub(r"[\s_\u2010-\u2015-]+", "-", unicodedata.normalize("NFKC", value).casefold().strip())
             if label != "public":
-                return False
-    return True
+                return "privacy"
+    return None
 
 
 def _allow_hardlinks(cfg: dict) -> bool:
@@ -1047,6 +1067,12 @@ def _cache_key(cfg: dict) -> str:
                      repr(_folder_policy(cfg)), repr(vault_projects.settings(cfg)),
                      str(cfg.get("projectIndex", "")), str(cfg.get("localProjectMetadata") is True),
                      str(cfg.get("maskVaultPath") is True)))
+
+
+def _workshop_source_id(root_identity: tuple, rel_path: str) -> str:
+    # A locator for navigation only. The reader checks the live index and file again.
+    key = json.dumps([root_identity, rel_path], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
 def build_real_brain_graph(cfg: dict, *, on_body=None) -> dict:
@@ -1169,6 +1195,7 @@ def build_real_brain_graph(cfg: dict, *, on_body=None) -> dict:
         "NERVA_OS_PROJECT_INDEX", os.environ.get("JARVIS_OS_PROJECT_INDEX", "")) == "1") is True
     project_source = None
     with vault_handle as vault_files:
+        workshop_root = vault_files.root_identity()
         fallback_hub_notes = 0
         with vault_index.connect(_index_db_path(cfg)) as db:
             indexed_rows = db.execute("SELECT path,size,title,tags,body,links,digest FROM notes ORDER BY path").fetchall()
@@ -1191,10 +1218,6 @@ def build_real_brain_graph(cfg: dict, *, on_body=None) -> dict:
             parent_hub = nodes[parent_idx]
 
             is_dataless = False
-            if ext == ".md":
-                if digest in content_hashes:
-                    continue
-                content_hashes.add(digest)
             try:
                 tags = json.loads(stored_tags)
                 wikilinks = json.loads(stored_links)
@@ -1245,7 +1268,9 @@ def build_real_brain_graph(cfg: dict, *, on_body=None) -> dict:
                 source = _native_note_source(vault_dir.name, parts, True)
                 if source is not None:
                     node_obj["obsidianSource"] = source
-                if on_body is not None:
+                # Every file has its own graph path. Score identical note text only once for AI.
+                if on_body is not None and digest not in content_hashes:
+                    content_hashes.add(digest)
                     on_body(node_obj, body)
             register_lookup(stem, idx)
             register_lookup(title, idx)
@@ -1275,9 +1300,12 @@ def build_real_brain_graph(cfg: dict, *, on_body=None) -> dict:
                     nodes.append(child)
                     project_note_files[child["index"]] = note_file
                     register_lookup(record["projectId"], child["index"])
+            if ext == ".md" and not is_dataless:
+                node_obj["workshopSourceId"] = _workshop_source_id(workshop_root, rel_str)
         for node in nodes:
             if node.get("relPath") in ambiguous_files:
                 node.pop("obsidianSource", None)
+                node.pop("workshopSourceId", None)
         if project_index_enabled and _vault_path_allowed(tuple(project_index_path.split("/")), includes, excludes,
                                                         directory=False):
             records = []
@@ -1785,15 +1813,15 @@ def capture_inbox_note(cfg: dict, title: str, content: str, links: list[str] | N
                 if attempt > 999:
                     raise
 
-    target_file = vault_dir.joinpath(*parts, file_name)
     rel = nfc("/".join((*parts, file_name)))
+    saved_path = rel if cfg.get("maskVaultPath") else str(vault_dir.joinpath(*parts, file_name))
     if not reindex:
         invalidate_brain_cache()
-        return {"ok": True, "path": str(target_file), "relPath": rel}
+        return {"ok": True, "path": saved_path, "relPath": rel}
     invalidate_brain_cache()
     graph = build_real_brain_graph(cfg)
     created_node = next((n for n in graph.get("nodes", []) if n.get("relPath") == rel), None)
-    return {"ok": True, "path": str(target_file), "node": created_node, "brain": graph}
+    return {"ok": True, "path": saved_path, "node": created_node, "brain": graph}
 
 
 def read_indexed_note(cfg: dict, rel_path: str, *, target_id: str | None = None,
@@ -1841,7 +1869,28 @@ def read_indexed_note(cfg: dict, rel_path: str, *, target_id: str | None = None,
     return _read_indexed_note_found(cfg, found, target_id=target_id)
 
 
-def _read_indexed_note_found(cfg: dict, found, *, target_id: str | None = None) -> tuple[str, list[str], str, list[str]]:
+def read_workshop_source(cfg: dict, source_id: str) -> dict:
+    """Resolve a Galaxy selection to the current visible Markdown, including long notes."""
+    if not sync_vault_index(cfg)["ok"]:
+        raise ValueError("note unavailable")
+    key = _cache_key(cfg)
+    with _BRAIN_LOCK:
+        cached = _BRAIN_CACHE["key"] == key
+    if not cached:
+        build_real_brain_graph(cfg)
+    with _BRAIN_LOCK:
+        graph = _BRAIN_CACHE["data"] if _BRAIN_CACHE["key"] == key else None
+        paths = [n["relPath"] for n in (graph or {}).get("nodes", [])
+                 if n.get("workshopSourceId") == source_id]
+        found = _BRAIN_CACHE["files"].get(paths[0]) if len(paths) == 1 else None
+    if not found or found[0] != SOURCE_VAULT or not paths[0].lower().endswith(".md"):
+        raise ValueError("note unavailable")
+    title, _, body, _ = _read_indexed_note_found(cfg, found, workshop_id=source_id)
+    return {"ok": True, "title": title, "relPath": paths[0], "body": body}
+
+
+def _read_indexed_note_found(cfg: dict, found, *, target_id: str | None = None,
+                             workshop_id: str | None = None) -> tuple[str, list[str], str, list[str]]:
     source, base_dir, parts = found
     _mode, vault_dir, nerva_dir = _source_roots(cfg)
     # The trust domain is what the indexer recorded for this file, never the shape of the
@@ -1858,6 +1907,8 @@ def _read_indexed_note_found(cfg: dict, found, *, target_id: str | None = None) 
     if base_dir != str(expected_root):
         raise ValueError("not an indexed note")
     with vault_fs.VaultFs(expected_root, allow_hardlinks=allow_links) as files:
+        if workshop_id is not None and _workshop_source_id(files.root_identity(), nfc("/".join(parts))) != workshop_id:
+            raise ValueError("vault selection changed")
         if target_id is None:
             entry, data = files.read_file(parts, _NOTE_READ_CAP)
         else:

@@ -162,6 +162,70 @@ describe('OperatorPanel browser policy dry run', () => {
       `/api/browser/sessions/${sid}/close`, {}, { admin: true }));
   });
 
+  it('pauses only the selected session with its generation, refreshes state, and keeps close available', async () => {
+    const first = '1'.repeat(32);
+    const second = '2'.repeat(32);
+    let sessions = [
+      { id: first, origin: 'https://example.com', generation: 7, refs: [], active: false, paused: false, expires_in: 60 },
+      { id: second, origin: 'https://example.org', generation: 4, refs: [], active: false, paused: false, expires_in: 60 },
+    ];
+    get.mockImplementation(async (path) => path === '/api/browser/sessions'
+      ? { available: true, sessions } : { available: true });
+    post.mockImplementation(async (path, body) => {
+      if (path === `/api/browser/sessions/${first}/handoff`) {
+        expect(body).toEqual({ paused: true, expected_generation: 7 });
+        sessions = sessions.map((session) => session.id === first
+          ? { ...session, paused: true, generation: 8 } : session);
+        return { paused: true, generation: 8 };
+      }
+      return { ok: true };
+    });
+    render(<OperatorPanel />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Pause for handoff/ })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Pause for handoff/ }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith(
+      `/api/browser/sessions/${first}/handoff`, { paused: true, expected_generation: 7 }, { admin: true }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Resume session/ })).toBeTruthy());
+    expect((screen.getByRole('button', { name: 'Queue session action' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Close fresh session' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByRole('status', { name: 'session handoff status' }).textContent).toContain('Paused for handoff');
+    fireEvent.change(screen.getByLabelText('Live fresh-profile session'), { target: { value: second } });
+    expect(screen.getByRole('button', { name: /Pause for handoff/ })).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Queue session action' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('refreshes after a stale handoff conflict and resumes with the new generation', async () => {
+    const sid = '3'.repeat(32);
+    let session = { id: sid, origin: 'https://example.com', generation: 2,
+      refs: [], active: false, paused: false, expires_in: 60 };
+    get.mockImplementation(async (path) => path === '/api/browser/sessions'
+      ? { available: true, sessions: [session] } : { available: true });
+    let calls = 0;
+    post.mockImplementation(async (path, body) => {
+      if (path !== `/api/browser/sessions/${sid}/handoff`) return { ok: true };
+      calls += 1;
+      if (calls === 1) {
+        expect(body).toEqual({ paused: true, expected_generation: 2 });
+        session = { ...session, paused: true, generation: 3 };
+        throw Object.assign(new Error('stale'), { status: 409, body: { error: 'stale_generation' } });
+      }
+      expect(body).toEqual({ paused: false, expected_generation: 3 });
+      session = { ...session, paused: false, generation: 4 };
+      return { paused: false, generation: 4 };
+    });
+    render(<OperatorPanel />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Pause for handoff/ })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Pause for handoff/ }));
+    await waitFor(() => expect(screen.getByText(/Session busy or changed.*refresh/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('button', { name: /Resume session/ })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Resume session/ }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith(
+      `/api/browser/sessions/${sid}/handoff`, { paused: false, expected_generation: 3 }, { admin: true }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Pause for handoff/ })).toBeTruthy());
+    expect((screen.getByRole('button', { name: 'Queue session action' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByRole('status', { name: 'session handoff status' }).textContent).toMatch(/interactions still require approval/i);
+  });
+
   it('never queues a ref chosen on a session that ended against the session replacing it', async () => {
     // Review of #1321: the 5 s poll replaced an ended session with the next one but kept
     // the chosen ref, so "click @e7" was queued against a session that never offered it

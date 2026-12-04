@@ -74,6 +74,23 @@ const STATUS_COLOR: Record<string, string> = {
   skipped: 'var(--amber)',
 };
 
+type RecordedRun = { id: number; job_id: string; status: string; started_at: string; summary?: string; error?: string | null };
+
+function RunHistoryRow({ run, showJob = false }: { run: RecordedRun; showJob?: boolean }) {
+  const text = run.summary || run.error || '';
+  const separateError = run.error && run.error !== text ? run.error : null;
+  const long = text.length > 140;
+  const preview = <>
+    {showJob && <><span style={mono}>{run.job_id}</span> · </>}
+    <span style={{ color: STATUS_COLOR[run.status] || 'var(--ink-2)' }}>{run.status}</span> · {run.started_at} · {long ? text.slice(0, 140) + '…' : text}
+  </>;
+  return <Note>{long || separateError ? <details style={{ overflowWrap: 'anywhere' }}>
+    <summary>{preview}</summary>
+    {long && <p style={{ whiteSpace: 'pre-wrap' }}>{text}</p>}
+    {separateError && <p style={{ whiteSpace: 'pre-wrap' }}>Error · {separateError}</p>}
+  </details> : preview}</Note>;
+}
+
 export function JobsPanel() {
   const { d, e, loading, reload } = useApi(JOBS_PATH, true, true);
   const bp = useApi(BLUEPRINTS_PATH, true, true);
@@ -228,6 +245,17 @@ export function JobsPanel() {
   };
 
   const alive = scheduler ? scheduler.alive === true : null;
+  const nextRuns = alive && !e ? scheduler.next_runs : null;
+  useEffect(() => {
+    if (!nextRuns) return;
+    const now = Date.now();
+    const next = Math.min(...Object.values(nextRuns as Record<string, string>)
+      .map(value => Date.parse(value)).filter(time => time > now));
+    if (!Number.isFinite(next)) return;
+    // Recheck just after the next slot. Long schedules exceed the browser timer limit.
+    const timer = window.setTimeout(reload, Math.min(next - now + 1000, 86_400_000));
+    return () => window.clearTimeout(timer);
+  }, [nextRuns, reload]);
 
   return (
     <Card title="SCHEDULED JOBS" live={asLive(d)} sub={jobs.length} onReload={reload}>
@@ -255,10 +283,8 @@ export function JobsPanel() {
       )}
       {recentRuns && (
         <div aria-label="cross-job recent runs" style={{ padding: '4px 0' }}>
-          {recentRuns.length === 0 ? <Note>no cross-job runs recorded yet</Note> : recentRuns.map((r: any, i: number) => (
-            <Note key={`${r.job_id || 'job'}-${i}`}>
-              <span style={mono}>{r.job_id}</span> · <span style={{ color: STATUS_COLOR[r.status] || 'var(--ink-2)' }}>{r.status}</span> · {r.started_at} · {String(r.summary || r.error || '').slice(0, 140)}
-            </Note>
+          {recentRuns.length === 0 ? <Note>no cross-job runs recorded yet</Note> : recentRuns.map((run: RecordedRun) => (
+            <RunHistoryRow key={run.id ?? `${run.job_id}-${run.started_at}`} run={run} showJob />
           ))}
         </div>
       )}
@@ -270,12 +296,16 @@ export function JobsPanel() {
       {jobs.map((job: any) => {
         const st = stateOf(job);
         const id = String(job.id);
+        const next = job.runnable && nextRuns?.[id];
         return (
           <div key={id}>
             <Row>
               <span style={noteS}>{job.name || EM}</span>
               <Tag c={st.color}>{st.label}</Tag>
               <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{job.schedule_text || job.cron || ''}{job.one_shot ? ` · ${onceAt(job)}` : ''}</span>
+              {typeof next === 'string' && <time dateTime={next} style={{ fontSize: 'var(--n-fs-meta)' }}>
+                Next scheduled {next.replace('T', ' ')} · {scheduler.timezone}
+              </time>}
               <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{job.action?.type || ''}</span>
               <span style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
                 <button className="tool-btn" title="run now" onClick={() => drive(id, 'run')}>▶ now</button>
@@ -338,10 +368,8 @@ export function JobsPanel() {
               </Note>
             )}
             {runNote[id] && <Note c={runNote[id].startsWith('refused') ? 'var(--red)' : 'var(--accent-light)'}>{runNote[id]}</Note>}
-            {runs[id] && runs[id]!.map((r: any, i: number) => (
-              <Note key={i}>
-                <span style={{ color: STATUS_COLOR[r.status] || 'var(--ink-2)' }}>{r.status}</span> · {r.started_at} · {String(r.summary || r.error || '').slice(0, 140)}
-              </Note>
+            {runs[id] && runs[id]!.map((run: RecordedRun) => (
+              <RunHistoryRow key={run.id ?? run.started_at} run={run} />
             ))}
             {runs[id] && runs[id]!.length === 0 && <Note>no attempts recorded yet</Note>}
           </div>

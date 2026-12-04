@@ -23,6 +23,7 @@ import json
 import os
 import shutil
 import sys
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -450,7 +451,8 @@ def _get(orch, monkeypatch, path, *, probe_row=None, headers=None):
         "active": True, "managing": True, "state": "managed"}))
     try:
         with (
-            TestClient(web.app) as client,
+            # Exercise the mounted routes without booting a real hub for every request.
+            closing(TestClient(web.app)) as client,
             patch.object(web, "orch", orch),
             patch.object(web, "_list_local_models", AsyncMock(return_value=_inventory())),
             patch.object(web, "_enrich_agents", return_value=[]),

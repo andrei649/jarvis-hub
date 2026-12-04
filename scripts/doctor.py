@@ -283,19 +283,37 @@ def check_bind(env=None) -> Check:
 def resolve_data_root(root: Path, env=None) -> Path:
     """Where runtime data lives — ``agents.core.paths.data_root`` when importable, else
     the same precedence re-derived from the environment (broken-install fallback)."""
-    env = os.environ if env is None else env
+    source = os.environ if env is None else env
+    try:
+        from agents.core import env_alias
+    except (ImportError, SyntaxError):
+        raise RuntimeError("The runtime environment aliases cannot be resolved.") from None
+    conflicts = env_alias.conflicts(source)
+    if conflicts:
+        raise RuntimeError(env_alias.conflict_message(conflicts))
+    source = env_alias.normalized(source)
     try:
         from agents.core.paths import data_root
-        return data_root()
-    except Exception:
-        override = env.get("JARVIS_HOME", "").strip() or env.get("JARVIS_MEMORY_DIR", "").strip()
+    except (ImportError, SyntaxError):
+        if source.get("JARVIS_PROFILE", "").strip() not in ("", "default"):
+            raise RuntimeError("The runtime path resolver is required for a named profile.") from None
+        override = source.get("JARVIS_HOME", "").strip() or source.get("JARVIS_MEMORY_DIR", "").strip()
         if override:
             return Path(override).expanduser()
+        user_home = source.get("JARVIS_USER_HOME", "").strip()
+        if user_home:
+            return Path(user_home).expanduser() / "memory"
+        if getattr(sys, "frozen", False):
+            return Path.home() / "Documents" / "Nerva" / "memory"
         return Path(root) / "memory_logs"
+    return data_root(source)
 
 
 def check_data_root(root: Path, env=None) -> Check:
-    target = resolve_data_root(root, env)
+    try:
+        target = resolve_data_root(root, env)
+    except RuntimeError as exc:
+        return Check("data_root_writable", FAIL, "data_root_unresolved", str(exc))
     try:
         target.mkdir(parents=True, exist_ok=True)
         fd, probe = tempfile.mkstemp(prefix=".doctor-", dir=str(target))
@@ -316,7 +334,10 @@ def check_data_root_private(root: Path, env=None) -> Check:
     allowing ACEs on the directory (so the settings lease refuses private-store writes)."""
     if not _is_windows():
         return Check("data_root_private", SKIP, "skipped:not_windows", "Windows DACL check")
-    target = resolve_data_root(root, env)
+    try:
+        target = resolve_data_root(root, env)
+    except RuntimeError as exc:
+        return Check("data_root_private", FAIL, "data_root_unresolved", str(exc))
     try:
         from agents.core.llm.providers.selection_lease_windows import (
             LeaseUnavailable,
@@ -349,7 +370,10 @@ def check_data_root_private(root: Path, env=None) -> Check:
 def fix_data_root_acl(root: Path = REPO_ROOT, env=None, *, runner=None) -> dict:
     """Restrict the runtime-data root directory DACL on Windows to the current user SID,
     SYSTEM, and Administrators without recursing (/T is forbidden so child files stay intact)."""
-    target = resolve_data_root(root, env)
+    try:
+        target = resolve_data_root(root, env)
+    except RuntimeError as exc:
+        return {"ok": False, "status": FAIL, "path": None, "reason": "data_root_unresolved", "detail": str(exc)}
     if not _is_windows():
         return {"ok": True, "status": SKIP, "path": str(target),
                 "reason": "skipped:not_windows", "detail": "Windows DACL repair is not needed on POSIX"}
@@ -1374,7 +1398,7 @@ def format_report(report: DoctorReport) -> str:
     return "\n".join(lines)
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, env=None) -> int:
     parser = argparse.ArgumentParser(
         prog="python scripts/doctor.py",
         description="Check a Nerva install: interpreter, venv, locks, bind, data root, "
@@ -1393,7 +1417,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     if args.fix_acl:
-        outcome = fix_data_root_acl(Path(args.root))
+        outcome = fix_data_root_acl(Path(args.root), env)
         if args.json:
             print(json.dumps(outcome, indent=2, sort_keys=True))
         else:
@@ -1401,12 +1425,12 @@ def main(argv=None) -> int:
             print(f"[{mark}] data_root_private: {outcome['reason']} ({outcome['detail']})")
         return 0 if outcome["ok"] else 1
     if args.local_pilot:
-        report = run_local_pilot(Path(args.root))
+        report = run_local_pilot(Path(args.root), env=env)
         payload = {**report.to_dict(), "mode": "local_pilot", "inference_tested": False,
                    "memory_read_tested": False, "agent_routing_tested": False}
         print(json.dumps(payload, indent=2, sort_keys=True) if args.json else format_local_pilot(report))
         return 0 if report.ok else 1
-    report = run_doctor(Path(args.root), smoke=args.smoke)
+    report = run_doctor(Path(args.root), env=env, smoke=args.smoke)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     else:

@@ -141,7 +141,7 @@ describe('useVerdict', () => {
   it('reads a down service and its pending restart from the shared feeds', async () => {
     answers = (path) => {
       if (path === '/autonomy/observer') return { enabled: true, probes: 2, tracked: 3, unhealthy: [{ key: 'service.qdrant', detail: 'qdrant not responding on 127.0.0.1:6333', severity: 'CRITICAL', since: '2026-11-23T08:14:00+00:00' }] };
-      if (path === '/autonomy/tasks?status=blocked&limit=200') return { tasks: [{ id: 12, kind: 'restart_service', title: 'Restart qdrant?', agent: 'steve', payload: { service: 'qdrant' } }] };
+      if (path === '/autonomy/tasks?status=blocked&limit=200&include_learning_proposals=true') return { tasks: [{ id: 12, kind: 'restart_service', title: 'Restart qdrant?', agent: 'steve', payload: { service: 'qdrant' } }] };
       return healthy(path);
     };
     function Remedy() {

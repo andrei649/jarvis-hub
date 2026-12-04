@@ -25,7 +25,7 @@ const ROSTER = [{ id: 'jarvis', name: 'Jarvis' }, { id: 'stark', name: 'Stark' }
 
 function hub(over: Record<string, HubAnswer> = {}) {
   const answers: Record<string, HubAnswer> = {
-    '/autonomy/tasks?status=blocked&limit=200': { status: 200, body: { tasks: [{ id: 7, agent: 'jarvis', title: 'Restart lmstudio' }] } },
+    '/autonomy/tasks?status=blocked&limit=200&include_learning_proposals=true': { status: 200, body: { tasks: [{ id: 7, agent: 'jarvis', title: 'Restart lmstudio' }] } },
     '/autonomy/tasks?status=running': { status: 200, body: { tasks: [] } },
     '/api/subagents': { status: 200, body: { spawns: [] } },
     '/api/dashboard/today?days=1&limit=50': { status: 200, body: { items: [] } },

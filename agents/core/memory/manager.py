@@ -225,13 +225,14 @@ class MemoryManager:
             self._quarantine_rewind(sid)
             raise
 
-    async def new_session(self, session_id: str = None) -> str:
+    async def new_session(self, session_id: str = None, *, startup_placeholder: bool = False) -> str:
         async with self._lock:
             if session_id is not None:
                 self._ensure_rewind_ready(session_id)
             sid = await self.conversation.new_session(session_id)
             if hasattr(self, '_checkpoint_mgr') and self._checkpoint_mgr:
-                self._checkpoint_mgr.create_session_record(sid)
+                metadata = {"startup_placeholder": True} if startup_placeholder else None
+                self._checkpoint_mgr.create_session_record(sid, metadata=metadata)
                 self._bind_history_instance(sid)
             return sid
 
@@ -315,7 +316,7 @@ class MemoryManager:
     async def add_turn(self, session_id: str, role: str, content: str, agent_id: str = None,
                        channel: str = None, tools: list[str] | None = None,
                        media: dict | None = None, model_calls: list[dict] | None = None,
-                       tool_activity: dict | None = None):
+                       tool_activity: dict | None = None, reply_usage: dict | None = None):
         async with self._lock:
             self._ensure_rewind_ready(session_id)
             imported = False
@@ -354,6 +355,7 @@ class MemoryManager:
                         **({"tools": tools} if tools else {}),
                         **({"media": media} if media is not None else {}),
                         **({"model_calls": model_calls} if model_calls else {}),
+                        **({"reply_usage": reply_usage} if model_calls and reply_usage and not imported else {}),
                         **({"tool_activity": tool_activity} if tool_activity is not None else {}), **extra)
                 else:
                     append_receipt = await self.conversation.add_turn(

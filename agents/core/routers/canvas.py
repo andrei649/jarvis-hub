@@ -100,6 +100,7 @@ class OfficeEdit(BaseModel, extra="forbid"):
     target: str = Field(min_length=1, max_length=2048)
     replacement: str = Field(max_length=8192)
     sheet: str | None = Field(default=None, min_length=1, max_length=200)
+    formula_mode: bool = False
 
 
 _EXPORT_BODY = TypeAdapter(Annotated[WordExport | ExcelExport | PptxExport, Field(discriminator="format")])
@@ -184,8 +185,10 @@ async def canvas_office_edit(request: Request):
             return nocache_json({"error": "Select a worksheet for an Excel edit"}, 422)
         if edit.kind == "docx" and edit.sheet is not None:
             return nocache_json({"error": "Select a worksheet for an Excel edit"}, 422)
+        if edit.formula_mode and edit.kind != "xlsx":
+            return nocache_json({"error": "Formula mode is only available for Excel"}, 422)
         processing = asyncio.create_task(asyncio.to_thread(
-            edit_office, source, edit.kind, edit.target, edit.replacement, edit.sheet))
+            edit_office, source, edit.kind, edit.target, edit.replacement, edit.sheet, edit.formula_mode))
         processing.add_done_callback(partial(_release_preview_slot, slots=_preview_slots))
         try:
             data = await asyncio.shield(processing)
@@ -193,8 +196,14 @@ async def canvas_office_edit(request: Request):
             if exc.name != "lxml":
                 raise
             return nocache_json({"error": "The Office editor is unavailable on this hub"}, 503)
-        except ValueError:
-            return nocache_json({"error": "Cannot edit that target. Choose unique text or an editable cell."}, 422)
+        except ValueError as exc:
+            problem = str(exc).casefold()
+            reason = ("unsupported_office_feature" if any(word in problem for word in
+                      ("active content", "external relationship", "dtd", "non-text", "structured",
+                       "merged", "shared or array", "calculation chain", "unsafe")) else
+                      "unsupported_formula" if "formula" in problem else "invalid_office_target")
+            return nocache_json({"error": "Cannot edit that target. Choose unique text or an editable cell.",
+                                 "reason": reason}, 422)
         mime = WORD_MIME if edit.kind == "docx" else PPTX_MIME if edit.kind == "pptx" else EXCEL_MIME
         return _office_download(data, mime, f"Nerva edited copy.{edit.kind}")
     finally:

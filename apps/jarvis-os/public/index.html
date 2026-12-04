@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ANDREI OS — J.A.R.V.I.S. Second Brain & 3D Workshop</title>
+  <title>Nerva Galaxy — Second Brain & 3D Workshop</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -17,12 +17,19 @@
     }
   </script>
 </head>
-<body data-brain="opus-5.5">
+<body data-brain="opus-5.5" data-view="galaxy">
   <!-- =========================================================
        VIEW 1: MAIN 3D SECOND BRAIN / KNOWLEDGE GALAXY
        ========================================================= -->
   <div id="galaxy-viewport">
     <canvas id="galaxy-canvas"></canvas>
+    <div id="galaxy-state-message" role="status" aria-live="polite" hidden></div>
+    <nav id="mobile-galaxy-nav" class="glass-panel" aria-label="Galaxy navigation">
+      <div class="mobile-galaxy-brand"><strong>Nerva Galaxy</strong><small id="mobile-galaxy-summary">Connecting…</small></div>
+      <a id="mobile-home-link" class="link-emerald" hidden>← Home</a>
+      <button id="mobile-notes-toggle" type="button" aria-controls="left-sidebar filter-card" aria-expanded="false">Notes/filters</button>
+      <button id="mobile-controls-toggle" type="button" aria-controls="jarvis-hud-dock" aria-expanded="false">Controls</button>
+    </nav>
 
     <!-- Top Center Navigation Pills -->
     <div id="galaxy-top-bar" class="glass-pill-bar">
@@ -42,7 +49,7 @@
       <div class="sidebar-scroll">
         <div class="sidebar-header">
           <div class="brand-row">
-            <h1 id="brand-title">ANDREI OS</h1>
+            <h1 id="brand-title">Nerva Galaxy</h1>
             <button id="sidebar-settings-btn" class="sidebar-gear-btn" title="Settings — AI Connections, Second Brain & Visual Customizations">
               ⚙️
             </button>
@@ -52,7 +59,14 @@
             <span id="vault-source-badge">Loading vault…</span>
           </div>
           <div class="stats-subtitle" id="galaxy-stats-subtitle">Indexing real vault...</div>
+          <div id="vault-coverage" class="stats-subtitle" hidden></div>
+          <details id="vault-coverage-note" class="stats-subtitle" hidden>
+            <summary>Which notes are included?</summary>
+            <dl id="vault-filter-reasons"></dl>
+            Counts cover Markdown notes in the selected folders and omit excluded folders. Each note counts once, under the first matching reason.
+          </details>
           <div class="sidebar-links-row">
+            <a id="hub-cockpit-link" class="link-emerald" hidden>← Nerva Home</a>
             <button id="back-to-2d-btn" class="link-emerald">← back to 2D</button>
             <span class="telemetry-sep">·</span>
             <button id="quick-inbox-btn" class="link-emerald">+ Inbox note</button>
@@ -63,15 +77,28 @@
           <input
             type="text"
             id="brain-search"
-            placeholder="Search Andrei OS brain..."
+            role="combobox" aria-label="Search your vault notes"
+            aria-autocomplete="list" aria-expanded="false" aria-controls="brain-matches"
+            aria-describedby="brain-search-count"
+            placeholder="Search your vault notes..."
             autocomplete="off"
           />
+          <div id="brain-search-count" role="status"></div>
+          <div id="brain-matches" role="listbox" aria-label="Matching notes" hidden></div>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="section-title">3D WORKSHOP</div>
+          <div class="scene-links">
+            <button id="open-robot-scene" type="button">Robot 3D</button>
+            <button id="open-house-scene" type="button">House 3D</button>
+          </div>
         </div>
 
         <!-- INSPECTOR -->
         <div class="sidebar-section">
           <div class="section-title">INSPECTOR</div>
-          <div id="inspector-card" class="inspector-box">
+          <div id="inspector-card" class="inspector-box" tabindex="-1" role="region" aria-label="Note inspector">
             <p class="inspector-placeholder">
               Click any node to focus it and read the real Markdown note from your vault. Shift-click a second node to trace the shortest semantic path.
             </p>

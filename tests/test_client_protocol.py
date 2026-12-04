@@ -81,7 +81,7 @@ def test_openapi_schemas_media_and_handler_gaps_are_honest():
     assert set(schemas) == {
         "ChatRequest", "ChatAttachment", "ChatResponse", "TurnNotice", "TurnOutcome", "TurnCompletion",
         "TurnToolAccounting", "TurnOutputFlow", "TurnFileMutation", "TurnRecall", "TurnUsageDetail", "ModelCall",
-        "HistoryReference", "HistoryChoice", "BoardReference", "BoardSource",
+        "HistoryReference", "HistoryChoice", "BoardReference", "BoardSource", "WorkshopChatSource",
     }
     for name, schema in schemas.items():
         assert schema == source["components"]["schemas"][name]
@@ -90,6 +90,10 @@ def test_openapi_schemas_media_and_handler_gaps_are_honest():
     receipt_fields = {"board", "task_id", "source", "sha256"}
     assert set(schemas["BoardSource"]["properties"]) == receipt_fields
     assert set(schemas["BoardReference"]["required"]) == receipt_fields | {"excerpt"}
+    workshop = schemas["WorkshopChatSource"]
+    assert workshop["additionalProperties"] is False
+    assert set(workshop["required"]) == {"board_id", "card_id", "version"}
+    assert workshop["properties"]["version"]["minimum"] == 1
     assert schemas["HistoryReference"]["properties"]["allow_cloud"]["default"] is False
     assert schemas["ChatRequest"]["properties"]["allow_board_cloud"]["default"] is False
     assert set(schemas["ModelCall"]["required"]) == {"provider", "model"}

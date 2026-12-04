@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -37,6 +38,83 @@ async def test_acceptance_is_durable_coalesced_and_does_not_execute(setup):
         done = other.dispatch.get(a["id"])
         assert done["status"] == "completed" and done["run"]["status"] == "ok"
         assert done["run"]["id"] != a["id"]
+    finally:
+        other.close()
+
+
+@pytest.mark.asyncio
+async def test_keyed_retry_after_completion_and_restart_does_not_run_again(setup):
+    store, runner, job = setup
+    first = runner.request_run(job.id, idempotency_key="lost-response")
+    await runner.drain_manual()
+    other = JobStore(store._path)
+    try:
+        recovered = JobRunner(other, orch=SimpleNamespace(), scheduler=lambda: None)
+        replay = recovered.request_run(job.id, idempotency_key="lost-response")
+        assert replay["id"] == first["id"]
+        assert replay["run"]["id"] == store.runs(job.id)[0].id
+        await recovered.drain_manual()
+        assert len(other.runs(job.id)) == 1
+        fresh = recovered.request_run(job.id, idempotency_key="deliberate-new-run")
+        assert fresh["id"] != first["id"]
+    finally:
+        other.close()
+
+
+def test_parallel_keys_coalesce_and_one_key_cannot_name_another_job(setup):
+    store, runner, job = setup
+    other_job = store.create(name="second", schedule_text="0 9 * * *",
+                             action={"type": "remind", "message": "second"}, options={"deliver": []})
+    second_store = JobStore(store._path)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a, b = list(pool.map(lambda item: item[0].dispatch.enqueue(job.id,
+                            idempotency_key=item[1]), [(store, "key-a"), (second_store, "key-b")]))
+        assert a["id"] == b["id"]
+        assert store.dispatch.enqueue(job.id, idempotency_key="key-a")["id"] == a["id"]
+        with pytest.raises(ValueError, match="idempotency key reused"):
+            store.dispatch.enqueue(other_job.id, idempotency_key="key-a")
+    finally:
+        second_store.close()
+
+
+def test_parallel_same_key_reserves_one_request_across_stores(setup):
+    store, _runner, job = setup
+    second_store = JobStore(store._path)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a, b = list(pool.map(lambda s: s.dispatch.enqueue(job.id,
+                            idempotency_key="same-parallel-key"), [store, second_store]))
+        assert a["id"] == b["id"]
+        assert store._conn.execute("SELECT COUNT(*) FROM job_request_keys").fetchone()[0] == 1
+    finally:
+        second_store.close()
+
+
+def test_keyed_terminal_receipt_survives_normal_receipt_trim(setup):
+    store, runner, job = setup
+    first = runner.request_run(job.id, idempotency_key="retained-key")
+    store.dispatch.state(first["id"], "cancelled", reason="test terminal")
+    for _ in range(200):
+        item = store.dispatch.enqueue(job.id)
+        store.dispatch.state(item["id"], "cancelled", reason="retention fixture")
+    assert store.dispatch.get(first["id"]) is None
+    replay = store.dispatch.enqueue(job.id, idempotency_key="retained-key")
+    assert replay["id"] == first["id"]
+    assert replay["status"] == "cancelled" and replay["reason"] == "test terminal"
+
+
+def test_key_scope_is_profile_even_with_a_shared_test_database(setup, monkeypatch):
+    store, _runner, job = setup
+    original = store.dispatch.enqueue(job.id, idempotency_key="same-key")
+    store.dispatch.state(original["id"], "cancelled", reason="first profile")
+    monkeypatch.setenv("JARVIS_PROFILE", "synthetic-other")
+    other = JobStore(store._path)
+    try:
+        # A second profile never acquires the first profile's key mapping.
+        coalesced = other.dispatch.enqueue(job.id, idempotency_key="same-key")
+        assert coalesced["id"] != original["id"]
+        assert other._conn.execute("SELECT COUNT(*) FROM job_request_keys WHERE key_hash=(SELECT key_hash FROM job_request_keys LIMIT 1)").fetchone()[0] == 2
     finally:
         other.close()
 

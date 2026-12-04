@@ -1024,7 +1024,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="Export the session's redacted retained current history (user and assistant text).")
     transcript.add_argument("session_id")
     transcript.add_argument("-o", "--out", default="-", help="create-only JSON output path ('-' = stdout)")
+    transcript.add_argument("--transfer", action="store_true", help="include title, archive and pin placement for another profile")
     transcript.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON output (already the default)")
+    restored = session_verbs.add_parser("restore", help="preview or restore one retained conversation JSON into this local profile")
+    restored.add_argument("file", help="regular UTF-8 transcript file")
+    restored.add_argument("--confirm", metavar="SHA256", help="restore only the exact previewed document")
+    restored.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
 
     chat = verbs.add_parser(
         "chat",
@@ -1350,7 +1355,7 @@ def cmd_doctor(ns: argparse.Namespace, ctx: Context) -> int:
         argv.append("--local-pilot")
     if getattr(ns, "fix_acl", False):
         argv.append("--fix-acl")
-    return int(doctor.main(argv))
+    return int(doctor.main(argv, env=ctx.environ))
 
 
 def _extension_descriptor(path, ctx):
@@ -6021,6 +6026,9 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
             state = "paused" if job.get("paused_reason") else ("on" if job.get("enabled") else "off")
             last = f"{job.get('last_status')} {job.get('last_run_at') or ''}".strip() if job.get("last_status") else "never ran"
             ctx.say(f"{job.get('id')}  {state:6s} {job.get('schedule_text', ''):28s} {job.get('name', '')}  [{last}]")
+            due = (scheduler.get("next_runs") or {}).get(job.get("id"))
+            if due and scheduler.get("alive") and state == "on":
+                ctx.say(f"  Next scheduled {due}  {scheduler.get('timezone', '')}")
         if not reply.get("jobs"):
             ctx.say("no jobs — `nerva jobs blueprints` shows what you can arm in one line")
         return EXIT_OK
@@ -6170,6 +6178,8 @@ def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
         return _organize_session(ns, ctx)
     if getattr(ns, "session_action", None) == "transcript":
         return _export_session_transcript(ns, ctx)
+    if getattr(ns, "session_action", None) == "restore":
+        return _restore_session_transcript(ns, ctx)
     if getattr(ns, "session_action", None) == "continue":
         reply = ctx.client().post("/sessions/continue", {"source_session_id": ns.source_session_id, "request_id": ns.request_id})
         if ns.json:
@@ -6309,8 +6319,9 @@ def _export_session_transcript(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.err.write("Invalid session identifier for retained transcript.\n")
         return EXIT_USAGE
     try:
-        reply = ctx.client().get(f"/sessions/{ns.session_id}/transcript")
-        data = encode_transcript(reply, ns.session_id)
+        reply = ctx.client().get(f"/sessions/{ns.session_id}/transcript"
+                                 + ("?transfer=true" if ns.transfer else ""))
+        data = encode_transcript(reply, ns.session_id, transfer=ns.transfer)
         if ns.out == "-":
             ctx.out.write(data.decode("utf-8") + "\n")
         else:
@@ -6325,6 +6336,67 @@ def _export_session_transcript(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
     except (ValueError, TypeError, RecursionError, OSError):
         ctx.err.write("Could not export retained session transcript.\n")
+        return EXIT_FAILED
+
+
+def _restore_session_transcript(ns: argparse.Namespace, ctx: Context) -> int:
+    import hashlib
+
+    from .session_transcript import MAX_TRANSCRIPT_TURNS, read_transcript_file, valid_session_id
+
+    if ns.confirm is not None and re.fullmatch(r"[0-9a-f]{64}", ns.confirm) is None:
+        ctx.err.write("Confirmation must be the 64-character preview SHA-256.\n")
+        return EXIT_USAGE
+    if not is_loopback_url(hub_url(ctx.environ)):
+        ctx.err.write("Session restore requires a local hub.\n")
+        return EXIT_AUTH
+    try:
+        raw = read_transcript_file(ns.file)
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        preview = ns.confirm is None
+        body = {"transcript": raw}
+        if not preview:
+            if ns.confirm != digest:
+                ctx.err.write("The file changed or the confirmation did not match. Preview it again.\n")
+                return EXIT_FAILED
+            body["confirm_sha256"] = digest
+        reply = ctx.client().post("/sessions/import", body)
+        sid = "source_session_id" if preview else "session_id"
+        keys = (sid, "turn_count", "title", "archived", "pinned", "existing")
+        if preview:
+            keys += ("preview_sha256", "legacy")
+        if not isinstance(reply, dict) or not set(keys) <= reply.keys():
+            raise ValueError("Invalid restore receipt")
+        result = {key: reply[key] for key in keys}
+        title = result["title"]
+        if (not valid_session_id(result[sid])
+                or type(result["turn_count"]) is not int or not 0 < result["turn_count"] <= MAX_TRANSCRIPT_TURNS
+                or (title is not None and not isinstance(title, str))
+                or any(type(result[key]) is not bool for key in ("archived", "pinned", "existing"))
+                or (preview and (result["preview_sha256"] != digest or type(result["legacy"]) is not bool))):
+            raise ValueError("Invalid restore receipt")
+        if ns.json:
+            ctx.dump(result)
+        else:
+            label = "Already restored" if result["existing"] else "Preview" if preview else "Restored"
+            ctx.say(f"{label} · {result[sid]} · {result['turn_count']} turns · "
+                    f"{json.dumps(title, ensure_ascii=True)} · archived={result['archived']}, pinned={result['pinned']}")
+            if preview:
+                if result["existing"]:
+                    ctx.say("The existing copy will keep its current placement.")
+                elif result["legacy"]:
+                    ctx.say("This older export has no placement. The copy will be archived and unpinned.")
+                ctx.say("Only the owner can resume imported text. Files, tools and project links stay behind.")
+                ctx.say(f"To confirm, repeat this command with --confirm {digest}")
+        return EXIT_OK
+    except HubUnavailable:
+        ctx.err.write("Session restore hub unavailable. Check the destination before retrying.\n")
+        return EXIT_NO_HUB
+    except HubError as exc:
+        ctx.err.write("Session restore request refused.\n")
+        return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+    except (ValueError, TypeError, UnicodeError, OSError):
+        ctx.err.write("Could not read or restore session transcript.\n")
         return EXIT_FAILED
 
 

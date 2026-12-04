@@ -29,6 +29,7 @@ import sqlite3
 import subprocess  # nosec B404 - the test runs this interpreter on fixed scripts
 import sys
 import time
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -211,11 +212,42 @@ def _db_fds(pid: int, root: Path) -> dict[str, str]:
             if t.removesuffix(" (deleted)").endswith((".db", ".db-wal", ".db-shm"))}
 
 
+def _settings_seeded(root: Path) -> bool:
+    # A read-only connection cannot create the database ahead of the coordinator.
+    try:
+        with closing(sqlite3.connect((root / "settings.db").as_uri() + "?mode=ro", uri=True)) as conn:
+            return conn.execute("SELECT 1 FROM settings LIMIT 1").fetchone() is not None
+    except sqlite3.OperationalError:
+        return False
+
+
 def _events(log: Path) -> list[dict]:
     if not log.exists():
         return []
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()
             if line.startswith("{")]
+
+
+def test_restore_refuses_settings_snapshot_taken_before_schema_commit(root):
+    # Simulate the first boot while the settings schema is still invisible to other readers.
+    (root / "optional.db").touch()
+    conn = sqlite3.connect(root / "settings.db")
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("CREATE TABLE settings (category TEXT, key TEXT, value TEXT, opts TEXT)")
+        early = Path(bk.create_backup(source_root=str(root))["archive"])
+        conn.commit()
+    finally:
+        conn.close()
+
+    report = bk.verify_backup(str(early))
+    assert not report["ok"]
+    assert "no tables" in report["dbs"]["settings.db"]
+    assert report["dbs"]["optional.db"] == "ok"
+    assert not bk.stage_restore(early.name, source_root=str(root))["ok"]
+    ready = bk.create_backup(source_root=str(root))["archive"]
+    assert bk.verify_backup(ready)["ok"]
 
 
 # ── 1. the real coordinator releases the root and reopens the restored files ─────
@@ -236,9 +268,8 @@ def test_the_real_coordinator_holds_nothing_under_the_root_and_reopens_the_resto
         [sys.executable, str(REPO / "scripts" / "runtime_supervisor.py")],
         env=env, cwd=str(tmp_path))
     try:
-        # The real orchestrator is up: its stores hold the root's DBs open.
-        _wait_for(lambda: (c := _sole_child(sup.pid)) is not None and _db_fds(c, root),
-                  what="the coordinator opening its stores")
+        _wait_for(lambda: (c := _sole_child(sup.pid)) is not None and _db_fds(c, root)
+                  and _settings_seeded(root), what="the coordinator committing its settings")
         first = _children(sup.pid)[0]
         assert bk.runtime_running_elsewhere(root) is True
         name = Path(bk.create_backup(source_root=str(root))["archive"]).name

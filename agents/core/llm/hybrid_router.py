@@ -369,11 +369,11 @@ class HybridRouter(LLMRouter):
         self._local_available = self._backend is not None
         if isinstance(self._backend, OllamaBackend):
             self._backend.num_ctx = max(0, int(self._admin_setting("ollama_num_ctx", 0) or 0))
-        # Use the real model loaded in the live backend; fall back to the /admin
-        # default, then the hard-coded default. ("live with the real LLM loaded".)
-        self._local_model = self._detected_model or self._admin_setting(
-            "default_model", DEFAULT_LOCAL_MODEL
-        )
+        # A provider catalog can list multiple models in arbitrary order.
+        configured = self._admin_setting("default_model", DEFAULT_LOCAL_MODEL)
+        if self._backend is not None and configured in self._served_models:
+            self._detected_model = configured
+        self._local_model = self._detected_model or configured
         # H12.20 — build auth-profile pools (multi-key + failover). A *_API_KEYS
         # env var (comma/space separated) supplies extra accounts; falls back to
         # the single *_API_KEY, so single-key deployments are unchanged.

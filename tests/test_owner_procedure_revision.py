@@ -89,7 +89,26 @@ def test_revision_queues_once_and_applies_only_after_owner_decision(ready):
     latest = http.get("/api/skills/procedures/revision", params={"agent": "frigga", "command": command},
                       headers=HEADERS)
     assert latest.status_code == 200 and latest.json()["steps"] == body["steps"]
+    assert latest.json()["description"] == CREATE["description"]
     assert http.post("/api/skills/procedures/revision", json=body, headers=HEADERS).status_code == 409
+
+    # Restoring the saved steps is a new review against the current revision.
+    rollback = {**body, "steps": CREATE["steps"], "base_hash": latest.json()["base_hash"]}
+    pending = http.post("/api/skills/procedures/revision", json=rollback, headers=HEADERS)
+    assert pending.status_code == 202
+    undo = orch.skill_proposals.get(pending.json()["proposal_id"])
+    assert path.read_bytes() != before
+    orch.action_approvals.decide(undo["card"], True)
+    assert curator.apply_decisions()["applied"] == [undo["skill"]]
+    assert path.read_bytes() == before
+
+
+def test_review_separates_removed_and_added_final_steps_without_newlines():
+    from agents.core.skills.proposals import unified_diff
+
+    diff = unified_diff("1. Check\n2. Old", "1. Check\n2. New")
+    assert "-2. Old\n" in diff and "\n+2. New\n" in diff
+    assert diff.count("No newline at end of file") == 2
 
 
 def test_revision_refuses_unsafe_stale_and_wrong_scope(ready):
@@ -117,15 +136,18 @@ def test_revision_refuses_unsafe_stale_and_wrong_scope(ready):
 
 def test_description_containing_steps_words_does_not_hide_procedure(ready):
     http, orch, _, _, _ = ready
-    body = {**CREATE, "description": "Audit ## Steps in the service log", "request_id": "b" * 32}
+    body = {**CREATE, "description": "Audit ## Steps in the service log — verifică și ora", "request_id": "b" * 32}
     created = http.post("/api/skills/procedures", json=body, headers=HEADERS)
     assert created.status_code == 202, created.text
     name = created.json()["skill"]
     assert orch.skills.approve_generated_skill(name, orch.skills.pending_skill_fingerprint(name))
     command = bundles.slugify(name)
+    # Export metadata must come from the same approved bytes as the steps.
+    orch.skills.skills[name].manifest["description"] = "Stale catalog description"
     detail = http.get("/api/skills/procedures/revision", params={"agent": "frigga", "command": command},
                       headers=HEADERS)
     assert detail.status_code == 200 and detail.json()["steps"] == body["steps"]
+    assert detail.json()["description"] == body["description"]
 
 
 def test_revision_refuses_unsafe_or_no_longer_taught_source(ready, monkeypatch):

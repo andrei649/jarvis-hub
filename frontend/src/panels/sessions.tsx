@@ -24,6 +24,7 @@ import { apiDelete, apiDownload, apiGet, apiPatch, apiPost } from '../api/client
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { Card, Row, State, arr, asLive, mono, note as noteS, refusalReason } from '../panel-kit';
 import { LABEL, MONO } from '../theme/type';
+import { SessionRestore } from './SessionRestore';
 
 export const RESUME_PATH = '/sessions/resume';
 /** H218 — archive, bring back, or delete a conversation for good (backup first, admin). */
@@ -350,22 +351,22 @@ export function SessionsPanel() {
         error: `Could not preview retained conversation · ${transcriptRefusal(error)}` });
     }
   };
-  const downloadTranscript = async (sid: string) => {
+  const downloadTranscript = async (sid: string, portable = false) => {
     const generation = ++previewGeneration.current;
     const current = () => mounted.current && previewGeneration.current === generation;
     setPreview((previous) => previous && ({ ...previous, loading: false, downloading: true, error: '', note: '' }));
     try {
-      const result = await apiDownload(`${transcriptPath(sid)}?download=true`,
-        `session-${sid.replace(/[^A-Za-z0-9_-]/g, '_')}-transcript.json`, { admin: true });
+      const result = await apiDownload(`${transcriptPath(sid)}?download=true${portable ? '&transfer=true' : ''}`,
+        `session-${sid.replace(/[^A-Za-z0-9_-]/g, '_')}-${portable ? 'portable' : 'transcript'}.json`, { admin: true });
       if (current()) setPreview((previous) => previous && ({ ...previous, downloading: false,
-        note: result === 'streamed' ? 'Retained conversation JSON saved' : 'Retained conversation JSON download requested' }));
+        note: `${portable ? 'Portable chat' : 'Retained conversation'} JSON ${result === 'streamed' ? 'saved' : 'download requested'}` }));
     } catch (error: any) {
       if (!current()) return;
       const reason = error?.message === 'stream_unavailable'
         ? 'Use a browser with file saving support, or sign in with an owner session instead of a header token.'
         : error?.name === 'AbortError' ? 'File save cancelled' : transcriptRefusal(error);
       setPreview((previous) => previous && ({ ...previous, downloading: false, data: null, note: '',
-        error: `Could not download retained conversation · ${reason}` }));
+        error: `Could not download ${portable ? 'portable chat' : 'retained conversation'} · ${reason}` }));
     }
   };
 
@@ -488,11 +489,20 @@ export function SessionsPanel() {
     setResumed(null);
     setRenaming(null);
   };
+  const afterRestore = (result: { archived: boolean }) => {
+    if (result.archived !== archived) flip(result.archived);
+    else {
+      clearPreview();
+      setQuery(''); setAgentFilter('all'); setDateFilter('all');
+      reload();
+    }
+  };
   return <Card title={archived ? 'ARCHIVED CHATS' : 'SESSIONS'} live={asLive(!loading && !listError)} sub={list.length} onReload={reload}>
     <div role="tablist" aria-label="sessions view" style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
       <button role="tab" aria-selected={!archived} className="tool-btn" onClick={() => flip(false)}>chats</button>
       <button role="tab" aria-selected={archived} className="tool-btn" onClick={() => flip(true)}>archived</button>
     </div>
+    <SessionRestore onImported={afterRestore} />
     <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
       <input aria-label="Search loaded recent sessions" type="search" maxLength={256}
         placeholder="Search loaded recent sessions" value={query}
@@ -547,7 +557,8 @@ export function SessionsPanel() {
         </button>
         <button className="tool-btn" disabled={!!busy} aria-label="cancel rename" onClick={() => setRenaming(null)}>cancel</button>
       </Row></React.Fragment>;
-      return <React.Fragment key={sid || i}>{separator}<Row>
+      return <React.Fragment key={sid || i}>{separator}
+      <div className="n-row" style={{ flexWrap: 'wrap', overflowWrap: 'anywhere' }}>
         {/* H413: the session's title (its first words, then the local model's name); the id stays visible. */}
         {s?.title
           ? <span style={{ fontSize: 'var(--n-fs-label)', color: 'var(--ink)' }} title={sid}>{s.title}
@@ -584,18 +595,21 @@ export function SessionsPanel() {
             : <button className="tool-btn" disabled={!!busy} aria-label={`delete ${sid} permanently`}
                 onClick={() => setConfirming(sid)}>delete permanently</button>}
         </>}
-      </Row>
+      </div>
       {preview?.sid === sid && <section aria-label={`retained conversation ${sid}`}
-        style={{ padding: 8, borderBottom: '1px solid var(--panel-line)' }}>
+        style={{ padding: 8, overflowWrap: 'anywhere', borderBottom: '1px solid var(--panel-line)' }}>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <span style={{ ...noteS }}>Retained conversation · {sid}</span>
           <button className="tool-btn" aria-label={`close retained conversation ${sid}`} onClick={clearPreview}>close</button>
           <button className="tool-btn" disabled={preview.downloading} aria-label={`download retained conversation JSON ${sid}`}
             onClick={() => void downloadTranscript(sid)}>{preview.downloading ? 'saving…' : 'download JSON'}</button>
+          <button className="tool-btn" disabled={preview.downloading} aria-label={`download portable chat JSON ${sid}`}
+            onClick={() => void downloadTranscript(sid, true)}>{preview.downloading ? 'saving…' : 'download portable JSON'}</button>
         </div>
         <p style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-          Current retained user and assistant text only; automatic secret redaction applied.
-          Compacted archives, tool results, media and system messages are excluded. This is not a complete conversation archive.
+          Nerva checks retained user and assistant text for secrets before export.
+          Compacted archives, tool results, media and system messages stay out of the file.
+          The portable export holds readable private text. Store it somewhere private.
         </p>
         {preview.loading && <div role="status">Loading retained conversation…</div>}
         {preview.error && <div role="alert" style={{ color: 'var(--red)', fontSize: 'var(--n-fs-meta)' }}>{preview.error}</div>}

@@ -349,6 +349,28 @@ def seed_reference(rig, artifact_id="c" * 32):
 
 
 @pytest.mark.asyncio
+async def test_region_is_bound_to_the_reviewed_pixels_before_transport(rig):
+    import hashlib
+    import io
+
+    from PIL import Image
+
+    reference = seed_reference(rig)
+    region = {"x": 0, "y": 0, "width": 1, "height": 1, "sha256": hashlib.sha256(PNG).hexdigest()}
+    proposed = await propose(rig, reference=reference, region=region)
+    task_id = proposed["task_id"]
+    assert rig.queue.get(task_id).payload["args"]["region"] == region
+    assert not rig.requests
+    await rig.worker.apply_decision(task_id, "accept", decided_by="owner")
+    # A different valid PNG encoding of the same image still needs fresh review.
+    with Image.open(io.BytesIO(PNG)) as source:
+        source.save(rig.root / "media" / "generated" / (reference + ".png"), compress_level=0)
+    await rig.worker.tick()
+    assert rig.queue.get(task_id).result["status"] == "failed"
+    assert not rig.requests
+
+
+@pytest.mark.asyncio
 async def test_an_edit_crosses_the_same_approval_gate_as_a_generation(rig):
     """The reference buys no shortcut: an edit is the identical propose/approve/execute
     tuple, and the transport is untouched until a human has accepted it by name."""

@@ -87,6 +87,14 @@ def _runner(root, spawn, *, request_check=None, checkpoint_origin_lookup=None,
     )
 
 
+def _wide_checkpoint_ids(monkeypatch):
+    from agents.core import checkpoint_windows_write
+
+    original = checkpoint_windows_write.stored_file_ids
+    monkeypatch.setattr(checkpoint_windows_write, "stored_file_ids",
+                        lambda dev, ino: original(dev | (1 << 63), ino | (1 << 96)))
+
+
 @checkpoint_history_posix
 @pytest.mark.asyncio
 async def test_actual_local_spawn_has_pre_and_post_group(tmp_path, monkeypatch):
@@ -99,6 +107,7 @@ async def test_actual_local_spawn_has_pre_and_post_group(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_TERMINAL_LOCAL_HOST", "1")
     monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
     monkeypatch.setenv("JARVIS_TERMINAL_CHECKPOINTS", "1")
+    _wide_checkpoint_ids(monkeypatch)
 
     def mutate():
         original.write_text("after", encoding="utf-8")
@@ -473,6 +482,7 @@ async def test_root_swap_inside_post_capture_recheck_never_spawns(tmp_path, monk
     monkeypatch.setenv("JARVIS_TERMINAL_LOCAL_HOST", "1")
     monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
     monkeypatch.setenv("JARVIS_TERMINAL_CHECKPOINTS", "1")
+    _wide_checkpoint_ids(monkeypatch)
     captured = {"done": False, "swapped": False}
     original = FileCheckpointHistory.begin_scope
 

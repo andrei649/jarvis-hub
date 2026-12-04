@@ -36,7 +36,8 @@ def _child(root: Path, *, profile: str = "second", fork_child: bool = False) -> 
            "__import__('os').waitpid(pid, 0)\n" if fork_child else "")
         +
         "print('ready', flush=True)\n"
-        "sys.stdin.buffer.read(1)\n"
+        "if sys.stdin.buffer.read(1) == b'!':\n"
+        "    __import__('os')._exit(23)\n"
         "claim.release()\n"
     )
     env = os.environ.copy()
@@ -62,8 +63,10 @@ def test_cross_process_contention_and_crash_release(tmp_path):
         with pytest.raises(ClaimUnavailable) as error:
             acquire_telegram_claim(TOKEN, root=root)
         assert error.value.reason == "busy"
-        process.kill()  # No user-space release: the kernel must release on death.
-        process.wait(timeout=5)
+        # A Windows venv launcher can exit before its interpreter. Crash the
+        # actual holder without running cleanup, then wait for its exit.
+        process.communicate(input="!", timeout=5)
+        assert process.returncode == 23
         claim = acquire_telegram_claim(TOKEN, root=root)
         claim.release()
     finally:

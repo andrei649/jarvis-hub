@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -130,6 +131,44 @@ class StubRouter:
         if self.handling_error is not None:
             raise self.handling_error
         return self.handling
+
+
+@pytest.mark.parametrize("metadata", [
+    {"thinking": {"values": [False, True]}},
+    {"thinking": {"values": [True]}},
+    {"thinking": {"values": [False]}, "remote_host": "remote.invalid"},
+    None,
+])
+async def test_local_report_uses_verified_direct_output_without_changing_chat(hub, monkeypatch, metadata):
+    from agents.core.llm import vision_capability
+
+    probes, requests = [], []
+
+    async def describe(backend, model, *, check):
+        check()
+        probes.append(model)
+        return metadata
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"response": LONG_ANSWER, "done": True})
+
+    monkeypatch.setattr(vision_capability, "read_local_model_metadata", describe)
+    backend = base.OllamaBackend()
+    await backend.client.aclose()
+    async with httpx.AsyncClient(base_url=backend.base_url, transport=httpx.MockTransport(respond)) as client:
+        backend.client = client
+        hub(StubRouter(backend=backend, model="local-test"))
+        await _complete(report=True, max_tokens=2000)
+        await _complete(max_tokens=2000)
+    assert probes == ["local-test"]
+    report, chat = requests
+    assert report["options"]["num_predict"] == 2000
+    if metadata == {"thinking": {"values": [False, True]}}:
+        assert report["think"] is False
+    else:
+        assert "think" not in report
+    assert "think" not in chat
 
 
 @pytest.fixture

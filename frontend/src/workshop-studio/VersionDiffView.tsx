@@ -1,71 +1,51 @@
 import React, { useEffect, useState } from 'react';
 import { fmt, pick, type Lang } from '../frame/strings';
 import { fetchWorkshopCardDiff } from './api';
+import { InteractivePreview, parseInteractivePreview } from './InteractivePreview';
 import { WORKSHOP_STRINGS } from './strings';
-import type { DiffRow, WorkshopCard, WorkshopDiff } from './types';
-
-function computeLocalDiff(fromText: string, toText: string, fromV: number, toV: number): WorkshopDiff {
-  const a = (fromText || '').split(/\r?\n/);
-  const b = (toText || '').split(/\r?\n/);
-  const maxLen = Math.max(a.length, b.length);
-  const rows: DiffRow[] = [];
-  let added = 0;
-  let removed = 0;
-  let unchanged = 0;
-  for (let i = 0; i < maxLen; i += 1) {
-    const l = a[i];
-    const r = b[i];
-    if (l === r) {
-      unchanged += 1;
-      rows.push({ kind: 'equal', left_line: i + 1, right_line: i + 1, left_text: l ?? '', right_text: r ?? '' });
-    } else if (l === undefined) {
-      added += 1;
-      rows.push({ kind: 'add', left_line: null, right_line: i + 1, left_text: '', right_text: r ?? '' });
-    } else if (r === undefined) {
-      removed += 1;
-      rows.push({ kind: 'del', left_line: i + 1, right_line: null, left_text: l, right_text: '' });
-    } else {
-      added += 1;
-      removed += 1;
-      rows.push({ kind: 'change', left_line: i + 1, right_line: i + 1, left_text: l, right_text: r });
-    }
-  }
-  return {
-    card_id: 'local',
-    from_version: fromV,
-    to_version: toV,
-    from_label: `v${fromV}`,
-    to_label: `v${toV}`,
-    unified: '',
-    rows,
-    stats: { added, removed, unchanged },
-  };
-}
+import type { WorkshopCard, WorkshopDiff, WorkshopProposal } from './types';
 
 export interface VersionDiffViewProps {
   boardId: string;
   card: WorkshopCard;
   lang: Lang | string;
-  demo?: boolean;
   initialAnchor?: string;
   onRollback: (version: number) => void;
-  onAddComment: (anchor: string, text: string) => void;
+  onAddComment: (anchor: string, text: string) => Promise<boolean>;
   onToggleResolveComment: (commentId: string, resolved: boolean) => void;
   onRefineWithComments: () => void;
+  proposal?: WorkshopProposal | null;
+  proposalStale?: boolean;
+  acceptedHunkIds?: string[];
+  onToggleHunk?: (id: string) => void;
+  onApplyProposal?: () => void;
+  onRejectProposal?: () => void;
+  onUndoAccepted?: () => void;
+  busy?: boolean;
 }
 
 export function VersionDiffView({
   boardId,
   card,
   lang,
-  demo,
   initialAnchor = '',
   onRollback,
   onAddComment,
   onToggleResolveComment,
   onRefineWithComments,
+  proposal,
+  proposalStale = false,
+  acceptedHunkIds = [],
+  onToggleHunk,
+  onApplyProposal,
+  onRejectProposal,
+  onUndoAccepted,
+  busy = false,
 }: VersionDiffViewProps) {
   const s = pick(WORKSHOP_STRINGS, lang);
+  const candidate = card.kind === 'code' && proposal?.hunks.length === 1 ? proposal.hunks[0] : undefined;
+  const preview = candidate && parseInteractivePreview(candidate.old_text).ok
+    && parseInteractivePreview(candidate.new_text).ok ? candidate : null;
   const versions = card.versions || [];
   const latestV = versions.length > 0 ? versions[versions.length - 1].version : 1;
   const prevV = versions.length >= 2 ? versions[versions.length - 2].version : latestV;
@@ -73,8 +53,17 @@ export function VersionDiffView({
   const [fromV, setFromV] = useState<number>(prevV);
   const [toV, setToV] = useState<number>(latestV);
   const [diff, setDiff] = useState<WorkshopDiff | null>(null);
+  const [diffError, setDiffError] = useState(false);
   const [anchor, setAnchor] = useState<string>(initialAnchor);
   const [commentText, setCommentText] = useState<string>('');
+  const [commentBusy, setCommentBusy] = useState(false);
+
+  const submitComment = async () => {
+    if (!commentText.trim() || commentBusy) return;
+    setCommentBusy(true);
+    try { if (await onAddComment(anchor.trim() || 'general', commentText.trim())) setCommentText(''); }
+    finally { setCommentBusy(false); }
+  };
 
   useEffect(() => {
     if (initialAnchor) setAnchor(initialAnchor);
@@ -86,29 +75,48 @@ export function VersionDiffView({
   }, [card.id, latestV, versions.length]);
 
   useEffect(() => {
-    const vFromObj = versions.find((v) => v.version === fromV) || versions[0];
-    const vToObj = versions.find((v) => v.version === toV) || versions[versions.length - 1];
-    if (!vFromObj || !vToObj) return;
-    if (demo) {
-      setDiff(computeLocalDiff(vFromObj.content, vToObj.content, vFromObj.version, vToObj.version));
-      return;
-    }
     let cancelled = false;
-    fetchWorkshopCardDiff(boardId, card.id, vFromObj.version, vToObj.version)
-      .then((res) => { if (!cancelled && res?.diff) setDiff(res.diff); })
-      .catch(() => {
-        if (!cancelled) {
-          setDiff(computeLocalDiff(vFromObj.content, vToObj.content, vFromObj.version, vToObj.version));
-        }
-      });
+    setDiff(null);
+    setDiffError(false);
+    fetchWorkshopCardDiff(boardId, card.id, fromV, toV)
+      .then((res) => { if (!cancelled) setDiff(res.diff); })
+      .catch(() => { if (!cancelled) setDiffError(true); });
     return () => { cancelled = true; };
-  }, [boardId, card.id, fromV, toV, demo, versions]);
+  }, [boardId, card.id, fromV, toV]);
 
   const openCommentsCount = (card.comments || []).filter((c) => !c.resolved).length;
 
   return (
     <div className="n-ws-review" data-card-review={card.id}>
       <div className="n-ws-review__col">
+        {proposal && <section className="n-ws-proposal" aria-label={s.proposalHeading}>
+          <div className="n-ws-review__head"><strong>{s.proposalHeading}</strong>
+            <button type="button" className="n-btn" onClick={onRejectProposal}>{s.rejectProposal}</button>
+          </div>
+          {proposalStale && <p role="alert">{s.staleProposal}</p>}
+          {preview ? <>
+            <p>{lang === 'ro'
+              ? 'Testează propunerea înainte să o accepți. Valorile introduse aici sunt temporare. Se salvează doar definiția propusă.'
+              : 'Try the proposed version before accepting it. Test inputs here are temporary. Only the proposed definition will be saved.'}</p>
+            <InteractivePreview key={proposal.id} source={preview.new_text} lang={lang} initiallyOpen />
+          </> : <p>{s.proposalNote}</p>}
+          <div className="n-ws-proposal__hunks">
+            {proposal.hunks.map((hunk) => <label key={hunk.id} className="n-ws-proposal__hunk">
+              <input type="checkbox" checked={acceptedHunkIds.includes(hunk.id)} onChange={() => onToggleHunk?.(hunk.id)} />
+              {preview ? <span>{lang === 'ro' ? 'Înlocuiește versiunea curentă cu propunerea' : 'Replace the current version with this proposal'}</span> : <>
+                <span>{fmt(s.proposalLines, { from: hunk.start_line, to: hunk.end_line })}</span>
+                <del>{hunk.old_text || '∅'}</del><ins>{hunk.new_text || '∅'}</ins>
+              </>}
+            </label>)}
+          </div>
+          {preview && <details className="n-ws-source"><summary>{lang === 'ro' ? 'Compară definițiile' : 'Compare definitions'}</summary>
+            <pre className="n-ws-pre"><del>{preview.old_text}</del></pre>
+            <pre className="n-ws-pre"><ins>{preview.new_text}</ins></pre>
+          </details>}
+          <button type="button" className="n-btn n-btn--primary" disabled={busy || proposalStale || !acceptedHunkIds.length}
+            onClick={onApplyProposal}>{s.acceptSelected} ({acceptedHunkIds.length})</button>
+        </section>}
+        {onUndoAccepted && <button type="button" className="n-btn" disabled={busy} onClick={onUndoAccepted}>{s.undoAccepted}</button>}
         <div className="n-ws-review__head">
           <strong>{s.diffHeading}</strong>
           <div className="n-ws-review__controls">
@@ -148,13 +156,14 @@ export function VersionDiffView({
           </div>
         </div>
 
+        {diffError && <p role="alert">{lang === 'ro' ? 'Diferențele dintre versiuni sunt indisponibile.' : 'Version comparison is unavailable.'}</p>}
         {diff && (
           <div className="n-ws-diffmeta">
             {fmt(s.diffStats, diff.stats)}
           </div>
         )}
 
-        {diff && diff.stats.added === 0 && diff.stats.removed === 0 ? (
+        {diff && (diff.stats.added === 0 && diff.stats.removed === 0 ? (
           <p className="n-ws-empty">{s.noChanges}</p>
         ) : (
           <div className="n-ws-difftable" role="region" aria-label="Side by side version diff">
@@ -167,7 +176,7 @@ export function VersionDiffView({
               </div>
             ))}
           </div>
-        )}
+        ))}
       </div>
 
       <div className="n-ws-review__col">
@@ -196,21 +205,13 @@ export function VersionDiffView({
               value={commentText}
               aria-label="Comment text"
               onChange={(e) => setCommentText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && commentText.trim()) {
-                  onAddComment(anchor.trim() || 'general', commentText.trim());
-                  setCommentText('');
-                }
-              }}
+              onKeyDown={(e) => { if (e.key === 'Enter') void submitComment(); }}
             />
             <button
               type="button"
               className="n-btn"
-              onClick={() => {
-                if (!commentText.trim()) return;
-                onAddComment(anchor.trim() || 'general', commentText.trim());
-                setCommentText('');
-              }}
+              disabled={commentBusy || !commentText.trim()}
+              onClick={() => void submitComment()}
             >
               {s.addCommentBtn}
             </button>

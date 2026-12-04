@@ -442,14 +442,16 @@ def test_operator_routes_have_a_governed_build_caller():
             operator_source,
         ), f"OperatorPanel must call {route} through apiPost"
 
-    # Only the owner browser projections/stop control may request the admin
+    # Only the owner browser projections and session controls may request the admin
     # credential. Preview, ordinary execution intake and desktop remain user paths.
     owner_calls = (
         "apiGet('/api/browser/sessions', { admin: true })",
         "apiGet(`/api/browser/tasks/${browserRunTaskId}`, { admin: true })",
         "apiPost(`/api/browser/sessions/${browserSessionId}/close`, {}, { admin: true })",
+        "apiPost(`/api/browser/sessions/${session.id}/handoff`, "
+        "{ paused, expected_generation: session.generation }, { admin: true })",
     )
-    user_path_source = operator_source
+    user_path_source = " ".join(operator_source.split())
     for call in owner_calls:
         assert user_path_source.count(call) == 1, "owner-only browser caller changed"
         user_path_source = user_path_source.replace(call, "", 1)
@@ -539,6 +541,8 @@ _CLIENT_GLOBS = (
 # inheriting a bare list. The audit's own count came down from 86 to 68 precisely because
 # entries like these had been miscounted as missing UI.
 MACHINE_FACING: dict[str, str] = {
+    "/api/workshop/boards/{board_id}/tasks/{task_id}": (
+        "Programmatic board-task clients poll one task by ID. The Workshop uses the batch board feed."),
     "/chat/interrupt": "H224: Ctrl+C in `nerva chat -i` stops the caller's own running /chat turn",
     "/api/acp/sessions":"G11/H542: `nerva acp` opens, loads, forks (POST) and lists (GET) editor conversations (ACP session/new, load, resume, fork, list)",
     "/api/acp/sessions/{session_id}": "G11: `nerva acp` closes an editor session and its MCP servers",
@@ -559,7 +563,6 @@ MACHINE_FACING: dict[str, str] = {
         "enumerates its interpreter, extension declarations and pinned MCP commands. "
         "A mobile/browser inventory would describe a different install."
     ),
-    "/sessions/import": "Owner CLI imports a bounded transcript from its local host (agents/cli/nerva.py)",
     "/sessions/{session_id}/trajectories":
         "H652: training-data export read by `nerva sessions export ID --sharegpt` and by "
         "trainers/scripts; JSONL for a fine-tune, not a HUD view",
@@ -911,6 +914,15 @@ def test_provider_packages_routes_have_a_live_admin_surface():
 # NOT unfinished work: putting them on the punch list would record a false statement and
 # send a future reader to build controls that already exist.
 COMPUTED_URL_CALLERS: dict[str, str] = {
+    **dict.fromkeys((
+        "/api/workshop/boards/{board_id}/tasks/{task_id}/approve",
+        "/api/workshop/boards/{board_id}/tasks/{task_id}/cancel",
+    ), "frontend/src/workshop-studio/WorkshopBoardTasks.tsx"),
+    **dict.fromkeys((
+        "/api/workspace/workshop-publications/{publication_id}/activate",
+        "/api/workspace/workshop-publications/{publication_id}/recipients/{recipient_id}/revoke",
+        "/api/workspace/workshop-publications/{publication_id}/revisions",
+    ), "frontend/src/workshop-studio/WorkshopPublication.tsx"),
     **dict.fromkeys(CUSTOM_ENDPOINT_HTTP_CONSUMERS, "frontend/src/panels/custom-endpoints.tsx"),
     # HermesRuntimePanel composes `/api/hermes/${action}` from its start/stop controls.
     "/api/hermes/start": "frontend/src/hermes-runtime-panel.tsx",

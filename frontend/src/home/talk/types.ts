@@ -13,6 +13,7 @@
    gets `_complete`: the working reply is drawn only for a bubble whose `_turnId` is in `turns`. */
 import type React from 'react';
 import type { ChatAgent } from '../../chat-routing-policy';
+import type { WorkshopCardRef } from '../../workshop-card-ref';
 import type { BoardResultRef } from '../../composer-board-result';
 import type { PowerState } from '../../power-chip';
 import type { TabTurn } from '../../signals/types';
@@ -50,8 +51,10 @@ export interface TalkMessage extends ReplyStamps {
   /** The approval cards this turn queued (turn-tools.tsx approvalIds). */
   readonly approvals?: readonly number[];
   readonly toolActivity?: unknown;
+  readonly replyUsage?: import('../../model-call-provenance').ReplyUsage;
   /** Measured provider/model pairs (model-call-provenance). */
   readonly prov?: { readonly models: readonly { readonly provider: string; readonly model: string }[] };
+  readonly workshopCard?: WorkshopCardRef;
   readonly attachmentNames?: readonly string[];
   readonly imageNames?: readonly string[];
   readonly vaultNames?: readonly string[];
@@ -105,6 +108,8 @@ export interface InputBarProps {
   readonly power?: PowerState;
   readonly projectForChat?: WorkshopRef | null;
   readonly onProjectReviewed?: () => void;
+  readonly workshopCard?: WorkshopCardRef | null;
+  readonly onDismissWorkshopCard?: () => void;
   readonly boardResultForChat?: BoardResultRef | null;
   readonly onBoardResultReviewed?: () => void;
   readonly inspectBlend?: React.RefObject<((file: File) => boolean) | null>;

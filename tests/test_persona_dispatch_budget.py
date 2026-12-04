@@ -306,7 +306,8 @@ async def test_bound_cache_prefix_plus_rebuilt_tail_refuses_before_model(tmp_pat
     def enlarged_prefix(system, history):
         material = prepare(system, history)
         limit = int(0.85 * (4096 - cloud_cap(512)))
-        fixed = estimate_tokens(material.system_instruction)
+        # The pre-lookup budget counts the empty tail too. The fallback charges one token.
+        fixed = estimate_tokens(material.system_instruction) + estimate_tokens("")
         low, high = 0, 1000
         while fixed + estimate_tokens(material.history[0] + " verified detail" * high) <= limit:
             high *= 2

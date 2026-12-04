@@ -41,9 +41,9 @@ def _write_index_payload(root: Path, payload: dict) -> None:
 
 
 def _quota_worker(root: str, start, results, payload: bytes) -> None:
+    vault = Vault(root, key=KEY, max_items=1)
+    start.wait()
     try:
-        vault = Vault(root, key=KEY, max_items=1)
-        start.wait(10)
         vault.put(payload, now=1.0)
     except VaultError:
         results.put("refused")
@@ -311,20 +311,28 @@ def test_vault_files_use_restrictive_permissions(tmp_path):
 def test_cross_process_quota_update_is_serialized(tmp_path):
     root = str(tmp_path / "vault")
     context = multiprocessing.get_context("spawn")
-    start = context.Event()
+    # Release both writes together after the parent and both spawned interpreters are ready.
+    start = context.Barrier(3, timeout=60)
     results = context.Queue()
     workers = [
         context.Process(target=_quota_worker, args=(root, start, results, bytes([n])))
         for n in (1, 2)
     ]
-    for worker in workers:
-        worker.start()
-    start.set()
-    for worker in workers:
-        worker.join(20)
-        assert worker.exitcode == 0
+    try:
+        for worker in workers:
+            worker.start()
+        start.wait()
+        outcomes = sorted(results.get(timeout=10) for _ in workers)
+        for worker in workers:
+            worker.join(5)
+            assert worker.exitcode == 0
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(5)
+        results.close()
 
-    outcomes = sorted(results.get(timeout=5) for _ in workers)
     assert outcomes == ["refused", "stored"]
     assert Vault(root, key=KEY, max_items=1).stats()["items"] == 1
 

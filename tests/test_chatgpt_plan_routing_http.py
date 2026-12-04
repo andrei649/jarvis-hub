@@ -121,6 +121,9 @@ async def test_owner_plan_routing_history_and_receipt(path, tmp_path, monkeypatc
                                         {"role": "assistant", "content": LOCAL_REPLY}]
                 retained = await orch.memory.get_history("selected")
                 assert retained[-1]["model_calls"] == reply["model_calls"]
+                assert retained[-1]["reply_usage"] == reply["reply_usage"]
+                assert reply["reply_usage"]["cost_basis"] == "unknown"
+                assert reply["reply_usage"]["estimated_cost_usd"] is None
 
             stale = await preview(payload)
             await connect(provider)  # same verified subject, renewed registration generation
@@ -130,6 +133,13 @@ async def test_owner_plan_routing_history_and_receipt(path, tmp_path, monkeypatc
             refused = await app.post(path, json={**payload, "cloud_history": stale})
             assert refused.status_code == 409 and "cloud_history_changed" in refused.text
             assert (len(wire), len(provider.calls)) == old_counts
+
+            resumed = await app.post("/sessions/resume", json={"session_id": "selected"})
+            assert resumed.status_code == 200
+            for saved in (resumed, await app.get("/memory")):
+                turn = saved.json()["turns"][-1]
+                assert turn["model_calls"] == reply["model_calls"]
+                assert turn["reply_usage"] == reply["reply_usage"]
         finally:
             await orch.llm_router.aclose()
             orch.checkpoints.close()

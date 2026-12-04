@@ -514,6 +514,17 @@ async def subagents_transcript(spawn_id: str, after: int = 0, limit: int = 200):
     return nocache_json(found)
 
 
+@router.get("/api/subagents/history", dependencies=[Depends(admin_guard)])
+async def subagents_history():
+    """Read retained delegation summaries across hub boots without claiming results."""
+    _, queue, err = require_component("autonomy_queue", "delegation record unavailable")
+    if err is None and not hasattr(queue, "delegation_history"):
+        err = component_unavailable("delegation record unavailable")
+    if err is not None:
+        return err
+    return nocache_json({"items": await asyncio.to_thread(queue.delegation_history)})
+
+
 @router.get("/api/subagents/{spawn_id}/result", dependencies=[Depends(admin_guard)])
 async def subagents_result(spawn_id: str):
     """G18 (H401) — the durable row of a sub-agent, its whole kept result included

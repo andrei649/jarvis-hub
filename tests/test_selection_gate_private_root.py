@@ -26,7 +26,7 @@ def _hold_shared(path: str, ready, release):
     settings_db.DB_PATH = Path(path)
     with selection_gates.shared(path):
         ready.set()
-        release.wait(10)
+        assert release.wait(10), "parent did not finish the settings checks while the lease was held"
 
 
 @pytest.fixture
@@ -126,7 +126,8 @@ def test_a_process_starting_mid_stream_reads_its_settings(tmp_path, monkeypatch)
     child = ctx.Process(target=_hold_shared, args=(str(store), ready, release))
     child.start()
     try:
-        assert ready.wait(10)
+        # A spawned interpreter imports the application before acquiring the lease.
+        assert ready.wait(60), "child did not acquire the shared lease"
         # A fresh process: its first settings access happens while the lease is held.
         monkeypatch.setattr(settings_db, "_initialized", False)
         assert settings_db.get_value("llm", "compatible_model") == "streaming-pair"
@@ -138,7 +139,10 @@ def test_a_process_starting_mid_stream_reads_its_settings(tmp_path, monkeypatch)
     finally:
         release.set()
         child.join(10)
-        assert child.exitcode == 0
+        if child.is_alive():
+            child.terminate()
+            child.join(5)
+    assert child.exitcode == 0
     settings_db.get_value("llm", "compatible_model")
     assert settings_db._initialized is True
 

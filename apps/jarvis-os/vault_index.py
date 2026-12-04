@@ -106,7 +106,13 @@ def connect(path):
     if "digest" not in {row[1] for row in db.execute("PRAGMA table_info(notes)")}:
         db.execute("ALTER TABLE notes ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
     db.execute("""CREATE TABLE IF NOT EXISTS hidden (
-        path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL)""")
+        path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, reason TEXT NOT NULL DEFAULT '')""")
+    if "reason" not in {row[1] for row in db.execute("PRAGMA table_info(hidden)")}:
+        # The status and graph requests may open the same legacy cache together.
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if "reason" not in {row[1] for row in db.execute("PRAGMA table_info(hidden)")}:
+                db.execute("ALTER TABLE hidden ADD COLUMN reason TEXT NOT NULL DEFAULT ''")
     old_fts = db.execute("SELECT sql FROM sqlite_master WHERE name='search'").fetchone()
     if old_fts and "path UNINDEXED" in old_fts[0]:
         db.execute("DROP TABLE search")
@@ -146,9 +152,9 @@ def remove(db, path):
     db.execute("DELETE FROM hidden WHERE path=?", (path,))
 
 
-def hide(db, path, mtime_ns, size):
+def hide(db, path, mtime_ns, size, reason):
     remove(db, path)
-    db.execute("INSERT INTO hidden VALUES (?, ?, ?)", (path, mtime_ns, size))
+    db.execute("INSERT INTO hidden(path,mtime_ns,size,reason) VALUES (?, ?, ?, ?)", (path, mtime_ns, size, reason))
 
 
 def ranked_paths(db, terms, limit=100):

@@ -1,0 +1,133 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { apiPost } from '../api/client';
+
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+type Preview = { preview_sha256: string; source_session_id: string; turn_count: number;
+  title: string | null; archived: boolean; pinned: boolean; legacy: boolean; existing: boolean };
+type Imported = { session_id: string; turn_count: number; title: string | null;
+  archived: boolean; pinned: boolean; existing: boolean };
+
+function validSummary(value: any): boolean {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    && Number.isSafeInteger(value.turn_count) && value.turn_count >= 0
+    && (value.title === null || (typeof value.title === 'string' && Array.from(value.title).length <= 100))
+    && typeof value.archived === 'boolean' && typeof value.pinned === 'boolean';
+}
+function validPreview(value: any): value is Preview {
+  return validSummary(value) && /^[a-f0-9]{64}$/.test(value.preview_sha256)
+    && typeof value.source_session_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.source_session_id)
+    && typeof value.legacy === 'boolean' && typeof value.existing === 'boolean';
+}
+function validImported(value: any): value is Imported {
+  return validSummary(value) && typeof value.session_id === 'string'
+    && /^[A-Za-z0-9_-]{1,128}$/.test(value.session_id) && typeof value.existing === 'boolean';
+}
+function safeError(error: any): string {
+  if (error?.name === 'AbortError') return 'File selection cancelled.';
+  if (error?.status === 401 || error?.status === 403) return 'Owner authorization required.';
+  if (error?.status === 409) return 'The preview expired or the chat already changed. Choose the file again.';
+  return 'Could not process this portable chat file. Check the file and try again.';
+}
+
+export function SessionRestore({ onImported }: { onImported: (result: Imported) => void }) {
+  const [stage, setStage] = useState<'idle' | 'reading' | 'previewing' | 'ready' | 'importing' | 'done'>('idle');
+  const [pending, setPending] = useState<{ raw: string; preview: Preview } | null>(null);
+  const [imported, setImported] = useState<Imported | null>(null);
+  const [error, setError] = useState('');
+  const generation = useRef(0);
+  const confirming = useRef(false);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => () => { ++generation.current; }, []);
+
+  const clear = () => {
+    ++generation.current;
+    setPending(null); setImported(null); setError(''); setStage('idle');
+    if (input.current) input.current.value = '';
+  };
+  const choose = async (file?: File) => {
+    if (confirming.current) return;
+    clear();
+    if (!file) return;
+    const request = ++generation.current;
+    const current = () => generation.current === request;
+    if (!file.size || file.size > MAX_FILE_BYTES) {
+      setError('Choose a nonempty JSON file of at most 2 MiB.');
+      return;
+    }
+    setStage('reading');
+    let raw: string;
+    try {
+      const bytes = await file.arrayBuffer();
+      if (!current()) return;
+      if (!bytes.byteLength || bytes.byteLength > MAX_FILE_BYTES) throw new Error('size');
+      raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch (failure) {
+      if (current()) setError(failure instanceof TypeError ? 'File must contain valid UTF-8.' : 'Could not read a valid JSON file of at most 2 MiB.');
+      if (current()) setStage('idle');
+      return;
+    }
+    if (!current()) return;
+    setStage('previewing');
+    try {
+      const response = await apiPost('/sessions/import', { transcript: raw }, { admin: true });
+      if (!current()) return;
+      if (!validPreview(response)) throw new Error('invalid preview');
+      setPending({ raw, preview: response });
+      setStage('ready');
+    } catch (failure) {
+      if (current()) { setError(safeError(failure)); setStage('idle'); }
+    }
+  };
+  const confirm = async () => {
+    if (!pending || stage !== 'ready' || confirming.current) return;
+    confirming.current = true;
+    const request = generation.current;
+    setStage('importing'); setError('');
+    try {
+      const response = await apiPost('/sessions/import',
+        { transcript: pending.raw, confirm_sha256: pending.preview.preview_sha256 }, { admin: true });
+      if (generation.current !== request) return;
+      if (!validImported(response)) throw new Error('invalid import');
+      setPending(null); setImported(response); setStage('done');
+      onImported(response);
+    } catch (failure) {
+      if (generation.current === request) { setError(safeError(failure)); setPending(null); setStage('idle'); }
+    } finally { confirming.current = false; }
+  };
+  return <section aria-label="Restore a portable chat" style={{ borderTop: '1px solid var(--panel-line)', paddingTop: 8, marginBottom: 8, overflowWrap: 'anywhere' }}>
+    <div style={{ fontSize: 'var(--n-fs-label)', marginBottom: 4 }}>Restore one portable chat</div>
+    <label style={{ display: 'block', fontSize: 'var(--n-fs-meta)' }}>Choose portable chat JSON
+      <input ref={input} aria-label="Choose portable chat JSON" type="file" accept=".json,application/json"
+        disabled={stage === 'importing'} onChange={(event) => void choose(event.target.files?.[0])}
+        style={{ display: 'block', maxWidth: '100%', marginTop: 4 }} />
+    </label>
+    <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
+      Up to 2 MiB, strict UTF-8. Choosing a file sends it to this hub for preview. No chat is saved until you confirm.
+    </div>
+    {(stage === 'reading' || stage === 'previewing' || stage === 'importing') &&
+      <div role="status">{stage === 'importing' ? 'Restoring chat…' : 'Checking portable chat…'}</div>}
+    {pending && stage === 'ready' && <div style={{ marginTop: 6 }}>
+      <div role="status" style={{ fontSize: 'var(--n-fs-meta)' }}>
+        {pending.preview.existing ? 'Already imported' : 'Preview'} · {pending.preview.title || 'Untitled'} · {pending.preview.turn_count} turns · source {pending.preview.source_session_id}
+        {' · '}will appear in {pending.preview.archived ? 'archived' : 'chats'} · {pending.preview.pinned ? 'pinned' : 'unpinned'}.
+      </div>
+      {pending.preview.legacy && !pending.preview.existing && <div style={{ fontSize: 'var(--n-fs-meta)' }}>Older exports default to archived and unpinned.</div>}
+      <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
+        Restored turns are owner-only imported text. The copy includes no original tools, files, or project links. Archive is a list filter.
+      </div>
+      <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
+        {pending.preview.existing ? 'Nerva will show the existing chat and leave its placement unchanged.'
+          : 'The title is suggested. Nerva adds a number if it is taken.'}
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 5 }}>
+        <button className="tool-btn" onClick={() => void confirm()} aria-label="Confirm chat restore">confirm restore</button>
+        <button className="tool-btn" onClick={clear} aria-label="Cancel chat restore">cancel</button>
+      </div>
+    </div>}
+    {imported && stage === 'done' && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 5 }}>
+      Chat {imported.session_id} {imported.existing ? 'already existed' : 'restored'} · {imported.turn_count} turns
+      {' · '}{imported.title || 'Untitled'} · shown in {imported.archived ? 'archived' : 'chats'} · {imported.pinned ? 'pinned' : 'unpinned'}.
+    </div>}
+    {error && <div role="alert" style={{ color: 'var(--red)', fontSize: 'var(--n-fs-meta)', marginTop: 5 }}>{error}</div>}
+  </section>;
+}

@@ -11,6 +11,7 @@ import { AssistantPage } from './pages/assistant';
 import { DocumentsPage } from './pages/documents';
 import { ProfilePage } from './pages/profile/ProfilePage';
 import { SharedReportsPage } from './pages/shared-reports';
+import { WorkshopPublicationsPage } from './pages/WorkshopPublications';
 import { NotFoundPage } from './pages/system';
 import { Redirect, resolveRoute, type RouteDef } from './router';
 import { Button, EmptyState, Spinner } from './ui';
@@ -42,6 +43,7 @@ export const ROUTES: RouteDef[] = [
   { path: '/reports/:reportId', render: (params) => <Lazy id="reports"><ReportsPage params={params} /></Lazy> },
   { path: '/report-runs/:runId', render: (params) => <Lazy id="reports"><ReportsPage params={params} /></Lazy> },
   { path: '/shared-reports', render: (params) => <SharedReportsPage params={params} /> },
+  { path: '/workshop-publications', render: () => <WorkshopPublicationsPage /> },
   { path: '/shared-reports/:runId', render: (params) => <SharedReportsPage params={params} /> },
   { path: '/approvals', render: (params) => <ApprovalsPage params={params} /> },
   { path: '/approvals/:approvalId', render: (params) => <ApprovalsPage params={params} /> },

@@ -33,7 +33,9 @@ async function mount() {
 it('restores measured model calls on a saved reply without deriving a badge from missing evidence', async () => {
   vi.stubGlobal('fetch', vi.fn(async (path: string) => path === '/memory'
     ? json(200, {session:'current',turns:[
-      {role:'assistant',content:'Measured prior reply',model_calls:[{provider:'ollama',model:'qwen-7b'}]},
+      {role:'assistant',content:'Measured prior reply',model_calls:[{provider:'ollama',model:'qwen-7b'}],
+        reply_usage:{api_calls:1,input_tokens:42,output_tokens:8,cache_read_tokens:null,
+          estimated_cost_usd:0,cost_basis:'local_zero',price_verified_at:null}},
       {role:'assistant',content:'Unexecuted prior reply',usage:{api_calls:0}},
       {role:'system',content:'Non-assistant notice',model_calls:[{provider:'ollama',model:'wrong-attribution'}]},
     ]}) : json(200, {})));
@@ -43,6 +45,9 @@ it('restores measured model calls on a saved reply without deriving a badge from
   await screen.findByText('Measured prior reply');
   expect(footnote('Measured prior reply')?.getAttribute('data-marker')).toBe('localRunner');
   expect(footnote('Measured prior reply')?.textContent).toContain('Sent to Ollama on this computer · qwen-7b');
+  expect(footnote('Measured prior reply')?.textContent).toContain('42 input');
+  expect(footnote('Measured prior reply')?.textContent).toContain('Cache reads unavailable');
+  expect(footnote('Measured prior reply')?.textContent).toContain('$0 local route');
   for (const text of ['Unexecuted prior reply', 'Non-assistant notice']) {
     expect(footnote(text)?.getAttribute('data-marker')).toBe('notReported');
     expect(footnote(text)?.textContent).toContain('Where it ran: not reported');

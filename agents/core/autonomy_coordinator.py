@@ -26,6 +26,7 @@ from datetime import datetime
 
 from .autonomy import TaskExecutor
 from .autonomy.inbox import build_decision_card
+from .autonomy.queue import LEARNING_PROPOSAL_KINDS
 from .autonomy.worker import is_night_window
 from .orchestrator_bindings import bind_external_orchestrator_attribute
 from .system_profiles import active_posture
@@ -74,6 +75,18 @@ _TRUSTED_TOOL_RPC_KINDS = frozenset({
 logger = logging.getLogger("jarvis.orchestrator")
 # Hermes absorption 5a — rows one research task hands back from the web search plugin.
 _RESEARCH_MAX_RESULTS = 5
+
+
+async def ack_learning_proposal(task) -> dict:
+    """Record an owner's approval without applying a learning proposal."""
+    if task.kind == "prompt_optimization":
+        return {"status": "noop", "kind": task.kind, "applied": False,
+                "note": "Proposal approved. Prompt unchanged. Commit it manually in Prompt VC."}
+    if task.kind == "agent_promotion":
+        return {"status": "noop", "kind": task.kind, "applied": False,
+                "activated": False,
+                "note": "Review recorded. Activate the agent separately through Learning."}
+    return {"status": "refused", "reason": "unsupported_learning_proposal_kind", "applied": False}
 
 
 _DESKTOP_RUN_SCHEMA = {
@@ -2237,6 +2250,8 @@ class AutonomyCoordinator:
             budget_ledger=_budget_ledger,
             execution_guard=getattr(self._orch.autonomy, "execution_allowed", None),
         )
+        for kind in LEARNING_PROPOSAL_KINDS:
+            executor.register(kind, ack_learning_proposal)
         from .kanban.dispatcher import KanbanDispatcher
 
         async def _kanban_worker(task):

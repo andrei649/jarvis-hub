@@ -340,12 +340,17 @@ def _state_dbs(root: Path) -> list[Path]:
     return sorted(set(found))
 
 
-def _integrity_check(db: Path) -> str:
-    """Run PRAGMA integrity_check; return 'ok' or the first problem reported."""
+def _integrity_check(db: Path, root: Path) -> str:
+    """Check SQLite integrity and reject an uninitialized root settings database."""
     try:
         conn = sqlite3.connect(str(db))
         try:
             row = conn.execute("PRAGMA integrity_check").fetchone()
+            # During first boot SQLite can snapshot settings.db before its schema commits.
+            if row == ("ok",) and db == root / "settings.db" and not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1"
+            ).fetchone():
+                return "settings.db has no tables. Finish initialization and make a new backup."
         finally:
             conn.close()
         return row[0] if row else "empty"
@@ -1031,7 +1036,7 @@ def verify_backup(archive: str, key: Optional[str] = None) -> dict:
         if report["problem"]:
             report["ok"] = False
         for db in _state_dbs(tmpp):
-            res = _integrity_check(db)
+            res = _integrity_check(db, tmpp)
             report["dbs"][db.relative_to(tmpp).as_posix()] = res
             if res != "ok":
                 report["ok"] = False
@@ -1181,7 +1186,7 @@ def _restore_into(arc: Path, target: Path, key: Optional[str],
     # Post-restore drill on the live target so a corrupt or shortened restore is caught now.
     problem = _manifest_problem(_read_manifest(target, written), written,
                                 stale=len(stale) + len(excluded))
-    dbs = {p.relative_to(target).as_posix(): _integrity_check(p) for p in _state_dbs(target)}
+    dbs = {p.relative_to(target).as_posix(): _integrity_check(p, target) for p in _state_dbs(target)}
     return {"restored_to": str(target), "file_count": len(written), "dbs": dbs,
             "not_restored": sorted({parts[0] for parts in excluded}),
             "problem": problem,

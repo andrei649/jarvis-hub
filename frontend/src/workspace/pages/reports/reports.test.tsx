@@ -356,6 +356,52 @@ describe('Reports → runs', () => {
 });
 
 describe('Shared reports', () => {
+  it('continues an originating run in its private chat without creating another conversation', async () => {
+    const mock = boot('/workspace/report-runs/40', {
+      'GET /api/workspace/report-runs/40': run({ origin_conversation_id: 7 }),
+      'GET /api/workspace/conversations': { conversations: [] },
+      'GET /api/workspace/conversations/7': { conversation: { id: 7, title: 'Private chat', department_id: 1, updated_at: NOW }, messages: [] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Continuă în Asistent' }));
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe('/workspace/assistant/7?reportRun=40'));
+    expect(mock.find('POST', '/api/workspace/conversations')).toHaveLength(0);
+  });
+
+  it('continues a finished report in a connected chat without sending a question', async () => {
+    const conversation = { id: 70, title: 'Raport lunar contracte', department_id: 1, updated_at: NOW, report_run_id: 40 };
+    const mock = boot('/workspace/report-runs/40', {
+      'GET /api/workspace/report-runs/40': run(),
+      'POST /api/workspace/conversations': json(201, conversation),
+      'GET /api/workspace/conversations': { conversations: [] },
+      'GET /api/workspace/conversations/70': { conversation, messages: [] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Continuă în Asistent' }));
+    await waitFor(() => expect(window.location.pathname).toBe('/workspace/assistant/70'));
+    expect(mock.find('POST', '/api/workspace/conversations')[0].body).toEqual({ department_id: 1, report_run_id: 40 });
+    expect(mock.find('POST', '/api/workspace/conversations/70/messages')).toHaveLength(0);
+  });
+
+  it('uses the selected department for a shared foreign run and keeps a failed request retryable', async () => {
+    const foreign = run({ shared_company: true, department_id: 9, report: { id: 3, name: 'Raport lunar contracte', department_id: 9 } });
+    const mock = boot('/workspace/shared-reports/40', {
+      'GET /api/workspace/report-runs/40': foreign,
+      'POST /api/workspace/conversations': apiError(409, 'conversation_busy'),
+    }, 'member');
+    fireEvent.click(await screen.findByRole('button', { name: 'Continuă în Asistent' }));
+    await waitFor(() => expect(mock.find('POST', '/api/workspace/conversations')).toHaveLength(1));
+    expect(mock.find('POST', '/api/workspace/conversations')[0].body).toEqual({ department_id: 1, report_run_id: 40 });
+    expect(await screen.findByRole('button', { name: 'Încearcă din nou' })).toBeTruthy();
+    expect(window.location.pathname).toBe('/workspace/shared-reports/40');
+  });
+
+  it.each([
+    ['an inaccessible foreign run', run({ shared_company: false, department_id: 9, report: { id: 3, name: 'Raport lunar contracte', department_id: 9 } })],
+    ['an empty saved report', run({ content_md: ' \n\t\u00a0 ' })],
+  ])('does not offer chat for %s', async (_label, unavailable) => {
+    boot('/workspace/report-runs/40', { 'GET /api/workspace/report-runs/40': unavailable });
+    await screen.findByRole('heading', { level: 1, name: 'Raport lunar contracte' });
+    expect(screen.queryByRole('button', { name: 'Continuă în Asistent' })).toBeNull();
+  });
   it('lists company-shared runs and opens one read-only', async () => {
     boot('/workspace/shared-reports', {
       'GET /api/workspace/shared-reports': { runs: [run({ shared_company: true, can_share: false, can_email: false })] },

@@ -191,6 +191,11 @@ def test_list_shows_the_tier_and_each_tools_claim(api):
     orch.mcp.servers["fs"] = srv
     row = client.get("/api/admin/mcp", headers=_HDR).json()["servers"][0]
     assert row["trust"] == "read-only"
+    assert row["conversation_only"] is False
+    srv.session_scope = "private-conversation-id"
+    scoped = client.get("/api/admin/mcp", headers=_HDR).json()["servers"][0]
+    assert scoped["conversation_only"] is True
+    assert srv.session_scope not in str(scoped)
     assert row["tools"] == [
         {"name": "read", "description": "Read.", "read_only": True},
         {"name": "write", "description": "Write.", "read_only": False},

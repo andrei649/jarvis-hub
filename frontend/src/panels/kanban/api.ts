@@ -75,7 +75,9 @@ export const createTask = (slug: string, body: Record<string, unknown>) => apiPo
 export const patchTask = (slug: string, id: string, body: Record<string, unknown>) => apiPatch(scopedPath(`/tasks/${encodeURIComponent(id)}`, slug), body, { admin: true });
 export const bulkTasks = (slug: string, ids: string[], body: Record<string, unknown>) => apiPost<{results: Array<{id: string; ok: boolean; error?: string}>}>(scopedPath('/tasks/bulk', slug), { ids, ...body }, { admin: true });
 export const deleteTask = (slug: string, id: string) => apiDelete(scopedPath(`/tasks/${encodeURIComponent(id)}`, slug), { admin: true });
-export const addComment = (slug: string, id: string, body: string) => apiPost(scopedPath(`/tasks/${encodeURIComponent(id)}/comments`, slug), { body }, { admin: true });
+export const addComment = (slug: string, id: string, body: string, resumeAfterEvent?: number) =>
+  apiPost<{ok: boolean; status?: string}>(scopedPath(`/tasks/${encodeURIComponent(id)}/comments`, slug),
+    { body, ...(resumeAfterEvent === undefined ? {} : { resume_after_event: resumeAfterEvent }) }, { admin: true });
 export const addLink = (slug: string, parent_id: string, child_id: string) => apiPost<{ok: boolean; gated: boolean}>(scopedPath('/links', slug), { parent_id, child_id }, { admin: true });
 export const removeLink = (slug: string, parent_id: string, child_id: string) => apiDelete<{ok: boolean}>(unlinkPath(slug, parent_id, child_id), { admin: true });
 export const reassignTask = (slug: string, id: string, body: { profile?: string | null; reclaim_first?: boolean; reason?: string | null }) => apiPost<{ok: boolean; task_id: string; assignee: string | null}>(scopedPath(`/tasks/${encodeURIComponent(id)}/reassign`, slug), body, { admin: true });

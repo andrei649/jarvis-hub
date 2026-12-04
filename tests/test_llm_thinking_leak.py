@@ -14,8 +14,8 @@ sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
 from core.llm.base import (
-    THINKING_EXHAUSTED_REPLY, LLMBackend, LMStudioBackend, OllamaBackend, ThinkingStreamFilter,
-    strip_thinking,
+    NO_VISIBLE_ANSWER_REPLY, THINKING_EXHAUSTED_REPLY, LLMBackend, LMStudioBackend, OllamaBackend,
+    ThinkingStreamFilter, is_backend_failure_reply, strip_thinking,
 )
 from core.llm.anthropic import ClaudeBackend
 from core.llm.gemini import GeminiBackend
@@ -260,6 +260,49 @@ async def test_stream_inline_think_truncated_not_leaked():
 
 
 # ── OllamaBackend parity ─────────────────────────────────────────────────
+
+async def test_ollama_clean_stop_with_only_native_thinking_is_a_failed_answer():
+    backend = OllamaBackend()
+    backend.client = _FakePostClient({
+        "response": "", "thinking": "private reasoning", "done": True,
+        "done_reason": "stop", "prompt_eval_count": 4, "eval_count": 9,
+    })
+
+    answer = await backend.generate("m", "hi")
+
+    assert answer == NO_VISIBLE_ANSWER_REPLY
+    assert is_backend_failure_reply(answer)
+    assert "private reasoning" not in answer
+
+
+async def test_ollama_tool_turn_clean_stop_without_content_or_calls_is_a_failed_answer():
+    backend = OllamaBackend()
+    backend.client = _FakePostClient({
+        "message": {"content": "", "thinking": "private reasoning"},
+        "done": True, "done_reason": "stop", "prompt_eval_count": 4, "eval_count": 9,
+    })
+
+    turn = await backend.generate_tool_turn("m", [{"role": "user", "content": "hi"}], [])
+
+    assert turn.content == NO_VISIBLE_ANSWER_REPLY
+    assert turn.tool_calls == ()
+    assert "private reasoning" not in turn.content
+
+
+async def test_ollama_stream_clean_stop_with_only_native_thinking_is_a_failed_answer():
+    backend = OllamaBackend()
+    backend.client = _FakeStreamClient([
+        '{"thinking":"private reasoning"}',
+        '{"response":"","done":true,"done_reason":"stop","prompt_eval_count":4,"eval_count":9}',
+    ])
+    tokens, on_token = _collect()
+
+    answer = await backend.generate_stream("m", "hi", on_token=on_token)
+
+    assert answer == NO_VISIBLE_ANSWER_REPLY
+    assert tokens == []  # the final fallback is returned, never streamed as model text
+    assert "private reasoning" not in answer
+
 
 async def test_ollama_stream_drops_truncated_reasoning():
     lines = [

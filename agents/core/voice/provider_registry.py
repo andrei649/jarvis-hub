@@ -25,7 +25,7 @@ class CommandProvider(ProviderBase):
 
     def is_available(self):
         return local_providers.command_ready(
-            self.side, provider_id=self.provider_id, verify_content=False,
+            self.side, provider_id=self.provider_id, verify_content=False, expected_revision=self.provider_revision,
         ).ok
 
     async def synthesize(self, text, language, *, temp_dir, default_lang="en"):
@@ -33,6 +33,7 @@ class CommandProvider(ProviderBase):
             return None
         return await local_providers.speak_command(
             text, language, temp_dir=temp_dir, default_lang=default_lang, provider_id=self.provider_id,
+            expected_revision=self.provider_revision,
         )
 
     async def transcribe(self, audio, language, *, temp_dir, default_lang="en"):
@@ -40,6 +41,7 @@ class CommandProvider(ProviderBase):
             return "[STT unavailable]"
         return await local_providers.transcribe_command(
             audio, language, temp_dir=temp_dir, default_lang=default_lang, provider_id=self.provider_id,
+            expected_revision=self.provider_revision,
         )
 
 

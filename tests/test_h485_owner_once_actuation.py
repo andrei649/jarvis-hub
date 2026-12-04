@@ -26,12 +26,15 @@ from tests.test_h277_smart_terminal_integration import (
 
 class _Process:
     def __init__(self):
-        self.stdout = asyncio.StreamReader()
-        self.stderr = asyncio.StreamReader()
-        self.stdout.feed_data(b"hello")
-        self.stdout.feed_eof()
-        self.stderr.feed_eof()
+        # This suite proves owner-once authorization and one Docker spawn. The
+        # sandbox's bounded stream reader has its own tests; keep this process
+        # double on the synthetic output seam used by that sandbox.
+        self.stdout = None
+        self.stderr = None
         self.returncode = 0
+
+    async def communicate(self):
+        return b"hello", b""
 
     async def wait(self):
         return self.returncode

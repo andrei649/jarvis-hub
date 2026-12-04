@@ -14,14 +14,16 @@ from tests.test_h361_provider_install_service import owner
 from tests.test_h367_custom_endpoint_service import service as service_fixture
 
 
-def _other_process_generic_writer(db_path, pipe):
+def _other_process_generic_writer(db_path, pipe, start):
     from pathlib import Path
 
     from agents.core import settings_db as other_settings
     from agents.core.llm.providers.selection_gates import SelectionBusy
 
     other_settings.DB_PATH = Path(db_path)
+    pipe.send('ready')
     try:
+        start.wait()
         other_settings.put_category('llm', {'compatible_model': 'other'})
         pipe.send('written')
     except SelectionBusy:
@@ -162,22 +164,28 @@ async def test_other_process_cannot_mutate_choice_while_custom_body_is_open(acti
         lambda request: httpx.Response(200, content=b'ok')))
     context = mp.get_context('spawn')
     receive, send = context.Pipe(duplex=False)
+    start = context.Event()
     process = context.Process(target=_other_process_generic_writer,
-                              args=(str(settings_db.DB_PATH), send))
+                              args=(str(settings_db.DB_PATH), send, start))
     try:
         async with client, client.stream('POST', '/chat/completions',
                                  json={'model': 'm', 'messages': []}) as response:
             assert response.status_code == 200
             process.start()
             send.close()
+            assert await asyncio.to_thread(receive.poll, 60)
+            assert receive.recv() == 'ready'
+            start.set()
             assert await asyncio.to_thread(receive.poll, 10)
             assert receive.recv() == 'busy'
             assert metadata.read_choice().active_key == 'one'
         process.join(5)
         assert process.exitcode == 0
     finally:
+        start.set()
         if process.is_alive():
             process.terminate()
+        if process.pid is not None:
             process.join(5)
         receive.close()
         send.close()

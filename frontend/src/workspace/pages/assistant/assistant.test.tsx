@@ -39,6 +39,74 @@ async function ask(text: string) {
 }
 
 describe('Assistant → streaming chat', () => {
+  it('shows a connected report before the first question', async () => {
+    boot('/workspace/assistant/7', {
+      'GET /api/workspace/conversations/7': {
+        conversation: { ...CONVERSATION, report_linked: true, report_run_id: 40, report_run_title: 'Raport lunar' }, messages: [],
+      },
+    });
+    expect((await screen.findByRole('link', { name: 'Raport lunar' })).getAttribute('href')).toBe('/workspace/report-runs/40');
+    expect(screen.queryByText('Întrebări sugerate')).toBeNull();
+  });
+
+  it('opens a stored report citation with the real Markdown export', async () => {
+    const report: Citation = { n: 1, report_run_id: 40, title: 'Raport lunar', page: null, excerpt: 'Rezumatul raportului.', can_open: true };
+    const answer = { ...ANSWER, citations: [report], content: 'Conform raportului [1].' };
+    const mock = boot('/workspace/assistant/7', {
+      'GET /api/workspace/conversations/7': { conversation: { ...CONVERSATION, report_run_id: 40, report_run_title: 'Raport lunar' }, messages: [QUESTION, answer] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Sursa 1: Raport lunar' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Sursa [1]' });
+    expect(within(drawer).getByRole('link', { name: 'Deschide raportul' }).getAttribute('href')).toBe('/workspace/report-runs/40');
+    expect(within(drawer).getByRole('link', { name: 'Descarcă Markdown' }).getAttribute('href')).toBe('/api/workspace/report-runs/40/export?format=md');
+    expect(mock.find('POST', '/api/workspace/conversations/7/messages')).toHaveLength(0);
+  });
+
+  it('explains an unavailable report without showing an empty excerpt or links', async () => {
+    const report: Citation = { n: 1, report_run_id: 40, title: '', page: null, excerpt: '', can_open: false };
+    boot('/workspace/assistant/7', {
+      'GET /api/workspace/conversations/7': { conversation: CONVERSATION, messages: [QUESTION, { ...ANSWER, citations: [report], content: 'Conform raportului [1].' }] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Sursa [1]' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Sursa [1]' });
+    expect(within(drawer).getByText('Raportul sursă nu îți mai este accesibil.')).toBeTruthy();
+    expect(drawer.querySelector('blockquote')).toBeNull();
+    expect(within(drawer).queryByRole('link', { name: 'Deschide raportul' })).toBeNull();
+    expect(within(drawer).queryByRole('link', { name: 'Descarcă Markdown' })).toBeNull();
+  });
+
+  it('keeps history readable and blocks questions when a linked report is gone', async () => {
+    boot('/workspace/assistant/7', {
+      'GET /api/workspace/conversations/7': {
+        conversation: { ...CONVERSATION, report_linked: true, report_run_id: null, report_run_title: null }, messages: [QUESTION, ANSWER],
+      },
+    });
+    expect(await screen.findByText(/Raportul conectat nu mai este accesibil/)).toBeTruthy();
+    expect(screen.getByText('30 de zile')).toBeTruthy();
+    expect((screen.getByLabelText('Întrebarea ta') as HTMLTextAreaElement).disabled).toBe(true);
+    expect(screen.queryByRole('link', { name: 'Deschide raportul' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Sursa 1: Contract cadru.pdf' }));
+    expect((await screen.findByRole('dialog', { name: 'Sursa [1]' })).textContent).toContain('Plata se face în 30 de zile de la factură.');
+  });
+
+  it('handles a 409 when a report becomes unavailable after the chat loaded', async () => {
+    const mock = boot('/workspace/assistant/7', {
+      'GET /api/workspace/conversations/7': {
+        conversation: { ...CONVERSATION, report_linked: true, report_run_id: 40, report_run_title: 'Raport lunar' }, messages: [QUESTION, ANSWER],
+      },
+      'POST /api/workspace/conversations/7/messages': apiError(409, 'source_unavailable'),
+    });
+    await screen.findByRole('link', { name: 'Raport lunar' });
+    await ask('Mai spune ceva');
+    await waitFor(() => expect(mock.find('POST', '/api/workspace/conversations/7/messages')).toHaveLength(1));
+    expect(await screen.findByText(/Raportul conectat nu mai este accesibil/)).toBeTruthy();
+    expect((screen.getByLabelText('Întrebarea ta') as HTMLTextAreaElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Întrebarea ta') as HTMLTextAreaElement).value).toBe('Mai spune ceva');
+    expect(screen.getByText('30 de zile')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Raport lunar' })).toBeNull();
+    expect(mock.find('POST', '/api/workspace/conversations/7/messages')).toHaveLength(1);
+  });
+
   it('streams tokens and sources, then shows the stored answer whose citation opens the source drawer', async () => {
     const channel = sseChannel();
     const mock = boot('/workspace/assistant/7', { 'POST /api/workspace/conversations/7/messages': () => channel.response() });

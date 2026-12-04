@@ -143,6 +143,27 @@ async def test_finance_probe_balance_and_runway():
     assert by_key["finance.runway"].healthy is False          # 2.1 < 3 months
 
 
+@pytest.mark.asyncio
+async def test_finance_probe_ignores_example_balances_and_runway():
+    from agents.core.plugins.balance import BalanceReaderPlugin
+
+    probe = FinanceProbe(BalanceReaderPlugin())
+    assert await probe() == []
+
+
+@pytest.mark.asyncio
+async def test_finance_probe_preserves_real_readings_when_the_other_source_is_unavailable():
+    from agents.core.plugins.degradation import degraded
+
+    accounts = {"bank": [{"account": "checking", "balance": 10, "currency": "RON"}]}
+    unavailable = degraded(accounts, reason="unavailable")
+    plugin = FakeBalancePlugin(unavailable, {"runway_months": 2})
+    assert [(s.key, s.healthy) for s in await FinanceProbe(plugin)()] == [("finance.runway", False)]
+    for burn in (degraded({"runway_months": 4.5}, reason="unavailable"), {"runway_months": None}, {}):
+        plugin = FakeBalancePlugin(accounts, burn)
+        assert [(s.key, s.healthy) for s in await FinanceProbe(plugin)()] == [("finance.balance.checking", False)]
+
+
 # ── Health Probe Tests ────────────────────────────────────────────────
 @pytest.mark.asyncio
 async def test_health_probe_sleep_and_stress():

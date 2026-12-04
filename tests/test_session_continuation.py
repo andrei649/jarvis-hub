@@ -777,9 +777,14 @@ async def test_startup_without_checkpoint_keeps_addressable_history_or_creates_d
         assert orch.session_id == sid
     else:
         assert persistence.load_memory_snapshot(orch.session_id)["turns"] == []
+        assert json.loads(cp.session_row(orch.session_id)["metadata"])["startup_placeholder"] is True
+        assert cp.get_sessions_page()[0] == []
     await prepare_session(SimpleNamespace(memory=orch.memory, checkpoints=cp), orch.session_id)
     history = await memory.get_history(orch.session_id)
     assert [turn["content"] for turn in history] == (["keep this history"] if historical else [])
+    if not historical:
+        await memory.add_turn(orch.session_id, "user", "First message")
+        assert [row["id"] for row in cp.get_sessions_page()[0]] == [orch.session_id]
     orch._flush_checkpoint.assert_not_awaited()
     cp.close()
 

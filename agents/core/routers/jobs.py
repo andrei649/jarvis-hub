@@ -9,11 +9,12 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from agents.core.app_state import get_orch
+from agents.core.autonomy.jobs_dispatch import IdempotencyKeyReused
 from agents.core.routers._deps import admin_guard
 from agents.core.web_helpers import nocache_json
 
@@ -344,12 +345,16 @@ async def jobs_resume(job_id: str):
 
 
 @router.post("/api/jobs/{job_id}/run", dependencies=[Depends(admin_guard)])
-async def jobs_run(job_id: str):
+async def jobs_run(job_id: str, req: Request = None):
     runner = _runner()
     if runner is None:
         return _unavailable()
-    if runner.store.get(job_id) is None:
-        return JSONResponse({"error": "no such job"}, status_code=404)
+    from agents.core.idempotency import InvalidKey, parse_key
+
+    try:
+        key = parse_key(req.headers.get("Idempotency-Key")) if req is not None else None
+    except InvalidKey as exc:
+        return JSONResponse({"error": "invalid_idempotency_key", "detail": str(exc)}, status_code=400)
     from agents.core import safe_mode
 
     if safe_mode.enabled():
@@ -360,9 +365,11 @@ async def jobs_run(job_id: str):
                              "message": "jobs do not run in safe mode; restart normally first"},
                             status_code=409)
     try:
-        receipt = runner.request_run(job_id)
+        receipt = runner.request_run(job_id, idempotency_key=key)
     except KeyError:
         return JSONResponse({"error": "no such job"}, status_code=404)
+    except IdempotencyKeyReused:
+        return JSONResponse({"error": "idempotency_key_reused"}, status_code=409)
     except ValueError as exc:
         return _refused(str(exc))
     return nocache_json({"ok": True, "pending": True, "request": receipt}, status_code=202)

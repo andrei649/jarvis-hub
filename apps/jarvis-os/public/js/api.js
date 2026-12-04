@@ -15,6 +15,11 @@ export const HUB = hubMeta !== null;
 
 const HUB_ROOT = HUB ? (hubMeta.getAttribute("content") || "").replace(/\/+$/, "") : "";
 
+/** Build a same-origin hub page URL using the injected deployment base path. */
+export function hubPageUrl(path) {
+  return HUB_ROOT + path;
+}
+
 // Hub routes are written out in full: the hub's route-coverage gate looks for each one.
 const HUB_ROUTES = {
   "/status": "/api/os/status",
@@ -173,6 +178,12 @@ export function applyBackendMode() {
   const hubChat = document.getElementById("hub-chat-link");
   hubChat.href = HUB_ROOT + "/v2/chat";
   hubChat.hidden = false;
+  const cockpit = document.getElementById("hub-cockpit-link");
+  cockpit.href = HUB_ROOT + "/v2/cockpit";
+  cockpit.hidden = false;
+  const mobileHome = document.getElementById("mobile-home-link");
+  mobileHome.href = HUB_ROOT + "/v2/cockpit";
+  mobileHome.hidden = false;
   document.getElementById("vault-grounding-choice").hidden = false;
   for (const el of document.querySelectorAll("[data-standalone-only]")) {
     el.hidden = true;

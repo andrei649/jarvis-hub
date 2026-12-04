@@ -106,6 +106,19 @@ def _thread_lock_for(path: Path) -> threading.RLock:
 
 @contextmanager
 def _file_lock(path: Path, timeout: float = _LOCK_TIMEOUT_SECONDS) -> Iterator[None]:
+    # Windows byte-range locks cannot protect an unlocked thread writing the lock byte.
+    thread_lock = _thread_lock_for(path)
+    if not thread_lock.acquire(timeout=timeout):
+        raise VaultError("timed out waiting for vault lock")
+    try:
+        with _file_lock_os(path, timeout=timeout):
+            yield
+    finally:
+        thread_lock.release()
+
+
+@contextmanager
+def _file_lock_os(path: Path, timeout: float = _LOCK_TIMEOUT_SECONDS) -> Iterator[None]:
     """Portable advisory exclusive lock over the first byte of *path*."""
     path.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)

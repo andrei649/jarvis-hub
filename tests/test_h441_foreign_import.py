@@ -311,3 +311,59 @@ def test_foreign_fifo_named_jsonl_is_refused_without_waiting(tmp_path):
     os.mkfifo(path)
     with pytest.raises(ForeignSourceError):
         read_file("claude", path)
+
+
+@pytest.mark.parametrize("previous_snapshot_column", [False, True])
+def test_transfer_upgrade_preserves_existing_receipts(store, previous_snapshot_column):
+    from agents.core import foreign_history
+
+    original = import_turns(store, source="codex", external_id="prior", turns=turns(),
+                            request_id=str(uuid.uuid4()))
+    conn = store._conn
+    with conn:
+        conn.execute("ALTER TABLE session_imports RENAME TO current_receipts")
+        old = foreign_history._IMPORT_TABLE.replace(",'nerva'", "")
+        if not previous_snapshot_column:
+            old = old.replace(", snapshot_required INTEGER NOT NULL DEFAULT 0", "")
+        conn.execute(old)
+        if previous_snapshot_column:
+            conn.execute("INSERT INTO session_imports SELECT * FROM current_receipts")
+            conn.execute("UPDATE session_imports SET snapshot_required=1")
+        else:
+            conn.execute("""INSERT INTO session_imports SELECT session_id,instance_id,kind,source,
+                external_id,content_sha256,source_sha256,request_id,seed_json,seed_sha256,parent_id,
+                created_at FROM current_receipts""")
+        conn.execute("DROP TABLE current_receipts")
+        conn.execute("CREATE INDEX idx_session_import_lookup ON session_imports(source,external_id,content_sha256)")
+    before = tuple(conn.execute("SELECT * FROM session_imports").fetchone())
+    foreign_history.initialize(conn)
+    foreign_history.initialize(conn)
+    assert tuple(conn.execute("SELECT * FROM session_imports").fetchone()) == (
+        before if previous_snapshot_column else (*before, 0))
+    assert status(store, original["session_id"]).source == "codex"
+    assert foreign_history.seed(store, original["session_id"])[0]["content"] == turns()[0]["content"]
+    assert "idx_session_import_lookup" in {r[1] for r in conn.execute("PRAGMA index_list(session_imports)")}
+
+
+def test_transfer_upgrade_rolls_back_unknown_extension(store):
+    from agents.core import foreign_history
+
+    conn = store._conn
+    with conn:
+        conn.execute("DROP TABLE session_imports")
+        conn.execute(foreign_history._IMPORT_TABLE.replace(",'nerva'", ""))
+        conn.execute("ALTER TABLE session_imports ADD COLUMN extension TEXT")
+    item = import_turns(store, source="claude", external_id="original", turns=turns(),
+                        request_id=str(uuid.uuid4()))
+    with conn:
+        conn.execute("UPDATE session_imports SET extension='preserve'")
+    with pytest.raises(sqlite3.DatabaseError, match="unexpected session import schema"):
+        foreign_history.initialize(conn)
+    assert conn.execute("SELECT extension FROM session_imports").fetchone()[0] == "preserve"
+    assert status(store, item["session_id"]).source == "claude"
+
+
+def test_generic_import_cannot_skip_nerva_preview(store):
+    with pytest.raises(ForeignHistoryRefused, match="preview_required"):
+        import_turns(store, source="nerva", external_id="example", turns=turns(), request_id=str(uuid.uuid4()))
+    assert not store.get_sessions()

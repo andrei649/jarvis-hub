@@ -546,7 +546,8 @@ def test_a_database_at_schema_1_gains_the_columns_and_keeps_its_runs(ws, monkeyp
         old.close()
     conn = db.connect()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.schema_version() == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.schema_version()
+        assert db.schema_version() >= 3
         row = _row(conn, run)
         assert (row["delivery_state"], row["error_reason"], row["delivered_to_json"]) == (
             None, None, '["a@b.ro"]')
@@ -583,7 +584,7 @@ def test_a_delivery_left_pending_at_schema_2_is_audited_with_the_reports_list(ws
         old.close()
     conn = db.connect()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.schema_version()
         row = _row(conn, run)
         assert (row["delivery_state"], row["delivery_attempted"]) == ("pending", None)
         assert reports.fail_stuck_deliveries(conn, NOW, stored_before=NOW) == 1

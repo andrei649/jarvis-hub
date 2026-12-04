@@ -8,7 +8,13 @@ import httpx
 import pytest
 
 from agents.core.agent import Agent
-from agents.core.llm.base import THINKING_EXHAUSTED_REPLY, OllamaBackend
+from agents.core.llm.base import (
+    NO_VISIBLE_ANSWER_REPLY,
+    THINKING_EXHAUSTED_REPLY,
+    OllamaBackend,
+    is_backend_failure_reply,
+    is_degraded_reply,
+)
 from agents.core.llm.request_context import (
     primary_ollama_no_think,
     reasoning_scope,
@@ -116,6 +122,34 @@ async def test_explicit_stream_never_replays_ignored_native_reasoning():
 
 
 @pytest.mark.parametrize("stream", [False, True])
+async def test_primary_read_wait_follows_this_turn_without_changing_shared_client(stream):
+    waits = []
+
+    def answer(request):
+        waits.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"response": "answer", "done": True})
+
+    backend = OllamaBackend(trust_env=False)
+    await backend.aclose()
+    backend.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(answer), base_url=backend.base_url,
+        timeout=httpx.Timeout(120, connect=5, pool=10),
+    )
+    try:
+        for seconds in (450, None):
+            result = await _agent().generate_response(
+                backend, "alias:latest", "hello", "system", 64, 0.2,
+                wall_seconds=seconds, on_token=(lambda piece: None) if stream else None,
+            )
+            assert result == "answer"
+        assert 120 < waits[0]["read"] <= 450
+        assert waits[1] == {"read": 120, "connect": 5, "pool": 10, "write": 120}
+        assert {**waits[0], "read": 120} == waits[1]
+    finally:
+        await backend.aclose()
+
+
+@pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("reasoning", ["private chain", "Thinking Process:\nprivate chain"])
 async def test_default_primary_retries_once_without_thinking_after_context_exhaustion(stream, reasoning):
     seen = []
@@ -188,17 +222,23 @@ async def test_explicit_reasoning_does_not_trigger_default_retry():
         await backend.aclose()
 
 
-@pytest.mark.parametrize("response", [
-    {"response": THINKING_EXHAUSTED_REPLY, "done": True, "done_reason": "stop"},
-    {"response": "", "thinking": "private chain", "done": True, "done_reason": "stop"},
-    {"response": "", "done": True, "done_reason": "length"},
-])
-async def test_default_primary_does_not_retry_without_reasoning_exhaustion(response):
+@pytest.mark.parametrize("response,expected", [
+    ({"response": THINKING_EXHAUSTED_REPLY, "done": True, "done_reason": "stop"},
+     THINKING_EXHAUSTED_REPLY),
+    ({"response": "", "thinking": "private chain", "done": True, "done_reason": "stop"},
+     NO_VISIBLE_ANSWER_REPLY),
+    ({"response": "", "done": True, "done_reason": "length"}, ""),
+], ids=["response0", "response1", "response2"])
+async def test_default_primary_does_not_retry_without_reasoning_exhaustion(response, expected):
     backend, seen = _backend([False], response)
     try:
         result = await _agent().generate_response(backend, "model", "hello", "system", 64, 0.2)
-        assert result == response["response"]
+        assert result == expected
+        assert is_degraded_reply(result) is bool(expected)
+        assert is_backend_failure_reply(result) is bool(expected)
+        assert "private chain" not in result
         assert [path for path, _ in seen] == ["/api/generate"]
+        assert "think" not in seen[0][1]
     finally:
         await backend.aclose()
 
@@ -210,9 +250,33 @@ async def test_clean_stop_native_thinking_stays_private_in_stream():
     try:
         result = await _agent().generate_response(
             backend, "model", "hello", "system", 64, 0.2, on_token=emitted.append)
-        assert result == ""
+        assert result == NO_VISIBLE_ANSWER_REPLY
+        assert is_degraded_reply(result)
+        assert is_backend_failure_reply(result)
+        assert "private chain" not in result
         assert emitted == []
         assert [path for path, _ in seen] == ["/api/generate"]
+        assert "think" not in seen[0][1]
+    finally:
+        await backend.aclose()
+
+
+async def test_clean_stop_tool_call_only_keeps_the_call_and_private_reasoning():
+    backend, seen = _backend([False], {
+        "message": {
+            "content": "", "thinking": "private chain",
+            "tool_calls": [{"function": {"name": "lookup", "arguments": {}}}],
+        },
+        "done": True, "done_reason": "stop",
+    })
+    try:
+        turn = await backend.generate_tool_turn("model", [], [])
+        assert turn.content == ""
+        assert not is_degraded_reply(turn.content)
+        assert len(turn.tool_calls) == 1
+        assert turn.tool_calls[0].name == "lookup"
+        assert [path for path, _ in seen] == ["/api/chat"]
+        assert "think" not in seen[0][1]
     finally:
         await backend.aclose()
 

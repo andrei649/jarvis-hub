@@ -39,6 +39,10 @@
 > [`docs/decisions/2026-10-14-nerva-business-suite-kickoff-questions.md`](../decisions/2026-10-14-nerva-business-suite-kickoff-questions.md).
 > Appendix A lists verified facts about the codebase that every builder must respect.
 
+**Local candidate workspace v7 (2026-12-03).** The v3.4 history above describes the original
+pilot; the current local schema and chat-origin report additions are specified below. This is a
+local candidate, not a claim of publication or deployment.
+
 ## 0. Assumptions adopted for the pilot (D1–D7 are unanswered; these are the recommended defaults)
 
 | Decision | Assumption used for this build |
@@ -289,13 +293,18 @@ Indexes on every foreign key and on `login_attempts(email, ts)`, `login_attempts
 (plus `login_attempts(ts)`, `chunks(document_id, ord)`, `conversations(user_id, updated_at)`,
 `audit(actor_user_id)` and `audit(action)`; v2 `report_runs(delivery_state, finished_at)`, for the
 delivery sweep).
-**Schema versions.** `db.MIGRATIONS = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3)]`;
-`db.schema_version()` is 3. A database at `user_version` N runs every script above N at the next
+**Schema versions.** The current local candidate is version 7. Versions 4 and 5 add Workshop publications
+and revision tracking. Version 6 links a private conversation to a completed report run.
+A unique index covers the user, department and run. Deleting the run clears its foreign key.
+The conversation retains its history and a flag identifying it as report-linked. Version 7 adds
+`reports.origin_conversation_id` with an index. Deleting the origin chat sets this field to `NULL`;
+the report definition, schedule and completed runs remain. Older reports migrate with a `NULL`
+origin. A database at `user_version` N runs every script above N at the next
 `connect()`, each in one `BEGIN IMMEDIATE` together with its `user_version` bump (each logged once at
 INFO: `workspace database migrated to schema 2`, then `… schema 3`). v2 is the first forward
 migration: `ADD COLUMN` keeps every run, and a schema-1 run reads `NULL` in both new columns; v3 adds
 `delivery_attempted` the same way (`NULL` for every older run). On an un-migrated copy the CLI
-`check` prints `schema 1; this code migrates it to 3 at the first start` (or `schema 2; …`) and
+`check` prints `schema 1; this code migrates it to 7 at the first start` (or `schema 2; …`) and
 still counts it ready. `delivery_state` is `NULL` for a run with no approved delivery (§9 *Delivery
 state*); `error_reason` qualifies `error_code` as an error body's `reason` does (§9 *Failure
 reasons*); `delivery_attempted` is how many approved recipients the delivery was addressed to,
@@ -373,8 +382,10 @@ def connect() -> sqlite3.Connection
     # Regressions: tests/test_workspace_sqlite_off_loop.py and
     # tests/test_workspace_sqlite_cancellation.py.
 def connect_read_only(path: Path) -> sqlite3.Connection   # no migration, no write, no new file, no chmod
-MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3)]   # v3.4: v2, v3 (§4)
-def schema_version() -> int                # MIGRATIONS[-1][0] = 3
+MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3),
+                                     (4, _SCHEMA_V4), (5, _SCHEMA_V5), (6, _SCHEMA_V6),
+                                     (7, _SCHEMA_V7)]   # current local candidate (§4)
+def schema_version() -> int                # MIGRATIONS[-1][0] = 7
 def migrate(conn) -> int                   # every pending script in one BEGIN IMMEDIATE with its bump
 def secure_storage(directory: Path) -> list[Path]   # v3.3: group/other bits off under directory, no
     # symlink followed below it (directory itself a link → its folder, unless that folder holds
@@ -774,16 +785,15 @@ headers; `FakeEngine(reply=..., *, stream=True, fail=None, delay=0, …)` (keywo
   containment, not a filesystem or network sandbox. Text/CSV/XLSX retain the cooperative pool.
   A child that crashes or cannot start gives `invalid_file`; a deadline gives `timeout`.
   **Optional local OCR (NWS-10):** `NERVA_WORKSPACE_OCR=1` (default off) works only with
-  `NERVA_WORKSPACE_KILLABLE_EXTRACTION=1` on POSIX. A Windows-only Job-owned OCR
-  implementation is present behind an internal source gate, but native Windows
-  Job/IOCP, descendant, commit-limit, frozen-launch and local-engine acceptance
-  has not run. The gate remains closed: scanned PDFs on Windows retain `no_text`
-  even with both opt-in flags. Ordinary Windows PDF/DOCX extraction remains
-  time-only with truthful `memory_unavailable`; it does not claim Job containment.
-  The synchronous extractor and legacy pool never
-  invoke a native OCR engine. When a PDF has no readable text layer, the child lazily loads
-  locally installed `pypdfium2`, `pytesseract` and Tesseract; missing engine components retain
-  `no_text`. No document bytes are sent to a provider. OCR reads at most 50 PDF pages; exceeding
+  `NERVA_WORKSPACE_KILLABLE_EXTRACTION=1`. On Windows, the owned OCR child can use the built-in
+  WinRT PDF and OCR engines under a 512 MiB Job limit. Ordinary Windows PDF/DOCX extraction
+  continues to report its time limit and `memory_unavailable`. On POSIX, the owned child loads
+  locally installed `pypdfium2`, `pytesseract` and Tesseract for pages without a text layer.
+  On scans with detached numeric columns and an extra final total, Workspace checks word positions
+  across Tesseract layouts before joining rows. Ambiguous readings retain their original text.
+  Verify amounts against the page. See the [invoice trials](../benchmarks/2026-12-02-workshop-comparison.md#recovering-invoice-rows-with-a-final-total).
+  The child runs OpenBLAS and OpenMP with one thread each within its address-space limit. Missing
+  engine components yield `no_text`. The synchronous extractor and legacy pool skip native OCR. No document bytes are sent to a provider. OCR reads at most 50 PDF pages; exceeding
   that cap gives `too_many_pages`. The document child emits a start and completion frame
   around each page's render and recognition work. The hub enforces the 20 s page deadline
   from the start frame and kills the one owned process group when a native C renderer
@@ -956,11 +966,11 @@ immediate request). A document that changed since the request fails the approval
 | Method & path | Body → Response |
 |---|---|
 | GET `/conversations` | `?department_id=` → own conversations `{conversations:[{id, title, department_id, created_at, updated_at, message_count}]}` (the newest 500) |
-| POST `/conversations` | `{department_id, title?}` → 201 bare conversation; `409 department_archived` |
-| GET `/conversations/{conversation_id}` | → `{conversation, messages:[{id, conversation_id, role, content, citations, status, error_code, model, locality, latency_ms, feedback, feedback_note, created_at}], truncated}` (the newest 1 000 messages). v3.1: every citation carries `can_open` for the current reader, judged at read time with `documents.visible_ids` like a report run's (a document deleted or moved since → `false`; the excerpt stays); `can_open` is never stored. The `done` event, the JSON answer and the feedback `{message}` carry it too; the live `sources` event does not (its passages were just retrieved in the reader's scope) |
+| POST `/conversations` | `{department_id, title?, report_run_id?}` → 201 new or 200 for the same user's existing chat about that run in that department. An archived department returns 409. A supplied run must be readable, successful and contain saved text. Linked chat details include `report_linked`, `report_run_id` and `report_run_title`. The last two become null when access ends. |
+| GET `/conversations/{conversation_id}` | → `{conversation, messages:[{id, conversation_id, role, content, citations, status, error_code, model, locality, latency_ms, feedback, feedback_note, created_at}], truncated}` (the newest 1 000 messages). Every stored citation carries `can_open` for the current reader, judged at read time: document citations use `documents.visible_ids`; report-run citations require a still-readable run linked to this chat. A revoked report citation also loses its title and excerpt. The `done` event, JSON answer and feedback `{message}` carry this check; the live `sources` event does not. `can_open` is never stored. |
 | PATCH `/conversations/{conversation_id}` | `{title}` → bare conversation |
 | DELETE `/conversations/{conversation_id}` | → 204 |
-| POST `/conversations/{conversation_id}/messages` | `{content}` (≤ 8 000 chars; body cap 128 KiB); `Accept: text/event-stream` → SSE (§8); otherwise JSON `201 {user_message, assistant_message, conversation}` — a failed answer answers that error's status (503/409/504/422/500) with the error body plus both stored messages; `409 conversation_busy` while a live `pending` assistant row exists; `409 department_archived`; `429 rate_limited` |
+| POST `/conversations/{conversation_id}/messages` | `{content, report_run_id?}` (content ≤ 8 000 chars; body cap 128 KiB). A fixed report-linked chat uses its own run; an ordinary origin chat can select a successful, nonempty run of a report created from that same chat for this turn only. An unavailable or unauthorized source returns `409 source_unavailable` before saving messages. Otherwise `Accept: text/event-stream` → SSE (§8); JSON returns `201 {user_message, assistant_message, conversation}` — a failed answer answers that error's status (503/409/504/422/500) with the error body plus both stored messages; `409 conversation_busy` while a live `pending` assistant row exists; `409 department_archived`; `429 rate_limited` |
 | POST `/messages/{message_id}/feedback` | `{value: 1|-1|0, note?}` → `{message}`; a user message, a pending or an errored answer → `404 not_found` |
 | GET `/model` | → `llm.posture(org.model_policy)` (never fails: `available:false`, `reason:'backend_error'`, `guardrails_mode:'unknown'` on an engine fault) |
 | POST `/admin/model/test` (**A**) | → `{ok, latency_ms, model, locality, route, error?, reason?, message?}` (max_tokens 64, 60 s; `THINKING_EXHAUSTED_REPLY` counts as reachable; an unforeseen fault → `ok:false, error:'internal_error'`); audited `model.tested` |
@@ -969,13 +979,13 @@ immediate request). A document that changed since the request fails the approval
 | Method & path | Body → Response |
 |---|---|
 | GET `/reports` | `?department_id=` → `{reports:[{…report, last_run:{id,status,finished_at}|null, can_edit, can_run}]}` |
-| POST `/reports` | `{department_id, name, instructions, document_ids?, schedule:{kind, time?, weekday?, timezone?}, delivery_emails?}` → 201. `document_ids` must each be ready and visible in the report's department (else 404 `not_found`). Non-empty `delivery_emails` with SMTP configured creates a `report.delivery` approval (`delivery_status='pending'`); without SMTP → 409 `smtp_not_configured`; no eligible approver → 409 `no_eligible_approver`. Invalid timezone → 422 `invalid_timezone`. Answers the bare report. |
+| POST `/reports` | `{department_id, name, instructions, document_ids?, schedule:{kind, time?, weekday?, timezone?}, delivery_emails?, origin_conversation_id?}` → 201. Optional origin must be the creator's ordinary (not report-linked) chat in the same live department; otherwise 404 `not_found`. The report response does not expose its chat origin. `document_ids` must each be ready and visible in the report's department (else 404 `not_found`). Non-empty `delivery_emails` with SMTP configured creates a `report.delivery` approval (`delivery_status='pending'`); without SMTP → 409 `smtp_not_configured`; no eligible approver → 409 `no_eligible_approver`. Invalid timezone → 422 `invalid_timezone`. Answers the bare report. |
 | GET `/reports/{report_id}` | → bare report + `next_run_at` |
-| PATCH `/reports/{report_id}` | same fields → bare report; changing the recipients or moving the report re-opens the approval; saving recipients while delivery is `rejected` / `none` asks again; renaming alone does not |
+| PATCH `/reports/{report_id}` | existing editable report fields → bare report; `origin_conversation_id` is create-only. Moving the report clears its origin permanently, even if moved back; changing recipients or moving re-opens the approval; saving recipients while delivery is `rejected` / `none` asks again; renaming alone does not |
 | DELETE `/reports/{report_id}` | → 204 |
 | POST `/reports/{report_id}/run` | → 202 `{run}` (queued; `create_run` → `spawn_run`); `409 run_in_progress {run_id}` while a run of this report is queued or running; `429 rate_limited`; `409 department_archived` |
 | GET `/reports/{report_id}/runs` | → `{runs:[…without content]}` (the newest 100; each with `delivery_state` and `error_reason`, v3.4, below) |
-| GET `/report-runs/{run_id}` | → bare run with `content_md`, `citations` (each with `can_open`: whether the reader may open its document now, `documents.visible_ids` at read time — `false` for another department's document in a company-shared run, or one deleted since), `can_share`, `share_pending` (v3.2: a `report.share_company` request for this run is `pending` or `executing`; `can_share` is then false — a second request would only answer `409 already_requested` — and the run view says the share is waiting), `can_email` (= succeeded; the UI combines it with `smtp_configured`), plus `report:{id, name, department_id}`, `report_name`, `department_id`, `department_name`; `delivered_to` is `[]` for a viewer outside the report's department (visible to the report's department; company-shared runs visible to everyone), and the rest of the delivery is hidden there too (`delivery_state` and a failed delivery's `error` / `error_code` / `error_reason` read `null`, *Run fields* below) |
+| GET `/report-runs/{run_id}` | → bare run with `content_md`, `citations` (document `can_open` checked at read time), `can_share`, `share_pending`, `can_email`, plus `report:{id, name, department_id}`, `report_name`, `department_id`, `department_name`. Only the report owner, while able to access the report's current department, receives optional `origin_conversation_id`; other members and admins do not receive it merely by their role. Deletion of the chat or a report move removes it. `delivered_to` is `[]` for a viewer outside the report's department (company-shared runs remain visible); the rest of the delivery is hidden there too (`delivery_state` and a failed delivery's `error` / `error_code` / `error_reason` read `null`, *Run fields* below). |
 | GET `/report-runs/{run_id}/export` | `?format=md|html` → attachment; HTML is a standalone, print-ready page (inline CSS, no scripts); `409 run_not_ready` for a run without a finished report |
 | GET `/shared-reports` | → `{runs:[…]}`, company-shared succeeded runs visible to everyone (the newest 200), each in the run-list shape with `report:{id, name, department_id}`, `report_name`, `department_id` and **`department_name`** (the reader is mostly outside that department, so the UI cannot name it from its own department list); `delivered_to` is `[]` outside the report's department, and the delivery's state and failure read `null` there (*Run fields* below) |
 
@@ -1072,6 +1082,15 @@ is registered as `font/woff2` (the CSS loads its fonts relative to itself under 
   `[n]` occurs in the final text; the `done` event carries that filtered list. Every read of a stored
   answer (`GET /conversations/{id}`, `done`, the JSON answer, the feedback `{message}`) marks each
   citation with `can_open` for the reader at that moment (v3.1, §7); the stored JSON never holds it.
+- **Report context in chat (local candidate v7).** A private report-linked conversation keeps its
+  fixed run. An ordinary chat may instead pass `report_run_id` on one question when it is the
+  origin of that report in the same department and the run succeeded with saved text. The model
+  sees a bounded copy of that run as source `[1]`, with its old `[n]` markers removed, followed by
+  the usual department and company document passages; the question and recent chat history still
+  apply. The selected run is not saved on the ordinary conversation, so another tab or the next
+  question without `report_run_id` uses ordinary retrieval. Stored answer citations identify the
+  run by `report_run_id` and are rechecked on every read. If access ends, `can_open=false` and
+  title/excerpt are blank; historical answer text stays, but no new question can use that run.
 - **SSE framing.** `event: <start|sources|token|done|error>\ndata: <json>\n\n`, plus `: ping\n\n` every
   15 s. Headers `Cache-Control: no-store`, `X-Accel-Buffering: no`. Flow: in one tx store the user
   message + a `pending` assistant row (and the auto-title), commit, then stream through a queue + runner
@@ -1101,6 +1120,20 @@ is registered as `font/woff2` (the CSS loads its fonts relative to itself under 
   conversation" (first 60 chars, trimmed at a word boundary).
 
 ## 9. Reports behaviour (S4)
+
+**Report generation on local Ollama (local candidate).** Manual and scheduled Workspace reports share a 2,000-token output budget and a 300-second deadline. When the selected native local Ollama model advertises support for disabling thinking, the report requests direct output (`think: false`). Questions with a report among their current sources request the same mode under the chat deadline. Clearing the selected edition restores ordinary chat behavior. The metadata check and generation run inside the same deadline. This sends the report prompt once and keeps the existing data-handling and content checks. Missing support, unavailable metadata and remote-backed models leave the request at its normal setting. Ordinary chat keeps its model defaults.
+
+**Reports created from chat (local candidate v7).** From an ordinary chat, the report form fixes
+the department to that chat and defaults to a weekly schedule. It sends the optional
+`origin_conversation_id` with the normal report definition; chat text and history are never copied
+into the report, and `instructions` plus any selected documents drive every run. Schedule, delivery
+approval, manual runs and company sharing continue to use the existing report rules. A successful
+run with saved text offers its creator a return to the original chat with that run selected for one
+question.
+Other readers can continue a readable run in their own private report-linked chat instead. The
+origin id is absent from report lists and detail, run lists and exports, and from run detail for
+anyone other than the owner in the report's current department. Deleting the origin chat or moving
+the report removes that return path without removing the report or its runs.
 
 A run retrieves top-10 passages for `instructions`, restricted to `document_ids` ∩ {ready documents of
 the report's department or company-wide} when set (out-of-scope ids are dropped; an empty result
@@ -1234,6 +1267,13 @@ lifespan in the same process on another loop never cancels the first one's.
   disable/enable, reset link), Departments (CRUD + assistant instructions), Organisation (name,
   default language, model policy + live model status + test), Email (SMTP + test), Audit (filters,
   table, CSV export, chain verification), Usage (KPIs + daily chart in SVG).
+- **Chat-origin report flow (local candidate v7).** An ordinary saved chat offers “Schedule a report
+  from this conversation”; the form fixes its department, defaults to weekly, and explains that
+  the private chat history is not copied. The run page returns the owner to that chat with this
+  run selected; the chat validates that the run still belongs to it before enabling the composer.
+  Clearing the selection restores ordinary questions. Other readers use their own report-linked
+  chat. The report citation drawer opens or downloads a still-readable run; after access is
+  revoked, it shows neither its stored title/excerpt nor an open/download action.
 - **Behaviour fixed during the build (v3.1).**
   - *Source drawer.* The drawer behind a citation chip shows the document title, page and the
     exact excerpt, plus „Deschide documentul" (its preview in Documents) and „Descarcă
@@ -1241,7 +1281,7 @@ lifespan in the same process on another loop never cancels the first one's.
     no HTML, headings one level below the drawer's h2) after `pages/shared/excerpt.ts`
     `excerptMarkdown()` has put back the line breaks a table extracted from DOCX/XLSX/CSV lost when
     the excerpt was stored with collapsed whitespace — it adds line breaks only and never changes a
-    word; text that is not a table is left alone. When the citation says `can_open: false` (a
+    word; text that is not a table is left alone. When a document citation says `can_open: false` (a
     report run shared company-wide that cites another department's document, or any answer or run
     whose document was deleted or moved since) it keeps the excerpt, hides both links (they could only answer `404`) and says why in the
     words of its context: in the assistant `source.notOpenableAnswer`, in a run view

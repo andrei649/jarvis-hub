@@ -7,6 +7,16 @@ import { StatusStrip, TurnToolActivity, recallLine, recallLines, toolActivity, t
 import { composerSend, openComposerMenu } from '../home/talk/test-support';
 import recallCases from './recall-line-cases.json';
 
+it('keeps a distinct turn total visible without repeating the saved reply totals', () => {
+  const receipt = { api_calls: 1, input_tokens: 12, output_tokens: 3, cache_read_tokens: null,
+    estimated_cost_usd: 0, cost_basis: 'local_zero' as const, price_verified_at: null };
+  const usage = { ...receipt, usage_basis: 'provider_complete' as const };
+  const { rerender } = render(<StatusStrip receipt={receipt} outcome={{ usage_detail: usage }} />);
+  expect(screen.queryByLabelText('Turn usage')).toBeNull();
+  rerender(<StatusStrip receipt={receipt} outcome={{ usage_detail: { ...usage, input_tokens: 25 } }} />);
+  expect(screen.getByLabelText('Turn usage').textContent).toContain('25 input');
+});
+
 vi.mock('../voice', () => ({ useVoice: () => ({ active: false, toggle: () => {} }) }));
 vi.mock('../mesh', () => ({ NeuralMesh: () => null, isExecutingAgent: () => false }));
 // The loader commits nothing unless a test hands it a hub answer (the recipient picker needs a roster).

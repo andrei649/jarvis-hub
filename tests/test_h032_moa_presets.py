@@ -145,8 +145,23 @@ def test_preset_validation_and_private_store_crud(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_parallel_quorum_speedup_and_streaming():
-    router = _make_router(local_delay=0.08, cloud=True, cloud_delay=0.08)
+async def test_parallel_quorum_speedup_and_streaming(monkeypatch):
+    # Require all three proposals to overlap. Measure one shared interval on the telemetry clock.
+    barrier = asyncio.Barrier(3)
+    now = 0.0
+    generate = FakeBackend.generate
+
+    async def synchronized(self, model, prompt, *args, **kwargs):
+        nonlocal now
+        if "## Candidate Responses" not in prompt:
+            if barrier.n_waiting == 2:
+                now += 1.0
+            await barrier.wait()
+        return await generate(self, model, prompt, *args, **kwargs)
+
+    monkeypatch.setattr(FakeBackend, "generate", synchronized)
+    monkeypatch.setattr("agents.core.llm.moa.time", SimpleNamespace(time=time.time, perf_counter=lambda: now))
+    router = _make_router()
     save_preset(
         validate_preset(
             "fast-trio",
@@ -161,17 +176,13 @@ async def test_parallel_quorum_speedup_and_streaming():
     assert route == "local-moa"
     assert backend.context_window(model_id) == 16384
 
-    t0 = time.perf_counter()
     out = await backend.generate(model_id, "Analyze Nerva latency")
-    wall_s = time.perf_counter() - t0
     assert out == "SYNTH[qwen-deep]: verified (3 candidates)"
-    # 3 x 80ms proposers in parallel + 1 x 80ms aggregator should finish well below sequential (320ms)
-    assert wall_s < 0.28
     tel = backend.last_run_telemetry
     assert tel is not None
     assert tel["ok"] is True
     assert tel["succeeded"] == 3
-    assert tel["parallel_speedup"] >= 1.7
+    assert tel["parallel_speedup"] == 3.0
     assert len(recent_runs()) == 1
 
     # Stream synthesis emits tokens via on_token and pings on_activity

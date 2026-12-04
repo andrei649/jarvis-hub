@@ -97,7 +97,7 @@ const LANE_TIMEOUT_MS = 420_000;
 // network failure, settles the initial read; a later refresh must also finish before axe runs.
 const FRAME_READS = ['/autonomy/mode', '/autonomy/interrupts', '/api/security/audit/verify',
   '/api/admin/network/calls', '/api/dashboard/today?days=1&limit=50',
-  '/autonomy/tasks?status=blocked&limit=200', '/api/security/kill-switch',
+  '/autonomy/tasks?status=blocked&limit=200&include_learning_proposals=true', '/api/security/kill-switch',
   '/autonomy/tasks?status=running', '/api/subagents', '/api/payments', '/autonomy/observer'];
 const HOME_READS = ['/api/health/components', '/api/system/pressure', '/api/skills/proposals',
   '/autonomy/policy'];

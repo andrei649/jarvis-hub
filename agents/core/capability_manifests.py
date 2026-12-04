@@ -776,11 +776,31 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
             "note",
             "reminder",
             "memory_write",
-            "prompt_optimization",
-            "agent_promotion",
             "calendar_event",
         )
     },
+    "prompt_optimization": _action(
+        "prompt_optimization",
+        "Record approval of a private prompt proposal. Saving a version requires a separate manual commit.",
+        supports=("review",),
+        rollback=RollbackContract(
+            mode="cancel",
+            description="Reject the proposal while it is waiting for review.",
+            limitations="Approval leaves the active prompt unchanged. A manual commit records a separate version.",
+        ),
+        implementation="agents.core.autonomy_coordinator:ack_learning_proposal",
+    ),
+    "agent_promotion": _action(
+        "agent_promotion",
+        "Record approval of a promotion proposal. Activate the agent separately in Learning.",
+        supports=("review",),
+        rollback=RollbackContract(
+            mode="cancel",
+            description="Reject the proposal while it is waiting for review.",
+            limitations="Approval records a decision. Activation is a separate action.",
+        ),
+        implementation="agents.core.autonomy_coordinator:ack_learning_proposal",
+    ),
     "restart_service": _action(
         "restart_service",
         "Run a governed RemediationRunner service restart for an allowlisted local service.",

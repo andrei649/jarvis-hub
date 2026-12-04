@@ -249,6 +249,41 @@ def test_manual_receipt_endpoint_is_guarded_and_not_an_execution_path(hub):
     assert telegram.sent == []
 
 
+def test_run_now_idempotency_header_replays_terminal_receipt(hub):
+    import asyncio
+
+    client, orch, telegram = hub
+    job = orch.jobs.create(name="keyed", schedule_text="0 9 * * *",
+                           action={"type": "remind", "message": "once"},
+                           options={"deliver": []})
+    path = f"/api/jobs/{job.id}/run"
+    headers = {**ADMIN, "Idempotency-Key": "lost-http-response"}
+    first = client.post(path, headers=headers, content=b"{}").json()["request"]
+    asyncio.run(orch.jobs.drain_manual())
+    replay = client.post(path, headers=headers, content=b"{}").json()["request"]
+    assert replay["id"] == first["id"]
+    assert replay["run"]["id"] == orch.jobs.store.runs(job.id)[0].id
+    assert len(orch.jobs.store.runs(job.id)) == 1 and telegram.sent == []
+    changed = client.post(path, headers={**ADMIN, "Idempotency-Key": "new-run"}, content=b"{}")
+    assert changed.status_code == 202 and changed.json()["request"]["id"] != first["id"]
+
+
+def test_run_now_idempotency_rejects_bad_key_and_other_job_reuse(hub):
+    client, orch, _telegram = hub
+    a = orch.jobs.create(name="a", schedule_text="0 9 * * *",
+                         action={"type": "remind", "message": "a"}, options={"deliver": []})
+    b = orch.jobs.create(name="b", schedule_text="0 9 * * *",
+                         action={"type": "remind", "message": "b"}, options={"deliver": []})
+    bad = client.post(f"/api/jobs/{a.id}/run", headers={**ADMIN, "Idempotency-Key": "bad key"})
+    assert bad.status_code == 400 and bad.json()["error"] == "invalid_idempotency_key"
+    assert orch.jobs.store.dispatch.outstanding() == []
+    key = {**ADMIN, "Idempotency-Key": "bound-to-a"}
+    assert client.post(f"/api/jobs/{a.id}/run", headers=key).status_code == 202
+    conflict = client.post(f"/api/jobs/{b.id}/run", headers=key)
+    assert conflict.status_code == 409 and conflict.json()["error"] == "idempotency_key_reused"
+    assert len(orch.jobs.store.dispatch.outstanding()) == 1
+
+
 def test_jobs_list_omits_receipts_pruned_after_snapshot(hub, monkeypatch):
     client, orch, telegram = hub
     store = orch.jobs.store

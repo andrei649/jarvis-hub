@@ -5,7 +5,7 @@ import hashlib
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from agents.core import chatgpt_connection as account
@@ -71,7 +71,8 @@ async def finish(request: Request):
     headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'"}
     status = 403
-    text = "ChatGPT sign-in was not completed. Return to Nerva to start again."
+    text = ('This sign-in link has already been used, has expired, or could not be verified. '
+            '<a href="/v2/console/integrations">Return to Nerva to check your ChatGPT connection.</a>')
     state = query.get("state", "")
     cookie = _cookie(state) if 0 < len(state) <= 200 else ""
     binding = request.cookies.get(cookie, "") if cookie else ""
@@ -85,7 +86,10 @@ async def finish(request: Request):
             status = exc.status if isinstance(exc, account.ConnectionError) else exc.status_code
         else:
             await _audit("ChatGPT plan connected", "chatgpt_plan_connected")
-            status, text = 200, "ChatGPT is connected. Return to Nerva to view your available models."
+            # Refresh now reloads the account panel instead of consuming the same one-time code again.
+            response = RedirectResponse("/v2/console/integrations", status_code=303, headers=headers)
+            response.delete_cookie(cookie, path=CALLBACK)
+            return response
     response = HTMLResponse(text, status_code=status, headers=headers)
     if binding:
         response.delete_cookie(cookie, path=CALLBACK)

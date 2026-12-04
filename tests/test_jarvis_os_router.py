@@ -29,6 +29,8 @@ def client():
 @pytest.fixture
 def vault(tmp_path, monkeypatch):
     """A small vault the hub is pointed at, plus a file beside it that must stay out."""
+    monkeypatch.delenv("NERVA_OS_MASK_VAULT_PATH", raising=False)
+    monkeypatch.delenv("JARVIS_OS_MASK_VAULT_PATH", raising=False)
     root = tmp_path / "Vault"
     (root / "02 Proiecte").mkdir(parents=True)
     (root / "02 Proiecte" / "Atelier iPod.md").write_text(
@@ -45,6 +47,41 @@ def vault(tmp_path, monkeypatch):
 
 
 # ── page shell + assets ──────────────────────────────────────────
+
+def test_workshop_reads_the_selected_indexed_note_and_rechecks_visibility(client, vault):
+    note = vault / "02 Proiecte" / "Atelier iPod.md"
+    body = "First line\n" + "ă" * 7100 + "\nLast line"
+    note.write_text(body, encoding="utf-8")
+    nodes = client.get("/api/os/brain").json()["nodes"]
+    node = next(n for n in nodes if n.get("relPath") == "02 Proiecte/Atelier iPod.md")
+    key = node["workshopSourceId"]
+    assert re.fullmatch("[0-9a-f]{64}", key)
+    assert all("workshopSourceId" not in n for n in nodes if not n.get("relPath", "").endswith(".md"))
+    params = {"workshopId": key}
+    url = "/api/os/brain/note"
+    jarvis_os._engine().invalidate_brain_cache()
+    response = client.get(url, params=params)
+    assert response.status_code == 200
+    assert response.json()["body"].strip() == body
+    assert response.json()["relPath"] == node["relPath"]
+    assert client.get(url, params={**params, "relPath": node["relPath"]}).status_code == 400
+    assert client.get(url, params={"workshopId": "0" * 64}).status_code == 404
+    note.write_text("---\nprivacy: private\n---\nHidden", encoding="utf-8")
+    refused = client.get(url, params=params)
+    assert refused.status_code == 404 and "Hidden" not in refused.text
+
+
+def test_workshop_selection_cannot_follow_same_path_into_another_vault(client, vault, tmp_path, monkeypatch):
+    node = next(n for n in client.get("/api/os/brain").json()["nodes"]
+                if n.get("relPath") == "00 Acasa/Acasa.md")
+    other = tmp_path / "Second" / vault.name
+    path = other / node["relPath"]
+    path.parent.mkdir(parents=True)
+    path.write_text("Different note", encoding="utf-8")
+    monkeypatch.setenv(jarvis_os.VAULT_ENV, str(other))
+    result = client.get("/api/os/brain/note", params={"workshopId": node["workshopSourceId"]})
+    assert result.status_code == 404 and "Different note" not in result.text
+
 
 def test_os_redirects_to_the_trailing_slash(client):
     response = client.get("/os", follow_redirects=False)
@@ -97,6 +134,28 @@ def test_status_names_the_hub_and_this_checkout(client, vault):
     assert body["ok"] is True and body["backend"] == "hub"
     assert body["vaultAvailable"] is True and Path(body["vaultPath"]) == vault
     assert Path(body["nervaPath"]) == repo_root
+
+
+def test_galaxy_counts_only_filtered_markdown_inside_scope_and_refreshes(client, vault, monkeypatch):
+    monkeypatch.setenv("NERVA_OS_VAULT_INCLUDE", "00 Acasa")
+    monkeypatch.setenv("NERVA_OS_REPOSITORY_DOCS", "0")
+    monkeypatch.setenv("NERVA_OS_INDEX_DB", str(vault.parent / "galaxy.sqlite"))
+    note = vault / "00 Acasa" / "hidden.md"
+    note.write_text("---\nprivacy: private\n---\nPrivate body", encoding="utf-8")
+    status = client.get("/api/os/status").json()
+    assert (status["indexedNotes"], status["filteredNotes"]) == (1, 1)
+    assert status["filterReasons"] == {"privacy": 1}
+    assert "hidden.md" not in str(status)
+    graph = client.get("/api/os/brain").json()
+    assert graph["indexStatus"]["filteredNotes"] == 1
+    assert graph["indexStatus"]["filterReasons"] == {"privacy": 1}
+    assert "Private body" not in str(graph)
+    note.write_text("# Now visible", encoding="utf-8")
+    updated = client.get("/api/os/status").json()
+    assert updated["lastIndexedAt"] != status["lastIndexedAt"]
+    assert (updated["indexedNotes"], updated["filteredNotes"]) == (2, 0)
+    assert updated["filterReasons"] == {}
+    assert any(n["relPath"] == "00 Acasa/hidden.md" for n in client.get("/api/os/brain").json()["nodes"])
 
 
 def test_brain_without_a_vault_answers_demo_mode(client, tmp_path, monkeypatch):

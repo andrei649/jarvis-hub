@@ -3,11 +3,13 @@ import { apiFetchOnce } from './api/client';
 import { onOwnerSession } from './api/owner-session';
 import { appUrl } from './base-path';
 import { historyOwnerKey } from './chat-history-search';
+import { MAX_PROCEDURE_FILE_BYTES, parseProcedureTransfer, procedureLine, procedureTransferText, type ProcedureTransfer } from './procedure-transfer';
+import { TeachProcedureDialog } from './teach-procedure-dialog';
 import './composer-skills.css';
 
 type Shortcut = { kind: 'skill'; name: string; command: string; description: string; editable_procedure?: boolean };
 type Catalog = { skills: Shortcut[]; refine: boolean; truncated: boolean; unavailable: boolean };
-type Revision = { skill: string; command: string; steps: string[]; original: string[]; base_hash: string; proposal_id?: string };
+type Revision = { skill: string; command: string; description: string; steps: string[]; original: string[]; base_hash: string; proposal_id?: string };
 const SAFE_SKILL = /^\/[a-z][a-z0-9_-]{0,63}$/;
 const skillSlug = (name: string) => name.trim().toLowerCase().replace(/[\s_]+/g, '-')
   .replace(/[^a-z0-9-]/g, '').replace(/-{2,}/g, '-').replace(/^-|-$/g, '');
@@ -48,18 +50,24 @@ export function ComposerSkills({ agent, draft, lang, onInsert }: {
   const [error, setError] = useState(false);
   const [notice, setNotice] = useState('');
   const [query, setQuery] = useState('');
-  const [panelLeft, setPanelLeft] = useState(0);
   const [revision, setRevision] = useState<Revision | null>(null);
   const [revisionError, setRevisionError] = useState('');
   const [revisionBusy, setRevisionBusy] = useState(false);
+  const [imported, setImported] = useState<{ file: ProcedureTransfer; message: { text: string }; id: number; destination: string; owner: string } | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [transferError, setTransferError] = useState('');
+  const [replacement, setReplacement] = useState<ProcedureTransfer | null>(null);
   const [ownerKey, setOwnerKey] = useState(historyOwnerKey);
   const revisionRequest = useRef<AbortController | null>(null);
+  const fileGeneration = useRef(0);
+  const importInput = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const ro = lang === 'ro';
   const title = ro ? 'Abilități' : 'Skills';
   const searchLabel = ro ? 'Caută o abilitate' : 'Search skills';
   const matches = catalog?.skills.filter(skill => searchText(skill.name + ' ' + skill.description).includes(searchText(query)));
+  const exportable = revision && procedureLine(revision.description, 300) && procedureLine(revision.skill, 128);
 
   useEffect(() => {
     const check = () => setOwnerKey(historyOwnerKey());
@@ -71,14 +79,17 @@ export function ComposerSkills({ agent, draft, lang, onInsert }: {
 
   useEffect(() => {
     revisionRequest.current?.abort();
+    fileGeneration.current++;
     setRevision(null); setRevisionError(''); setRevisionBusy(false);
+    setImported(null); setImportOpen(false); setTransferError(''); setReplacement(null);
     setOpen(false); setCatalog(null);
   }, [agent, ownerKey]);
-  useEffect(() => () => revisionRequest.current?.abort(), []);
+  useEffect(() => () => { revisionRequest.current?.abort(); fileGeneration.current++; }, []);
 
   async function edit(skill: Shortcut) {
     if (ownerKey !== historyOwnerKey()) { setOwnerKey(historyOwnerKey()); return; }
     revisionRequest.current?.abort();
+    fileGeneration.current++; setReplacement(null); setTransferError('');
     const request = new AbortController();
     revisionRequest.current = request;
     setRevision(null); setRevisionError(''); setRevisionBusy(true);
@@ -89,22 +100,64 @@ export function ComposerSkills({ agent, draft, lang, onInsert }: {
       const body = await response.json();
       if (typeof body?.skill !== 'string' || skillSlug(body.skill) !== skill.name
           || !Array.isArray(body.steps) || !body.steps.length || body.steps.length > 20
-          || !body.steps.every((step: unknown) => typeof step === 'string' && !!step.trim() && Array.from(step).length <= 300 && !/[\r\n]/.test(step))
-          || typeof body.base_hash !== 'string' || !/^[a-f0-9]{64}$/.test(body.base_hash)) throw new Error('invalid revision');
+          || !body.steps.every((step: unknown) => procedureLine(step, 300))
+          || typeof body.base_hash !== 'string' || !/^[a-f0-9]{64}$/.test(body.base_hash)
+          || (body.description !== undefined && typeof body.description !== 'string')) throw new Error('invalid revision');
       if (!request.signal.aborted && ownerKey === historyOwnerKey())
-        setRevision({ skill: body.skill, command: skill.name, steps: body.steps, original: body.steps.slice(), base_hash: body.base_hash });
+        setRevision({ skill: body.skill, command: skill.name, description: typeof body.description === 'string' ? body.description : '',
+          steps: body.steps, original: body.steps.slice(), base_hash: body.base_hash });
     } catch {
       if (!request.signal.aborted) setRevisionError(ro ? 'Pașii nu s-au încărcat. Reîncearcă.' : 'Steps could not be loaded. Try again.');
     } finally { if (!request.signal.aborted) setRevisionBusy(false); }
   }
 
+  async function readFile(file: File | undefined, mode: 'import' | 'replace') {
+    if (!file) return;
+    const generation = ++fileGeneration.current;
+    setTransferError(''); setReplacement(null);
+    try {
+      if (file.size > MAX_PROCEDURE_FILE_BYTES) throw new Error('large file');
+      const saved = parseProcedureTransfer(new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()));
+      if (generation !== fileGeneration.current || ownerKey !== historyOwnerKey()) return;
+      if (mode === 'replace') {
+        if (!revision || saved.agent !== agent || skillSlug(saved.original_skill) !== revision.command)
+          throw new Error('wrong procedure');
+        if (revisionBusy || revision.proposal_id) return;
+        // The draft may have changed while the file was being read.
+        setReplacement(saved);
+      } else {
+        setImported({ file: saved, message: { text: saved.steps.join('\n') }, id: generation,
+          destination: agent, owner: ownerKey });
+        setImportOpen(true);
+      }
+    } catch {
+      if (generation === fileGeneration.current && ownerKey === historyOwnerKey()) setTransferError(mode === 'replace'
+        ? (ro ? 'Fișierul nu este o versiune salvată a acestei proceduri și a acestui agent.' : 'This is not a saved version of this procedure for this agent.')
+        : (ro ? 'Fișier de procedură invalid. Alege un export JSON aprobat.' : 'Invalid procedure file. Choose an approved JSON export.'));
+    }
+  }
+
+  function downloadApproved() {
+    if (!revision || !exportable || ownerKey !== historyOwnerKey()) return;
+    const file: ProcedureTransfer = { version: 1, agent, description: revision.description,
+      steps: revision.original, original_skill: revision.skill, base_hash: revision.base_hash };
+    try {
+      const url = URL.createObjectURL(new Blob([procedureTransferText(file)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url; link.download = `${revision.command}.procedure.json`; link.click();
+      const revoke = URL.revokeObjectURL.bind(URL);
+      setTimeout(() => revoke(url), 0);
+    } catch { setTransferError(ro ? 'Descărcarea nu a reușit.' : 'Download failed.'); }
+  }
+
   async function propose() {
     if (!revision || revisionBusy || ownerKey !== historyOwnerKey()) { setOwnerKey(historyOwnerKey()); return; }
-    if (!revision.steps.length || revision.steps.some(step => !step.trim() || Array.from(step).length > 300 || /[\r\n]/.test(step))
+    if (!revision.steps.length || revision.steps.some(step => !procedureLine(step, 300))
         || revision.steps.every((step, i) => step === revision.original[i])
         && revision.steps.length === revision.original.length) return;
     const request = new AbortController();
     revisionRequest.current = request;
+    fileGeneration.current++; setReplacement(null);
     setRevisionBusy(true); setRevisionError('');
     try {
       const response = await apiFetchOnce('/api/skills/procedures/revision', { method: 'POST', admin: true,
@@ -128,19 +181,6 @@ export function ComposerSkills({ agent, draft, lang, onInsert }: {
           : 'Proposal was not confirmed. Check Console before retrying.'));
     } finally { if (!request.signal.aborted) setRevisionBusy(false); }
   }
-
-  function placePanel() {
-    const box = trigger.current?.getBoundingClientRect();
-    if (!box) return;
-    const width = Math.min(360, window.innerWidth - 24);
-    setPanelLeft(Math.max(12, Math.min(box.left, window.innerWidth - width - 12)) - box.left);
-  }
-
-  useEffect(() => {
-    if (!open) return;
-    window.addEventListener('resize', placePanel);
-    return () => window.removeEventListener('resize', placePanel);
-  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -173,14 +213,23 @@ export function ComposerSkills({ agent, draft, lang, onInsert }: {
 
   return <div className="composer-skills">
     <button ref={trigger} type="button" className="vault-trigger" aria-expanded={open} aria-controls={panelId}
-      onClick={() => { if (!open) placePanel(); setOpen(value => !value); setNotice(''); setQuery(''); }}>{title}</button>
-    {open && <section id={panelId} className="composer-skills-panel" style={{ left: panelLeft }} aria-label={ro ? 'Abilități disponibile în chat' : 'Available chat skills'}
+      onClick={() => { setOpen(value => !value); setNotice(''); setQuery(''); }}>{title}</button>
+    {open && <section id={panelId} className="composer-skills-panel" aria-label={ro ? 'Abilități disponibile în chat' : 'Available chat skills'}
       onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } }}>
       <div className="composer-skills-head"><strong>{title} · {agent}</strong>
         <button type="button" className="tool-btn" onClick={close} aria-label={ro ? 'Închide abilitățile' : 'Close skills'}>{ro ? 'Închide' : 'Close'}</button>
       </div>
       {loading && <p role="status">{ro ? 'Se încarcă abilitățile…' : 'Loading available skills…'}</p>}
       {error && <p role="status">{ro ? 'Abilitățile nu s-au încărcat. Verifică conexiunea și reîncearcă.' : 'Skills are unavailable. Check your connection and try again.'}</p>}
+      <div className="composer-skills-transfer">
+        <label className="tool-btn">{ro ? 'Importă fișier de procedură' : 'Import procedure file'}
+          <input ref={importInput} type="file" accept=".json,application/json" aria-label={ro ? 'Importă fișier de procedură' : 'Import procedure file'}
+            onChange={event => { void readFile(event.target.files?.[0], 'import'); event.target.value = ''; }} />
+        </label>
+        {imported && !importOpen && <button type="button" className="tool-btn" onClick={() => setImportOpen(true)}>
+          {ro ? 'Continuă copia importată' : 'Continue imported copy'}</button>}
+      </div>
+      {transferError && <p role="alert">{transferError}</p>}
       {catalog && <>
         {catalog.skills.length > 1 && <input type="search" className="composer-skills-search" value={query}
           aria-label={searchLabel} placeholder={searchLabel} onChange={event => setQuery(event.target.value)} />}
@@ -205,6 +254,24 @@ export function ComposerSkills({ agent, draft, lang, onInsert }: {
           <p>{ro ? 'Trimite o propunere pentru aprobare. Procedura rămâne neschimbată până la decizie.'
             : 'Submit a proposal for review. The procedure stays unchanged until a decision.'}</p>
           <p>{ro ? 'Fiecare pas: un rând, maximum 300 de caractere.' : 'Each step: one line, up to 300 characters.'}</p>
+          <div className="composer-skills-transfer">
+            <button type="button" className="tool-btn" disabled={!exportable} onClick={downloadApproved}>
+              {ro ? 'Descarcă versiunea aprobată' : 'Download approved version'}</button>
+            <label className="tool-btn">{ro ? 'Încarcă pași salvați' : 'Load saved steps'}
+              <input type="file" accept=".json,application/json" aria-label={ro ? 'Încarcă pași salvați' : 'Load saved steps'}
+                disabled={revisionBusy || !!revision.proposal_id}
+                onChange={event => { void readFile(event.target.files?.[0], 'replace'); event.target.value = ''; }} />
+            </label>
+          </div>
+          <p>{ro ? 'Editările nesalvate nu sunt incluse în descărcare.' : 'Unsaved edits are not included in the download.'}</p>
+          {!exportable && <p role="status">{ro ? 'Această versiune nu are datele necesare exportului.' : 'This version lacks the data required for export.'}</p>}
+          {replacement && <div role="alert">
+            <p>{ro ? 'Înlocuiești ciorna cu acești pași din fișier? Vei pierde editările nesalvate.' : 'Replace the draft with these steps from the file? Any unsaved edits will be lost.'}</p>
+            <ol>{replacement.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
+            <button type="button" className="tool-btn" onClick={() => { setRevision(current => current ? { ...current, steps: replacement.steps.slice() } : null); setReplacement(null); }}>
+              {ro ? 'Înlocuiește ciorna cu pașii salvați' : 'Replace draft with saved steps'}</button>
+            <button type="button" className="tool-btn" onClick={() => setReplacement(null)}>{ro ? 'Păstrează editările' : 'Keep edits'}</button>
+          </div>}
           {revision.steps.map((step, i) => <div key={i} className="composer-skills-step">
             <label htmlFor={`${panelId}-step-${i}`}>{ro ? `Pasul ${i + 1}` : `Step ${i + 1}`}</label>
             <textarea id={`${panelId}-step-${i}`} value={step} rows={2} wrap="soft" disabled={!!revision.proposal_id || revisionBusy}
@@ -220,7 +287,7 @@ export function ComposerSkills({ agent, draft, lang, onInsert }: {
               onClick={() => setRevision(current => current ? { ...current, steps: [...current.steps, ''] } : null)}>
               {ro ? 'Adaugă pas' : 'Add step'}</button>
             <button type="button" className="tool-btn" disabled={revisionBusy || !revision.steps.length
-              || revision.steps.some(step => !step.trim() || Array.from(step).length > 300 || /[\r\n]/.test(step))
+              || revision.steps.some(step => !procedureLine(step, 300))
               || (revision.steps.length === revision.original.length && revision.steps.every((step, i) => step === revision.original[i]))}
               onClick={propose}>{ro ? 'Propune pașii revizuiți' : 'Propose revised steps'}</button>
           </div>}
@@ -237,5 +304,10 @@ export function ComposerSkills({ agent, draft, lang, onInsert }: {
       <a href={appUrl('/v2/console/pending-skills')}>{ro ? 'Verifică abilitățile propuse în Consolă' : 'Review pending skills in Console'}</a>
       {notice && <p role="status">{notice}</p>}
     </section>}
+    {imported && importOpen && imported.destination === agent && imported.owner === ownerKey && ownerKey === historyOwnerKey()
+      && <TeachProcedureDialog key={imported.id} message={imported.message} agent={agent}
+      lang={lang} opener={trigger.current!} initialDescription={imported.file.description}
+      importedFrom={{ agent: imported.file.agent, skill: imported.file.original_skill }}
+      onClose={finished => { setImportOpen(false); if (finished) setImported(null); }} />}
   </div>;
 }

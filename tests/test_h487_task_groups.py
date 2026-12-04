@@ -211,6 +211,33 @@ def test_second_connection_accept_vs_group_reject_has_one_transaction_winner(q):
         other.close()
 
 
+async def test_decision_feed_includes_only_pending_learning_proposals_on_request(q, monkeypatch):
+    worker = AutonomyWorker(q)
+    monkeypatch.setattr(autonomy, 'get_orch', lambda: SimpleNamespace(autonomy=worker, autonomy_queue=q))
+    app = FastAPI()
+    app.include_router(autonomy.router)
+    app.dependency_overrides[autonomy.admin_guard] = lambda: None
+    blocked = await submit(worker)
+    prompt = q.enqueue('ana', 'prompt_optimization', 'Review prompt', {}, origin='generated')
+    promotion = q.enqueue('ben', 'agent_promotion', 'Review promotion', {}, origin='manual')
+    q.enqueue('ana', 'review', 'Ordinary proposal', {})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        url = '/autonomy/tasks?status=blocked'
+        strict = (await client.get(url)).json()
+        assert [t['id'] for t in strict['tasks']] == [blocked.id]
+        inbox = url + '&include_learning_proposals=true'
+        cards = (await client.get(inbox)).json()['tasks']
+        assert [(t['id'], t['status']) for t in cards] == [
+            (promotion, 'proposed'), (prompt, 'proposed'), (blocked.id, 'blocked'),
+        ]
+        filtered = (await client.get(inbox + '&origin=generated&limit=1')).json()['tasks']
+        assert [t['id'] for t in filtered] == [prompt]
+        decision = await client.post(f'/autonomy/tasks/{prompt}/decision', json={'action': 'accept'})
+        assert decision.status_code == 200 and q.get(prompt).status == 'approved'
+        remaining = (await client.get(inbox)).json()['tasks']
+        assert [t['id'] for t in remaining] == [promotion, blocked.id]
+
+
 async def test_actual_admin_task_route_produces_groups_and_rejects_exact_members(q, monkeypatch):
     worker = AutonomyWorker(q)
     monkeypatch.setattr(autonomy, 'get_orch', lambda: SimpleNamespace(autonomy=worker, autonomy_queue=q))

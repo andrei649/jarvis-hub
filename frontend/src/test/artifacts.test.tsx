@@ -9,6 +9,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ArtifactsPanel, SaveArtifactButton, MARKDOWN_LIMIT } from '../artifacts';
+import { clearWorkshopImport, readWorkshopImport } from '../workshop-import';
 import { Conversation } from '../cockpit';
 import { V2 } from '../data';
 
@@ -57,6 +58,20 @@ function mockCanvas(elements) {
 afterEach(() => { delete global.fetch; });
 
 describe('ArtifactsPanel — governed Canvas rendering', () => {
+  it('carries the selected table into the Workshop without sending it or modifying its source', async () => {
+    const fetcher = mockCanvas([ELS[0], ELS[5]]);
+    render(<ArtifactsPanel lang="en" />);
+    const table = (await screen.findByText('ship artifacts')).closest('.art-card');
+    fireEvent.click(Array.from(table.querySelectorAll('button')).find(b => b.textContent === 'Open in Workshop'));
+    const pending = readWorkshopImport();
+    expect(pending).toMatchObject({ title: 'Sprint', kind: 'data' });
+    expect(JSON.parse(pending.content)).toEqual([{ task: 'ship artifacts', owner: 'claude' }]);
+    expect(fetcher.mock.calls.every(([, options]) => !options?.method || options.method === 'GET')).toBe(true);
+    clearWorkshopImport('different');
+    expect(readWorkshopImport()).toBe(pending);
+    clearWorkshopImport(pending.id);
+    expect(readWorkshopImport()).toBeNull();
+  });
   it('fetches /api/canvas and renders every existing canvas type with agent + time', async () => {
     mockCanvas(ELS);
     const { container } = render(<ArtifactsPanel refreshKey={0} lang="en" />);

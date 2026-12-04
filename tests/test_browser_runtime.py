@@ -198,6 +198,42 @@ async def test_runtime_retains_uncertain_driver_and_blocks_next_proposal(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_close_and_reaper_remove_the_same_record_once(tmp_path, monkeypatch):
+    import threading
+
+    from agents.core.browser_runtime import BrowserRuntime
+
+    monkeypatch.setenv('JARVIS_HOME', str(tmp_path))
+    runtime = BrowserRuntime(queue=None, approved_task=None, authorizer=None, enqueue=None,
+                             execution_check=None)
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+    removed = []
+
+    class Driver:
+        async def close(self):
+            pass
+
+    def remove(sid):
+        removed.append(sid)
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+
+    monkeypatch.setattr(runtime.journal, 'remove', remove)
+    closing = asyncio.create_task(runtime._close_driver(Driver(), 'record'))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        # Let the reaper start while the first removal is still in flight.
+        loop.call_soon(release.set)
+        assert await runtime.reap_uncertain()
+    finally:
+        release.set()
+        closed = await closing
+    assert closed
+    assert removed == ['record']
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('cancels', [1, 2])
 async def test_hanging_close_retains_owner_across_cancellation_and_bounded_reaper(
     tmp_path, monkeypatch, cancels,

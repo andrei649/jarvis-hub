@@ -21,6 +21,7 @@ from __future__ import annotations
 import pytest
 
 from agents.core.desktop_drivers.base import (
+    MAX_ELEMENTS,
     MAX_SCROLL_NOTCHES,
     MUTATE_ACTIONS,
     OBSERVE_ACTIONS,
@@ -293,6 +294,38 @@ async def test_focusing_a_disabled_element_is_refused_like_any_mutation():
 async def test_focusing_re_snapshots_and_matches_by_exact_name():
     result = await _Driver().perform("focus", {"name": "Titl"})
     assert result["reason"] == "element_not_found"
+
+
+@pytest.mark.parametrize("action,args", [
+    ("click", {}), ("type", {"text": "Ready"}), ("focus", {}),
+    ("scroll", {"direction": "down"}),
+])
+async def test_duplicate_exact_names_refuse_every_named_mutation(action, args):
+    class Duplicate(_Driver):
+        def _elements(self):
+            return [
+                ({"name": "Save", "role": "button"}, "first"),
+                ({"name": " save ", "role": "button"}, "second"),
+            ]
+
+    driver = Duplicate()
+    assert await driver.perform(action, {"name": "Save", **args}) == {
+        "ok": False, "reason": "element_ambiguous", "action": action,
+    }
+    assert driver.clicked == driver.typed == driver.focused == driver.scrolled == []
+
+
+async def test_named_mutation_refuses_truncated_accessibility_tree():
+    class Truncated(_Driver):
+        def _elements(self):
+            return [({"name": "Save"}, "first")] + [
+                ({"name": f"Other {index}"}, index) for index in range(MAX_ELEMENTS)
+            ]
+
+    driver = Truncated()
+    result = await driver.perform("click", {"name": "Save"})
+    assert result["reason"] == "element_list_truncated"
+    assert driver.clicked == []
 
 
 # ── an adapter written before the vocabulary grew ────────────────────────────

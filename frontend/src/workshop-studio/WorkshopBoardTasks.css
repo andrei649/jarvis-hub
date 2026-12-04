@@ -1,0 +1,6 @@
+.n-ws-tasks { margin: 18px 0; padding: 16px; border: 1px solid var(--n-border, #777); border-radius: 10px; }
+.n-ws-tasks__form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.n-ws-tasks__form label { display: grid; flex: 1 1 220px; gap: 5px; }
+.n-ws-tasks__list { display: grid; gap: 12px; padding-left: 22px; }
+.n-ws-tasks__list > li { padding: 12px; border: 1px solid var(--n-border, #777); border-radius: 8px; overflow-wrap: anywhere; }
+.n-ws-tasks pre { max-height: 340px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

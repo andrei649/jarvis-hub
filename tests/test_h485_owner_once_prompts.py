@@ -90,6 +90,27 @@ async def test_delivered_exact_owner_callback_returns_one_private_claim(queue):
         assert acks[0]['text'] == 'OK: once'
 
 
+async def test_same_loop_confirms_handoff_before_approved_request_resumes(queue):
+    async with _runtime(queue) as (prompts, _channel, task_id, digest, sent, cards, _acks, _auth):
+        resumed = []
+
+        async def consume():
+            claim = await prompts.request(task_id, digest, check=lambda: True)
+            resumed.append(claim)
+            return claim
+
+        pending = asyncio.create_task(consume())
+        await asyncio.wait_for(sent.wait(), 1)
+        cb = _callback(cards)
+        assert await prompts.callback(cb['data'].split(':')[1], 'once', chat_id=99,
+                                      user_id=99, message_id=17) == 'accepted'
+        assert resumed == [], 'callback must confirm the handoff before the request can run'
+        claim = await asyncio.wait_for(pending, 1)
+        assert resumed == [claim]
+        assert queue.verify_owner_once_terminal_approval(task_id, check=lambda _receipt: True)
+        prompts.release_claim(claim)
+
+
 @pytest.mark.parametrize('field,value', [('message_id', 18), ('user_id', 98)])
 async def test_wrong_owner_or_delivery_cannot_consume_prompt(queue, field, value):
     async with _runtime(queue) as (prompts, channel, task_id, digest, sent, cards, _acks, _auth):
@@ -245,6 +266,39 @@ async def test_reply_refuses_a_stopped_request_loop_while_source_loop_stays_live
             await asyncio.to_thread(thread.join, 1)
             loop.close()
         assert queue.get(task_id).status == 'rejected'
+
+
+async def test_reply_handoff_to_live_request_loop_acknowledges_committed_claim(queue):
+    async with _runtime(queue) as (prompts, channel, task_id, digest, sent, cards, acks, _auth):
+        loop = asyncio.new_event_loop()
+        thread = threading.Thread(target=loop.run_forever)
+        thread.start()
+        pending = asyncio.run_coroutine_threadsafe(
+            prompts.request(task_id, digest, check=lambda: True), loop,
+        )
+        try:
+            await asyncio.wait_for(sent.wait(), 2)
+            cb = _callback(cards)
+            deadline = asyncio.get_running_loop().time() + 2
+            while not channel.owner_once_pending(cb) and not pending.done():
+                assert asyncio.get_running_loop().time() < deadline
+                await asyncio.sleep(0.01)
+            assert channel.owner_once_pending(cb)
+            await channel._handle_update({'callback_query': cb})
+            claim = await asyncio.wait_for(asyncio.wrap_future(pending), 2)
+            await asyncio.gather(*tuple(channel._owner_once_fast.values()))
+            assert claim.task_id == task_id
+            assert queue.verify_owner_once_terminal_approval(task_id, check=lambda _receipt: True)
+            assert acks[0]['text'] == 'OK: once'
+            prompts.release_claim(claim)
+        finally:
+            if not pending.done():
+                pending.cancel()
+                await asyncio.gather(asyncio.wrap_future(pending), return_exceptions=True)
+            loop.call_soon_threadsafe(loop.stop)
+            await asyncio.to_thread(thread.join, 1)
+            assert not thread.is_alive()
+            loop.close()
 
 
 async def test_failed_waiter_delivery_revokes_accepted_grant_without_success_ack(queue, monkeypatch):

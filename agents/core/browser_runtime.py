@@ -412,6 +412,8 @@ class BrowserRuntime:
                         generation = 0
                     elif session is None or not session.current() or session.lock.locked():
                         raise BrowserPlanRefused('browser_session_unavailable')
+                    elif session.paused and request.mode != 'close':
+                        raise BrowserPlanRefused('browser_session_paused')
                     else:
                         generation = session.generation
                     spec = self.registration() if callable(self.registration) else None
@@ -436,6 +438,8 @@ class BrowserRuntime:
                 session = self.sessions.get(request.session_id) if request.session_id else None
                 generation = 0 if request.mode == 'start' else (
                     session.generation if session is not None and session.current() else None)
+                if session is not None and session.paused and request.mode != 'close':
+                    raise BrowserPlanRefused('browser_session_paused')
                 if (type(binding) is not dict or set(binding) != {
                         'nonce', 'head', 'plan_sha256', 'registration_key',
                         'registration_epoch', 'session_generation'}
@@ -766,8 +770,11 @@ class BrowserRuntime:
         try:
             settled = await self._await_close(driver, self._start_close(driver))
             if settled and sid is not None:
-                await asyncio.to_thread(self.journal.remove, sid)
-                self._uncertain_sessions.pop(driver, None)
+                # The reaper can finish the same removal while the driver closes.
+                async with self._cleanup_lock:
+                    if self._uncertain_sessions.get(driver) == sid:
+                        await asyncio.to_thread(self.journal.remove, sid)
+                        self._uncertain_sessions.pop(driver)
             return settled
         except (OSError, ValueError):
             return False
@@ -807,6 +814,20 @@ class BrowserRuntime:
         except Exception:
             self._journal_uncertain = True
             return False
+
+    def owner_handoff(self, sid, *, paused, expected_generation):
+        """Transfer control between approved steps. Previously signed steps stay invalid after release."""
+        session = self.sessions.get(sid)
+        if session is None or not session.current():
+            raise BrowserPlanRefused('browser_session_unavailable')
+        if not session.idle():
+            raise BrowserPlanRefused('browser_session_busy')
+        if expected_generation != session.generation:
+            raise BrowserPlanRefused('browser_session_changed')
+        if session.paused != paused:
+            session.paused = paused
+            session.invalidate()
+        return {'paused': session.paused, 'generation': session.generation}
 
     async def close_owner_session(self, sid):
         """Authenticated owner close needs no actuator approval and never opens Chrome."""
@@ -958,6 +979,8 @@ class BrowserRuntime:
                     self._bind_journal(driver, sid)
             else:
                 session = self.sessions.get(request.session_id)
+                if session is not None and session.paused and request.mode != 'close':
+                    raise BrowserPlanRefused('browser_session_paused')
                 if (session is None or not session.current() or session.agent != task.agent
                         or session.owner != task.decided_by or session.head != self._head()
                         or args['_binding']['session_generation'] != session.generation):

@@ -12,7 +12,9 @@ SYSTEM = {
     "robot": (
         "Convert the user's robot appearance request into one JSON object only. "
         "Allowed keys: housingColor (\"silver\" or #RRGGBB), ringColor (#RRGGBB), "
-        "shellColor (#RRGGBB). Use only requested changes. No prose, markdown, "
+        "shellColor (#RRGGBB). The main outer body or casing (carcasa robotului) is shellColor. "
+        "housingColor controls only the front reactor housing. ringColor controls the light ring. "
+        "Use only requested changes. No prose, markdown, "
         "tools, files, or commands. Return {} if the request cannot be represented."
     ),
     "house": (
@@ -40,7 +42,7 @@ class InvalidEdit(ValueError):
 
 async def propose(router, view: str, instruction: str) -> dict:
     answer = await run_oneshot(router, instruction, system=SYSTEM[view], purpose="workshop_edit",
-                               max_tokens=256, temperature=0, private_direct=True)
+                               max_tokens=256, temperature=0, private_direct=True, recover_reasoning=True)
     if not isinstance(answer, str) or len(answer) > 4096:
         raise InvalidEdit("invalid workshop edit")
     raw = answer.strip()

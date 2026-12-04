@@ -149,7 +149,7 @@ describe('App under the Ledger frame', () => {
     // the composer is the conversation register's, on Home
     expect(document.querySelector('#n-talk [data-register="talk"] [data-composer]')).not.toBeNull();
     // the docket asks its feed and, while it does not answer, claims nothing
-    await waitFor(() => expect(fetched()).toContain('/autonomy/tasks?status=blocked&limit=200'));
+    await waitFor(() => expect(fetched()).toContain('/autonomy/tasks?status=blocked&limit=200&include_learning_proposals=true'));
     await waitFor(() => expect(document.querySelector('[data-register="docket"] [data-docket-state]')?.getAttribute('data-docket-state')).toBe('unknown'));
     expect(document.title).toBe('Today · Nerva');
   });
@@ -219,7 +219,7 @@ describe('App under the Ledger frame', () => {
     // one request per poll for every reader of the feed (masthead, contents, docket, day, record)
     const asked = calls.filter((c) => c.path.includes('/autonomy/tasks?status=blocked'));
     expect(asked.length).toBeGreaterThan(0);
-    expect(new Set(asked.map((c) => c.path))).toEqual(new Set(['/autonomy/tasks?status=blocked&limit=200']));
+    expect(new Set(asked.map((c) => c.path))).toEqual(new Set(['/autonomy/tasks?status=blocked&limit=200&include_learning_proposals=true']));
   });
 
   it('commits the loader into the hub snapshot the running head reads', async () => {

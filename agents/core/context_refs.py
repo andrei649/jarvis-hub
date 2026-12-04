@@ -73,6 +73,8 @@ class Expansion:
     history_destination: str | None = None
     board_sources: list[dict] | None = None
     board_sources_recorded: bool = False
+    workshop_source: dict | None = None
+    workshop_source_recorded: bool = False
 
     @property
     def any_attached(self) -> bool:
@@ -405,7 +407,8 @@ def pending_history_source(session_id: str, message: str) -> Expansion | None:
     """Return the source scope that the destination may acknowledge after appending."""
     expansion = _ATTACHED.get()
     if (not session_id or expansion is None
-            or (expansion.history_source is None and expansion.board_sources is None)
+            or (expansion.history_source is None and expansion.board_sources is None
+                and expansion.workshop_source is None)
             or expansion.history_destination != session_id):
         return None
     from .session_titles import own_words

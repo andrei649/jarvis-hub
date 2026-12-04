@@ -77,6 +77,11 @@ class CheckpointManager:
         " OR COALESCE(ended_at, started_at) > (SELECT MAX(c.created_at) FROM session_continuations"
         " AS c WHERE c.parent_id = sessions.id))"
     )
+    _HISTORY_SQL = (
+        "(COALESCE(turn_count, 0) > 0 OR "
+        "COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.startup_placeholder') END, 0) != 1 OR "
+        "COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.title') END, '') != '')"
+    )
     _IS_EXPIRED_SQL = (
         "SELECT 1 FROM sessions WHERE id = ? AND (CASE WHEN json_valid(metadata) THEN "
         "json_extract(metadata, '$.archived_at') END) IS NOT NULL AND (CASE WHEN json_valid(metadata) "
@@ -457,6 +462,19 @@ class CheckpointManager:
         except Exception as e:
             logger.warning(f"Failed to set session title: {e}")
             return False
+
+    def set_import_title_locked(self, session_id: str, meta: dict, title: str) -> None:
+        """Name a new imported row inside its receipt transaction. Never rename an existing chat."""
+        from .session_titles import MAX_HUMAN_TITLE_CHARS, sync_title_keys, with_suffix
+
+        sync_title_keys(self._conn)
+        candidate = title
+        number = 1
+        while self._title_refusal_locked(session_id, candidate):
+            number += 1
+            candidate = with_suffix(title, f" ({number})", MAX_HUMAN_TITLE_CHARS)
+        meta.update(title=candidate, title_source="imported")
+        self._write_title_locked(session_id, meta)
 
     def _write_title_locked(self, session_id: str, meta: dict) -> None:
         """Store a session's metadata and the lookup key of the title in it. Two
@@ -1138,7 +1156,7 @@ class CheckpointManager:
         """The list statement for one view: fixed clauses joined, one ``?`` (the limit)."""
         clauses = []
         if hide_continuations:
-            clauses.append(self._LISTED_SQL)
+            clauses.extend((self._LISTED_SQL, self._HISTORY_SQL))
         if archived is True:
             clauses.append(f"{self._ARCHIVED_SQL} IS NOT NULL")
         elif archived is False:
@@ -1203,7 +1221,7 @@ class CheckpointManager:
             if len(session_id) > 128 or not session_id or len(started_at or "") > 128:
                 raise ValueError("invalid session page boundary")
 
-        clauses = [self._LISTED_SQL]
+        clauses = [self._LISTED_SQL, self._HISTORY_SQL]
         clauses.append(f"{self._ARCHIVED_SQL} IS NOT NULL" if archived
                        else f"{self._ARCHIVED_SQL} IS NULL")
         params: list[object] = []

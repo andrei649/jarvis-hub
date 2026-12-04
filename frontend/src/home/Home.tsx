@@ -21,10 +21,11 @@
      one click away at every width, not only through Ctrl K.
    - The conversation cell is the skip link's target. */
 import React, { useEffect, useId, useState } from 'react';
+import { appUrl } from '../base-path';
 import { Docket } from '../docket/Docket';
 import { HOME_TALK_ID } from '../frame/ids';
 import { PAGE_STRINGS } from '../frame/frame-strings';
-import { fmt, pick, plural, type Lang } from '../frame/strings';
+import { defineStrings, fmt, pick, plural, type Lang } from '../frame/strings';
 import { areaById, textOf } from '../nav/areas';
 import { contentsModel } from '../nav/contents-model';
 import { PageLink } from '../nav/ContentsColumn';
@@ -49,6 +50,11 @@ export interface HomeProps {
    *  working reply says "Waiting for your answer". */
   awaitingAnswer?: boolean;
 }
+
+const GALAXY_STRINGS = defineStrings({
+  en: { description: 'Explore your Obsidian notes and open the 3D workshop.', open: 'Open Galaxy' },
+  ro: { description: 'Explorează notele din Obsidian și deschide atelierul 3D.', open: 'Deschide Galaxia' },
+});
 
 /** "Monday, 23 November" / "luni, 23 noiembrie": the page's heading. Built from the locale's own
  *  names, in one order for both languages (en-GB drops the comma on some ICUs). */
@@ -124,11 +130,16 @@ export function MoreInHome({ lang, navigate, popover = false }: { lang: Lang; na
 
 export function Home({ hub, clock, lang, demo, navigate, talk, turns, awaitingAnswer = false }: HomeProps) {
   const s = pick(PAGE_STRINGS, lang);
+  const galaxy = pick(GALAXY_STRINGS, lang);
   const wide = useMediaQuery(RECORD_QUERY, true);
   const day = { hub, clock, lang, demo, navigate };
   return (
     <div className="n-home" data-home="">
       <h1 data-visually-hidden="">{fmt(s.todayHeading, { date: dayTitle(clock, lang) })}</h1>
+      <section className="n-home__galaxy" aria-label="Nerva Galaxy">
+        <div className="n-home__galaxy-copy"><strong>Nerva Galaxy</strong><span>{galaxy.description}</span></div>
+        <a className="n-btn n-btn--sm n-btn--primary" href={appUrl('/os/')}>{galaxy.open}</a>
+      </section>
       <div className="n-home__bandrow" data-show-upto="m">
         <DayBand {...day} aside={<MoreInHome lang={lang} navigate={navigate} popover />} />
       </div>

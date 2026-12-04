@@ -1,0 +1,5 @@
+.n-ws-handoff { border: 1px solid var(--border, #536173); border-radius: 12px; padding: 1rem; margin-block: 1rem; }
+.n-ws-handoff__import { border-top: 1px solid var(--border, #536173); margin-top: 1rem; padding-top: 1rem; display: grid; gap: .75rem; justify-items: start; }
+.n-ws-handoff__details { margin-block: .75rem; max-width: 100%; overflow-wrap: anywhere; }
+.n-ws-handoff__details code { overflow-wrap: anywhere; }
+.n-ws-handoff__details pre { max-height: 8rem; overflow: auto; white-space: pre-wrap; }

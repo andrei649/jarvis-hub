@@ -92,6 +92,12 @@ class ImportSessionRequest(BaseModel):
     source_sha256: str | None = None
 
 
+class RestoreSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    transcript: str
+    confirm_sha256: str | None = None
+
+
 class SearchSessionsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str
@@ -172,21 +178,24 @@ async def search_session_messages(body: SearchSessionsRequest):
 
 
 @router.post("/sessions/import", dependencies=[Depends(admin_guard)])
-async def import_session(body: ImportSessionRequest):
-    """Accept owner-attested, canonical text only; SQLite owns the durable seed."""
+async def import_session(body: ImportSessionRequest | RestoreSessionRequest):
+    """Import owner-attested text or preview and confirm a portable Nerva conversation."""
     from agents.core.foreign_history import ForeignHistoryRefused
-    from agents.core.session_import import import_turns
+    from agents.core.session_import import import_turns, restore_transcript
 
     orch = get_orch()
     if orch is None:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     try:
         import asyncio
+        if isinstance(body, RestoreSessionRequest):
+            result = await asyncio.to_thread(restore_transcript, orch.checkpoints, body.transcript, body.confirm_sha256)
+            return JSONResponse(result, status_code=201 if body.confirm_sha256 else 200, headers=_NO_STORE)
         result = await asyncio.to_thread(import_turns, orch.checkpoints, source=body.source,
                                          external_id=body.external_id, turns=body.turns,
                                          request_id=str(body.request_id), source_sha256=body.source_sha256)
     except ForeignHistoryRefused as exc:
-        return JSONResponse({"error": exc.reason}, status_code=exc.status)
+        return JSONResponse({"error": exc.reason}, status_code=exc.status, headers=_NO_STORE)
     return JSONResponse(result, status_code=201, headers=_NO_STORE)
 
 
@@ -479,7 +488,8 @@ _NO_STORE = {"Cache-Control": "no-store"}
 
 
 @router.get("/sessions/{session_id}/transcript", dependencies=[Depends(admin_guard)])
-async def get_session_transcript(session_id: str, download: bool = False, references: bool = False):
+async def get_session_transcript(session_id: str, download: bool = False, references: bool = False,
+                                 transfer: bool = False):
     """Preview or download retained user/assistant text with secret redaction."""
     from fastapi.responses import Response
 
@@ -490,7 +500,9 @@ async def get_session_transcript(session_id: str, download: bool = False, refere
     if orch is None:
         return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
     try:
-        raw = await read_transcript(orch, session_id, references=references)
+        if transfer and references:
+            raise ContinuationRefused("invalid_projection", 422)
+        raw = await read_transcript(orch, session_id, references=references, transfer=transfer)
     except ContinuationRefused as exc:
         return JSONResponse({"error": exc.reason}, status_code=exc.status, headers=_NO_STORE)
     except Exception:
@@ -498,7 +510,8 @@ async def get_session_transcript(session_id: str, download: bool = False, refere
         return JSONResponse({"error": "transcript_unavailable"}, status_code=503, headers=_NO_STORE)
     headers = dict(_NO_STORE)
     if download:
-        headers["Content-Disposition"] = f'attachment; filename="session-{session_id}-transcript.json"'
+        kind = "transfer" if transfer else "transcript"
+        headers["Content-Disposition"] = f'attachment; filename="session-{session_id}-{kind}.json"'
     return Response(raw, media_type="application/json", headers=headers)
 
 

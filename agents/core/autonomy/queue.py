@@ -74,6 +74,7 @@ from .owner_once import OwnerOnceClaim, OwnerOnceOffer, OwnerOnceOwner
 from .smart_approvals import SmartApprovalResult
 
 logger = logging.getLogger("jarvis.autonomy.queue")
+LEARNING_PROPOSAL_KINDS = ("prompt_optimization", "agent_promotion")
 
 DEFAULT_DB = data_path("autonomy.db")
 MAX_ATTEMPTS = 3
@@ -657,6 +658,9 @@ class TaskQueue:
         # grows unboundedly as decided tasks accumulate. Index status so those
         # reads stay O(log n) instead of degrading to full scans at scale.
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, id)")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tasks_kind_agent_status ON tasks(kind, agent, status)"
+        )
         self._conn.execute(
             """CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_mediation_enqueue
                ON tasks(mediation_enqueue_id)
@@ -1541,6 +1545,22 @@ class TaskQueue:
         if active is not None:
             raise HubUpdateActive("hub.update already active")
 
+    def _open_task_locked(self, kind: str, agent: str) -> bool:
+        return self._conn.execute(
+            """SELECT 1 FROM tasks WHERE kind=? AND agent=?
+               AND status NOT IN ('done','failed','rejected','quarantined','expired')
+               LIMIT 1""",
+            (kind, agent),
+        ).fetchone() is not None
+
+    def has_open_task(self, kind: str, agent: str) -> bool:
+        with self._lock:
+            return self._open_task_locked(kind, agent)
+
+    def _refuse_active_learning_proposal_locked(self, kind: str, agent: str) -> None:
+        if kind in LEARNING_PROPOSAL_KINDS and self._open_task_locked(kind, agent):
+            raise TaskQueueError("learning proposal already pending")
+
     def _refuse_active_hub_restart_locked(self, kind: str) -> None:
         if kind != _restart.KIND:
             return
@@ -1641,6 +1661,7 @@ class TaskQueue:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 self._refuse_active_hub_update_locked(kind)
+                self._refuse_active_learning_proposal_locked(kind, agent)
                 cur = self._conn.execute(
                     """INSERT INTO tasks (agent, kind, title, payload, risk_tier, status,
                            autonomy_level, attention_mode, origin, attempts, pushed,
@@ -1847,6 +1868,7 @@ class TaskQueue:
                         raise HubRestartReplay("restart source already recorded")
                 self._refuse_active_hub_update_locked(kind)
                 self._refuse_active_hub_restart_locked(kind)
+                self._refuse_active_learning_proposal_locked(kind, agent)
                 cur = self._conn.execute(
                     """INSERT INTO tasks
                            (agent, kind, title, payload, risk_tier, status,
@@ -5389,10 +5411,14 @@ class TaskQueue:
 
     def list(
         self, status: Optional[str] = None, origin: Optional[str] = None, limit: int = 100,
-        *, kind: Optional[str] = None,
+        *, kind: Optional[str] = None, include_learning_proposals: bool = False,
     ) -> list[Task]:
         clauses, params = [], []
-        if status:
+        if status == "blocked" and include_learning_proposals:
+            marks = ",".join("?" for _ in LEARNING_PROPOSAL_KINDS)
+            clauses.append(f"(status='blocked' OR (status='proposed' AND kind IN ({marks})))")
+            params.extend(LEARNING_PROPOSAL_KINDS)
+        elif status:
             clauses.append("status=?")
             params.append(status)
         if origin:
@@ -5592,6 +5618,15 @@ class TaskQueue:
                 rows = self._conn.execute(
                     "SELECT * FROM subagent_delegations ORDER BY created_at DESC LIMIT ?", (bound,)).fetchall()
         return [_delegation_row(dict(r)) for r in rows]
+
+    def delegation_history(self) -> list[dict]:
+        """The last 50 retained delegation summaries, without result or path columns."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT delegation_id, agent, substr(goal, 1, 200) AS goal, status, created_at "
+                "FROM subagent_delegations ORDER BY created_at DESC, rowid DESC LIMIT 50"
+            ).fetchall()
+        return [{**dict(row), "goal": " ".join(row["goal"].split())} for row in rows]
 
     def runnable(self, limit: int = 10, max_tier: Optional[int] = None, *,
                  task_id: int | None = None, kind: str | None = None) -> list[Task]:

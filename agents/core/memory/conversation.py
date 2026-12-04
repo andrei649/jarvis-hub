@@ -10,7 +10,7 @@ from typing import Optional
 from uuid import uuid4
 
 from agents.core.paths import data_root
-from agents.core.turn_usage import validated_model_calls
+from agents.core.turn_usage import validated_model_calls, validated_reply_usage
 from agents.core.validation import is_valid_session_id
 
 from .persistence import RewindPersistenceError, list_sessions, load_memory_snapshot, save_memory
@@ -55,15 +55,18 @@ _memory_dir = memory_dir   # internal alias, kept so use sites read tersely
 
 
 class Turn:
-    __slots__ = ("role", "content", "agent_id", "timestamp", "token_count", "tools", "media", "foreign_origin", "model_calls", "tool_activity", "history_source", "board_sources")
+    __slots__ = ("role", "content", "agent_id", "timestamp", "token_count", "tools", "media", "foreign_origin", "model_calls", "reply_usage", "tool_activity", "history_source", "board_sources", "workshop_source")
 
     def __init__(self, role: str, content: str, agent_id: str = None, token_count: int = 0,
                  tools: list[str] | None = None, media: dict | None = None,
                  foreign_origin: str | None = None, model_calls: list[dict] | None = None,
                  tool_activity: dict | None = None, history_source: dict | None = None,
-                 board_sources: list[dict] | None = None):
-        if foreign_origin is not None and foreign_origin not in {"claude", "codex"}:
-            raise ValueError("invalid foreign origin")
+                 board_sources: list[dict] | None = None, reply_usage: dict | None = None,
+                 workshop_source: dict | None = None):
+        if foreign_origin is not None:
+            from ..foreign_history import SOURCES
+            if foreign_origin not in SOURCES:
+                raise ValueError("invalid foreign origin")
         self.role = role
         self.content = content
         self.agent_id = agent_id
@@ -74,9 +77,11 @@ class Turn:
         self.media = validated_media(media) if media is not None else None
         self.foreign_origin = foreign_origin
         self.model_calls = validated_model_calls(model_calls) if role == "assistant" and foreign_origin is None else None
+        self.reply_usage = validated_reply_usage(reply_usage) if self.model_calls else None
         self.tool_activity = validated_tool_activity(tool_activity) if role == "assistant" and foreign_origin is None else None
         self.history_source = validated_history_source(history_source) if role == "user" and foreign_origin is None else None
         self.board_sources = validated_board_sources(board_sources) if role == "user" and foreign_origin is None else None
+        self.workshop_source = validated_workshop_source(workshop_source) if role == "user" and foreign_origin is None else None
 
     def to_dict(self):
         out = {
@@ -94,12 +99,16 @@ class Turn:
             out["foreign_origin"] = self.foreign_origin
         if self.model_calls:
             out["model_calls"] = [dict(row) for row in self.model_calls]
+            if self.reply_usage is not None:
+                out["reply_usage"] = dict(self.reply_usage)
         if self.tool_activity is not None:
             out["tool_activity"] = dict(self.tool_activity)
         if self.history_source is not None:
             out["history_source"] = dict(self.history_source)
         if self.board_sources is not None:
             out["board_sources"] = [dict(row) for row in self.board_sources]
+        if self.workshop_source is not None:
+            out["workshop_source"] = dict(self.workshop_source)
         return out
 
 
@@ -133,6 +142,18 @@ def validated_board_sources(value: object) -> list[dict] | None:
             return None
         seen.add(key)
     return [dict(row) for row in value]
+
+
+def validated_workshop_source(value: object) -> dict | None:
+    """Keep only a route-verified, inert Workshop card location."""
+    if type(value) is not dict or set(value) != {"board_id", "card_id", "version"}:
+        return None
+    for key in ("board_id", "card_id"):
+        if type(value[key]) is not str or re.fullmatch(r"[A-Za-z0-9_-]{1,256}", value[key]) is None:
+            return None
+    if type(value["version"]) is not int or value["version"] <= 0:
+        return None
+    return dict(value)
 
 
 def validated_tool_activity(value: object) -> dict | None:
@@ -243,7 +264,9 @@ class ConversationMemory:
                                 foreign_origin=t.get("foreign_origin"),
                                 history_source=t.get("history_source") if snapshot.get("instance_id") and "foreign_history" not in snapshot else None,
                                 board_sources=t.get("board_sources") if snapshot.get("instance_id") and "foreign_history" not in snapshot else None,
+                                workshop_source=t.get("workshop_source") if snapshot.get("instance_id") and "foreign_history" not in snapshot else None,
                                 model_calls=t.get("model_calls") if "foreign_history" not in snapshot else None,
+                                reply_usage=t.get("reply_usage") if "foreign_history" not in snapshot else None,
                                 tool_activity=t.get("tool_activity") if snapshot.get("instance_id")
                                 and "foreign_history" not in snapshot else None)
                     turn.timestamp = t.get("timestamp") or turn.timestamp
@@ -304,7 +327,9 @@ class ConversationMemory:
                                 foreign_origin=t.get("foreign_origin"),
                                 history_source=t.get("history_source") if snapshot.get("instance_id") and "foreign_history" not in snapshot else None,
                                 board_sources=t.get("board_sources") if snapshot.get("instance_id") and "foreign_history" not in snapshot else None,
+                                workshop_source=t.get("workshop_source") if snapshot.get("instance_id") and "foreign_history" not in snapshot else None,
                                 model_calls=t.get("model_calls") if "foreign_history" not in snapshot else None,
+                                reply_usage=t.get("reply_usage") if "foreign_history" not in snapshot else None,
                                 tool_activity=t.get("tool_activity") if snapshot.get("instance_id")
                                 and "foreign_history" not in snapshot else None)
                     turn.timestamp = t.get("timestamp") or turn.timestamp
@@ -331,7 +356,9 @@ class ConversationMemory:
                         media=restored_media(value.get("media")), foreign_origin=value.get("foreign_origin"),
                         history_source=value.get("history_source") if marker is None else None,
                         board_sources=value.get("board_sources") if marker is None else None,
+                        workshop_source=value.get("workshop_source") if marker is None else None,
                         model_calls=value.get("model_calls") if marker is None else None,
+                        reply_usage=value.get("reply_usage") if marker is None else None,
                         tool_activity=value.get("tool_activity") if marker is None else None)
             turn.timestamp = value.get("timestamp") or turn.timestamp
             restored.append(turn)
@@ -346,7 +373,7 @@ class ConversationMemory:
     async def add_turn(self, session_id: str, role: str, content: str, agent_id: str = None,
                        tools: list[str] | None = None, media: dict | None = None,
                        channel: str | None = None, model_calls: list[dict] | None = None,
-                       tool_activity: dict | None = None):
+                       tool_activity: dict | None = None, reply_usage: dict | None = None):
         guard = self.write_guard
         if guard is not None:
             # H443: before the turn joins the history, outside the lock (the guard may
@@ -367,11 +394,15 @@ class ConversationMemory:
             turn = Turn(role, content, agent_id, token_count=len(content) // 4,
                         history_source=source_scope.history_source if source_scope else None,
                         board_sources=source_scope.board_sources if source_scope else None,
+                        workshop_source=source_scope.workshop_source if source_scope else None,
                         tools=tools, media=media,
                         model_calls=model_calls if session_id not in self.foreign_origins else None,
+                        reply_usage=reply_usage,
                         tool_activity=tool_activity if session_id not in self.foreign_origins else None)
             if source_scope and source_scope.board_sources is not None and turn.board_sources is None:
                 raise ValueError("invalid reviewed board sources")
+            if source_scope and source_scope.workshop_source is not None and turn.workshop_source is None:
+                raise ValueError("invalid reviewed workshop source")
             self.sessions[session_id].append(turn)
             if len(self.sessions[session_id]) > self.max_turns:
                 self.sessions[session_id].pop(0)
@@ -411,6 +442,9 @@ class ConversationMemory:
                 if source_scope.board_sources is not None and self.persist and saved:
                     source_scope.board_sources_recorded = True
                     source_scope.board_sources = None
+                if source_scope.workshop_source is not None and self.persist and saved:
+                    source_scope.workshop_source_recorded = True
+                    source_scope.workshop_source = None
             return None
 
     def _persist_turn(self, session_id: str, turn_dict: dict, turns_data: list[dict],
@@ -420,7 +454,7 @@ class ConversationMemory:
         durability is unchanged: the snapshot is still written every turn — only the
         thread it runs on differs."""
         # A refused sourced question must not leave a journal entry that a retry duplicates.
-        sourced = "history_source" in turn_dict or "board_sources" in turn_dict
+        sourced = "history_source" in turn_dict or "board_sources" in turn_dict or "workshop_source" in turn_dict
         if not sourced:
             self._append_log_dict(session_id, turn_dict)
         try:
@@ -478,6 +512,7 @@ class ConversationMemory:
             if not include_board_sources:
                 for row in rows:
                     row.pop("board_sources", None)
+                    row.pop("workshop_source", None)
             return rows
 
     async def get_context(self, session_id: str, last_n: int = 10) -> str:

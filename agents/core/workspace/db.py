@@ -216,7 +216,49 @@ ALTER TABLE report_runs ADD COLUMN delivery_attempted INTEGER;
 """
 
 #: Ordered (version, script) pairs; a database at user_version N runs every script > N.
-MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3)]
+_SCHEMA_V4 = """
+CREATE TABLE workshop_publications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL REFERENCES users(id),
+  board_id TEXT NOT NULL, title TEXT NOT NULL, current_revision_id INTEGER,
+  created_at REAL NOT NULL, updated_at REAL NOT NULL);
+CREATE TABLE workshop_publication_revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  publication_id INTEGER NOT NULL REFERENCES workshop_publications(id) ON DELETE CASCADE,
+  sha256 TEXT NOT NULL, package BLOB NOT NULL, preview_json TEXT NOT NULL,
+  created_by INTEGER NOT NULL REFERENCES users(id), created_at REAL NOT NULL,
+  approved_at REAL, approved_by INTEGER REFERENCES users(id));
+CREATE INDEX workshop_publication_revisions_publication
+  ON workshop_publication_revisions(publication_id, id);
+CREATE TABLE workshop_publication_grants (
+  publication_id INTEGER NOT NULL REFERENCES workshop_publications(id) ON DELETE CASCADE,
+  recipient_id INTEGER NOT NULL REFERENCES users(id),
+  granted_at REAL NOT NULL, revoked_at REAL,
+  PRIMARY KEY (publication_id, recipient_id));
+CREATE INDEX workshop_publication_grants_recipient
+  ON workshop_publication_grants(recipient_id, publication_id) WHERE revoked_at IS NULL;
+"""
+
+_SCHEMA_V5 = """
+ALTER TABLE workshop_publications ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
+"""
+
+_SCHEMA_V6 = """
+ALTER TABLE conversations ADD COLUMN report_run_id INTEGER REFERENCES report_runs(id) ON DELETE SET NULL;
+ALTER TABLE conversations ADD COLUMN report_linked INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX idx_conversations_report_run
+  ON conversations(user_id, department_id, report_run_id) WHERE report_run_id IS NOT NULL;
+"""
+
+# A report may return its creator to a private chat. Deleting that chat must
+# leave the department's schedule and completed runs intact.
+_SCHEMA_V7 = """
+ALTER TABLE reports ADD COLUMN origin_conversation_id INTEGER REFERENCES conversations(id) ON DELETE SET NULL;
+CREATE INDEX idx_reports_origin ON reports(origin_conversation_id) WHERE origin_conversation_id IS NOT NULL;
+"""
+
+MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3),
+                                     (4, _SCHEMA_V4), (5, _SCHEMA_V5), (6, _SCHEMA_V6),
+                                     (7, _SCHEMA_V7)]
 
 _migrate_lock = threading.Lock()
 

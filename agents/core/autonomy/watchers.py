@@ -23,6 +23,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Callable, Optional
 
 from .observer import Signal, Severity, Finding, RiskTier
+from ..plugins.degradation import is_degraded
 from ..security.taint import TaintedStr
 
 logger = logging.getLogger("jarvis.autonomy.watchers")
@@ -216,11 +217,13 @@ class FinanceProbe:
 
         try:
             balances = await self.plugin.get_balances()
+            if is_degraded(balances):
+                balances = {}
             signals: list[Signal] = []
 
             # Check individual accounts
             for source, accounts in balances.items():
-                if source == "mock" or not isinstance(accounts, list):
+                if not isinstance(accounts, list):
                     continue
                 for acct in accounts:
                     acct_id = acct.get("account", "unknown")
@@ -249,7 +252,9 @@ class FinanceProbe:
             # Check monthly runway
             if hasattr(self.plugin, "get_burn_rate"):
                 burn = await self.plugin.get_burn_rate()
-                runway = float(burn.get("runway_months", 99.0))
+                if is_degraded(burn) or burn.get("runway_months") is None:
+                    return signals
+                runway = float(burn["runway_months"])
                 if runway < 3.0:
                     signals.append(Signal(
                         key="finance.runway",

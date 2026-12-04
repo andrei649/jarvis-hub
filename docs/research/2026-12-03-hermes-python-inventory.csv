@@ -1,0 +1,250 @@
+name,version,pypi_metadata_url,locked_distributions,matched_distributions,evidence_kind,declared_evidence,uncertainty
+agent-client-protocol,0.9.0,https://pypi.org/pypi/agent-client-protocol/0.9.0/json,2,2,missing,,no licence claim in inspected PyPI fields
+ai-edge-litert,2.1.6,https://pypi.org/pypi/ai-edge-litert/2.1.6/json,3,3,PyPI classifier,License :: OSI Approved :: Apache Software License,
+aiofiles,24.1.0,https://pypi.org/pypi/aiofiles/24.1.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+aiohappyeyeballs,2.6.1,https://pypi.org/pypi/aiohappyeyeballs/2.6.1/json,2,2,PyPI classifier,License :: OSI Approved :: Python Software Foundation License,
+aiohttp,3.14.1,https://pypi.org/pypi/aiohttp/3.14.1/json,60,60,legacy field,Apache-2.0 AND MIT,legacy text only
+aiohttp-retry,2.9.1,https://pypi.org/pypi/aiohttp-retry/2.9.1/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+aiohttp-socks,0.11.0,https://pypi.org/pypi/aiohttp-socks/0.11.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+aiosignal,1.4.0,https://pypi.org/pypi/aiosignal/1.4.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+aiosqlite,0.22.1,https://pypi.org/pypi/aiosqlite/0.22.1/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+alibabacloud-credentials,1.0.8,https://pypi.org/pypi/alibabacloud-credentials/1.0.8/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+alibabacloud-credentials-api,1.0.0,https://pypi.org/pypi/alibabacloud-credentials-api/1.0.0/json,1,1,PyPI classifier,License :: OSI Approved :: Apache Software License,
+alibabacloud-dingtalk,2.2.42,https://pypi.org/pypi/alibabacloud-dingtalk/2.2.42/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+alibabacloud-endpoint-util,0.0.4,https://pypi.org/pypi/alibabacloud-endpoint-util/0.0.4/json,1,1,PyPI classifier,License :: OSI Approved :: Apache Software License,
+alibabacloud-gateway-dingtalk,1.0.2,https://pypi.org/pypi/alibabacloud-gateway-dingtalk/1.0.2/json,1,1,PyPI classifier,License :: OSI Approved :: Apache Software License,
+alibabacloud-gateway-spi,0.0.3,https://pypi.org/pypi/alibabacloud-gateway-spi/0.0.3/json,1,1,PyPI classifier,License :: OSI Approved :: Apache Software License,
+alibabacloud-openapi-util,0.2.4,https://pypi.org/pypi/alibabacloud-openapi-util/0.2.4/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+alibabacloud-tea,0.4.3,https://pypi.org/pypi/alibabacloud-tea/0.4.3/json,1,1,PyPI classifier,License :: OSI Approved :: Apache Software License,
+alibabacloud-tea-openapi,0.4.5,https://pypi.org/pypi/alibabacloud-tea-openapi/0.4.5/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+alibabacloud-tea-util,0.3.14,https://pypi.org/pypi/alibabacloud-tea-util/0.3.14/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+annotated-doc,0.0.4,https://pypi.org/pypi/annotated-doc/0.0.4/json,2,2,SPDX expression,MIT,
+annotated-types,0.7.0,https://pypi.org/pypi/annotated-types/0.7.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+anthropic,0.87.0,https://pypi.org/pypi/anthropic/0.87.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+anyio,4.12.1,https://pypi.org/pypi/anyio/4.12.1/json,2,2,SPDX expression,MIT,
+apscheduler,3.11.2,https://pypi.org/pypi/apscheduler/3.11.2/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+asyncpg,0.31.0,https://pypi.org/pypi/asyncpg/0.31.0/json,25,25,SPDX expression,Apache-2.0,
+attrs,25.4.0,https://pypi.org/pypi/attrs/25.4.0/json,2,2,SPDX expression,MIT,
+audioop-lts,0.2.2,https://pypi.org/pypi/audioop-lts/0.2.2/json,33,33,SPDX expression,PSF-2.0,
+av,17.0.0,https://pypi.org/pypi/av/17.0.0/json,9,9,SPDX expression,BSD-3-Clause,
+azure-core,1.41.0,https://pypi.org/pypi/azure-core/1.41.0/json,2,2,missing,,no licence claim in inspected PyPI fields
+azure-identity,1.25.3,https://pypi.org/pypi/azure-identity/1.25.3/json,2,2,missing,,no licence claim in inspected PyPI fields
+backoff,2.2.1,https://pypi.org/pypi/backoff/2.2.1/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+backports-strenum,1.3.1,https://pypi.org/pypi/backports-strenum/1.3.1/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+base58,2.1.1,https://pypi.org/pypi/base58/2.1.1/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+boto3,1.42.89,https://pypi.org/pypi/boto3/1.42.89/json,2,2,legacy field,Apache-2.0,legacy text only
+botocore,1.42.89,https://pypi.org/pypi/botocore/1.42.89/json,2,2,legacy field,Apache-2.0,legacy text only
+brotlicffi,1.2.0.1,https://pypi.org/pypi/brotlicffi/1.2.0.1/json,10,10,legacy field,MIT,legacy text only
+cbor2,6.1.3,https://pypi.org/pypi/cbor2/6.1.3/json,25,25,SPDX expression,MIT,
+certifi,2026.5.20,https://pypi.org/pypi/certifi/2026.5.20/json,2,2,PyPI classifier,License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0),
+cffi,2.0.0,https://pypi.org/pypi/cffi/2.0.0/json,38,38,SPDX expression,MIT,
+charset-normalizer,3.4.4,https://pypi.org/pypi/charset-normalizer/3.4.4/json,50,50,legacy field,MIT,legacy text only
+click,8.4.2,https://pypi.org/pypi/click/8.4.2/json,2,2,SPDX expression,BSD-3-Clause,
+colorama,0.4.6,https://pypi.org/pypi/colorama/0.4.6/json,2,2,PyPI classifier,License :: OSI Approved :: BSD License,generic BSD classifier
+concurrent-log-handler,0.9.29,https://pypi.org/pypi/concurrent-log-handler/0.9.29/json,2,2,SPDX expression,Apache-2.0,
+croniter,6.0.0,https://pypi.org/pypi/croniter/6.0.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+cryptography,48.0.1,https://pypi.org/pypi/cryptography/48.0.1/json,35,35,SPDX expression,Apache-2.0 OR BSD-3-Clause,
+ctranslate2,4.7.1,https://pypi.org/pypi/ctranslate2/4.7.1/json,15,15,legacy field,MIT,legacy text only
+darabonba-core,1.0.8,https://pypi.org/pypi/darabonba-core/1.0.8/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+davey,0.1.4,https://pypi.org/pypi/davey/0.1.4/json,58,58,PyPI classifier,License :: OSI Approved :: MIT License,
+daytona,0.155.0,https://pypi.org/pypi/daytona/0.155.0/json,2,2,legacy field,Apache-2.0,legacy text only
+daytona-api-client,0.155.0,https://pypi.org/pypi/daytona-api-client/0.155.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+daytona-api-client-async,0.155.0,https://pypi.org/pypi/daytona-api-client-async/0.155.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+daytona-toolbox-api-client,0.155.0,https://pypi.org/pypi/daytona-toolbox-api-client/0.155.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+daytona-toolbox-api-client-async,0.155.0,https://pypi.org/pypi/daytona-toolbox-api-client-async/0.155.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+debugpy,1.8.20,https://pypi.org/pypi/debugpy/1.8.20/json,14,14,PyPI classifier,License :: OSI Approved :: MIT License,
+defusedxml,0.7.1,https://pypi.org/pypi/defusedxml/0.7.1/json,2,2,PyPI classifier,License :: OSI Approved :: Python Software Foundation License,
+dependency-injector,4.49.0,https://pypi.org/pypi/dependency-injector/4.49.0/json,12,12,PyPI classifier,License :: OSI Approved :: BSD License,generic BSD classifier; long legacy text omitted
+deprecated,1.3.1,https://pypi.org/pypi/deprecated/1.3.1/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+dingtalk-stream,0.24.3,https://pypi.org/pypi/dingtalk-stream/0.24.3/json,1,1,PyPI classifier,License :: OSI Approved :: MIT License,
+discord-py,2.7.1,https://pypi.org/pypi/discord-py/2.7.1/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+distro,1.9.0,https://pypi.org/pypi/distro/1.9.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+docstring-parser,0.17.0,https://pypi.org/pypi/docstring-parser/0.17.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+edge-tts,7.2.7,https://pypi.org/pypi/edge-tts/7.2.7/json,2,2,PyPI classifier,License :: OSI Approved :: GNU Lesser General Public License v3 (LGPLv3),
+elevenlabs,1.59.0,https://pypi.org/pypi/elevenlabs/1.59.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+environs,14.6.0,https://pypi.org/pypi/environs/14.6.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+eval-type-backport,0.3.1,https://pypi.org/pypi/eval-type-backport/0.3.1/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+exa-py,2.10.2,https://pypi.org/pypi/exa-py/2.10.2/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+fal-client,0.13.1,https://pypi.org/pypi/fal-client/0.13.1/json,2,2,missing,,no licence claim in inspected PyPI fields
+fastapi,0.133.1,https://pypi.org/pypi/fastapi/0.133.1/json,2,2,SPDX expression,MIT,
+faster-whisper,1.2.1,https://pypi.org/pypi/faster-whisper/1.2.1/json,1,1,PyPI classifier,License :: OSI Approved :: MIT License,
+filelock,3.24.3,https://pypi.org/pypi/filelock/3.24.3/json,2,2,SPDX expression,MIT,
+fire,0.7.1,https://pypi.org/pypi/fire/0.7.1/json,2,2,legacy field,Apache-2.0,legacy text only
+firecrawl-py,4.17.0,https://pypi.org/pypi/firecrawl-py/4.17.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+flatbuffers,25.12.19,https://pypi.org/pypi/flatbuffers/25.12.19/json,1,1,PyPI classifier,License :: OSI Approved :: Apache Software License,
+frozenlist,1.8.0,https://pypi.org/pypi/frozenlist/1.8.0/json,66,66,legacy field,Apache-2.0,legacy text only
+fsspec,2026.2.0,https://pypi.org/pypi/fsspec/2026.2.0/json,2,2,SPDX expression,BSD-3-Clause,
+google-api-core,2.30.3,https://pypi.org/pypi/google-api-core/2.30.3/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+google-api-python-client,2.194.0,https://pypi.org/pypi/google-api-python-client/2.194.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+google-auth,2.55.1,https://pypi.org/pypi/google-auth/2.55.1/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+google-auth-httplib2,0.3.1,https://pypi.org/pypi/google-auth-httplib2/0.3.1/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+google-auth-oauthlib,1.3.1,https://pypi.org/pypi/google-auth-oauthlib/1.3.1/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+googleapis-common-protos,1.73.0,https://pypi.org/pypi/googleapis-common-protos/1.73.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+greenlet,3.5.3,https://pypi.org/pypi/greenlet/3.5.3/json,25,25,SPDX expression,MIT AND PSF-2.0,
+grpcio,1.81.1,https://pypi.org/pypi/grpcio/1.81.1/json,31,31,SPDX expression,Apache-2.0,
+grpclib,0.4.9,https://pypi.org/pypi/grpclib/0.4.9/json,2,2,PyPI classifier,License :: OSI Approved :: BSD License | legacy: BSD-3-Clause,generic BSD classifier
+h11,0.16.0,https://pypi.org/pypi/h11/0.16.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+h2,4.3.0,https://pypi.org/pypi/h2/4.3.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+hf-xet,1.5.2,https://pypi.org/pypi/hf-xet/1.5.2/json,9,9,SPDX expression,Apache-2.0,
+hindsight-client,0.6.1,https://pypi.org/pypi/hindsight-client/0.6.1/json,2,2,missing,,no licence claim in inspected PyPI fields
+honcho-ai,2.2.0,https://pypi.org/pypi/honcho-ai/2.2.0/json,2,2,SPDX expression,Apache-2.0,
+hpack,4.1.0,https://pypi.org/pypi/hpack/4.1.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+httpcore,1.0.9,https://pypi.org/pypi/httpcore/1.0.9/json,2,2,SPDX expression,BSD-3-Clause,
+httplib2,0.32.0,https://pypi.org/pypi/httplib2/0.32.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+httptools,0.7.1,https://pypi.org/pypi/httptools/0.7.1/json,22,22,SPDX expression,MIT,
+httpx,0.28.1,https://pypi.org/pypi/httpx/0.28.1/json,2,2,PyPI classifier,License :: OSI Approved :: BSD License | legacy: BSD-3-Clause,generic BSD classifier
+httpx-sse,0.4.3,https://pypi.org/pypi/httpx-sse/0.4.3/json,2,2,legacy field,MIT,legacy text only
+huggingface-hub,1.24.0,https://pypi.org/pypi/huggingface-hub/1.24.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+hyperframe,6.1.0,https://pypi.org/pypi/hyperframe/6.1.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+idna,3.15,https://pypi.org/pypi/idna/3.15/json,2,2,SPDX expression,BSD-3-Clause,
+importlib-metadata,8.7.1,https://pypi.org/pypi/importlib-metadata/8.7.1/json,2,2,SPDX expression,Apache-2.0,
+iniconfig,2.3.0,https://pypi.org/pypi/iniconfig/2.3.0/json,2,2,SPDX expression,MIT,
+jinja2,3.1.6,https://pypi.org/pypi/jinja2/3.1.6/json,2,2,PyPI classifier,License :: OSI Approved :: BSD License,generic BSD classifier
+jiter,0.13.0,https://pypi.org/pypi/jiter/0.13.0/json,53,53,PyPI classifier,License :: OSI Approved :: MIT License,
+jmespath,1.1.0,https://pypi.org/pypi/jmespath/1.1.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+joblib,1.5.3,https://pypi.org/pypi/joblib/1.5.3/json,2,2,SPDX expression,BSD-3-Clause,
+jsonpath-python,1.1.6,https://pypi.org/pypi/jsonpath-python/1.1.6/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+jsonschema,4.26.0,https://pypi.org/pypi/jsonschema/4.26.0/json,2,2,SPDX expression,MIT,
+jsonschema-specifications,2025.9.1,https://pypi.org/pypi/jsonschema-specifications/2025.9.1/json,2,2,SPDX expression,MIT,
+lark-oapi,1.6.8,https://pypi.org/pypi/lark-oapi/1.6.8/json,1,1,PyPI classifier,License :: OSI Approved :: MIT License,
+markdown,3.10.2,https://pypi.org/pypi/markdown/3.10.2/json,2,2,SPDX expression,BSD-3-Clause,
+markdown-it-py,4.0.0,https://pypi.org/pypi/markdown-it-py/4.0.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+markupsafe,3.0.3,https://pypi.org/pypi/markupsafe/3.0.3/json,45,45,SPDX expression,BSD-3-Clause,
+marshmallow,4.2.2,https://pypi.org/pypi/marshmallow/4.2.2/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+mautrix,0.21.0,https://pypi.org/pypi/mautrix/0.21.0/json,2,2,PyPI classifier,License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0),
+mcp,1.28.1,https://pypi.org/pypi/mcp/1.28.1/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+mdurl,0.1.2,https://pypi.org/pypi/mdurl/0.1.2/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+mem0ai,2.0.10,https://pypi.org/pypi/mem0ai/2.0.10/json,2,2,SPDX expression,Apache-2.0,
+microsoft-teams-api,2.0.13.4,https://pypi.org/pypi/microsoft-teams-api/2.0.13.4/json,2,2,missing,,no licence claim in inspected PyPI fields
+microsoft-teams-apps,2.0.13.4,https://pypi.org/pypi/microsoft-teams-apps/2.0.13.4/json,2,2,missing,,no licence claim in inspected PyPI fields
+microsoft-teams-cards,2.0.13.4,https://pypi.org/pypi/microsoft-teams-cards/2.0.13.4/json,2,2,missing,,no licence claim in inspected PyPI fields
+microsoft-teams-common,2.0.13.4,https://pypi.org/pypi/microsoft-teams-common/2.0.13.4/json,2,2,missing,,no licence claim in inspected PyPI fields
+mistralai,2.4.8,https://pypi.org/pypi/mistralai/2.4.8/json,2,2,missing,,no licence claim in inspected PyPI fields
+modal,1.3.4,https://pypi.org/pypi/modal/1.3.4/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+msal,1.36.0,https://pypi.org/pypi/msal/1.36.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+msal-extensions,1.3.1,https://pypi.org/pypi/msal-extensions/1.3.1/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+msgpack,1.2.1,https://pypi.org/pypi/msgpack/1.2.1/json,34,34,SPDX expression,Apache-2.0,
+multidict,6.7.1,https://pypi.org/pypi/multidict/6.7.1/json,74,74,legacy field,Apache License 2.0,legacy text only
+narwhals,2.24.0,https://pypi.org/pypi/narwhals/2.24.0/json,2,2,SPDX expression,MIT,
+nemo-relay,0.6.0,https://pypi.org/pypi/nemo-relay/0.6.0/json,8,8,SPDX expression,Apache-2.0,
+nest-asyncio,1.6.0,https://pypi.org/pypi/nest-asyncio/1.6.0/json,2,2,PyPI classifier,License :: OSI Approved :: BSD License | legacy: BSD,generic BSD classifier
+numpy,2.4.3,https://pypi.org/pypi/numpy/2.4.3/json,51,51,SPDX expression,BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0,
+oauthlib,3.3.1,https://pypi.org/pypi/oauthlib/3.3.1/json,2,2,legacy field,BSD-3-Clause,legacy text only
+obstore,0.8.2,https://pypi.org/pypi/obstore/0.8.2/json,40,40,PyPI classifier,License :: OSI Approved :: MIT License,
+onnxruntime,1.27.0,https://pypi.org/pypi/onnxruntime/1.27.0/json,17,17,PyPI classifier,License :: OSI Approved :: MIT License,
+openai,2.24.0,https://pypi.org/pypi/openai/2.24.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+opentelemetry-api,1.39.1,https://pypi.org/pypi/opentelemetry-api/1.39.1/json,2,2,SPDX expression,Apache-2.0,
+opentelemetry-exporter-otlp-proto-common,1.39.1,https://pypi.org/pypi/opentelemetry-exporter-otlp-proto-common/1.39.1/json,2,2,SPDX expression,Apache-2.0,
+opentelemetry-exporter-otlp-proto-http,1.39.1,https://pypi.org/pypi/opentelemetry-exporter-otlp-proto-http/1.39.1/json,2,2,SPDX expression,Apache-2.0,
+opentelemetry-instrumentation,0.60b1,https://pypi.org/pypi/opentelemetry-instrumentation/0.60b1/json,2,2,SPDX expression,Apache-2.0,
+opentelemetry-instrumentation-aiohttp-client,0.60b1,https://pypi.org/pypi/opentelemetry-instrumentation-aiohttp-client/0.60b1/json,2,2,SPDX expression,Apache-2.0,
+opentelemetry-proto,1.39.1,https://pypi.org/pypi/opentelemetry-proto/1.39.1/json,2,2,SPDX expression,Apache-2.0,
+opentelemetry-sdk,1.39.1,https://pypi.org/pypi/opentelemetry-sdk/1.39.1/json,2,2,SPDX expression,Apache-2.0,
+opentelemetry-semantic-conventions,0.60b1,https://pypi.org/pypi/opentelemetry-semantic-conventions/0.60b1/json,2,2,SPDX expression,Apache-2.0,
+opentelemetry-util-http,0.60b1,https://pypi.org/pypi/opentelemetry-util-http/0.60b1/json,2,2,SPDX expression,Apache-2.0,
+openwakeword,0.6.0,https://pypi.org/pypi/openwakeword/0.6.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+packaging,26.0,https://pypi.org/pypi/packaging/26.0/json,2,2,SPDX expression,Apache-2.0 OR BSD-2-Clause,
+parallel-web,0.4.2,https://pypi.org/pypi/parallel-web/0.4.2/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+pathspec,1.1.1,https://pypi.org/pypi/pathspec/1.1.1/json,2,2,PyPI classifier,License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0),
+pillow,12.3.0,https://pypi.org/pypi/pillow/12.3.0/json,36,36,SPDX expression,MIT-CMU,
+pluggy,1.6.0,https://pypi.org/pypi/pluggy/1.6.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+portalocker,3.2.0,https://pypi.org/pypi/portalocker/3.2.0/json,2,2,SPDX expression,BSD-3-Clause,
+posthog,7.21.0,https://pypi.org/pypi/posthog/7.21.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+prompt-toolkit,3.0.52,https://pypi.org/pypi/prompt-toolkit/3.0.52/json,2,2,PyPI classifier,License :: OSI Approved :: BSD License,generic BSD classifier
+propcache,0.4.1,https://pypi.org/pypi/propcache/0.4.1/json,62,62,PyPI classifier,License :: OSI Approved :: Apache Software License,
+proto-plus,1.27.2,https://pypi.org/pypi/proto-plus/1.27.2/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+protobuf,6.33.5,https://pypi.org/pypi/protobuf/6.33.5/json,8,8,legacy field,3-Clause BSD License,legacy text only
+psutil,7.2.2,https://pypi.org/pypi/psutil/7.2.2/json,15,15,legacy field,BSD-3-Clause,legacy text only
+ptyprocess,0.7.0,https://pypi.org/pypi/ptyprocess/0.7.0/json,2,2,PyPI classifier,License :: OSI Approved :: ISC License (ISCL),
+pvporcupine,4.0.3,https://pypi.org/pypi/pvporcupine/4.0.3/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+pyasn1,0.6.4,https://pypi.org/pypi/pyasn1/0.6.4/json,2,2,legacy field,BSD-2-Clause,legacy text only
+pyasn1-modules,0.4.2,https://pypi.org/pypi/pyasn1-modules/0.4.2/json,2,2,PyPI classifier,License :: OSI Approved :: BSD License | legacy: BSD,generic BSD classifier
+pycparser,3.0,https://pypi.org/pypi/pycparser/3.0/json,2,2,SPDX expression,BSD-3-Clause,
+pycryptodome,3.23.0,https://pypi.org/pypi/pycryptodome/3.23.0/json,23,23,PyPI classifier,"License :: OSI Approved :: BSD License | License :: Public Domain | legacy: BSD, Public Domain",multiple classifiers; generic BSD classifier
+pydantic,2.13.4,https://pypi.org/pypi/pydantic/2.13.4/json,2,2,SPDX expression,MIT,
+pydantic-core,2.46.4,https://pypi.org/pypi/pydantic-core/2.46.4/json,62,62,SPDX expression,MIT,
+pydantic-settings,2.14.2,https://pypi.org/pypi/pydantic-settings/2.14.2/json,2,2,SPDX expression,MIT,
+pygments,2.20.0,https://pypi.org/pypi/pygments/2.20.0/json,2,2,SPDX expression,BSD-2-Clause,
+pyjwt,2.13.0,https://pypi.org/pypi/pyjwt/2.13.0/json,2,2,SPDX expression,MIT,
+pynacl,1.6.2,https://pypi.org/pypi/pynacl/1.6.2/json,13,13,PyPI classifier,License :: OSI Approved :: Apache Software License,
+pyparsing,3.3.2,https://pypi.org/pypi/pyparsing/3.3.2/json,2,2,SPDX expression,MIT,
+pypng,0.20220715.0,https://pypi.org/pypi/pypng/0.20220715.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+pytest,9.1.1,https://pypi.org/pypi/pytest/9.1.1/json,2,2,SPDX expression,MIT,
+pytest-asyncio,1.3.0,https://pypi.org/pypi/pytest-asyncio/1.3.0/json,2,2,SPDX expression,Apache-2.0,
+python-dateutil,2.9.0.post0,https://pypi.org/pypi/python-dateutil/2.9.0.post0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License | License :: OSI Approved :: BSD License | legacy: Dual License,multiple classifiers; generic BSD classifier
+python-dotenv,1.2.2,https://pypi.org/pypi/python-dotenv/1.2.2/json,2,2,legacy field,BSD-3-Clause,legacy text only
+python-multipart,0.0.32,https://pypi.org/pypi/python-multipart/0.0.32/json,2,2,SPDX expression,Apache-2.0,
+python-olm,3.2.16,https://pypi.org/pypi/python-olm/3.2.16/json,7,7,PyPI classifier,License :: OSI Approved :: Apache Software License,
+python-socks,2.8.1,https://pypi.org/pypi/python-socks/2.8.1/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+python-telegram-bot,22.6,https://pypi.org/pypi/python-telegram-bot/22.6/json,2,2,SPDX expression,LGPL-3.0-only,
+pytz,2025.2,https://pypi.org/pypi/pytz/2025.2/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+pywin32,311,https://pypi.org/pypi/pywin32/311/json,9,9,PyPI classifier,License :: OSI Approved :: Python Software Foundation License,
+pywinpty,2.0.15,https://pypi.org/pypi/pywinpty/2.0.15/json,5,5,legacy field,MIT,legacy text only
+pyyaml,6.0.3,https://pypi.org/pypi/pyyaml/6.0.3/json,30,30,PyPI classifier,License :: OSI Approved :: MIT License,
+qdrant-client,1.18.0,https://pypi.org/pypi/qdrant-client/1.18.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+qrcode,7.4.2,https://pypi.org/pypi/qrcode/7.4.2/json,2,2,PyPI classifier,License :: OSI Approved :: BSD License | legacy: BSD,generic BSD classifier
+referencing,0.37.0,https://pypi.org/pypi/referencing/0.37.0/json,2,2,SPDX expression,MIT,
+requests,2.33.0,https://pypi.org/pypi/requests/2.33.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+requests-oauthlib,2.0.0,https://pypi.org/pypi/requests-oauthlib/2.0.0/json,2,2,PyPI classifier,License :: OSI Approved :: BSD License | legacy: ISC,generic BSD classifier; classifier and legacy fields disagree
+requests-toolbelt,1.0.0,https://pypi.org/pypi/requests-toolbelt/1.0.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+rich,14.3.3,https://pypi.org/pypi/rich/14.3.3/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+rpds-py,0.30.0,https://pypi.org/pypi/rpds-py/0.30.0/json,72,72,SPDX expression,MIT,
+ruamel-yaml,0.18.17,https://pypi.org/pypi/ruamel-yaml/0.18.17/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+ruamel-yaml-clib,0.2.15,https://pypi.org/pypi/ruamel-yaml-clib/0.2.15/json,31,31,PyPI classifier,License :: OSI Approved :: MIT License,
+ruff,0.15.10,https://pypi.org/pypi/ruff/0.15.10/json,18,18,SPDX expression,MIT,
+s3transfer,0.16.0,https://pypi.org/pypi/s3transfer/0.16.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+scikit-learn,1.9.0,https://pypi.org/pypi/scikit-learn/1.9.0/json,19,19,SPDX expression,BSD-3-Clause,
+scipy,1.17.1,https://pypi.org/pypi/scipy/1.17.1/json,41,41,PyPI classifier,License :: OSI Approved :: BSD License,generic BSD classifier; long legacy text omitted
+scipy,1.18.0,https://pypi.org/pypi/scipy/1.18.0/json,21,21,PyPI classifier,License :: OSI Approved :: BSD License,generic BSD classifier; long legacy text omitted
+sentencepiece,0.2.2,https://pypi.org/pypi/sentencepiece/0.2.2/json,29,29,SPDX expression,Apache-2.0,
+setuptools,83.0.0,https://pypi.org/pypi/setuptools/83.0.0/json,2,2,SPDX expression,MIT,
+shellingham,1.5.4,https://pypi.org/pypi/shellingham/1.5.4/json,2,2,PyPI classifier,License :: OSI Approved :: ISC License (ISCL),
+sherpa-onnx,1.13.4,https://pypi.org/pypi/sherpa-onnx/1.13.4/json,25,25,legacy field,"Apache licensed, as found in the LICENSE file",legacy text only; points to separate LICENSE file
+simple-term-menu,1.6.6,https://pypi.org/pypi/simple-term-menu/1.6.6/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+six,1.17.0,https://pypi.org/pypi/six/1.17.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+slack-bolt,1.29.0,https://pypi.org/pypi/slack-bolt/1.29.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+slack-sdk,3.43.0,https://pypi.org/pypi/slack-sdk/3.43.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+sniffio,1.3.1,https://pypi.org/pypi/sniffio/1.3.1/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License | License :: OSI Approved :: MIT License,multiple classifiers
+socksio,1.0.0,https://pypi.org/pypi/socksio/1.0.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+sounddevice,0.5.5,https://pypi.org/pypi/sounddevice/0.5.5/json,6,6,SPDX expression,MIT,
+sqlalchemy,2.0.51,https://pypi.org/pypi/sqlalchemy/2.0.51/json,23,23,legacy field,MIT,legacy text only
+sse-starlette,3.3.2,https://pypi.org/pypi/sse-starlette/3.3.2/json,2,2,SPDX expression,BSD-3-Clause,
+starlette,1.3.1,https://pypi.org/pypi/starlette/1.3.1/json,2,2,SPDX expression,BSD-3-Clause,
+supermemory,3.50.0,https://pypi.org/pypi/supermemory/3.50.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+synchronicity,0.11.1,https://pypi.org/pypi/synchronicity/0.11.1/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+tabulate,0.9.0,https://pypi.org/pypi/tabulate/0.9.0/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+tenacity,9.1.4,https://pypi.org/pypi/tenacity/9.1.4/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+termcolor,3.3.0,https://pypi.org/pypi/termcolor/3.3.0/json,2,2,SPDX expression,MIT,
+tflite-runtime,2.14.0,https://pypi.org/pypi/tflite-runtime/2.14.0/json,3,3,PyPI classifier,License :: OSI Approved :: Apache Software License,
+threadpoolctl,3.6.0,https://pypi.org/pypi/threadpoolctl/3.6.0/json,2,2,PyPI classifier,License :: OSI Approved :: BSD License | legacy: BSD-3-Clause,generic BSD classifier
+tokenizers,0.22.2,https://pypi.org/pypi/tokenizers/0.22.2/json,16,16,PyPI classifier,License :: OSI Approved :: Apache Software License,
+toml,0.10.2,https://pypi.org/pypi/toml/0.10.2/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+tornado,6.5.7,https://pypi.org/pypi/tornado/6.5.7/json,10,10,PyPI classifier,License :: OSI Approved :: Apache Software License,
+tqdm,4.67.3,https://pypi.org/pypi/tqdm/4.67.3/json,2,2,legacy field,MPL-2.0 AND MIT,legacy text only
+ty,0.0.21,https://pypi.org/pypi/ty/0.0.21/json,17,17,PyPI classifier,License :: OSI Approved :: MIT License,
+typer,0.24.1,https://pypi.org/pypi/typer/0.24.1/json,2,2,SPDX expression,MIT,
+types-certifi,2021.10.8.3,https://pypi.org/pypi/types-certifi/2021.10.8.3/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+types-toml,0.10.8.20240310,https://pypi.org/pypi/types-toml/0.10.8.20240310/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+typing-extensions,4.15.0,https://pypi.org/pypi/typing-extensions/4.15.0/json,2,2,SPDX expression,PSF-2.0,
+typing-inspection,0.4.2,https://pypi.org/pypi/typing-inspection/0.4.2/json,2,2,SPDX expression,MIT,
+tzdata,2025.3,https://pypi.org/pypi/tzdata/2025.3/json,2,2,legacy field,Apache-2.0,legacy text only
+tzlocal,5.3.1,https://pypi.org/pypi/tzlocal/5.3.1/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+unpaddedbase64,2.1.0,https://pypi.org/pypi/unpaddedbase64/2.1.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+uritemplate,4.2.0,https://pypi.org/pypi/uritemplate/4.2.0/json,2,2,legacy field,BSD 3-Clause OR Apache-2.0,legacy text only
+urllib3,2.7.0,https://pypi.org/pypi/urllib3/2.7.0/json,2,2,SPDX expression,MIT,
+uvicorn,0.41.0,https://pypi.org/pypi/uvicorn/0.41.0/json,2,2,SPDX expression,BSD-3-Clause,
+uvloop,0.22.1,https://pypi.org/pypi/uvloop/0.22.1/json,19,19,PyPI classifier,License :: OSI Approved :: Apache Software License | License :: OSI Approved :: MIT License,multiple classifiers
+vercel,0.7.2,https://pypi.org/pypi/vercel/0.7.2/json,2,2,SPDX expression,MIT,
+vercel-cache,0.7.1,https://pypi.org/pypi/vercel-cache/0.7.1/json,2,2,SPDX expression,MIT,
+vercel-headers,0.7.1,https://pypi.org/pypi/vercel-headers/0.7.1/json,2,2,SPDX expression,MIT,
+vercel-internal-telemetry,0.7.1,https://pypi.org/pypi/vercel-internal-telemetry/0.7.1/json,2,2,SPDX expression,MIT,
+vercel-oidc,0.7.1,https://pypi.org/pypi/vercel-oidc/0.7.1/json,2,2,SPDX expression,MIT,
+vercel-workers,0.0.25,https://pypi.org/pypi/vercel-workers/0.0.25/json,2,2,SPDX expression,MIT,
+watchfiles,1.1.1,https://pypi.org/pypi/watchfiles/1.1.1/json,54,54,PyPI classifier,License :: OSI Approved :: MIT License,
+wcwidth,0.6.0,https://pypi.org/pypi/wcwidth/0.6.0/json,2,2,SPDX expression,MIT,
+websocket-client,1.9.0,https://pypi.org/pypi/websocket-client/1.9.0/json,2,2,PyPI classifier,License :: OSI Approved :: Apache Software License,
+websockets,15.0.1,https://pypi.org/pypi/websockets/15.0.1/json,35,35,PyPI classifier,License :: OSI Approved :: BSD License | legacy: BSD-3-Clause,generic BSD classifier
+wrapt,1.17.3,https://pypi.org/pypi/wrapt/1.17.3/json,32,32,PyPI classifier,License :: OSI Approved :: BSD License | legacy: BSD,generic BSD classifier
+yarl,1.22.0,https://pypi.org/pypi/yarl/1.22.0/json,66,66,PyPI classifier,License :: OSI Approved :: Apache Software License,
+youtube-transcript-api,1.2.4,https://pypi.org/pypi/youtube-transcript-api/1.2.4/json,2,2,PyPI classifier,License :: OSI Approved :: MIT License,
+zipp,3.23.0,https://pypi.org/pypi/zipp/3.23.0/json,2,2,SPDX expression,MIT,

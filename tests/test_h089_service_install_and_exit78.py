@@ -178,6 +178,9 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "data"))
     monkeypatch.delenv("JARVIS_PROFILE", raising=False)
     monkeypatch.delenv("NERVA_PROFILE", raising=False)
+    # Unit ownership tests format service-manager commands but never invoke a
+    # host service. Keep that formatting independent of the CI image packages.
+    monkeypatch.setattr("agents.core.service_status.systemctl_path", lambda **_: "/usr/bin/systemctl")
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     (checkout / "serve.py").write_text("# hub\n")
@@ -199,7 +202,6 @@ def _ns(action, **kw):
 @_POSIX_SERVICE_UNIT
 def test_install_show_uninstall_on_linux(home, monkeypatch):
     tmp, checkout = home
-    monkeypatch.setattr("agents.core.service_status.systemctl_path", lambda **_: "/usr/bin/systemctl")
     ran = []
 
     def runner(argv):

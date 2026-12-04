@@ -380,23 +380,31 @@ def _orch(turns, backend, **settings):
     o.memory = _Memory(turns)
     o.session_id = "s"
     o.llm_router = SimpleNamespace(local_backend=backend, active_model="local-m", _backend=None)
-    values = {"memory.context_compression": True, "memory.compression_summarizer": True,
-              "memory.compression_max_tokens": 1500, **settings}
-    o.get_setting = lambda key, default=None: values.get(key, default)
+    o._runtime_settings = {"memory.context_compression": True, "memory.compression_summarizer": True,
+                           "memory.compression_max_tokens": 1500, **settings}
     return o
 
 
 async def test_a_slow_summary_does_not_hold_the_turn_and_seeds_the_next_one(caplog):
     from agents.core.turn_notices import open_turn_notices, reset_turn_notices
 
-    backend = _Local(0.4)
-    o = _orch(_long(10, "Old"), backend, **{ch.HOLD_SETTING: 0.05})
+    release = asyncio.Event()
+    prompts = []
+    summary = "Historical context: the real summary."
+    merged = "Historical context: the merged summary."
+
+    async def summarize(*, prompt, on_token, **kwargs):
+        prompts.append(prompt)
+        await release.wait()
+        text = summary if len(prompts) == 1 else merged
+        await on_token(text)
+        return text
+
+    o = _orch(_long(10, "Old"), SimpleNamespace(generate_stream=summarize), **{ch.HOLD_SETTING: 0.05})
     notices, token = open_turn_notices()
     try:
-        started = time.monotonic()
         with caplog.at_level(logging.INFO, logger="jarvis.orchestrator"):
-            out = await o._history_for_prompt(10)
-        assert time.monotonic() - started < 0.3, "the turn went on at the hold"
+            out = await asyncio.wait_for(o._history_for_prompt(10), timeout=5)
     finally:
         reset_turn_notices(token)
     assert "[summary of earlier conversation]" in out and "the real summary" not in out
@@ -404,16 +412,17 @@ async def test_a_slow_summary_does_not_hold_the_turn_and_seeds_the_next_one(capl
     assert "summary" in notices[0]["text"].lower()
     assert any("compaction summary deferred" in r.getMessage() for r in caplog.records)
     assert "s" not in o._ctx_summary_cache, "a digest never becomes the merge prior of a deferral"
-    deadline = time.monotonic() + 3.0
-    while "s" not in o._ctx_summary_cache and time.monotonic() < deadline:
-        await asyncio.sleep(0.05)
-    assert o._ctx_summary_cache["s"]["summary"] == "Historical context: the real summary."
+    flight = o._summary_holds._flights["s"]
+    release.set()
+    await asyncio.wait_for(flight, timeout=5)
+    assert o._ctx_summary_cache["s"]["summary"] == summary
     assert o._ctx_summary_cache["s"]["covered"] == 6
     # The next turn merges from the real summary and is in time.
     o.memory.turns = o.memory.turns + [_turn("user", "Newest? " + "q" * 1200)]
-    backend.delay = 0.0
+    del o._runtime_settings[ch.HOLD_SETTING]
     out = await o._history_for_prompt(11)
-    assert "Historical context: the real summary." in out and backend.calls == 2
+    assert len(prompts) == 2 and summary in prompts[1]
+    assert merged in out
 
 
 async def test_a_late_summary_never_overwrites_a_newer_prior():

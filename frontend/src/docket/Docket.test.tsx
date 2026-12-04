@@ -403,6 +403,40 @@ describe('the other verbs', () => {
     expect(location.pathname).toBe('/v2/console/decision-inbox');
     expect(location.search).toBe('?card=25');
   });
+
+  it.each([
+    ['en', 'Open in Decisions: Optimizează promptul agentului test'],
+    ['ro', 'Deschide în Decizii: Optimizează promptul agentului test'],
+  ] as const)('routes a prompt proposal to its full Decisions card in %s without inline sign', async (lang, linkName) => {
+    const proposed = 'Synthetic full prompt <script>bad()</script> & more';
+    hub.feed = feedOf([t(26, { kind: 'prompt_optimization', risk_tier: 2,
+      title: 'Optimizează promptul agentului test', payload: { agent: 'test', proposed_prompt: proposed } })]);
+    await mount({ lang });
+    const entry = entryEl(26);
+    expect(entry.getAttribute('data-special')).toBe('prompt_optimization');
+    expect(entry.textContent).not.toContain(proposed);
+    expect(within(entry).queryByRole('button', { name: /^Sign|Semnează/ })).toBeNull();
+    const link = within(entry).getByRole('link', { name: linkName });
+    expect(link.getAttribute('href')).toBe('/v2/console/decision-inbox?card=26');
+    fireEvent.click(link);
+    expect(location.pathname).toBe('/v2/console/decision-inbox');
+    expect(location.search).toBe('?card=26');
+    expect(posts()).toEqual([]);
+  });
+
+  it('routes a proposed agent promotion to its Decisions card without signing it', async () => {
+    hub.feed = feedOf([t(27, { kind: 'agent_promotion', status: 'proposed', risk_tier: 2,
+      title: 'Review bench agent', payload: { source_agent: 'stark', count: 23 } })]);
+    await mount();
+    const entry = entryEl(27);
+    expect(entry.getAttribute('data-special')).toBe('agent_promotion');
+    expect(entry.querySelector('.n-signline')).toBeNull();
+    const link = within(entry).getByRole('link', { name: 'Open in Decisions: Review bench agent' });
+    expect(link.getAttribute('href')).toBe('/v2/console/decision-inbox?card=27');
+    fireEvent.click(link);
+    expect(location.search).toBe('?card=27');
+    expect(posts()).toEqual([]);
+  });
 });
 
 describe('after a decision', () => {

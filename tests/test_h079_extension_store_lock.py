@@ -32,7 +32,7 @@ def test_threads_share_one_critical_section_per_path(tmp_path):
 
 
 def _process_critical(path, active, peak, start):
-    start.wait(5)
+    start.wait()
     with locked_store(path):
         with active.get_lock():
             active.value += 1
@@ -45,18 +45,21 @@ def _process_critical(path, active, peak, start):
 def test_processes_share_one_critical_section_per_path(tmp_path):
     ctx = multiprocessing.get_context("spawn")
     path = tmp_path / "catalog.json"
-    active, peak, start = ctx.Value("i", 0), ctx.Value("i", 0), ctx.Event()
+    active, peak = ctx.Value("i", 0), ctx.Value("i", 0)
+    # Start contention only after all three spawned interpreters have imported the module.
+    start = ctx.Barrier(4, timeout=60)
     children = [ctx.Process(target=_process_critical, args=(path, active, peak, start)) for _ in range(3)]
     try:
         for child in children:
             child.start()
-        start.set()
+        start.wait()
         for child in children:
             child.join(15)
         assert [child.exitcode for child in children] == [0, 0, 0]
         assert peak.value == 1
+        # A first writer must not initialize the shared byte before taking the lock.
+        assert path.with_name(path.name + ".lock").read_bytes() == b""
     finally:
-        start.set()
         for child in children:
             if child.pid is not None and child.is_alive():
                 child.terminate()

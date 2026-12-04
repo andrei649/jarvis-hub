@@ -26,7 +26,7 @@ from .auxiliary_recovery import (
     auxiliary_temperature_recovery_scope,
     may_omit_rejected_output_cap,
 )
-from .base import LMStudioBackend, OllamaBackend, is_auto_max_tokens
+from .base import THINKING_EXHAUSTED_REPLY, LMStudioBackend, OllamaBackend, is_auto_max_tokens
 from .data_handling import auxiliary_request_scope
 from .job_selection import SelectionError, current_selection
 from .model_config import DEFAULT_LOCAL_MODEL
@@ -131,7 +131,12 @@ def _direct_local_request_check(router, backend, model, prompt, system, max_toke
                 raise DataHandlingRefused("private auxiliary prompt changed")
         else:
             options = body.get("options")
-            if (set(body) != {"model", "prompt", "system", "stream", "options"}
+            from .request_context import ollama_no_think_bound
+
+            fields = {"model", "prompt", "system", "stream", "options"}
+            if ollama_no_think_bound(backend, model):
+                fields.add("think")
+            if (set(body) != fields or ("think" in fields and body["think"] is not False)
                     or body.get("prompt") != prompt or body.get("system") != system
                     or type(options) is not dict
                     or set(options) - {"num_ctx", "num_predict", "temperature"}
@@ -192,7 +197,8 @@ def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False):
     async def generate(*, system: str, prompt: str, max_tokens: int,
                        temperature: float, summary_idle: float | None = None,
                        on_token: Callable[[str], Awaitable[None] | None] | None = None,
-                       json_schema: dict | None = None) -> str:
+                       json_schema: dict | None = None, recover_reasoning: bool = False,
+                       prefer_no_think: bool = False) -> str:
         if exclude_job_pins and current_selection() is not None:
             raise SelectionError("job model pins exclude auxiliary calls")
         if task in {"session_title", "query_rewrite", "soul_description"} and "qwen3" in model.lower():
@@ -202,7 +208,7 @@ def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False):
                          if task == "soul_description" or private_direct else None)
         from agents.core.turn_usage import model_usage_scope
         with auxiliary_request_scope(router, backend, model, role=task,
-                                     request_check=request_check), model_usage_scope(model=model, route="local"):
+                                     request_check=request_check), model_usage_scope(model=wire_model, route="local"):
             if task == "compression":
                 from agents.core.compaction_hold import DEFAULT_IDLE, stream_summary
 
@@ -226,7 +232,27 @@ def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False):
             if isinstance(backend, LMStudioBackend):
                 with auxiliary_temperature_recovery_scope(backend, model, role=task):
                     return await call(**kwargs)
-            return await call(**kwargs)
+            if not (private_direct and type(backend) is OllamaBackend and (prefer_no_think or recover_reasoning)):
+                return await call(**kwargs)
+            from .request_context import primary_ollama_no_think
+
+            def check_selection():
+                if router.local_backend is not backend or current_selection() is not None:
+                    raise SelectionError("local model selection changed during reasoning selection")
+
+            # A short Workshop card can time out before a reasoning-only reply reaches recovery.
+            if not prefer_no_think:
+                answer = await call(**kwargs)
+                if answer != THINKING_EXHAUSTED_REPLY:
+                    return answer
+            if await backend.verified_no_think(wire_model, check_selection, recovery=True):
+                check_selection()
+                with primary_ollama_no_think(backend, wire_model):
+                    return await call(**kwargs)
+            if prefer_no_think:
+                check_selection()
+                return await call(**kwargs)
+            return THINKING_EXHAUSTED_REPLY
 
     return generate
 
@@ -288,7 +314,7 @@ async def run_oneshot(
     router, prompt: str, *, purpose: str, system: str | None = None,
     max_tokens: int = DEFAULT_ONESHOT_TOKENS, temperature: float = 0.2,
     on_token: Callable[[str], Awaitable[None] | None] | None = None,
-    private_direct: bool = False,
+    private_direct: bool = False, recover_reasoning: bool = False, prefer_no_think: bool = False,
 ) -> str:
     """One stateless side call on the auxiliary rail (Hermes' ``run_oneshot``).
 
@@ -308,6 +334,10 @@ async def run_oneshot(
         raise AuxiliaryConfigError("one-shot purpose must be a short lowercase label")
     if type(private_direct) is not bool or private_direct and on_token is not None:
         raise AuxiliaryConfigError("private direct one-shot must be an unstreamed boolean selection")
+    if type(recover_reasoning) is not bool or recover_reasoning and not private_direct:
+        raise AuxiliaryConfigError("reasoning recovery requires a private direct one-shot")
+    if type(prefer_no_think) is not bool or prefer_no_think and not private_direct:
+        raise AuxiliaryConfigError("direct answers require a private direct one-shot")
     prompt = _bounded_text(prompt, name="prompt", required=True)
     system = _bounded_text(system, name="system", required=False)
     if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= MAX_ONESHOT_TOKENS:
@@ -319,8 +349,11 @@ async def run_oneshot(
     try:
         generate = prepare_local_auxiliary(router, "oneshot", private_direct=private_direct)
         model = resolve_auxiliary_model("oneshot", getattr(router, "active_model", None))
+        options = {"recover_reasoning": True} if recover_reasoning else {}
+        if prefer_no_think:
+            options["prefer_no_think"] = True
         answer = await generate(system=system, prompt=prompt, max_tokens=max_tokens,
-                                temperature=temperature, on_token=on_token)
+                                temperature=temperature, on_token=on_token, **options)
         # The local backends answer a failed call with a fixed degraded text instead of
         # raising (H681); that is a failure, not an answer, and the ledger says so.
         from .base import is_backend_failure_reply

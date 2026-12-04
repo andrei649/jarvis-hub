@@ -1019,7 +1019,7 @@ def _sheet_part(parts: dict[str, bytes], sheet: str | None) -> str:
 
 
 def _replace_xlsx(parts: dict[str, bytes], target: str, replacement: str,
-                  sheet: str | None) -> None:
+                  sheet: str | None, formula_mode: bool = False) -> None:
     from lxml import etree as ET
 
     column, row = _address(target)
@@ -1041,14 +1041,30 @@ def _replace_xlsx(parts: dict[str, bytes], target: str, replacement: str,
         if formula.get("t") in ("shared", "array", "dataTable"):
             raise ValueError("Shared or array formulas cannot be edited safely")
     cell = matches[0]
+    formula = _safe_formula_expr(replacement) if formula_mode else None
+    if formula_mode and formula is None:
+        raise ValueError("Formula is outside the safe formula grammar")
+    existing_formula = cell.find(f"{{{_SHEET_NS}}}f")
+    if existing_formula is not None and (
+            not formula_mode or existing_formula.attrib or
+            _safe_formula_expr("=" + (existing_formula.text or "")) is None):
+        raise ValueError("Formula cell cannot be edited safely")
+    if formula_mode and "xl/calcChain.xml" in parts:
+        raise ValueError("Formula calculation chain cannot be edited safely")
+    allowed_children = {f"{{{_SHEET_NS}}}v", f"{{{_SHEET_NS}}}is"}
+    if existing_formula is not None:
+        allowed_children.add(f"{{{_SHEET_NS}}}f")
     if set(cell.attrib) - {"r", "s", "t"} or any(
-            child.tag not in (f"{{{_SHEET_NS}}}v", f"{{{_SHEET_NS}}}is") for child in cell):
+            child.tag not in allowed_children for child in cell):
         raise ValueError("Formula or structured cell cannot be edited safely")
     if cell.find(f"{{{_SHEET_NS}}}is/{{{_SHEET_NS}}}r") is not None:
         raise ValueError("Rich text cell cannot be edited safely")
     for child in list(cell):
         cell.remove(child)
-    if _number(replacement):
+    if formula_mode:
+        cell.attrib.pop("t", None)
+        ET.SubElement(cell, f"{{{_SHEET_NS}}}f").text = formula
+    elif _number(replacement):
         cell.attrib.pop("t", None)
         ET.SubElement(cell, f"{{{_SHEET_NS}}}v").text = replacement
     else:
@@ -1144,10 +1160,12 @@ def _replace_pptx(parts: dict[str, bytes], target: str, replacement: str,
 
 
 def edit_office(data: bytes, kind: str, target: str, replacement: str,
-                sheet: str | None = None) -> bytes:
+                sheet: str | None = None, formula_mode: bool = False) -> bytes:
     """Edit one exact DOCX/PPTX paragraph match or one XLSX cell in a bounded OOXML package."""
     if kind not in ("docx", "xlsx", "pptx"):
         raise ValueError("Choose docx, xlsx, or pptx")
+    if type(formula_mode) is not bool or (formula_mode and kind != "xlsx"):
+        raise ValueError("Formula mode is only available for Excel")
     if (not isinstance(replacement, str) or not _valid_xml(replacement)
             or (kind in ("docx", "pptx") and (len(replacement) > 65_536
                                               or any(char in replacement for char in "\t\n\r")))
@@ -1172,5 +1190,5 @@ def edit_office(data: bytes, kind: str, target: str, replacement: str,
     elif kind == "pptx":
         _replace_pptx(parts, target, replacement, sheet)
     else:
-        _replace_xlsx(parts, target, replacement, sheet)
+        _replace_xlsx(parts, target, replacement, sheet, formula_mode)
     return _write_edited_package(parts)

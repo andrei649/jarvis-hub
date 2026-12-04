@@ -120,7 +120,8 @@ class PromptBuilder:
     @classmethod
     def bundle_prompt_block(cls, orch: Any, agent: Any) -> str:
         """Render the owner's ``/<bundle>`` turn load for *agent*, or ``""``."""
-        if skill_bundles.current_load() is None:
+        load = skill_bundles.current_load()
+        if load is None:
             return ""
         agent_id = str(getattr(agent, "id", "") or "")
         try:
@@ -139,7 +140,7 @@ class PromptBuilder:
                 window = None
             get_setting = getattr(orch, "get_setting", None)
             tpl_vars = get_setting(TEMPLATE_VARS_SETTING, {}) if callable(get_setting) else {}
-            return skill_bundles.turn_block(
+            block = skill_bundles.turn_block(
                 getattr(orch, "skills", None),
                 agent_id,
                 session=str(getattr(orch, "session_id", "") or ""),
@@ -151,7 +152,10 @@ class PromptBuilder:
             )
         except Exception:
             logger.warning("skill bundle load failed; none loaded", exc_info=True)
-            return ""
+            block = ""
+        if load.single and not block:
+            raise skill_bundles.SkillUnavailable()
+        return block
 
     @classmethod
     def prompt_context(cls, orch: Any, agent: Any, context: dict | None) -> dict:

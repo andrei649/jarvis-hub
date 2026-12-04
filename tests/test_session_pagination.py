@@ -71,6 +71,40 @@ def test_owner_page_endpoint_is_additive_and_lists_beyond_legacy_twenty(cp, monk
     assert len({row["id"] for row in all_rows}) == 27
 
 
+def test_new_empty_startup_placeholder_does_not_consume_history_slots(cp, monkeypatch):
+    cp.create_session_record("session_named_empty")
+    cp.create_session_record("session_old_unmarked")
+    cp.create_session_record("session_bootstrap", metadata={"startup_placeholder": True})
+    cp.create_session_record("session_renamed", metadata={"startup_placeholder": True})
+    with cp._lock, cp._conn:
+        for second, sid in enumerate(("session_named_empty", "session_old_unmarked",
+                                      "session_bootstrap", "session_renamed")):
+            cp._conn.execute("UPDATE sessions SET started_at=? WHERE id=?",
+                             (f"2026-12-01T00:00:0{second}+00:00", sid))
+    assert cp.rename_session("session_renamed", "Saved for later") is True
+    client = _client(monkeypatch, cp)
+
+    first = client.get("/sessions/page", params={"limit": 2}).json()
+    assert [row["id"] for row in first["sessions"]] == ["session_renamed", "session_old_unmarked"]
+    assert first["next_cursor"] is not None
+    second = client.get("/sessions/page", params={"limit": 2, "cursor": first["next_cursor"]}).json()
+    assert [row["id"] for row in second["sessions"]] == ["session_named_empty"]
+    assert second["next_cursor"] is None
+    assert [row["id"] for row in client.get("/sessions").json()["sessions"]] == [
+        "session_renamed", "session_old_unmarked", "session_named_empty"]
+
+    reopened = CheckpointManager(cp.db_path)
+    reopened.initialize()
+    assert [row["id"] for row in reopened.get_sessions_page()[0]] == [
+        "session_renamed", "session_old_unmarked", "session_named_empty"]
+    reopened.close()
+
+    cp.update_session("session_bootstrap", turn_count=1)
+    after_turn = [row["id"] for row in client.get("/sessions/page").json()["sessions"]]
+    assert len(after_turn) == 4
+    assert set(after_turn) == {"session_renamed", "session_bootstrap", "session_old_unmarked", "session_named_empty"}
+
+
 def test_page_applies_archived_and_continuation_filters_before_limit(cp, monkeypatch):
     _seed(cp, 6)
     # The newest row is a continued part and must not consume a visible page slot.

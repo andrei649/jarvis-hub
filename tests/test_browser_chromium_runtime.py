@@ -1064,6 +1064,9 @@ async def test_owner_close_cancels_active_session_before_ref_dispatch(browser_ri
     await rig.worker.apply_decision(proposal['task_id'], 'accept', decided_by='andrei')
     running = asyncio.create_task(rig.worker.tick())
     await asyncio.wait_for(entered.wait(), 10)
+    from agents.core.browser_runtime import BrowserPlanRefused
+    with pytest.raises(BrowserPlanRefused, match='browser_session_busy'):
+        rig.runtime.owner_handoff(sid, paused=True, expected_generation=session.generation)
     assert await asyncio.wait_for(rig.runtime.close_owner_session(sid), 15)
     # The close ends the step it cancelled, never the tick (in production, the executor and
     # the autonomy loop) that was running it (review of #1321).
@@ -1092,6 +1095,8 @@ async def test_authenticated_owner_session_projection_and_close(browser_rig, mon
             assert (await user.get('/api/browser/sessions')).status_code == 401
             assert (await user.get('/api/browser/tasks/1')).status_code == 401
             assert (await user.post(f'/api/browser/sessions/{sid}/close', json={})).status_code == 401
+            handoff = f'/api/browser/sessions/{sid}/handoff'
+            assert (await user.post(handoff, json={'paused': True, 'expected_generation': 0})).status_code == 401
             assert sid in rig.runtime.sessions
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=rig.web.app),
                                      base_url='http://testserver',
@@ -1101,6 +1106,31 @@ async def test_authenticated_owner_session_projection_and_close(browser_rig, mon
             row = next(item for item in listing.json()['sessions'] if item['id'] == sid)
             assert row['origin'] == rig.page.origin and row['refs']
             assert 'profile' not in row and 'owner' not in row
+            assert row['paused'] is False
+            generation = row['generation']
+            click = {'tool': 'browser_run', 'args': {'mode': 'act', 'session_id': sid, 'steps': [
+                {'action': 'click', 'ref': next(r['ref'] for r in row['refs'] if r['name'] == 'Click')}]}}
+            old = await rig.orch.tool_rpc.handle(click)
+            assert old['reason'] == 'approval_required'
+            hold = {'paused': True, 'expected_generation': generation}
+            assert (await owner.post(handoff, json=hold, headers={'Sec-Fetch-Site': 'cross-site'})).status_code == 403
+            held = await owner.post(handoff, json=hold)
+            assert held.status_code == 200 and held.json() == {'paused': True, 'generation': generation + 1}
+            listing = (await owner.get('/api/browser/sessions')).json()['sessions'][0]
+            assert listing['paused'] and listing['refs'] == []
+            assert 0 < listing['expires_in'] <= 300
+            blocked = await rig.orch.tool_rpc.handle(click)
+            assert blocked.get('reason') != 'approval_required' and not blocked.get('task_id')
+            stale_resume = await owner.post(handoff, json={'paused': False, 'expected_generation': generation})
+            assert stale_resume.status_code == 409
+            resumed = await owner.post(handoff, json={'paused': False, 'expected_generation': held.json()['generation']})
+            assert resumed.json() == {'paused': False, 'generation': generation + 2}
+            await rig.worker.apply_decision(old['task_id'], 'accept', decided_by=rig.runtime.sessions[sid].owner)
+            await rig.worker.tick()
+            assert rig.page.state['clicked'] == 0
+            fresh = await _approved_session_call(rig, {'mode': 'act', 'session_id': sid, 'steps': [{'action': 'snapshot'}]})
+            assert fresh['ok'] and fresh['trace'][0]['result']['refs']
+            assert rig.runtime.sessions[sid].driver.profile_dir == profile
             closed = await owner.post(f'/api/browser/sessions/{sid}/close', json={})
             assert closed.status_code == 200 and closed.json()['closed'] is True
             assert (await owner.get('/api/browser/sessions')).json()['sessions'] == []

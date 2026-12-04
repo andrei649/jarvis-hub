@@ -18,6 +18,7 @@
    request is still waiting. The h1 is the report's name; the report's own "# Title" renders one
    level down, under it. */
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { continueReport } from '../../api/chat';
 import { getRun, runExportUrl } from '../../api/reports';
 import type { Citation, ReportRunDetail } from '../../api/types';
 import { ADMIN_FIXABLE_CODES, describeCode, describeError, errorCode, hintKey } from '../../app/errors';
@@ -104,7 +105,7 @@ export function RunView({ runId, shared = false }: { runId: number; shared?: boo
   const { t, fmt } = i18n;
   const toast = useToast();
   const isAdmin = useUser().role === 'admin';
-  const { departments, posture, refreshPosture } = useWorkspace();
+  const { departments, currentDepartment, posture, refreshPosture } = useWorkspace();
   const run = useAsync(() => getRun(runId), [runId]);
   // A run that answers 404 is gone: a reload that fails keeps the last copy it read, which would
   // keep a deleted run "being emailed" and polled forever (R4-01).
@@ -117,6 +118,8 @@ export function RunView({ runId, shared = false }: { runId: number; shared?: boo
   const [emailing, setEmailing] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [rerunning, setRerunning] = useState(false);
+  const [continuing, setContinuing] = useState(false);
+  const [continueError, setContinueError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const lastPhase = useRef<RunPhase | null>(null);
   const exportCaption = `ws-export-${useId().replace(/:/g, '')}`;
@@ -183,7 +186,9 @@ export function RunView({ runId, shared = false }: { runId: number; shared?: boo
   const ownDepartment = departments.find((d) => d.id === runDepartmentId) ?? null;
   const departmentId = ownDepartment?.id ?? null;
   const departmentName = ownDepartment?.name ?? '';
-  const canEmail = Boolean(data?.can_email && data.status === 'succeeded' && data.content_md);
+  const chatDepartmentId = ownDepartment?.id ?? (data?.shared_company ? currentDepartment?.id : null);
+  const content = data?.content_md?.trim() ? data.content_md : '';
+  const canEmail = Boolean(data?.can_email && data.status === 'succeeded' && content);
   const email = useApprovalReadiness('email.send', departmentId, canEmail);
   const when = data?.finished_at ?? data?.started_at ?? data?.created_at;
   useDocumentTitle(name ? `${name} · ${t('nav.reports')}` : t('nav.reports'));
@@ -202,13 +207,30 @@ export function RunView({ runId, shared = false }: { runId: number; shared?: boo
     }
   };
 
-  const back = shared
+  const continueInAssistant = async () => {
+    if (!data || chatDepartmentId == null) return;
+    if (data.origin_conversation_id && ownDepartment) {
+      navigate(`/assistant/${data.origin_conversation_id}?reportRun=${data.id}`);
+      return;
+    }
+    setContinuing(true);
+    setContinueError(null);
+    try {
+      const conversation = await continueReport(chatDepartmentId, data.id);
+      navigate(`/assistant/${conversation.id}`);
+    } catch (err) {
+      setContinueError(describeError(i18n, err));
+    } finally {
+      setContinuing(false);
+    }
+  };
+
+  const back = shared || (data?.shared_company && !ownDepartment)
     ? <ButtonLink to="/shared-reports" variant="ghost" size="sm" icon="chevronLeft">{t('nav.sharedReports')}</ButtonLink>
     : data && <ButtonLink to={`/reports/${data.report_id}`} variant="ghost" size="sm" icon="chevronLeft">{t('run.backToReport')}</ButtonLink>;
 
   const status = data ? t(RUN_STATUS[data.status].label) : '';
   const subtitle = data && (when ? t('run.subtitle', { date: fmt.dateTime(when), status }) : t('run.subtitleQueued', { status }));
-  const content = data?.content_md ?? '';
   // The chat's own next steps for the same model failure: per code and reason, then per code.
   const modelFailure = data?.status === 'failed' && data.error_code !== null && MODEL_HINTS.has(data.error_code);
   const failureHint = modelFailure ? hintKey(i18n, 'chat.hint', data?.error_code, data?.error_reason) : null;
@@ -236,10 +258,12 @@ export function RunView({ runId, shared = false }: { runId: number; shared?: boo
             </div>
             {data.can_share && !data.shared_company && <Button size="sm" icon="globe" onClick={() => setSharing(true)}>{t('run.share')}</Button>}
             {canEmail && email.smtpReady !== false && <Button size="sm" icon="mail" onClick={() => setEmailing(true)}>{t('run.email')}</Button>}
+            {content && chatDepartmentId != null && <Button size="sm" icon="chat" busy={continuing} onClick={() => void continueInAssistant()}>{t('run.continue')}</Button>}
           </div>
         )}
       />
       <p className="ws-sr-only" role="status" aria-live="polite">{announcement}</p>
+      {continueError && <Notice tone="danger" live="assertive" action={<Button size="sm" busy={continuing} onClick={() => void continueInAssistant()}>{t('common.retry')}</Button>}>{continueError}</Notice>}
       {!data && (run.error
         ? (errorCode(run.error) === 'not_found'
           ? <EmptyState icon="chart" title={t('error.not_found')} action={<ButtonLink to={shared ? '/shared-reports' : '/reports'} variant="primary">{t(shared ? 'nav.sharedReports' : 'reports.back')}</ButtonLink>} />

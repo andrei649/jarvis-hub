@@ -265,8 +265,10 @@ describe('Run view → a model failure in the chat\'s words (UX-23)', () => {
 });
 
 describe('Assistant → the chip recovers with the first answer after an outage', () => {
-  it('an answer that arrives while the chip says "unavailable" re-reads the posture', async () => {
+  it.each(['already visible', 'still loading'])('recovers after a successful answer when the outage is %s', async (initial) => {
     const channel = sseChannel();
+    let releaseFirstRead = () => {};
+    const initialRead = new Promise<void>((resolve) => { releaseFirstRead = resolve; });
     let up = false;
     const conversation = { id: 7, title: 'Termene de plată', department_id: 1, created_at: NOW - 600, updated_at: NOW - 60 };
     const question = {
@@ -278,9 +280,13 @@ describe('Assistant → the chip recovers with the first answer after an outage'
       'GET /api/workspace/conversations': { conversations: [{ ...conversation, message_count: 0 }] },
       'GET /api/workspace/conversations/7': { conversation, messages: [] },
       'POST /api/workspace/conversations/7/messages': () => channel.response(),
-      'GET /api/workspace/model': () => (up ? POSTURE_UP : POSTURE_DOWN),
+      'GET /api/workspace/model': async () => {
+        if (up) return POSTURE_UP;
+        if (initial === 'still loading') await initialRead;
+        return POSTURE_DOWN;
+      },
     });
-    expect(await screen.findByRole('button', { name: 'Modelul AI: Indisponibil' })).toBeTruthy();
+    if (initial === 'already visible') await screen.findByRole('button', { name: 'Modelul AI: Indisponibil' });
     const reads = mock.find('GET', '/api/workspace/model').length;
     fireEvent.change(await screen.findByLabelText('Întrebarea ta'), { target: { value: 'Care e termenul?' } });
     fireEvent.keyDown(screen.getByLabelText('Întrebarea ta'), { key: 'Enter' });
@@ -292,5 +298,7 @@ describe('Assistant → the chip recovers with the first answer after an outage'
     expect(await screen.findByText('Termenul este de 30 de zile.')).toBeTruthy();
     expect(await screen.findByRole('button', { name: 'Modelul AI: Local' })).toBeTruthy();
     expect(mock.find('GET', '/api/workspace/model').length).toBeGreaterThan(reads);
+    await act(async () => { releaseFirstRead(); });
+    expect(screen.getByRole('button', { name: 'Modelul AI: Local' })).toBeTruthy();
   });
 });

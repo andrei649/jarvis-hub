@@ -23,7 +23,15 @@ from typing import Annotated
 from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import JSONResponse
 
-from agents.core.workspace import approvals, audit, auth, documents, mailer, reports
+from agents.core.workspace import (
+    approvals,
+    audit,
+    auth,
+    documents,
+    mailer,
+    reports,
+    workshop_publications,
+)
 from agents.core.workspace.auth import WsAdmin, WsUser
 from agents.core.workspace.db import Db, tx
 from agents.core.workspace.http import (
@@ -42,7 +50,7 @@ logger = logging.getLogger("nerva.workspace.routers.approvals")
 router = APIRouter(prefix="/api/workspace")
 
 # Imported for their side effect: each registers its approval effects at import time.
-EFFECT_MODULES = (documents, reports)
+EFFECT_MODULES = (documents, reports, workshop_publications)
 
 ApprovalId = Annotated[int, Path(ge=1, le=MAX_ID)]
 BoxFilter = Annotated[str, Query(pattern="^(inbox|mine|all)$", max_length=5)]

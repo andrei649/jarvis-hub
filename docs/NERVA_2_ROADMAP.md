@@ -1,5 +1,7 @@
 # Nerva 1.x → 2.0 — the roadmap for the rest of the backlog
 
+> **December 2026 update.** The [current roadmap](WORKSHOP_ROADMAP.md) sets the next delivery sequence. The September plan below preserves the rationale and history of the previous release.
+
 > **Decided:** 2026-09-06 (CTO, ratified by the owner merging the PR that carries it) ·
 > **Base:** `main` `c16d84e9` (v1.0.0 tagged 2026-09-02) · **Owner:** Andrei ·
 > **Inputs (immutable, dated):** the 2026-09-06 backlog recount (349 rows after dedup: 110

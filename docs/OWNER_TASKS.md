@@ -16,6 +16,7 @@
 Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS_PROFILE=finish-check`) and synthetic content for live checks. Full verification details live in [FINISH_LINE_STATUS.md](FINISH_LINE_STATUS.md).
 
 - [ ] **Item 1 — live ChatGPT account turn pair (local → cloud → cloud with history consent).**
+  The [December walkthrough](WORKSHOP_ROADMAP.md) completed the local turn and the first ChatGPT reply with history off in a private profile. Only the history-sharing turn remains in that conversation. Proceed with synthetic history only after a separate decision to share it. The full sequence below also works for a fresh profile.
   All routing, receipt, history-omission, local-note isolation, signed Windows selection lease (`F08`), Windows provider package store (`F08b`), and private-file SDDL hardening (`F14`) tests pass synthetically on Windows and Linux. Because `%LOCALAPPDATA%` on this machine inherits `SYSTEM76\CodexSandboxUsers:(RX)` and a capability SID (`S-1-15-3-...`), create an explicitly owner-private disposable folder for the check so `C:\dev\jarvis-hub\memory_logs` is left untouched:
   1. Run in PowerShell from `C:\dev\jarvis-hub`:
      ```powershell
@@ -40,6 +41,7 @@ Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS
   3. Note: hardening `C:\dev\jarvis-hub\memory_logs` removes read/write access for local `CodexSandboxOffline` / `CodexSandboxOnline` accounts on `memory_logs` (which is the intended boundary for private runtime state).
 - [x] **Item 6 — Windows governed browser on standard Chrome (done 2026-11-27).** Standard Google Chrome `158.0.8127.37` passed all 18 native governed Chromium runtime tests (`tests/test_browser_chromium_runtime.py`, including `test_session_snapshot_ref_survives_separate_owner_approved_call`) on Windows after the UAC split-token SDDL owner and Crashpad cleanup fix in `agents/core/browser_profile.py`.
 - [ ] **Item 8 — optional live MCP read against an open Godot, Photoshop or Figma session.**
+  The [December walkthrough](WORKSHOP_ROADMAP.md) verified the Godot read across an editor restart using a simulated operator. The remaining check needs a name chosen and saved by the person using the editor, followed by a fresh read and reopen.
   Blender `5.3` (`C:\Program Files\Blender Foundation\Blender 5.3\blender.exe`) already passes the real native roundtrip on this machine (`tests/test_blender_export.py::test_real_native_roundtrip`), as do HUD Godot exports (`frontend/src/test/godot-download.test.tsx`) and local MCP stdio/Figma loopback harness checks (`tests/test_finish_line_professional_tools.py`). Installed host targets verified read-only on 2026-11-30: Godot `4.7.2` (`...\Godot_v4.7.2-stable_mono_win64_console.exe`) and Adobe Creative Cloud 2026 (`C:\Program Files\Adobe\Adobe Photoshop 2026`). Whenever you want to exercise a live editor bridge:
   1. Follow [`docs/professional-tool-smoke.md`](professional-tool-smoke.md) in a disposable synthetic directory (`C:\scratch\...`), ensuring `command[0]` points to an absolute `.exe` (such as `node.exe` or `C:\dev\jarvis-hub\.venv\Scripts\python.exe`, never a `.cmd` shim or `npx`/`uvx`).
   2. Name one synthetic child node/layer (`>= 16` characters, absent from config/paths) in the open app and run the read-only smoke command via `& 'C:\dev\jarvis-hub\.venv\Scripts\python.exe' -m pytest ...` from [`docs/professional-tool-smoke.md`](professional-tool-smoke.md) to confirm Nerva's MCP client reads that exact marker.
@@ -959,56 +961,8 @@ built on your Windows box:
   roadmap-ului personal 1.x pe durata pivotului. Răspunsurile se scriu sub fiecare întrebare în același
   fișier; abia apoi se deschid rânduri în BACKLOG. Până la D1–D3 nicio lucrare pe conectori/UI/hardware.
 
-- [ ] **Is the web HUD a phone surface? — one decision, and it unblocks a nightly that has never
-  been green.** Packet refreshed 2026-09-04 against `main` @ `bf48cf2`; the question itself is the
-  2026-07-29 call recorded in `BACKLOG.md` → *"The phone surface"*. Nothing about it is engineering-
-  blocked — it needs your answer, not more code.
-  **Where it stands.** `HUD E2E` runs nightly. It has failed **every scheduled run — 63 of 63**.
-  22 cases fail: 12 `mobile-chrome`, 10 `webkit`. The 12 are **4 specs × 3 soak repeats**
-  (`E2E_SOAK_ITERATIONS: 3` → `repeatEach`): `a11y.spec.ts:33` plus `hud.spec.ts:87/:123/:153`.
-  Only those 12 are yours to decide; the webkit 10 are
-  a `page.route` harness defect and are being fixed as ordinary engineering.
-  **What was already wrong in the old packet, corrected here.** It said the buttons "intercept
-  pointer events", which reads as an overlay bug. There is no overlay: at the Pixel 5 viewport
-  `elementFromPoint()` at the button's centre returns the button, and `force`/`dispatchEvent` clicks
-  both succeed. The HUD simply lays out wider than the viewport, mobile Chromium shrink-to-fits, and
-  Playwright then hit-tests at the wrong coordinates. Numbers, dated so they cannot go stale
-  silently: **915px inside 393px, scale 0.43 @ `bf48cf2`**; after the laptop-width topbar fix
-  landed on this branch, **640px inside 393px, scale ≈ 0.61**. Narrower, still mismatched, and
-  the failing `mobile-chrome` cases still fail with the identical symptom — so there is no
-  small fix hiding here — the old packet's instinct was right, its reason was not.
-  **The two options, unchanged:**
-  - **(A) The phone story is the `mobile/` React Native app.** Then the web HUD is a desktop
-    surface, `mobile-chrome` comes out of the Playwright matrix, and the nightly can be green.
-    Cost: ~1 slice. Consequence: the HUD is documented as desktop-only and the LAN-access note
-    below still needs writing.
-  - **(B) The web HUD should also work on a phone.** The earlier estimate here — "a genuine
-    responsive slice with design decisions in it (R2)" — **looks too pessimistic, and you should
-    know that before choosing.** An A/B test found **four CSS declarations** that turn every
-    test in `hud.spec.ts` green under `mobile-chrome` — all six, i.e. the three that fail plus the
-    three that already pass — and I verified the load-bearing half myself: with them the layout
-    viewport becomes 393px = the visual viewport (scale 1, no shrink-to-fit) and the transmit click
-    lands instead of being intercepted.
-    ```css
-    .main[data-ia="rail"]{grid-template-columns:60px minmax(0,1fr)}
-    .badges{flex-wrap:wrap}
-    .badge{min-width:0}
-    .workzone{overflow-y:auto;grid-auto-rows:minmax(0,auto)}
-    ```
-    **Read that honestly, though: "the specs pass" is not "the phone experience is designed."**
-    Those four declarations stop the cockpit being broken by overflow; whether a stacked desktop
-    cockpit is actually *good* on a 393px screen is still a design judgement, and it is yours. What
-    has changed is the price of finding out — closer to one small slice than to a redesign.
-    Note also that the fourth declaration is the same lever as the separate **≤1100px chat-off-screen
-    desktop bug** recorded in `BACKLOG.md`, so option B and that fix may well be one piece of work.
-  **Either way, one thing is owed regardless:** the supported LAN path is documented nowhere. A
-  `docs/` grep for LAN/remote-access guidance returns nothing, while `serve.py:66` +
-  `boot_guards.py:25` + `web.py:192` make reaching the HUD from another device a deliberate,
-  token-gated setup. That note should be written whichever way you decide.
-  **Not blocking you:** the ≥760px half of the same overflow bug was a plain desktop defect (at
-  800/900/1000px the cockpit scrolled sideways) and is already fixed and pinned by
-  `frontend/e2e/layout.spec.ts`. That fix stops deliberately at 760px so it does not pre-empt this
-  decision.
+- [ ] **Decide whether the web HUD is a supported phone client.** The native mobile project remains frozen. The web browser stays in the existing test matrix while the decision is open.
+  In the [December 3 local run](benchmarks/2026-12-02-workshop-comparison.md#phone-browser-pointer-and-touch-checks), sending, stopping and starting a voice turn passed three times each under Pixel 5 emulation. Touch checks also passed at 393, 390 and 320 CSS pixels, including Home → Galaxy → Home. The September shrink-to-fit failure no longer reproduced. These results cover the named flows only. Physical phone use and the hosted nightly remain separate checks. See [phone access](PHONE_ACCESS.md) for second-device setup.
 
 - [x] **Pick the payment rail — or ratify that there is none** — ✅ ratified 2026-09-01 (owner):
   **no real payment rail for 1.0.** `PaymentBroker.settle()` keeps auditing *"settled (no real
@@ -1082,7 +1036,7 @@ built on your Windows box:
     them. A **static-only** fresh review (OSV/CVE re-query, transitive-licence closure,
     SBOM/provenance, platform review) is commissioned against the exact pinned artifact
     (v2026.8.3 / 3c27eb6 / OCI `sha256:1678…2c9e`) with inspection-only access —
-    **PASS/HOLD: pending.** Permission to pull-for-execution, install or execute Hermes stays
+    **December 3 technical disposition: HOLD.** The [static review](research/2026-12-02-hermes-capability-refresh.md#static-review-of-the-older-e81c-adapter-pin) records the current OSV matches and the outstanding SBOM, provenance and licence evidence. The [Python inventory](research/2026-12-03-hermes-python-inventory.md) matches all 2,044 locked hashes to PyPI metadata and flags ten missing metadata declarations and one disagreement. Inspection of the 22 corresponding archives found bundled terms for four of the ten pairs and embedded licence expressions for four more. The other two have attested sources with repository licences but no packaged declaration. Six of 22 files passed publisher verification. The conflicting classifier still differs from the packaged text. Permission to pull-for-execution, install or execute Hermes stays
     **WITHHELD** until that PASS is recorded, so the head-to-head still cannot run.
   - E8.1c / #804 — decided 2026-09-01 (owner): stays **EXECUTING ADAPTER BLOCKED** — no container
     runtime, no registry egress beyond the single inspection-only digest pull above, and no

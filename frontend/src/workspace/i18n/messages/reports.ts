@@ -34,6 +34,7 @@ export const reports = defineMessages({
     'reports.form.createTitle': 'Raport nou',
     'reports.form.editTitle': 'Editează raportul',
     'reports.form.desc': 'Raportul folosește doar documentele departamentului și pe cele publicate pentru toată compania.',
+    'reports.form.originPrivacy': 'Departamentul poate citi raportul. Istoricul conversației nu este copiat. Scrie instrucțiunile aici și alege sursele. Dacă nu selectezi nimic, raportul poate folosi toate documentele disponibile departamentului, inclusiv cele publicate pentru toată compania.',
     'reports.form.instructions': 'Ce trebuie să conțină raportul',
     'reports.form.instructionsHint': 'Descrie scopul, secțiunile și perioada. Asistentul scrie un raport structurat: rezumat, secțiuni, un tabel când datele o permit și lista surselor.',
     'reports.form.examples': 'Exemple de instrucțiuni',
@@ -165,6 +166,7 @@ export const reports = defineMessages({
     'run.history.deliverySending': 'Se trimite pe email',
     'run.history.deliveryUnknown': 'Email neconfirmat',
     'run.email': 'Trimite pe email',
+    'run.continue': 'Continuă în Asistent',
 
     'share.title': 'Partajezi raportul cu toată compania?',
     'share.body': 'Această rulare a raportului „{name}” va apărea în Rapoarte partajate pentru colegii din toate departamentele.',
@@ -209,6 +211,7 @@ export const reports = defineMessages({
     'reports.form.createTitle': 'New report',
     'reports.form.editTitle': 'Edit the report',
     'reports.form.desc': 'The report uses only the department’s documents and those published for the whole company.',
+    'reports.form.originPrivacy': 'Your department can read the report. Your chat history stays private. Enter instructions here and select sources. If you select none, the report can use all documents available to the department, including company-wide documents.',
     'reports.form.instructions': 'What the report should contain',
     'reports.form.instructionsHint': 'Describe the purpose, the sections and the period. The assistant writes a structured report: a summary, sections, a table when the data supports one, and the list of sources.',
     'reports.form.examples': 'Example instructions',
@@ -340,6 +343,7 @@ export const reports = defineMessages({
     'run.history.deliverySending': 'Being emailed',
     'run.history.deliveryUnknown': 'Email unconfirmed',
     'run.email': 'Send by email',
+    'run.continue': 'Continue in Assistant',
 
     'share.title': 'Share the report with the whole company?',
     'share.body': 'This run of the report “{name}” will appear under Shared reports for colleagues in every department.',

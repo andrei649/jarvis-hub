@@ -105,6 +105,7 @@ TICK_OUTCOMES = (
 
 # The action kind that parks the run instead of doing anything (H464).
 _WAIT_KIND = "wait"
+_UNVALIDATED_SCREEN_TASKS = ("toolrpc.browser_run", "toolrpc.desktop_run")
 
 # Free planner-wait refusals (nothing to wait on, or a check that failed for a
 # moment) allowed in a row before the next one is charged as a failed plan step
@@ -121,9 +122,9 @@ class Action:
     """One thing the run wants to do next, as the planner describes it.
 
     ``kind`` is the step kind (also the goal-scope key the judge checks) and
-    ``task`` is what will be handed to the governed intake. The supervisor never
-    inspects ``task`` beyond passing it on: interpreting it would make this
-    component an authoriser, which it must not be.
+    ``task`` is what will be handed to the governed intake. The supervisor only
+    checks for screen tool tasks it cannot validate before passing other tasks on;
+    it never authorises a tool call.
 
     Only an action carrying a ``barrier`` parks the run, and only ``kind="wait"``
     may carry one. A ``wait`` with no barrier is an owner-approved checklist row
@@ -329,6 +330,11 @@ class CompanySupervisor:
         """Hand one action to the governed intake and record what came back."""
         if action.parks:
             return self._park(run_id, action)
+        if isinstance(action.task, Mapping) and action.task.get("kind") in _UNVALIDATED_SCREEN_TASKS:
+            return self._hold(run_id, Hold(
+                "use the dedicated browser/desktop proposal flow with explicit tool arguments "
+                "and target", stop=True, cause="unvalidated browser/desktop step",
+            ))
         try:
             task_id = await _maybe_await(self._enqueue(**dict(action.task)))
         except Exception as exc:

@@ -664,3 +664,142 @@ async def test_cli_hubclient_through_asgi_reads_real_retained_storage(host, monk
     assert not out.getvalue()
     assert calls == [('GET', '/sessions/chosen/transcript')]
     assert orch.memory.conversation.current_session_id == active
+
+
+@pytest.mark.asyncio
+async def test_transfer_preview_confirm_reopen_and_replay(host, monkeypatch):
+    from agents.core import foreign_history
+
+    orch, root = host
+    await seed(orch)
+    cp = orch.checkpoints
+    cp.set_session_title("chosen", "Reading list", "human")
+    cp.set_archived("chosen", True)
+    cp.set_pinned("chosen", True)
+    http = client(monkeypatch, orch)
+    owner = {"X-Admin-Token": "owner-secret"}
+    guest = {"X-User-Token": "guest-secret"}
+    path = "/sessions/chosen/transcript?download=true&transfer=true"
+    assert http.get(path, headers=guest).status_code in (401, 403)
+    download = http.get(path, headers=owner)
+    assert download.status_code == 200
+    from agents.cli.session_transcript import encode_transcript
+    assert download.json()["schema_version"] == 2
+    assert json.loads(encode_transcript(download.json(), "chosen", transfer=True)) == download.json()
+    placement = {"title": "Reading list", "archived": True, "pinned": True}
+    assert download.json()["placement"] == placement
+    body = {"transcript": download.text}
+    assert http.post("/sessions/import", headers=guest, json=body).status_code in (401, 403)
+    dest = CheckpointManager(str(root / "destination.db"))
+    dest.initialize()
+    monkeypatch.setattr(orch, "checkpoints", dest)
+    try:
+        def post(**extra):
+            return http.post("/sessions/import", headers=owner, json={**body, **extra})
+
+        preview = post()
+        assert preview.status_code == 200 and preview.headers["cache-control"] == "no-store"
+        assert preview.json().items() >= placement.items()
+        assert "chosen text" not in preview.text
+        confirm = preview.json()["preview_sha256"]
+        assert post(confirm_sha256=confirm, transcript=download.text.replace("answer", "edited")).status_code == 409
+        assert not dest.get_sessions()
+        made = post(confirm_sha256=confirm)
+        assert made.status_code == 201 and made.json()["existing"] is False
+        sid = made.json()["session_id"]
+        assert sid != "chosen" and made.json().items() >= placement.items()
+        dest.close()
+        dest = CheckpointManager(str(root / "destination.db"))
+        dest.initialize()
+        monkeypatch.setattr(orch, "checkpoints", dest)
+        assert not dest.get_sessions(archived=False)
+        assert not dest.get_sessions(native_only=True)
+        assert [row["id"] for row in dest.get_sessions(archived=True)] == [sid]
+        assert foreign_history.status(dest, sid).source == "nerva"
+        turns = foreign_history.seed(dest, sid)
+        assert [row["content"] for row in turns] == ["chosen text", "answer"]
+        assert all(row["foreign_origin"] == "nerva" and row["agent_id"] is None for row in turns)
+        assert http.get(f"/sessions/{sid}/transcript", headers=guest).status_code in (401, 403)
+        dest.set_archived(sid, False)
+        current = post().json()
+        assert current["existing"] and not current["archived"]
+        again = post(confirm_sha256=confirm).json()
+        assert again["existing"] and again["session_id"] == sid and not again["archived"]
+        assert len(dest.get_sessions()) == 1
+    finally:
+        dest.close()
+
+
+@pytest.mark.asyncio
+async def test_transfer_legacy_defaults_and_invalid_files(host, monkeypatch):
+    orch, _ = host
+    await seed(orch)
+    http = client(monkeypatch, orch)
+    owner = {"X-Admin-Token": "owner-secret"}
+    original = http.get("/sessions/chosen/transcript", headers=owner).json()
+
+    def post(raw, **extra):
+        return http.post("/sessions/import", headers=owner, json={"transcript": raw, **extra})
+
+    preview = post(json.dumps(original)).json()
+    assert preview["legacy"] and preview["archived"] and not preview["pinned"]
+    bad = dict(original, schema_version=2, placement={"title": None, "archived": 0, "pinned": True})
+    for raw in ["null", "{", '{"turns":[],"turns":[]}', json.dumps(bad),
+                json.dumps(dict(original, schema_version=2)), json.dumps(dict(original, metadata={})),
+                json.dumps(dict(original, turn_count=True)), json.dumps(dict(original, turns=[], turn_count=0))]:
+        assert post(raw).status_code == 422
+    invalid = post(json.dumps(original), confirm_sha256={"bad": "private test text"})
+    assert invalid.status_code == 422 and "private test text" not in invalid.text and "chosen text" not in invalid.text
+    assert len(orch.checkpoints.get_sessions()) == 1
+    result = post(json.dumps(original), confirm_sha256=preview["preview_sha256"]).json()
+    assert result["archived"] and not result["pinned"] and result["title"] is None
+
+
+@pytest.mark.asyncio
+async def test_transfer_redacts_title_and_disambiguates_a_local_copy(host, monkeypatch):
+    orch, _ = host
+    await seed(orch)
+    secret = "sk-" + "A" * 44
+    orch.checkpoints.set_session_title("chosen", secret, "human")
+    http = client(monkeypatch, orch)
+    owner = {"X-Admin-Token": "owner-secret"}
+    path = "/sessions/chosen/transcript?transfer=true"
+    assert secret not in http.get(path, headers=owner).text
+    orch.checkpoints.rename_session("chosen", "Example")
+    body = {"transcript": http.get(path, headers=owner).text}
+    preview = http.post("/sessions/import", headers=owner, json=body).json()
+    result = http.post("/sessions/import", headers=owner,
+                       json={**body, "confirm_sha256": preview["preview_sha256"]}).json()
+    assert result["title"] == "Example (2)" and not result["archived"]
+    assert orch.checkpoints.session_title("chosen")["title"] == "Example"
+    sid = result["session_id"]
+    restored = http.get(f"/sessions/{sid}/transcript?references=true", headers=owner)
+    assert restored.status_code == 200
+    assert [t["content"] for t in restored.json()["turns"]] == ["chosen text", "answer"]
+    assert "reference_revision" not in restored.text
+
+
+@pytest.mark.asyncio
+async def test_transfer_rollback_before_title_never_publishes_partial_chat(host, monkeypatch):
+    import sqlite3
+
+    orch, _ = host
+    await seed(orch)
+    cp = orch.checkpoints
+    cp.set_session_title("chosen", "Project", "human")
+    http = client(monkeypatch, orch)
+    owner = {"X-Admin-Token": "owner-secret"}
+    body = {"transcript": http.get("/sessions/chosen/transcript?transfer=true", headers=owner).text}
+    preview = http.post("/sessions/import", headers=owner, json=body).json()
+
+    def interrupt(*args):
+        raise sqlite3.OperationalError("synthetic interruption")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cp, "set_import_title_locked", interrupt)
+        body["confirm_sha256"] = preview["preview_sha256"]
+        refused = http.post("/sessions/import", headers=owner, json=body)
+        assert refused.status_code == 503 and "chosen text" not in refused.text
+    assert [row["id"] for row in cp.get_sessions()] == ["chosen"]
+    assert cp._conn.execute("SELECT count(*) FROM session_imports").fetchone()[0] == 0
+    assert http.post("/sessions/import", headers=owner, json=body).status_code == 201

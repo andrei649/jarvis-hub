@@ -1,8 +1,7 @@
 """Tests for H10.8 — Inbound Webhook Triggers.
 
-Store + auth are tested directly; the trigger endpoint is exercised against the
-real app with a real webhook (agent run goes through the offline orchestrator,
-which returns a graceful response with no LLM backend).
+The mounted routes use a temporary webhook store. A recording agent checks
+the delivered input and reply without calling a model.
 """
 import sys
 from pathlib import Path
@@ -94,41 +93,26 @@ def test_webhook_management_requires_admin():
         assert c.delete("/api/webhooks/anything").status_code in (401, 403)
 
 
-def test_webhook_endpoints_flow(monkeypatch):
-    from agents import web
-    monkeypatch.setattr(web, "ADMIN_TOKEN", "test-admin-secret")  # SEC-1: management needs admin
-    with TestClient(web.app) as c:
-        # create (admin)
-        resp = c.post("/api/webhooks", json={"target": "jarvis", "target_type": "agent"}, headers=_ADMIN)
-        assert resp.status_code == 200
-        rec = resp.json()
-        hook_id, token = rec["id"], rec["token"]
+def test_webhook_endpoints_flow(hub):
+    client, _events, turns = hub
+    rec = _hook(client, target_type="agent")
+    hook_id, token = rec["id"], rec["token"]
 
-        # list masks the token (admin)
-        listed = c.get("/api/webhooks", headers=_ADMIN).json()["webhooks"]
-        assert any(w["id"] == hook_id and "token" not in w for w in listed)
+    listed = client.get("/api/webhooks", headers=_ADMIN).json()["webhooks"]
+    assert any(w["id"] == hook_id and "token" not in w for w in listed)
 
-        # trigger without token → 401 (trigger stays open but per-webhook authenticated)
-        no_token = c.post(f"/api/webhooks/{hook_id}", json={"text": "hi"})
-        assert no_token.status_code == 401
+    no_token = client.post(f"/api/webhooks/{hook_id}", json={"text": "hi"})
+    assert no_token.status_code == 401
 
-        # trigger with token (header) → 200, runs the agent — no admin token needed
-        ok = c.post(
-            f"/api/webhooks/{hook_id}",
-            json={"text": "hello"},
-            headers={"X-Webhook-Token": token},
-        )
-        assert ok.status_code == 200
-        assert ok.json()["ok"] is True
-        assert ok.json()["target"] == "jarvis"
+    ok = _trigger(client, hook_id, token, "hello")
+    assert ok.status_code == 200
+    assert ok.json()["ok"] is True
+    assert ok.json()["target"] == "jarvis"
+    assert ok.json()["response"] == "done"
+    assert turns == ["hello"]
 
-        # unknown webhook → 404
-        unknown = c.post("/api/webhooks/nope", json={}, headers={"X-Webhook-Token": "x"})
-        assert unknown.status_code == 404
-
-        # delete (admin)
-        deleted = c.delete(f"/api/webhooks/{hook_id}", headers=_ADMIN)
-        assert deleted.status_code == 200
+    assert _trigger(client, "nope", "x", "hi").status_code == 404
+    assert client.delete(f"/api/webhooks/{hook_id}", headers=_ADMIN).status_code == 200
 
 
 # ── workflow targets ────────────────────────────────────────────────────────

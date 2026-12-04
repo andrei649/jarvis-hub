@@ -847,6 +847,9 @@ _JOB_COLUMNS = (
 
 class JobStore:
     def __init__(self, db_path: str | Path | None = None) -> None:
+        from agents.core.paths import profile_name
+
+        self.profile = profile_name() or "default"
         self._path = Path(db_path) if db_path else data_path("autonomy", "jobs.db")
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -1627,8 +1630,8 @@ class JobRunner:
         with contextlib.suppress(Exception):
             sched.remove_job(f"job-{job_id}")
 
-    def request_run(self, job_id: str) -> dict:
-        receipt = self.store.dispatch.enqueue(job_id)
+    def request_run(self, job_id: str, *, idempotency_key: str | None = None) -> dict:
+        receipt = self.store.dispatch.enqueue(job_id, idempotency_key=idempotency_key)
         self.register_manual()
         return receipt
 
@@ -1681,23 +1684,34 @@ class JobRunner:
         )
         return True
 
-    def registered_ids(self) -> list[str]:
+    def _registered_jobs(self) -> dict:
         sched = self._scheduler()
         if sched is None:
-            return []
+            return {}
         try:
-            return sorted(
-                str(job.id)[4:] for job in sched.get_jobs() if str(job.id).startswith("job-")
-            )
+            return {str(job.id)[4:]: job for job in sched.get_jobs() if str(job.id).startswith("job-")}
         except Exception:
-            return []
+            return {}
+
+    def registered_ids(self) -> list[str]:
+        return sorted(self._registered_jobs())
 
     def snapshot(self) -> dict:
         jobs = self.store.list()
+        alive = self.scheduler_alive()
+        zone = self.scheduler_timezone()
+        registered = self._registered_jobs()
+        # Pending and paused scheduler entries may have no next run. Never infer one from cron.
+        next_runs = {}
+        for job in jobs:
+            due = getattr(registered.get(job.id), "next_run_time", None)
+            if alive and job.runnable and isinstance(due, datetime) and due.tzinfo is not None:
+                next_runs[job.id] = due.astimezone(zone).isoformat()
         return {
-            "alive": self.scheduler_alive(),
-            "timezone": str(self.scheduler_timezone()),
-            "registered": self.registered_ids(),
+            "alive": alive,
+            "timezone": str(zone),
+            "registered": sorted(registered),
+            "next_runs": next_runs,
             "jobs": len(jobs),
             "runnable": sum(1 for job in jobs if job.runnable),
             "paused": sum(1 for job in jobs if job.paused_reason),

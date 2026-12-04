@@ -43,6 +43,8 @@ import { CodeIntelPanel } from './panels/codeintel';
 import { CreativePanel } from './panels/creative';
 import { BinaryCard, downloadMediaBundle } from './panels/binary-artifacts';
 import { ImagesPanel } from './panels/images';
+import { editValid } from './api/images';
+import { ImageRegionProof } from './panels/image-region';
 import { KanbanView } from './panels/kanban/KanbanView';
 import { MarketplaceAdminPanel } from './panels/marketplace-admin';
 import { SecuritySkillsMapPanel } from './panels/security-skills-map';
@@ -97,6 +99,7 @@ import { IDENT, LABEL, MONO } from './theme/type';
    grades its friction as the docket does, so it cannot be used to go around the docket. */
 import { decide as decideRequest, decideConsent as consentRequest, demoActive, preview as previewRequest, rejectGroup as rejectGroupRequest } from './api/decisions';
 import { isCatalogRefreshProposal, isCloudImageProposal, isImageProposal, isKreaEnhanceProposal, isKreaResumeProposal, kreaEnhanceDetails } from './docket/special';
+import { DOCKET_FEED_PATH } from './docket/types';
 import { phraseFor } from './docket/phrases';
 import { isMoney } from './docket/kinds';
 import { tierKey } from './frame/kit/marks';
@@ -1562,7 +1565,10 @@ function PendingSkillsPanelBody() {
               aria-expanded={open === reviewKey('proposal', p.id)}
               onClick={() => setOpen(open === reviewKey('proposal', p.id) ? '' : reviewKey('proposal', p.id))}>diff</button>
           </Row>
-          {open === reviewKey('proposal', p.id) && <Json v={p.diff || ''} max={260} />}
+          {open === reviewKey('proposal', p.id) && <>
+            <Json v={p.diff || ''} max={260} />
+            {linkedProposal === p.id && <p>To decide, select the checkbox beside the change. Review all selected items, then approve or reject them below.</p>}
+          </>}
         </React.Fragment>
       ))}
       {batches.slice(0, 10).map((b) => (
@@ -1812,6 +1818,13 @@ export function SubAgentsPanel() {
   const [resultFor, setResultFor] = useState(null);
   const [fullResult, setFullResult] = useState(null);
   const [claimedOut, setClaimedOut] = useState(null);
+  const [history, setHistory] = useState(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState(null);
+  const historyRequest = useRef(0);
+  const transcriptRequest = useRef(0);
+  const resultRequest = useRef(0);
   // Spawn and batch POSTs hold the connection until every child settles. Refresh the
   // register while one is pending or running, so each child is visible and stoppable
   // during that wait. A settled, idle panel makes no background requests.
@@ -1944,26 +1957,72 @@ export function SubAgentsPanel() {
       (err) => { setNote(`refused · ${refusalReason(err, 'stop failed')}`); reload(); });
   };
   const openTranscript = (id, after = 0) => {
-    if (after === 0 && transcriptFor === id) { setTranscriptFor(null); setTranscript(null); return; }
+    if (after === 0 && transcriptFor === id) {
+      ++transcriptRequest.current; setTranscriptFor(null); setTranscript(null); return;
+    }
+    const request = ++transcriptRequest.current;
+    if (after === 0) {
+      setTranscriptFor(id); setTranscript(null);
+      if (resultFor !== id) { ++resultRequest.current; setResultFor(null); setFullResult(null); }
+    }
     setNote(null);
     apiGet<{ events?: any[]; next?: number; status?: string }>(`/api/subagents/${encodeURIComponent(id)}/transcript?after=${after}&limit=200`, { admin: true })
       .then((r) => {
+        if (request !== transcriptRequest.current) return;
         const events = Array.isArray(r && r.events) ? r.events : [];
-        setTranscriptFor(id);
         setTranscript((prev) => ({
           events: after > 0 && prev && Array.isArray(prev.events) ? [...prev.events, ...events] : events,
           next: typeof (r && r.next) === 'number' ? r.next : (after + events.length),
           status: r && r.status,
         }));
       })
-      .catch((err) => setNote(`refused · ${refusalReason(err, 'transcript failed')}`));
+      .catch((err) => {
+        if (request !== transcriptRequest.current) return;
+        setTranscriptFor(null); setTranscript(null);
+        setNote(`refused · ${refusalReason(err, 'transcript failed')}`);
+      });
   };
   const openResult = (id) => {
-    if (resultFor === id) { setResultFor(null); setFullResult(null); return; }
+    if (resultFor === id) { ++resultRequest.current; setResultFor(null); setFullResult(null); return; }
+    const request = ++resultRequest.current;
+    setResultFor(id); setFullResult(null);
+    if (transcriptFor !== id) { ++transcriptRequest.current; setTranscriptFor(null); setTranscript(null); }
     setNote(null);
     apiGet(`/api/subagents/${encodeURIComponent(id)}/result`, { admin: true })
-      .then((r) => { setResultFor(id); setFullResult(r); })
-      .catch((err) => setNote(`refused · ${refusalReason(err, 'result failed')}`));
+      .then((r) => { if (request === resultRequest.current) setFullResult(r); })
+      .catch((err) => {
+        if (request !== resultRequest.current) return;
+        setResultFor(null); setFullResult(null);
+        setNote(`refused · ${refusalReason(err, 'result failed')}`);
+      });
+  };
+  const loadHistory = () => {
+    clearHistoryDetails();
+    const request = ++historyRequest.current;
+    setHistory(null); setHistoryLoading(true); setHistoryError(null);
+    apiGet<{ items?: any[] }>('/api/subagents/history', { admin: true })
+      .then((r) => {
+        if (request !== historyRequest.current) return;
+        setHistory(Array.isArray(r && r.items) ? r.items : []);
+        setHistoryLoading(false);
+      })
+      .catch((err) => {
+        if (request !== historyRequest.current) return;
+        setHistory(null); setHistoryLoading(false);
+        setHistoryError(`refused · ${refusalReason(err, 'retained jobs unavailable')}`);
+      });
+  };
+  const clearHistoryDetails = () => {
+    if (!history) return;
+    if (history.some((job) => job.delegation_id === transcriptFor)) {
+      ++transcriptRequest.current; setTranscriptFor(null); setTranscript(null);
+    }
+    if (history.some((job) => job.delegation_id === resultFor)) {
+      ++resultRequest.current; setResultFor(null); setFullResult(null);
+    }
+  };
+  const hideHistory = () => {
+    clearHistoryDetails(); setHistory(null); setHistoryOpen(false); setHistoryError(null);
   };
   const claimCompletions = () => {
     setNote(null);
@@ -1976,6 +2035,33 @@ export function SubAgentsPanel() {
       },
       (err) => setNote(`refused · ${refusalReason(err, 'claim failed')}`));
   };
+  const details = (id) => <>
+    {transcriptFor === id && (
+      <div style={{ margin: '2px 0 6px 8px', padding: 6, border: '1px solid var(--panel-line)', borderRadius: 4 }}>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 'var(--n-fs-meta)' }}>
+          <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>{transcript ? `transcript · ${transcript.events.length} event(s)` : 'loading transcript…'}</span>
+          {transcript && <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => openTranscript(id, transcript.next)}>tail next</button>}
+        </div>
+        {transcript && (transcript.events.length === 0
+          ? <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>no transcript events recorded yet</div>
+          : <ul aria-label={`transcript for ${id}`} style={{ listStyle: 'none', margin: '4px 0 0', padding: 0, fontSize: 'var(--n-fs-meta)', ...mono }}>
+              {transcript.events.map((ev, idx) => (
+                <li key={ev.seq ?? idx}>{ev.kind || ev.type || 'event'}{ev.tool ? ` · ${ev.tool}` : ''}{ev.status ? ` · ${ev.status}` : ''}{ev.detail ? ` · ${ev.detail}` : ''}</li>
+              ))}
+            </ul>)}
+      </div>
+    )}
+    {resultFor === id && (
+      <div style={{ margin: '2px 0 6px 8px', padding: 6, border: '1px solid var(--panel-line)', borderRadius: 4 }}>
+        <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>durable result · reading here does not consume claim delivery</div>
+        {fullResult
+          ? <pre style={{ ...(typeof fullResult.result === 'string' ? { fontFamily: 'inherit' } : mono), fontSize: 'var(--n-fs-meta)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: '4px 0 0' }}>
+              {typeof fullResult.result === 'string' ? fullResult.result : JSON.stringify(fullResult, null, 2)}
+            </pre>
+          : <div style={{ fontSize: 'var(--n-fs-meta)' }}>loading result…</div>}
+      </div>
+    )}
+  </>;
   return (
     <Card title="SUB-AGENTS" live={asLive(d)} sub={d ? `${stats.total ?? spawns.length} spawn(s)` : null} onReload={reload}>
       <State e={e} loading={loading} n={d ? 1 : 0} />
@@ -2040,30 +2126,7 @@ export function SubAgentsPanel() {
                   )}
                 </span>
               </Row>
-              {transcriptFor === s.id && transcript && (
-                <div style={{ margin: '2px 0 6px 8px', padding: 6, border: '1px solid var(--panel-line)', borderRadius: 4 }}>
-                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 'var(--n-fs-meta)' }}>
-                    <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>transcript · {transcript.events.length} event(s)</span>
-                    <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => openTranscript(s.id, transcript.next)}>tail next</button>
-                  </div>
-                  {transcript.events.length === 0
-                    ? <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>no transcript events recorded yet</div>
-                    : <ul aria-label={`transcript for ${s.id}`} style={{ listStyle: 'none', margin: '4px 0 0', padding: 0, fontSize: 'var(--n-fs-meta)', ...mono }}>
-                        {transcript.events.map((ev, idx) => (
-                          <li key={ev.seq ?? idx}>{ev.kind || ev.type || 'event'}{ev.tool ? ` · ${ev.tool}` : ''}{ev.status ? ` · ${ev.status}` : ''}{ev.detail ? ` · ${ev.detail}` : ''}</li>
-                        ))}
-                      </ul>}
-                </div>
-              )}
-              {resultFor === s.id && fullResult && (
-                <div style={{ margin: '2px 0 6px 8px', padding: 6, border: '1px solid var(--panel-line)', borderRadius: 4 }}>
-                  <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>durable result · reading here does not consume claim delivery</div>
-                  {/* A <pre> defaults to the browser's monospace: the result's text inherits the interface face, JSON takes the theme's mono. */}
-                  <pre style={{ ...(typeof fullResult.result === 'string' ? { fontFamily: 'inherit' } : mono), fontSize: 'var(--n-fs-meta)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: '4px 0 0' }}>
-                    {typeof fullResult.result === 'string' ? fullResult.result : JSON.stringify(fullResult, null, 2)}
-                  </pre>
-                </div>
-              )}
+              {details(s.id)}
               {s.status === 'failed' && s.failure && (
                 <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--red)', margin: '0 0 4px 8px' }}>
                   {s.failure.error}{s.failure.detail ? ` · ${s.failure.detail}` : ''}
@@ -2083,6 +2146,35 @@ export function SubAgentsPanel() {
                   >send</button>
                 </Row>
               )}
+            </React.Fragment>
+          ))}
+          <Row>
+            <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>retained child jobs · latest 50</span>
+            <span style={{ marginLeft: 'auto', display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+              {historyOpen && <button className="tool-btn" disabled={historyLoading} onClick={hideHistory}>hide retained jobs</button>}
+              <button className="tool-btn" disabled={historyLoading} onClick={() => { setHistoryOpen(true); loadHistory(); }}>
+                {historyOpen ? 'refresh retained jobs' : 'show retained jobs'}
+              </button>
+            </span>
+          </Row>
+          {historyOpen && historyLoading && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)' }}>loading retained jobs…</div>}
+          {historyOpen && historyError && <div role="alert" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--red)' }}>{historyError}</div>}
+          {historyOpen && history && !historyLoading && history.length === 0 && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)' }}>no retained jobs</div>}
+          {historyOpen && history && history.map((job) => (
+            <React.Fragment key={job.delegation_id}>
+              <div className="n-row" style={{ flexWrap: 'wrap' }}>
+                <span style={{ ...mono, color: 'var(--accent-light)', overflowWrap: 'anywhere' }}>{job.delegation_id}</span>
+                <span style={{ minWidth: 0, overflowWrap: 'anywhere', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{job.goal}</span>
+                <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <Tag>{job.agent || 'sub'}</Tag>
+                  <Tag c={statusColor(job.status)}>{job.status}</Tag>
+                  <span style={{ fontSize: 'var(--n-fs-meta)' }}>created {new Date(job.created_at * 1000).toLocaleString()}</span>
+                  <button className="tool-btn" onClick={() => openTranscript(job.delegation_id)}>transcript</button>
+                  <button className="tool-btn" onClick={() => openResult(job.delegation_id)}>result</button>
+                </span>
+              </div>
+              {job.status === 'lost' && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>lost · outcome unknown. Check what it did before retrying.</div>}
+              {details(job.delegation_id)}
             </React.Fragment>
           ))}
           <Row>
@@ -3572,7 +3664,7 @@ export function SettingsPanel() {
       {sent.map((line) => <div key={line}>{line}</div>)}
     </div>}
     {guard.view}
-    <SettingsTransfer onDone={(cats) => { dropDirty(cats); reload(); }} />
+    <SettingsTransfer categories={cats} onDone={(cats) => { dropDirty(cats); reload(); }} />
     <ResetAll onDone={() => afterReset(Object.keys(cats))} />
     <UndoReset refresh={resetTick} onDone={(cats) => { dropDirty(cats); reload(); }} />
   </Card>}
@@ -4019,6 +4111,32 @@ export function OnboardingPanel() {
   );
 }
 
+function LocalImageProposalPreview({ args }: { args: any }) {
+  const hasReference = args && typeof args === 'object' && !Array.isArray(args)
+    && (Object.prototype.hasOwnProperty.call(args, 'reference') || Object.prototype.hasOwnProperty.call(args, 'references'));
+  if (!hasReference) return <p>Local image · {Number.isInteger(args?.width) ? args.width : 512} × {Number.isInteger(args?.height) ? args.height : 512}
+    {' · '}{Number.isInteger(args?.steps) ? args.steps : 20} steps</p>;
+
+  // The local worker defaults edit strength to 60 and takes canvas size from the
+  // first opaque reference. Only validated handles belong in an approval preview.
+  const edit = { ...args, strength: args.strength === undefined ? 60 : args.strength };
+  const steps = edit.steps === undefined ? 20 : edit.steps;
+  if (!editValid(edit) || args.width !== undefined || args.height !== undefined
+    || !Number.isSafeInteger(steps) || steps < 1 || steps > 40) {
+    return args?.region !== undefined ? <p role="alert">Local image region edit · source or region details invalid; review before approval.</p>
+      : <p>Local image edit · source details unavailable</p>;
+  }
+  const references = edit.references ?? [edit.reference];
+  return <>
+    <p>Local image edit · source size from first reference · {steps} steps · change strength {edit.strength}%
+      {edit.upscale === 2 && <> · 2× bicubic upscale</>}</p>
+    <ol aria-label="Local image references" style={{ overflowWrap: 'anywhere' }}>
+      {references.map((reference: string, index: number) => <li key={reference}>Reference {index + 1} · {reference}</li>)}
+    </ol>
+    {edit.region && <ImageRegionProof reference={edit.reference!} region={edit.region} />}
+  </>;
+}
+
 /* HUD-v3 B1 — the DECISION INBOX (the product north-star). The frontend READ /tasks (the
    autonomy queue, drawn as a network fan) but had NO control to resolve a blocked
    decision. This is it: the blocked queue (GET /autonomy/tasks?status=blocked) with
@@ -4037,7 +4155,7 @@ export function OnboardingPanel() {
    demo sample is on none of them is enabled; nor are the approve and reject of the skill
    changes and skill batches below, which this page passes the demo flag (§1.4). */
 export function DecisionInboxPanel() {
-  const { d, e, loading, reload } = useApi('/autonomy/tasks?status=blocked', true, true);  // admin
+  const { d, e, loading, reload } = useApi(DOCKET_FEED_PATH, true, true);  // admin
   useEffect(() => {
     window.addEventListener('nerva:image-proposed', reload);
     return () => window.removeEventListener('nerva:image-proposed', reload);
@@ -4067,6 +4185,7 @@ export function DecisionInboxPanel() {
   const unfocused = pending.filter(t => !groupFollowers.has(t.id));
   const cards = focusCard == null ? unfocused
     : [...unfocused.filter(t => t.id === focusCard), ...unfocused.filter(t => t.id !== focusCard)];
+  const [shownCards, setShownCards] = useState(10);
   useEffect(() => {
     if (focusCard == null) return;
     const el = document.getElementById('decision-card-' + focusCard);
@@ -4247,13 +4366,13 @@ export function DecisionInboxPanel() {
       {imageReturn && <p><a href={internalLink("/v2/console/images?image_task="+imageReturn)}>Watch decided image task</a></p>}
       {focusCard != null && !pending.some(t => t.id === focusCard) && d &&
         <p role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>card #{focusCard} is no longer waiting (already decided or withdrawn)</p>}
-      {cards.slice(0, 10).map((t, i) => (
+      {cards.slice(0, shownCards).map((t, i) => (
         <div key={t.id ?? i} id={t.id != null ? 'decision-card-' + t.id : undefined}
           data-focused={t.id === focusCard ? 'true' : undefined}
           style={t.id === focusCard ? { outline: '1px solid var(--accent)', borderRadius: 4 } : undefined}>
-          <Row>
-            <span style={{ ...noteS, color: 'var(--ink-2)' }}>{t.title || t.kind || ('task ' + t.id)}</span>
-            <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
+          <div className="n-row" style={{ flexWrap: 'wrap' }}>
+            <span style={{ ...noteS, color: 'var(--ink-2)', flex: '1 1 12rem', overflowWrap: 'anywhere' }}>{t.title || t.kind || ('task ' + t.id)}</span>
+            <span style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', maxWidth: '100%' }}>
               {typeof t.risk_tier === 'number' && <Tag c={tierColor(t.risk_tier)}>tier {t.risk_tier}</Tag>}
               {approvalModeNote(t.approval_mode, t.asked_under) &&
                 <span title={approvalModeNote(t.approval_mode, t.asked_under).why}
@@ -4274,7 +4393,7 @@ export function DecisionInboxPanel() {
                 disabled={demo || groupLeaders.get(t.id).member_ids.some(id => inFlight.has(id))}
                 onConfirm={() => rejectGroup(groupLeaders.get(t.id))} />}
             </span>
-          </Row>
+          </div>
           {typeof t.approval_deadline_at === 'string' && Number.isFinite(Date.parse(t.approval_deadline_at)) &&
             <div aria-label={`Approval deadline for ${t.title || t.kind || ('task ' + t.id)}`}
               style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginBottom: 4 }}>
@@ -4289,6 +4408,23 @@ export function DecisionInboxPanel() {
             placeholder="Your decision reason (optional)" maxLength={280}
             value={decisionReasons[t.id] || ''} style={taS}
             onChange={event => setDecisionReasons(previous => ({ ...previous, [t.id]: event.target.value }))} />
+          {t.kind === 'prompt_optimization' && <div style={{ margin: '6px 0 10px 12px', maxWidth: '100%' }}>
+            <p>Accept approves this proposal and closes this review. The current prompt stays unchanged. Copy any text you want to keep before accepting. Save a new version separately in Prompt VC.</p>
+            <details>
+              <summary>Proposed prompt (read only)</summary>
+              <div aria-label="Full proposed prompt" style={{ marginTop: 8, maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                {typeof t.payload?.proposed_prompt === 'string' ? t.payload.proposed_prompt : 'Proposed prompt unavailable.'}
+              </div>
+            </details>
+          </div>}
+          {t.kind === 'agent_promotion' && <div aria-label="Promotion proposal review" style={{ margin: '6px 0 10px 12px', maxWidth: '100%', overflowWrap: 'anywhere' }}>
+            <p>Accept records your review and closes this proposal. Activate the agent separately in Learning.</p>
+            {typeof t.payload?.source_agent === 'string' && t.payload.source_agent.trim() && <p>Source agent · {t.payload.source_agent}</p>}
+            {Number.isSafeInteger(t.payload?.count) && t.payload.count >= 0 && <p>Interactions · {t.payload.count}
+              {Number.isSafeInteger(t.payload?.threshold) && t.payload.threshold > 0 && <> / {t.payload.threshold} threshold</>}
+            </p>}
+            <p>Rationale · {typeof t.payload?.rationale === 'string' && t.payload.rationale.trim() ? t.payload.rationale : 'unavailable'}</p>
+          </div>}
           {consentOffer(t) && <div aria-label="Reusable terminal consent" style={{ margin: '6px 0 10px 12px', fontSize: 'var(--n-fs-meta)' }}>
             {consentOffer(t).categories.map((category, index) => <div key={index}>
               {category.description}{!category.permanent && ' · session only'}
@@ -4359,8 +4495,7 @@ export function DecisionInboxPanel() {
               {Array.isArray(t.payload.image.body.references) && t.payload.image.body.references.length > 0 && <p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>
                 References · {t.payload.image.body.references.slice(0,16).map(ref=>typeof ref === 'string' ? ref.slice(0,2048) : 'unavailable').join('\n')}
               </p>}
-            </> : <p>Local image · {Number.isInteger(t.payload?.args?.width) ? t.payload.args.width : 512} × {Number.isInteger(t.payload?.args?.height) ? t.payload.args.height : 512}
-              {' · '}{Number.isInteger(t.payload?.args?.steps) ? t.payload.args.steps : 20} steps</p>}
+            </> : <LocalImageProposalPreview args={t.payload?.args} />}
             <p>Changes require a fresh proposal in Images. Reject this proposal before replacing it.</p>
             {Number.isSafeInteger(t.id) && t.id > 0 && <a href={internalLink("/v2/console/images?image_task=" + t.id)}>Watch image task</a>}
             </>}
@@ -4392,9 +4527,15 @@ export function DecisionInboxPanel() {
                     <div style={{ display: 'flex', gap: 5, marginTop: 3, flexWrap: 'wrap', alignItems: 'center' }}>
                       {preview.data.irreversible && <Tag c="var(--red)">irreversible</Tag>}
                       <Tag c={preview.data.would_execute ? 'var(--green)' : 'var(--ink-2)'}>{preview.data.would_execute ? 'would execute' : 'would queue'}</Tag>
-                      {(preview.data.effects || []).slice(0, 4).map((ef, k) => (
-                        <Tag key={k}>{typeof ef === 'string' ? ef : (ef.field || ef.summary || 'effect')}</Tag>
-                      ))}
+                      {t.kind === 'toolrpc.terminal_run' || t.kind === 'toolrpc.file_patch'
+                        ? (preview.data.effects || []).map((ef, k) => (
+                          <div key={k} style={{ width: '100%', overflowWrap: 'anywhere' }}>
+                            {ef.field} <code style={{ whiteSpace: 'pre-wrap' }}>{String(ef.value)}</code>
+                          </div>
+                        ))
+                        : (preview.data.effects || []).slice(0, 4).map((ef, k) => (
+                          <Tag key={k}>{typeof ef === 'string' ? ef : (ef.field || ef.summary || 'effect')}</Tag>
+                        ))}
                     </div>
                   </>
                 )}
@@ -4416,6 +4557,11 @@ export function DecisionInboxPanel() {
           )}
         </div>
       ))}
+      {cards.length > 10 && <button type="button" className="tool-btn"
+        disabled={shownCards >= cards.length} onClick={() => setShownCards(count => count + 10)}>
+        {shownCards >= cards.length ? `All ${cards.length} decisions shown`
+          : `Show more decisions (${cards.length - shownCards} remaining)`}
+      </button>}
       {pending.length === 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--green)', marginTop: 6 }}>all clear · no decisions waiting</div>}
       <SkillChangesInbox reply={changes.d} error={changes.e} onDecided={changes.reload} demo={demo} />
       <SkillBatchesInbox reply={batches.d} error={batches.e} onDecided={batches.reload} demo={demo} />

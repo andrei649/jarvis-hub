@@ -41,8 +41,10 @@ CARD_TOOL = "skill.patch_proposal"
 
 def unified_diff(current: str, proposed: str, name: str = "SKILL.md") -> str:
     """The whole change, as the owner reviews it: built from the ledger, never from a card."""
-    return "".join(difflib.unified_diff(current.splitlines(keepends=True), proposed.splitlines(keepends=True),
-                                        fromfile=f"{name} (now)", tofile=f"{name} (proposed)"))
+    lines = difflib.unified_diff(current.splitlines(keepends=True), proposed.splitlines(keepends=True),
+                                 fromfile=f"{name} (now)", tofile=f"{name} (proposed)")
+    return "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+                   for line in lines)
 
 
 def _shipped(path) -> bool:
@@ -165,8 +167,11 @@ class SkillProposalStore(JsonStore):
                 origin: str = "background_review") -> dict | None:
         """Record a pending proposal; dedupe identical pending ones."""
         skill = str(skill or "").strip()
-        proposed = str(proposed_content or "").strip()
-        if not skill or not proposed:
+        proposed = str(proposed_content or "")
+        # The procedure editor builds the complete manifest, including its final newline.
+        if origin != "owner_procedure_revision":
+            proposed = proposed.strip()
+        if not skill or not proposed.strip():
             return None
         original_hash = manifest_hash(current_content or "")
         proposed_hash = manifest_hash(proposed)

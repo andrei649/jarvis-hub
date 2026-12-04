@@ -15,6 +15,8 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { QuickbarPanel, describePlan, readHistory, pushHistory } from './quickbar';
 
+import { readWorkshopImport, clearWorkshopImport } from '../workshop-import';
+
 const HELP = {
   ok: true,
   commands: [
@@ -96,6 +98,10 @@ describe('QuickbarPanel — a preview, never an execution', () => {
     fireEvent.click(screen.getByTitle('resolve this line'));
     await waitFor(() => expect(screen.getByText(/is a/)).toBeTruthy());
     expect(screen.getByText(/routing is decided when you actually send it/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'open in workshop' }));
+    const draft = readWorkshopImport();
+    expect(draft).toMatchObject({ kind: 'note', content: 'what is the weather' });
+    clearWorkshopImport(draft.id);
   });
 
   it('surfaces a refusal instead of reading as success', async () => {

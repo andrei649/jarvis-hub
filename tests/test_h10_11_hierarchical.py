@@ -1,5 +1,6 @@
 """Tests for H10.11 — Hierarchical Workflow Manager."""
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -103,13 +104,17 @@ async def test_agent_exception_detail_is_not_returned_to_client():
 
 # ── endpoint ─────────────────────────────────────────────────────────────────
 
-def test_hierarchical_endpoint():
+def test_hierarchical_endpoint(monkeypatch):
     from fastapi.testclient import TestClient
     from agents import web
-    with TestClient(web.app) as c:
+    orch = _Orch({"writer": "draft", "jarvis": "final report"})
+    monkeypatch.setattr(web, "orch", orch)
+    # Entering the client itself starts the hub and replaces the scripted orchestrator.
+    with closing(TestClient(web.app)) as c:
         assert c.post("/api/workflows/hierarchical", json={"goal": "g"}).status_code == 400
         r = c.post("/api/workflows/hierarchical",
-                   json={"goal": "say hi", "crew": [{"id": "s", "agent": "jarvis"}]})
+                   json={"goal": "say hi", "crew": [{"id": "s", "agent": "writer"}]})
         assert r.status_code == 200
         body = r.json()
-        assert "final" in body and "members" in body and len(body["members"]) == 1
+        assert body["ok"] and body["final"] == "final report"
+        assert [member["output"] for member in body["members"]] == ["draft"]

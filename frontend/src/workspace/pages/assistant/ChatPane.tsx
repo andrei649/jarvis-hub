@@ -25,6 +25,7 @@
    that ends under the person does not lose a long question. */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createConversation, getConversation, sendFeedback, streamAnswer } from '../../api/chat';
+import { getRun } from '../../api/reports';
 import { isAbort } from '../../api/client';
 import { eventJson } from '../../api/sse';
 import type { ChatMessage, ChatStreamEvents, Citation, Conversation, Department, ModelPosture } from '../../api/types';
@@ -35,12 +36,14 @@ import { readPref, writePref } from '../../app/storage';
 import { useSession, useUser } from '../../app/session';
 import { useWorkspace } from '../../app/workspace';
 import { useI18n } from '../../i18n';
+import { navigate, useLocation } from '../../router';
 import { modelState, useModelReason } from '../../shell/ModelChip';
 import { Button, Dialog, EmptyState, LoadingBlock, Notice, TextArea, useToast } from '../../ui';
 import { EmailRequestDialog } from '../shared/ApprovalDialogs';
 import { ButtonLink } from '../shared/ButtonLink';
 import { SourceDrawer } from '../shared/SourceDrawer';
 import { useApprovalReadiness } from '../shared/useApprovalReadiness';
+import { ReportForm } from '../reports/ReportForm';
 import { Composer, MAX_QUESTION } from './Composer';
 import { AssistantMessage, UserMessage, type LocalMessage } from './MessageItem';
 import { suggestedPrompts } from './prompts';
@@ -130,6 +133,7 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
   const errorText = useErrorText();
   const reasonText = useModelReason();
   const user = useUser();
+  const location = useLocation();
   const isAdmin = user.role === 'admin';
   const { refresh: refreshSession } = useSession();
   const { refreshPosture } = useWorkspace();
@@ -137,6 +141,10 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [loadState, setLoadState] = useState<LoadState>('idle');
   const [loadError, setLoadError] = useState<unknown>(null);
+  const [sourceUnavailable, setSourceUnavailable] = useState(false);
+  const [reportOpenFor, setReportOpenFor] = useState<number | null>(null);
+  const [selectedRun, setSelectedRun] = useState<{ key: string; id: number; name: string } | null>(null);
+  const [selectionError, setSelectionError] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
   const [question, setQuestion] = useState('');
   const [composerError, setComposerError] = useState<string | null>(null);
@@ -162,6 +170,11 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
 
   const nextKey = () => { keySeq.current += 1; return `m${keySeq.current}`; };
   const draftKey = `composer.${conversationId ?? `new.${department.id}`}`;
+  const sourceParam = new URLSearchParams(location.search).get('reportRun');
+  const sourceKey = `${conversationId}:${sourceParam}`;
+  const sourceRequested = sourceParam !== null && !conversation?.report_linked;
+  const selectedSource = selectedRun?.key === sourceKey ? selectedRun : null;
+  const sourceBlocked = sourceRequested && !selectedSource;
   const focusComposer = () => composerRef.current?.focus();
   /** After an answer settles: back to the question box when focus sat in the composer (its button
       changed under it) or was lost; a person reading a citation elsewhere keeps their place. */
@@ -174,6 +187,29 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
   const withKeys = (list: ChatMessage[]): LocalMessage[] => list.map((m) => ({ ...m, key: `s${m.id}` }));
 
   useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => setReportOpenFor(null), [conversationId]);
+
+  useEffect(() => {
+    setSelectedRun(null);
+    setSelectionError(false);
+    if (!sourceRequested || !conversationId || loadState !== 'ready' || conversation?.id !== conversationId || conversation.report_linked) return;
+    if (!sourceParam || !/^[1-9]\d*$/.test(sourceParam) || !Number.isSafeInteger(Number(sourceParam))) {
+      setSelectionError(true);
+      return;
+    }
+    let alive = true;
+    getRun(Number(sourceParam)).then((run) => {
+      if (!alive) return;
+      if (run.id !== Number(sourceParam) || run.origin_conversation_id !== conversationId
+        || (run.report?.department_id ?? run.department_id) !== conversation.department_id
+        || run.status !== 'succeeded' || !run.content_md?.trim()) {
+        setSelectionError(true);
+        return;
+      }
+      setSelectedRun({ key: sourceKey, id: run.id, name: run.report?.name ?? run.report_name ?? t('chat.connectedReportFallback') });
+    }).catch(() => { if (alive) setSelectionError(true); });
+    return () => { alive = false; };
+  }, [sourceKey, loadState, conversation, conversationId]);
 
   // Each conversation (and each department's new chat) has its own unsent draft.
   useEffect(() => {
@@ -186,6 +222,7 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
     abortRef.current?.abort();
     createdIdRef.current = null;
     setComposerError(null);
+    setSourceUnavailable(false);
     if (conversationId === null) {
       setMessages([]);
       setConversation(null);
@@ -197,6 +234,7 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
     getConversation(conversationId).then((detail) => {
       if (!alive) return;
       setConversation(detail.conversation);
+      setSourceUnavailable(Boolean(detail.conversation.report_linked && !detail.conversation.report_run_id));
       setMessages(withKeys(detail.messages ?? []));
       setLoadState('ready');
       stickToBottom.current = true;
@@ -238,6 +276,10 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
     let started = false;
     let settled = false;
     const fail = (code: string, reason?: string) => {
+      if (code === 'source_unavailable') {
+        if (selectedSource) { setSelectedRun(null); setSelectionError(true); }
+        else setSourceUnavailable(true);
+      }
       settled = true;
       const byUser = code === 'cancelled' && stoppedRef.current;
       patch(replyKey, { status: 'error', error_code: code, error_reason: reason, stopped_by_user: byUser, content: '', citations: [], streaming: false });
@@ -246,7 +288,7 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
       if (code !== 'cancelled') void refreshPosture();
     };
     try {
-      for await (const event of streamAnswer(id, text, controller.signal)) {
+      for await (const event of streamAnswer(id, text, controller.signal, selectedSource?.id)) {
         started = true;
         if (event.event === 'start') {
           const data = eventJson<ChatStreamEvents['start']>(event);
@@ -265,9 +307,8 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
           settled = true;
           patch(replyKey, { ...final, citations: final.citations ?? [], streaming: false });
           setAnnouncement(t('chat.answerReady'));
-          // An answer while the chip still says the model is out: the server has just marked it
-          // up again, so the chip and the notice above the composer catch up now, not in 30 s.
-          if (posture !== null && modelState(posture) === 'unavailable') void refreshPosture();
+          // The answer can finish before the first availability read returns.
+          void refreshPosture();
         } else if (event.event === 'error') {
           const failure = eventJson<ChatStreamEvents['error']>(event);
           fail(failure.error, failure.reason);
@@ -287,8 +328,12 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
           return;
         }
         setQuestion(text);
+        if (errorCode(err) === 'source_unavailable') {
+          if (selectedSource) { setSelectedRun(null); setSelectionError(true); }
+          else setSourceUnavailable(true);
+        }
         writeDraft(user.id, `composer.${id}`, text);
-        setComposerError(errorText(err));
+        setComposerError(errorCode(err) === 'source_unavailable' ? null : errorText(err));
         setAnnouncement('');
       } else {
         fail(errorCode(err) ?? 'network_error');
@@ -303,7 +348,7 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
 
   const ask = async (content: string) => {
     const text = content.trim();
-    if (!text || phase !== 'idle') return;
+    if (!text || phase !== 'idle' || sourceUnavailable || sourceBlocked || loadState === 'loading' || loadState === 'error' || (conversation?.report_linked && !conversation.report_run_id)) return;
     if (text.length > MAX_QUESTION) { setComposerError(t('common.tooLong', { max: MAX_QUESTION })); return; }
     setComposerError(null);
     setQuestion('');
@@ -369,7 +414,12 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
 
   const guarded = Boolean(posture?.guardrails_mode && GUARDED_MODES.has(posture.guardrails_mode.toLowerCase()));
   const unavailable = posture !== null && modelState(posture) === 'unavailable';
-  const showEmpty = loadState !== 'loading' && loadState !== 'error' && messages.length === 0;
+  const showEmpty = loadState !== 'loading' && loadState !== 'error' && messages.length === 0 && !conversation?.report_linked;
+  const reportUnavailable = sourceUnavailable || (conversation?.report_linked === true && !conversation.report_run_id);
+  const clearSource = () => {
+    setSourceUnavailable(false);
+    navigate(`/assistant/${conversationId}`, { replace: true, quiet: true });
+  };
   const lastIndex = messages.length - 1;
 
   return (
@@ -382,6 +432,15 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
           stickToBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < STICK_DISTANCE;
         }}
       >
+        {loadState === 'ready' && reportUnavailable && <Notice tone="warning">{t('chat.reportUnavailable')}</Notice>}
+        {loadState === 'ready' && !reportUnavailable && conversation?.report_run_id && (
+          <div className="ws-chat__note">
+            {t('chat.connectedReport')}{' '}
+            <ButtonLink to={`/report-runs/${conversation.report_run_id}`} size="sm" icon="file">
+              {conversation.report_run_title || t('chat.connectedReportFallback')}
+            </ButtonLink>
+          </div>
+        )}
         {loadState === 'loading' && <LoadingBlock label={t('common.loading')} lines={4} />}
         {loadState === 'error' && (errorCode(loadError) === 'not_found'
           ? <EmptyState icon="chat" title={t('chat.notFound.title')} body={t('chat.notFound.body')} action={<ButtonLink to="/assistant" variant="primary" icon="plus">{t('assistant.list.new')}</ButtonLink>} />
@@ -401,7 +460,7 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
             <ul className="ws-prompts" aria-labelledby="ws-prompts-label">
               {suggestedPrompts(department).map((key) => (
                 <li key={key}>
-                  <button type="button" className="ws-prompt" disabled={phase !== 'idle'} onClick={() => { focusComposer(); void ask(t(key)); }}>
+                  <button type="button" className="ws-prompt" disabled={phase !== 'idle' || reportUnavailable} onClick={() => { focusComposer(); void ask(t(key)); }}>
                     <span>{t(key)}</span>
                   </button>
                 </li>
@@ -425,6 +484,20 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
         )}
       </div>
       <div className="ws-chat__foot">
+        {loadState === 'ready' && sourceRequested && !conversation?.report_linked && (selectedSource ? (
+          <div className="ws-chat__note">
+            {t('chat.selectedReport')}{' '}
+            <ButtonLink to={`/report-runs/${selectedSource.id}`} size="sm" icon="file" className="ws-chat__edition">
+              <span className="ws-truncate" title={selectedSource.name}>{selectedSource.name}</span> · #{selectedSource.id}
+            </ButtonLink>{' '}
+            <Button size="sm" variant="ghost" onClick={clearSource}>{t('chat.clearReport')}</Button>
+          </div>
+        ) : selectionError ? (
+          <Notice tone="warning" action={<Button size="sm" onClick={clearSource}>{t('chat.clearReport')}</Button>}>{t('chat.reportSelectionUnavailable')}</Notice>
+        ) : <LoadingBlock label={t('common.loading')} lines={1} />)}
+        {loadState === 'ready' && conversation && !conversation.report_linked && !sourceRequested && !sourceUnavailable && (
+          <Button size="sm" variant="ghost" icon="chart" onClick={() => setReportOpenFor(conversation.id)}>{t('chat.scheduleReport')}</Button>
+        )}
         {unavailable && posture && (
           <Notice
             tone="warning"
@@ -436,6 +509,7 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
         {guarded && !unavailable && <p className="ws-chat__note"><span aria-hidden="true">ⓘ</span> {t('chat.guardrails')}</p>}
         <Composer
           value={question}
+          disabled={reportUnavailable || sourceBlocked || (conversationId !== null && loadState !== 'ready')}
           onChange={(value) => { setQuestion(value); writeDraft(user.id, draftKey, value); if (composerError) setComposerError(null); }}
           onSubmit={() => void ask(question)} onStop={stop} phase={phase} error={composerError}
           placeholder={t('chat.composer.placeholder')} shortPlaceholder={t('chat.composer.placeholderShort')}
@@ -444,6 +518,10 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
       </div>
       <p className="ws-sr-only" role="status" aria-live="polite">{announcement}</p>
       <SourceDrawer citation={citation} context="answer" onClose={() => setCitation(null)} />
+      {reportOpenFor !== null && reportOpenFor === conversationId && conversation && !conversation.report_linked && (
+        <ReportForm report={null} defaultDepartmentId={conversation.department_id} originConversationId={conversation.id}
+          onClose={() => setReportOpenFor(null)} onSaved={(saved) => navigate(`/reports/${saved.id}`)} />
+      )}
       {emailFor && (
         <EmailRequestDialog
           onClose={() => setEmailFor(null)} departmentId={departmentId} departmentName={department.name}

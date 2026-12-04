@@ -295,7 +295,9 @@ class AccessibilityDriver:
 
         # Re-snapshot immediately before acting. A handle from an earlier turn may
         # now point at a different control, so a stale match must not be reused.
-        snapshot, _truncated = await self._snapshot()
+        snapshot, truncated = await self._snapshot()
+        if truncated:
+            return {"ok": False, "reason": "element_list_truncated"}
         match = find_element(snapshot, name, exact=True)
         if match is None:
             return {"ok": False, "reason": "element_not_found"}
@@ -408,14 +410,17 @@ def find_element(
     Exactness matters: a substring match is fine for "where is the Save button",
     and dangerous for "click Save" when the screen also holds "Save and delete".
     """
-    needle = query.strip().lower()
+    needle = query.strip().casefold()
     if not needle:
         return None
-    for row, handle in snapshot:
-        if row.get("name", "").strip().lower() == needle:
-            return row, handle
+    named = [(row, handle) for row, handle in snapshot
+             if row.get("name", "").strip().casefold() == needle]
     if exact:
-        return None
+        if len(named) > 1:
+            raise DriverError("element_ambiguous")
+        return named[0] if named else None
+    if named:
+        return named[0]
     for row, handle in snapshot:
         haystack = " ".join(
             str(row.get(key, "")) for key in ("name", "role", "value", "text")

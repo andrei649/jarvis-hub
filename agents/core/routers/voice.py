@@ -66,7 +66,7 @@ async def tts_endpoint(req: TTSRequest):
         # Warm the optional voice stack off the event loop first (see
         # `_voice_engines`). After it, this import is a sys.modules hit.
         await _voice_engines()
-        from core.voice.tts import TTSEngine, tts_available
+        from core.voice.tts import TTSEngine, local_voice_kind, tts_available
         if not await asyncio.to_thread(tts_available):
             return JSONResponse({"error": NO_TTS}, status_code=503)
         from agents.core.settings_db import get_value
@@ -78,6 +78,18 @@ async def tts_endpoint(req: TTSRequest):
                                                       "Cache-Control": "no-cache"})
         audio_path = await engine.speak(req.text, voice=req.voice, lang=req.lang)
         if not audio_path:
+            selected_voice = req.voice or engine.default_voice
+            if local_voice_kind(selected_voice) == "provider":
+                from agents.core.voice.local_providers import command_ready
+
+                # The named approval may disappear before or during synthesis.
+                # Recheck full authority before classifying a failed send: an
+                # unavailable provider is 503, while a still-approved provider
+                # with a runtime synthesis failure remains 500.
+                provider_id = selected_voice[len("provider:"):]
+                ready = await asyncio.to_thread(command_ready, "tts", provider_id=provider_id)
+                if not ready.ok:
+                    return JSONResponse({"error": "named TTS provider unavailable"}, status_code=503)
             return JSONResponse({"error": "TTS synthesis failed"}, status_code=500)
         return FileResponse(
             audio_path,

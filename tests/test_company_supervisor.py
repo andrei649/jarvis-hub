@@ -24,6 +24,7 @@ from agents.core.autonomy.company_supervisor import (
     CompanySupervisor,
     SupervisorConfig,
 )
+from agents.core.autonomy.goal_intake import draft_from_text
 from agents.core.autonomy.work_runs import Budget, WorkRunLedger
 
 pytestmark = pytest.mark.asyncio
@@ -264,6 +265,34 @@ async def test_an_intake_that_returns_no_durable_task_is_a_failure(ledger):
     )
     await sup.tick(run.id)
     assert ledger.steps(run.id)[0].outcome == "failed"
+
+
+@pytest.mark.parametrize("task_kind", ["toolrpc.browser_run", "toolrpc.desktop_run"])
+async def test_unvalidated_browser_or_desktop_goal_step_stops_before_enqueue(ledger, task_kind):
+    unsafe = ledger.open_run(_goal("unsafe"))
+    ordinary = ledger.open_run(_goal("ordinary"))
+    intake = _Intake()
+    public_goal = draft_from_text(
+        f"Inspect the page\nstep: {task_kind}: use the screen", now=1_000.0,
+    )
+    action = Action(**public_goal.plan[0])
+    sup = CompanySupervisor(
+        ledger, enqueue=intake, plan_next=_plan(action, _action()), config=ON,
+    )
+
+    refused = await sup.tick(unsafe.id)
+    assert refused.outcome == "stopped"
+    assert "proposal" in refused.detail and "target" in refused.detail
+    assert ledger.get(unsafe.id).status == "stopped"
+    assert "unvalidated browser/desktop step" in ledger.get(unsafe.id).stop_reason
+    assert ledger.steps(unsafe.id) == []
+    assert intake.calls == []
+    assert (await sup.tick(unsafe.id)).outcome == "idle"
+
+    allowed = await sup.tick(ordinary.id)
+    assert allowed.outcome == "stepped"
+    assert [call["kind"] for call in intake.calls] == ["research"]
+    assert ledger.steps(ordinary.id)[0].outcome == "queued"
 
 
 async def test_the_same_failure_three_times_ends_the_run(ledger):

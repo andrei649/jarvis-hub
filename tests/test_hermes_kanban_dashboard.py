@@ -30,6 +30,63 @@ def _client(home: Path, *, board: str = "default", mutate: bool = True):
     return TestClient(app)
 
 
+def test_answer_and_resume_is_bound_to_the_reviewed_block_and_next_worker(tmp_path):
+    client = _client(tmp_path)
+    task = client.post("/api/kanban/tasks", json={"title": "Choose a format", "assignee": "jarvis"}).json()["task"]
+    path = f"/api/kanban/tasks/{task['id']}"
+    assert client.patch(path, json={"status": "blocked", "block_reason": "Which format?"}).is_success
+
+    def event_id():
+        return max(e["id"] for e in client.get(path).json()["events"])
+
+    payload = {"body": "Keep the blue diagram", "resume_after_event": event_id()}
+    url = path + "/comments?board=default"
+    assert client.post(path + "/comments", json=payload).status_code == 400
+    assert _client(tmp_path, mutate=False).post(url, json=payload).status_code == 403
+    assert client.post(url, json={**payload, "body": "é" * 1001}).status_code == 400
+    assert client.post(url, json={"body": "Review the new constraint first"}).is_success
+    assert client.post(url, json=payload).status_code == 409
+    assert client.get(path).json()["task"]["status"] == "blocked"
+    payload["resume_after_event"] = event_id()
+    result = client.post(url, json=payload)
+    assert result.is_success, result.text
+    assert result.json()["status"] == "ready"
+    assert client.post(url, json=payload).status_code == 409
+    detail = client.get(path).json()
+    assert [c["body"] for c in detail["comments"]].count(payload["body"]) == 1
+    with kanban_scope(KanbanContext(tmp_path, "owner", can_mutate=True)), kb.connect_closing() as conn:
+        dispatch_store.initialize(conn)
+        ready = kb.get_task(conn, task["id"])
+        prepared = dispatch_store.prepare(conn, ready)
+        assert prepared["state"] == "prepared"
+        assert prepared["prompt"].count(payload["body"]) == 1
+        assert dispatch_store.prepare(conn, ready)["id"] == prepared["id"]
+    assert client.patch(path, json={"status": "blocked", "block_reason": "Next question"}).is_success
+    assert client.post(url, json=payload).status_code == 409
+
+
+def test_answer_and_resume_rolls_back_both_writes(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    tid = client.post("/api/kanban/tasks", json={"title": "Decide"}).json()["task"]["id"]
+    path = f"/api/kanban/tasks/{tid}"
+    assert client.patch(path, json={"status": "blocked", "block_reason": "Which option?"}).is_success
+    before = client.get(path).json()
+    original = kb.unblock_task
+
+    def refuse_after_transition(*args, **kwargs):
+        assert original(*args, **kwargs)
+        return False
+
+    monkeypatch.setattr(kb, "unblock_task", refuse_after_transition)
+    response = client.post(path + "/comments?board=default", json={
+        "body": "Use option B", "resume_after_event": max(e["id"] for e in before["events"]),
+    })
+    assert response.status_code == 409
+    after = client.get(path).json()
+    assert after["task"]["status"] == "blocked"
+    assert after["events"] == before["events"] and after["comments"] == before["comments"]
+
+
 def test_profiles_list_registered_dispatch_agents_read_only(tmp_path, monkeypatch):
     client = _client(tmp_path, mutate=False)
     agents = {"ultron": object(), "jarvis": object(), "frigga": object(),

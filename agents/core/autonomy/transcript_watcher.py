@@ -78,6 +78,62 @@ def extract_action_items(transcript: str) -> list[dict]:
     return items
 
 
+# Workshop suggestions never enter the task queue. Keep the wider language
+# coverage here so existing automatic ingestion retains its original criteria.
+_DECISION = re.compile(
+    r"^(?:(?:decision|decizie|hotărâre|hotarare|agreed)\s*[:–-]|"
+    r"(?:we decided|we agreed|am decis|am stabilit|s-a decis)\b\s*[:–-]?)\s*(\S.*)$", re.I,
+)
+_RO_ACTION = re.compile(r"^(?:ac[țţt]iune|sarcin[ăa]|de f[ăa]cut|pasul urm[ăa]tor)\s*[:–-]\s*(\S.*)$", re.I)
+_RO_ASSIGN = re.compile(r"^@?([A-ZĂÂÎȘȚ][\w.-]{1,30})\s+(?:va|trebuie s[ăa]|se ocup[ăa] de)\s+(\S.*)$")
+_SPEAKER = re.compile(r"^([^:\n]{1,64}):\s+(\S.*)$")
+_TIMESTAMP = re.compile(r"^\[?\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?\]?\s+")
+_FIRST_PERSON = re.compile(r"^(?:I will|I['’]ll|o s[ăa]|voi)\s+(\S.*)$", re.I)
+
+
+def _meeting_line(line: str, speaker: str = "") -> tuple[str, str, str] | None:
+    line = re.sub(r"^[-*•]\s*", "", line.strip())
+    if line.lower().startswith("[x]"):
+        return None
+    if decision := _DECISION.match(line):
+        return "decision", decision[1], ""
+    marker = _PREFIX_RE.match(line) or _CHECKBOX_RE.match(line) or _RO_ACTION.match(line)
+    task = marker[1] if marker else line
+    if assignment := _ASSIGN_RE.match(task) or _RO_ASSIGN.match(task):
+        return "action", assignment[2], assignment[1]
+    if speaker and (promise := _FIRST_PERSON.match(task)):
+        return "action", promise[1], speaker
+    if marker:
+        return "action", task, ""
+    if not speaker and (label := _SPEAKER.match(line)):
+        return _meeting_line(label[2], label[1].strip())
+    return None
+
+
+def preview_meeting(transcript: str) -> dict:
+    """Suggest explicit decisions and assignments with verbatim review evidence."""
+    from ..security.quarantine import detect_injection_normalized
+
+    items = []
+    seen = set()
+    truncated = False
+    for number, quote in enumerate(transcript.splitlines(), 1):
+        parsed = _meeting_line(_TIMESTAMP.sub("", quote.strip()))
+        if not parsed:
+            continue
+        kind, text, assignee = parsed
+        key = (kind, assignee.casefold(), text.casefold().strip())
+        if key in seen:
+            continue
+        if len(items) == _MAX_ITEMS:
+            truncated = True
+            break
+        seen.add(key)
+        items.append({"kind": kind, "text": text.strip(), "assignee": assignee, "line": number, "quote": quote})
+    return {"ok": True, "items": items, "truncated": truncated,
+            "suspicious": bool(detect_injection_normalized(transcript))}
+
+
 class TranscriptWatcher:
     """Extracts action items and enqueues them as governed (ask-tier) tasks."""
 

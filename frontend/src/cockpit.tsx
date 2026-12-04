@@ -2,6 +2,9 @@ import {ComposerImages,useComposerImages} from './composer-images';
 import { useVaultNotes, VaultNoteReview } from './composer-vault';
 import { ComposerSkills, skillDraftWarning } from './composer-skills';
 import { OfficeAttached, OfficeButton, OfficeReview, useOfficeDocument } from './composer-office';
+import { openWorkshopImport } from './workshop-import';
+import { useWorkshopCard, WorkshopReturn } from './composer-workshop-card';
+import type { WorkshopCardRef } from './workshop-card-ref';
 import { BoardResultReview, useBoardResult, type BoardResultRef } from './composer-board-result';
 import { BoardSources } from './board-sources';
 import type { WorkshopRef } from './workshop-projects';
@@ -199,6 +202,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
                 {Array.isArray(m.imageNames) && m.imageNames.length > 0 && <p className="n-turn__attach">{fmt(s.imagesSent, { names: m.imageNames.join(', ') })}</p>}
                 {Array.isArray(sources) && sources.length > 0 && <ul className="n-turn__sources" aria-label={lang === 'ro' ? 'Surse atașate' : 'Attached sources'}>
                   {sources.map(name => <li key={name}>{name}</li>)}</ul>}
+                {m.workshopCard && <WorkshopReturn source={m.workshopCard} ro={lang === 'ro'}/>}
                 {messageActionsAllowed && Array.isArray(m.boardSources) && !!m.boardSources.length &&
                   <BoardSources key={messageScope} sources={m.boardSources} lang={lang}/>}
                 {messageActionsAllowed && text.trim() && <OwnerActions lang={lang}
@@ -274,6 +278,15 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
                       { key: 'word', node: <OfficeExportButton data={{ format: 'docx', text: m.text as string }} lang={lang} /> },
                       { key: 'powerpoint', node: <OfficeExportButton data={{ format: 'pptx', text: m.text as string }} lang={lang} /> },
                     ] : []),
+                    ...(actionable && !m._unattributed && variant !== 'floating' ? [{
+                      key: 'workshop', label: lang === 'ro' ? 'Deschide răspunsul în Workshop' : 'Open reply in Workshop',
+                      onPick: () => {
+                        const previous = messages[i - 1];
+                        const source = m.workshopCard ?? (!m._turnId && previous?.role === 'user' ? previous.workshopCard : undefined);
+                        openWorkshopImport({ fromChat: true, source, kind: 'markdown', content: m.text as string,
+                          title: lang === 'ro' ? `Răspuns de la ${name}` : `Reply from ${name}` });
+                      },
+                    }] : []),
                     ...(actionable && !m._unattributed ? [{ key: 'obsidian', label: s.saveObsidian,
                       onPick: (opener: HTMLElement) => setAction({ kind: 'obsidian', message: m, scope: messageScope, opener }) }] : []),
                     ...(actionable && !m._unattributed ? [{ key: 'teach', label: s.teach,
@@ -281,7 +294,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
                     ...(mesh ? [{ key: 'blender', label: s.reviewBlender,
                       onPick: (opener: HTMLElement) => setMeshReview({ source: mesh, message: m, scope: messageScope, opener }) }] : []),
                   ]}
-                  details={own ? <StatusStrip outcome={own} power={power} /> : undefined} />}
+                  details={own ? <StatusStrip outcome={own} power={power} receipt={m.replyUsage} /> : undefined} />}
               </div>}
             </div>
           </div>
@@ -391,7 +404,7 @@ function Seg({ cur, opts, on }) {
                     Dismiss; without them the composer says it of the To's own question
    `outcome` and `power` stay in the props (InputBarProps) and are not drawn here: the turn's
    outcome lines are its reply's "Turn details" (Conversation). */
-function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, t, lang='en', demo=false, agent='jarvis', agents=[], recipientStatus='ready', sessionId='', selectedTurn=false, projectForChat, onProjectReviewed, boardResultForChat, onBoardResultReviewed, inspectBlend, turnActive=false, canContinue, onSteer, onSelectAgent, approvalMode, variant='home', openHistory, recipientSwitch, onRecipientSwitch, recipientRefusal = null, recipientHold = null, recipientSwitchDropped, onRecipientSwitchDropped }: { onSubmit?: any; mic?: any; setMic?: any; voice?: any; cfg?: any; onCfg?: any; micMuted?: any; motion?: any; t?: any; lang?: string; demo?: boolean; agent?: string; agents?: ChatAgent[]; recipientStatus?: 'ready' | 'checking' | 'choose'; sessionId?: string; selectedTurn?: boolean; outcome?: TurnOutcome | null; power?: PowerState; projectForChat?: WorkshopRef | null; onProjectReviewed?: () => void; boardResultForChat?: BoardResultRef | null; onBoardResultReviewed?: () => void; inspectBlend?: React.RefObject<((file: File) => boolean) | null>; turnActive?: boolean; canContinue?: () => boolean; onSteer?: (text: string) => Promise<boolean>; onSelectAgent?: (id: string) => void; approvalMode?: ApprovalModeInput | null; variant?: TalkVariant; openHistory?: React.MutableRefObject<((opener: HTMLElement) => boolean) | null>; recipientSwitch?: RecipientSwitch | null; onRecipientSwitch?: (id: string | null) => void; recipientRefusal?: RecipientRefusal | null; recipientHold?: RecipientHold | null; recipientSwitchDropped?: RecipientSwitchDropped | null; onRecipientSwitchDropped?: () => void }) {
+function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, t, lang='en', demo=false, agent='jarvis', agents=[], recipientStatus='ready', sessionId='', selectedTurn=false, projectForChat, onProjectReviewed, workshopCard, onDismissWorkshopCard, boardResultForChat, onBoardResultReviewed, inspectBlend, turnActive=false, canContinue, onSteer, onSelectAgent, approvalMode, variant='home', openHistory, recipientSwitch, onRecipientSwitch, recipientRefusal = null, recipientHold = null, recipientSwitchDropped, onRecipientSwitchDropped }: { onSubmit?: any; mic?: any; setMic?: any; voice?: any; cfg?: any; onCfg?: any; micMuted?: any; motion?: any; t?: any; lang?: string; demo?: boolean; agent?: string; agents?: ChatAgent[]; recipientStatus?: 'ready' | 'checking' | 'choose'; sessionId?: string; selectedTurn?: boolean; outcome?: TurnOutcome | null; power?: PowerState; projectForChat?: WorkshopRef | null; onProjectReviewed?: () => void; workshopCard?: WorkshopCardRef | null; onDismissWorkshopCard?: () => void; boardResultForChat?: BoardResultRef | null; onBoardResultReviewed?: () => void; inspectBlend?: React.RefObject<((file: File) => boolean) | null>; turnActive?: boolean; canContinue?: () => boolean; onSteer?: (text: string) => Promise<boolean>; onSelectAgent?: (id: string) => void; approvalMode?: ApprovalModeInput | null; variant?: TalkVariant; openHistory?: React.MutableRefObject<((opener: HTMLElement) => boolean) | null>; recipientSwitch?: RecipientSwitch | null; onRecipientSwitch?: (id: string | null) => void; recipientRefusal?: RecipientRefusal | null; recipientHold?: RecipientHold | null; recipientSwitchDropped?: RecipientSwitchDropped | null; onRecipientSwitchDropped?: () => void }) {
   const [val,setVal]=useState('');
   const [blenderMode, setBlenderMode] = useState(false);
   const blenderRequest = blenderMode && val.trim() ? blenderMeshRequest(val) : '';
@@ -459,7 +472,10 @@ function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, 
   const [historyError, setHistoryError] = useState('');
   const canStartAttachment = selectedTurn && !demo && !command && !draft.enabled && !vault.open && !officeActive && !currentHistory;
   const boardResult = useBoardResult(agent, sessionId, canStartAttachment, lang);
-  const boardInUse = boardResult.active || boardResult.reviewing || boardResult.busy;
+  const workshop = useWorkshopCard(demo ? null : workshopCard, agent, sessionId, lang === 'ro', onDismissWorkshopCard);
+  const taskInUse = boardResult.active || boardResult.reviewing || boardResult.busy;
+  const boardInUse = !!workshopCard || taskInUse;
+  const cardCompatible = canStartAttachment && !taskInUse && !vault.selected.length && !blenderMode && !val.includes('@file:') && !val.includes('@diff');
   // A strictly local agent (signals/agents-policy.ts, the hub's LOCAL_ONLY_AGENTS) never sends
   // board passages to a cloud provider, so it needs no cloud consent.
   const boardCloudCapable = !isLocalOnlyAgent(agent);
@@ -500,10 +516,10 @@ function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, 
     onProjectReviewed?.();
   }, [projectForChat, selectedTurn, draft.enabled, command, boardInUse, officeActive, currentHistory]);
   useEffect(() => {
-    if (!boardResultForChat || !canStartAttachment) return;
+    if (!boardResultForChat || !canStartAttachment || workshopCard) return;
     boardResult.open(boardResultForChat);
     onBoardResultReviewed?.();
-  }, [boardResultForChat, canStartAttachment]);
+  }, [boardResultForChat, canStartAttachment, workshopCard]);
   const fileInput=useRef<HTMLInputElement>(null);
   const refs=useContextRefs(val);   // H579: @file: completion
   /* What the hub would receive, counted as it counts (code points): a chat message takes 4,096, an
@@ -573,11 +589,29 @@ function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, 
       if (cloudScopeNow.current === review.scope) setCloudReviewError(lang === 'ro' ? 'Trimiterea a fost refuzată. Ciorna este păstrată.' : 'Send was refused. Your draft is kept.');
     } finally { setCloudSending(false); }
   };
+  const cardReady = cardCompatible && !turnActive && recipientStatus === 'ready' && !switchPending && !skillWarning;
+  const cardReadyNow = useRef(false);
+  cardReadyNow.current = cardReady;
   const submit=()=>{
     if (visibleCloudReview || cloudSending) return;
     if (recipientStatus !== 'ready' || switchPending) return;
     if (officeSending || vault.busy || boardResult.busy || boardResult.reviewing || skillWarning) return;
     if (tooLong) return;
+    if (workshopCard) {
+      if (!cardReady || !val.trim() || workshop.blocked) return;
+      void workshop.send(async (passage, allowWorkshopCloud) => {
+        const latest = latestDraft.current;
+        if (!cardReadyNow.current || latest.val !== val || latest.directReply !== directReply ||
+            latest.scope !== historyScope || !latest.onSubmit) return false;
+        return (await latest.onSubmit(val.trim(), undefined, [passage], directReply,
+          { awaitAdmission: true, workshopCard, allowWorkshopCloud })) === true;
+      }).then(accepted => {
+        if (!accepted || latestDraft.current.scope !== historyScope) return;
+        setVal(current => current === val ? '' : current);
+        setDirectReplyScope(''); setSentCount(n => n + 1);
+      });
+      return;
+    }
     if (blenderMode) {
       if (!canStartAttachment || boardInUse || !val.trim() || blenderTooLong) return;
       if ((directReply ? onSubmit(blenderRequest, undefined, undefined, true) : onSubmit(blenderRequest)) === false) return;
@@ -726,6 +760,9 @@ function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, 
     [recipientStatus !== 'ready', null, recipientHintId],
     [switchPending, null, switchWhyId],
     [!!skillWarning, null, skillWarningId],
+    [!!workshopCard && !cardCompatible, lang === 'ro' ? 'Folosește cardul singur, cu un mesaj obișnuit.' : 'Use this card by itself with a regular message.', null],
+    [!!workshopCard && turnActive, lang === 'ro' ? 'Așteaptă răspunsul curent.' : 'Wait for the current reply.', null],
+    [!!workshopCard && (workshop.blocked || !val.trim()), lang === 'ro' ? 'Verifică pasajul și scrie un mesaj.' : 'Review the passage and write a message.', null],
     [officeSending, null, officeSendingId],
     [vault.busy, s.whyVaultBusy, null],
     [boardResult.busy, s.whyBoardBusy, null],
@@ -745,6 +782,7 @@ function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, 
   const describedBy = blocker ? (blocker[2] || (why ? whyId : undefined)) : undefined;
   const ready = !sendDisabled && (!!val.trim() || draft.enabled || officeActive || boardResult.active || !!vault.selected.length);
   // the staged images and their review show only while there is something to show
+  const previousImageDisabled = boardInUse || officeActive || !!currentHistory;
   const showImages = draft.enabled || !!draft.note || draft.activeState !== 'idle' || draft.xaiUnsupported;
   const keyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Tab' && refs.length) { e.preventDefault(); setVal(acceptRef(val, refs[0].ref)); return; }
@@ -797,10 +835,11 @@ function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, 
           </div>
         </div>
       </div>}
-      {showImages && <ComposerImages draft={draft} disabled={!!currentHistory}/>}
+      {showImages && <ComposerImages draft={draft} disabled={!!currentHistory} ro={lang === 'ro'}/>}
       {officeSending
         ? <p role="status" id={officeSendingId}>{lang === 'ro' ? 'Se trimit pasajele selectate…' : 'Sending selected passages…'}</p>
         : <><OfficeReview draft={office}/><OfficeAttached draft={office}/></>}
+      {workshop.panel}
       <BoardResultReview draft={boardResult}/>
       {boardResult.active && boardCloudCapable && <label className="board-cloud-consent">
         <input type="checkbox" checked={boardCloudConsent} disabled={boardResult.busy} onChange={event => setBoardCloudConsent(event.target.checked)}/>
@@ -890,6 +929,8 @@ function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, 
             label={<><svg className="n-composer__ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" /></svg>{s.attach}{chevron}</>}>
             <button type="button" className="n-tmenu__item" aria-label="Choose images" title="Attach images" disabled={boardInUse || officeActive || !!currentHistory}
               onClick={() => { closeAttach(); fileInput.current?.click(); }}>{s.images}</button>
+            <button type="button" className="n-tmenu__item" disabled={previousImageDisabled}
+              onClick={() => { closeAttach(); void draft.loadActiveImages(); }}>{s.usePreviousImage}</button>
             <div className="n-tmenu__item n-tmenu__item--embed" data-embed="office">
               <OfficeButton draft={office} disabled={officeSending || demo || draft.enabled || vault.open || command || boardInUse || !!currentHistory}/>
             </div>
@@ -901,7 +942,7 @@ function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, 
             </button>}
             {selectedTurn && !demo && !draft.enabled && <button ref={boardResult.trigger} type="button" className="n-tmenu__item"
               aria-label={lang === 'ro' ? 'Atașează rezultatul unei sarcini' : 'Attach board result'}
-              disabled={!canStartAttachment || boardResult.busy} onClick={() => boardResult.open()}>
+              disabled={!canStartAttachment || !!workshopCard || boardResult.busy} onClick={() => boardResult.open()}>
               {lang === 'ro' ? 'Rezultat sarcină' : 'Board result'}
             </button>}
           </TalkMenu>
@@ -964,7 +1005,7 @@ function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, 
                 <MicLeases />
               </div>}
             </div>}
-            <button type="button" className="n-tmenu__item" disabled={!!currentHistory}
+            <button type="button" className="n-tmenu__item" disabled={previousImageDisabled}
               onClick={() => { closeOptions(); void draft.loadActiveImages(); }}>{s.usePreviousImage}</button>
           </TalkMenu>
           <span className="n-composer__keys" title={s.keysTitle}>

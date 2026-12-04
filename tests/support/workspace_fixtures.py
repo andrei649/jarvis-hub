@@ -232,12 +232,12 @@ class FakeEngine:
     async def complete(self, *, system: str, prompt: str, policy: str, max_tokens: int = 1200,
                        temperature: float = 0.2,
                        on_token: Callable[[str], Awaitable[None]] | None = None,
-                       timeout_seconds: float = 180.0) -> Any:
+                       timeout_seconds: float = 180.0, report: bool = False) -> Any:
         """Answer like ``llm.complete`` and return an ``LLMResult``-shaped object."""
         self.calls.append({
             "system": system, "prompt": prompt, "policy": policy, "max_tokens": max_tokens,
             "temperature": temperature, "timeout_seconds": timeout_seconds,
-            "streamed": on_token is not None,
+            "streamed": on_token is not None, "report": report,
         })
         started = time.monotonic()
         try:

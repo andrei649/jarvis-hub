@@ -119,6 +119,7 @@ async def admin_mcp_list():
             # whether the server itself declared it read-only (the only claim a read-only
             # tier honours).
             "trust": _trust_of(srv),
+            "conversation_only": bool(getattr(srv, "session_scope", None)),
             "tools_allow": _patterns_of(srv, "tools_allow"),
             "tools_deny": _patterns_of(srv, "tools_deny"),
             "tools_count": len(srv.tools),

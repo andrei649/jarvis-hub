@@ -37,15 +37,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 if __package__:
+    from .query_output import run_query
     from .status_sync import classify_row
 else:
+    from query_output import run_query
     from status_sync import classify_row
 
 REPO = Path(__file__).resolve().parent.parent
@@ -628,16 +629,7 @@ def _run(argv: list[str] | None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Run one query. ``| head`` closing the pipe early is a normal end, not a crash."""
-    try:
-        result = _run(argv)
-        sys.stdout.flush()
-        return result
-    except BrokenPipeError:
-        # Silence Python's "Exception ignored" epilogue by pointing stdout at
-        # devnull before interpreter shutdown flushes it.
-        with open(os.devnull, "w", encoding="utf-8") as sink:
-            os.dup2(sink.fileno(), sys.stdout.fileno())
-        return 0
+    return run_query(_run, argv)
 
 
 if __name__ == "__main__":

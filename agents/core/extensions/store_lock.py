@@ -83,8 +83,8 @@ def locked_store(path: str | Path):
             _verify_opened_path(fd, lock_path, before)
             if os.name == "nt":  # pragma: no cover - Windows CI
                 import msvcrt
-                if os.fstat(fd).st_size == 0:
-                    os.write(fd, b"\0")
+                # Windows can lock past EOF. Writing first can collide with a
+                # concurrent creator that already holds the byte lock.
                 os.lseek(fd, 0, os.SEEK_SET)
                 msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
             else:

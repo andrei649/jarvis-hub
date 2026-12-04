@@ -333,6 +333,16 @@ def test_manifest_for_action_resolves_exact_and_wildcard_kinds():
     assert manifest_for_action("unknown.action") is None
 
 
+@pytest.mark.parametrize("kind", ["prompt_optimization", "agent_promotion"])
+def test_learning_proposals_describe_private_review(kind):
+    manifest = ACTION_CAPABILITY_MANIFESTS[kind]
+    projection = adapt_capability_manifest(manifest)
+    assert projection.effects == ("review",)
+    assert projection.permissions.privacy_class == "sensitive"
+    assert projection.permissions.approval_floor == "explicit"
+    assert manifest.implementation.endswith(":ack_learning_proposal")
+
+
 def test_desktop_step_manifest_describes_kernel_mediated_host_action():
     manifest = ACTION_CAPABILITY_MANIFESTS["desktop.step"]
     assert manifest.id == "action:desktop.step"

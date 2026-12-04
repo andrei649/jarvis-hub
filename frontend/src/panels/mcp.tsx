@@ -322,13 +322,38 @@ export function McpPanel() {
               <b>{s.name}</b><Tag>{s.transport}</Tag>{s.auth && s.auth !== 'none' && <Tag>{s.auth}</Tag>}
               {s.origin?.catalog && <Tag>catalog</Tag>}
               <Tag c={s.connected || s.health?.connected ? 'var(--green)' : 'var(--ink-2)'}>{s.connected || s.health?.connected ? 'connected' : 'not connected'}</Tag>
-              <span style={{ ...mono, color: 'var(--ink-2)' }}>{s.url || s.command}</span>
+              <span style={{ ...mono, color: 'var(--ink-2)', overflowWrap: 'anywhere' }}>{s.url || s.command}</span>
               <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
                 <button className="tool-btn" onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/connect`, {}, { admin: true }), 'connected')}>connect</button>
                 <button className="tool-btn" onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/disconnect`, {}, { admin: true }), 'disconnected')}>disconnect</button>
                 <button className="tool-btn" onClick={() => void act(apiDelete(`/api/admin/mcp/${encodeURIComponent(s.name)}`, { admin: true }), 'removed')}>remove</button>
               </span>
             </div>
+            {Array.isArray(s.tools) && (
+              <details style={{ overflowWrap: 'anywhere', marginTop: 6 }}>
+                <summary style={{ cursor: 'pointer' }}>{s.tools.length} {s.tools.length === 1 ? 'tool' : 'tools'}</summary>
+                <p>{s.trust === 'read-only' ? 'Read-only access. The server declares which tools only read data.'
+                  : s.trust === 'full' ? 'Full access. This server setting permits tools that can make changes.'
+                  : 'Server access is unknown.'}</p>
+                <p>{s.conversation_only === true ? 'Only for the conversation that supplied this server.'
+                  : s.conversation_only === false ? 'Configured for the hub.' : 'Connection scope unknown.'}
+                  {' '}Individual actions may still need approval.</p>
+                {s.tools.length === 0 && <p>No tools listed. Check the connection and reload.</p>}
+                {s.tools.length > 0 && <>
+                  <p>Cost per call is unknown. Check the provider before use.</p>
+                  <ul aria-label={`Tools listed by ${s.name}`}>
+                    {s.tools.map((t: { name: string; description?: string; read_only?: boolean }) => (
+                      <li key={t.name} style={{ marginBottom: 6 }}>
+                        <bdi style={mono}>{t.name}</bdi>
+                        <div>{t.read_only === true ? 'Server reports read-only'
+                          : s.trust === 'read-only' ? 'Blocked by the read-only setting' : 'May make changes'}</div>
+                        {t.description && <div dir="auto" style={{ color: 'var(--ink-2)' }}>{t.description}</div>}
+                      </li>
+                    ))}
+                  </ul>
+                </>}
+              </details>
+            )}
             {Array.isArray(s.secrets) && s.secrets.length > 0 && (
               <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>secrets: {s.secrets.map((x: any) => `${x.name} ${x.set ? 'set' : 'not set'}`).join(' · ')}</div>
             )}

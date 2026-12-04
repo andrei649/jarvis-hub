@@ -15,11 +15,14 @@ dumping bodies would quietly restore the original problem.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import stat
 import subprocess  # nosec B404 — fixed argv, no shell
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -468,6 +471,53 @@ def test_query_flush_is_inside_broken_pipe_handling(
             os.fstat(redirects[0][0])
     else:
         assert redirects == []
+
+
+@pytest.mark.parametrize("tool", [backlog_tool, ledger_tool])
+@pytest.mark.parametrize("stage,error,mode,handled", [
+    ("write", errno.EINVAL, stat.S_IFIFO, sys.platform == "win32"),
+    ("flush", errno.EINVAL, stat.S_IFIFO, sys.platform == "win32"),
+    ("query", errno.EINVAL, stat.S_IFIFO, False),
+    ("write", errno.EINVAL, stat.S_IFREG, False),
+    ("write", errno.EIO, stat.S_IFIFO, False),
+])
+def test_query_only_handles_windows_invalid_argument_on_a_pipe(
+    monkeypatch, tool, stage, error, mode, handled,
+):
+    redirects = []
+
+    class Output:
+        def write(self, text):
+            if stage == "write":
+                raise OSError(error, "output failed")
+            return len(text)
+
+        def flush(self):
+            if stage == "flush":
+                raise OSError(error, "output failed")
+
+        def fileno(self):
+            return 198
+
+    def run(_argv):
+        if stage == "query":
+            raise OSError(error, "query failed")
+        print("row")
+        return 0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tool, "_run", run)
+        patch.setattr(sys, "stdout", Output())
+        patch.setattr(os, "fstat", lambda _fd: SimpleNamespace(st_mode=mode))
+        patch.setattr(os, "dup2", lambda source, target: redirects.append((source, target)))
+        if handled:
+            assert tool.main(["fixture"]) == 0
+        else:
+            with pytest.raises(OSError) as raised:
+                tool.main(["fixture"])
+            assert raised.value.errno == error
+
+    assert len(redirects) == int(handled)
 
 
 @pytest.mark.parametrize("script,command", [("backlog.py", "sections"), ("ledger.py", "list")])

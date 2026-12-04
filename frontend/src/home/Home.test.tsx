@@ -41,6 +41,21 @@ function stubWidth(wide: boolean) {
 }
 
 describe('Home', () => {
+  it.each([
+    ['en', 'Open Galaxy', 'Explore your Obsidian notes and open the 3D workshop.'],
+    ['ro', 'Deschide Galaxia', 'Explorează notele din Obsidian și deschide atelierul 3D.'],
+  ] as const)('offers Galaxy from the home page in %s', (lang, label, description) => {
+    window.__NERVA_BASE_PATH__ = '/nerva';
+    try {
+      render(<Home hub={initialHubSnapshot()} clock={MONDAY} lang={lang} demo={false} navigate={() => {}} talk={talk} turns={[]} />);
+      const link = screen.getByRole('link', { name: label });
+      expect(link.getAttribute('href')).toBe('/nerva/os/');
+      expect(link.closest('[data-home]')?.textContent).toContain(description);
+    } finally {
+      delete window.__NERVA_BASE_PATH__;
+    }
+  });
+
   it('draws the four registers in their cells, the day band above, and keeps the widths in CSS', async () => {
     render(<Home hub={initialHubSnapshot()} clock={MONDAY} lang="en" demo={false} navigate={() => {}} talk={talk} turns={[]} />);
     expect(screen.getByRole('heading', { level: 1, name: 'Today — Monday, 23 November' })).toBeTruthy();

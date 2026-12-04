@@ -12,8 +12,8 @@ language) never picks a model the gate would flag unless consent is granted.
 
 When ``voice.tts_voice`` is a Piper or command voice, it is the voice a request with only
 a language gets too (the HUD, spoken replies, the voice channel); bare ``piper`` picks the
-model for that language. Any failure falls back to the built-in safe default — an edge /
-Kokoro voice for the language, never the local voice that just failed.
+model for that language. A failed synthesis can use the built-in safe default for the
+language. A changed approval for the selected named provider stops the send.
 
 ``voice.local_only`` keeps speech on this machine: Piper, Kokoro or XTTS. Edge,
 ElevenLabs, Fish and the TTS command are never called then (the hub cannot check where
@@ -329,7 +329,10 @@ class TTSEngine:
             if not spoken:
                 return None
             if kind == "provider":
-                res = await named.synthesize(spoken, lang, temp_dir=TEMP_DIR, default_lang=self.default_lang)
+                try:
+                    res = await named.synthesize(spoken, lang, temp_dir=TEMP_DIR, default_lang=self.default_lang)
+                except local_providers.SpeechApprovalChanged:
+                    return None
             else:
                 res = await (self._speak_piper(spoken, v, lang) if kind == "piper" else self._speak_command(spoken, lang))
             if res:

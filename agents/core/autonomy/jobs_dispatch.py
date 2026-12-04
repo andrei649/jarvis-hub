@@ -12,6 +12,10 @@ ACTIVE = ("queued", "running", "waiting")
 ORIGINS = ("manual", "first_run", "first_run_asked", "catch_up")
 
 
+class IdempotencyKeyReused(ValueError):
+    """The same profile's key already names a different owner job."""
+
+
 def identity(job):
     return hashlib.sha256(
         json.dumps([job.action, job.options], sort_keys=True).encode()
@@ -39,6 +43,13 @@ class ManualDispatch:
                 store._conn.execute(
                     "ALTER TABLE job_requests ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'"
                 )
+            store._conn.execute("""CREATE TABLE IF NOT EXISTS job_request_keys (
+                profile TEXT NOT NULL, key_hash TEXT NOT NULL, job_id TEXT NOT NULL,
+                request_id TEXT NOT NULL, terminal_receipt TEXT,
+                PRIMARY KEY(profile, key_hash))""")
+            store._conn.execute(
+                "CREATE INDEX IF NOT EXISTS job_request_keys_request ON job_request_keys(request_id)"
+            )
             store._conn.commit()
 
     @contextmanager
@@ -58,9 +69,13 @@ class ManualDispatch:
                 return
             yield True
 
-    def enqueue(self, job_id, *, origin="manual"):
+    def enqueue(self, job_id, *, origin="manual", idempotency_key=None):
         if origin not in ORIGINS:
             raise ValueError(f"unknown request origin {origin!r}")
+        from agents.core.idempotency import parse_key
+
+        key = parse_key(idempotency_key)
+        key_hash = hashlib.sha256(key.encode("ascii")).hexdigest() if key is not None else None
         # Resolve an already-finished approval before coalescing another click.
         for row in self.outstanding():
             if row["job_id"] == job_id and row["status"] == "waiting":
@@ -72,6 +87,15 @@ class ManualDispatch:
         s = self.store
         with s._lock, s._conn:
             s._conn.execute("BEGIN IMMEDIATE")
+            if key_hash is not None:
+                bound = s._conn.execute(
+                    "SELECT job_id,request_id,terminal_receipt FROM job_request_keys WHERE profile=? AND key_hash=?",
+                    (s.profile, key_hash),
+                ).fetchone()
+                if bound is not None:
+                    if bound["job_id"] != job_id:
+                        raise IdempotencyKeyReused("idempotency key reused for another job")
+                    return self._get_unlocked(bound["request_id"]) or json.loads(bound["terminal_receipt"])
             row = s._conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
             if row is None:
                 raise KeyError(job_id)
@@ -102,7 +126,13 @@ class ManualDispatch:
                         origin,
                     ),
                 )
-        return self.get(request_id)
+            if key_hash is not None:
+                s._conn.execute(
+                    "INSERT INTO job_request_keys(profile,key_hash,job_id,request_id) VALUES(?,?,?,?)",
+                    (s.profile, key_hash, job_id, request_id),
+                )
+            receipt = self._get_unlocked(request_id)
+        return receipt
 
     def cancel_queued(self, job_id, *, origin, reason):
         """Cancel the job's not-yet-claimed request of ``origin`` (one, or a tuple of
@@ -121,23 +151,27 @@ class ManualDispatch:
     def get(self, request_id):
         s = self.store
         with s._lock:
-            row = s._conn.execute("SELECT * FROM job_requests WHERE id=?", (request_id,)).fetchone()
-            if row is None:
-                return None
-            result = dict(row)
-            result.pop("fingerprint")
-            encoded = result.pop("result")
-            result["run"] = json.loads(encoded) if encoded else None
-            if result["status"] == "waiting":
-                run = s._conn.execute(
-                    "SELECT * FROM job_runs WHERE id=? AND job_id=?",
-                    (result["run_id"], result["job_id"]),
-                ).fetchone()
-                if run is None:
-                    result.update(status="unknown", reason="pending execution evidence unavailable")
-                elif run["status"] != "pending":
-                    result.update(status="completed", run=dict(run))
-            return result
+            return self._get_unlocked(request_id)
+
+    def _get_unlocked(self, request_id):
+        s = self.store
+        row = s._conn.execute("SELECT * FROM job_requests WHERE id=?", (request_id,)).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result.pop("fingerprint")
+        encoded = result.pop("result")
+        result["run"] = json.loads(encoded) if encoded else None
+        if result["status"] == "waiting":
+            run = s._conn.execute(
+                "SELECT * FROM job_runs WHERE id=? AND job_id=?",
+                (result["run_id"], result["job_id"]),
+            ).fetchone()
+            if run is None:
+                result.update(status="unknown", reason="pending execution evidence unavailable")
+            elif run["status"] != "pending":
+                result.update(status="completed", run=dict(run))
+        return result
 
     def outstanding(self):
         with self.store._lock:
@@ -161,9 +195,17 @@ class ManualDispatch:
                     request_id,
                 ),
             )
-            s._conn.execute(
-                "DELETE FROM job_requests WHERE id IN (SELECT id FROM job_requests WHERE status NOT IN ('queued','running','waiting') ORDER BY created_at DESC,id DESC LIMIT -1 OFFSET 200)"
-            )
+            old = s._conn.execute(
+                "SELECT id FROM job_requests WHERE status NOT IN ('queued','running','waiting') "
+                "ORDER BY created_at DESC,id DESC LIMIT -1 OFFSET 200"
+            ).fetchall()
+            for row in old:
+                receipt = self._get_unlocked(row["id"])
+                s._conn.execute(
+                    "UPDATE job_request_keys SET terminal_receipt=? WHERE request_id=?",
+                    (json.dumps(receipt), row["id"]),
+                )
+                s._conn.execute("DELETE FROM job_requests WHERE id=?", (row["id"],))
 
     def claim(self, request_id):
         """The claimed request's origin, or False. Hold the shared execution gate throughout the firing."""

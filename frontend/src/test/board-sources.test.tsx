@@ -32,6 +32,16 @@ it('hydrates only structured owner user citations, never an ordinary attachment 
   expect(boardSources(Array.from({ length: 9 }, (_, i) => source('alpha', `t_${i}`)))).toEqual([]);
 });
 
+it('restores only well-formed Workshop links on trusted owner turns', () => {
+  const source = { board_id: 'b', card_id: 'c', version: 2 };
+  const turn = { role: 'user', content: 'Explain', workshop_source: source };
+  const restored = visibleTurns([turn, { ...turn, foreign_origin: {} }, { ...turn, tainted: true },
+    { ...turn, workshop_source: { ...source, card_id: '../invalid' } }]);
+  expect(restored.map(item => item.workshopCard)).toEqual([
+    { boardId: 'b', cardId: 'c', version: 2 }, undefined, undefined, undefined,
+  ]);
+});
+
 it('opens each same-title task with its exact board scope, read-only, and reports current source changes', async () => {
   vi.mocked(api.fetchTask).mockImplementation(async (board) => ({ task: board === 'alpha'
     ? { id: 't_1', title: 'Plan', status: 'done', result: 'Original text', board_source_sha256: digest }

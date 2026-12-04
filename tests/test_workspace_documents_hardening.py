@@ -326,8 +326,8 @@ async def test_a_user_can_have_only_a_few_uploads_in_flight(env, monkeypatch):
             await asyncio.sleep(0.01)
         raise AssertionError("the uploads never reached extraction")
 
-    async with session(client.cookies, member_csrf) as member, \
-            session(colleague.cookies, colleague_csrf) as other:
+    async with session(dict(client.cookies), member_csrf) as member, \
+            session(dict(colleague.cookies), colleague_csrf) as other:
         def send(http, name):
             return http.post(upload_url(company.dept_a, name), content=b"Text paralel " * 20)
 

@@ -288,19 +288,37 @@ class Claim:
     async def kept_alive(self) -> AsyncIterator[None]:
         """Refresh the reservation while the request runs, so a retry that arrives after the
         stale window waits for this attempt instead of running beside it."""
+        stop = asyncio.Event()
+
         async def beat() -> None:
-            while True:
-                await asyncio.sleep(HEARTBEAT_SECONDS)
+            while not stop.is_set():
                 try:
-                    await asyncio.to_thread(self.store.touch, self.scope, self.key, self.fp, attempt=self.attempt)
-                except Exception:
-                    logger.warning("idempotency: could not refresh a reservation in %s", self.scope, exc_info=True)
+                    await asyncio.wait_for(stop.wait(), HEARTBEAT_SECONDS)
+                except TimeoutError:
+                    if not stop.is_set():
+                        try:
+                            await asyncio.to_thread(self.store.touch, self.scope, self.key, self.fp,
+                                                    attempt=self.attempt)
+                        except Exception:
+                            logger.warning("idempotency: could not refresh a reservation in %s", self.scope,
+                                           exc_info=True)
 
         task = asyncio.create_task(beat())
         try:
             yield
         finally:
-            task.cancel()
+            stop.set()
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                while not task.done():
+                    try:
+                        await asyncio.wait({task})
+                    except asyncio.CancelledError:
+                        continue
+                if not task.cancelled():
+                    task.exception()
+                raise
 
 
 @dataclass

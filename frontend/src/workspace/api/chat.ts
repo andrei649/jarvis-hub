@@ -19,6 +19,9 @@ export async function listConversations(departmentId: number): Promise<Conversat
 export const createConversation = async (departmentId: number): Promise<Conversation> =>
   unwrapOne<Conversation>(await api.post(appUrl('/api/workspace/conversations'), { department_id: departmentId }), ['conversation']);
 
+export const continueReport = (departmentId: number, reportRunId: number): Promise<Conversation> =>
+  api.post<Conversation>(appUrl('/api/workspace/conversations'), { department_id: departmentId, report_run_id: reportRunId });
+
 export const getConversation = (id: number) => api.get<ConversationDetail>(appUrl(`/api/workspace/conversations/${id}`));
 
 export const renameConversation = async (id: number, title: string): Promise<Conversation> =>
@@ -27,8 +30,8 @@ export const renameConversation = async (id: number, title: string): Promise<Con
 export const deleteConversation = (id: number) => api.del(appUrl(`/api/workspace/conversations/${id}`));
 
 /** Asks a question; yields the named events of spec §8 until `done` or `error`. */
-export function streamAnswer(conversationId: number, content: string, signal: AbortSignal): AsyncGenerator<SseEvent> {
-  return streamSse(appUrl(`/api/workspace/conversations/${conversationId}/messages`), { json: { content }, signal });
+export function streamAnswer(conversationId: number, content: string, signal: AbortSignal, reportRunId?: number): AsyncGenerator<SseEvent> {
+  return streamSse(appUrl(`/api/workspace/conversations/${conversationId}/messages`), { json: { content, ...(reportRunId ? { report_run_id: reportRunId } : {}) }, signal });
 }
 
 export const sendFeedback = async (messageId: number, body: FeedbackRequest): Promise<ChatMessage> =>

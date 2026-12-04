@@ -13,6 +13,8 @@ import asyncio
 import json
 import sqlite3
 import time
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -281,6 +283,50 @@ def _client(handler, backend="anthropic"):
     from agents.core.llm.egress import llm_async_client
 
     return llm_async_client(backend, transport=httpx.MockTransport(handler))
+
+
+async def test_turn_shows_the_same_hold_deadline_on_refusal_and_early_retry(store, cloud, monkeypatch):
+    from agents.core.turn_notices import open_turn_notices, reset_turn_notices
+
+    now = 1_800_000_000.25
+    monkeypatch.setattr(q, "time", SimpleNamespace(time=lambda: now))
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(429, headers={"retry-after": "30"}) if len(calls) == 1 else httpx.Response(200)
+
+    async with _client(respond) as client:
+        async def send():
+            return await client.post("https://api.anthropic.com/v1/messages",
+                                     headers={"x-api-key": "fixture-only"}, json={"model": "private-model"})
+
+        first, token = open_turn_notices()
+        try:
+            assert (await send()).status_code == 429
+        finally:
+            reset_turn_notices(token)
+        deadline = datetime.fromtimestamp(1_800_000_031, UTC).astimezone().isoformat(" ")
+        assert len(first) == 1 and first[0]["code"] == "provider.rate_limit"
+        assert deadline in first[0]["text"]
+        assert "fixture-only" not in str(first) and "private-model" not in str(first)
+
+        now += 5
+        retry, token = open_turn_notices()
+        try:
+            with pytest.raises(q.ProviderRateLimited):
+                await send()
+        finally:
+            reset_turn_notices(token)
+        assert retry == first and len(calls) == 1
+
+        now += 26
+        recovered, token = open_turn_notices()
+        try:
+            assert (await send()).status_code == 200
+        finally:
+            reset_turn_notices(token)
+        assert recovered == [] and len(calls) == 2
 
 
 async def test_every_cloud_response_records_its_quota(store, cloud):

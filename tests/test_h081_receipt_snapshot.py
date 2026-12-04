@@ -40,6 +40,19 @@ def test_receipt_snapshot_is_one_read_version(tmp_path, monkeypatch):
     assert second.stats()["dead_targets"] == 1
 
 
+def test_equal_timestamp_receipts_keep_insertion_order_newest_first(tmp_path):
+    store = ReliabilityStore(tmp_path / "receipts.sqlite")
+    first = store.open_delivery("telegram", "42", "first", now=1000.0)
+    first.finished(False)
+    second = store.open_delivery("telegram", "42", "second", now=1000.0)
+    second.finished(False, delivery_ledger.SendOutcome(ambiguous=True))
+
+    assert [row["id"] for row in store.recent(2)] == [second.id, first.id]
+    assert store.recent(1)[0]["state"] == "unknown"
+    assert store.receipt_snapshot(limit=1)["deliveries"][0]["id"] == second.id
+    store.close()
+
+
 def test_http_receipt_view_is_admin_only_bounded_and_body_free(tmp_path, monkeypatch):
     from agents import web
 

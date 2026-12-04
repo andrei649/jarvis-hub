@@ -107,6 +107,7 @@ def test_the_prompt_follows_section_9(conn, cast, ws):
     run_id = _queue(conn, _report(conn, cast.member_a, cast.dept_a), cast.member_a)
     run_now(run_id)
     [call] = ws.engine.calls
+    assert call["report"] is True
     assert (call["policy"], call["max_tokens"], call["timeout_seconds"]) == ("local_only", 2000, 300)
     system = call["system"]
     assert "„Acme”" in system and "„Vânzări”" in system

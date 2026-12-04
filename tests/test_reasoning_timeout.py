@@ -104,6 +104,44 @@ def _orch(
 
 # ── the floor decision ───────────────────────────────────────────────────────
 
+@pytest.mark.asyncio
+async def test_ollama_alias_uses_only_its_current_backend_catalog(monkeypatch):
+    import httpx
+
+    from agents.core.llm.base import OllamaBackend
+    from agents.core.llm.router import LLMRouter
+
+    router = LLMRouter()
+    backend = router._backend = OllamaBackend()
+    catalog = [
+        {"name": "alias:latest", "details": {"family": "qwen35"}},
+        {"name": "other", "details": {"family": "llama"}},
+        {"name": "malformed", "details": "qwen35"},
+    ]
+
+    async def tags(*args, **kwargs):
+        return httpx.Response(200, json={"models": catalog})
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", tags)
+    agent = _Agent()
+    orch = _orch({"agents.reasoning_timeout_seconds": 450}, agents={"jarvis": agent})
+    orch.llm_router.select_backend = lambda *_: (backend, "alias:latest", "local")
+    try:
+        url = "http://localhost:11434/api/tags"
+        assert await router._fetch_loaded_model(url, "ollama") == "alias:latest"
+        await orch._call_agents_parallel(["jarvis"], "hi", {"session_id": "s"})
+        assert agent.seen_context["wall_seconds"] == 450
+        assert orch._last_models["jarvis"] == "alias:latest"
+        assert orch._agent_call_timeout(model="alias:latest") == (120, "flat")
+        for name in ("other", "malformed", "alias:unrelated"):
+            assert orch._agent_call_timeout(model=name, backend=backend) == (120, "flat")
+        catalog[0]["details"] = {"family": "llama"}
+        await router._fetch_loaded_model(url, "ollama")
+        assert orch._agent_call_timeout(model="alias:latest", backend=backend) == (120, "flat")
+    finally:
+        await backend.aclose()
+
+
 def test_flat_route_keeps_the_120s_default():
     orch = _orch()
     assert orch._agent_call_timeout(route_name="local-fast", model="gemma-4-12b") == (

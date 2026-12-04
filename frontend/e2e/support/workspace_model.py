@@ -32,6 +32,8 @@ import sys
 import threading
 from pathlib import Path
 
+from workspace_state import write_state
+
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tests" / "support"))
 
@@ -39,13 +41,6 @@ from fake_openai_server import FakeOpenAIServer  # noqa: E402 — found through 
 
 #: How often the control file is looked at; the spec waits for the state file anyway.
 POLL_SECONDS = 0.05
-
-
-def write_state(path: Path, state: str) -> None:
-    """Replace the state file in one step, so the spec never reads half of it."""
-    partial = path.with_suffix(".tmp")
-    partial.write_text(state, encoding="utf-8")
-    partial.replace(path)
 
 
 def serve(server: FakeOpenAIServer, control: Path, state_file: Path, stop: threading.Event) -> None:

@@ -13,6 +13,7 @@ from agents.core.checkpoint_inventory import CheckpointInventory
 from agents.core.checkpoint_maintenance import CheckpointMaintenance
 from agents.core.checkpoint_operations import CheckpointOperationStore
 from agents.core.checkpoint_payloads import CheckpointPayloadStore
+from agents.core.checkpoint_windows_write import stat_file_ids
 from agents.core.commands import Principal
 from agents.core.file_checkpoint_history import FileCheckpointHistory, _locked
 from agents.core.file_tools import FileScope, SnapshotStore
@@ -37,7 +38,7 @@ def _add(history, payloads, root, ident, *, status="applied", data=b"shared", no
             (id,path,root,root_dev,root_ino,op,pre_ref,status,post_existed,
              post_sha,post_size,post_mode,source_kind,created_at)
              VALUES (?,?,?,?,?,?,?,?,1,?,4,384,'filetools',?)""",
-             (ident, str(note), str(root), info.st_dev, info.st_ino, "write",
+             (ident, str(note), str(root), *stat_file_ids(info), "write",
               snap.ref, status, post_sha, float(ident if now is None else now)))
         db.commit()
     return snap
@@ -481,8 +482,8 @@ def test_clear_above_display_limit_executes_in_two_fresh_approved_batches(tmp_pa
             (id,path,root,root_dev,root_ino,op,pre_ref,status,post_existed,
              post_sha,post_size,post_mode,source_kind,created_at)
              VALUES (?,?,?,?,?,'write',?,'applied',1,?,4,384,'filetools',?)""",
-             [(ident, str(roots[0] / "note-1.txt"), str(roots[0]), info.st_dev,
-               info.st_ino, snap.ref, _key("post"), float(ident))
+             [(ident, str(roots[0] / "note-1.txt"), str(roots[0]),
+               *stat_file_ids(info), snap.ref, _key("post"), float(ident))
               for ident in range(2, 502)])
     inventory = CheckpointInventory(store, scope)
     first = inventory.maintenance_preview(OWNER, "clear", limit=500)
@@ -545,7 +546,7 @@ def test_preview_categorizes_generic_shared_owned_direct_post_and_unreferenced(t
             (id,path,root,root_dev,root_ino,op,pre_ref,undo_ref,status,post_existed,
              post_sha,post_size,post_mode,source_kind,created_at)
              VALUES (2,?,?,?,?,?,?,?,'applied',1,?,4,384,'filetools',2)""",
-             (str(roots[1] / "shared.txt"), str(roots[1]), info.st_dev, info.st_ino,
+             (str(roots[1] / "shared.txt"), str(roots[1]), *stat_file_ids(info),
               "write", snap.ref, generic.ref, _key("post")))
     plan = CheckpointInventory(store, scope).maintenance_preview(
         OWNER, "prune", project=str(roots[0]))
@@ -591,7 +592,7 @@ def test_group_child_nonnull_unknown_post_ref_blocks_gc(tmp_path, post_sha):
         db.execute("""INSERT INTO groups
             (id,root,root_dev,root_ino,source_kind,source_key,status,created_at)
             VALUES (?,?,?,?,?,?,?,?)""",
-            ("b" * 32, str(roots[0]), info.st_dev, info.st_ino,
+            ("b" * 32, str(roots[0]), *stat_file_ids(info),
              "terminal", "test", "finished", 1.0))
         db.execute("""INSERT INTO group_files
             (group_id,path,pre_ref,pre_existed,post_existed,post_sha,post_size)
@@ -633,7 +634,7 @@ def test_legitimate_null_group_child_post_does_not_invent_blob(tmp_path):
         db.execute("""INSERT INTO groups
             (id,root,root_dev,root_ino,source_kind,source_key,status,created_at)
             VALUES (?,?,?,?,?,?,?,?)""",
-            ("c" * 32, str(roots[0]), info.st_dev, info.st_ino,
+            ("c" * 32, str(roots[0]), *stat_file_ids(info),
              "terminal", "test", "finished", 1.0))
         db.execute("""INSERT INTO group_files
             (group_id,path,pre_ref,pre_existed,post_existed,post_sha,post_size)

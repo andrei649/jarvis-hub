@@ -100,7 +100,7 @@ export function CitedMarkdown({ text, citations, onCite, breaks = false, heading
   const chip: ChipRenderer = (citation, key, lead) => (
     <button
       key={key} type="button" className={lead ? 'ws-cite ws-cite--lead' : 'ws-cite'} title={citation.title}
-      aria-label={t('source.chip', { n: String(citation.n), title: citation.title })}
+      aria-label={citation.title ? t('source.chip', { n: String(citation.n), title: citation.title }) : t('source.title', { n: String(citation.n) })}
       onClick={() => onCite(citation)}
     >
       {citation.n}

@@ -69,8 +69,7 @@ def test_approved_procedure_survives_restart_and_respects_agent_scope(loader, tm
         allowed_prompt = bundles.turn_block(restored, "friday", session="procedure-test")
         denied_prompt = bundles.turn_block(restored, "pepper", session="procedure-test")
         assert "1. Read inbox" in allowed_prompt
-        assert "1. Read inbox" not in denied_prompt
-        assert "Skills loaded: none" in denied_prompt
+        assert denied_prompt == ""
     finally:
         bundles.reset_turn(token)
 

@@ -108,8 +108,10 @@ def test_robot_and_house_edits_use_separate_fixed_prompts(client, monkeypatch):
     assert request(client, "house", "widen the room and add cars").json() == {
         "ok": True, "params": {"enlargeLivingRoom": -2.5, "addGarageCars": True, "showRoof": False}}
     assert [call[0] for call in calls] == ["make the robot blue", "widen the room and add cars"]
+    assert "carcasa robotului) is shellColor" in calls[0][1]["system"]
     assert all(call[1]["purpose"] == "workshop_edit" and call[1]["temperature"] == 0
-               and call[1]["private_direct"] is True for call in calls)
+               and call[1]["private_direct"] is True and call[1].get("recover_reasoning") is True
+               for call in calls)
 
 
 def test_estop_and_remote_adapter_fail_closed(client, monkeypatch):

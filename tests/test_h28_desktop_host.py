@@ -281,6 +281,30 @@ async def test_click_and_type_require_named_accessibility_elements(backend, driv
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action,args", [
+    ("click", {}), ("type", {"text": "Ready"}),
+])
+async def test_duplicate_exact_names_refuse_windows_mutation(backend, driver, action, args):
+    backend.elements.append({"name": " save ", "role": "Button", "enabled": True})
+    assert await driver.perform(action, {"name": "Save", **args}) == {
+        "ok": False, "reason": "element_ambiguous",
+    }
+    assert backend.mutations == []
+
+
+@pytest.mark.asyncio
+async def test_named_mutation_refuses_truncated_windows_tree(backend):
+    backend.elements.append({"name": "Other"})
+    driver = WindowsDesktopDriver(
+        host_enabled=True, isolated=True, backend_factory=lambda: backend, max_elements=2,
+    )
+    assert await driver.perform("click", {"name": "Save"}) == {
+        "ok": False, "reason": "element_list_truncated",
+    }
+    assert backend.mutations == []
+
+
+@pytest.mark.asyncio
 async def test_mutation_rejects_oversized_name_instead_of_actuating_truncated_prefix():
     backend = FakeBackend(
         [

@@ -6,7 +6,9 @@ export async function describeImages(prompt:string,draft:VisionDraft,signal:Abor
   if(draft.active_image_handles?.length&&!selected_main&&!selected_ollama)throw new Error('Active image history requires a selected main route');
   const ollamaReview=selected_ollama||(!draft.selected_turn&&!!draft.review_token);
   const path=ollamaReview?'/api/vlm/composer/selected-chat':selected_main?'/api/vlm/composer/chat-prepared':'/api/vlm/composer/describe-prepared';
-  const response=await apiFetchOnce(path,{method:'POST',body:{prompt,...request},signal});
+  // selected-chat already identifies a session turn and rejects the prepared routes' extra flag.
+  if(ollamaReview)delete request.selected_turn;
+  const response=await apiFetchOnce(path,{admin:ollamaReview||!!draft.selected_turn,method:'POST',body:{prompt,...request},signal});
   const text=await response.text();
   if(text.length>128*1024)throw new Error('Vision response exceeded its display limit');
   let data:any;try{data=JSON.parse(text);}catch{throw new Error('Invalid vision response');}

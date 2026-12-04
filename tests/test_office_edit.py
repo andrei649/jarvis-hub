@@ -29,12 +29,18 @@ def _package(parts):
 
 
 def _docx_with_runs():
+    from PIL import Image
+
     document = Document()
     paragraph = document.add_paragraph()
     paragraph.add_run("Invoice ")
     paragraph.add_run("OLD").bold = True
     paragraph.add_run(" value")
     document.add_paragraph("Unrelated paragraph")
+    picture = BytesIO()
+    Image.new("RGB", (2, 2), "blue").save(picture, format="PNG")
+    picture.seek(0)
+    document.add_picture(picture)
     output = BytesIO()
     document.save(output)
     return output.getvalue()
@@ -156,6 +162,12 @@ def test_xlsx_refuses_formula_merged_and_ambiguous_cells():
         b'<c r="A1"><f>2+2</f><v>4</v></c>')
     with pytest.raises(ValueError, match="Formula"):
         edit_office(_package(formula), "xlsx", "A1", "=5+5")
+    with pytest.raises(ValueError, match="Formula cell"):
+        edit_office(_package(formula), "xlsx", "A1", "=SUM(B1)", formula_mode=True)
+    chained = dict(base)
+    chained["xl/calcChain.xml"] = b'<calcChain xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>'
+    with pytest.raises(ValueError, match="calculation chain"):
+        edit_office(_package(chained), "xlsx", "A1", "=SUM(B1)", formula_mode=True)
     merged = dict(base)
     merged["xl/worksheets/sheet1.xml"] = merged["xl/worksheets/sheet1.xml"].replace(
         b"</worksheet>", b'<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells></worksheet>')
@@ -166,6 +178,35 @@ def test_xlsx_refuses_formula_merged_and_ambiguous_cells():
         b"</row>", b'<c r="A1"><v>2</v></c></row>')
     with pytest.raises(ValueError, match="one existing cell"):
         edit_office(_package(duplicate), "xlsx", "A1", "new")
+
+
+def test_xlsx_explicit_safe_formula_edit_preserves_other_native_parts():
+    parts = _parts(create_xlsx([["old", "keep"], ["5", "9"]], bold_header=True))
+    parts["xl/styles.xml"] = parts["xl/styles.xml"].replace(b"</styleSheet>", b"<!-- untouched style --></styleSheet>")
+    parts["xl/comments1.xml"] = b'<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>'
+    parts["xl/media/image1.png"] = b"\x89PNG\r\n\x1a\nfixture"
+    original = _package(parts)
+    edited = edit_office(original, "xlsx", "A1", "= sum(B2:B2) ", sheet="Sheet1", formula_mode=True)
+    after = _parts(edited)
+    assert original == _package(parts)
+    assert all(after[name] == value for name, value in parts.items() if name != "xl/worksheets/sheet1.xml")
+    cells = {cell.get("r"): cell for cell in ET.fromstring(after["xl/worksheets/sheet1.xml"]).iter(f"{S}c")}
+    assert cells["A1"].find(f"{S}f").text == "SUM(B2:B2)"
+    assert cells["A1"].find(f"{S}v") is None
+    assert cells["B1"].find(f"{S}is/{S}t").text == "keep"
+
+    formula_parts = dict(after)
+    formula_parts["xl/worksheets/sheet1.xml"] = after["xl/worksheets/sheet1.xml"]
+    revised = edit_office(_package(formula_parts), "xlsx", "A1", "=MAX(B2)", sheet="Sheet1", formula_mode=True)
+    assert next(cell for cell in ET.fromstring(_parts(revised)["xl/worksheets/sheet1.xml"]).iter(f"{S}c")
+                if cell.get("r") == "A1").find(f"{S}f").text == "MAX(B2)"
+    with pytest.raises(ValueError, match="Formula"):
+        edit_office(edited, "xlsx", "A1", "new", sheet="Sheet1")
+    for unsafe in ("=1+1", "=HYPERLINK(\"https://example.invalid\")", "=SUM(A1);cmd"):
+        with pytest.raises(ValueError, match="safe formula"):
+            edit_office(original, "xlsx", "A1", unsafe, sheet="Sheet1", formula_mode=True)
+    with pytest.raises(ValueError, match="only available"):
+        edit_office(create_docx("old"), "docx", "old", "new", formula_mode=True)
 
 
 def test_office_edit_refuses_unsafe_or_malformed_input():
@@ -256,7 +297,7 @@ def test_pptx_edits_selected_slide_or_unique_deck_match_and_preserves_other_slid
 
     original = create_pptx([
         {"title": "Slide Unu", "bullets": ["Metric: OLD", "Obiectiv stabil"]},
-        {"title": "Slide Doi", "bullets": ["Metric: OLD", "Unic pe slide doi"]},
+        {"title": "Slide Doi", "bullets": ["Metric: OLD", "Unic pe slide doi"], "notes": "Keep this note"},
     ])
     before = _parts(original)
 

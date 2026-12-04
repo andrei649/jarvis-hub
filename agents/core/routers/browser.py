@@ -15,6 +15,8 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
 from agents.core.routers._deps import owner_web_principal, user_guard
+from agents.core.routers.integrations_setup import same_origin_write
+from agents.core.security.browser_session import same_origin
 
 from agents.core.web_helpers import nocache_json
 
@@ -164,8 +166,8 @@ async def browser_sessions():
                      'generation': session.generation,
                      'refs': [{'ref': key, 'role': value.role[:64], 'name': value.name[:128]}
                               for key, value in list(session.refs.items())[:100]],
-                     'active': session.active_task is not None,
-                     'expires_in': max(0, int(600 - (__import__('time').monotonic() - session.created)))})
+                     'active': session.active_task is not None, 'paused': session.paused,
+                     'expires_in': int(session.remaining_seconds())})
     return nocache_json({'available': runtime.ready(), 'sessions': rows,
                          'cleanup_uncertain': bool(runtime._uncertain_drivers
                                                    or runtime._journal_uncertain)})
@@ -211,6 +213,28 @@ async def browser_session_close(session_id: str):
 
 class _StrictBrowserBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class BrowserHandoffBody(_StrictBrowserBody):
+    paused: bool
+    expected_generation: int = Field(ge=0)
+
+
+@router.post('/api/browser/sessions/{session_id}/handoff',
+             dependencies=[Depends(owner_web_principal), Depends(same_origin_write)])
+async def browser_session_handoff(session_id: str, body: BrowserHandoffBody, request: Request):
+    from agents.core.browser_runtime import BrowserPlanRefused
+
+    if not same_origin(request):
+        return nocache_json({'reason': 'same_origin_required'}, status_code=403)
+    runtime = _session_runtime()
+    if runtime is None or re.fullmatch('[0-9a-f]{32}', session_id) is None:
+        return nocache_json({'reason': 'browser_session_unavailable'}, status_code=404)
+    try:
+        result = runtime.owner_handoff(session_id, paused=body.paused, expected_generation=body.expected_generation)
+    except BrowserPlanRefused as exc:
+        return nocache_json({'reason': str(exc)}, status_code=409)
+    return nocache_json(result)
 
 
 BrowserUrl = Annotated[str, Field(max_length=2000, strict=True)]
