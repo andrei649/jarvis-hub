@@ -159,13 +159,15 @@ def _err(exc: WorkshopStudioError) -> JSONResponse:
     return JSONResponse({"ok": False, "error": exc.reason}, status_code=exc.status_code)
 
 
-def _strip_code_fence(reply: str, kind: str) -> str:
+def _strip_code_fence(reply: str, kind: str, *, selected_code: bool = False) -> str:
     text = (reply or "").strip()
     if kind in {"diagram", "data", "code"} and text.startswith("```") and text.endswith("```"):
-        lines = text.splitlines()
+        lines = text.split("\n") if selected_code else text.splitlines()
         if len(lines) >= 2:
-            return "\n".join(lines[1:-1]).strip()
-    return text
+            reply = "\n".join(lines[1:-1])
+            text = reply.strip()
+    # A replacement starts at the beginning of a source line, including its indentation.
+    return reply.strip("\r\n") if selected_code and text else text
 
 
 def _validate_generated_content(text: str, kind: str) -> None:
@@ -358,7 +360,8 @@ async def _generate_revision(router, compiled):
             max_tokens=1024, temperature=0.2, private_direct=True, prefer_no_think=True,
         )
     compiled["source_receipt"]["models"] = model_calls_from_snapshot(usage.snapshot()) or []
-    return _strip_code_fence(reply, compiled["kind"])
+    selected_code = compiled["kind"] == "code" and bool(compiled.get("selection"))
+    return _strip_code_fence(reply, compiled["kind"], selected_code=selected_code)
 
 
 @router.post("/api/workshop/boards/{board_id}/refine")

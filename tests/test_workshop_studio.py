@@ -366,6 +366,34 @@ def test_proposal_http_previews_before_apply_and_rejects_stale_source(monkeypatc
     assert store.get_board(board["id"])["cards"][0]["versions"][-1]["content"] == "old\n"
 
 
+@pytest.mark.parametrize("reply", ["    return 2", "```python\n    return 2\n```"])
+def test_selected_code_keeps_indentation_through_review(monkeypatch, tmp_path, reply):
+    import agents.web as web
+    from agents.core.routers import workshop_studio as route
+
+    store = WorkshopStudioStore(tmp_path / "boards.json")
+    board = store.create_board(title="Review")
+    card = store.add_card(board["id"], title="Code", kind="code", content="def result():\n    return 1\n")
+    monkeypatch.setattr(route, "get_workshop_store", lambda: store)
+    monkeypatch.setattr(route, "get_orch", lambda: type("Orch", (), {"llm_router": object()})())
+
+    async def answer(*_args, **_kwargs):
+        return reply
+
+    monkeypatch.setattr(route, "run_oneshot", answer)
+    client = TestClient(web.app)
+    url = f"/api/workshop/boards/{board['id']}/cards/{card['id']}/proposals"
+    response = client.post(url, json={"instruction": "Return two", "selection": {
+        "kind": "lines", "start_line": 2, "end_line": 2,
+    }})
+    assert response.status_code == 200
+    proposal = response.json()["proposal"]
+    assert proposal["hunks"][0]["new_text"] == "    return 2\n"
+    applied = client.post(url + "/apply", json={"proposal_id": proposal["id"], "accepted_hunk_ids": ["h1"]})
+    assert applied.status_code == 200
+    assert store.get_board(board["id"])["cards"][0]["versions"][-1]["content"] == "def result():\n    return 2\n"
+
+
 def test_backup_checkpoint_diff_route_rejects_invalid_and_serves_preview(monkeypatch):
     import agents.web as web
 

@@ -1027,20 +1027,20 @@
 - GET /api/workshop/inspect :114 (workshop_inspect)
 - GET /api/workshop/search :105 (workshop_search)
 ### agents/core/routers/workshop_studio.py (14) <- ui:MeetingReview.tsx,api.ts
-- GET /api/workshop/boards :215 (workshop_list_boards)
-- POST /api/workshop/boards :229 (workshop_create_board)
-- DELETE /api/workshop/boards/{board_id} :272 (workshop_delete_board)
-- GET /api/workshop/boards/{board_id} :246 (workshop_get_board)
-- PUT /api/workshop/boards/{board_id} :261 (workshop_update_board)
-- POST /api/workshop/boards/{board_id}/cards :282 (workshop_create_card)
-- DELETE /api/workshop/boards/{board_id}/cards/{card_id} :315 (workshop_delete_card)
-- PUT /api/workshop/boards/{board_id}/cards/{card_id} :304 (workshop_update_card)
-- POST /api/workshop/boards/{board_id}/cards/{card_id}/comments :342 (workshop_mutate_comment)
-- GET /api/workshop/boards/{board_id}/cards/{card_id}/diff :325 (workshop_diff_card)
-- POST /api/workshop/boards/{board_id}/cards/{card_id}/proposals :446 (workshop_propose_card)
-- POST /api/workshop/boards/{board_id}/cards/{card_id}/proposals/apply :478 (workshop_apply_proposal)
-- POST /api/workshop/boards/{board_id}/refine :365 (workshop_refine_board)
-- POST /api/workshop/transcript/preview :205 (workshop_transcript_preview)
+- GET /api/workshop/boards :217 (workshop_list_boards)
+- POST /api/workshop/boards :231 (workshop_create_board)
+- DELETE /api/workshop/boards/{board_id} :274 (workshop_delete_board)
+- GET /api/workshop/boards/{board_id} :248 (workshop_get_board)
+- PUT /api/workshop/boards/{board_id} :263 (workshop_update_board)
+- POST /api/workshop/boards/{board_id}/cards :284 (workshop_create_card)
+- DELETE /api/workshop/boards/{board_id}/cards/{card_id} :317 (workshop_delete_card)
+- PUT /api/workshop/boards/{board_id}/cards/{card_id} :306 (workshop_update_card)
+- POST /api/workshop/boards/{board_id}/cards/{card_id}/comments :344 (workshop_mutate_comment)
+- GET /api/workshop/boards/{board_id}/cards/{card_id}/diff :327 (workshop_diff_card)
+- POST /api/workshop/boards/{board_id}/cards/{card_id}/proposals :449 (workshop_propose_card)
+- POST /api/workshop/boards/{board_id}/cards/{card_id}/proposals/apply :481 (workshop_apply_proposal)
+- POST /api/workshop/boards/{board_id}/refine :368 (workshop_refine_board)
+- POST /api/workshop/transcript/preview :207 (workshop_transcript_preview)
 ### agents/core/routers/workshop_tasks.py (5)
 - GET /api/workshop/boards/{board_id}/tasks :160 (board_tasks)
 - POST /api/workshop/boards/{board_id}/tasks :179 (launch_board_task)
@@ -2096,7 +2096,7 @@
 - weather.py (48L) sym:WeatherPlugin:9 tst:test_plugin_honesty+1
 - web_providers.py (725L) by:5 sym:PolicyBlock:98,ProviderFailure:104 env:SEARXNG_URL,TAVILY_API_KEY tst:test_h310_web_parity+5 — web_providers.py — the search backends behind
 - websearch.py (717L) by:3 sym:PageRead:127,SearchOutcome:158 caps:MAX_RESULT_URL_CHARS=2048 tst:test_first_run_command_center+10 — websearch.py — Web search plugin for Vision (
-### Domain: routers [agents/core/routers/*] (119 modules, 36,221 LOC)
+### Domain: routers [agents/core/routers/*] (119 modules, 36,224 LOC)
 - __init__.py (7L) by:7 tst:test_action_auth_matrix+273 — Per-domain FastAPI routers extracted from the
 - _component.py (81L) by:19 sym:ResolvedComponent:44,component_unavailable:52 tst:test_comfyui_history_outcome+17 — Shared `orch.<component>` → 503 guard for the
 - _deps.py (57L) by:105 sym:user_guard:26,admin_guard:30 tst:test_agent_opinions+79 — Lazy auth-guard dependencies for extracted ro
@@ -2205,7 +2205,7 @@
 - workflows.py (238L) by:2 sym:resolve_pipeline:37,GenerateStepBody:53 tst:test_cwe209_static_errors+3 — Workflow pipeline endpoints (H5.6 / H9.1 / H1
 - workshop_handoff.py (81L) by:1 sym:preview_workshop_handoff:42,download_workshop_handoff:53 tst:test_workshop_handoff — Owner-only local Workshop snapshot download a
 - workshop_search.py (121L) by:1 sym:search_workshop:32,inspect_workshop:66 tst:test_workshop_search — Bounded search and exact read-only reopening
-- workshop_studio.py (485L) by:2 sym:TranscriptPreviewBody:35,ContextRefModel:40 tst:test_workshop_sources+1 — HTTP routes for the Nerva Visual Workshop (`/
+- workshop_studio.py (488L) by:2 sym:TranscriptPreviewBody:35,ContextRefModel:40 tst:test_workshop_sources+1 — HTTP routes for the Nerva Visual Workshop (`/
 - workshop_tasks.py (254L) by:1 sym:LaunchBody:94,board_tasks:160 tst:test_workshop_tasks — Owner-guarded, strict-local board drafts trac
 - workspace_admin.py (778L) by:1 sym:admin_user_json:81,list_users:202 tst:test_workspace_audit_key_guard+5 — Nerva Workspace — admin console API: users, d
 - workspace_approvals.py (159L) by:1 sym:list_approvals:64,eligible_deciders:71 tst:test_workspace_documents_publish+1 — Nerva Workspace — approvals and the admin SMT
