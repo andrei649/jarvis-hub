@@ -21,8 +21,12 @@ from .media_backends.comfyui import (
     _HISTORY_ERROR_REASON,
     ComfyUIBackend,
     ComfyUIConfig,
+    ImageEditRegion,
     ImageGenerationError,
     _ComfyHistoryError,
+    artifact_bytes,
+    checked_region_box,
+    validate_png,
 )
 from .media_backends.local_openai_image import (
     _RESPONSE_FAILURE_MARKER,
@@ -59,6 +63,7 @@ INPUT_SCHEMA = {
         # width/height, which an edit takes from the reference itself.
         "reference": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
         "strength": {"type": "integer", "minimum": 1, "maximum": 100},
+        "region": ImageEditRegion.model_json_schema(),
         "references": {"type": "array", "items": {"type": "string", "pattern": "^[a-f0-9]{32}$"}, "minItems": 1, "maxItems": 4, "uniqueItems": True},
         "upscale": {"type": "integer", "enum": [2]},
         "backend": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$"},
@@ -158,6 +163,9 @@ class LocalImageRuntime:
                 raise ImageGenerationError("invalid_args")
             prompt = args.get("prompt")
             options = normalize_options(prompt, {k: v for k, v in args.items() if k not in {"prompt", "_binding"}}, config)
+            if "region" in options and task is None:
+                source = artifact_bytes(options["reference"], config.output_root)
+                checked_region_box(source, options["region"], validate_png(source))
             normalized = {"prompt": prompt, **options}
             if task is None:
                 if isinstance(config, ComfyUIConfig) and "seed" not in args:

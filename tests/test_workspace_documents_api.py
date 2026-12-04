@@ -350,7 +350,7 @@ async def test_parallel_uploads_cannot_outrun_the_limit(env, monkeypatch):
     app = make_app(workspace_auth.router, workspace_documents.router)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver",
-                                 cookies=client.cookies) as http:
+                                 cookies=dict(client.cookies)) as http:
         headers = {"X-CSRF-Token": csrf, "Origin": "http://testserver"}
         responses = await asyncio.gather(*(
             http.post(upload_url(company.dept_a, f"{n}.txt"), content=b"Text paralel " * 50,

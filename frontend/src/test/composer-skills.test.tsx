@@ -15,6 +15,75 @@ const catalog = (overrides: Record<string, unknown> = {}) => Response.json({
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); delete window.__NERVA_BASE_PATH__; });
 
+const transfer = { version: 1, agent: 'frigga', description: 'Count weekly stock',
+  steps: ['Count items', 'Record totals'], original_skill: 'Weekly Stock', base_hash: 'a'.repeat(64) };
+const upload = (body: unknown) => {
+  const file = new File([JSON.stringify(body)], 'procedure.json', { type: 'application/json' });
+  Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode(JSON.stringify(body)).buffer });
+  fireEvent.change(screen.getByLabelText('Import procedure file'), { target: { files: [file] } });
+};
+
+it('imports with an empty catalog into an editable copy for the current agent, and reopens uncertain submission', async () => {
+  HTMLDialogElement.prototype.showModal ||= function () { this.setAttribute('open', ''); };
+  HTMLDialogElement.prototype.close ||= function () { this.removeAttribute('open'); };
+  const fetcher = vi.fn(async (url: string, _options?: RequestInit) => url.includes('/api/commands')
+    ? catalog({ shortcuts: [], commands: [] }) : Response.json({ reason: 'unavailable' }, { status: 503 }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<InputBar {...props} agent="howard" onSubmit={vi.fn()}/>);
+  openSkills();
+  await screen.findByText(/No skills are available/);
+  upload(transfer);
+  const dialog = await screen.findByRole('dialog', { name: 'Create a copy of imported procedure' });
+  expect(dialog.textContent).toMatch(/Weekly Stock.*frigga.*howard/s);
+  expect(screen.getByRole('textbox', { name: 'When is this skill useful?' })).toHaveProperty('value', transfer.description);
+  expect(screen.getByRole('textbox', { name: 'Steps for new copy' })).toHaveProperty('value', transfer.steps.join('\n'));
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Propose new copy' }));
+  await screen.findByRole('button', { name: 'Retry same request' });
+  const first = fetcher.mock.calls[1][1] as RequestInit;
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Continue imported copy' }));
+  fetcher.mockResolvedValueOnce(Response.json({ ok: true, pending: true, skill: 'New copy' }, { status: 202 }));
+  fireEvent.click(screen.getByRole('button', { name: 'Retry same request' }));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+  expect((fetcher.mock.calls[2][1] as RequestInit).body).toBe(first.body);
+  expect(JSON.parse(String(first.body))).toMatchObject({ agent: 'howard', description: transfer.description, steps: transfer.steps });
+  fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
+  expect(screen.queryByRole('button', { name: 'Continue imported copy' })).toBeNull();
+});
+
+it('refuses malformed imports and drops an imported draft when agent changes', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => catalog({ shortcuts: [] })));
+  const view = render(<InputBar {...props} agent="howard" onSubmit={vi.fn()}/>);
+  openSkills();
+  await screen.findByText(/No skills are available/);
+  upload({ ...transfer, main_py: 'bad' });
+  expect((await screen.findByRole('alert')).textContent).toMatch(/invalid procedure file/i);
+  upload(transfer);
+  await screen.findByRole('dialog', { name: 'Create a copy of imported procedure' });
+  view.rerender(<InputBar {...props} agent="frigga" onSubmit={vi.fn()}/>);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Continue imported copy' })).toBeNull();
+});
+
+it('rejects malformed UTF-8 and ignores a file that finishes reading after the agent changes', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => catalog({ shortcuts: [] })));
+  const view = render(<InputBar {...props} agent="howard" onSubmit={vi.fn()}/>);
+  openSkills();
+  await screen.findByText(/No skills are available/);
+  const bad = new File([new Uint8Array([0xff])], 'bad.json');
+  Object.defineProperty(bad, 'arrayBuffer', { value: async () => new Uint8Array([0xff]).buffer });
+  fireEvent.change(screen.getByLabelText('Import procedure file'), { target: { files: [bad] } });
+  expect((await screen.findByRole('alert')).textContent).toMatch(/invalid procedure file/i);
+  let finish!: (data: ArrayBuffer) => void;
+  const pending = new File([JSON.stringify(transfer)], 'pending.json');
+  Object.defineProperty(pending, 'arrayBuffer', { value: () => new Promise<ArrayBuffer>(resolve => { finish = resolve; }) });
+  fireEvent.change(screen.getByLabelText('Import procedure file'), { target: { files: [pending] } });
+  view.rerender(<InputBar {...props} agent="frigga" onSubmit={vi.fn()}/>);
+  await act(async () => finish(new TextEncoder().encode(JSON.stringify(transfer)).buffer));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 it('loads on demand with owner credentials and shows only canonical server-visible skills', async () => {
   window.__NERVA_BASE_PATH__ = '/proxy';
   localStorage.setItem('hud.admin_token', 'owner-test');
@@ -239,6 +308,43 @@ it('edits only advertised procedures and links the exact reviewed proposal witho
   expect(screen.getByRole('link', { name: 'Review proposal proposal-7' }).getAttribute('href'))
     .toBe('/v2/console/pending-skills#proposal=proposal-7');
   expect(field.value).toBe('unsent words');
+});
+
+it('downloads only the approved version and loads saved steps as a rollback draft', async () => {
+  const editable = { ...skill, editable_procedure: true };
+  const fetcher = vi.fn(async (url: string, options: RequestInit) => url.includes('/api/commands')
+    ? catalog({ shortcuts: [editable] })
+    : options.method === 'GET'
+      ? Response.json({ skill: 'Summarize', description: transfer.description, steps: transfer.steps, base_hash: transfer.base_hash })
+      : Response.json({ proposal_id: 'p7', skill: 'Summarize' }, { status: 202 }));
+  vi.stubGlobal('fetch', fetcher);
+  const create = vi.fn(() => 'blob:procedure'); const revoke = vi.fn();
+  vi.stubGlobal('URL', { ...URL, createObjectURL: create, revokeObjectURL: revoke });
+  render(<InputBar {...props} agent="frigga" onSubmit={vi.fn()}/>);
+  openSkills();
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit steps for Summarize' }));
+  const step = await screen.findByRole('textbox', { name: 'Step 1' }) as HTMLTextAreaElement;
+  fireEvent.change(step, { target: { value: 'Unsaved change' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Download approved version' }));
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(screen.getByText(/Unsaved edits are not included/)).toBeTruthy();
+  create.mockImplementationOnce(() => { throw new Error('download blocked'); });
+  fireEvent.click(screen.getByRole('button', { name: 'Download approved version' }));
+  expect(screen.getByRole('alert').textContent).toMatch(/Download failed/);
+  const file = new File([JSON.stringify({ ...transfer, original_skill: 'Summarize', steps: ['Earlier'] })], 'earlier.json');
+  Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode(JSON.stringify({ ...transfer, original_skill: 'Summarize', base_hash: 'b'.repeat(64), steps: ['Earlier'] })).buffer });
+  fireEvent.change(step, { target: { value: transfer.steps[0] } });
+  fireEvent.change(screen.getByLabelText('Load saved steps'), { target: { files: [file] } });
+  // The draft can change before the asynchronous file read finishes.
+  fireEvent.change(step, { target: { value: 'Unsaved change' } });
+  expect((await screen.findByRole('alert')).textContent).toContain('Earlier');
+  expect(step.value).toBe('Unsaved change');
+  fireEvent.click(screen.getByRole('button', { name: 'Replace draft with saved steps' }));
+  expect(step.value).toBe('Earlier');
+  fireEvent.click(screen.getByRole('button', { name: 'Propose revised steps' }));
+  await screen.findByRole('link', { name: 'Review proposal p7' });
+  const post = fetcher.mock.calls.find(([url, options]) => url.includes('/revision') && options.method === 'POST');
+  expect(JSON.parse(String(post?.[1].body))).toEqual({ agent: 'frigga', command: 'summarize', steps: ['Earlier'], base_hash: transfer.base_hash });
 });
 
 it('keeps edited steps after a stale refusal, but clears them when the agent changes', async () => {

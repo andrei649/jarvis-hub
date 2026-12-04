@@ -55,6 +55,10 @@ class _ScreenshotTooLarge(DesktopHostError):
     """Screenshot bytes exceeded the configured budget before encoding."""
 
 
+class _AmbiguousElement(DesktopHostError):
+    """An exact name identifies multiple live controls."""
+
+
 async def _resolve(value: Any) -> Any:
     if inspect.isawaitable(value):
         return await value
@@ -368,8 +372,13 @@ class WindowsDesktopDriver:
         elif action not in {"click", "focus"}:
             return {"ok": False, "reason": "unsupported_action"}
 
-        snapshot, _truncated = await self._accessibility_snapshot()
-        match = self._find(snapshot, name, exact_name=True)
+        snapshot, truncated = await self._accessibility_snapshot()
+        if truncated:
+            return {"ok": False, "reason": "element_list_truncated"}
+        try:
+            match = self._find(snapshot, name, exact_name=True)
+        except _AmbiguousElement:
+            return {"ok": False, "reason": "element_ambiguous"}
         if match is None:
             return {"ok": False, "reason": "element_not_found"}
         normalized, raw = match
@@ -471,11 +480,12 @@ class WindowsDesktopDriver:
     def _find(snapshot: list[tuple[dict, Any]], query: str, *, exact_name: bool):
         wanted = query.casefold()
         if exact_name:
-            for normalized, raw in snapshot:
-                raw_name = WindowsDesktopDriver._element_value(raw, "name")
-                if str(raw_name or "").casefold() == wanted:
-                    return normalized, raw
-            return None
+            matches = [(normalized, raw) for normalized, raw in snapshot
+                       if str(WindowsDesktopDriver._element_value(raw, "name") or "").strip().casefold()
+                       == wanted]
+            if len(matches) > 1:
+                raise _AmbiguousElement()
+            return matches[0] if matches else None
         for normalized, raw in snapshot:
             name = str(normalized.get("name", "")).casefold()
             if name == wanted:

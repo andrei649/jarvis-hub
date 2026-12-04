@@ -762,6 +762,12 @@ def test_the_update_check_is_honest_about_behind_count_dirty_tree_and_apply(ops)
     assert not (ops.work / "CHANGES.md").exists()
 
 
+def test_interrupted_fetch_does_not_claim_a_recent_check(ops):
+    (ops.work / ".git" / "FETCH_HEAD").write_text("", encoding="utf-8")
+    body = ops.client.get("/api/admin/ops/update", headers=ADMIN).json()
+    assert body["fetched_seconds_ago"] is None
+
+
 def test_a_container_or_a_non_git_install_never_offers_an_apply(ops, monkeypatch):
     from agents.core import hub_update
 

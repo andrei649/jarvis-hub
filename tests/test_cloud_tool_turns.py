@@ -23,7 +23,12 @@ import pytest
 from agents.core.agent_runtime import AgentToolRuntime
 from agents.core.llm.anthropic import ANTHROPIC_API_BASE, ClaudeBackend
 from agents.core.llm.auth_rotation import AuthProfilePool
-from agents.core.llm.base import THINKING_EXHAUSTED_REPLY, OllamaBackend, is_degraded_reply
+from agents.core.llm.base import (
+    NO_VISIBLE_ANSWER_REPLY,
+    THINKING_EXHAUSTED_REPLY,
+    OllamaBackend,
+    is_degraded_reply,
+)
 from agents.core.llm.gemini import GeminiBackend
 from agents.core.llm.openrouter import OpenRouterBackend
 from agents.core.llm.provider_errors import GEMINI_DEGRADED_REPLY
@@ -368,13 +373,13 @@ async def test_ollama_exhausted_thinking_is_a_degraded_reply(
     ("", None, "length", ""),
     ("", " \n\t", "length", ""),
     ("<think>PRIVATE-REASONING</think>Visible answer.", "PRIVATE-REASONING", "length", "Visible answer."),
-    ("", "PRIVATE-REASONING", "stop", ""),
+    ("", "PRIVATE-REASONING", "stop", NO_VISIBLE_ANSWER_REPLY),
     ("", "PRIVATE-REASONING", None, ""),
 ], ids=["no-reasoning", "blank-reasoning", "visible-answer", "clean-stop", "missing-stop"])
 async def test_ollama_nonexhausted_reply_behavior_is_preserved(
     tool_turn, content, reasoning, finish, expected,
 ):
-    """The exhaustion guard must not expose reasoning or relabel another outcome."""
+    """Only a complete thinking-only clean stop becomes a visible failed answer."""
     if tool_turn:
         payload = _ollama_reply(content, done_reason=finish)
         payload["message"]["thinking"] = reasoning
@@ -387,7 +392,7 @@ async def test_ollama_nonexhausted_reply_behavior_is_preserved(
         await backend.client.aclose()
 
     assert answer == expected
-    assert not is_degraded_reply(answer)
+    assert is_degraded_reply(answer) is (expected == NO_VISIBLE_ANSWER_REPLY)
     assert "PRIVATE-REASONING" not in answer
 
 

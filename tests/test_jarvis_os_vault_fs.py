@@ -238,12 +238,60 @@ def repo_like(tmp_path):
     return repo
 
 
+def test_filter_counts_upgrade_cached_notes_and_retry_returning_files(tree, monkeypatch):
+    import sqlite3
+    from dataclasses import replace
+
+    vault, _ = tree
+    index = vault.parent / "coverage.sqlite"
+    cfg = cfg_for(vault, indexDb=str(index))
+    (vault / "draft.local.md").write_text(SECRET, encoding="utf-8")
+    (vault / "private.md").write_text("---\nprivacy: private\n---\n" + SECRET, encoding="utf-8")
+    (vault / "broken.md").write_text("---\ninvalid header\n---\n" + SECRET, encoding="utf-8")
+    (vault / "large.md").write_bytes(b"x" * engine._NOTE_READ_CAP)
+    (vault / "diagram.canvas").write_bytes(b"x" * engine._NOTE_READ_CAP)
+    engine.sync_vault_index(cfg)
+    # Reproduce the previous cache schema without changing any note timestamps.
+    with sqlite3.connect(index) as db:
+        db.execute("CREATE TABLE legacy AS SELECT path,mtime_ns,size FROM hidden")
+        db.execute("DROP TABLE hidden")
+        db.execute("ALTER TABLE legacy RENAME TO hidden")
+
+    inventory = vault_fs.VaultFs.inventory
+
+    def offline(self, **kwargs):
+        for parts, entry, data in inventory(self, **kwargs):
+            yield parts, replace(entry, dataless=True) if parts[-1] == "Plan.md" else entry, data
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vault_fs.VaultFs, "inventory", offline)
+        stats = engine.sync_vault_index(cfg)
+        assert stats["ok"] and stats["filteredNotes"] == 5
+        assert stats["filterReasons"] == {"privacy": 1, "format": 1, "local": 1, "size": 1, "offline": 1}
+        assert engine.sync_vault_index(cfg)["filterReasons"] == stats["filterReasons"]
+    restored = engine.sync_vault_index(cfg)
+    assert restored["indexedNotes"] == 2 and restored["filteredNotes"] == 4
+    assert "offline" not in restored["filterReasons"]
+    assert SECRET not in graph_text(cfg)
+
+
 def test_note_serves_indexed_markdown(tree, repo_like):
     vault, _outside = tree
     cfg = cfg_for(vault, repo_like)
     assert "In the vault." in engine.read_indexed_note(cfg, "02 Proiecte/Plan.md")[2]
     assert "Public doc." in engine.read_indexed_note(cfg, "Nerva/jarvis-hub/README.md")[2]
     assert "Template." in engine.read_indexed_note(cfg, "Nerva/jarvis-hub/agents/jarvis/SOUL.md")[2]
+
+    # A local note added after the first scan stays out of the graph and chat.
+    rel = "02 Proiecte/Private.LoCaL.md"
+    before = engine.sync_vault_index(cfg)["filteredNotes"]
+    (vault / rel).write_text("# LocalOnlyFixture\n\nPrivate draft.\n", encoding="utf-8")
+    assert engine.sync_vault_index(cfg)["filteredNotes"] == before + 1
+    assert rel not in graph_text(cfg)
+    context, hits = engine.retrieve_vault_context("LocalOnlyFixture", cfg, 6)
+    assert "LocalOnlyFixture" not in context and rel not in str(hits)
+    with pytest.raises(ValueError):
+        engine.read_indexed_note(cfg, rel)
 
 
 @pytest.mark.parametrize("rel", [

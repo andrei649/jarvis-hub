@@ -68,6 +68,18 @@ def test_incremental_update_delete_rename_and_policy_purge(engine, fixture_vault
     assert engine.sync_vault_index(cfg)["lastIndexedAt"] != first["lastIndexedAt"]
     context, _ = engine.retrieve_vault_context("changedword", cfg)
     assert "changedword" in context
+    # A copy has its own Obsidian path even when the AI only needs the text once.
+    copy = root / "Home" / "Alpha.md"
+    copy.write_bytes(note.read_bytes())
+    graph = engine.build_real_brain_graph(cfg)
+    paths = {
+        n["obsidianSource"]["file"]
+        for n in graph["nodes"]
+        if n.get("relPath", "").endswith("/Alpha.md") and not n.get("projectId")
+    }
+    assert paths == {"Home/Alpha.md", "Projects/Alpha.md"}
+    assert len(engine.retrieve_vault_context("changedword", cfg)[1]) == 1
+    copy.unlink()
     note.rename(root / "Projects" / "Renamed.md")
     renamed = engine.sync_vault_index(cfg)
     assert renamed["sourceSignature"] != first["sourceSignature"]

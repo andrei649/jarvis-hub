@@ -51,7 +51,7 @@ import threading
 import time
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -67,6 +67,7 @@ from agents.core.llm.base import (
 from agents.core.llm.data_handling import DataHandlingRefused, physical_request_scope
 from agents.core.llm.hybrid_router import ModelNotApprovedError
 from agents.core.llm.provider_errors import provider_failure_scope
+from agents.core.llm.request_context import primary_ollama_no_think
 from agents.core.security.guardrails import SecurityBlockError, bind_guardrails
 from agents.core.web_helpers import BackendTimeout, bounded
 from agents.core.workspace import config
@@ -188,7 +189,7 @@ class Engine(Protocol):
 
     async def complete(self, *, system: str, prompt: str, policy: str, max_tokens: int,
                        temperature: float, on_token: Callable[[str], Awaitable[None]] | None,
-                       timeout_seconds: float) -> LLMResult: ...
+                       timeout_seconds: float, report: bool = False) -> LLMResult: ...
 
     async def posture(self, policy: str) -> dict: ...
 
@@ -348,7 +349,7 @@ class HubEngine:
 
     async def complete(self, *, system: str, prompt: str, policy: str, max_tokens: int,
                        temperature: float, on_token: Callable[[str], Awaitable[None]] | None,
-                       timeout_seconds: float) -> LLMResult:
+                       timeout_seconds: float, report: bool = False) -> LLMResult:
         """Appendix A steps 1–6; the reply check (step 7) is done by :func:`complete`."""
         policy = normalize_policy(policy)
         orch, router = _hub()
@@ -361,6 +362,7 @@ class HubEngine:
             text = await self._generate(router, guarded, backend, model, system=system,
                                         prompt=prompt, max_tokens=max_tokens,
                                         temperature=temperature, on_token=on_token,
+                                        direct_report=report and locality == "local",
                                         timeout_seconds=timeout_seconds)
         latency_ms = int((time.monotonic() - started) * 1000)
         failure_kind = next((note.kind for note in failures if note.kind == "unreachable"),
@@ -377,7 +379,7 @@ class HubEngine:
     async def _generate(router: Any, guarded: Any, backend: Any, model: str, *, system: str,
                         prompt: str, max_tokens: int, temperature: float,
                         on_token: Callable[[str], Awaitable[None]] | None,
-                        timeout_seconds: float) -> str:
+                        timeout_seconds: float, direct_report: bool) -> str:
         """Appendix A step 6: the guarded stream inside the physical-request scope.
 
         The scope re-checks data handling on every HTTP request the backend sends and
@@ -387,14 +389,22 @@ class HubEngine:
         def recheck() -> dict:
             return router.check_data_handling(backend, model)
 
+        async def generate() -> str:
+            # Reports and their follow-ups have fixed budgets. Bind direct output in the bounded
+            # task, only when this exact local model advertises support. Send once.
+            mode = nullcontext()
+            if (direct_report and type(backend) is OllamaBackend
+                    and await backend.verified_no_think(model, recheck, recovery=True)):
+                mode = primary_ollama_no_think(backend, model)
+            with mode:
+                return await guarded.generate_stream(
+                    model=model, prompt=prompt, system=system, max_tokens=max_tokens,
+                    temperature=temperature, on_token=on_token,
+                )
+
         try:
             with physical_request_scope(recheck):
-                return await bounded(
-                    guarded.generate_stream(model=model, prompt=prompt, system=system,
-                                            max_tokens=max_tokens, temperature=temperature,
-                                            on_token=on_token),
-                    what="workspace model", seconds=timeout_seconds,
-                )
+                return await bounded(generate(), what="workspace model", seconds=timeout_seconds)
         except DataHandlingRefused as exc:
             raise ModelPolicyBlocked("data_policy_unacknowledged") from exc
         except SecurityBlockError as exc:
@@ -581,7 +591,7 @@ def _check_reply(result: LLMResult) -> None:
 async def complete(*, system: str, prompt: str, policy: str, max_tokens: int = 1200,
                    temperature: float = 0.2,
                    on_token: Callable[[str], Awaitable[None]] | None = None,
-                   timeout_seconds: float = 180.0) -> LLMResult:
+                   timeout_seconds: float = 180.0, report: bool = False) -> LLMResult:
     """Answer *prompt* under the organisation's *policy*; stream through *on_token*.
 
     Raises :class:`LLMUnavailable`, :class:`ModelPolicyBlocked`, :class:`ModelBusy`,
@@ -595,6 +605,7 @@ async def complete(*, system: str, prompt: str, policy: str, max_tokens: int = 1
             system=system, prompt=prompt, policy=normalize_policy(policy),
             max_tokens=max_tokens, temperature=temperature,
             on_token=gate.feed if gate is not None else None, timeout_seconds=timeout_seconds,
+            report=report,
         )
     if isinstance(result.text, str):
         result.text = clean_text(result.text)

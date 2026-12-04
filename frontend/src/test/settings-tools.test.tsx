@@ -2,7 +2,7 @@
 /* H157 — SettingsPanel searches every category, resets one category (after asking), and
    moves a configuration as JSON: export names what the hub left out, import previews
    the hub's dry run and applies it only on a second step. fetch is mocked. */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react';
 import { SettingsPanel } from '../gap';
@@ -46,6 +46,20 @@ beforeEach(() => {
   });
 });
 
+function mockDownloads() {
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:test');
+    static revokeObjectURL = vi.fn();
+  });
+  return click;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
 describe('settingMatches', () => {
   it('matches category.key and the label, case-blind; empty matches all', () => {
     const it0 = { key: 'log_level', label: 'Log level' };
@@ -85,12 +99,78 @@ describe('SettingsPanel — H157 tools', () => {
   });
 
   it('exports and names what the hub left out', async () => {
+    const save = mockDownloads();
     render(<SettingsPanel />);
     await waitFor(() => expect(screen.getByText('Log level')).toBeTruthy());
     fireEvent.click(screen.getByText('⬇ export JSON'));
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('plugins.tuya_secret (a secret)'));
-    expect(screen.getByRole('status').textContent).toContain('exported 1 settings');
+    expect(screen.getByRole('status').textContent).toContain('Started download of 1 setting');
     expect(calls.find((c) => c.url.endsWith('/export')).admin).toBe('admin-secret');
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('downloads only checked saved values across searches and leaves import for review', async () => {
+    const original = global.fetch;
+    const doc = { format: 'nerva-settings/1', exported_at: 123,
+      settings: { system: { log_to_file: false, log_level: 'INFO' }, llm: { openrouter_order: ['local'] } },
+      excluded: [{ setting: 'omitted.private', reason: 'excluded' }] };
+    vi.stubGlobal('fetch', (url, init) => String(url).endsWith('/export') ? Promise.resolve(reply(200, doc)) : original(url, init));
+    const save = mockDownloads();
+    render(<SettingsPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'choose settings to export' }));
+    const search = await screen.findByLabelText('Filter export settings');
+    expect(screen.queryByText(/omitted.private/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'download 0 settings' }).disabled).toBe(true);
+    fireEvent.change(search, { target: { value: 'Write the log' } });
+    fireEvent.click(await screen.findByLabelText(/system\.log_to_file$/));
+    fireEvent.change(search, { target: { value: 'OPENROUTER' } });
+    expect(screen.queryByLabelText(/system\.log_to_file$/)).toBeNull();
+    fireEvent.click(screen.getByLabelText(/llm\.openrouter_order$/));
+    fireEvent.click(screen.getByLabelText('Show all selected'));
+    expect(screen.getByLabelText(/system\.log_to_file$/).checked).toBe(true);
+    expect(screen.queryByLabelText(/system\.log_level$/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'download 2 settings' }));
+    expect(save).toHaveBeenCalledOnce();
+    const file = URL.createObjectURL.mock.calls[0][0];
+    const json = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.readAsText(file);
+    });
+    expect(JSON.parse(json)).toEqual({ format: doc.format, exported_at: 123,
+      settings: { system: { log_to_file: false }, llm: { openrouter_order: ['local'] } } });
+    expect(calls.some(c => c.method === 'POST')).toBe(false);
+  });
+
+  it('rejects a malformed export before offering any values or creating a file', async () => {
+    const save = mockDownloads();
+    const original = global.fetch;
+    vi.stubGlobal('fetch', (url, init) => String(url).endsWith('/export')
+      ? Promise.resolve(reply(200, { format: 'nerva-settings/1', settings: { system: null } }))
+      : original(url, init));
+    render(<SettingsPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'choose settings to export' }));
+    expect(await screen.findByText(/valid settings document/)).toBeTruthy();
+    expect(screen.queryByLabelText('Filter export settings')).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('discards a cancelled selection and reports a blocked download without claiming success', async () => {
+    render(<SettingsPanel />);
+    const choose = await screen.findByRole('button', { name: 'choose settings to export' });
+    fireEvent.click(choose);
+    fireEvent.click(await screen.findByLabelText(/system\.log_level$/));
+    fireEvent.click(screen.getByRole('button', { name: 'cancel selection' }));
+    fireEvent.click(choose);
+    const box = await screen.findByLabelText(/system\.log_level$/);
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    mockDownloads();
+    URL.createObjectURL.mockImplementation(() => { throw new Error('unavailable'); });
+    fireEvent.click(screen.getByRole('button', { name: 'download 1 setting' }));
+    expect(await screen.findByText(/could not start the download/i)).toBeTruthy();
+    expect(screen.queryByText(/Started download/)).toBeNull();
+    expect(box.checked).toBe(true);
   });
 
   it('previews an import with a dry run, then applies on a second step', async () => {

@@ -96,7 +96,7 @@ describe('the Decisions link', () => {
   });
 
   it('is where the feed sends the docket', () => {
-    expect(DOCKET_FEED_PATH).toBe('/autonomy/tasks?status=blocked&limit=200');
+    expect(DOCKET_FEED_PATH).toBe('/autonomy/tasks?status=blocked&limit=200&include_learning_proposals=true');
   });
 });
 

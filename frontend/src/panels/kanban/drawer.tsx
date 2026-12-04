@@ -49,6 +49,16 @@ function eventText(event: KanbanEvent): string {
     default: return [event.kind.replace(/_/g, ' '), ...Object.entries(data).filter(([, v]) => v != null && typeof v !== 'object').map(([key, v]) => `${key}=${String(v)}`)].join(' · ');
   }
 }
+function blockedReason(event: KanbanEvent): string | null {
+  let payload = event.payload;
+  if (typeof payload === 'string') {
+    try { payload = JSON.parse(payload); } catch { return event.kind === 'blocked' ? '' : null; }
+  }
+  if (!payload || typeof payload !== 'object') return event.kind === 'blocked' ? '' : null;
+  const data = payload as Record<string, unknown>;
+  if (event.kind !== 'blocked' && !(event.kind === 'status' && data.status === 'blocked')) return null;
+  return typeof data.reason === 'string' ? data.reason.trim() : '';
+}
 function Section({ title, children }: { title: string; children: React.ReactNode }) { return <section className="kb-section"><h4>{title}</h4>{children}</section>; }
 function AttachmentList({ slug, attachments, onUpload, pending, onError }: {
   slug: string; taskId: string; attachments: KanbanAttachment[]; onUpload: (file: File) => void; pending: boolean; onError: (v: string) => void;
@@ -92,6 +102,8 @@ function TaskDetails({
   const [detail, setDetail] = useState<KanbanTaskDetail | null>(null);
   const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<Tab>('comments'); const [busy, setBusy] = useState(false);
+  const [reviewedEventId, setReviewedEventId] = useState<number | null>(null);
+  const [staleResume, setStaleResume] = useState(false);
   const [editBody, setEditBody] = useState(false); const [bodyDraft, setBodyDraft] = useState('');
   const [actions, setActions] = useState(false);
   const [reassignTarget, setReassignTarget] = useState('');
@@ -118,8 +130,9 @@ function TaskDetails({
         setReassignTarget(next.task.assignee || '');
         setError('');
       }
+      return request === serial.current;
     }
-    catch (e) { if (request === serial.current) setError(errText(e)); }
+    catch (e) { if (request === serial.current) setError(errText(e)); return false; }
     finally { if (request === serial.current) setLoading(false); }
   };
   const loadChannels = async (liveCheck?: () => boolean) => {
@@ -171,6 +184,41 @@ function TaskDetails({
     e.preventDefault();
     if (!comment.trim() || busy || task?.id !== id) return;
     void mutate(() => api.addComment(slug, id, comment.trim()), () => updateDraft(current => current === comment ? '' : current));
+  };
+  const events = Array.isArray(detail?.events) ? detail.events : [];
+  const eventIds = events.map(event => event.id);
+  const latestEventId = eventIds.length > 0 && eventIds.every(value => Number.isSafeInteger(value) && value > 0)
+    ? Math.max(...eventIds) : null;
+  const waitReason = task?.status === 'blocked'
+    ? [...events].sort((a, b) => b.id - a.id)
+      .map(blockedReason).find(value => value !== null) || '' : '';
+  const resumeContextReady = !!slug.trim() && task?.id === id && task.status === 'blocked'
+    && latestEventId !== null && !!waitReason && !loading;
+  const resumeBytes = new TextEncoder().encode(comment.trim()).length;
+  const eventChanged = reviewedEventId !== null && reviewedEventId !== latestEventId;
+  const canReplyAndResume = resumeContextReady && !busy && !staleResume && !eventChanged
+    && reviewedEventId === latestEventId && resumeBytes > 0 && resumeBytes <= 2000;
+  const replyAndResume = async () => {
+    if (!canReplyAndResume || reviewedEventId === null) return;
+    const submitted = comment;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const result = await api.addComment(slug, id, submitted.trim(), reviewedEventId);
+      if (!result?.ok || typeof result.status !== 'string' || !result.status) {
+        setError('Reply outcome is unclear. Refresh the task and review its current phase.');
+        return;
+      }
+      updateDraft(current => current === submitted ? '' : current);
+      setReviewedEventId(null);
+      setNotice(`Reply recorded. Task is now ${result.status}.`);
+      try { await Promise.all([load(), Promise.resolve(onChanged())]); }
+      catch { setError('Reply was recorded, but the task could not be refreshed. Refresh and review it.'); }
+    } catch (e) {
+      if ((e as {status?: number})?.status === 409) setStaleResume(true);
+      setError((e as {status?: number})?.status === 409
+        ? 'Task changed or this reply was already handled. Refresh and review the current task before trying again.'
+        : errText(e));
+    } finally { setBusy(false); }
   };
   const upload = (file: File) => void mutate(() => api.uploadAttachment(slug, id, file));
   const submitReassign = (profileValue: string) => {
@@ -316,15 +364,34 @@ function TaskDetails({
         <Section title="Activity"><div className="kb-tabs" role="tablist">{(['runs','activity','comments'] as const).map(x => <button type="button" role="tab" aria-selected={tab === x} key={x} onClick={() => setTab(x)}>{x === 'runs' ? 'Worker history' : x[0].toUpperCase() + x.slice(1)}</button>)}</div>
           {tab === 'comments' && <><div className="kb-feed">{detail.comments.map(c => <article key={c.id}><strong>{c.author}</strong> <time>{ago(c.created_at)}</time><Markdown text={c.body} className="md kb-markdown" /></article>)}</div>
             <form onSubmit={postComment}>
-              <label>Comment<textarea value={comment} onChange={e => { const value = e.target.value; updateDraft(() => value); }} /></label>
+              <label>Comment<textarea value={comment} onChange={e => {
+                const value = e.target.value;
+                if (!value.trim()) setReviewedEventId(null);
+                else if (!comment.trim() && resumeContextReady) setReviewedEventId(latestEventId);
+                updateDraft(() => value);
+              }} /></label>
+              {task.status === 'blocked' && <div className="kb-warning" role="note">
+                <strong>Why this task waits:</strong> {waitReason || 'The current blocking reason is unavailable. Refresh and review the task.'}
+                <div><button type="button" disabled={busy || loading} onClick={() => void load().then(ok => {
+                  if (ok) { setStaleResume(false); setReviewedEventId(null); }
+                })}>Refresh task</button>
+                  <button type="button" disabled={!resumeContextReady || busy || staleResume || eventChanged}
+                    onClick={() => setReviewedEventId(latestEventId)}>Review current wait</button></div>
+              </div>}
               {task?.id === id && <WorkshopProjects heading="Link a saved 3D project" actionLabel="Add to comment"
                 onChoose={async (ref, signal) => {
                   const { summary } = await fetchWorkshopContext(ref.path, signal);
                   if (!signal.aborted) updateDraft(current => [current.trimEnd(), '[Open saved 3D project](' + projectLink(ref.path) + ')\n' + summary].filter(Boolean).join('\n\n'));
                 }}/>}
-              <footer><button type="submit" disabled={busy || !comment.trim() || task?.id !== id}>Post comment</button></footer>
+              <footer><button type="submit" disabled={busy || !comment.trim() || task?.id !== id}>Post comment</button>
+                {task.status === 'blocked' && <button type="button" disabled={!canReplyAndResume} onClick={() => void replyAndResume()}>
+                  Reply and resume</button>}
+              </footer>
+              {task.status === 'blocked' && resumeBytes > 2000 && <small role="alert">Reply and resume accepts at most 2,000 UTF-8 bytes.</small>}
+              {task.status === 'blocked' && (eventChanged || staleResume || (!!comment.trim() && reviewedEventId === null)) &&
+                <small role="alert">Refresh and review the current wait before using Reply and resume. Your draft is kept.</small>}
             </form></>}
-          {tab === 'activity' && <div className="kb-feed">{detail.events.map(e => <article key={e.id}>{eventText(e)} <time>{ago(e.created_at)}</time></article>)}</div>}
+          {tab === 'activity' && <div className="kb-feed">{events.map(e => <article key={e.id}>{eventText(e)} <time>{ago(e.created_at)}</time></article>)}</div>}
           {tab === 'runs' && <div className="kb-feed">
             {detail.runs.length ? detail.runs.map((r, i) => <article key={r.id}>
               <strong>Attempt {i + 1}{i === detail.runs.length - 1 ? ' · Latest' : ''} · {r.profile || 'Worker'}</strong>

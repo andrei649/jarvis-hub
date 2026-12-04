@@ -274,10 +274,29 @@ class OwnerOncePrompts:
             if loop.is_closed() or not loop.is_running():
                 delivered.set_result(False)
                 return delivered
-            loop.call_soon_threadsafe(resolve)
+            try:
+                same_loop = asyncio.get_running_loop() is loop
+            except RuntimeError:
+                same_loop = False
+            # On the origin loop, scheduling resolve would let the awakened
+            # request run before this callback receives its handoff result.
+            # That request can execute a synchronous approved operation and
+            # starve the callback's one-second acknowledgement window.
+            if same_loop:
+                resolve()
+            else:
+                loop.call_soon_threadsafe(resolve)
         except RuntimeError:
             delivered.set_result(False)
         return delivered
+
+    async def _wake_confirmed(self, prompt: _Prompt, result) -> bool:
+        delivered = self._wake(prompt, result)
+        # A completed same-loop handoff must be consumed before yielding to the
+        # awakened request, whose approved operation may be synchronous.
+        if delivered.done():
+            return delivered.result()
+        return await asyncio.wait_for(asyncio.wrap_future(delivered), timeout=1)
 
     async def _send(self, prompt: _Prompt, card: dict):
         source = prompt.source
@@ -477,8 +496,8 @@ class OwnerOncePrompts:
                                           prompt.offer.nonce, durable[0])
             with self._lock:
                 prompt.committed = result
-            if (not self._request_live(prompt) or not await asyncio.wait_for(
-                    asyncio.wrap_future(self._wake(prompt, result)), timeout=1)):
+            if (not self._request_live(prompt)
+                    or not await self._wake_confirmed(prompt, result)):
                 with self._lock:
                     prompt.handoff_failed = True
                 self.queue.revoke_owner_once(prompt.offer, reason='owner-waiter-unavailable')
@@ -523,8 +542,8 @@ class OwnerOncePrompts:
                     return None
             with self._lock:
                 prompt.committed = result
-            if (not self._request_live(prompt) or not await asyncio.wait_for(
-                    asyncio.wrap_future(self._wake(prompt, result)), timeout=1)):
+            if (not self._request_live(prompt)
+                    or not await self._wake_confirmed(prompt, result)):
                 with self._lock:
                     prompt.handoff_failed = True
                 self.queue.revoke_owner_once(prompt.offer, reason='owner-waiter-unavailable')

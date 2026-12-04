@@ -1,12 +1,7 @@
 /* HUD v2 · the service worker, exercised for real (T-0.29 / E2E-no-pwa-spec).
  *
- * Why this file exists at all. `playwright.config.ts` sets `serviceWorkers: 'block'`
- * for the whole lane and says so in a long measured comment, which ends with an
- * explicit handoff: "If a real PWA spec is ever added it should opt back in with
- * `test.use({ serviceWorkers: 'allow' })`." This is that spec, and that is exactly
- * what the line below does. The block stays in place for every other spec — none of
- * them asserts anything about the worker, and allowing it there cost webkit its
- * request interception.
+ * The shared configuration blocks service workers so WebKit can intercept mocked
+ * chat requests. This suite opts in to exercise the shipped worker and its cache.
  *
  * What is asserted, in the order that matters:
  *   1. the worker actually installs, activates, and takes control of the page;

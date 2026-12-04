@@ -1629,20 +1629,35 @@ restart; new requests use the ordinary extractor. Originals and indexed document
 
 ### `NERVA_WORKSPACE_OCR` · `NERVA_WORKSPACE_OCR_LANG`
 
-**Defaults: OFF · `eng`.** With killable extraction enabled, OCR may read a PDF that has
-no readable text layer using optional local `pypdfium2`, `pytesseract` and a Tesseract binary.
-These dependencies are loaded only inside the extraction child; they are not installed or
-downloaded automatically. `NERVA_WORKSPACE_OCR_LANG` selects installed Tesseract languages.
-Missing engines retain the `no_text` refusal. No cloud fallback exists.
+**Defaults** · OCR is off. The default language is `eng`.
 
-The POSIX parent enforces a 20 s page deadline and the whole-document deadline outside
-native OCR, owns the process group until cleanup, and samples aggregate memory. OCR is
-capped at 50 pages and the existing extracted-text budget; every page must yield readable
-text or the whole document fails. The synchronous extractor, mixed text/scanned PDFs and
-the owner's separate `file_read` path are unchanged. Windows native OCR remains disabled
-pending Job Object containment. Synthetic subprocess verification does not establish
-real-engine quality or Windows/Linux runtime acceptance. **Revert:** unset OCR and restart;
-scanned uploads return `no_text`, while originals remain available for re-indexing.
+With killable extraction enabled, Workspace runs local OCR on PDF pages that lack readable
+text. It keeps the original text on digital pages of mixed documents. The extraction child
+uses locally installed PDFium and Tesseract through `pypdfium2` and `pytesseract`.
+Set `NERVA_WORKSPACE_OCR_LANG` to installed Tesseract languages such as `ron+eng`.
+
+On Windows, if that stack is unavailable, the extraction child can use WinRT inside its
+Job Object. WinRT tries the first requested language, then the profile languages, then
+US English. Check identifiers and accents when the requested language pack is missing.
+
+For scanned tables, WinRT uses aligned left or right edges to keep values on the same
+line as their labels. An empty field can mean the engine missed text. Tesseract can
+try a second layout when it reads equal-length numeric columns separately. It uses
+at most half the remaining page time for that attempt and checks the label order,
+column values and original tokens before accepting it. Both engines can join a
+second description line when the same placement repeats in an aligned table.
+For a partial quantity column and a final total, two Tesseract layouts must
+agree on newly read cells. See the [wrapped order results](benchmarks/2026-12-02-workshop-comparison.md#orders-with-wrapped-descriptions).
+Choose **Reindex** to process
+a retained original again. Check quantities, identifiers and decimal points against
+the page before using the figures. See the [scan trials](benchmarks/2026-12-02-workshop-comparison.md#compact-and-grouped-order-tables).
+
+The limit is 50 OCR pages per document. Each has up to 20 seconds within the overall
+document deadline and extracted-text budget. Every page must yield readable text.
+The POSIX parent owns the process group through cleanup and samples aggregate memory.
+
+To disable OCR, unset `NERVA_WORKSPACE_OCR` and restart. Image-only uploads then return
+`no_text`. Workspace keeps the original for reindexing.
 
 ### `NERVA_WORKSPACE_SESSION_IDLE_HOURS` · `NERVA_WORKSPACE_SESSION_MAX_DAYS`
 
@@ -1748,7 +1763,7 @@ failed query to a second configured provider. **Revert:** unset the variable.
 | `NERVA_WORKSPACE_SSO_HEADER` + `NERVA_WORKSPACE_SSO_SECRET` | unset · unset | Both set: `POST /api/workspace/login/sso` signs in the active user named by the trusted proxy's email header + matching `X-Nerva-Proxy-Secret` | Anyone reaching the hub from a trusted peer with the secret can be any active user — loopback proxy, strip client copies of both headers | Unset either + restart: `sso_disabled`, password sign-in unchanged |
 | `NERVA_WORKSPACE_MAX_UPLOAD_MB` | 25 (MiB, capped 200) | Larger documents accepted (streamed, early `413 file_too_large`) | Each in-flight upload is held in memory (≤ 3 per user); the proxy body limit must follow | Unset: 25 MiB |
 | `NERVA_WORKSPACE_KILLABLE_EXTRACTION` | off | PDF/DOCX extraction in at most two child processes; 60 s includes queue/startup | macOS RSS is sampled; Windows ordinary extraction has no memory ceiling | Unset + restart: ordinary extractor for new requests; originals stay |
-| `NERVA_WORKSPACE_OCR` + `NERVA_WORKSPACE_OCR_LANG` | off · `eng` | Optional local OCR for all-scanned PDFs, only with killable extraction; 50 pages, 20 s/page, whole-document bound | Requires separately installed local engine/language data; Windows native OCR is disabled; real-engine quality still unverified | Unset OCR + restart: scanned uploads refuse as `no_text`; originals remain re-indexable |
+| `NERVA_WORKSPACE_OCR` + `NERVA_WORKSPACE_OCR_LANG` | off · `eng` | Local OCR for textless PDF pages with killable extraction, up to 50 pages and 20 s per page within the document deadline | Uses local PDFium and Tesseract or the Windows WinRT fallback. Verify the result against the original | Unset OCR + restart: scanned uploads refuse as `no_text`; originals remain re-indexable |
 | `NERVA_WORKSPACE_SESSION_IDLE_HOURS` · `NERVA_WORKSPACE_SESSION_MAX_DAYS` | 12 (1..168) · 7 (1..90) | Longer idle / absolute session lifetime | A stolen cookie stays useful longer | Unset + restart: 12 h idle on the next request; 7 days for sessions issued afterwards |
 | `NERVA_WORKSPACE_MAX_CONCURRENT_LLM` | 2 (1..16) | More simultaneous model calls (chat + reports + model test share it) | Overcommits a model server that cannot run them in parallel → timeouts instead of `model_busy` | Unset + restart: 2 for new callers |
 | `NERVA_WORKSPACE_SCHEDULER` | **on** | Scheduled reports, approval expiry, stale-run, interrupted-delivery, pending-answer and interrupted-extraction sweeps, retention deletes every 30 s (the audited steps pause, with one warning, while the audit key is not the trail's) | Off: scheduled reports never run, pending approvals never expire, interrupted documents stay `processing`, a delivery a crash left `pending` stays so, old rows are never deleted | Unset + restart: on again |

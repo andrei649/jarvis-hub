@@ -9,6 +9,7 @@ import pytest
 
 from agents.core.checkpoint_inventory import CheckpointInventory
 from agents.core.checkpoint_selection import CheckpointSelection
+from agents.core.checkpoint_windows_write import stat_file_ids
 from agents.core.commands import Principal
 from agents.core.file_checkpoint_history import FileCheckpointHistory
 from agents.core.file_tools import FileScope, FileTools, SnapshotStore
@@ -45,8 +46,7 @@ async def test_actual_file_and_group_plan_stable_ids_and_instruction_labels(tmp_
     file_plan = selection.plan(ADMIN, f"file:{entry_id}")
     assert file_plan["ok"] is True and file_plan["checkpoint_id"] == f"file:{entry_id}"
     assert file_plan["root"] == str(root)
-    assert (file_plan["root_dev"], file_plan["root_ino"]) == (
-        root.stat().st_dev, root.stat().st_ino)
+    assert (file_plan["root_dev"], file_plan["root_ino"]) == stat_file_ids(root.stat())
     assert len(file_plan["indexed_signature"]) == 64
     assert file_plan["storage_plan"]["ok"] is True
     assert file_plan["instruction_sensitive_paths"] == []

@@ -1,4 +1,5 @@
 import { appUrl, internalLink } from './base-path';
+import { openWorkshopImport } from './workshop-import';
 /* HUD v2 · ARTIFACTS — saved-response workspace over the governed Agent Canvas
    (H12.18 backend). The cockpit gets a third center tab that lists Canvas
    elements from GET /api/canvas and lets the owner pin/unpin/delete them, plus
@@ -182,6 +183,19 @@ function fmtWhen(ts) {
 
 function ArtifactCard({ el, L, onPin, onDelete, lang, exportAllowed }) {
   const p = el.payload || {};
+  function openInWorkshop() {
+    const title = p.title || p.label || String(el.type);
+    if (!p.untrusted && ['text', 'markdown'].includes(el.type) && typeof p.body === 'string') {
+      openWorkshopImport({ title, kind: el.type === 'text' ? 'note' : 'markdown', content: p.body });
+    } else if (el.type === 'table' && Array.isArray(p.columns) && p.columns.length
+        && new Set(p.columns).size === p.columns.length && !p.untrusted && Array.isArray(p.rows)
+        && p.rows.length && p.rows.every(row => Array.isArray(row) && row.length === p.columns.length)) {
+      const rows = p.rows.map(row => Object.fromEntries(p.columns.map((key, index) => [key, row[index]])));
+      openWorkshopImport({ title, kind: 'data', content: JSON.stringify(rows, null, 2) });
+    } else {
+      openWorkshopImport({ title, kind: 'code', content: JSON.stringify(p, null, 2) });
+    }
+  }
   return (
     <div className="art-card" data-type={el.type}>
       <span className="bk tl"></span><span className="bk tr"></span><span className="bk bl"></span><span className="bk br"></span>
@@ -193,6 +207,9 @@ function ArtifactCard({ el, L, onPin, onDelete, lang, exportAllowed }) {
       </div>
       <div className="art-body"><ArtifactBody el={el} L={L} /></div>
       <div className="art-actions">
+        <button type="button" className="tool-btn" onClick={openInWorkshop}>
+          {lang === 'ro' ? 'Deschide în atelier' : 'Open in Workshop'}
+        </button>
         {exportAllowed && el.type === 'markdown' && typeof p.body === 'string' && p.body && <>
           <OfficeExportButton data={{ format: 'docx', text: Array.from(p.body).slice(0, MARKDOWN_LIMIT).join('') }} lang={lang} />
           <OfficeExportButton data={{ format: 'pptx', text: Array.from(p.body).slice(0, MARKDOWN_LIMIT).join('') }} lang={lang} />

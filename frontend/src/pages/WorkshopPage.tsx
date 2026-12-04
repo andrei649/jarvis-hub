@@ -1,5 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { SourceLabel } from '../frame/kit';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Markdown } from '../markdown';
+import { clearWorkshopImport, editWorkshopImport, readWorkshopImport } from '../workshop-import';
+import { onOwnerSession } from '../api/owner-session';
+import type { WorkshopCardRef } from '../workshop-card-ref';
 import { fmt, pick, type Lang } from '../frame/strings';
 import {
   createWorkshopBoard,
@@ -9,157 +12,252 @@ import {
   getWorkshopBoard,
   listWorkshopBoards,
   mutateWorkshopComment,
+  proposeWorkshopCard,
+  applyWorkshopProposal,
   refineWorkshopBoard,
   updateWorkshopBoard,
   updateWorkshopCard,
 } from '../workshop-studio/api';
-import { DataChartLens } from '../workshop-studio/DataChartLens';
+import { DataChartLens, parseDataset } from '../workshop-studio/DataChartLens';
 import { MissionCheckpointStrip } from '../workshop-studio/MissionCheckpointStrip';
+import { RevisionSources, WorkshopSources, sourceLines, type GalaxyRefreshRequest } from '../workshop-studio/WorkshopSources';
+import { SaveCardToVault } from '../workshop-studio/SaveCardToVault';
+import { GalaxySource } from '../workshop-studio/GalaxySource';
+import { MeetingReview } from '../workshop-studio/MeetingReview';
+import { WorkshopHandoff } from '../workshop-studio/WorkshopHandoff';
+import { WorkshopBoardTasks } from '../workshop-studio/WorkshopBoardTasks';
+import { WorkshopSearch } from '../workshop-studio/WorkshopSearch';
+import { CardConversation } from '../workshop-studio/CardConversation';
+import { InteractivePreview, parseInteractivePreview } from '../workshop-studio/InteractivePreview';
+import { OfficeFileEditor, removeBoardOfficeFile } from '../workshop-studio/OfficeFileEditor';
 import { WORKSHOP_STRINGS } from '../workshop-studio/strings';
-import { SvgDiagramRenderer } from '../workshop-studio/SvgDiagramRenderer';
+import { parseFlowchart, SvgDiagramRenderer } from '../workshop-studio/SvgDiagramRenderer';
 import type {
   CardKind,
   ContextRefKind,
-  StylePreset,
+  SourceRange,
   StylePresetId,
   WorkshopBoard,
   WorkshopBoardSummary,
+  WorkshopContextRef,
   WorkshopCard,
+  WorkshopProposal,
+  WorkshopSelection,
 } from '../workshop-studio/types';
 import { VersionDiffView } from '../workshop-studio/VersionDiffView';
 import './pages.css';
 import './WorkshopPage.css';
 
-const DEMO_PRESETS: StylePreset[] = [
-  { id: 'architect', label_en: 'Systems Architect', label_ro: 'Arhitect de sistem', directive: '' },
-  { id: 'visual', label_en: 'Visual-First', label_ro: 'Vizual în prim-plan', directive: '' },
-  { id: 'concise', label_en: 'Concise Executive', label_ro: 'Executiv concis', directive: '' },
-  { id: 'audit', label_en: 'Critical Audit', label_ro: 'Audit critic', directive: '' },
-  { id: 'custom', label_en: 'Custom Voice', label_ro: 'Stil personalizat', directive: '' },
-];
-
-function makeDemoBoard(): WorkshopBoard {
-  return {
-    id: 'demo-board',
-    title: 'Nerva Beyond-Chat Workbench',
-    goal: 'Co-create visual architectures, KPI lenses and verifiable diffs on one spatial board.',
-    instructions: 'Prefer deterministic visual cards over long chat walls.',
-    style_preset: 'visual',
-    context_refs: [
-      { kind: 'vault', ref: 'architecture/hud-v2', label: 'HUD v2 Contract' },
-      { kind: 'skill', ref: 'file_patch', label: 'H304 Multi-Hunk Patch' },
-    ],
-    cards: [
-      {
-        id: 'demo-diag',
-        kind: 'diagram',
-        title: 'Visual Co-Creation Loop',
-        col_span: 1,
-        pinned: true,
-        versions: [
-          {
-            version: 1,
-            content: 'graph LR\n  Intent[Owner Goal] --> Board[Spatial Pinboard]\n  Board -->|Margin Review| Agent[Governed AI]\n  Agent --> Diff[Version vN+1]',
-            author: 'owner',
-            summary: 'Initial topology',
-            created_at: 1,
-          },
-        ],
-        comments: [
-          {
-            id: 'c-demo-1',
-            anchor: 'Board',
-            text: 'Highlight spatial dependency links across cards.',
-            author: 'owner',
-            resolved: false,
-            created_at: 1,
-          },
-        ],
-      },
-      {
-        id: 'demo-data',
-        kind: 'data',
-        title: 'AI Workspace Capability Index',
-        col_span: 1,
-        pinned: true,
-        versions: [
-          {
-            version: 1,
-            content: JSON.stringify([
-              { Platform: 'Nerva Workshop', Visual: 96, Governance: 98 },
-              { Platform: 'Antigravity', Visual: 91, Governance: 92 },
-              { Platform: 'Claude Artifacts', Visual: 86, Governance: 78 },
-              { Platform: 'ChatGPT Canvas', Visual: 84, Governance: 75 },
-            ], null, 2),
-            author: 'owner',
-            summary: 'Benchmark matrix',
-            created_at: 1,
-          },
-        ],
-        comments: [],
-      },
-    ],
-    links: [
-      { id: 'l-demo-1', from_card_id: 'demo-diag', to_card_id: 'demo-data', label: 'measures' },
-    ],
-    created_at: 1,
-    updated_at: 1,
-    markdown_export: '# Nerva Beyond-Chat Workbench\n',
-  };
-}
-
 export interface WorkshopPageProps {
   lang: Lang | string;
   demo?: boolean;
+  onDiscussCard?: (ref: WorkshopCardRef) => void;
 }
 
-export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
+function workshopError(err: any): string {
+  const reason = err?.body?.error || err?.body?.reason || err?.body?.detail;
+  return reason ? `${String(reason).replace(/_/g, ' ')} (${err.status || 'error'})`
+    : String(err?.message || 'Request failed');
+}
+
+const pendingStorageKey = 'nerva.workshop.pending-proposals';
+type PendingId = { cardId: string; proposalId: string };
+const opaqueId = (value: unknown): value is string => typeof value === 'string'
+  && /^[A-Za-z0-9_-]{1,256}$/.test(value);
+
+type CardReturn = WorkshopCardRef | 'invalid' | null;
+function cardReturnFromHash(hash: string): CardReturn {
+  if (!hash.startsWith('#workshop-card=')) return null;
+  const match = /^#workshop-card=([A-Za-z0-9_-]{1,256})\/([A-Za-z0-9_-]{1,256})\/([1-9][0-9]*)$/.exec(hash);
+  if (!match) return 'invalid';
+  const version = Number(match[3]);
+  return Number.isSafeInteger(version) ? { boardId: match[1], cardId: match[2], version } : 'invalid';
+}
+
+function readPendingIds(): Record<string, PendingId> {
+  try {
+    const raw = sessionStorage.getItem(pendingStorageKey);
+    if (!raw || raw.length > 8192) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter(([boardId, entry]) =>
+      opaqueId(boardId) && entry && typeof entry === 'object' && !Array.isArray(entry)
+      && Object.keys(entry).length === 2 && opaqueId((entry as PendingId).cardId)
+      && opaqueId((entry as PendingId).proposalId))) as Record<string, PendingId>;
+  } catch { return {}; }
+}
+
+function writePendingIds(entries: Record<string, PendingId>) {
+  try {
+    if (Object.keys(entries).length) sessionStorage.setItem(pendingStorageKey, JSON.stringify(entries));
+    else sessionStorage.removeItem(pendingStorageKey);
+  } catch { /* Session storage may be blocked; in-memory review still works. */ }
+}
+
+export function WorkshopPage({ lang, demo = false, onDiscussCard }: WorkshopPageProps) {
   const s = pick(WORKSHOP_STRINGS, lang);
   const isRo = lang === 'ro';
 
   const [boards, setBoards] = useState<WorkshopBoardSummary[]>([]);
-  const [presets, setPresets] = useState<StylePreset[]>(DEMO_PRESETS);
-  const [board, setBoard] = useState<WorkshopBoard | null>(demo ? makeDemoBoard() : null);
-  const [loading, setLoading] = useState<boolean>(!demo);
-  const [loadErr, setLoadErr] = useState<string | null>(null);
+  const [presets, setPresets] = useState<import('../workshop-studio/types').StylePreset[]>([]);
+  const [board, setBoard] = useState<WorkshopBoard | null>(null);
+  const boardRef = useRef<WorkshopBoard | null>(null);
+  boardRef.current = board;
+  const [loading, setLoading] = useState<boolean>(true);
+  const [loadErr, setLoadErr] = useState<string | { ro: string; en: string } | null>(null);
+  const [actionErr, setActionErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const activeBoardId = useRef<string | null>(null);
+  const [initialCardReturn] = useState(() => window.location.hash
+    ? cardReturnFromHash(window.location.hash) : readWorkshopImport()?.source ?? null);
+  const [cardReturnNotice, setCardReturnNotice] = useState<{ ro: string; en: string } | null>(null);
+  const [focusCardId, setFocusCardId] = useState<string | null>(null);
+  const pendingIds = useRef<Record<string, PendingId> | null>(null);
+  pendingIds.current ??= readPendingIds();
+  const rememberPending = (boardId: string, entry: PendingId) => {
+    const next = { ...pendingIds.current };
+    delete next[boardId];
+    next[boardId] = entry;
+    pendingIds.current = next;
+    writePendingIds(next);
+  };
+  const forgetPending = (boardId: string) => {
+    if (!pendingIds.current?.[boardId]) return;
+    const next = { ...pendingIds.current };
+    delete next[boardId];
+    pendingIds.current = next;
+    writePendingIds(next);
+  };
+  const requestId = useRef(0);
+  const [pendingImport, setPendingImport] = useState(() => readWorkshopImport());
+  const [linkReply, setLinkReply] = useState(false);
+  useEffect(() => onOwnerSession(() => setPendingImport(readWorkshopImport())), []);
+  useEffect(() => setLinkReply(false), [board?.id, pendingImport?.id]);
 
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [createdCardId, setCreatedCardId] = useState<string | null>(null);
   const [reviewCardId, setReviewCardId] = useState<string | null>(null);
   const [editingCardId, setEditingCardId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<string>('');
-  const [selectedNodeAnchor, setSelectedNodeAnchor] = useState<string>('');
+  const [selectedNodeAnchor, setSelectedNodeAnchor] = useState<{ cardId: string; nodeId: string } | null>(null);
+  const [selectionMode, setSelectionMode] = useState<'whole' | 'lines' | 'data_row' | 'diagram_node'>('lines');
+  const [selectionStart, setSelectionStart] = useState(1);
+  const [selectionEnd, setSelectionEnd] = useState(1);
+  const [selectionRow, setSelectionRow] = useState(0);
+  const [pendingProposal, setPendingProposal] = useState<{ boardId: string; cardId: string; value: WorkshopProposal } | null>(null);
+  const [recoveryNotice, setRecoveryNotice] = useState<'recovered' | 'expired' | null>(null);
+  const [acceptedHunkIds, setAcceptedHunkIds] = useState<string[]>([]);
+  const [lastAccepted, setLastAccepted] = useState<{ boardId: string; cardId: string; baseVersion: number; appliedVersion: number } | null>(null);
 
+  const newBoardButton = useRef<HTMLButtonElement>(null);
+  const addCardButton = useRef<HTMLButtonElement>(null);
   const [creatingBoard, setCreatingBoard] = useState<boolean>(false);
   const [newBoardTitle, setNewBoardTitle] = useState<string>('');
   const [newBoardGoal, setNewBoardGoal] = useState<string>('');
 
   const [creatingCard, setCreatingCard] = useState<boolean>(false);
   const [newCardTitle, setNewCardTitle] = useState<string>('');
-  const [newCardKind, setNewCardKind] = useState<CardKind>('diagram');
-  const [newCardContent, setNewCardContent] = useState<string>('graph TD\n  Start[Idea] --> Next[Prototype]');
+  const [newCardKind, setNewCardKind] = useState<CardKind>('markdown');
+  const [newCardContent, setNewCardContent] = useState<string>('');
 
   const [addingContext, setAddingContext] = useState<boolean>(false);
   const [ctxKind, setCtxKind] = useState<ContextRefKind>('vault');
   const [ctxRef, setCtxRef] = useState<string>('');
+  const [sourceFile, setSourceFile] = useState<File | null>(null);
 
+  const [sourceRange, setSourceRange] = useState<SourceRange>();
   const [instruction, setInstruction] = useState<string>('');
-  const [targetKind, setTargetKind] = useState<CardKind>('diagram');
+  const [targetKind, setTargetKind] = useState<CardKind | 'interactive'>('diagram');
   const [refining, setRefining] = useState<boolean>(false);
   const [copiedToast, setCopiedToast] = useState<boolean>(false);
+  const busyRef = useRef(false);
 
-  const loadBoardById = useCallback(async (id: string) => {
-    const res = await getWorkshopBoard(id);
-    if (res?.board) {
-      setBoard(res.board);
+  const runOnBoard = async (id: string, operation: () => Promise<unknown>): Promise<boolean> => {
+    if (busyRef.current || activeBoardId.current !== id) return false;
+    const seq = ++requestId.current;
+    busyRef.current = true;
+    setBusy(true);
+    setActionErr(null);
+    try {
+      await operation();
+      try {
+        const current = await getWorkshopBoard(id);
+        if (activeBoardId.current === id && requestId.current === seq) setBoard(current.board);
+      } catch (err: any) {
+        if (activeBoardId.current === id) setActionErr(`Saved, but board reload failed: ${workshopError(err)}`);
+      }
+      return true;
+    } catch (err: any) {
+      if (activeBoardId.current === id) setActionErr(workshopError(err));
+      return false;
+    } finally { busyRef.current = false; setBusy(false); }
+  };
+
+  const loadBoardById = useCallback(async (id: string, returned?: WorkshopCardRef) => {
+    const seq = ++requestId.current;
+    activeBoardId.current = id;
+    setLoadErr(null);
+    setBoard(null);
+    setCreatedCardId(null);
+    setSelectedCardId(null);
+    setCardReturnNotice(null);
+    setFocusCardId(null);
+    setReviewCardId(null);
+    setEditingCardId(null);
+    setSelectedNodeAnchor(null);
+    setPendingProposal(null);
+    setAcceptedHunkIds([]);
+    setRecoveryNotice(null);
+    setLastAccepted(null);
+    setCreatingBoard(false);
+    setCreatingCard(false);
+    setNewCardTitle('');
+    setNewCardContent('');
+    setAddingContext(false);
+    setCtxRef('');
+    setSourceRange(undefined);
+    setSourceFile(null);
+    setInstruction('');
+    try {
+      const stored = pendingIds.current?.[id];
+      const res = await getWorkshopBoard(id, stored?.proposalId);
+      if (seq === requestId.current && activeBoardId.current === id) {
+        setBoard(res.board);
+        if (returned) {
+          const card = res.board.cards.find((item) => item.id === returned.cardId);
+          if (!card) {
+            setCardReturnNotice({ ro: 'Cardul cerut nu mai există pe această planșă.', en: 'The requested card is missing from this board.' });
+          } else {
+            const latest = card.versions[card.versions.length - 1];
+            setSelectedCardId(card.id);
+            setFocusCardId(card.id);
+            if (latest?.version !== returned.version) setCardReturnNotice({
+              ro: `Cardul s-a schimbat. Ai cerut v${returned.version}, iar versiunea curentă este v${latest?.version ?? '—'}.`,
+              en: `Card changed: requested v${returned.version}, current version is v${latest?.version ?? '—'}.`,
+            });
+          }
+        }
+        if (stored) {
+          const pending = res.pending;
+          if (pending?.card_id === stored.cardId && pending.proposal?.id === stored.proposalId
+            && res.board.cards.some((card) => card.id === stored.cardId)) {
+            setPendingProposal({ boardId: id, cardId: stored.cardId, value: pending.proposal });
+            setReviewCardId(stored.cardId);
+            setRecoveryNotice('recovered');
+          } else {
+            forgetPending(id);
+            setRecoveryNotice('expired');
+          }
+        }
+      }
+    } catch (err: any) {
+      if (seq === requestId.current) setLoadErr(returned
+        ? { ro: 'Planșa cerută nu este disponibilă.', en: 'The requested board is unavailable.' }
+        : String(err?.message || 'Unavailable'));
     }
   }, []);
 
-  const refreshAll = useCallback(async (preferredBoardId?: string) => {
-    if (demo) {
-      setBoard(makeDemoBoard());
-      setLoading(false);
-      return;
-    }
+  const refreshAll = useCallback(async (preferredBoardId?: string, returning: CardReturn = null) => {
     setLoading(true);
     setLoadErr(null);
     try {
@@ -167,9 +265,20 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
       const summaries = listRes.boards || [];
       setBoards(summaries);
       if (listRes.style_presets?.length) setPresets(listRes.style_presets);
-      const targetId = preferredBoardId || summaries[0]?.id;
+      for (const id of Object.keys(pendingIds.current || {})) {
+        if (!summaries.some((item) => item.id === id)) forgetPending(id);
+      }
+      if (returning === 'invalid') {
+        setBoard(null);
+        setLoadErr({ ro: 'Legătura către card este invalidă.', en: 'The Workshop card link is invalid.' });
+        return;
+      }
+      const pendingBoardId = Object.keys(pendingIds.current || {}).reverse()
+        .find((id) => summaries.some((item) => item.id === id));
+      const targetId = preferredBoardId || returning?.boardId || (summaries.some((item) => item.id === activeBoardId.current)
+        ? activeBoardId.current : pendingBoardId || summaries[0]?.id);
       if (targetId) {
-        await loadBoardById(targetId);
+        await loadBoardById(targetId, returning || undefined);
       } else {
         setBoard(null);
       }
@@ -178,11 +287,34 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
     } finally {
       setLoading(false);
     }
-  }, [demo, loadBoardById]);
+  }, [loadBoardById]);
 
   useEffect(() => {
-    refreshAll();
-  }, [refreshAll]);
+    refreshAll(undefined, initialCardReturn);
+  }, [refreshAll, initialCardReturn]);
+
+  useEffect(() => {
+    if (!focusCardId || !board) return;
+    const node = Array.from(document.querySelectorAll<HTMLElement>('[data-page="workshop"] [data-card-id]'))
+      .find((item) => item.dataset.cardId === focusCardId);
+    const title = node?.querySelector<HTMLButtonElement>('.n-ws-card__titlebtn');
+    title?.focus();
+    node?.scrollIntoView?.({ block: 'center' });
+    setFocusCardId(null);
+  }, [board, focusCardId]);
+
+  useEffect(() => {
+    const timer = window.setInterval(async () => {
+      const id = activeBoardId.current;
+      if (!id || busyRef.current || editingCardId || creatingCard || creatingBoard) return;
+      const seq = requestId.current;
+      try {
+        const res = await getWorkshopBoard(id);
+        if (activeBoardId.current === id && requestId.current === seq && !busyRef.current && !editingCardId) setBoard(res.board);
+      } catch { /* Explicit actions surface errors. */ }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [editingCardId, creatingCard, creatingBoard]);
 
   const sortedCards = useMemo(() => {
     const list = board?.cards || [];
@@ -193,6 +325,13 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
     () => sortedCards.find((c) => c.id === selectedCardId) || null,
     [sortedCards, selectedCardId],
   );
+  const activeNodeAnchor = selectedCard?.kind === 'diagram' && selectedNodeAnchor?.cardId === selectedCard.id
+    && parseFlowchart(selectedCard.versions[selectedCard.versions.length - 1]?.content || '')
+      .nodes.some((node) => node.id === selectedNodeAnchor.nodeId)
+    ? selectedNodeAnchor.nodeId : '';
+  const selectedData = useMemo(() => selectedCard?.kind === 'data'
+    ? parseDataset(selectedCard.versions[selectedCard.versions.length - 1]?.content || '') : null, [selectedCard]);
+  const selectedLineCount = selectedCard?.versions[selectedCard.versions.length - 1]?.content.split(/\r?\n/).length || 0;
 
   const kindLabel = (kind: CardKind): string => {
     switch (kind) {
@@ -207,137 +346,182 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
 
   const handleStyleChange = async (presetId: StylePresetId) => {
     if (!board) return;
-    if (demo) {
-      setBoard({ ...board, style_preset: presetId });
-      return;
-    }
-    const res = await updateWorkshopBoard(board.id, { style_preset: presetId });
-    if (res?.board) setBoard(res.board);
+    await runOnBoard(board.id, () => updateWorkshopBoard(board.id, {
+      style_preset: presetId, expected_board_updated_at: board.updated_at,
+    }));
   };
 
   const handleCreateBoard = async () => {
     if (!newBoardTitle.trim()) return;
-    if (demo) {
-      setCreatingBoard(false);
-      return;
-    }
-    const res = await createWorkshopBoard({
-      title: newBoardTitle.trim(),
-      goal: newBoardGoal.trim(),
-      style_preset: 'visual',
-    });
-    setNewBoardTitle('');
-    setNewBoardGoal('');
-    setCreatingBoard(false);
-    if (res?.board) {
+    if (busyRef.current) return;
+    busyRef.current = true; setBusy(true); setActionErr(null);
+    try {
+      const res = await createWorkshopBoard({ title: newBoardTitle.trim(), goal: newBoardGoal.trim() });
+      setNewBoardTitle(''); setNewBoardGoal(''); setCreatingBoard(false);
       await refreshAll(res.board.id);
-    }
+    } catch (err: any) { setActionErr(workshopError(err)); }
+    finally { busyRef.current = false; setBusy(false); }
   };
 
   const handleDeleteBoard = async () => {
-    if (!board || demo || boards.length <= 1) return;
-    await deleteWorkshopBoard(board.id);
-    await refreshAll();
+    if (!board || busyRef.current || activeBoardId.current !== board.id || !window.confirm(isRo
+      ? `Ștergi planșa „${board.title}”, toate fișele și versiunile ei și copia Office locală?`
+      : `Delete “${board.title}”, all its cards and versions, and its local Office copy?`)) return;
+    const id = board.id;
+    busyRef.current = true; setBusy(true); setActionErr(null);
+    try {
+      await deleteWorkshopBoard(id);
+      forgetPending(id);
+      void removeBoardOfficeFile(id).catch(() => setActionErr(isRo ? 'Fișierul Office local nu a putut fi șters.' : 'The local Office copy could not be removed.'));
+      if (activeBoardId.current === id) { activeBoardId.current = null; await refreshAll(); }
+    } catch (err: any) { if (activeBoardId.current === id) setActionErr(workshopError(err)); }
+    finally { busyRef.current = false; setBusy(false); }
   };
 
   const handleAttachContext = async () => {
-    if (!board || !ctxRef.trim()) return;
+    if (!board || !ctxRef.trim() || ctxKind === 'file') return;
     const nextRefs = [
       ...(board.context_refs || []),
-      { kind: ctxKind, ref: ctxRef.trim(), label: ctxRef.trim().split('/').pop() || ctxRef.trim() },
+      { kind: ctxKind, ref: ctxRef.trim(), label: ctxRef.trim() },
     ];
-    setCtxRef('');
-    setAddingContext(false);
-    if (demo) {
-      setBoard({ ...board, context_refs: nextRefs });
-      return;
+    const id = board.id;
+    if (await runOnBoard(id, () => updateWorkshopBoard(id, {
+      context_refs: nextRefs, expected_board_updated_at: board.updated_at,
+    })) && activeBoardId.current === id) {
+      setCtxRef(''); setAddingContext(false);
     }
-    const res = await updateWorkshopBoard(board.id, { context_refs: nextRefs });
-    if (res?.board) setBoard(res.board);
+  };
+
+  const handleAttachFile = async (file: File, replaceId?: string) => {
+    if (!board) return;
+    const id = board.id;
+    try {
+      if (!/\.(txt|csv|md)$/i.test(file.name)) throw new Error('Choose a .txt, .csv, or .md file.');
+      if (file.size > 32000) throw new Error('Choose a text file under 32 KB.');
+      const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+      if (content.includes('\0')) throw new Error('Choose a UTF-8 text file.');
+      const refs = board.context_refs || [];
+      if (content.length > 8000 || refs.reduce((n, ref) => n + (replaceId && ref.source_id === replaceId ? 0 : ref.excerpt?.length || 0), 0) + content.length > 24000)
+        throw new Error('Source limit: 8,000 characters per file and 24,000 per board.');
+      const entry = { kind: 'file' as const, ref: file.name, label: file.name, excerpt: content };
+      const next = replaceId ? refs.map(ref => ref.source_id === replaceId ? { ...entry, source_id: replaceId } : ref) : [...refs, entry];
+      if (await runOnBoard(id, () => updateWorkshopBoard(id, { context_refs: next, expected_board_updated_at: board.updated_at })) && activeBoardId.current === id) { setSourceFile(null); setAddingContext(false); }
+    } catch (err: any) { setActionErr(workshopError(err)); }
+  };
+
+  const attachGalaxySource = async (entry: WorkshopContextRef) => {
+    if (!board) return false;
+    return runOnBoard(board.id, async () => {
+      const result = await updateWorkshopBoard(board.id, {
+        context_refs: [...board.context_refs, entry], expected_board_updated_at: board.updated_at,
+      });
+      if (activeBoardId.current !== board.id) return;
+      setBoard(result.board);
+      const refs = result.board.context_refs;
+      const added = refs[refs.length - 1];
+      if (added?.source_id && added.sha256 && added.excerpt) {
+        setSourceRange({ source_id: added.source_id, sha256: added.sha256,
+          start_line: 1, end_line: sourceLines(added.excerpt).length });
+      }
+    });
+  };
+
+  const refreshGalaxySource = async (request: GalaxyRefreshRequest): Promise<boolean> => {
+    const current = boardRef.current;
+    if (!current || activeBoardId.current !== request.boardId || current.id !== request.boardId
+      || current.updated_at !== request.expectedBoardUpdatedAt) return false;
+    const source = current.context_refs.find(ref => ref.source_id === request.sourceId);
+    if (!source || source.kind !== 'vault' || source.galaxy_id !== request.galaxyId
+      || source.ref !== request.refPath || source.sha256 !== request.sourceSha256
+      || source.excerpt !== request.previousExcerpt) return false;
+    const nextRefs = current.context_refs.map(ref => ref.source_id === request.sourceId
+      ? {...ref, excerpt: request.newExcerpt} : ref);
+    const saved = await runOnBoard(request.boardId, () => updateWorkshopBoard(request.boardId, {
+      context_refs: nextRefs, expected_board_updated_at: request.expectedBoardUpdatedAt,
+    }));
+    if (saved && activeBoardId.current === request.boardId) setSourceRange(undefined);
+    return saved;
   };
 
   const handleRemoveContext = async (idx: number) => {
     if (!board) return;
     const nextRefs = (board.context_refs || []).filter((_, i) => i !== idx);
-    if (demo) {
-      setBoard({ ...board, context_refs: nextRefs });
-      return;
+    await runOnBoard(board.id, () => updateWorkshopBoard(board.id, {
+      context_refs: nextRefs, expected_board_updated_at: board.updated_at,
+    }));
+  };
+
+  const saveMeeting = async (title: string, content: string, expectedUpdatedAt: number) => {
+    if (!board || boardRef.current?.updated_at !== expectedUpdatedAt) return false;
+    const id = board.id;
+    let created = '';
+    const saved = await runOnBoard(id, async () => {
+      const result = await createWorkshopCard(id, {
+        title, content, kind: 'markdown', expected_board_updated_at: expectedUpdatedAt,
+      });
+      created = result.card.id;
+    });
+    if (saved && activeBoardId.current === id) {
+      setSelectedCardId(created);
+      setFocusCardId(created);
     }
-    const res = await updateWorkshopBoard(board.id, { context_refs: nextRefs });
-    if (res?.board) setBoard(res.board);
+    return saved;
   };
 
   const handleCreateCard = async () => {
     if (!board || !newCardTitle.trim()) return;
-    if (demo) {
-      const created: WorkshopCard = {
-        id: `demo-${Date.now()}`,
-        title: newCardTitle.trim(),
-        kind: newCardKind,
-        col_span: 1,
-        pinned: false,
-        versions: [{ version: 1, content: newCardContent, author: 'owner', summary: 'Created', created_at: 2 }],
-        comments: [],
-      };
-      setBoard({ ...board, cards: [...board.cards, created] });
-      setNewCardTitle('');
-      setCreatingCard(false);
-      return;
-    }
-    await createWorkshopCard(board.id, {
+    const id = board.id;
+    if (await runOnBoard(id, () => createWorkshopCard(id, {
       title: newCardTitle.trim(),
       kind: newCardKind,
       content: newCardContent,
       link_from_card_id: selectedCardId,
-    });
-    setNewCardTitle('');
-    setCreatingCard(false);
-    await loadBoardById(board.id);
+    })) && activeBoardId.current === id) { setNewCardTitle(''); setNewCardContent(''); setCreatingCard(false); }
+  };
+
+  const origin = pendingImport?.source;
+  const originCard = origin && board?.id === origin.boardId ? board.cards.find(item => item.id === origin.cardId) : undefined;
+  const canLinkReply = !!originCard && originCard.versions[originCard.versions.length - 1]?.version === origin?.version;
+  const invalidImport = !!pendingImport && (!pendingImport.title.trim() || Array.from(pendingImport.title).length > 140 ||
+    !pendingImport.content.trim() || Array.from(pendingImport.content).length > 64000);
+
+  const handleImport = async () => {
+    if (!board || !pendingImport || invalidImport || readWorkshopImport()?.id !== pendingImport.id) return;
+    const id = board.id;
+    const item = pendingImport;
+    const kind: CardKind = item.kind === 'data' ? 'data' : item.kind === 'code' ? 'code'
+      : item.kind === 'note' ? 'note' : 'markdown';
+    let created: string | undefined;
+    if (await runOnBoard(id, async () => {
+      const result = await createWorkshopCard(id, { title: item.title.trim(), kind, content: item.content,
+        ...(origin && canLinkReply && linkReply ? { link_from_card_id: origin.cardId, link_label: `Chat · v${origin.version}`, expected_board_updated_at: board.updated_at } : {}),
+      });
+      created = result.card.id;
+    })) {
+      clearWorkshopImport(item.id); setPendingImport(null);
+      if (created && activeBoardId.current === id) { setSelectedCardId(created); setFocusCardId(created); }
+    }
   };
 
   const handlePatchCard = async (card: WorkshopCard, patch: Parameters<typeof updateWorkshopCard>[2]) => {
-    if (!board) return;
-    if (demo) {
-      const updatedCards = board.cards.map((c) => {
-        if (c.id !== card.id) return c;
-        const nextVersions = patch.content !== undefined
-          ? [...c.versions, {
-            version: c.versions[c.versions.length - 1].version + 1,
-            content: patch.content,
-            author: 'owner',
-            summary: patch.summary || 'Edited',
-            created_at: Date.now() / 1000,
-          }]
-          : c.versions;
-        return {
-          ...c,
-          title: patch.title ?? c.title,
-          pinned: patch.pinned ?? c.pinned,
-          col_span: patch.col_span ?? c.col_span,
-          versions: nextVersions,
-        };
-      });
-      setBoard({ ...board, cards: updatedCards });
-      return;
-    }
-    await updateWorkshopCard(board.id, card.id, patch);
-    await loadBoardById(board.id);
+    if (!board) return false;
+    const id = board.id;
+    return runOnBoard(id, () => updateWorkshopCard(id, card.id, {
+      ...patch, expected_version: card.versions[card.versions.length - 1]?.version,
+    }));
   };
 
   const handleDeleteCard = async (cardId: string) => {
-    if (!board) return;
-    if (selectedCardId === cardId) setSelectedCardId(null);
-    if (reviewCardId === cardId) setReviewCardId(null);
-    if (demo) {
-      setBoard({
-        ...board,
-        cards: board.cards.filter((c) => c.id !== cardId),
-        links: board.links.filter((l) => l.from_card_id !== cardId && l.to_card_id !== cardId),
-      });
-      return;
+    if (!board || busyRef.current || !window.confirm(isRo
+      ? 'Ștergi această fișă și toate versiunile sale?'
+      : 'Delete this card and all its versions?')) return;
+    const id = board.id;
+    if (await runOnBoard(id, () => deleteWorkshopCard(id, cardId)) && activeBoardId.current === id) {
+      if (selectedCardId === cardId) setSelectedCardId(null);
+      if (reviewCardId === cardId) setReviewCardId(null);
+      if (pendingIds.current?.[id]?.cardId === cardId) forgetPending(id);
+      if (pendingProposal?.cardId === cardId) setPendingProposal(null);
     }
-    await deleteWorkshopCard(board.id, cardId);
-    await loadBoardById(board.id);
   };
 
   const handleLinkFromSelected = async (toCardId: string) => {
@@ -350,120 +534,216 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
       ...(board.links || []),
       { id: `lnk-${Date.now()}`, from_card_id: selectedCardId, to_card_id: toCardId, label: 'feeds' },
     ];
-    if (demo) {
-      setBoard({ ...board, links: nextLinks });
-      return;
-    }
-    const res = await updateWorkshopBoard(board.id, { links: nextLinks });
-    if (res?.board) setBoard(res.board);
+    await runOnBoard(board.id, () => updateWorkshopBoard(board.id, {
+      links: nextLinks, expected_board_updated_at: board.updated_at,
+    }));
   };
 
-  const handleRefine = async (overrideInstruction?: string) => {
-    if (!board) return;
+  const handleRefine = async (overrideInstruction?: string, targetCard?: WorkshopCard, priorVersions?: number[]) => {
+    if (!board || pendingProposal || busyRef.current) return;
     const promptText = (overrideInstruction ?? instruction).trim();
     if (!promptText) return;
+    const card = targetCard ?? (overrideInstruction ? null : selectedCard);
+    if (!overrideInstruction && card?.kind === 'diagram' && selectionMode === 'diagram_node' && !activeNodeAnchor) return;
     setRefining(true);
-    try {
-      if (demo) {
-        if (selectedCard) {
-          const latest = selectedCard.versions[selectedCard.versions.length - 1];
-          await handlePatchCard(selectedCard, {
-            content: `${latest.content}\n\n// Refined: ${promptText}`,
-            summary: promptText,
-          });
-        } else {
-          const created: WorkshopCard = {
-            id: `demo-ai-${Date.now()}`,
-            title: promptText.slice(0, 48),
-            kind: targetKind,
-            col_span: 1,
-            pinned: false,
-            versions: [{
-              version: 1,
-              content: targetKind === 'diagram'
-                ? `graph LR\n  Goal[Prompt] --> Out[${promptText.slice(0, 24)}]`
-                : `### ${promptText}\nSynthesised in demo preview.`,
-              author: 'workshop-demo',
-              summary: promptText,
-              created_at: Date.now() / 1000,
-            }],
-            comments: [],
-          };
-          setBoard({ ...board, cards: [...board.cards, created] });
-        }
-        setInstruction('');
+    const id = board.id;
+    let created: string | null = null;
+    let preview: WorkshopProposal | null = null;
+    const ok = await runOnBoard(id, async () => {
+      if (card) {
+        const selection: WorkshopSelection | undefined = overrideInstruction || selectionMode === 'whole' ? undefined
+          : selectionMode === 'lines' ? { kind: 'lines', start_line: selectionStart, end_line: selectionEnd }
+          : selectionMode === 'data_row' && card.kind === 'data' ? { kind: 'data_row', index: selectionRow }
+          : selectionMode === 'diagram_node' && card.kind === 'diagram' && activeNodeAnchor
+            ? { kind: 'diagram_node', node_id: activeNodeAnchor } : undefined;
+        const res = await proposeWorkshopCard(id, card.id, { instruction: promptText, selection,
+          ...(priorVersions?.length && { prior_versions: priorVersions }), ...(sourceRange && { source_range: sourceRange }) });
+        preview = res.proposal;
         return;
       }
-
-      const res = await refineWorkshopBoard(board.id, {
+      const res = await refineWorkshopBoard(id, {
         instruction: promptText,
-        card_id: selectedCard?.id || null,
-        target_kind: selectedCard ? selectedCard.kind : targetKind,
-        link_from_card_id: selectedCard?.id || null,
-        resolve_comments: true,
+        card_id: null,
+        ...(sourceRange && { source_range: sourceRange }),
+        target_kind: targetKind === 'interactive' ? 'code' : targetKind,
+        ...(targetKind === 'interactive' && { interactive: true }),
+        link_from_card_id: null,
+        resolve_comments: false,
       });
-      if (res?.board) setBoard(res.board);
-      setInstruction('');
-    } finally {
-      setRefining(false);
+      if (!res?.card || !res?.board) throw new Error('No new version was returned.');
+      created = res.card.id;
+    });
+    if (ok && created && activeBoardId.current === id) setCreatedCardId(created);
+    if (ok && preview && card && activeBoardId.current === id) {
+      rememberPending(id, { cardId: card.id, proposalId: preview.id });
+      setPendingProposal({ boardId: id, cardId: card.id, value: preview });
+      setAcceptedHunkIds(preview.hunks.map((h) => h.id));
+      setReviewCardId(card.id);
+      setRecoveryNotice(null);
+    }
+    if (ok && !overrideInstruction && activeBoardId.current === id) setInstruction('');
+    setRefining(false);
+  };
+
+  useEffect(() => {
+    if (createdCardId) Array.from(document.querySelectorAll<HTMLElement>('[data-card-id]'))
+      .find(node => node.dataset.cardId === createdCardId)?.scrollIntoView?.({ block: 'start' });
+  }, [createdCardId]);
+
+  const showProposal = () => document.querySelector('.n-ws-proposal')?.scrollIntoView?.({ block: 'start' });
+  useEffect(() => {
+    if (pendingProposal) showProposal();
+  }, [pendingProposal]);
+
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (actionErr) errorRef.current?.focus(); }, [actionErr]);
+
+  const handleApplyProposal = async (card: WorkshopCard) => {
+    const pending = pendingProposal;
+    if (!board || !pending || pending.boardId !== board.id || pending.cardId !== card.id || !acceptedHunkIds.length) return;
+    let appliedVersion: number | null = null;
+    let invalid = false;
+    const ok = await runOnBoard(board.id, async () => {
+      try {
+        const result = await applyWorkshopProposal(board.id, card.id, {
+          proposal_id: pending.value.id, accepted_hunk_ids: acceptedHunkIds,
+        });
+        appliedVersion = result.card.versions[result.card.versions.length - 1]?.version ?? null;
+      } catch (err: any) {
+        invalid = err?.status === 404 || err?.status === 409;
+        throw err;
+      }
+    });
+    if (invalid) {
+      forgetPending(pending.boardId);
+      if (activeBoardId.current === pending.boardId) {
+        setActionErr(null);
+        setPendingProposal(null);
+        setAcceptedHunkIds([]);
+        setRecoveryNotice('expired');
+      }
+    }
+    if (ok) forgetPending(pending.boardId);
+    if (ok && activeBoardId.current === pending.boardId) {
+      setPendingProposal(null);
+      setRecoveryNotice(null);
+      if (appliedVersion !== null) setLastAccepted({ boardId: pending.boardId, cardId: card.id,
+        baseVersion: pending.value.base_version, appliedVersion });
     }
   };
 
-  const handleCopyMarkdown = () => {
+  const handleCopyMarkdown = async () => {
     if (!board?.markdown_export) return;
     try {
-      navigator.clipboard?.writeText(board.markdown_export);
-    } catch {
-      // ignore clipboard permissions in headless test
+      await navigator.clipboard.writeText(board.markdown_export);
+      setCopiedToast(true);
+      setTimeout(() => setCopiedToast(false), 2000);
+    } catch (err: any) {
+      setActionErr(workshopError(err));
     }
-    setCopiedToast(true);
-    setTimeout(() => setCopiedToast(false), 2000);
   };
 
   return (
-    <div className="n-ws" data-page="workshop" data-demo={demo ? 'true' : undefined}>
-      <p className="n-ws__subtitle">{s.subtitle}</p>
+    <div className="n-ws" data-page="workshop">
+      <div className="n-ws-tools">
+        <details><summary>{isRo ? 'Găsește lucrări' : 'Find saved work'}</summary>
+          <WorkshopSearch lang={lang} onOpenBoard={(id) => void loadBoardById(id)} /></details>
+        {board && <details><summary>{isRo ? 'Fișiere Office' : 'Office files'}</summary>
+          <OfficeFileEditor key={board.id} boardId={board.id} lang={lang} /></details>}
+        {board && <details><summary>{isRo ? 'Sarcini pe planșă' : 'Board tasks'}</summary>
+          <WorkshopBoardTasks key={board.id} boardId={board.id} cards={board.cards} lang={lang}
+            onApplied={() => void loadBoardById(board.id)} /></details>}
+        <details><summary>{isRo ? 'Importă sau exportă o planșă' : 'Import or export a board'}</summary>
+          <WorkshopHandoff boardId={board?.id} lang={lang} onImported={(id) => void refreshAll(id)} /></details>
+      </div>
 
-      {demo && (
-        <p className="n-pgnote" data-demo-note="">
-          <SourceLabel reading={{ state: 'demo', lastGoodAt: null }} lang={lang} /> {s.demoNotice}
-        </p>
+      {(loading || (!board && boards.length > 0 && !loadErr)) && <p className="n-pgnote">{s.loading}</p>}
+      {loadErr && <p role="alert" className="n-pgnote n-pgnote--alert">{fmt(s.errorLoad, { reason: typeof loadErr === 'string' ? loadErr : loadErr[isRo ? 'ro' : 'en'] })}</p>}
+      {loadErr && !board && boards.length > 0 && <select className="n-field n-ws-select" aria-label={s.boardLabel}
+        value="" onChange={event => void loadBoardById(event.target.value)}>
+        <option value="" disabled>{isRo ? 'Alege o planșă' : 'Choose a board'}</option>
+        {boards.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+      </select>}
+       {cardReturnNotice && <p role="alert" className="n-pgnote n-pgnote--alert">{cardReturnNotice[isRo ? 'ro' : 'en']}</p>}
+      {actionErr && <p ref={errorRef} tabIndex={-1} role="alert" className="n-pgnote n-pgnote--alert">{actionErr}</p>}
+      {recoveryNotice && <p role={recoveryNotice === 'expired' ? 'alert' : 'status'} className="n-pgnote">
+        {recoveryNotice === 'recovered' ? s.recoveredProposal : s.expiredProposal}
+      </p>}
+      {!loading && !board && boards.length === 0 && !loadErr && <p className="n-pgnote">{isRo ? 'Nu există încă planșe. Creează prima planșă.' : 'No boards yet. Create your first board.'}</p>}
+
+      {((!board && boards.length === 0 && !loadErr) || creatingBoard) && !loading && (
+        <div className="n-ws__composer">
+          <div className="n-ws__composerrow">
+            <input autoFocus={creatingBoard} className="n-field n-ws__composerinput" aria-label={s.newBoardPlaceholder}
+              placeholder={s.newBoardPlaceholder} value={newBoardTitle} onChange={(e) => setNewBoardTitle(e.target.value)} />
+            <input className="n-field n-ws__composerinput" aria-label={s.goalPlaceholder}
+              placeholder={s.goalPlaceholder} value={newBoardGoal} onChange={(e) => setNewBoardGoal(e.target.value)} />
+            <button type="button" className="n-btn n-btn--primary" disabled={busy || !newBoardTitle.trim()} onClick={handleCreateBoard}>{s.createBoardBtn}</button>
+            {board && <button type="button" className="n-btn" onClick={() => { setCreatingBoard(false); newBoardButton.current?.focus(); }}>{s.cancelBtn}</button>}
+          </div>
+        </div>
       )}
 
-      {loading && <p className="n-pgnote">{s.loading}</p>}
-      {loadErr && <p className="n-pgnote n-pgnote--alert">{fmt(s.errorLoad, { reason: loadErr })}</p>}
+      <GalaxySource board={board} busy={busy} ro={isRo} attach={attachGalaxySource} />
+      {board && <MeetingReview key={board.id} board={board} busy={busy} ro={isRo} save={saveMeeting} />}
+
+      {pendingImport && <div className="n-ws__composer" role="group" aria-label={s.pendingImportLabel}>
+        <strong>{isRo ? 'De adăugat pe planșă' : 'Ready to add to board'}: {pendingImport.title}</strong>
+        {pendingImport.fromChat ? <>
+          <label>{isRo ? 'Titlul cardului nou' : 'New card title'}
+            <input className="n-field" disabled={busy} value={pendingImport.title}
+              onChange={e => setPendingImport(editWorkshopImport(pendingImport.id, { title: e.target.value }))}/>
+          </label>
+          <label>{isRo ? 'Răspuns de adăugat' : 'Reply to add'}
+            <textarea className="n-ws-textarea" disabled={busy} value={pendingImport.content}
+              onChange={e => setPendingImport(editWorkshopImport(pendingImport.id, { content: e.target.value }))}/>
+          </label>
+          {origin && originCard && canLinkReply && <label>
+            <input type="checkbox" checked={linkReply} disabled={busy} onChange={e => setLinkReply(e.target.checked)}/>
+            {isRo ? 'Leagă de ' : 'Link to '}{originCard.title} · v{origin.version}
+          </label>}
+        </> : <>
+          <small>{s.importPreview}</small>
+          <pre className="n-ws-pre">{pendingImport.content.slice(0, 1000)}</pre>
+        </>}
+        {invalidImport && <p role="alert">{isRo ? 'Completează titlul (maximum 140 de caractere) și conținutul (maximum 64.000).' :
+          'Provide a title (up to 140 characters) and content (up to 64,000).'}</p>}
+        <div className="n-ws__composerrow">
+          <button type="button" className="n-btn n-btn--primary" disabled={!board || busy || invalidImport} onClick={handleImport}>
+            {board ? fmt(s.importAddBtn, { title: board.title }) : s.importNeedBoard}
+          </button>
+          <button type="button" className="n-btn" disabled={busy} onClick={() => { clearWorkshopImport(pendingImport.id); setPendingImport(null); }}>{s.cancelBtn}</button>
+        </div>
+      </div>}
 
       {board && (
         <>
           <div className="n-ws__toolbar">
             <div className="n-ws__group">
               <span>{s.boardLabel}</span>
-              {!demo && boards.length > 0 ? (
+              {boards.length > 0 ? (
                 <select
                   className="n-field n-ws-select"
                   aria-label={s.boardLabel}
                   value={board.id}
+                  disabled={busy}
                   onChange={(e) => {
-                    setSelectedCardId(null);
-                    setReviewCardId(null);
                     loadBoardById(e.target.value);
                   }}
                 >
                   {boards.map((b) => (
-                    <option key={b.id} value={b.id}>{b.title} ({b.card_count})</option>
+                    <option key={b.id} value={b.id}>{b.title}</option>
                   ))}
                 </select>
               ) : (
                 <strong>{board.title}</strong>
               )}
-              <button type="button" className="n-btn" onClick={() => setCreatingBoard(!creatingBoard)}>
+              <button type="button" ref={newBoardButton} className="n-btn" aria-expanded={creatingBoard} disabled={busy} onClick={() => setCreatingBoard(!creatingBoard)}>
                 {s.newBoard}
               </button>
-              {!demo && boards.length > 1 && (
-                <button type="button" className="n-btn" onClick={handleDeleteBoard}>
-                  {s.deleteCard}
-                </button>
-              )}
+              <button type="button" className="n-btn" disabled={busy} onClick={handleDeleteBoard}>
+                {s.deleteBoard}
+              </button>
             </div>
 
             <div className="n-ws__group">
@@ -482,38 +762,13 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
 
             <div className="n-ws__spacer" />
 
-            <button type="button" className="n-btn" onClick={() => setCreatingCard(!creatingCard)}>
+            <button type="button" ref={addCardButton} className="n-btn" aria-expanded={creatingCard} disabled={busy} onClick={() => setCreatingCard(!creatingCard)}>
               + {s.newCard}
             </button>
-            <button type="button" className="n-btn" onClick={handleCopyMarkdown}>
+            <button type="button" className="n-btn" disabled={!board.markdown_export} onClick={handleCopyMarkdown}>
               {copiedToast ? s.exportedToast : s.exportMarkdown}
             </button>
           </div>
-
-          {creatingBoard && (
-            <div className="n-ws__composer">
-              <div className="n-ws__composerrow">
-                <input
-                  className="n-field n-ws__composerinput"
-                  placeholder={s.newBoardPlaceholder}
-                  value={newBoardTitle}
-                  onChange={(e) => setNewBoardTitle(e.target.value)}
-                />
-                <input
-                  className="n-field n-ws__composerinput"
-                  placeholder={s.goalPlaceholder}
-                  value={newBoardGoal}
-                  onChange={(e) => setNewBoardGoal(e.target.value)}
-                />
-                <button type="button" className="n-btn n-btn--primary" onClick={handleCreateBoard}>
-                  {s.createBoardBtn}
-                </button>
-                <button type="button" className="n-btn" onClick={() => setCreatingBoard(false)}>
-                  {s.cancelBtn}
-                </button>
-              </div>
-            </div>
-          )}
 
           <div className="n-ws__goalbar">
             <p className="n-ws__goaltext">{board.goal || board.title}</p>
@@ -521,7 +776,7 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
               <span className="n-ws__lenslabel">{s.contextLens}:</span>
               {(board.context_refs || []).map((ref, idx) => (
                 <span key={`${ref.kind}-${ref.ref}-${idx}`} className="n-ws__chip">
-                  <b>{ref.kind}</b> {ref.label}
+                  <b>{ref.kind}</b> {ref.label}{ref.excerpt != null && <span>· {s.sourceAttached}</span>}
                   <button
                     type="button"
                     className="n-ws__chipdel"
@@ -536,6 +791,7 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
                 <>
                   <select
                     className="n-field n-ws-select"
+                    aria-label={s.contextLens}
                     value={ctxKind}
                     onChange={(e) => setCtxKind(e.target.value as ContextRefKind)}
                   >
@@ -544,14 +800,19 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
                     <option value="skill">skill</option>
                     <option value="session">session</option>
                   </select>
-                  <input
+                  {ctxKind === 'file' ? <>
+                    <input type="file" className="n-field" aria-label={isRo ? 'Fișier sursă UTF-8' : 'UTF-8 source file'}
+                      accept=".txt,.csv,.md,text/plain,text/csv,text/markdown" onChange={(e) => setSourceFile(e.target.files?.[0] || null)} />
+                    <button type="button" className="n-btn" disabled={!sourceFile || busy} onClick={() => sourceFile && void handleAttachFile(sourceFile)}>+</button>
+                  </> : <><input
                     className="n-field"
+                    aria-label={s.contextRefPlaceholder}
                     placeholder={s.contextRefPlaceholder}
                     value={ctxRef}
                     onChange={(e) => setCtxRef(e.target.value)}
                     onKeyDown={(e) => { if (e.key === 'Enter') handleAttachContext(); }}
                   />
-                  <button type="button" className="n-btn" onClick={handleAttachContext}>+</button>
+                  <button type="button" className="n-btn" disabled={busy || !ctxRef.trim()} onClick={handleAttachContext}>+</button></>}
                 </>
               ) : (
                 <button type="button" className="n-btn" onClick={() => setAddingContext(true)}>
@@ -559,7 +820,13 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
                 </button>
               )}
             </div>
+            <small className="n-ws__lenslabel">{s.contextNote}</small>
           </div>
+
+          <WorkshopSources refs={board.context_refs} range={sourceRange} onChange={setSourceRange}
+            onReplace={handleAttachFile} onRefresh={refreshGalaxySource} boardId={board.id}
+            boardUpdatedAt={board.updated_at} busy={busy} ro={isRo} />
+
 
           {/* Visual AI Co-Creator Bar */}
           <div className="n-ws__composer" data-workshop-composer="">
@@ -576,14 +843,47 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
                 </button>
               )}
             </div>
+            {selectedCard && (
+              <div className="n-ws-proposal-scope">
+                <label>{s.selectionScope}{' '}
+                  <select className="n-field n-ws-select" aria-label={s.selectionScope}
+                    value={selectionMode} onChange={(e) => setSelectionMode(e.target.value as typeof selectionMode)}>
+                    <option value="whole">{s.wholeCard}</option>
+                    <option value="lines">{s.selectedLines}</option>
+                    {selectedCard.kind === 'data' && <option value="data_row">{s.selectedDataRow}</option>}
+                    {selectedCard.kind === 'diagram' && <option value="diagram_node">{s.selectedDiagramNode}</option>}
+                  </select>
+                </label>
+                {selectionMode === 'lines' && <>
+                  <label>{s.fromLine}{' '}<input className="n-field n-ws-proposal-scope__number" type="number" min="1"
+                    max={selectedLineCount} value={selectionStart}
+                    onChange={(e) => setSelectionStart(Number(e.target.value))} /></label>
+                  <label>{s.toLine}{' '}<input className="n-field n-ws-proposal-scope__number" type="number" min={selectionStart} max={selectedLineCount}
+                    value={selectionEnd} onChange={(e) => setSelectionEnd(Number(e.target.value))} /></label>
+                </>}
+                {selectionMode === 'data_row' && <label>{s.selectedDataRow}{' '}
+                  <select className="n-field n-ws-select" aria-label={s.selectedDataRow} value={selectionRow}
+                    onChange={(e) => setSelectionRow(Number(e.target.value))}>
+                    {(selectedData?.rows || []).map((row, index) => <option key={index} value={index}>
+                      {index + 1}: {String(row[selectedData?.labelColumn || ''] ?? '')}
+                    </option>)}
+                  </select>
+                </label>}
+                {selectionMode === 'diagram_node' && <span>{activeNodeAnchor || s.chooseDiagramNode}</span>}
+              </div>
+            )}
+            {!selectedCard && targetKind === 'interactive' && <p>{isRo
+              ? 'Descrie câmpurile, ce vrei să calculezi și ce să arate graficul. Poți cere și contoare sau butoane care afișează detalii.'
+              : 'Describe the inputs, what to calculate and what to chart. You can also request counters or buttons that show details.'}</p>}
             <div className="n-ws__composerrow">
               {!selectedCard && (
                 <select
                   className="n-field n-ws-select"
-                  aria-label="Target card kind"
+                  aria-label={s.targetCardKindLabel}
                   value={targetKind}
-                  onChange={(e) => setTargetKind(e.target.value as CardKind)}
+                  onChange={(e) => setTargetKind(e.target.value as CardKind | 'interactive')}
                 >
+                  <option value="interactive">{isRo ? 'Previzualizare interactivă' : 'Interactive preview'}</option>
                   <option value="diagram">{s.kindDiagram}</option>
                   <option value="data">{s.kindData}</option>
                   <option value="markdown">{s.kindMarkdown}</option>
@@ -591,23 +891,40 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
                   <option value="code">{s.kindCode}</option>
                 </select>
               )}
-              <input
+              <textarea rows={3} maxLength={2000} disabled={refining}
                 className="n-field n-ws__composerinput"
-                placeholder={s.composerPlaceholder}
+                aria-describedby="workshop-send-help"
+                placeholder={!selectedCard && targetKind === 'interactive'
+                  ? (isRo ? 'Construiește un calculator de buget cu venit, cheltuieli, sold și grafic.' : 'Build a budget calculator with income, expenses, balance and a chart.')
+                  : s.composerPlaceholder}
                 aria-label={s.composerTitle}
                 value={instruction}
                 onChange={(e) => setInstruction(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !refining) handleRefine(); }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    if (!busy && !refining) void handleRefine();
+                  }
+                }}
               />
               <button
                 type="button"
                 className="n-btn n-btn--primary"
-                disabled={refining || !instruction.trim()}
+                disabled={busy || refining || !!pendingProposal || !instruction.trim() || Boolean(selectedCard && (
+                  selectionMode === 'diagram_node' && !activeNodeAnchor
+                  || selectionMode === 'data_row' && !selectedData?.rows.length
+                  || selectionMode === 'lines' && (selectionStart < 1 || selectionEnd < selectionStart || selectionEnd > selectedLineCount)
+                ))}
                 onClick={() => handleRefine()}
               >
                 {refining ? s.runningRefine : s.runRefine}
               </button>
             </div>
+            <small id="workshop-send-help">{isRo ? 'Enter trimite. Shift + Enter adaugă un rând.' : 'Enter sends. Shift + Enter adds a line.'}</small>
+            {pendingProposal && <button type="button" className="n-btn" onClick={() => {
+              setReviewCardId(pendingProposal.cardId);
+              requestAnimationFrame(showProposal);
+            }}>{isRo ? 'Vezi propunerea în așteptare' : 'Review pending proposal'}</button>}
           </div>
 
           {creatingCard && (
@@ -615,12 +932,15 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
               <div className="n-ws__composerrow">
                 <input
                   className="n-field n-ws__composerinput"
+                  autoFocus
+                  aria-label={s.cardTitlePlaceholder}
                   placeholder={s.cardTitlePlaceholder}
                   value={newCardTitle}
                   onChange={(e) => setNewCardTitle(e.target.value)}
                 />
                 <select
                   className="n-field n-ws-select"
+                  aria-label={s.cardKindLabel}
                   value={newCardKind}
                   onChange={(e) => setNewCardKind(e.target.value as CardKind)}
                 >
@@ -631,30 +951,36 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
                   <option value="code">{s.kindCode}</option>
                   <option value="note">{s.kindNote}</option>
                 </select>
-                <button type="button" className="n-btn n-btn--primary" onClick={handleCreateCard}>
-                  {s.createCardBtn}
-                </button>
-                <button type="button" className="n-btn" onClick={() => setCreatingCard(false)}>
-                  {s.cancelBtn}
-                </button>
               </div>
               <textarea
                 className="n-ws-textarea"
+                aria-label={s.editSource}
                 value={newCardContent}
                 onChange={(e) => setNewCardContent(e.target.value)}
               />
+              <div className="n-ws__composerrow">
+                <button type="button" className="n-btn n-btn--primary" disabled={busy || !newCardTitle.trim()} onClick={handleCreateCard}>
+                  {s.createCardBtn}
+                </button>
+                <button type="button" className="n-btn" onClick={() => { setCreatingCard(false); addCardButton.current?.focus(); }}>
+                  {s.cancelBtn}
+                </button>
+              </div>
             </div>
           )}
 
           {/* Spatial Dependency Ribbon (Pure SVG) */}
           {(board.links || []).length > 0 && (
-            <div className="n-ws__linksribbon" aria-label="Spatial card topology">
-              <svg className="n-ws__linkssvg" viewBox={`0 0 ${Math.max(480, sortedCards.length * 180)} 64`}>
+            <div className="n-ws__linksribbon" role="region" aria-label={s.spatialCardTopologyLabel}>
+              <ul data-visually-hidden="">{board.links.map(link => <li key={link.id}>
+                {sortedCards.find(card => card.id === link.from_card_id)?.title} → {sortedCards.find(card => card.id === link.to_card_id)?.title} {link.label}
+              </li>)}</ul>
+              <svg aria-hidden="true" className="n-ws__linkssvg" viewBox={`0 0 ${Math.max(480, sortedCards.length * 180)} 64`}>
                 {sortedCards.map((c, idx) => {
                   const x = 24 + idx * 170;
                   const active = c.id === selectedCardId;
                   return (
-                    <g key={c.id} onClick={() => setSelectedCardId(c.id)} style={{ cursor: 'pointer' }}>
+                    <g key={c.id}>
                       <rect
                         x={x}
                         y="18"
@@ -692,12 +1018,17 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
           )}
 
           {/* Multi-Card Spatial Pinboard */}
+          {sortedCards.length === 0 && <p className="n-ws-empty">{s.noCards}</p>}
           <div className="n-ws__grid">
             {sortedCards.map((card) => {
               const latest = card.versions[card.versions.length - 1] || { version: 1, content: '', author: 'owner' };
               const isSelected = selectedCardId === card.id;
               const isReviewOpen = reviewCardId === card.id;
               const isEditing = editingCardId === card.id;
+              const interactive = card.kind === 'code' && latest.content.includes('"nerva_preview"');
+              const parsed = interactive ? parseInteractivePreview(latest.content) : null;
+              const runnable = parsed?.ok;
+              const calculator = Boolean(parsed?.ok && parsed.spec.calculator);
               const openComments = (card.comments || []).filter((c) => !c.resolved);
               const commentedAnchors = new Set(openComments.map((c) => c.anchor));
 
@@ -710,13 +1041,13 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
                 >
                   <header className="n-ws-card__head">
                     <div className="n-ws-card__titlewrap">
-                      <span className="n-tag">{kindLabel(card.kind)}</span>
-                      <h3
-                        className="n-ws-card__title"
-                        onClick={() => setSelectedCardId(isSelected ? null : card.id)}
-                      >
-                        {card.title}
-                      </h3>
+                      <span className="n-tag">{runnable ? (isRo ? 'Aplicație interactivă' : 'Interactive app') : kindLabel(card.kind)}</span>
+                      <h3 className="n-ws-card__title"><button type="button" className="n-ws-card__titlebtn"
+                        onClick={() => {
+                          setSelectedCardId(isSelected ? null : card.id);
+                          setSelectionMode(runnable ? 'whole' : card.kind === 'data' ? 'data_row' : card.kind === 'diagram' ? 'diagram_node' : 'lines');
+                          setSelectionStart(1); setSelectionEnd(1); setSelectionRow(0); setSelectedNodeAnchor(null);
+                        }}>{card.title}</button></h3>
                       <span className="n-ws-card__meta">v{latest.version} · {latest.author}</span>
                       {openComments.length > 0 && (
                         <span className="n-tag">💬 {openComments.length}</span>
@@ -724,6 +1055,11 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
                     </div>
 
                     <div className="n-ws-card__actions">
+                      <SaveCardToVault key={`${board.id}:${card.id}`} card={card} boardId={board.id} ro={isRo} disabled={busy} />
+                      {onDiscussCard && latest.content.trim() && <button type="button" className="n-btn"
+                        disabled={busy || demo || isEditing} onClick={() => {
+                          if (!busy && !demo && !isEditing) onDiscussCard({ boardId: board.id, cardId: card.id, version: latest.version });
+                        }}>{isRo ? 'Discută în chat' : 'Discuss in Chat'}</button>}
                       <button
                         type="button"
                         className="n-btn"
@@ -783,6 +1119,7 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
                       <div className="n-ws-editor">
                         <textarea
                           className="n-ws-textarea"
+                          aria-label={`${s.editSource}: ${card.title}`}
                           value={editDraft}
                           onChange={(e) => setEditDraft(e.target.value)}
                         />
@@ -790,23 +1127,27 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
                           <button
                             type="button"
                             className="n-btn n-btn--primary"
+                            disabled={busy || editDraft === latest.content}
                             onClick={async () => {
-                              await handlePatchCard(card, { content: editDraft, summary: 'Manual edit' });
-                              setEditingCardId(null);
+                              if (await handlePatchCard(card, { content: editDraft, summary: 'Manual edit' })
+                                && activeBoardId.current === board.id) setEditingCardId(null);
                             }}
                           >
                             {s.saveVersion}
                           </button>
+                          <button type="button" className="n-btn" onClick={() => setEditingCardId(null)}>{s.cancelBtn}</button>
                         </div>
                       </div>
                     ) : card.kind === 'diagram' ? (
                       <SvgDiagramRenderer
                         source={latest.content}
                         lang={lang}
-                        selectedNodeId={selectedNodeAnchor}
+                        selectedNodeId={isSelected ? activeNodeAnchor : undefined}
                         commentedAnchors={commentedAnchors}
                         onSelectNode={(nodeId) => {
-                          setSelectedNodeAnchor(nodeId);
+                          setSelectedNodeAnchor({ cardId: card.id, nodeId });
+                          setSelectedCardId(card.id);
+                          setSelectionMode('diagram_node');
                           setReviewCardId(card.id);
                         }}
                       />
@@ -814,81 +1155,83 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
                       <DataChartLens source={latest.content} lang={lang} />
                     ) : card.kind === 'checklist' ? (
                       <ul className="n-ws-checklist">
-                        {latest.content.split(/\r?\n/).filter((l) => l.trim()).map((line, lineIdx) => {
-                          const checked = /^-\s*\[[xX]\]/.test(line.trim());
-                          const label = line.replace(/^-\s*\[[ xX]\]\s*/, '').replace(/^-\s*/, '');
-                          return (
-                            <li key={lineIdx} className={`n-ws-checklist__item${checked ? ' is-done' : ''}`}>
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => {
-                                  const lines = latest.content.split(/\r?\n/).filter((l) => l.trim());
-                                  lines[lineIdx] = `- [${checked ? ' ' : 'x'}] ${label}`;
-                                  handlePatchCard(card, { content: lines.join('\n'), summary: 'Checklist toggle' });
-                                }}
-                              />
-                              <span>{label}</span>
+                        {latest.content.split(/(\r\n|\n|\r)/).flatMap((line, partIdx) => {
+                          if (partIdx % 2 || !line.trim()) return [];
+                          const marker = /^(\s*-\s*\[)([ xX])\]/.exec(line);
+                          const checked = marker?.[2].toLowerCase() === 'x';
+                          const label = line.replace(/^\s*-\s*\[[ xX]\]\s*/, '').replace(/^\s*-\s*/, '');
+                          return [(
+                            <li key={partIdx} className={`n-ws-checklist__item${checked ? ' is-done' : ''}`}>
+                              <label>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => {
+                                    const parts = latest.content.split(/(\r\n|\n|\r)/);
+                                    parts[partIdx] = marker
+                                      ? line.slice(0, marker[1].length) + (checked ? ' ' : 'x') + line.slice(marker[1].length + 1)
+                                      : `- [x] ${label}`;
+                                    handlePatchCard(card, { content: parts.join(''), summary: 'Checklist toggle' });
+                                  }}
+                                />
+                                <span>{label.trim() ? label : isRo ? 'Element fără text' : 'Untitled item'}</span>
+                              </label>
                             </li>
-                          );
+                          )];
                         })}
                       </ul>
                     ) : card.kind === 'code' ? (
-                      <pre className="n-ws-pre">{latest.content}</pre>
+                      runnable ? <details className="n-ws-source"><summary>{isRo ? 'Vezi definiția' : 'View definition'}</summary>
+                        <pre className="n-ws-pre">{latest.content}</pre>
+                      </details> : <pre className="n-ws-pre">{latest.content}</pre>
+                    ) : card.kind === 'markdown' ? (
+                      <Markdown text={latest.content} className="md n-ws-prose" />
                     ) : (
                       <div className="n-ws-prose">{latest.content}</div>
                     )}
                   </div>
 
+                  {!isEditing && interactive &&
+                    <InteractivePreview key={card.id + '-' + latest.version} source={latest.content} lang={lang} busy={busy}
+                      initiallyOpen={calculator || card.id === createdCardId || card.id === lastAccepted?.cardId}
+                      onSave={(content) => handlePatchCard(card, { content, summary: calculator
+                        ? (isRo ? 'Valori salvate în calculator' : 'Saved calculator inputs')
+                        : (isRo ? 'Etichetă de buton modificată' : 'Renamed preview button') })} />}
+                  {!isEditing && <CardConversation card={card} ro={isRo} busy={busy} startOpen={card.id === createdCardId}
+                    pending={Boolean(pendingProposal)}
+                    onAsk={(text, versions) => void handleRefine(text, card, versions)} />}
+                  <RevisionSources versions={card.versions} refs={board.context_refs} ro={isRo} />
                   {isReviewOpen && (
                     <VersionDiffView
                       boardId={board.id}
                       card={card}
                       lang={lang}
-                      demo={demo}
-                      initialAnchor={selectedNodeAnchor}
+                      initialAnchor={isSelected ? activeNodeAnchor : ''}
                       onRollback={(ver) => handlePatchCard(card, { rollback_to_version: ver })}
                       onAddComment={async (anchor, text) => {
-                        if (demo) {
-                          const nextCmt = {
-                            id: `c-${Date.now()}`,
-                            anchor,
-                            text,
-                            author: 'owner',
-                            resolved: false,
-                            created_at: Date.now() / 1000,
-                          };
-                          setBoard({
-                            ...board,
-                            cards: board.cards.map((c) => (c.id === card.id ? { ...c, comments: [...c.comments, nextCmt] } : c)),
-                          });
-                          return;
-                        }
-                        await mutateWorkshopComment(board.id, card.id, { anchor, text });
-                        await loadBoardById(board.id);
+                        return runOnBoard(board.id, () => mutateWorkshopComment(board.id, card.id, { anchor, text }));
                       }}
                       onToggleResolveComment={async (commentId, resolved) => {
-                        if (demo) {
-                          setBoard({
-                            ...board,
-                            cards: board.cards.map((c) => (
-                              c.id === card.id
-                                ? { ...c, comments: c.comments.map((cm) => (cm.id === commentId ? { ...cm, resolved } : cm)) }
-                                : c
-                            )),
-                          });
-                          return;
-                        }
-                        await mutateWorkshopComment(board.id, card.id, {
+                        await runOnBoard(board.id, () => mutateWorkshopComment(board.id, card.id, {
                           resolve_comment_id: commentId,
                           resolved,
-                        });
-                        await loadBoardById(board.id);
+                        }));
                       }}
                       onRefineWithComments={() => {
-                        setSelectedCardId(card.id);
-                        handleRefine('Address all open inline margin review comments on this card.');
+                        void handleRefine('Address all open inline margin review comments on this card.', card);
                       }}
+                      proposal={pendingProposal?.boardId === board.id && pendingProposal?.cardId === card.id ? pendingProposal.value : null}
+                      proposalStale={Boolean(pendingProposal && pendingProposal.boardId === board.id && pendingProposal.cardId === card.id
+                        && pendingProposal.value.board_updated_at !== board.updated_at)}
+                      acceptedHunkIds={acceptedHunkIds}
+                      onToggleHunk={(id) => setAcceptedHunkIds((ids) => ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id])}
+                      onApplyProposal={() => void handleApplyProposal(card)}
+                      onRejectProposal={() => { forgetPending(board.id); setPendingProposal(null); setAcceptedHunkIds([]); setRecoveryNotice(null); }}
+                      busy={busy}
+                      onUndoAccepted={lastAccepted?.boardId === board.id && lastAccepted.cardId === card.id
+                        && lastAccepted.appliedVersion === latest.version ? () => {
+                          void handlePatchCard(card, { rollback_to_version: lastAccepted.baseVersion }).then((ok) => { if (ok) setLastAccepted(null); });
+                        } : undefined}
                     />
                   )}
                 </article>
@@ -898,7 +1241,7 @@ export function WorkshopPage({ lang, demo = false }: WorkshopPageProps) {
         </>
       )}
 
-      <MissionCheckpointStrip lang={lang} demo={demo} />
+      <MissionCheckpointStrip lang={lang} />
     </div>
   );
 }

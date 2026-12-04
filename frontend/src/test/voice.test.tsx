@@ -430,8 +430,10 @@ describe('useVoice state machine', () => {
 
       loud = true;
       fireEvent.click(screen.getByText('speak'));
-      await waitFor(() => expect(screen.getByTestId('barge').textContent).toBe('true'), { timeout: 5000 });
-      expect(states.some((st) => st.status === 'interrupted' && st.bargeInterrupted === true)).toBe(true);
+      await waitFor(() => {
+        expect(screen.getByTestId('barge').textContent).toBe('true');
+        expect(states.some((st) => st.status === 'interrupted' && st.bargeInterrupted === true)).toBe(true);
+      }, { timeout: 5000 });
       expect(paused).toHaveBeenCalled();
 
       fireEvent.click(screen.getByText('stop'));

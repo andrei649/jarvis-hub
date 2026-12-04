@@ -1,0 +1,9 @@
+.image-region-stage { position: relative; width: min(100%, 640px); user-select: none; }
+.image-region-stage img { display: block; width: 100%; height: auto; }
+.image-region-interactive { cursor: crosshair; touch-action: none; }
+.image-region-overlay { position: absolute; box-sizing: border-box; border: 2px solid #fff; outline: 2px solid #0b74db; background: rgba(11,116,219,.28); pointer-events: none; }
+.image-region-fields { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.image-region-fields label { display: grid; gap: 2px; min-width: 100px; flex: 1 1 100px; }
+.image-region-fields input { width: 100%; box-sizing: border-box; }
+.image-region-proof { margin: 8px 0; }
+.image-region-proof figcaption { margin-top: 5px; font-size: var(--n-fs-meta); }

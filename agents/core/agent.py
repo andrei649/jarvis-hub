@@ -1061,7 +1061,7 @@ class Agent:
                 effort = selected_reasoning(None)
                 wire_model = ollama_local_selector(model) if physical_local_required() else model
                 if effort == "none" and await native.verified_no_think(wire_model, lambda: check(backend, model)):
-                    no_think_scope = primary_ollama_no_think(native, wire_model)
+                    no_think_scope = primary_ollama_no_think(native, wire_model, deadline=deadline)
                 elif (effort is None and public_local_origin(native.base_url)
                       and getattr(native.client, "base_url", None)):
                     recoverable_ollama = (native, wire_model, deadline)
@@ -1176,10 +1176,8 @@ class Agent:
 
         ``wall_seconds`` is the turn's per-agent ceiling as the orchestrator chose it
         (the reasoning floor on a thinking route, the flat value otherwise). It reaches
-        only the tool loop, whose own deadline must move in step with the turn's or a
-        deep answer is cut at the loop's default long before the turn's budget runs
-        out; the legacy backend path has no deadline of its own to align
-        (Hermes absorption 5c).
+        the tool loop and the primary local Ollama read wait so neither cuts a
+        reasoning turn short at its own default.
         """
         from .chat_cloud_history import (
             build_cloud_prompt,

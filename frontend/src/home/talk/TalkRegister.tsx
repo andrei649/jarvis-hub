@@ -71,6 +71,7 @@ export function TalkRegister(props: TalkRegisterProps) {
       micMuted={talk.micMuted} motion={talk.motion} t={talk.t} lang={talk.lang} demo={demo} agent={agent} agents={agents as ChatAgent[]}
       recipientStatus={talk.recipientStatus} sessionId={talk.sessionId} selectedTurn={talk.selectedTurn} outcome={talk.outcome}
       power={talk.power} projectForChat={talk.projectForChat} onProjectReviewed={talk.onProjectReviewed}
+      workshopCard={talk.workshopCard} onDismissWorkshopCard={talk.onDismissWorkshopCard}
       boardResultForChat={talk.boardResultForChat} onBoardResultReviewed={talk.onBoardResultReviewed} inspectBlend={talk.inspectBlend}
       turnActive={turnActive} canContinue={talk.canContinue} onSteer={talk.onSteer}
       onSelectAgent={onSelectAgent} approvalMode={mode} variant={variant} openHistory={openHistory}

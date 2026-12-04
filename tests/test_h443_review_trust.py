@@ -533,7 +533,7 @@ def test_concurrent_reasons_are_never_lost(tmp_path):
     assert not any(again.is_clean(sid) for sid in clean)
 
 
-def test_a_new_reason_appends_one_line_and_the_journal_compacts(tmp_path, monkeypatch):
+def test_a_new_reason_appends_one_line_and_the_journal_compacts(tmp_path):
     store = MemoryProposalStore(tmp_path / "mp.json")
     store.admit("web-1")
     ledger_before = (tmp_path / "mp.json").read_bytes()
@@ -541,11 +541,21 @@ def test_a_new_reason_appends_one_line_and_the_journal_compacts(tmp_path, monkey
         store.revoke(f"ch_telegram_dm_{i:020d}", "inbound")
     assert (tmp_path / "mp.json").read_bytes() == ledger_before               # the ledger is not rewritten
     assert len(store.journal_path.read_text(encoding="utf-8").splitlines()) == 50
-    for i in range(1100):
-        store.revoke(f"ch_x_{i}", "inbound")
-        store.admit(f"ch_x_{i}")                                               # emptied: the reason goes
-    lines = store.journal_path.read_text(encoding="utf-8").splitlines()
-    assert len(lines) < 1200                                                   # compacted on the way
+    # Seed the history in one durable batch. Only the boundary needs live ledger rewrites.
+    store.revoke("ch_x_5", "inbound")
+    store.admit("ch_x_5")
+    pair = [json.loads(line) for line in store.journal_path.read_text(encoding="utf-8").splitlines()[-2:]]
+    threshold = 2 * 50 + 1024
+    store._append_journal_lines([
+        {**pair[i % 2], "n": pair[-1]["n"] + i + 1} for i in range(threshold - 52)
+    ])
+    assert len(store.journal_path.read_text(encoding="utf-8").splitlines()) == threshold
+
+    store = MemoryProposalStore(tmp_path / "mp.json")
+    store.revoke("ch_x_5", "inbound")
+    assert len(store.journal_path.read_text(encoding="utf-8").splitlines()) == threshold + 1
+    store.admit("ch_x_5")
+    assert len(store.journal_path.read_text(encoding="utf-8").splitlines()) == 50
     again = MemoryProposalStore(tmp_path / "mp.json")
     assert again.revoked_reason("ch_telegram_dm_" + "0" * 20) == "inbound" and again.revoked_reason("ch_x_5") is None
     assert again.is_clean("web-1") and again.is_clean("ch_x_5")

@@ -1073,7 +1073,12 @@ def stored_command(side: str, *, provider_id: str | None = None) -> dict[str, An
     return value if isinstance(value, dict) else {}
 
 
-def command_ready(side: str, *, verify_content: bool = True, provider_id: str | None = None) -> Ready:
+class SpeechApprovalChanged(Exception):
+    """The selected named provider no longer has the approval pinned for this send."""
+
+
+def command_ready(side: str, *, verify_content: bool = True, provider_id: str | None = None,
+                  expected_revision: int | None = None) -> Ready:
     """Whether the approved *side* command may run now (read fresh, every spawn): the argv
     still valid, its fingerprint the approved one, and every bound file — the program and
     an interpreter's script — the file approved, down to the sha256 of its content.
@@ -1090,6 +1095,8 @@ def command_ready(side: str, *, verify_content: bool = True, provider_id: str | 
             value = stored_command(side, provider_id=provider_id)
         except provider_store.ProviderStoreError:
             return _not_ready(side, "provider_store_unavailable")
+    if expected_revision is not None and value.get("provider_revision") != expected_revision:
+        return Ready(False, CHANGED_BEFORE_SPAWN)
     argv = value.get("argv")
     if not value or not argv:
         return Ready(False, NOT_CONFIGURED)
@@ -1159,11 +1166,13 @@ def _recheck(side: str, ready: Ready, values: dict[str, str], *, provider_id: st
 
 
 async def speak_command(text: str, lang: Any, *, temp_dir: Path, default_lang: str = "en",
-                        provider_id: str | None = None) -> str | None:
+                        provider_id: str | None = None, expected_revision: int | None = None) -> str | None:
     """Synthesize *text* with the approved TTS command; the audio's path, or None."""
     kwargs = {} if provider_id is None else {"provider_id": provider_id}
-    ready = await asyncio.to_thread(command_ready, "tts", **kwargs)
+    ready = await asyncio.to_thread(command_ready, "tts", expected_revision=expected_revision, **kwargs)
     if not ready.ok:
+        if expected_revision is not None:
+            raise SpeechApprovalChanged(ready.reason)
         return None
     data = str(text).encode("utf-8")
     if not data or len(data) > MAX_TEXT_BYTES:
@@ -1182,6 +1191,8 @@ async def speak_command(text: str, lang: Any, *, temp_dir: Path, default_lang: s
         run = await run_bounded(_substitute(ready, values), cwd=workdir, stdin_bytes=stdin,
                                 timeout=timeout_for(TTS_TIMEOUT_S), prepare=_recheck("tts", ready, values, **kwargs))
         if not run["ok"]:
+            if expected_revision is not None and run["reason"] == CHANGED_BEFORE_SPAWN:
+                raise SpeechApprovalChanged(CHANGED_BEFORE_SPAWN)
             logger.warning("voice: the TTS command failed (%s); falling back", run["reason"])
             return None
         path, why = claim_output(out, workdir, temp_dir, "command")
@@ -1239,13 +1250,15 @@ def _transcript(stdout: bytes) -> str:
 
 
 async def transcribe_command(audio: Any, language: Any, *, temp_dir: Path, default_lang: str = "en",
-                             provider_id: str | None = None) -> str:
+                             provider_id: str | None = None, expected_revision: int | None = None) -> str:
     """Transcribe with the approved STT command: the text, or one of the STT sentinels."""
     from agents.core.voice.hallucination import is_hallucination
 
     kwargs = {} if provider_id is None else {"provider_id": provider_id}
-    ready = await asyncio.to_thread(command_ready, "stt", **kwargs)
+    ready = await asyncio.to_thread(command_ready, "stt", expected_revision=expected_revision, **kwargs)
     if not ready.ok:
+        if ready.reason == CHANGED_BEFORE_SPAWN:
+            return f"[STT error: command {CHANGED_BEFORE_SPAWN}]"
         return "[STT unavailable]"
     data = _read_audio(audio)
     if data is None:

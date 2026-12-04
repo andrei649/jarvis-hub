@@ -12,6 +12,36 @@
 > **Nerva product & capability vision (the 1.0 gate expanded 2026-07-11; visions merged 2026-07-12):** [NERVA_VISION.md](NERVA_VISION.md) — brand architecture (Cortex/Atlas/Synapse/Vision/Ultron), six pillars, capability registry, the Hermes superiority bar; horizons ORIZONT 27–33 (= Nerva Programs A–G) below · provenance: [docs/research/2026-07-11-ai-os-vision-and-hermes-strategy.md](docs/research/2026-07-11-ai-os-vision-and-hermes-strategy.md)
 
 
+## Current product backlog · 2026-12-02
+
+The [new roadmap](docs/WORKSHOP_ROADMAP.md) defines acceptance and dependencies for each row. The December 1 closure below records the previous sprint.
+
+- [ ] **WP-01 — Restore a green integrated Windows build.** Milestone 0.
+  The [latest HUD run](docs/benchmarks/2026-12-02-workshop-comparison.md#asking-a-second-question-about-a-screenshot) passed 5,155 tests. The [earlier Windows run](docs/benchmarks/2026-12-02-workshop-comparison.md#december-4-integrated-verification) left 125 link-dependent failures after a timing fix. This host still refuses symbolic link creation with error 1314.
+  Run the full candidate on a link-capable Windows host and verify all six hosted jobs on the same revision. [Run history](docs/benchmarks/2026-12-02-workshop-comparison.md#evidence-for-the-open-release-checks).
+- [x] **WP-02 — Qualify the local Workshop release.** Packaged Windows Chrome passed the CSV correction, restore, export, legacy-board reopen and local-model outage recovery checks on the frozen candidate. [Acceptance results](docs/benchmarks/2026-12-02-workshop-comparison.md).
+- [ ] **WP-03 — Complete the two owner walkthroughs.** Milestone 0. The local and history-off ChatGPT turns passed. The remaining history-sharing turn needs separate consent. The hands-on editor check is deferred. [Owner steps](docs/OWNER_TASKS.md#finish-line-owner-inputs).
+- [x] **WP-04 — Trace a generated claim to its source.** Milestone 1.
+- [x] **WP-05 — Review proposed changes before applying them.** Milestone 1.
+- [x] **WP-06 — Round-trip real office files through the board.** Milestone 1.
+- [x] **WP-07 — Run trustworthy spreadsheet and chart calculations.** Milestone 1.
+- [x] **WP-08 — Resume a project from its saved materials.** Milestone 1.
+- [x] **WP-09 — Preview interactive artifacts with explicit permissions.** Milestone 1.
+- [x] **WP-10 — Supervise agents from an artifact or plan.** Milestone 2.
+- [x] **WP-11 — Prove a complete coding and review session.** Milestone 2.
+- [x] **WP-12 — Complete governed browser and desktop tasks.** Milestone 2.
+- [x] **WP-13 — Reconnect providers, sessions and recurring work safely.** Milestone 2.
+- [x] **WP-14 — Connect research, memory, skills and external tools.** Milestone 2.
+- [x] **WP-15 — Deliver a reproducible multimodal workflow.** Milestone 3.
+- [x] **WP-16 — Make supported clients accessible and recoverable.** Milestone 3.
+- [x] **WP-17 — Hand off and publish an approved artifact.** Milestone 3.
+- [ ] **WP-18 — Repeat the cross-product acceptance benchmark.** Milestone 3.
+  The [trial register](docs/research/2026-12-03-peer-trials.csv) records 44 direct client attempts and 17 related-interface observations. Of 240 pairs, 179 still lack a mapped local trial. Attempts include partial results and failures.
+  Use the [evidence index](docs/benchmarks/2026-12-02-workshop-comparison.md#evidence-for-the-open-release-checks) and the [workflow matrix](docs/research/2026-12-02-ai-app-capabilities.md) to pick an unresolved case. Record the exact client and manual steps. Keep previous results unless the input, build or access changed.
+  The [screenshot trial](docs/benchmarks/2026-12-02-workshop-comparison.md#asking-a-second-question-about-a-screenshot) found a retention difference after restart. Nerva kept the conversation text. OpenCode and OpenClaw also kept the image. Local retention beyond the temporary cache remains a product decision.
+  The [December 4 Hermes review](docs/research/2026-12-04-hermes-development.md) adds chat recovery, unattended work and shared installations. Keep runtime comparisons subject to the existing execution decision.
+  When access is available, run the [six Hermes cases](docs/research/2026-12-02-hermes-capability-refresh.md#suggested-parity-work-in-dependency-order) and the [outstanding app trials](docs/benchmarks/2026-12-02-workshop-comparison.md#access-for-the-six-remaining-hosted-or-account-backed-trials). Record which steps a person completed in each product.
+
 ## Beyond-Chat Visual Workshop & Hermes / Backlog Closure Sprint (2026-12-01)
 
 - [x] ✅ **WS-1 — Competitive AI Workspace Synthesis & Beyond-Chat Visual Workshop (`/v2/workshop`).**
@@ -310,7 +340,7 @@
   20 s page deadline and the 60 s document deadline, and kills the group before reaping/releasing
   resources even if process enumeration fails. Every page must yield text; originals and re-index
   remain available after refusal. Synthetic real-subprocess upload/retrieval/cancellation tests pass.
-  Remaining: real-engine text/quality acceptance and native-platform host proof. Windows Job Object
+  The [four-scan Windows retest](docs/benchmarks/2026-12-02-workshop-comparison.md#discounts-and-returns-on-two-pages) reached 20/32 exact rows. Missing negative quantities still need source review. Broader scan quality acceptance and native macOS host proof remain open. Windows Job Object
   containment (`agents/core/workspace/win_job_process.py`, `tests/test_workspace_windows_ocr_job.py`)
   and mixed digital+scanned PDF page-level OCR (`agents/core/workspace/extract.py`,
   `tests/test_workspace_ocr.py`, 2026-11-27 — OCRs only textless pages in reading order within
@@ -320,7 +350,36 @@
   Job child (`_WINDOWS_OCR_NATIVE_ACCEPTED = True`, `512 MiB` `job_commit`, IOCP pipe drain, `ActiveProcesses == 0`),
   passing live generated `SCANNEDWORD` raster PDF OCR, C-stall page timeout kill, and Workspace upload/FTS5/reindex
   on Windows 11. macOS aggregate memory remains sampled RSS, and Linux's per-process `RLIMIT_AS` plus aggregate
-  sampling still needs native real-engine proof. The separate `file_read` reader stays unchanged.
+  sampling still needed native real-engine proof at that checkpoint. On December 2, native Linux PDFium
+  and Tesseract extracted a two-page digital/scanned PDF in order under the 512 MiB limit. Workspace
+  upload, original download, text search and reindex passed. The OCR subprocess now limits its own
+  math threads so a high host setting cannot exhaust its address space at startup. This check covers
+  one synthetic document under WSL2. **2026-12-02 representative print check (native Windows 11):**
+  GovInfo's 1872 Yellowstone Act, 17 Stat. 32, Ch. XXIV, printed page 32
+  ([source scan](https://www.govinfo.gov/content/pkg/STATUTE-17/pdf/STATUTE-17-Pg32-2.pdf)),
+  was rasterized at 200 dpi into a one-page image-only PDF with zero extractable text; the original
+  was preserved. The owned WinRT engine returned 4,392 characters in 3.45 s. Against the independent
+  [NPS transcription](https://www.nps.gov/yell/learn/management/legal-foundations.htm), four selected
+  section 1 passages had 60/61 exact normalized word matches (one error: `settlernent` for
+  `settlement`; word error rate 1/61 = 1.64%). `Gardiner` and `Madison` were retrieved.
+  On the same image-only input the Linux PDFium/Tesseract worker finished in 2.90 s within
+  its isolation limits. It matched 53 of the same 61 reference words (8 word errors, 13.11%).
+  Exact-word lookup found `Madison`. The output joined the possessive as `Gardiners`.
+  This measures four passages on one printed page. On a second archival sample, native Windows
+  WinRT OCR scored 91.4% word error on a 500 × 776 scan and 20.4% on a 2,046 × 3,150 copy
+  against all 186 body words on the first typewritten page of Executive Order 9066.
+  The Linux PDFium/Tesseract worker read the same two image-only PDFs and used the Windows trial's scorer.
+  It made 186/186 word errors at 500 × 776 (0.92 s) and 6/186 at 2,046 × 3,150 (2.41 s).
+  [Scan sources, method and errors](docs/benchmarks/2026-12-02-workshop-comparison.md#typewritten-archival-ocr).
+  The local December 3 candidate keeps each indexed passage on its physical page. Windows WinRT and Linux PDFium/Tesseract matched all 51 reference words on the same image-only PDF, including the reading order of two short columns. Reindexing the original corrected the page for a new answer, and Chrome reopened its saved citation on page 2. Earlier saved citations retain the page recorded at the time. [Page citation trial](docs/benchmarks/2026-12-02-workshop-comparison.md#pdf-page-citations-after-reindex).
+  On a synthetic Romanian invoice at 300 and 110 dpi, reindexing with the Windows WinRT row-order
+  fix restored all three quantity, unit-price and line-total associations at each resolution.
+  The English-only Windows host still misread product names and some identifiers. Linux Tesseract
+  kept the numeric rows in both languages and read all three product names with Romanian data.
+  [Invoice trial](docs/benchmarks/2026-12-02-workshop-comparison.md#romanian-invoice-scans). A second [ten-scan trial](docs/benchmarks/2026-12-02-workshop-comparison.md#compact-and-grouped-order-tables) verified reindexing, page search, department isolation and original downloads on Windows and Linux.
+  At 300 dpi, both engines kept all 30 product and amount associations. At 110 dpi Windows kept 16 and Linux kept 22. Check decimals and blank fields against the page. Wrapped descriptions, other layouts and native macOS remain open.
+  A [Romanian field trial](docs/benchmarks/2026-12-02-workshop-comparison.md#romanian-invoice-fields-and-empty-cells) exposed lost decimal separators, an omitted product name and amounts separated from their rows. The [Linux follow-up](docs/benchmarks/2026-12-02-workshop-comparison.md#recovering-invoice-rows-with-a-final-total) restored all four numeric rows and two blank cells at both resolutions with English and Romanian data. Reindexing preserved the page citation, department boundary and original bytes. Verify figures against the source.
+  The [Windows follow-up](docs/benchmarks/2026-12-02-workshop-comparison.md#windows-invoice-verification-at-different-render-sizes) recovered 4/4 numeric rows on both invoice scans. The five low-resolution orders improved from 16 to 27 correct rows out of 30. Six additional receipts kept the printed totals even on three deliberately inconsistent pages. All eight Windows reindex trials passed. Some codes and prices were still missing or wrong. The [wrapped order trial](docs/benchmarks/2026-12-02-workshop-comparison.md#orders-with-wrapped-descriptions) kept four descriptions with their quantities and prices in each run. Windows still misread codes and one low-resolution amount. The [discount and return trial](docs/benchmarks/2026-12-02-workshop-comparison.md#discounts-and-returns-on-two-pages) recovered 32/32 exact rows on Linux. Windows initially matched 19/32 and reached 20/32 on the later retest. All four PDFs retained page search, isolation and original downloads on both platforms. Verify amounts against the original. Broader layouts and native macOS remain open.
 - [x] ✅ **NWS-11 — a killable extraction subprocess.** PR #1296: opt-in
   `NERVA_WORKSPACE_KILLABLE_EXTRACTION=1` (default off) runs PDF/DOCX in at most two killable children;
   the existing 60 s bound includes queue/startup time, and timeout/cancellation kills and reaps the child.
@@ -2752,7 +2811,7 @@
   2026-11-25** ([finish line](docs/decisions/2026-11-25-nerva-finish-line.md)): the goal is no longer
   all 697 rows equivalent. The ledger is a reference; a row is worked only when one of the nine
   finish-line items needs it, 233 partial rows in twelve areas are frozen as they are, and this row
-  closes when every finish-line item has its acceptance test. **Checkpoint 2026-11-27**
+  closes when every finish-line item has its acceptance test. **December 4 clarification.** The [status table](docs/FINISH_LINE_STATUS.md) records the supported Item 8 paths separately from the optional open-app check. WP-03 still includes a hands-on edit. Item 1 needs separate consent for its history turn. Keep the older ledger frozen. **Checkpoint 2026-11-27**
   ([status](docs/FINISH_LINE_STATUS.md)): items 2, 3, 4, 5, 6 and 7 pass end to end on Windows
   (including all 18 governed standard-Chrome runtime tests), item 9 integrates the Ledger/Workspace
   and Windows repairs onto `main`, and items 1 and 8 pass their synthetic/protocol/Blender suites while
@@ -6008,10 +6067,10 @@ absorbed them, not as independently shipped work.
   `/api/workflows` paths already had callers, and the legacy `workflows.js` counts as one), which is why
   this finding survived at all. **PNB-026 closed (2026-11-27):** `frontend/src/test/workflow-builder-panel.test.tsx`
   now explicitly exercises the blank/whitespace description guard (`PNB-026`) alongside `docs/test-manual/05-console-panels-b.md:120`.
-- [ ] 🟡 **DRA-29 — Multimodal HUD callers delivered; owner-host proof remains open.**
+- [x] ✅ **DRA-29 — Multimodal HUD callers and local image generation verified on the owner host.**
   SINGLE_PAGE_HUD_BRIEF. VLM input and governed local image output now have actual client
   callers. The following VLM delivery and 2026-09-09 image update describe their limits.
-  **Partially shipped 02970c4 — the row stays OPEN.** The `/api/vlm/describe` half is wired: a new
+  **Initial delivery, 02970c4.** The `/api/vlm/describe` half is wired: a new
   `VlmDescribePanel` in the Admin cluster reads `/api/vlm/status` for config truth, takes `image/*` files
   through `FileReader` into `data:` URIs (never paths — `encode_image_block` rejects those by design),
   enforces the backend's own bounds client-side (8 images, ~4 MB each, 4000-character prompt) and reports
@@ -6033,8 +6092,13 @@ absorbed them, not as independently shipped work.
   loopback `GET /api/vlm/status` (`200`, `local: true`), `POST /api/vlm/describe` (`200` in `7.79 s`, accurately reading `"NERVA RTX 5090 OK"`
   and green border via resident `andrei-twin:latest` 27.3B + 460.7M CLIP projector on `http://127.0.0.1:11434/v1`), and
   `POST /api/screen/reflex` (`200` in `4.39 s` on loopback; `503` refusal on non-loopback `192.168.1.50`) all passed on the owner host,
-  while `GET /api/media` (`200`) honestly reports `local_image.configured: false` (`reason: "disabled"`). The row stays open solely for
-  live ComfyUI image generation proof; ComfyUI is not installed on this host and no live image generation is claimed.
+  while `GET /api/media` (`200`) reported `local_image.configured: false` (`reason: "disabled"`) at that checkpoint.
+  **2026-12-03, local image acceptance.** An isolated Windows hub submitted a synthetic image
+  proposal, received approval through the Decision Inbox API, and ran its worker against real
+  loopback ComfyUI on the same host. SSD-1B produced a 256 × 256 PNG in 29.74 s of CPU execution.
+  The anonymous artifact request returned 401. The authenticated download matched the saved
+  PNG byte-for-byte, and the packaged HUD rendered it at its native dimensions. The owner's
+  daily profile was outside the trial. [Run and limits](docs/benchmarks/2026-12-02-workshop-comparison.md#local-image-generation-and-review)
 - [x] ✅ **DRA-30 — Issue #242 (CI/F-10): the SEC-4 required-checks posture contradicts itself across four
   in-repo files after the owner applied the settings on 2026-08-28.** Issue #242's second half asks to
   "Update OWNER_TASKS.md, BACKLOG.md, and workflow comments so they agree", to document required-check names
@@ -6354,10 +6418,16 @@ absorbed them, not as independently shipped work.
   from the shipped importer allowlist `agents/core/skills/hermes_pin_v1.json` (82 → 78 skills; E8.1a pin tests adjusted)
   so the importer cannot fetch them; a STATIC-only fresh review (OSV/CVE re-query, transitive-licence
   closure, SBOM/provenance, platform review) is commissioned against the exact pinned artifact
-  (v2026.8.3 / `3c27eb6` / OCI `sha256:1678…2c9e`) with inspection-only access — outcome **pending**;
-  permission to pull-for-execution, install or execute Hermes stays **WITHHELD**, so the head-to-head
+  (v2026.8.3 / `3c27eb6` / OCI `sha256:1678…2c9e`) with inspection-only access. See the December review below.
+  Permission to pull-for-execution, install or execute Hermes stays **WITHHELD**, so the head-to-head
   still cannot be scheduled. Decision doc:
   `docs/decisions/2026-09-01-hermes-evaluation-scope-and-anthropic-skill-terms.md`.
+  **2026-12-03 technical review: HOLD.** All 249 PyPI pairs in the exact older lock were
+  queried. OSV returned matches on 21 pairs (129 advisory groups). The OCI index lists two
+  platform manifests and two provenance manifests; complete SBOM, provenance authentication
+  and transitive licence coverage are unverified. Execution remains withheld.
+  [Pin, method and scope](docs/research/2026-12-02-hermes-capability-refresh.md#static-review-of-the-older-e81c-adapter-pin).
+  The [Python inventory](docs/research/2026-12-03-hermes-python-inventory.md) matches 2,044 locked hashes to PyPI metadata. Ten pairs lack licence declarations in the inspected fields and one has conflicting claims. The installed image remains unverified.
 - [x] ✅ **DRA-46 — NERVA_VISION.md still claims the execution-target layer 'never executes — no transport
   exists', contradicting its own #980 changelog entry.** The 2026-08-09 honesty-debt research doc's claim 4
   ('environments/ is a policy plane that never executes; no SSH transport exists') was closed on the
@@ -6666,17 +6736,14 @@ exactly what landed and what did not.
   (3) the fixture is proposed exactly as the preflight's isolation list (digest-bound image, non-root
   10000:10000, read-only rootfs, disposable tmpfs `HERMES_HOME`, entrypoint override bypassing `/init`
   and stage2, deny-by-default egress, parent-owned cancellation).
-- [ ] 🟡 **DRA-59 — Nerva B7 — task-persisted Ultron mediation evidence (issue #818): resolve the six
-  architecture decisions, then build.** Issue #818 is state=open. But the critic's framing ('DISCOVERY · NO
-  BRANCH · implementation must not start until six decisions are resolved') is materially stale — that text
-  is the issue body, overtaken by its own comment stream. *Remaining: Not 'resolve six decisions then
-  build'. Code is landed and default-off. What remains: (1) a Nerva Program Owner retain/exception-vs-revert
-  decision on the #918 corrective merge (explicitly the 'exclusive next package', branch none); (2) the two
-  authority invariants left unresolved by the final-round #912 R3 BLOCK — restated by the owner 2026-09-01:
-  (a) degraded global mediation-head state must fail closed before any apparently-direct execution path is
-  trusted, and (b) the private execution permit must bind and revalidate the complete immutable persisted
-  task tuple before handler dispatch — both closed by corrective PR #918 at source `6eed5a7` per the R3 PASS
-  attestation (PR #918 comment 5313004564).*
+  The December 3 static review recorded a technical HOLD at DRA-45. The current host now has
+  Docker, but the adapter still needs the required review PASS and execution authority.
+- [ ] 🟡 **DRA-59 — Nerva B7 — task-persisted Ultron mediation evidence (issue #818).**
+  The owner retained #918 under a default-off exception on September 1. Program acceptance of B7
+  and operational acceptance remain open. See DRA-60 for the separate repository decision on #906.
+  The review of `6eed5a7` (PR #918 comment 5313004564) closed two implementation issues from #912.
+  Degraded global mediation state must block execution, and the worker must revalidate the complete
+  persisted task against its private execution permit before dispatch.
   **Partially shipped 02970c4 — the row stays OPEN.** The durable-evidence half landed: new
   `agents/core/autonomy/mediation_head_store.py` with `FileMediationHeadStore` (default
   `<data root>/security/task_mediation_head.json`, resolved in `__init__` rather than at import so
@@ -6702,7 +6769,7 @@ exactly what landed and what did not.
   **Owner decision 2026-09-01:** #918 (merge `b5e52c6`, reviewed source `6eed5a7`) is **RETAINED** on
   `main` under a bounded default-off exception — no revert, no successor PR; #757/#778/#818 reconciled to
   it; B7 stays not program-accepted and E5/E8 stay blocked until #906 is provisioned or re-scoped by a
-  separate owner decision. The two authority invariants are restated in the *Remaining* clause above
+  separate owner decision. The opening paragraph records both authority requirements
   (closed by #918 / R3 PASS comment 5313004564). **Remaining:** the enforce-mode classifier defect above,
   and native diagnostics/raw evidence inspection. The aggregate route and owner HUD status are now
   implemented locally below. Enabling or accepting the mode operationally is not established by
@@ -6745,6 +6812,9 @@ exactly what landed and what did not.
   `tests/test_action_auth_matrix.py`, `tests/test_h27_capability_verification.py`). Unknown kinds
   continue to fail closed; raw unmediated scheduled enqueue and owner operational acceptance remain
   separate.
+
+  In a December 3 local trial, scheduled `summarize` and `review` tasks received distinct signed receipts, waited for separate approvals and each ran once across process restarts. The kernel decisions and handlers were synthetic. [Scheduled-task trial](docs/benchmarks/2026-12-02-workshop-comparison.md#scheduled-summaries-and-reviews-in-enforce-mode).
+  Scheduled prompt changes and bench promotions now enter governed review in enforce mode. The desktop inbox also shows earlier pending learning proposals. Each acceptance records a local review, skips the model judge and leaves version creation or activation to a separate owner action. The registry now also covers intake for `email_send`, `message`, `channel_send` and `skill_install` alongside the original 18. Intake alone cannot establish delivery or installation. B7 still needs program and operational acceptance. [Learning proposal trial](docs/benchmarks/2026-12-02-workshop-comparison.md#reviewing-scheduled-learning-proposals).
 
 - [ ] 🟡 **DRA-60 — Independent-integrator acceptance enforcement in repository controls (issues #906 and
   #846 steps 3-4).** #906 is state=open, assigned to andrei649; #846 is state=open (last updated
@@ -7214,12 +7284,12 @@ was never made responsive. Two facts frame the decision:
   HUD/mobile token entry, what stays closed, and `token_store` rotation. `scripts/doctor.py`'s
   `bind_is_loopback` row reports the posture before boot. *(The topology decision in the sibling row
   below is unchanged — this ticks the "documented nowhere" half only.)*
-- [ ] 🟡 **`mobile/` already assumes this topology** — a React Native app whose client takes a
-  configured `baseUrl` (`mobile/src/api/client.ts`). If the app is the phone story, the web HUD is a
-  desktop surface and `mobile-chrome` should come **out** of the matrix rather than stay permanently
-  red. If the web HUD is also meant to work on phones, the fix is a real stacked-layout breakpoint
-  (single column, chat pane full-height, rails collapsed/drawered) — not a pointer-events tweak.
-  Remaining: owner call — keep `mobile-chrome` out of the matrix (RN app is the phone story) or build the stacked-layout breakpoint.
+- [ ] **Decide which phone clients to support.** The native app uses a configured base URL
+  and remains frozen. The web HUD stays in the browser test matrix pending the product decision.
+  The [phone trial](docs/benchmarks/2026-12-02-workshop-comparison.md#phone-browser-pointer-and-touch-checks) passed the three
+  historical pointer cases and checked touch interactions down to 320 CSS pixels.
+  [Phone access](docs/PHONE_ACCESS.md) describes second-device setup. Physical phone use
+  and a supported-client commitment remain separate from emulation.
 
 - [x] ✅ **The chat input bar was unreachable at ≤1100px — fixed 2026-09-04.** Not the phone
   question: 1100px, 1000px, 900px and 800px are ordinary laptop and split-screen widths the product
@@ -7988,12 +8058,7 @@ dispatch, this fix's effect is unobservable until the next 03:15 UTC nightly:
       session. PR #1019's `.convo` `tabIndex` fix clears the same rule in any transcript state, but
       **it is not in this branch and was not in these runs** — the green here comes from the
       service-worker side effect alone. Once both land, the a11y half is closed from either end.
-- [ ] 🟡 **What is NOT claimed: the mechanism.** "Playwright's interception is Chromium-only for
-      service-worker-mediated requests" is the obvious explanation and it does not survive its own
-      data — firefox is also non-Chromium and passes **24 of 24**, and this worker never mediates the
-      request anyway (`sw-v2.js` returns early on `req.method !== 'GET'`; the chat stream is a POST).
-      The worker is causally involved **on WebKit specifically**, by a path not established here.
-  Remaining: root-cause the WebKit-only service-worker path; nothing else is claimed or open.
+- [x] **Identify why the WebKit chat mock missed a POST.** Replayed the shipped HUD with the September lockfile on Ubuntu. A worker-controlled page attaches its registration ID to the request. WebKit's inspector skips interception for that ID, so the early-returning worker lets the POST reach the origin. Removing the fetch listener gave the same result. All four uncontrolled WebKit trials invoked the mock and all seven controlled trials reached the origin. Firefox and Chromium invoked the mock in the same fixture. A Windows replay also isolated the transition after unregistering and reloading. [Trials and pinned engine source](docs/benchmarks/2026-12-02-workshop-comparison.md#webkit-chat-routing).
 - [x] ✅ **The cost, stated rather than hand-waved — and now recovered (2026-09-07).** The lane no
       longer registers the worker. That cost **no assertion** at the time: there were zero PWA
       assertions in `frontend/e2e/`, and the worker's `fetch` handler served no request in any spec,
@@ -8011,9 +8076,9 @@ dispatch, this fix's effect is unobservable until the next 03:15 UTC nightly:
       **omission**, and an omission is invisible in review. Red-proved by adding one `respondWith`
       branch too high in the served worker: the suite came back with `/api/payments`,
       `/api/kg/entities` and the rest in the diff, exactly the leak `forget` could never reach.
-- [ ] 🟡 **Remaining: 3 mobile-chrome pointer cases** — the open owner call above. Measured at
-      `n=3`: **9 failures, down from 22**, and all nine are that one decision.
-  Remaining: the 3 mobile-chrome pointer cases = the owner call at L6410.
+- [x] **Three mobile Chrome pointer cases passed locally on December 3.** Send, stop and voice passed
+  three times each in the [packaged browser run](docs/benchmarks/2026-12-02-workshop-comparison.md#phone-browser-pointer-and-touch-checks).
+  The supported phone clients remain a separate decision under The phone surface.
 - [x] ✅ **`npx tsc --noEmit` does not cover `frontend/e2e`** (`tsconfig.json` has `include: ["src"]`).
       Found the hard way: a block comment containing `*` + `/` closed itself early, tsc passed clean,
       and only Playwright's loader rejected the file. Adding `e2e` to `include` needs `@types/node`
@@ -8113,7 +8178,7 @@ local 132/136 ⇒ exactly one unexcused case) but **not named**.
       #1017 comment records what was ruled out. And it is a *diagnosis* improvement: today all three
       offline siblings pass, so the `live` guard is protecting against a future regression rather than
       catching a present one.
-  Remaining: identify the flake's cause (#1017 lists what was ruled out); nothing is broken today.
+  The first attempt of CI run 33917767914 recorded 131 of 136 capabilities passing. Its log omitted the name of the unexpected failure, and the job retained neither its temporary result file nor JUnit output. The same commit passed on the second attempt. The cause remains open.
 
 **Consent copy failed AA contrast, and the a11y gate could not see it (2026-09-04).** An axe
 sweep forcing `color-contrast` over the ten mode hotkeys found **8 failing elements** (six

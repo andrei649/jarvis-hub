@@ -82,13 +82,13 @@ export async function apiPostBlenderPreview(file: File, signal: AbortSignal): Pr
 
 let _prompted = false;
 
-type ReadOptions = { admin?: boolean; cache?: RequestCache; redirect?: RequestRedirect; timeoutMs?: number };
+type ReadOptions = { admin?: boolean; cache?: RequestCache; redirect?: RequestRedirect; timeoutMs?: number; headers?: Record<string, string> };
 
 async function request(
   method: string,
   path: string,
   body?: unknown,
-  opts: ReadOptions & { signal?: AbortSignal; headers?: Record<string, string>; _retried?: boolean } = {},
+  opts: ReadOptions & { signal?: AbortSignal; _retried?: boolean } = {},
 ): Promise<Response> {
   // Awaited only when needed: on loopback the fetch still starts synchronously.
   if (needsOwnerSession(method)) await loadOwnerSession();
@@ -246,7 +246,7 @@ export async function apiExportOffice(body: { format: 'docx'; text: string } | {
 
 /** Send the reviewed source to this hub once and receive an edited copy. */
 export async function apiEditOffice(body: { kind: 'docx' | 'xlsx' | 'pptx'; source_base64: string; target: string;
-  replacement: string; sheet?: string }, signal: AbortSignal): Promise<Blob> {
+  replacement: string; sheet?: string; formula_mode?: boolean }, signal: AbortSignal): Promise<Blob> {
   if (body.source_base64.length > Math.ceil(8 * 1024 * 1024 / 3) * 4 || !body.source_base64
     || body.replacement.length > 8192 || !body.target ||
     (body.kind === 'docx' ? body.target.length > 2048 || body.sheet !== undefined
@@ -261,7 +261,11 @@ export async function apiEditOffice(body: { kind: 'docx' | 'xlsx' | 'pptx'; sour
       ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
       : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   const res = await apiFetchOnce('/api/canvas/office-edit', { method: 'POST', body, signal, accept: expected });
-  if (!res.ok) throw Object.assign(new Error('Office edit refused'), { status: res.status });
+  if (!res.ok) {
+    let refusal: unknown;
+    try { refusal = await res.json(); } catch { /* malformed refusal */ }
+    throw Object.assign(new Error('Office edit refused'), { status: res.status, body: refusal });
+  }
   if (res.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase() !== expected)
     throw new Error('unexpected Office edit response');
   const limit = 16 * 1024 * 1024;

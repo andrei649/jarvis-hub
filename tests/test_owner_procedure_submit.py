@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import secrets
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from agents.core.skills.approval import SkillApprovalStore
 from agents.core.skills.loader import SkillLoader
 from agents.core.skills.usage import WRITE_REVIEWED_REPLY, SkillUsageStore
 
-TOKEN = "procedure-test-admin"
+TOKEN = secrets.token_hex(16)
 BODY = {"agent": "pepper", "description": "Triage the service log",
         "steps": ["Read the latest errors", "Record the affected service"],
         "request_id": "a" * 32}
@@ -42,6 +43,22 @@ def ready(tmp_path, monkeypatch):
 def post(client, body=BODY, authorized=True):
     return client.post("/api/skills/procedures", json=body,
                        headers={"X-Admin-Token": TOKEN} if authorized else {})
+
+
+def test_safe_mode_defers_review_until_normal_discovery(ready, monkeypatch):
+    client, orch, root = ready
+    monkeypatch.setenv("JARVIS_SAFE_MODE", "1")
+    saved = post(client)
+    assert saved.status_code == 202 and saved.json()["review_deferred"] is True
+    assert post(client).json() == saved.json()
+    assert not orch.skills.skills
+
+    monkeypatch.setenv("JARVIS_SAFE_MODE", "0")
+    orch.skills.discover()
+    name = saved.json()["skill"]
+    assert orch.skills.pending_skill_fingerprint(name)
+    assert post(client).json()["review_deferred"] is False
+    assert len(list((root / "skills").glob("procedure_*"))) == 1
 
 
 def test_submit_retry_restart_and_changed_body(ready):

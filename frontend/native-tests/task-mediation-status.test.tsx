@@ -108,11 +108,13 @@ it.each(['off', 'hold', 'enforce'] as const)('shows %s mode apart from valid evi
 });
 
 it('clears counts during refresh, then shows invalid evidence with no counts', async () => {
-  const next = deferred(); let reads = 0;
-  global.fetch = vi.fn(() => ++reads === 1 ? Promise.resolve(response(valid())) : next.promise) as any;
   mountCard();
   await waitFor(() => expect(screen.getByText('Authorized enqueue events: 2')).toBeTruthy());
+  const next = deferred();
+  global.fetch = vi.fn((url: string) => String(url).endsWith('/autonomy/mediation')
+    ? next.promise : Promise.resolve(response({}, 503))) as any;
   fireEvent.click(screen.getByText('Refresh'));
+  expect(mediationCalls()).toHaveLength(1);
   expect(screen.queryByText(/Authorized enqueue events:/)).toBeNull();
   expect(screen.getByText(/Loading task mediation status/)).toBeTruthy();
   await act(async () => next.resolve(response({ mode: 'hold', valid: false, stats: null })));

@@ -26,7 +26,7 @@ vi.mock('../modes3', () => ({ CommsMode: () => null, AdminMode: () => null }));
 vi.mock('../panels/jobs', () => ({ JobsWorkspace: () => <div>Jobs route loaded<input aria-label="Jobs draft" /></div> }));
 vi.mock('../gap', () => ({
   ConsolePanel: ({ panelId }: { panelId: string }) => <div>Console route {panelId}</div>,
-  FirstRunGate: () => null,
+  FirstRunGate: () => <div>Assistant setup dialog</div>,
   ProjectsMode: ({ demo, lang }: { demo: boolean; lang: string }) =>
     <div data-testid="projects-route" data-demo={String(demo)} data-lang={lang}>Projects route loaded</div>,
 }));
@@ -43,6 +43,19 @@ beforeEach(() => {
   global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
 });
 afterEach(() => { resetPolling(); });
+
+it.each(['/v2/workshop', '/v2/cockpit', '/v2/chat'])('keeps setup available without covering Home or Workshop at %s', async path => {
+  history.replaceState(null, '', path);
+  global.fetch = vi.fn(async url => new Response(JSON.stringify(String(url).includes('/onboarding/command-center')
+    ? { model: { ready: true }, wizard: { complete: false } } : {})));
+  render(<App />);
+  if (path !== '/v2/chat') {
+    const setup = await screen.findByRole('button', { name: 'Open assistant setup' });
+    expect(screen.queryByText('Assistant setup dialog')).toBeNull();
+    fireEvent.click(setup);
+  }
+  await screen.findByText('Assistant setup dialog');
+});
 
 const frame = (part: string) => document.querySelector(`[data-frame="${part}"]`) as HTMLElement | null;
 const sheet = () => screen.queryByRole('dialog', { name: 'Search or run a command' }) as HTMLElement | null;

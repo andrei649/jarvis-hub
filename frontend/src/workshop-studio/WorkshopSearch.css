@@ -1,0 +1,7 @@
+.n-ws-search { margin: 18px 0; padding: 16px; border: 1px solid var(--n-border, #777); border-radius: 10px; }
+.n-ws-search form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.n-ws-search form label { display: grid; flex: 1 1 240px; gap: 5px; }
+.n-ws-search ol { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 8px; padding-left: 22px; }
+.n-ws-search li { padding: 8px; overflow-wrap: anywhere; }
+.n-ws-search li p { margin: 6px 0; }
+.n-ws-search pre { max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

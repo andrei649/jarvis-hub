@@ -57,6 +57,19 @@ function mockFetch(routes) {
 }
 
 describe('JobsPanel', () => {
+  it('shows the scheduled time with its offset and hub zone only on the runnable job', async () => {
+    const next = '2028-02-29T14:34:00+02:00';
+    mockFetch({
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': { jobs: [JOB, PAUSED], scheduler: {
+        alive: true, timezone: 'Europe/Bucharest', next_runs: { [JOB.id]: next, [PAUSED.id]: next },
+      } },
+    });
+    render(<JobsPanel />);
+    const time = await screen.findByText(/Next scheduled.*2028-02-29 14:34.*\+02:00.*Europe\/Bucharest/);
+    expect(time.getAttribute('datetime')).toBe(next);
+  });
+
   it('lists jobs with state and last outcome, and warns when the scheduler is down', async () => {
     mockFetch({
       'GET /api/jobs/blueprints': BLUEPRINTS,
@@ -144,6 +157,35 @@ describe('JobsPanel', () => {
     fireEvent.click(screen.getByTitle('delete'));
     await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url.includes('/api/jobs/abc123abc123'))).toBe(true));
   });
+});
+
+it('expands the recorded summary and failure detail in both job histories without another request', async () => {
+  const summary = 'Synthetic report line. '.repeat(12) + 'Final balance 118.';
+  const error = 'The final delivery failed.';
+  const run = { id: 76, job_id: JOB.id, started_at: 'yesterday', status: 'failed', summary, error };
+  const calls = mockFetch({
+    'GET /api/jobs/abc123abc123/runs': { runs: [run] },
+    'GET /api/jobs/runs': { runs: [run] },
+    'GET /api/jobs/blueprints': BLUEPRINTS,
+    'GET /api/jobs': { jobs: [JOB], scheduler: { alive: true } },
+  });
+  const { container } = render(<JobsPanel />);
+  await screen.findByText('stand-up');
+  for (const button of [screen.getByTitle('attempts'), screen.getByText('recent runs')]) {
+    fireEvent.click(button);
+    const trigger = await screen.findByText(/yesterday.*Synthetic report line/);
+    const details = trigger.closest('details');
+    expect(details).toBeTruthy();
+    expect(details.open).toBe(false);
+    const requestCount = calls.length;
+    fireEvent.click(details.querySelector('summary'));
+    expect(details.open).toBe(true);
+    expect(details.textContent).toContain(summary);
+    expect(details.textContent).toContain(error);
+    expect(calls.length).toBe(requestCount);
+    fireEvent.click(button);
+    expect(container.contains(details)).toBe(false);
+  }
 });
 
 describe('advanced job builder', () => {

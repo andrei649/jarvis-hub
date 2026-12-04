@@ -104,7 +104,7 @@ async def test_complete_streams_token_by_token():
     assert result.latency_ms >= 0
     assert engine.calls == [{"system": "sys", "prompt": SOURCES + "How many days?",
                              "policy": "local_only", "max_tokens": 1200, "temperature": 0.2,
-                             "timeout_seconds": 180.0, "streamed": True}]
+                             "timeout_seconds": 180.0, "streamed": True, "report": False}]
 
 
 async def test_sync_callbacks_and_no_stream():

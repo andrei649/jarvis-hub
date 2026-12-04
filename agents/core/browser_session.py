@@ -123,6 +123,7 @@ class BrowserSession:
     # the step, never the executor or autonomy loop that is running the task (#1321).
     close_cancelled: bool = False
     closed: bool = False
+    paused: bool = field(default=False, kw_only=True)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     refs: dict[str, LiveRef] = field(default_factory=dict)
     frame_epochs: dict[int, int] = field(default_factory=dict)
@@ -136,10 +137,15 @@ class BrowserSession:
     image_refs: set[str] = field(default_factory=set)
     _observed_page: object | None = None
 
-    def current(self) -> bool:
+    def remaining_seconds(self) -> float:
         now = time.monotonic()
-        return (not self.closed and (self.active_task is not None or now - self.last_used < IDLE_SECONDS)
-                and now - self.created < LIFETIME_SECONDS)
+        remaining = self.created + LIFETIME_SECONDS - now
+        if self.active_task is None:
+            remaining = min(remaining, self.last_used + IDLE_SECONDS - now)
+        return 0.0 if self.closed else max(0.0, remaining)
+
+    def current(self) -> bool:
+        return self.remaining_seconds() > 0
 
     def idle(self) -> bool:
         return self.active_worker is None and not self.lock.locked()

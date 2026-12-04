@@ -12,6 +12,324 @@ from types import SimpleNamespace
 import pytest
 
 
+def _invoice_reading(scale=1, *, broken=False, missing=False, total='15,50', shift=0):
+    rows = [
+        ['Code', 'Item', 'Color', 'Qty', 'Price', 'Total'],
+        ['K-4', 'Pens', 'Blue', '2', '2,25', '450' if broken else '4,50'],
+        ['J-5', '' if missing else 'Pads', '', '1', '3,00', '3t00' if broken else '3,00'],
+        ['T-6', 'Tape', '', '2', '4,00', '8,00'],
+        ['', '', '', '', 'Total', '1530' if broken else total],
+    ]
+    lines = [{'text': value, 'x': col * 120 * scale, 'right': (col * 120 + 60) * scale,
+              'y': (index * 42 + shift) * scale, 'h': 16 * scale}
+             for col in range(6) for index, row in enumerate(rows) if (value := row[col])]
+    return {'text': ' '.join(line['text'] for line in lines), 'lines': lines, 'width': 760 * scale}
+
+
+def test_winrt_fills_only_a_twice_read_discount_on_the_same_balanced_row():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    def page(scale, discount='', name='Labels', qty='-2', heading='Discount'):
+        rows = [['Item', 'Qty', 'Price', heading, 'Amount'],
+                ['Paper', '4', '12.50', '0.00', '50.00'],
+                ['Trays', '3', '15.20', '2.60', '43.00'],
+                [name, qty, '3.25', discount, '-6.50'],
+                ['Binder', '', '7.00', '0.00', '-7.00']]
+        lines = [{'text': value, 'x': x*120*scale, 'right': (x*120+60)*scale, 'y': y*42*scale, 'h': 16*scale}
+                 for y, row in enumerate(rows) for x, value in enumerate(row) if value]
+        return json.dumps({'text': ' '.join(c['text'] for c in lines), 'lines': lines, 'width': 620*scale})
+
+    source = page(2)
+    original = _winrt_row_text(source)
+    fixed = _winrt_row_text(source, lambda scale: page(scale, '0.00'))
+    assert '| Labels | -2 | 3.25 | 0.00 | -6.50 |' in fixed
+    assert '| Binder | | 7.00 | 0.00 | -7.00 |' in fixed
+    for change in ({'discount': '1.00'}, {'discount': '0,00'}, {'name': 'Other'},
+                   {'qty': '2'}, {'heading': 'Tax'}):
+        assert _winrt_row_text(source, lambda scale, c=change: page(scale, **({'discount': '0.00'} | c))) == original
+    assert _winrt_row_text(source, lambda scale: page(scale, '0.00' if scale > 1 else '')) == original
+
+
+def test_winrt_replaces_malformed_discount_only_from_matching_printed_rows():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    def page(scale, discount='4100', amount='30,00'):
+        rows = [['Item', 'Qty', 'Price', 'Discount', 'Amount'],
+                ['Paper rolls', '4', '12,50', '0,00', '50,00'],
+                ['Desk trays', '3', '15,20', '2,60', '43,00'],
+                ['Blue folders', '8', '4,25', discount, amount]]
+        lines = [{'text': value, 'x': x * 120 * scale, 'right': (x * 120 + 60) * scale,
+                  'y': y * 42 * scale, 'h': 16 * scale}
+                 for y, row in enumerate(rows) for x, value in enumerate(row)]
+        return json.dumps({'text': ' '.join(c['text'] for c in lines),
+                           'lines': lines, 'width': 620 * scale})
+
+    source = page(2)
+    original = _winrt_row_text(source)
+    assert 'Blue folders 8 4,25 4,00 30,00' in _winrt_row_text(
+        source, lambda scale: page(scale, '4,00'))
+    readings = iter([page(1.125, '4,00'), page(1, '4,10')])
+    assert _winrt_row_text(source, lambda _: next(readings)) == original
+    assert _winrt_row_text(source, lambda scale: page(scale, '4,00', '30,10')) == original
+    assert _winrt_row_text(page(2, '4,10'), lambda scale: page(scale, '4,00')) == _winrt_row_text(page(2, '4,10'))
+
+
+def test_winrt_two_smaller_readings_recover_printed_decimals_and_total():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    text = _winrt_row_text(json.dumps(_invoice_reading(2, broken=True)),
+                           lambda scale: json.dumps(_invoice_reading(scale)))
+    assert '| K-4 | Pens | Blue | 2 | 2,25 | 4,50 |' in text
+    assert '| J-5 | Pads | | 1 | 3,00 | 3,00 |' in text
+    assert text.endswith('Total\n15,50')
+
+
+def test_winrt_retry_can_align_a_missing_quantity_heading_without_inventing_digits():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    original = json.dumps(_invoice_reading(2, broken=True))
+
+    def retry(scale, shift=0):
+        page = _invoice_reading(scale)
+        page['lines'] = [c for c in page['lines'] if c['text'] != 'Qty']
+        for cell in page['lines']:
+            if cell['x'] == 360 * scale:
+                cell['x'] += shift
+                cell['right'] += shift
+        page['text'] = ' '.join(c['text'] for c in page['lines'])
+        return json.dumps(page)
+
+    assert '| 4,50 |' in _winrt_row_text(original, retry)
+    assert _winrt_row_text(original, lambda s: retry(s, 75)) == _winrt_row_text(original)
+
+
+def test_winrt_missing_word_needs_matching_print_in_the_same_cell():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    original = json.dumps(_invoice_reading(2, missing=True))
+    text = _winrt_row_text(original, lambda scale: json.dumps(_invoice_reading(scale)))
+    assert '| J-5 | Pads | | 1 | 3,00 | 3,00 |' in text
+    for change in ({'missing': True}, {'shift': 42}):
+        readings = iter([_invoice_reading(1.125), _invoice_reading(1.375, **change)])
+        assert _winrt_row_text(original, lambda _, it=readings: json.dumps(next(it))) == _winrt_row_text(original)
+
+
+def test_winrt_never_invents_a_decimal_or_total_and_keeps_existing_punctuation():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    original = json.dumps(_invoice_reading(2, broken=True))
+    first = _invoice_reading(1.125, total='16,00')
+    second = _invoice_reading(1, total='16,00')
+    readings = iter([first, second])
+    text = _winrt_row_text(original, lambda _: json.dumps(next(readings)))
+    assert text.endswith('Total\n1530')  # Both retries disagree with the sum. Never synthesize it.
+    assert '| 4,50 |' in text
+    for wrong in ('4.50', '4,51', '-4,50', '450'):
+        readings = iter([json.dumps(_invoice_reading(1.125)), json.dumps(_invoice_reading()).replace('4,50', wrong)])
+        text = _winrt_row_text(original, lambda _, it=readings: next(it))
+        assert '| 450 |' in text
+    printed = original.replace('450', '45,0')
+    assert '| 45,0 |' in _winrt_row_text(printed, lambda s: json.dumps(_invoice_reading(s)))
+
+
+def test_winrt_incomplete_boxes_or_failed_optional_pass_preserve_first_reading():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    reading = _invoice_reading(broken=True)
+    original = json.dumps(reading)
+
+    def expired(_):
+        raise TimeoutError('optional pass ran out of time')
+
+    assert _winrt_row_text(original, expired) == _winrt_row_text(original)
+    reading['text'] = reading['text'].replace('450', '4,50')
+    assert _winrt_row_text(json.dumps(reading), expired) == reading['text']
+
+
+def test_winrt_single_missing_code_keeps_other_columns_aligned():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    page = _invoice_reading()
+    page['lines'] = [c for c in page['lines'] if c['text'] != 'J-5']
+    page['text'] = ' '.join(c['text'] for c in page['lines'])
+    assert '| | Pads | | 1 | 3,00 | 3,00 |' in _winrt_row_text(json.dumps(page))
+    page['lines'] = [c for c in page['lines'] if c['text'] != 'T-6']
+    page['text'] = ' '.join(c['text'] for c in page['lines'])
+    assert _winrt_row_text(json.dumps(page)) == page['text']
+
+
+def test_winrt_retries_only_plausible_invoices_and_rejects_unrelated_totals():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    original = json.dumps(_invoice_reading(2, broken=True))
+    unrelated = original.replace('1530', '901742')
+    assert _winrt_row_text(unrelated, lambda s: json.dumps(_invoice_reading(s))).endswith('901742')
+    non_invoice = original.replace('"2"', '"Blue"').replace('Qty 2 1 2', 'Qty Blue 1 Blue')
+    _winrt_row_text(non_invoice, lambda _: pytest.fail('no quantity column'))
+    page = _invoice_reading(2)
+    page['lines'] = [c for c in page['lines'] if c['x'] != 480]
+    page['text'] = ' '.join(c['text'] for c in page['lines'])
+    complete = json.dumps(page)
+    _winrt_row_text(complete, lambda _: pytest.fail('no missing product or damaged amount'))
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows WinRT launcher')
+def test_winrt_optional_reads_share_one_document_budget(monkeypatch):
+    from agents.core.workspace import extract, win_job_process
+
+    monkeypatch.setattr(win_job_process, 'in_owned_child', lambda: True)
+    now = [0.0]
+    scales = []
+
+    def run(command, *, timeout, **kwargs):
+        scale = float(command[-2])
+        scales.append(scale)
+        if scale != 2:
+            now[0] += min(5, timeout)
+            if timeout < 5:
+                raise extract.subprocess.TimeoutExpired(command, timeout)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(_invoice_reading(scale, broken=scale == 2)))
+
+    monkeypatch.setattr(extract, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(extract.subprocess, 'run', run)
+    read = extract._winrt_ocr_engine()
+    assert '| 4,50 |' in read(b'fixture', 0, 20)
+    assert '| 450 |' in read(b'fixture', 1, 20)
+    assert scales == [2, 1.125, 1.0, 2]
+
+
+def test_wrapped_descriptions_stay_with_their_amounts_only_when_repeated_and_aligned():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    cells = [
+        ("Code", 10, 10), ("A1", 10, 80), ("B2", 10, 200),
+        ("Description", 160, 10), ("Copy paper", 160, 80), ("for daily use", 160, 110),
+        ("Black clips", 160, 200), ("assorted sizes", 160, 230),
+        ("Qty", 430, 10), ("2", 430, 80), ("3", 430, 200),
+        ("Amount", 570, 10), ("5.00", 570, 80), ("7.50", 570, 200),
+        ("End", 10, 310),
+    ]
+
+    def read(**change):
+        lines = [{"text": text, "x": x, "right": x + 8 * len(text), "y": y, "h": 18}
+                 for text, x, y in cells]
+        lines[5].update(change)
+        original = " ".join(c["text"] for c in lines)
+        return original, _winrt_row_text(json.dumps({"text": original, "lines": lines}))
+
+    assert read()[1] == ("Code Description Qty Amount\nA1 Copy paper for daily use 2 5.00\n"
+                         "B2 Black clips assorted sizes 3 7.50\nEnd")
+    for change in ({"right": 450}, {"x": 215}, {"y": 157}, {"text": "11.50"}):
+        original, result = read(**change)
+        assert result == original
+
+    # A lone annotation must not destroy an already readable table.
+    cells.pop(5)
+    assert read()[1] == ("Code Description Qty Amount\nA1 Copy paper 2 5.00\n"
+                         "B2 Black clips 3 7.50\nassorted sizes\nEnd")
+
+
+def test_winrt_aligned_invoice_keeps_each_recognized_cell_in_its_row():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    lines = [
+        ('Invoice', 20, 10),
+        ('SKU', 20, 100), ('A-1', 20, 150), ('B-2', 20, 200), ('C-3', 20, 250),
+        ('Item', 140, 100), ('Alpha', 140, 150), ('Beta', 140, 200), ('Gamma', 140, 250),
+        ('Qty', 320, 100), ('2', 320, 150), ('3', 320, 200), ('4', 320, 250),
+        ('Amount', 410, 100), ('2,35', 410, 150), ('??,??', 410, 200), ('7,40', 410, 250),
+        ('End', 20, 310),
+    ]
+    payload = {'text': ' '.join(text for text, _, _ in lines),
+               'lines': [{'text': text, 'x': x, 'y': y, 'h': 16}
+                         for text, x, y in lines]}
+
+    assert _winrt_row_text(json.dumps(payload)) == (
+        'Invoice\nSKU Item Qty Amount\nA-1 Alpha 2 2,35\n'
+        'B-2 Beta 3 ??,??\nC-3 Gamma 4 7,40\nEnd')
+
+
+def test_winrt_compact_grouped_rows_keep_right_aligned_amounts_and_blank_cells():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    # WinRT reads down columns. The quantity and total align on the right.
+    cells = [
+        ('Item', 10, 56, 0), ('East', 10, 53, 28), ('Paper', 10, 58, 56),
+        ('Pen', 10, 45, 84), ('West', 10, 55, 112), ('Labels', 10, 69, 140),
+        ('End', 10, 44, 190),
+        ('Color', 110, 160, 0), ('Blue', 110, 150, 56), ('Red', 110, 143, 140),
+        ('Quantity', 210, 290, 0), ('12', 270, 290, 56), ('3', 280, 290, 84),
+        ('6', 280, 290, 140),
+        ('Amount', 355, 420, 0), ('28.20', 376, 420, 56), ('59.70', 376, 420, 84),
+        ('25.50', 376, 420, 140),
+    ]
+    lines = [{'text': text, 'x': x, 'right': right, 'y': y, 'h': 17} for text, x, right, y in cells]
+    payload = {'text': ' '.join(line['text'] for line in lines), 'lines': lines}
+    assert _winrt_row_text(json.dumps(payload)) == (
+        '| Item | Color | Quantity | Amount |\nEast\n| Paper | Blue | 12 | 28.20 |\n'
+        '| Pen | | 3 | 59.70 |\nWest\n| Labels | Red | 6 | 25.50 |\nEnd')
+
+
+def test_winrt_uncertain_column_positions_preserve_engine_text():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    lines = [{'text': text, 'x': x, 'right': x + 30, 'y': y * 40, 'h': 16}
+             for x, values in [(10, ['Product', 'Paper', 'Pen']),
+                               (140, ['Quantity', '12', '3']),
+                               (300, ['Total', '28.20', '59.70'])]
+             for y, text in enumerate(values)]
+    payload = {'text': ' '.join(line['text'] for line in lines), 'lines': lines}
+    assert _winrt_row_text(json.dumps(payload)) != payload['text']
+    lines[-1]['right'] = None
+    assert _winrt_row_text(json.dumps(payload)) == payload['text']
+    # A wide OCR box spanning two columns has no unique assignment.
+    lines[-1]['right'] = 330
+    lines[4]['right'] = 330
+    assert _winrt_row_text(json.dumps(payload)) == payload['text']
+
+
+def test_winrt_neighboring_tables_with_different_columns_remain_independent():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    def table(offset, spacing):
+        return [{'text': text, 'x': 10 + col * spacing, 'y': offset + row * 40, 'h': 16}
+                for col, values in enumerate([['Item', 'Pen', 'Pad'], ['Units', '2', '3'],
+                                              ['Cost', '10', '15']])
+                for row, text in enumerate(values)]
+
+    lines = table(0, 100) + [{'text': 'Second order', 'x': 10, 'y': 120, 'h': 16}] + table(160, 180)
+    payload = {'text': ' '.join(line['text'] for line in lines), 'lines': lines}
+    expected = 'Item Units Cost\nPen 2 10\nPad 3 15'
+    assert _winrt_row_text(json.dumps(payload)) == f'{expected}\nSecond order\n{expected}'
+
+
+def test_winrt_two_column_article_keeps_original_reading_order():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    lines = [(f'Left sentence {i}', 20, i * 40) for i in range(5)] + [
+        (f'Right sentence {i}', 300, i * 40) for i in range(5)]
+    original = '\n'.join(text for text, _, _ in lines)
+    payload = {'text': original,
+               'lines': [{'text': text, 'x': x, 'y': y, 'h': 18}
+                         for text, x, y in lines]}
+
+    assert _winrt_row_text(json.dumps(payload)) == original
+
+
+def test_winrt_three_column_prose_and_missing_boxes_keep_original_order():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    lines = [(f'Paragraph {col} part {row}', col * 250, row * 50)
+             for col in range(3) for row in range(3)]
+    original = '\n'.join(text for text, _, _ in lines)
+    payload = {'text': original,
+               'lines': [{'text': text, 'x': x, 'y': y, 'h': 16}
+                         for text, x, y in lines]}
+    assert _winrt_row_text(json.dumps(payload)) == original
+    payload['lines'][0].pop('h')
+    assert _winrt_row_text(json.dumps(payload)) == original
+
+
 def test_win_command_line_is_exact_and_rejects_nul_before_serialization():
     import subprocess
 

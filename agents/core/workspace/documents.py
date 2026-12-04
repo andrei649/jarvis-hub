@@ -27,9 +27,9 @@ upload to any live department, or company-wide). Deleting and re-indexing: the
 uploader, an approver of the document's department, or an admin. Making a department
 document company-wide is the ``document.company_publish`` approval, decided by an admin.
 
-Chunks are about :data:`CHUNK_TARGET` characters, cut at paragraph, line or sentence
-boundaries, and each one repeats up to :data:`CHUNK_OVERLAP` characters of the end of
-the previous one, so a fact split across a boundary is still retrievable in one piece.
+A numbered page starts a new chunk. Within a page or unpaginated document, passages
+split at paragraph, line or sentence boundaries near :data:`CHUNK_TARGET` and repeat
+up to :data:`CHUNK_OVERLAP` characters to keep nearby facts together.
 A Markdown table is split between rows and every part repeats the header row, so a
 retrieved slice of a spreadsheet still says what its columns mean.
 """
@@ -85,10 +85,9 @@ CHUNK_TARGET = 1000
 CHUNK_OVERLAP = 150
 FILE_CHUNK_BYTES = 256 * 1024
 
-_MIN_FILL = 200      # never close a chunk smaller than this, even if the next piece is big
+_MIN_FILL = 200      # minimum fill for a size-based cut within the same page
 _MIN_OVERLAP = 20    # a shorter overlap adds noise, not context
 _MAX_HEADING = 200
-_PREVIEW_CHUNKS = 16
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n+")
 _TABLE_RULE = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+$")
@@ -509,19 +508,22 @@ def preview_text(conn: sqlite3.Connection, document_id: int, *,
                  limit: int = PREVIEW_CHARS) -> str:
     """The first *limit* characters of the document's text, rebuilt from its chunks.
 
-    The overlap each chunk repeats from the previous one is removed again, so the
-    preview reads like the document rather than stuttering at every chunk boundary.
+    The overlap within one page is removed again. Text genuinely repeated across
+    pages stays in the preview.
     """
-    rows = conn.execute("SELECT text FROM chunks WHERE document_id = ? ORDER BY ord LIMIT ?",
-                        (document_id, _PREVIEW_CHUNKS)).fetchall()
     merged = ""
-    for row in rows:
+    previous_page: int | None = None
+    # Short numbered pages can each be one tiny chunk. Read lazily until the
+    # character cap instead of stopping after a fixed number of chunks.
+    for row in conn.execute("SELECT page, text FROM chunks WHERE document_id = ? ORDER BY ord",
+                            (document_id,)):
         text = row["text"]
         if not merged:
             merged = text
         else:
-            repeated = _overlap_length(merged, text)
+            repeated = _overlap_length(merged, text) if row["page"] == previous_page else 0
             merged += text[repeated:] if repeated else "\n\n" + text
+        previous_page = row["page"]
         if len(merged) >= limit:
             break
     return merged[:limit]
@@ -539,7 +541,7 @@ def document_detail(conn: sqlite3.Connection, user: WorkspaceUser, document_id: 
 
 @dataclass(frozen=True)
 class Chunk:
-    """One indexed passage: its position, the page it starts on (PDF) and its text."""
+    """One indexed passage: its position, physical page (when known) and text."""
 
     ord: int
     page: int | None
@@ -633,7 +635,11 @@ def _table_pieces(lines: list[str], page: int | None, target: int,
 
 def _pieces(segments: Sequence[extract.Segment], target: int) -> Iterator[_Piece]:
     heading: str | None = None
+    previous_page: int | None = None
     for segment in segments:
+        if segment.page != previous_page:
+            heading = None
+        previous_page = segment.page
         for raw in _PARAGRAPH_BREAK.split(segment.text):
             paragraph = raw.strip()
             if not paragraph:
@@ -699,7 +705,8 @@ def chunk_segments(segments: Sequence[extract.Segment], *, target: int = CHUNK_T
                    overlap: int = CHUNK_OVERLAP) -> list[Chunk]:
     """Pack the extracted text into chunks of about *target* chars with *overlap*.
 
-    A chunk's ``page`` is the page its first new (non-overlap) text comes from.
+    Each numbered chunk and its overlap belong to one physical page. A chunk from
+    unpaginated content has ``page=None``.
     """
     chunks: list[Chunk] = []
     current: list[_Piece] = []
@@ -707,6 +714,11 @@ def chunk_segments(segments: Sequence[extract.Segment], *, target: int = CHUNK_T
     fresh_page: int | None = None
     has_fresh = False
     for piece in _pieces(segments, target):
+        if has_fresh and piece.page != fresh_page:
+            chunks.append(_make_chunk(len(chunks), current, fresh_page))
+            current = []
+            size = 0
+            has_fresh = False
         added = len(piece.text) + (len(piece.sep) if current else 0)
         if has_fresh and size + added > target and size >= _MIN_FILL:
             chunks.append(_make_chunk(len(chunks), current, fresh_page))

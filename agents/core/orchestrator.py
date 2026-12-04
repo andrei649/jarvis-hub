@@ -149,7 +149,7 @@ def is_failed_turn_reply(agent_id: str | None, response: object) -> bool:
         or is_backend_failure_reply(response)
         or (agent_id and re.match(rf"^\[{re.escape(agent_id)} (error|timeout)\b", str(response)))
         or response in (NO_MODEL_REPLY, TURN_BUSY_REPLY, CONTEXT_REFUSED_REPLY, CONTINUATION_REFUSED_REPLY,
-                        CHAT_AGENT_UNAVAILABLE_REPLY)
+                        CHAT_AGENT_UNAVAILABLE_REPLY, skill_bundles.SkillUnavailable.reply())
     )
 
 
@@ -1308,7 +1308,7 @@ class Orchestrator:
                         return
         # Startup has no outgoing live turn to checkpoint. Persist the new identity
         # before the HUD can advertise it or send it as an explicit first turn.
-        sid = await self.memory.new_session(f"session_{uuid.uuid4().hex}")
+        sid = await self.memory.new_session(f"session_{uuid.uuid4().hex}", startup_placeholder=True)
         self.memory.conversation._save_snapshot(sid)
         snapshot = load_memory_snapshot(sid)
         clock = self.checkpoints.clock_snapshot(sid)
@@ -2189,10 +2189,26 @@ class Orchestrator:
     # Autonomy wiring (inbox→Telegram), the executor build, and the worker
     # loop live in AutonomyCoordinator (CLN-2); see self._autonomy.
 
+    def _learning_proposal_intake(self):
+        queue = getattr(self, "autonomy_queue", None)
+        if queue is None:
+            return None, None
+        if queue.mediation_mode == "off":
+            return queue, None
+        if queue.mediation_mode in {"enforce", "hold"}:
+            enqueue = getattr(getattr(self, "autonomy", None), "govern_enqueue", None)
+            return (queue, enqueue) if callable(enqueue) else (None, None)
+        return None, None
+
     async def _run_learning_loop(self) -> list[dict]:
         """Propose agent promotions into the decision inbox (gated, reversible)."""
         from .learning.scheduler import propose_promotions
-        return propose_promotions(self.learning, self.autonomy_queue, list(self.agents.keys()))
+        queue, enqueue = self._learning_proposal_intake()
+        if queue is None:
+            return []
+        return propose_promotions(
+            self.learning, queue, list(self.agents.keys()), enqueue=enqueue,
+        )
 
     async def _run_prompt_evolution(self) -> list[dict]:
         """Propose prompt optimizations into the decision inbox (gated, DRA-41).
@@ -2201,7 +2217,12 @@ class Orchestrator:
         applies — approval routes the owner to the prompt-VC commit surface.
         """
         from .learning.evolution import propose_prompt_optimizations
-        return await propose_prompt_optimizations(self.learning, self.agents, self.autonomy_queue)
+        queue, enqueue = self._learning_proposal_intake()
+        if queue is None:
+            return []
+        return await propose_prompt_optimizations(
+            self.learning, self.agents, queue, enqueue=enqueue,
+        )
 
 
     async def register_channel(self, channel: ChannelAdapter):
@@ -2798,6 +2819,24 @@ class Orchestrator:
         except Exception:
             return True  # unreadable quick commands: no shadowing
 
+    def _skill_turn_agent(self, channel, agent_override, intent):
+        """Run one explicitly selected skill with one recipient, without fan-out or re-teaching."""
+        load = skill_bundles.current_load()
+        if not load or not load.single:
+            return agent_override
+        agent = agent_override
+        if not agent:
+            # The HUD sends no override for Jarvis. Keep its own procedures with it.
+            skill = self.skills.get_skill(load.skill_name)
+            if channel == "web" and skill and skill.agents == ["jarvis"]:
+                agent = "jarvis"
+            else:
+                candidates = self._route_candidates(intent) if intent.target_agents else ["jarvis"]
+                agent = next(iter(candidates), None)
+        if agent not in self.agents:
+            raise skill_bundles.SkillUnavailable()
+        return agent
+
     async def _begin_skill_load(self, text: str, agent_override: str | None = None):
         """H079: an owner's single skill loads through the shared guarded turn context."""
         if current_principal().admin is not True:
@@ -2954,6 +2993,9 @@ class Orchestrator:
                                                    **({"model_calls": turn["model_calls"]}
                                                       if not unclean and turn.get("role") == "assistant"
                                                       and "model_calls" in turn else {}),
+                                                   **({"reply_usage": turn["reply_usage"]}
+                                                      if not unclean and "model_calls" in turn
+                                                      and "reply_usage" in turn else {}),
                                                    **({"tool_activity": turn["tool_activity"]}
                                                       if not unclean and turn.get("role") == "assistant"
                                                       and "tool_activity" in turn else {}))
@@ -3645,7 +3687,7 @@ class Orchestrator:
                 self._ack_chat_outcomes(reply)
             hook_turn["status"] = "ok"
             return reply
-        except DataHandlingRefused as exc:
+        except (DataHandlingRefused, skill_bundles.SkillUnavailable) as exc:
             record_runtime_stop("generation_refused")
             record_turn_completion("refused")
             hook_turn["status"] = "refused"
@@ -3804,6 +3846,7 @@ class Orchestrator:
         t_classify = int((time.perf_counter() - t_c0) * 1000)
         t_route = 5
 
+        agent_override = self._skill_turn_agent(channel, agent_override, intent)
         t_p0 = time.perf_counter()
         plugin_data = await self._gather_plugin_data(text, intent)
         t_plugin = int((time.perf_counter() - t_p0) * 1000)
@@ -3988,7 +4031,7 @@ class Orchestrator:
                 self._ack_chat_outcomes(reply)
             hook_turn["status"] = "ok"
             return reply
-        except DataHandlingRefused as exc:
+        except (DataHandlingRefused, skill_bundles.SkillUnavailable) as exc:
             record_runtime_stop("generation_refused")
             record_turn_completion("refused")
             hook_turn["status"] = "refused"
@@ -4170,6 +4213,7 @@ class Orchestrator:
         if reply_language:
             intent.context = {**(intent.context or {}), "_reply_language": reply_language}
 
+        agent_override = self._skill_turn_agent(channel, agent_override, intent)
         t_p0 = time.perf_counter()
         plugin_data = await self._gather_plugin_data(text, intent)
         t_plugin = int((time.perf_counter() - t_p0) * 1000)
@@ -4294,7 +4338,7 @@ class Orchestrator:
                     # applies, so the tool loop's deadline follows the reasoning floor
                     # on a stream turn too. This path has no wait_for of its own.
                     wall_seconds, timeout_floor = self._agent_call_timeout(
-                        route_name=route_name, model=model,
+                        route_name=route_name, model=model, backend=backend,
                     )
                     self._last_timeout_floor[agent_id] = {
                         "floor": timeout_floor, "seconds": wall_seconds,
@@ -6197,7 +6241,12 @@ class Orchestrator:
         failed = is_failed_turn_reply(responder_id, synthesized)
         collector = current_turn_usage()
         model_calls = collector.commit_reply(self.session_id) if collector is not None and not failed else None
-        turn_fields = {"model_calls": model_calls} if model_calls and isinstance(self.memory, MemoryManager) else {}
+        turn_fields = {}
+        if model_calls and isinstance(self.memory, MemoryManager) and collector is not None:
+            turn_fields["model_calls"] = model_calls
+            receipt = collector.reply_usage(self.session_id)
+            if receipt is not None:
+                turn_fields["reply_usage"] = receipt
         outcome = current_turn_outcome()
         if outcome is not None and not untrusted and not failed and isinstance(self.memory, MemoryManager):
             activity = outcome.tool_activity_snapshot()
@@ -6313,7 +6362,7 @@ class Orchestrator:
             _active_session.reset(session_token)
 
     def _agent_call_timeout(
-        self, *, route_name: str | None = None, model: str | None = None,
+        self, *, route_name: str | None = None, model: str | None = None, backend=None,
     ) -> tuple[float, str]:
         """The per-agent model-call ceiling in seconds, and which floor chose it.
 
@@ -6321,8 +6370,8 @@ class Orchestrator:
         default 120). Hermes absorption 5c adds a reasoning floor: a thinking model on
         the local deep route spends its first minutes on chain-of-thought, so the flat
         two minutes killed it on exactly the hard questions it was routed there to
-        answer. When the route is the local deep slot, or the model name belongs to a
-        reasoning family, the ceiling is raised to ``agents.reasoning_timeout_seconds``
+        answer. The local deep slot, reasoning model names and aliases identified
+        by the selected Ollama catalog raise the ceiling to ``agents.reasoning_timeout_seconds``
         (default 600) — never below the flat value, so the floor can only lengthen.
 
         Both values stay finite and setting-bounded on purpose: the turn lease behind
@@ -6345,7 +6394,11 @@ class Orchestrator:
             DEFAULT_AGENT_TIMEOUT,
         )
         base = min(max(TIMEOUT_MIN_SECONDS, base), TIMEOUT_MAX_SECONDS)
-        if route_name != REASONING_ROUTE and not is_reasoning_model(model):
+        from .llm.base import OllamaBackend
+
+        native = backend._backend if isinstance(backend, GuardrailsEngine) else backend
+        known_alias = isinstance(native, OllamaBackend) and model in native.reasoning_models
+        if route_name != REASONING_ROUTE and not is_reasoning_model(model) and not known_alias:
             return base, TIMEOUT_FLOOR_FLAT
         reasoning = _finite_seconds(
             self.get_setting("agents.reasoning_timeout_seconds", DEFAULT_REASONING_TIMEOUT),
@@ -6358,8 +6411,8 @@ class Orchestrator:
 
     def _timeout_inputs_for(
         self, agent_id: str, text: str, context: dict | None = None,
-    ) -> tuple[str, str]:
-        """The route and the model the timeout floor is decided on — the ones the agent
+    ) -> tuple[str, str, object | None]:
+        """The route, model and backend the timeout floor uses — the ones the agent
         will actually run on.
 
         ``Agent.process`` routes on the prompt it builds from the enriched turn text
@@ -6375,6 +6428,7 @@ class Orchestrator:
         agent = self.agents.get(agent_id)
         router = getattr(self, "llm_router", None)
         route_name, model = "", ""
+        backend = None
         if agent is not None and callable(getattr(router, "select_backend", None)):
             try:
                 build = getattr(agent, "build_prompt", None)
@@ -6386,7 +6440,7 @@ class Orchestrator:
             except Exception:
                 res = None
             if isinstance(res, tuple) and len(res) == 3:
-                _backend, routed_model, route = res
+                backend, routed_model, route = res
                 route_name = str(route or "")
                 model = str(routed_model or "")
         if not model:
@@ -6394,7 +6448,7 @@ class Orchestrator:
                 model = self._agent_default_model(agent_id, agent) or ""
             except Exception:
                 model = ""
-        return route_name, model
+        return route_name, model, backend
 
     def _compression_summarizer(self):
         """Strict-local LLM summarizer for context compression, or ``None``.
@@ -6933,6 +6987,7 @@ class Orchestrator:
                 current = [turn.to_dict() for turn in (retained[-last_n:] if last_n else retained)]
                 for row in current:
                     row.pop("board_sources", None)
+                    row.pop("workshop_source", None)
                 if current != rows:
                     raise RouteRefused()
                 result.publish()
@@ -7039,7 +7094,7 @@ class Orchestrator:
                               else self._prompt_context(self.agents[agent_id], context))
             if prepared is not None:
                 enriched_text = plan.prompts[agent_id][2]
-                route_name, model = prepared.route, prepared.model
+                route_name, model, timeout_backend = prepared.route, prepared.model, prepared.backend
                 from .memory.second_brain import private_context_active, strict_loopback_backend
 
                 if private_context_active() and not strict_loopback_backend(agent_id, prepared.backend, route_name):
@@ -7056,8 +7111,8 @@ class Orchestrator:
                 # CDX-6 made the ceiling tunable; Hermes absorption 5c decides it per agent
                 # from the route and the model, so a thinking model on the deep slot gets
                 # the reasoning floor while a flat route keeps the flat value.
-                route_name, model = self._timeout_inputs_for(agent_id, enriched_text, prompt_context)
-            seconds, floor = self._agent_call_timeout(route_name=route_name, model=model)
+                route_name, model, timeout_backend = self._timeout_inputs_for(agent_id, enriched_text, prompt_context)
+            seconds, floor = self._agent_call_timeout(route_name=route_name, model=model, backend=timeout_backend)
             self._last_timeout_floor[agent_id] = {"floor": floor, "seconds": seconds}
             # The model the router bound, kept for the cost meter — but only when the
             # router actually answered. `_timeout_inputs_for` substitutes the agent's

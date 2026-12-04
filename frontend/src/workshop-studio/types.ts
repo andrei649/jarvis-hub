@@ -13,9 +13,31 @@ export interface WorkshopContextRef {
   kind: ContextRefKind;
   ref: string;
   label: string;
+  excerpt?: string;
+  source_id?: string;
+  sha256?: string;
+  galaxy_id?: string;
+}
+
+export interface SourceRange {
+  source_id: string;
+  sha256: string;
+  start_line: number;
+  end_line: number;
+  include_first_line?: boolean;
 }
 
 export interface WorkshopVersion {
+  source_receipt?: {
+    instruction: string;
+    prior_versions?: number[];
+    prompt_sha256: string;
+    task_id?: number;
+    base_version: number | null;
+    comment_ids: string[];
+    models: { provider: string; model: string }[];
+    sources: (SourceRange & { ref: string; label: string; quote: string; status: 'current' | 'changed' | 'detached' })[];
+  };
   version: number;
   content: string;
   author: string;
@@ -92,4 +114,18 @@ export interface WorkshopDiff {
   unified: string;
   rows: DiffRow[];
   stats: { added: number; removed: number; unchanged: number };
+}
+
+export type WorkshopSelection =
+  | { kind: 'lines'; start_line: number; end_line: number }
+  | { kind: 'data_row'; index: number }
+  | { kind: 'diagram_node'; node_id: string };
+
+export interface WorkshopProposal {
+  id: string;
+  base_version: number;
+  board_updated_at: number;
+  selection: WorkshopSelection | null;
+  expires_at: number;
+  hunks: { id: string; start_line: number; end_line: number; old_text: string; new_text: string }[];
 }

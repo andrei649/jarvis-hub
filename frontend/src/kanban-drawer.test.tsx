@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { TaskDrawer } from './panels/kanban/drawer';
 import * as api from './panels/kanban/api';
 import type { KanbanTaskDetail } from './panels/kanban/types';
@@ -102,6 +102,86 @@ describe('Kanban task drawer', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Post comment' }));
     await waitFor(() => expect(api.addComment).toHaveBeenCalledWith('alpha', 't_1', 'New note'));
     await waitFor(() => expect(api.fetchTask).toHaveBeenCalledTimes(2));
+  });
+
+  it('shows the blocking reason and sends an explicitly chosen reply with the rendered maximum event ID', async () => {
+    vi.mocked(api.fetchTask).mockResolvedValue({ ...detail,
+      task: { ...detail.task, status: 'blocked' }, events: [
+        { id: 8, kind: 'blocked', payload: { reason: 'Need the owner\'s ship date' }, created_at: 1 },
+        { id: 12, kind: 'commented', payload: { author: 'worker' }, created_at: 2 },
+      ],
+    });
+    vi.mocked(api.addComment).mockResolvedValue({ ok: true, status: 'triage' });
+    render(<TaskDrawer {...props} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Comments' }));
+    expect(screen.getByText(/Need the owner's ship date/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Comment'), { target: { value: 'Ship on Friday.' } });
+    expect(api.addComment).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Reply and resume' }));
+    await waitFor(() => expect(api.addComment).toHaveBeenCalledWith('alpha', 't_1', 'Ship on Friday.', 12));
+    expect(await screen.findByText('Reply recorded. Task is now triage.')).toBeTruthy();
+  });
+
+  it('keeps the answer after 409 and requires refresh and review before another resume attempt', async () => {
+    vi.mocked(api.fetchTask).mockResolvedValue({ ...detail,
+      task: { ...detail.task, status: 'blocked' },
+      events: [{ id: 9, kind: 'blocked', payload: { reason: 'Choose a route' }, created_at: 1 }],
+    });
+    vi.mocked(api.addComment).mockRejectedValue(Object.assign(new Error('stale'), { status: 409 }));
+    render(<TaskDrawer {...props} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Comments' }));
+    fireEvent.change(screen.getByLabelText('Comment'), { target: { value: 'Use the north route.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Reply and resume' }));
+    expect(await screen.findByText(/Task changed or this reply was already handled/)).toBeTruthy();
+    expect((screen.getByLabelText('Comment') as HTMLTextAreaElement).value).toBe('Use the north route.');
+    expect(screen.getByRole('button', { name: 'Reply and resume' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh task' }));
+    await waitFor(() => expect(api.fetchTask).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('button', { name: 'Reply and resume' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Review current wait' }));
+    expect(screen.getByRole('button', { name: 'Reply and resume' }).hasAttribute('disabled')).toBe(false);
+    expect(api.addComment).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retarget a drafted answer when polling observes a newer event', async () => {
+    const first = { ...detail, task: { ...detail.task, status: 'blocked' },
+      events: [{ id: 9, kind: 'blocked', payload: { reason: 'First question' }, created_at: 1 }] };
+    const later = { ...first, events: [...first.events, { id: 10, kind: 'blocked', payload: { reason: 'Different question' }, created_at: 2 }] };
+    vi.mocked(api.fetchTask).mockResolvedValue(first);
+    const intervals = vi.spyOn(window, 'setInterval');
+    render(<TaskDrawer {...props} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Comments' }));
+    fireEvent.change(screen.getByLabelText('Comment'), { target: { value: 'Answer to first question' } });
+    expect(screen.getByRole('button', { name: 'Reply and resume' }).hasAttribute('disabled')).toBe(false);
+    vi.mocked(api.fetchTask).mockResolvedValue(later);
+    const poll = intervals.mock.calls.find(([, delay]) => delay === 30_000)?.[0];
+    intervals.mockRestore();
+    if (!poll) throw new Error('Expected the task refresh interval');
+    await act(async () => { poll(); });
+    expect(await screen.findByText(/Different question/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reply and resume' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Review current wait' }).hasAttribute('disabled')).toBe(true);
+    expect((screen.getByLabelText('Comment') as HTMLTextAreaElement).value).toBe('Answer to first question');
+    expect(api.addComment).not.toHaveBeenCalled();
+  });
+
+  it('disables resume without a complete event context or for answers over 2000 UTF-8 bytes', async () => {
+    const blocked = { ...detail, task: { ...detail.task, status: 'blocked' },
+      events: [{ id: 9, kind: 'blocked', payload: { reason: 'Provide a date' }, created_at: 1 }] };
+    vi.mocked(api.fetchTask).mockResolvedValue({ ...blocked, events: [] });
+    const view = render(<TaskDrawer {...props} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Comments' }));
+    fireEvent.change(screen.getByLabelText('Comment'), { target: { value: 'Friday' } });
+    expect(screen.getByRole('button', { name: 'Reply and resume' }).hasAttribute('disabled')).toBe(true);
+    expect(api.addComment).not.toHaveBeenCalled();
+    view.unmount();
+    vi.mocked(api.fetchTask).mockResolvedValue({ ...blocked, task: { ...blocked.task, id: 't_2' } });
+    render(<TaskDrawer {...props} id="t_2" />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Comments' }));
+    fireEvent.change(screen.getByLabelText('Comment'), { target: { value: 'é'.repeat(1001) } });
+    expect(screen.getByText(/at most 2,000 UTF-8 bytes/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reply and resume' }).hasAttribute('disabled')).toBe(true);
+    expect(api.addComment).not.toHaveBeenCalled();
   });
 
   it('uploads a file and downloads by attachment ID, never stored_path', async () => {

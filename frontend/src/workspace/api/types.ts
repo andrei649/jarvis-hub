@@ -391,7 +391,7 @@ export interface DocumentsResponse { documents: WorkspaceDocument[] }
 
 // ---------------------------------------------------------------- assistant (S3)
 
-export interface Citation {
+export interface DocumentCitation {
   n: number;
   document_id: number;
   title: string;
@@ -404,6 +404,17 @@ export interface Citation {
       in the reader's own scope. */
   can_open?: boolean;
 }
+
+export interface ReportCitation {
+  n: number;
+  report_run_id: number;
+  title: string;
+  excerpt: string;
+  page: null;
+  can_open: boolean;
+}
+
+export type Citation = DocumentCitation | ReportCitation;
 
 export interface ConversationSummary {
   id: number;
@@ -419,6 +430,9 @@ export interface Conversation {
   department_id: number;
   created_at?: EpochSeconds;
   updated_at: EpochSeconds;
+  report_run_id?: number | null;
+  report_run_title?: string | null;
+  report_linked?: boolean;
 }
 
 export type MessageStatus = 'pending' | 'complete' | 'error';
@@ -494,6 +508,7 @@ export interface Report {
 
 export interface ReportRequest {
   department_id: number;
+  origin_conversation_id?: number;
   name: string;
   instructions: string;
   document_ids?: number[];
@@ -526,6 +541,7 @@ export interface ReportRun {
 }
 
 export interface ReportRunDetail extends ReportRun {
+  origin_conversation_id?: number | null;
   content_md: string | null;
   citations: Citation[];
   can_share: boolean;

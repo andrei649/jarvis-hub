@@ -24,6 +24,7 @@ answer keeps only those its text actually cites (:func:`filter_citations`).
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import sqlite3
@@ -32,6 +33,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agents.core.workspace import retrieval
+from agents.core.workspace.errors import WorkspaceError
 
 logger = logging.getLogger("nerva.workspace.assistant")
 
@@ -44,6 +46,8 @@ HISTORY_BUDGET_CHARS = 6000
 HISTORY_MESSAGE_CHARS = 1500
 #: A passage is cut to this many characters in the prompt (chunks are ~1 000).
 PASSAGE_CHARS = 1500
+#: A saved report can span several passages; bound the extra context for a linked chat.
+REPORT_CONTEXT_CHARS = 16000
 #: The excerpt a citation carries for the source drawer.
 EXCERPT_CHARS = 400
 
@@ -190,21 +194,27 @@ def system_prompt(*, locale: str, org_name: str, department_name: str,
     return "\n\n".join(parts)
 
 
-def build_sources_block(passages: Sequence[Any], *, locale: str) -> tuple[str, list[dict]]:
-    """The fenced sources for the prompt, plus the citations numbered the same way.
+def _source_fence(number: int, title: str, body: str) -> str:
+    return f'<source id="{number}" title="{_attribute(title)}">\n{neutralize_fences(body)}\n</source>'
 
-    Each citation is ``{n, document_id, title, chunk_id, page, excerpt}``; ``n`` is the
-    ``id`` of its ``<source>`` fence, starting at 1 in retrieval order.
-    """
+
+def build_sources_block(passages: Sequence[Any], *, locale: str,
+                        report: sqlite3.Row | Mapping[str, Any] | None = None) -> tuple[str, list[dict]]:
+    """Fence and number the linked report, if any, followed by the retrieved documents."""
     texts = _texts(locale)
-    if not passages:
+    if not passages and report is None:
         return texts["no_sources"], []
     blocks = [texts["sources_header"]]
     citations: list[dict] = []
-    for number, passage in enumerate(passages, start=1):
-        body = neutralize_fences(clip(passage.text.strip(), PASSAGE_CHARS))
-        blocks.append(f'<source id="{number}" title="{_attribute(passage.title)}">\n'
-                      f"{body}\n</source>")
+    if report is not None:
+        markdown = report["content_md"]
+        # The report's [n] markers refer to its own sources, visible on the original run.
+        body = _CITATION_MARKERS.sub("", markdown.strip())
+        blocks.append(_source_fence(1, report["title"], clip(body, REPORT_CONTEXT_CHARS)))
+        citations.append({"n": 1, "report_run_id": report["id"], "title": report["title"],
+                          "page": None, "excerpt": excerpt(markdown)})
+    for number, passage in enumerate(passages, start=len(citations) + 1):
+        blocks.append(_source_fence(number, passage.title, clip(passage.text.strip(), PASSAGE_CHARS)))
         citations.append({
             "n": number, "document_id": int(passage.document_id), "title": passage.title,
             "chunk_id": int(passage.chunk_id), "page": passage.page,
@@ -295,21 +305,68 @@ def _history(conn: sqlite3.Connection, conversation_id: int,
     return list(reversed(rows))
 
 
+# A fixed report chat keeps its original source. An ordinary chat may use a
+# run explicitly selected for this turn only. Recheck both paths on citation reads.
+# json_each accepts a single run ID or an array of IDs. Only a missing selection
+# falls back to the conversation's linked run.
+_READABLE_REPORT = (
+    "SELECT rr.id, r.name AS title, rr.content_md FROM report_runs rr "
+    "JOIN reports r ON r.id = rr.report_id JOIN conversations c ON c.id = ? "
+    "WHERE c.department_id = ? "
+    "AND rr.id IN (SELECT value FROM json_each(coalesce(?, c.report_run_id))) "
+    "AND rr.status = 'succeeded' AND ("
+    "(c.report_linked = 1 AND c.report_run_id = rr.id "
+    "AND (r.department_id = c.department_id OR rr.shared_company = 1)) OR "
+    "(c.report_linked = 0 AND r.origin_conversation_id = c.id "
+    "AND r.department_id = c.department_id AND r.owner_id = c.user_id)) "
+)
+
+
+def report_source(conn: sqlite3.Connection, conversation_id: int, department_id: int,
+                  run_id: int | None = None) -> sqlite3.Row | None:
+    """Resolve one source without changing another tab's selected result."""
+    row = conn.execute(
+        _READABLE_REPORT,
+        (conversation_id, department_id, run_id),
+    ).fetchone()
+    return row if row and (row["content_md"] or "").strip() else None
+
+
+def readable_report_ids(conn: sqlite3.Connection, conversation_id: int, department_id: int,
+                        wanted: set[int]) -> set[int]:
+    if not wanted:
+        return set()
+    rows = conn.execute(
+        _READABLE_REPORT,
+        (conversation_id, department_id, json.dumps(sorted(wanted))),
+    )
+    return {int(row["id"]) for row in rows if (row["content_md"] or "").strip()}
+
+
 def plan_answer(conn: sqlite3.Connection, *, conversation_id: int, department_id: int,
-                question: str, user_message_id: int, locale: str) -> AnswerPlan:
+                question: str, user_message_id: int, locale: str,
+                report_run_id: int | None = None) -> AnswerPlan:
     """Read the context of one question and build its prompt.
 
     Retrieval is scoped to the conversation's department plus company-wide
     documents; the caller has already checked the user may chat in that department.
     """
     org = conn.execute("SELECT name FROM org WHERE id = 1").fetchone()
-    department = conn.execute("SELECT name, assistant_instructions FROM departments WHERE id = ?",
-                              (department_id,)).fetchone()
+    department = conn.execute(
+        "SELECT d.name, d.assistant_instructions, c.report_linked FROM departments d "
+        "JOIN conversations c ON c.department_id = d.id WHERE d.id = ? AND c.id = ?",
+        (department_id, conversation_id),
+    ).fetchone()
+    report = None
+    if report_run_id is not None or (department and department["report_linked"]):
+        report = report_source(conn, conversation_id, department_id, report_run_id)
+        if report is None:
+            raise WorkspaceError("source_unavailable", "the linked report is unavailable", 409)
     history = _history(conn, conversation_id, user_message_id)
     previous = next((row["content"] for row in reversed(history) if row["role"] == "user"), "")
     passages = retrieval.search(conn, department_ids=[department_id], include_company=True,
                                 query=retrieval_query(question, previous), k=RETRIEVAL_K)
-    sources_block, citations = build_sources_block(passages, locale=locale)
+    sources_block, citations = build_sources_block(passages, locale=locale, report=report)
     system = system_prompt(
         locale=locale, org_name=org["name"] if org else "",
         department_name=department["name"] if department else "",

@@ -923,6 +923,50 @@
             "minimum": 1,
             "maximum": 100
           },
+          "region": {
+            "additionalProperties": false,
+            "description": "Rectangle in original PNG pixels, bound to the exact bytes reviewed.",
+            "properties": {
+              "x": {
+                "exclusiveMaximum": 1024,
+                "minimum": 0,
+                "title": "X",
+                "type": "integer"
+              },
+              "y": {
+                "exclusiveMaximum": 1024,
+                "minimum": 0,
+                "title": "Y",
+                "type": "integer"
+              },
+              "width": {
+                "maximum": 1024,
+                "minimum": 1,
+                "title": "Width",
+                "type": "integer"
+              },
+              "height": {
+                "maximum": 1024,
+                "minimum": 1,
+                "title": "Height",
+                "type": "integer"
+              },
+              "sha256": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Sha256",
+                "type": "string"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height",
+              "sha256"
+            ],
+            "title": "ImageEditRegion",
+            "type": "object"
+          },
           "references": {
             "type": "array",
             "items": {

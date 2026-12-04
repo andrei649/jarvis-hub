@@ -65,7 +65,33 @@ async def test_complete_stream_reports_once(provider):
     usage = events[0]
     assert usage.input_tokens + usage.cache_read + usage.cache_write == 123
     assert usage.output_tokens == 17
-    assert all('stream_options' not in request and 'usage' not in request for request in sent)
+    assert len(sent) == 1 and 'usage' not in sent[0]
+    assert sent[0].get('stream_options') == ({'include_usage': True} if provider == 'lmstudio' else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error,retry', [('Unknown parameter: stream_options', True),
+                                        ('Invalid model', False)])
+async def test_local_stream_usage_compatibility(error, retry):
+    sent = []
+
+    def handler(req):
+        sent.append(json.loads(req.content))
+        if len(sent) == 1:
+            return httpx.Response(400, json={'error': {'message': error}})
+        return httpx.Response(200, stream=Stream('lmstudio', frames('lmstudio')))
+
+    backend = await backend_for('lmstudio', handler)
+    try:
+        tokens = []
+        await agent_for().generate_response(backend, 'model', 'hello', '', 128, .2,
+                                            on_token=tokens.append)
+        assert len(sent) == 1 + int(retry)
+        if retry:
+            assert sent[0].pop('stream_options') == {'include_usage': True}
+            assert sent[0] == sent[1] and ''.join(tokens) == 'answer'
+    finally:
+        await backend.client.aclose()
 
 
 @pytest.mark.asyncio

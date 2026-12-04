@@ -20,7 +20,8 @@ export type ImageBackend = { id: string; models: string[]; protocol?: 'comfyui' 
 export type ImageCapability = { cloud?: CloudImageCapability; cloudProviders?: CloudImageProvider[]; configured: boolean; backend?: string; edit: boolean; backends?: ImageBackend[]; max_references?: number; upscale?: number[] };
 /** An edit of an artifact this hub already produced: its opaque id, plus how much of
  *  it to keep. There is deliberately no field here for a path, a URL or a filename. */
-export type ImageEdit = { reference?: string; references?: string[]; strength?: number; backend?: string; model?: string; upscale?: number };
+export type ImageRegion = { x: number; y: number; width: number; height: number; sha256: string };
+export type ImageEdit = { reference?: string; references?: string[]; strength?: number; backend?: string; model?: string; upscale?: number; region?: ImageRegion };
 const modelValid = (value: unknown): value is string => typeof value === 'string'
   && /^[A-Za-z0-9][A-Za-z0-9_./:-]{0,172}$/.test(value) && value.trim() === value;
 const deepInfraModelValid = (value: unknown): value is string => typeof value === 'string' && value.length >= 3
@@ -201,11 +202,19 @@ export const editValid = (value: any): value is ImageEdit => {
   if (refs.length ? !positiveInt(value.strength, 100) : value.strength !== undefined) return false;
   if (value.backend !== undefined && !/^[a-z][a-z0-9_-]{0,31}$/.test(value.backend)) return false;
   if (value.model !== undefined && !modelValid(value.model)) return false;
+  if (value.region !== undefined) {
+    const region = value.region;
+    if (!region || typeof region !== 'object' || value.reference === undefined || value.references !== undefined
+      || value.upscale !== undefined || !Number.isSafeInteger(region.x) || region.x < 0
+      || region.x > 4095 || !Number.isSafeInteger(region.y) || region.y < 0 || region.y > 4095
+      || !positiveInt(region.width, 4096) || !positiveInt(region.height, 4096)
+      || !/^[a-f0-9]{64}$/.test(region.sha256)) return false;
+  }
   return value.upscale === undefined || value.upscale === 2;
 };
 const states: ImageState[] = ['awaiting_approval', 'queued', 'generating', 'ready', 'failed', 'rejected', 'deferred', 'refused', 'uncertain'];
 
-async function boundedBody(response: Response, limit: number, signal: AbortSignal): Promise<Uint8Array> {
+async function boundedBody(response: Response, limit: number, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
   signal.throwIfAborted();
   const length = response.headers.get('content-length');
   if (length !== null && (!/^\d+$/.test(length) || Number(length) > limit)) {
@@ -291,7 +300,7 @@ export async function imageStatus(signal?: AbortSignal): Promise<ImageCapability
 export async function proposeImage(prompt: string, edit?: ImageEdit | null, signal?: AbortSignal): Promise<number> {
   if (!prompt.trim() || prompt.length > 4000) fail('refused');
   if (edit && !editValid(edit)) fail('refused');
-  return proposeBody({kind:'image', prompt, cloud:false, ...(edit ? Object.fromEntries(Object.entries(edit).filter(([key,value])=>['reference','references','strength','backend','model','upscale'].includes(key) && value !== undefined)) : {})}, signal);
+  return proposeBody({kind:'image', prompt, cloud:false, ...(edit ? Object.fromEntries(Object.entries(edit).filter(([key,value])=>['reference','references','strength','backend','model','upscale','region'].includes(key) && value !== undefined)) : {})}, signal);
 }
 export async function proposeCloudImage(prompt:string, options:CloudImageOptions, signal?:AbortSignal):Promise<number> {
   if (!prompt.trim() || prompt.length > 4000 || !cloudOptionsValid(options)) fail('refused');
@@ -349,6 +358,26 @@ export async function imageBlob(artifact: ImageArtifact, signal?: AbortSignal): 
     if (response.headers.get('content-type')?.split(';')[0].trim() !== 'image/png') { await response.body?.cancel(); fail(); }
     const bytes = await boundedBody(response, artifact.bytes, signal);
     if (bytes.byteLength !== artifact.bytes || [137, 80, 78, 71, 13, 10, 26, 10].some((byte, index) => bytes[index] !== byte)) fail();
-    return new Blob([bytes as BlobPart], { type: 'image/png' });
+    return new Blob([bytes], { type: 'image/png' });
+  });
+}
+
+/** Load the exact saved source bytes through the owner-authenticated artifact route. */
+export async function referencePng(id: string, signal?: AbortSignal): Promise<{ blob: Blob; width: number; height: number; sha256: string }> {
+  if (!/^[a-f0-9]{32}$/.test(id)) fail('refused');
+  return timed(signal, async signal => {
+    const response = await apiFetchOnce('/api/media/generated/' + id, { admin: true, signal, accept: 'image/png' }); readStatus(response);
+    if (response.headers.get('content-type')?.split(';')[0].trim() !== 'image/png') { await response.body?.cancel(); fail(); }
+    const bytes = await boundedBody(response, 16 * 1024 * 1024, signal);
+    if (bytes.length < 24 || [137,80,78,71,13,10,26,10].some((byte,index) => bytes[index] !== byte)
+      || bytes[8] !== 0 || bytes[9] !== 0 || bytes[10] !== 0 || bytes[11] !== 13
+      || [73,72,68,82].some((byte,index) => bytes[12+index] !== byte)) fail();
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const width = view.getUint32(16), height = view.getUint32(20);
+    if (!positiveInt(width,4096) || !positiveInt(height,4096)) fail();
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    signal.throwIfAborted();
+    const sha256 = Array.from(digest, byte => byte.toString(16).padStart(2,'0')).join('');
+    return {blob:new Blob([bytes],{type:'image/png'}),width,height,sha256};
   });
 }

@@ -50,7 +50,16 @@ def _recent(tasks: List[Task], now, *, hours: int = _WINDOW_HOURS) -> List[Task]
 def _titles(tasks: List[Task], limit: int = 8) -> str:
     if not tasks:
         return "  _(niciuna)_"
-    lines = [f"  • {t.title} `#{t.id}`" for t in tasks[:limit]]
+    lines = []
+    for t in tasks[:limit]:
+        title = t.title
+        result = getattr(t, "result", None)
+        if isinstance(result, dict) and result.get("applied") is False and result.get("status") == "noop":
+            if t.kind == "prompt_optimization":
+                title = "Propunere aprobată, promptul rămâne neschimbat"
+            elif t.kind == "agent_promotion":
+                title = "Promovare aprobată, activarea se face separat"
+        lines.append(f"  • {title} `#{t.id}`")
     if len(tasks) > limit:
         lines.append(f"  • …și încă {len(tasks) - limit}")
     return "\n".join(lines)

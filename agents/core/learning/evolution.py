@@ -8,8 +8,7 @@ it. This module is that seam, and it is deliberately the same shape as
 `learning/scheduler.py` (the promotion twin): capture from data the hub ALREADY
 records, propose into the same decision inbox, never self-apply.
 
-Honesty contract (the reason no executor handler is registered for
-`prompt_optimization`):
+Honesty contract (the executor only acknowledges an accepted proposal):
   * The score is derived from the learning loop's own two signals — `success`
     and `latency`. It is NOT a human rating, and `payload["score_source"]` says
     so verbatim so nobody downstream reads it as one.
@@ -25,6 +24,7 @@ from __future__ import annotations
 
 import logging
 
+from ..autonomy.mediation import canonical_json
 from ..self_evolution import TrajectoryStore, propose_optimization
 
 logger = logging.getLogger("jarvis.learning.evolution")
@@ -66,24 +66,23 @@ def capture_trajectories(learning, agent_id: str, *, last_n: int = 50, cap: int 
 
 
 async def propose_prompt_optimizations(
-    learning, agents, queue, *, min_trajectories: int = 3, k: int = 3, optimizer=None
+    learning, agents, queue, *, min_trajectories: int = 3, k: int = 3, optimizer=None,
+    enqueue=None,
 ) -> list[dict]:
     """Propose one gated prompt optimization per eligible agent.
 
-    Idempotent in the same way as `propose_promotions`: an agent that already has
-    an open (`proposed`) optimization is skipped, so the weekly job cannot flood
-    the inbox with the same suggestion.
+    An agent with an open or accepted-but-unexecuted optimization is skipped, so
+    the weekly job cannot flood the inbox with the same suggestion.
     """
     if learning is None or queue is None or not agents:
         return []
 
-    open_for: set = set()
     try:
-        for t in queue.list(status="proposed"):
-            if getattr(t, "kind", "") == PROMPT_OPTIMIZATION_KIND:
-                open_for.add((t.payload or {}).get("agent"))
+        open_for = {agent_id for agent_id in agents
+                    if queue.has_open_task(PROMPT_OPTIMIZATION_KIND, agent_id)}
     except Exception:
-        logger.debug("could not read open proposals", exc_info=True)
+        logger.warning("could not read open prompt optimizations", exc_info=True)
+        return []
 
     enqueued: list[dict] = []
     for agent_id, agent in list(agents.items()):
@@ -99,33 +98,38 @@ async def propose_prompt_optimizations(
         )
         if not out.get("ok"):
             continue
+        payload = {
+            "agent": agent_id,
+            "proposed_prompt": str(out.get("proposed", "")),
+            "from_trajectories": out.get("from_trajectories"),
+            "avg_score": out.get("avg_score"),
+            "score_source": "learning-loop success+latency (not a human rating)",
+            "rationale": (
+                f"{out.get('from_trajectories')} interacțiuni reușite ale agentului "
+                f"'{agent_id}' au fost folosite ca demo-uri few-shot."
+            ),
+            "expected": (
+                "Promptul propus se comită ca versiune nouă în prompt VC "
+                f"(POST /api/admin/prompts/{agent_id}/commit); nimic nu se aplică automat."
+            ),
+            "requires_approval": True,
+            "reversible": True,
+        }
         try:
-            task_id = queue.enqueue(
+            canonical_json(payload)
+        except ValueError:
+            logger.warning("prompt optimization exceeds the signed queue limit for %r", agent_id)
+            continue
+        try:
+            task_id = (enqueue or queue.enqueue)(
                 agent=agent_id,
                 kind=PROMPT_OPTIMIZATION_KIND,
                 title=f"Optimizează promptul agentului '{agent_id}'",
-                payload={
-                    "agent": agent_id,
-                    "proposed_prompt": str(out.get("proposed", ""))[:4000],
-                    "from_trajectories": out.get("from_trajectories"),
-                    "avg_score": out.get("avg_score"),
-                    "score_source": "learning-loop success+latency (not a human rating)",
-                    "rationale": (
-                        f"{out.get('from_trajectories')} interacțiuni reușite ale agentului "
-                        f"'{agent_id}' au fost folosite ca demo-uri few-shot."
-                    ),
-                    "expected": (
-                        "Promptul propus se comită ca versiune nouă în prompt VC "
-                        f"(POST /api/admin/prompts/{agent_id}/commit); nimic nu se aplică automat."
-                    ),
-                    "requires_approval": True,
-                    "reversible": True,
-                },
+                payload=payload,
                 risk_tier=2,
                 autonomy_level="ask",
                 origin="generated",
-                # The payload carries verbatim conversation text — it belongs in the
-                # digest, not in an interrupt.
+                # The digest contains task metadata only, never the private examples.
                 attention_mode="digest",
             )
         except Exception:

@@ -72,6 +72,48 @@ def _mock_orch_with_stream(tokens: list[str], full: str | None = None) -> MagicM
 # POST /chat — no orchestrator
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+def test_workshop_passage_requires_current_card_and_cloud_choice(monkeypatch, path):
+    from agents.core import workshop_studio
+
+    mock = _mock_orch()
+    monkeypatch.setattr(web, "orch", mock)
+    monkeypatch.setattr(web, "_pin_sourced_destination", lambda req, request: req)
+    card = {"id": "card-a", "title": "Dispatch", "versions": [{"version": 2, "content": "first\r\nChosen line"}]}
+    store = SimpleNamespace(get_board=lambda _: {"cards": [card]})
+    monkeypatch.setattr(workshop_studio, "get_workshop_store", lambda: store)
+    body = {"message": "Explain", "require_full_attachments": True,
+            "attachments": [{"name": "Workshop · Dispatch · v2", "text": "Chosen line"}],
+            "workshop_source": {"board_id": "board-a", "card_id": "card-a", "version": 2}}
+    client = TestClient(web.app)
+    denied = client.post(path, json=body)
+    assert denied.status_code == 403
+    body["allow_workshop_cloud"] = True
+    stale = client.post(path, json={**body, "attachments": [{"name": "wrong", "text": "private draft"}]})
+    assert stale.status_code == 409 and "private draft" not in stale.text
+    card["versions"].append({"version": 3, "content": "Chosen line"})
+    assert client.post(path, json=body).status_code == 409
+    invalid = client.post(path, json={**body, "workshop_source": {"version": "private draft"}})
+    assert invalid.status_code == 422 and "private draft" not in invalid.text
+    assert client.post(path, json={**body, "require_full_attachments": False}).status_code == 422
+    mock.handle_input.assert_not_called()
+    mock.handle_input_stream.assert_not_called()
+
+
+def test_workshop_source_binds_only_reviewed_passage_to_destination(monkeypatch):
+    from agents.core import context_refs, workshop_studio
+
+    card = {"id": "c", "title": "Plan", "versions": [{"version": 1, "content": "private\r\nline 1\r\nline 2"}]}
+    monkeypatch.setattr(workshop_studio, "get_workshop_store", lambda: SimpleNamespace(get_board=lambda _: {"cards": [card]}))
+    req = web.ChatRequest(message="Read", session_id="chat-a", agent="frigga", require_full_attachments=True,
+                          attachments=[{"name": "Workshop · Plan · v1", "text": "line 1\nline 2"}],
+                          workshop_source={"board_id": "b", "card_id": "c", "version": 1})
+    expansion = asyncio.run(web._attach_editor_attachments(req, context_refs.expand(req.message)))
+    assert expansion.history_destination == "chat-a"
+    assert expansion.workshop_source == req.workshop_source.model_dump()
+    assert expansion.attached[0]["text"] == "line 1\nline 2" and "private" not in expansion.block
+
+
 def test_chat_no_orch_returns_not_initialized():
     resp = _NO_ORCH_CLIENT.post("/chat", json={"message": "hello"})
     assert resp.status_code == 200

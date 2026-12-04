@@ -12,6 +12,8 @@ function parseNodeToken(raw: string): { id: string; label: string; shape: 'rect'
   const token = raw.trim();
   const rectMatch = token.match(/^([A-Za-z0-9_-]+)\[([^\]]+)\]$/);
   if (rectMatch) return { id: rectMatch[1], label: rectMatch[2].trim(), shape: 'rect' };
+  const doubleRoundMatch = token.match(/^([A-Za-z0-9_-]+)\(\(([^)]+)\)\)$/);
+  if (doubleRoundMatch) return { id: doubleRoundMatch[1], label: doubleRoundMatch[2].trim(), shape: 'round' };
   const roundMatch = token.match(/^([A-Za-z0-9_-]+)\(([^)]+)\)$/);
   if (roundMatch) return { id: roundMatch[1], label: roundMatch[2].trim(), shape: 'round' };
   const diamondMatch = token.match(/^([A-Za-z0-9_-]+)\{([^}]+)\}$/);
@@ -69,6 +71,8 @@ export function SvgDiagramRenderer({
 }: SvgDiagramRendererProps) {
   const s = pick(WORKSHOP_STRINGS, lang);
   const parsed = useMemo(() => parseFlowchart(source), [source]);
+  const labelCounts = new Map<string, number>();
+  parsed.nodes.forEach((node) => labelCounts.set(node.label, (labelCounts.get(node.label) || 0) + 1));
 
   const layout = useMemo(() => {
     const { nodes, edges, direction } = parsed;
@@ -149,7 +153,7 @@ export function SvgDiagramRenderer({
       <svg
         className="n-ws-diagram__svg"
         viewBox={`0 0 ${layout.width} ${layout.height}`}
-        role="img"
+        role={onSelectNode ? 'group' : 'img'}
         aria-label="Workshop flowchart"
       >
         <defs>
@@ -210,16 +214,26 @@ export function SvgDiagramRenderer({
         {parsed.nodes.map((node) => {
           const box = layout.coords.get(node.id);
           if (!box) return null;
+          const displayLabel = (labelCounts.get(node.label) || 0) > 1 ? `${node.label} (${node.id})` : node.label;
           const isSelected = selectedNodeId === node.id;
           const hasComment = commentedAnchors?.has(node.id);
           const rx = node.shape === 'round' ? 18 : node.shape === 'diamond' ? 8 : 4;
-          const label = node.label.length > 24 ? `${node.label.slice(0, 23)}…` : node.label;
           return (
             <g
               key={node.id}
               className="n-ws-diagram__node"
               data-node-id={node.id}
+              role={onSelectNode ? 'button' : undefined}
+              tabIndex={onSelectNode ? 0 : undefined}
+              aria-label={onSelectNode ? displayLabel : undefined}
+              aria-pressed={onSelectNode ? isSelected : undefined}
               onClick={() => onSelectNode?.(node.id, node.label)}
+              onKeyDown={(event) => {
+                if (onSelectNode && (event.key === 'Enter' || event.key === ' ')) {
+                  event.preventDefault();
+                  onSelectNode(node.id, node.label);
+                }
+              }}
               style={{ cursor: onSelectNode ? 'pointer' : 'default' }}
             >
               <rect
@@ -232,17 +246,9 @@ export function SvgDiagramRenderer({
                 stroke={isSelected ? 'var(--n-accent)' : 'var(--n-rule-field)'}
                 strokeWidth={isSelected ? '2' : '1'}
               />
-              <text
-                x={box.x + box.w / 2}
-                y={box.y + box.h / 2 + 4}
-                textAnchor="middle"
-                fill="var(--n-text)"
-                fontSize="13"
-                fontFamily="var(--n-font-ui)"
-                fontWeight={isSelected ? '600' : '500'}
-              >
-                {label}
-              </text>
+              <foreignObject x={box.x + 6} y={box.y + box.h / 2 - 10} width={box.w - 12} height={20}>
+                <div className="n-ws-diagram__label" title={displayLabel}>{displayLabel}</div>
+              </foreignObject>
               {hasComment && (
                 <circle
                   cx={box.x + box.w - 8}

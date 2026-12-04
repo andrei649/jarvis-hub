@@ -1,5 +1,6 @@
 import React from 'react';
 import type { PowerState } from './power-chip';
+import type { ReplyUsage } from './model-call-provenance';
 
 export type TurnOutcome = {
   latency_ms?: number;
@@ -217,8 +218,15 @@ function outputText(output: NonNullable<TurnOutcome['output']>): string {
 }
 
 /** Whole-turn result and live output flow; no objective-success claim. */
-export function StatusStrip({ outcome, power }: { outcome?: TurnOutcome | null; power?: PowerState }) {
+export function StatusStrip({ outcome, power, receipt }: {
+  outcome?: TurnOutcome | null; power?: PowerState; receipt?: ReplyUsage;
+}) {
   if (!outcome) return null;
+  // A later background call can make the final turn total differ from the saved reply.
+  const usage = outcome.usage_detail;
+  const alreadyShown = receipt && usage && receipt.input_tokens === usage.input_tokens
+    && receipt.output_tokens === usage.output_tokens && receipt.cost_basis === usage.cost_basis
+    && receipt.estimated_cost_usd === usage.estimated_cost_usd;
   const recall = outcome.recall ? recallLines(outcome.recall) : [];
   return <section aria-label="Turn outcome" style={{ display: 'block', padding: '4px 8px',
     color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)',
@@ -237,7 +245,7 @@ export function StatusStrip({ outcome, power }: { outcome?: TurnOutcome | null; 
       <progress aria-label="Context usage meter" value={outcome.context_pct} max={100}
         style={{ width: 90, height: 6, verticalAlign: 'middle' }} />
     </output>}
-    {outcome.usage_detail && <output aria-label="Turn usage" style={{ display: 'block' }}>
+    {outcome.usage_detail && !alreadyShown && <output aria-label="Turn usage" style={{ display: 'block' }}>
       Turn usage: {outcome.usage_detail.input_tokens === null ? 'tokens unknown'
         : `${outcome.usage_detail.input_tokens.toLocaleString('en-US')} input / ${outcome.usage_detail.output_tokens!.toLocaleString('en-US')} output`}
       {' · '}{outcome.usage_detail.estimated_cost_usd === null ? 'cost unknown'

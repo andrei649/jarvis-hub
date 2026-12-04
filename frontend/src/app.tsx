@@ -33,6 +33,7 @@ import type { CloudHistoryPreview, CloudHistorySend } from './cloud-history';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession } from './api/owner-session';
 import { pendingQuestion, PendingQuestion, type Question, type QuestionAnswer } from './pending-question';
 import type { WorkshopRef } from './workshop-projects';
+import { savedWorkshopCard, type WorkshopCardRef } from './workshop-card-ref';
 import type { BoardReference, BoardResultRef } from './composer-board-result';
 import { boardSources } from './board-sources';
 import { initAnalytics, trackPageview } from './analytics';
@@ -40,7 +41,7 @@ import { useDemoMode } from './demo-mode';
 import { notifyDesktopConversation, useDesktopConversation, useDesktopDecisionNotifications, useQuickEntryFocus } from './desktop';
 import { useListeningIndicator } from './listening';
 import { SessionRecovery } from './session-recovery';
-import { modelCalls } from './model-call-provenance';
+import { modelCalls, replyUsage } from './model-call-provenance';
 import { selectableChatAgents } from './chat-routing-policy';
 import { isLocalOnlyAgent } from './signals/agents-policy';
 
@@ -143,12 +144,14 @@ export function visibleTurns(turns: any[]): any[] {
       ? toolActivity(tn.tool_activity) : null;
     const ownerTurn = tn.role === 'user' && !('foreign_origin' in tn) && !('tainted' in tn);
     const source = ownerTurn ? historySourceLabel(tn.history_source) : null;
+    const workshop = ownerTurn ? savedWorkshopCard(tn.workshop_source) : undefined;
     return tn.role === 'user'
       ? { role: 'user', text: tn.content, ts, ...(source ? { attachmentNames: [source] } : {}),
-        ...(ownerTurn ? { boardSources: boardSources(tn.board_sources) } : {}) }
+        ...(workshop ? { workshopCard: workshop } : {}), ...(ownerTurn ? { boardSources: boardSources(tn.board_sources) } : {}) }
       : restoreVisionTurn(tn,ts) || { role: 'agent', who: tn.agent_id || 'jarvis', role_label: '', text: tn.content, ts,
         _unattributed: tn.role !== 'assistant' || typeof tn.agent_id !== 'string' || !tn.agent_id.trim(),
-        ...(calls.length ? { prov: { models: calls } } : {}),
+        ...(calls.length ? { prov: { models: calls },
+          replyUsage: !('foreign_origin' in tn) && !('tainted' in tn) ? replyUsage(tn.reply_usage) : undefined } : {}),
         ...(activity ? { toolActivity: activity } : {}) };
   });
 }
@@ -378,6 +381,8 @@ function App({ floating = false }: {
   const inspectBlend = useRef<((file: File) => boolean) | null>(null);
   const [projectForChat, setProjectForChat] = useState<WorkshopRef | null>(null);
   useLayoutEffect(() => setProjectForChat(null), [activeId, activeSessionId]);
+  const [workshopCard, setWorkshopCard] = useState<WorkshopCardRef | null>(null);
+  useLayoutEffect(() => { if (route.mode !== 'chat' || demo) setWorkshopCard(null); }, [route.mode, demo]);
   const [boardResultForChat, setBoardResultForChat] = useState<BoardResultRef | null>(null);
   useLayoutEffect(() => setBoardResultForChat(null), [activeId, activeSessionId, demo]);
   useLayoutEffect(() => { if (route.mode !== 'chat') setBoardResultForChat(null); }, [route.mode]);
@@ -400,6 +405,7 @@ function App({ floating = false }: {
   // (never in demo mode, never after a dismiss) ask the command center whether
   // the install is usable; if not, land on it. An API error never blocks the HUD.
   const [firstRun, setFirstRun] = useState(false);
+  const [setupRequested, setSetupRequested] = useState(false);
   useEffect(() => {
     if (demo) return;
     try { if (localStorage.getItem(FIRST_RUN_DISMISS_KEY) === '1') return; } catch { /* ignore */ }
@@ -618,7 +624,7 @@ function App({ floating = false }: {
   // the token->TTS forward goes through a ref, assigned right after the hook runs.
   const voiceRef = useRef(null);
   const runTurn = useCallback((text:string, source:'typed'|'voice'='typed', excerpts?:ChatAttachment[], directReply=false, history?:HistorySend, onAdmitted?: () => void,
-    board?: BoardSend & { onFinished: (ok: boolean) => void }, cloudHistory?: CloudHistoryPreview) => new Promise<string>((resolve) => {
+    board?: BoardSend & { onFinished: (ok: boolean) => void }, cloudHistory?: CloudHistoryPreview, cardSource?: WorkshopCardRef, allowWorkshopCloud = false) => new Promise<string>((resolve) => {
     if (recipientSelected.current && recipientPrincipalAtChoice.current !== recipientPrincipal()) { clearRecipient({ reason: 'signin' }); resolve(''); return; }
     if (!demo && (!recipientReady || (activeId !== 'jarvis' && !selectableChatAgents(agents, false).some(agent => agent.id === activeId)))) { resolve(''); return; }
     if (turnBusy.current || (source==='voice' && (thinking || textTurns.current.size>0)) || (thinking && textTurns.current.size===0)) { resolve(''); return; }
@@ -659,8 +665,8 @@ function App({ floating = false }: {
     const askedAt = Date.now();
     setInflight(list => [...list, { turnId: id, agent: activeId, askedAt }]);
     setMessages((m) => [...m,
-      { role: 'user', text, ts: fmtTimeShort(new Date()), ...(onAdmitted ? { _draftTurnId: id } : {}), ...(board ? { _boardTurnId: id } : {}), ...(history ? { _historyTurnId: id, attachmentNames: [historySourceLabel({ ...history.reference, role: history.role })].filter(Boolean) } : excerpts?.length ? { attachmentNames: excerpts.map(item => item.name) } : {}) },
-      { role: 'agent', who: activeId, role_label: '', ts: fmtTimeShort(new Date()), text: '', _turnId:id, _askedAt:askedAt },
+      { role: 'user', text, ts: fmtTimeShort(new Date()), ...(cardSource ? { workshopCard: cardSource } : {}), ...(onAdmitted ? { _draftTurnId: id } : {}), ...(board ? { _boardTurnId: id } : {}), ...(history ? { _historyTurnId: id, attachmentNames: [historySourceLabel({ ...history.reference, role: history.role })].filter(Boolean) } : excerpts?.length ? { attachmentNames: excerpts.map(item => item.name) } : {}) },
+      { role: 'agent', who: activeId, role_label: '', ts: fmtTimeShort(new Date()), text: '', _turnId:id, _askedAt:askedAt, ...(cardSource ? { workshopCard: cardSource } : {}) },
     ]);
     setThinking({ label: t.think + ' · routing', route: null });
     const updateBubble=(change:(message:any)=>any)=>setMessages((messages)=>messages.map(message=>message._turnId===id?change(message):message));
@@ -668,6 +674,8 @@ function App({ floating = false }: {
       ...(source==='typed' && directReply && !text.trim().startsWith('/') ? { reasoning: 'none' } : {}),
       ...(excerpts?.length ? { attachments: excerpts } : {}),
       ...(onAdmitted && excerpts?.length ? { require_full_attachments: true } : {}),
+      ...(cardSource ? { workshop_source: { board_id: cardSource.boardId, card_id: cardSource.cardId, version: cardSource.version },
+        allow_workshop_cloud: allowWorkshopCloud } : {}),
       ...(board ? { board_references: board.boardReferences, ...(board.allowBoardCloud ? { allow_board_cloud: true } : {}) } : {}),
       ...(history ? { history_reference: history.reference } : {}),
       ...(cloudHistory ? { cloud_history: cloudHistory } : {}),
@@ -725,7 +733,7 @@ function App({ floating = false }: {
         const finalText = typeof evt.text === 'string' ? evt.text : streamed;
         const activity = text.trim().startsWith('/') || evt.agent === 'system' ? null : toolActivity(evt.outcome?.tools);
         const calls = modelCalls(evt.model_calls);
-        const receipt = calls.length ? { prov: { models: calls } } : {};
+        const receipt = calls.length ? { prov: { models: calls }, replyUsage: replyUsage(evt.reply_usage) } : {};
         const changed = typeof evt.session_id === 'string' && evt.session_id !== sessionId.current;
         if (typeof evt.session_id === 'string') selectSession(evt.session_id);
         if(id===latestTextTurn.current) setCurrentOutcome(changed && ['/new', '/reset', '/undo'].includes(text.trim())
@@ -881,7 +889,7 @@ function App({ floating = false }: {
     const name = id === null ? undefined : knownNames.current.get(id);
     setRecipientSwitch(id === null ? null : { id, from: activeId, demo, at: Date.now(), ...(name ? { name } : {}) });
   }, [activeId, demo]);
-  const submit=useCallback((text:string,vision?:VisionDraft,excerpts?:ChatAttachment[],directReply=false,options?:HistorySend | { awaitAdmission: true } | BoardSend | CloudHistorySend)=>{
+  const submit=useCallback((text:string,vision?:VisionDraft,excerpts?:ChatAttachment[],directReply=false,options?:HistorySend | { awaitAdmission: true; workshopCard?: WorkshopCardRef; allowWorkshopCloud?: boolean } | BoardSend | CloudHistorySend)=>{
     const history = options && 'reference' in options ? options : undefined;
     if (recipientSelected.current && recipientPrincipalAtChoice.current !== recipientPrincipal()) { clearRecipient({ reason: 'signin' }); return false; }
     if (!demo && (!recipientReady || (activeId !== 'jarvis' && !selectableChatAgents(agents, false).some(agent => agent.id === activeId)))) return false;
@@ -921,7 +929,9 @@ function App({ floating = false }: {
           if (!admitted && lastTypedSubmit.current.at === now && lastTypedSubmit.current.text === text) lastTypedSubmit.current = {text:'',at:0};
           resolve(admitted);
         };
-        void runTurn(text, 'typed', excerpts, directReply, history, () => { admitted = true; resolve(true); }).then(finish, finish);
+        void runTurn(text, 'typed', excerpts, directReply, history, () => { admitted = true; resolve(true); },
+          undefined, undefined, 'workshopCard' in options ? options.workshopCard : undefined,
+          'allowWorkshopCloud' in options && options.allowWorkshopCloud === true).then(finish, finish);
       });
       void runTurn(text, 'typed', excerpts, directReply, history);
     }
@@ -1165,6 +1175,7 @@ function App({ floating = false }: {
     onSubmit: submit, mic: voice.active, setMic: voice.toggle, voice, cfg: voiceCfg, onCfg: setVoice, micMuted: trust.mic === 'off',
     motion, demo, agent: activeId, agents, recipientStatus, sessionId: activeSessionId || '', selectedTurn: !demo,
     outcome: currentOutcome, power, projectForChat, onProjectReviewed: () => setProjectForChat(null),
+    workshopCard, onDismissWorkshopCard: () => setWorkshopCard(null),
     boardResultForChat, onBoardResultReviewed: () => setBoardResultForChat(null), inspectBlend,
     turnActive: !!thinking, canContinue: canContinueHistory, onSteer: demo ? undefined : steerTurn, onSelectAgent: selectChatAgent,
     recipientSwitch: liveSwitch, onRecipientSwitch: askRecipientSwitch, recipientRefusal: recipientNotice,
@@ -1184,6 +1195,9 @@ function App({ floating = false }: {
   // Every other page (PHASE_B_PLAN.md §2.1): the Frame, or Glance full screen; over both, the
   // search and command sheet (Ctrl K, the backtick, the masthead's Find).
   const page = pageForRoute(route);
+  // The async setup check must not cover the Home links or an active Workshop draft.
+  const offerSetup = page.kind === 'home'
+    || ('entry' in page && page.entry.ref.kind === 'mode' && page.entry.ref.id === 'workshop');
   const firstRunNotice: FirstRunNotice = {
     dismissed: firstRunDismissed,
     onDismiss: () => { setFirstRunDismissed(true); try { localStorage.setItem('hud.seen', '1'); } catch { /* ignore */ } },
@@ -1193,6 +1207,7 @@ function App({ floating = false }: {
     demo, lang, frameLang, agents, localPct, artifactsRefresh,
     onOpenAgent: (agentId: string) => setDossier(agentId),
     onChanged: () => refreshNow.current(),
+    onDiscussCard: demo ? undefined : (ref: WorkshopCardRef) => { setWorkshopCard(ref); navigatePage('/v2/chat'); },
     onDiscussResult: demo ? undefined : discussBoardResult,
     // Saved replies goes to the conversation itself once the project is staged.
     onDiscussProject: (project: WorkshopRef) => setProjectForChat(project),
@@ -1248,6 +1263,9 @@ function App({ floating = false }: {
           power={power} pressure={pressure} onDismissPressure={dismissPressure} routeNotice={notice}
           routeNoticePage={routeNoticeAt?.page ?? null} onDismissRouteNotice={dismissNotice}
           appearanceNotice={appearanceNotice} firstRun={firstRunNotice}>
+          {firstRun && offerSetup && <button type="button" className="n-btn" onClick={() => setSetupRequested(true)}>
+            {frameLang === 'ro' ? 'Deschide configurarea asistentului' : 'Open assistant setup'}
+          </button>}
           <LedgerPage route={route} page={page} lang={frameLang} demo={demo} hub={hub} clock={minuteClock} talk={talkInput()}
             turns={turns} question={question} live={liveModes.live} onDemo={() => setDemo(true)} onFind={openFind} modeBody={modeBody} />
         </Frame>
@@ -1255,7 +1273,7 @@ function App({ floating = false }: {
       {provModal && <ProvModal prov={provModal} onClose={() => setProvModal(null)} />}
       {dossier && <RouteBoundary overlay><Dossier id={dossier} onClose={() => setDossier(null)} onOpen={setDossier} agents={agents}
         onChanged={() => refreshNow.current()} onWriteTo={canWriteTo(dossier) ? writeTo : undefined} lang={lang} /></RouteBoundary>}
-      {firstRun && <RouteBoundary overlay><FirstRunGate onClose={() => setFirstRun(false)} /></RouteBoundary>}
+      {firstRun && (!offerSetup || setupRequested) && <RouteBoundary overlay><FirstRunGate onClose={() => setFirstRun(false)} /></RouteBoundary>}
       <PointerOverlay enabled={!demo} />
       <PetCompanionOverlay enabled={!demo} agentState={petAgentState} />
       <CommandSheet open={palette} filter={sheetFilter} onClose={() => setPalette(false)} lang={frameLang} navigate={navigateHud}
@@ -1340,6 +1358,7 @@ function CinemaWithClock(props: Record<string, unknown>) {
 type LedgerModeContext = {
   demo: boolean; lang: string; frameLang: Lang; agents: any[]; localPct: number | null; artifactsRefresh: number;
   onOpenAgent: (id: string) => void; onChanged: () => void;
+  onDiscussCard?: (ref: WorkshopCardRef) => void;
   onDiscussResult?: (ref: BoardResultRef) => void; onDiscussProject: (project: WorkshopRef) => void;
   onInspectBlend: (file: File) => boolean;
 };
@@ -1356,7 +1375,7 @@ function ledgerModeBody(mode: string, t: any, ctx: LedgerModeContext): React.Rea
     // Saved replies: the Artifacts panel as a page; "Discuss in chat" stages the project and goes Home.
     case 'artifacts': return <ArtifactsPage lang={ctx.frameLang} demo={ctx.demo} refreshKey={ctx.artifactsRefresh}
       onInspectBlend={ctx.onInspectBlend} onDiscussProject={ctx.onDiscussProject} />;
-    case 'workshop': return <WorkshopPage lang={ctx.frameLang} demo={ctx.demo} />;
+    case 'workshop': return <WorkshopPage lang={ctx.frameLang} demo={ctx.demo} onDiscussCard={ctx.onDiscussCard} />;
     case 'memory': return <MemoryMode t={t} demo={ctx.demo} />;
     // demo (§1.4) disables its mode control; lang words its looser-mode confirmation as the running head does
     case 'autonomy': return <AutonomyMode t={t} demo={ctx.demo} lang={ctx.frameLang} />;

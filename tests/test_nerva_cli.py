@@ -890,13 +890,14 @@ def test_doctor_delegates_to_the_install_doctor(monkeypatch, args):
 
     seen = {}
 
-    def fake_main(argv):
+    def fake_main(argv, *, env=None):
         seen["argv"] = argv
+        seen["env"] = env
         return 0
 
     monkeypatch.setattr(doctor, "main", fake_main)
-    code, _out, _err, _hub = _run(["doctor", *args])
-    assert code == EXIT_OK and seen["argv"] == args
+    code, _out, _err, _hub = _run(["doctor", *args], environ={"NERVA_HOME": "selected"})
+    assert code == EXIT_OK and seen == {"argv": args, "env": {"NERVA_HOME": "selected"}}
 
 
 # ── kernel explain ───────────────────────────────────────────────────────────
@@ -974,7 +975,10 @@ JOB = {
 def test_jobs_verbs_ride_the_admin_routes():
     hub = _FakeHub(
         {
-            "GET /api/jobs": {"jobs": [JOB], "scheduler": {"alive": True, "runnable": 1, "paused": 0}},
+            "GET /api/jobs": {"jobs": [JOB], "scheduler": {
+                "alive": True, "runnable": 1, "paused": 0, "timezone": "Europe/Bucharest",
+                "next_runs": {JOB["id"]: "2028-02-29T14:34:00+02:00"},
+            }},
             "GET /api/jobs/blueprints": {"blueprints": [{"id": "reminder", "title": "Reminder", "description": "d", "schedule_text": "every day at 9:00", "params": ["schedule_text", "message"]}]},
             "POST /api/jobs": lambda body: {"ok": True, "job": {**JOB, "name": body.get("name") or "Reminder"}},
             "GET /api/jobs/abc123abc123/runs": {"runs": [{"started_at": "t", "status": "ok", "summary": "reminder delivered to telegram"}]},
@@ -985,6 +989,7 @@ def test_jobs_verbs_ride_the_admin_routes():
         }
     )
     code, out, _err, hub = _run(["jobs", "list"], hub)
+    assert "2028-02-29T14:34:00+02:00" in out and "Europe/Bucharest" in out
     assert code == EXIT_OK and "scheduler alive" in out and "abc123abc123  on     every day at 10" in out
 
     code, out, _err, hub = _run(["jobs", "blueprints"], hub)

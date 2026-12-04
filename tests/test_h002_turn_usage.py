@@ -42,11 +42,42 @@ async def test_committed_model_calls_are_session_bound_and_frozen():
         assert collector.claim_session("session-a")
         await _send()
         assert collector.commit_reply("session-a") == [{"provider": "openrouter", "model": "claude-sonnet-5"}]
+        receipt = collector.reply_usage("session-a")
+        assert receipt == {"api_calls": 1, "input_tokens": 10, "output_tokens": 5,
+                           "cache_read_tokens": None, "cost_basis": "price_table",
+                           "estimated_cost_usd": 0.00007, "price_verified_at": "2026-08-18"}
+        receipt["input_tokens"] = 999
         await _send(model="other-model")
+        assert collector.reply_usage("session-a")["input_tokens"] == 10
+        assert collector.reply_usage("session-b") is None
         assert collector.reply_model_calls("session-a") == [{"provider": "openrouter", "model": "claude-sonnet-5"}]
         assert collector.reply_model_calls("session-b") is None
         assert not collector.claim_session("session-b")
+        assert collector.reply_usage("session-a") is None
         assert collector.reply_model_calls("session-a") is None
+
+
+@pytest.mark.asyncio
+async def test_reply_reads_include_only_explicit_cache_counts_without_double_counting():
+    from agents.core.llm.tool_dialects import compatible_usage
+
+    for cached in (0, 7, None, True, 99):
+        with turn_usage_scope() as collector:
+            assert collector.claim_session("s")
+            async with llm_async_client("lm-studio", transport=httpx.MockTransport(
+                    lambda request: httpx.Response(200, json={}))) as client:
+                with model_usage_scope(model="local-model", route="local"):
+                    await client.post("http://127.0.0.1:1234/v1/chat/completions", json={"model": "local-model"})
+                    report_text_usage(compatible_usage({"usage": {
+                        "prompt_tokens": 10, "completion_tokens": 2,
+                        "prompt_tokens_details": {"cached_tokens": cached},
+                    }}))
+            assert collector.commit_reply("s")
+            receipt = collector.reply_usage("s")
+            assert receipt["input_tokens"] == 10
+            assert receipt["cache_read_tokens"] == (cached if type(cached) is int and cached <= 10 else None)
+            assert receipt["cost_basis"] == "local_zero"
+            assert receipt["estimated_cost_usd"] == 0
 
 
 @pytest.mark.asyncio

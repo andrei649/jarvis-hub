@@ -54,6 +54,7 @@ class _PrimaryOllama:
     base_url: object
     client_base_url: object
     no_think: bool
+    deadline: float | None
 
 
 _primary_ollama: ContextVar[_PrimaryOllama | None] = ContextVar(
@@ -74,11 +75,11 @@ def selected_reasoning(default):
 
 
 @contextmanager
-def primary_ollama_request(backend: object, model: str, *, no_think: bool):
+def primary_ollama_request(backend: object, model: str, *, no_think: bool, deadline: float | None = None):
     lifetime = _ReasoningLifetime()
     token = _primary_ollama.set(_PrimaryOllama(
         backend, model, lifetime, asyncio.current_task(), backend.client,
-        backend.base_url, str(backend.client.base_url), no_think))
+        backend.base_url, str(backend.client.base_url), no_think, deadline))
     try:
         yield
     finally:
@@ -86,8 +87,8 @@ def primary_ollama_request(backend: object, model: str, *, no_think: bool):
         _primary_ollama.reset(token)
 
 
-def primary_ollama_no_think(backend: object, model: str):
-    return primary_ollama_request(backend, model, no_think=True)
+def primary_ollama_no_think(backend: object, model: str, *, deadline: float | None = None):
+    return primary_ollama_request(backend, model, no_think=True, deadline=deadline)
 
 
 def primary_ollama_bound(backend: object, model: str, *, no_think: bool) -> bool:
@@ -96,6 +97,13 @@ def primary_ollama_bound(backend: object, model: str, *, no_think: bool) -> bool
                 and frame.lifetime.is_active() and frame.task is asyncio.current_task()
                 and frame.client is backend.client and frame.base_url == backend.base_url
                 and frame.client_base_url == str(backend.client.base_url))
+
+
+def primary_ollama_deadline(backend: object, model: str) -> float | None:
+    frame = _primary_ollama.get()
+    if frame and primary_ollama_bound(backend, model, no_think=frame.no_think):
+        return frame.deadline
+    return None
 
 
 def ollama_no_think_bound(backend: object, model: str) -> bool:

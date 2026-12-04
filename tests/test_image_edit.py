@@ -17,6 +17,8 @@ the owner's host to prove.
 """
 
 import base64
+import hashlib
+import io
 import json
 import struct
 import zlib
@@ -155,7 +157,7 @@ def test_a_missing_reference_is_the_same_refusal_as_an_invalid_one(tmp_path):
 
 # ── the transport ────────────────────────────────────────────────────────────
 
-def edit_service(record, *, upload_name="nerva-reference.png"):
+def edit_service(record, *, upload_name="nerva-reference.png", output=PNG):
     def service(request):
         record.append(request)
         assert request.url.host == "127.0.0.1"
@@ -168,8 +170,80 @@ def edit_service(record, *, upload_name="nerva-reference.png"):
                 "status": {"status_str": "success", "completed": True},
                 "outputs": {"9": {"images": [{"filename": "edited.png", "subfolder": "", "type": "output"}]}},
             }})
-        return httpx.Response(200, content=PNG, headers={"content-type": "image/png"})
+        return httpx.Response(200, content=output, headers={"content-type": "image/png"})
     return service
+
+
+def _solid_png(size, color):
+    from PIL import Image
+
+    output = io.BytesIO()
+    Image.new("RGBA", size, color).save(output, format="PNG")
+    return output.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_region_masks_sampling_and_preserves_every_other_rgba_pixel(tmp_path):
+    from PIL import Image
+
+    original = _solid_png((64, 80), (11, 22, 33, 44))
+    replacement = _solid_png((64, 80), (100, 110, 120, 255))
+    region = {"x": 7, "y": 13, "width": 21, "height": 67, "sha256": hashlib.sha256(original).hexdigest()}
+    seeded(tmp_path, data=original)
+    requests = []
+    backend = ComfyUIBackend(configured(tmp_path), transport=httpx.MockTransport(edit_service(requests, output=replacement)))
+    result = await backend.generate("blue", {"reference": REFERENCE, "region": region})
+    graph = json.loads(requests[1].content)["prompt"]
+    masked = graph[graph["3"]["inputs"]["latent_image"][0]]
+    assert masked["class_type"] == "SetLatentNoiseMask"
+    mask = graph[masked["inputs"]["mask"][0]]["inputs"]
+    assert (mask["x"], mask["y"]) == (7, 13)
+    assert graph[mask["source"][0]]["inputs"] == {"value": 1.0, "width": 21, "height": 67}
+    assert graph[mask["destination"][0]]["inputs"] == {"value": 0.0, "width": 64, "height": 80}
+    assert result["artifact_id"] != REFERENCE and artifact_bytes(REFERENCE, tmp_path) == original
+    with Image.open(io.BytesIO(artifact_bytes(result["artifact_id"], tmp_path))) as saved:
+        assert saved.size == (64, 80)
+        for y in range(saved.height):
+            for x in range(saved.width):
+                expected = (100, 110, 120, 255) if 7 <= x < 28 and y >= 13 else (11, 22, 33, 44)
+                assert saved.getpixel((x, y)) == expected
+
+
+@pytest.mark.asyncio
+async def test_region_refuses_rotated_display_before_submission(tmp_path):
+    from PIL import Image
+
+    orientation = Image.Exif()
+    orientation[274] = 6
+    output = io.BytesIO()
+    Image.new("RGB", (80, 64)).save(output, format="PNG", exif=orientation)
+    original = output.getvalue()
+    seeded(tmp_path, data=original)
+    requests = []
+    backend = ComfyUIBackend(configured(tmp_path), transport=httpx.MockTransport(edit_service(requests)))
+    region = {"x": 0, "y": 0, "width": 8, "height": 8, "sha256": hashlib.sha256(original).hexdigest()}
+    with pytest.raises(ImageGenerationError, match="region_reference_orientation"):
+        await backend.generate("blue", {"reference": REFERENCE, "region": region})
+    assert not requests
+
+
+@pytest.mark.asyncio
+async def test_region_refuses_invalid_geometry_changed_source_or_misaligned_output(tmp_path):
+    original = _solid_png((64, 64), "red")
+    seeded(tmp_path, data=original)
+    region = {"x": 0, "y": 0, "width": 32, "height": 32, "sha256": hashlib.sha256(original).hexdigest()}
+    requests = []
+    backend = ComfyUIBackend(configured(tmp_path), transport=httpx.MockTransport(edit_service(requests)))
+    for patch in ({"x": -1}, {"width": True}, {"height": 0}, {"y": 40}, {"sha256": "0" * 64}, {"extra": 1}):
+        with pytest.raises(ImageGenerationError):
+            await backend.generate("blue", {"reference": REFERENCE, "region": {**region, **patch}})
+    for opts in ({}, {"references": [REFERENCE]}, {"reference": REFERENCE, "upscale": 2}):
+        with pytest.raises(ImageGenerationError):
+            await backend.generate("blue", {**opts, "region": region})
+    assert not requests
+    with pytest.raises(ImageGenerationError, match="region_output_size"):
+        await backend.generate("blue", {"reference": REFERENCE, "region": region})
+    assert list(tmp_path.glob("*.png")) == [tmp_path / (REFERENCE + ".png")]
 
 
 @pytest.mark.asyncio

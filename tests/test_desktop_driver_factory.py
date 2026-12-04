@@ -360,6 +360,70 @@ def test_available_backends_reports_what_would_actually_be_used():
 
 # ── matching ─────────────────────────────────────────────────────────────────
 
+async def test_linux_default_discovery_reaches_nested_inputs_and_refuses_duplicate_names():
+    from agents.core.desktop_drivers.linux import LinuxDesktopDriver
+
+    class Node:
+        def __init__(self, name, *children):
+            self.name, self.children = name, children
+
+        def get_child_count(self):
+            return len(self.children)
+
+        def get_child_at_index(self, index):
+            return self.children[index]
+
+        def get_name(self):
+            return self.name
+
+        def get_role_name(self):
+            return "text" if not self.children else "container"
+
+        def get_description(self):
+            return ""
+
+    first = Node("Shared")
+    second = Node("Shared")
+    unique = Node("Unique")
+    desktop = Node("desktop", Node("app", Node("window", Node("box", first, second, unique))))
+    driver = LinuxDesktopDriver(atspi=type("Atspi", (), {"get_desktop": lambda _index: desktop}))
+    typed = []
+    driver._type = lambda handle, text: typed.append((handle, text))
+
+    assert (await driver.perform("type", {"name": "Shared", "text": "wrong"}))["reason"] == "element_ambiguous"
+    assert (await driver.perform("type", {"name": "Missing", "text": "wrong"}))["reason"] == "element_not_found"
+    assert (await driver.perform("type", {"name": "Unique", "text": "right"}))["ok"] is True
+    assert typed == [(unique, "right")]
+
+
+async def test_linux_discovery_refuses_a_tree_beyond_its_node_budget():
+    from agents.core.desktop_drivers.linux import LinuxDesktopDriver
+
+    class Node:
+        def __init__(self, children=()):
+            self.children = children
+
+        def get_child_count(self):
+            return len(self.children)
+
+        def get_child_at_index(self, index):
+            return self.children[index]
+
+        def get_name(self):
+            return "Target"
+
+        def get_role_name(self):
+            return "text"
+
+        def get_description(self):
+            return ""
+
+    desktop = Node((Node(tuple(Node() for _ in range(201))),))
+    driver = LinuxDesktopDriver(atspi=type("Atspi", (), {"get_desktop": lambda _index: desktop}))
+    result = await driver.perform("type", {"name": "Target", "text": "wrong"})
+    assert result["reason"] == "element_list_truncated"
+
+
 def test_find_element_prefers_an_exact_name_over_a_substring():
     snapshot = [
         ({"name": "Save and delete", "role": "", "value": "", "text": ""}, "A"),

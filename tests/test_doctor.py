@@ -235,18 +235,61 @@ def test_data_root_not_writable_reason(tmp_path, monkeypatch):
     assert str(blocker / "memory") in check.detail
 
 
-def test_data_root_falls_back_to_env_precedence_when_paths_is_unimportable(tmp_path, monkeypatch):
+@pytest.mark.parametrize("error", [ImportError, SyntaxError])
+def test_data_root_falls_back_to_env_precedence_when_paths_is_unimportable(tmp_path, monkeypatch, error):
     import builtins
     real_import = builtins.__import__
 
     def broken(name, *a, **k):
         if name == "agents.core.paths":
-            raise ImportError("broken install")
+            raise error("broken install")
         return real_import(name, *a, **k)
 
     monkeypatch.setattr(builtins, "__import__", broken)
     assert doctor.resolve_data_root(tmp_path, {}) == tmp_path / "memory_logs"
     assert doctor.resolve_data_root(tmp_path, {"JARVIS_MEMORY_DIR": "/x/y"}) == Path("/x/y")
+    assert doctor.resolve_data_root(tmp_path, {"NERVA_HOME": str(tmp_path / "preferred")}) == tmp_path / "preferred"
+    env = {"JARVIS_HOME": str(tmp_path / "unspecified"), "JARVIS_PROFILE": "walkthrough"}
+    assert doctor.fix_data_root_acl(tmp_path, env)["reason"] == "data_root_unresolved"
+    assert not (tmp_path / "unspecified").exists()
+    preferred_profile = {"NERVA_PROFILE": "walkthrough"}
+    assert doctor.fix_data_root_acl(tmp_path, preferred_profile)["reason"] == "data_root_unresolved"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert doctor.resolve_data_root(tmp_path, {}) == Path.home() / "Documents" / "Nerva" / "memory"
+
+    def aliases_broken(name, *a, **k):
+        if name == "agents.core":
+            raise ImportError("broken alias module")
+        return broken(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", aliases_broken)
+    for name in ("JARVIS_HOME", "NERVA_HOME", "NERVA_PROFILE"):
+        assert doctor.fix_data_root_acl(tmp_path, {name: "unresolved"})["reason"] == "data_root_unresolved"
+    assert not (tmp_path / "unresolved").exists()
+
+
+def test_data_root_rejects_conflicting_aliases_before_creating_directory(tmp_path):
+    for env in (
+        {"JARVIS_HOME": str(tmp_path / "legacy"), "NERVA_HOME": str(tmp_path / "preferred")},
+        {"JARVIS_PROFILE": "one", "NERVA_PROFILE": "two", "JARVIS_HOME": str(tmp_path / "base")},
+    ):
+        outcome = doctor.fix_data_root_acl(tmp_path, env, runner=lambda cmd: pytest.fail("icacls ran"))
+        assert outcome["reason"] == "data_root_unresolved"
+        assert outcome["path"] is None
+        assert "JARVIS_" in outcome["detail"] and "NERVA_" in outcome["detail"]
+    assert not (tmp_path / "legacy").exists()
+    assert not (tmp_path / "preferred").exists()
+    assert not (tmp_path / "base").exists()
+
+
+@pytest.mark.parametrize("env", [
+    {"JARVIS_HOME": "same", "NERVA_HOME": "same", "JARVIS_PROFILE": "work", "NERVA_PROFILE": "work"},
+    {"JARVIS_HOME": "", "NERVA_HOME": "same", "JARVIS_PROFILE": "", "NERVA_PROFILE": "work"},
+])
+def test_data_root_accepts_equal_or_blank_alias_pair(tmp_path, env):
+    env = {**env, "JARVIS_HOME": str(tmp_path / env["JARVIS_HOME"]) if env["JARVIS_HOME"] else "",
+           "NERVA_HOME": str(tmp_path / env["NERVA_HOME"])}
+    assert doctor.resolve_data_root(tmp_path, env) == tmp_path / "same-profiles" / "work"
 
 
 def test_runtimes_check_is_advisory_with_named_detail():

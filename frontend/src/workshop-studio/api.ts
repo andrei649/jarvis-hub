@@ -3,12 +3,15 @@ import type {
   CardKind,
   StylePreset,
   StylePresetId,
+  SourceRange,
   WorkshopBoard,
   WorkshopBoardSummary,
   WorkshopCard,
   WorkshopContextRef,
   WorkshopDiff,
   WorkshopLink,
+  WorkshopProposal,
+  WorkshopSelection,
 } from './types';
 
 export interface BoardsListResponse {
@@ -31,8 +34,12 @@ export function createWorkshopBoard(body: {
   return apiPost('/api/workshop/boards', body, { timeoutMs: 12000 });
 }
 
-export function getWorkshopBoard(boardId: string): Promise<{ ok: boolean; board: WorkshopBoard }> {
-  return apiGet(`/api/workshop/boards/${encodeURIComponent(boardId)}`, { timeoutMs: 12000 });
+export function getWorkshopBoard(boardId: string, proposalId?: string): Promise<{
+  ok: boolean; board: WorkshopBoard; pending?: { card_id: string; proposal: WorkshopProposal };
+}> {
+  return apiGet(`/api/workshop/boards/${encodeURIComponent(boardId)}`, {
+    timeoutMs: 12000, cache: 'no-store', ...(proposalId && { headers: { 'X-Workshop-Proposal': proposalId } }),
+  });
 }
 
 export function updateWorkshopBoard(
@@ -44,6 +51,7 @@ export function updateWorkshopBoard(
     style_preset?: StylePresetId;
     context_refs?: WorkshopContextRef[];
     links?: WorkshopLink[];
+    expected_board_updated_at?: number;
   },
 ): Promise<{ ok: boolean; board: WorkshopBoard }> {
   return apiPut(`/api/workshop/boards/${encodeURIComponent(boardId)}`, body, { timeoutMs: 12000 });
@@ -64,6 +72,7 @@ export function createWorkshopCard(
     summary?: string;
     link_from_card_id?: string | null;
     link_label?: string;
+    expected_board_updated_at?: number;
   },
 ): Promise<{ ok: boolean; card: WorkshopCard }> {
   return apiPost(`/api/workshop/boards/${encodeURIComponent(boardId)}/cards`, body, { timeoutMs: 12000 });
@@ -81,6 +90,7 @@ export function updateWorkshopCard(
     summary?: string;
     rollback_to_version?: number;
     resolve_open_comments?: boolean;
+    expected_version?: number;
   },
 ): Promise<{ ok: boolean; card: WorkshopCard }> {
   return apiPut(
@@ -140,9 +150,11 @@ export function refineWorkshopBoard(
     card_id?: string | null;
     new_card_title?: string;
     target_kind?: CardKind;
+    interactive?: boolean;
     link_from_card_id?: string | null;
     agent?: string;
     resolve_comments?: boolean;
+    source_range?: SourceRange;
   },
 ): Promise<{
   ok: boolean;
@@ -151,7 +163,21 @@ export function refineWorkshopBoard(
   card: WorkshopCard;
   board: WorkshopBoard;
 }> {
-  return apiPost(`/api/workshop/boards/${encodeURIComponent(boardId)}/refine`, body, { timeoutMs: 45000 });
+  return apiPost(`/api/workshop/boards/${encodeURIComponent(boardId)}/refine`, body, { timeoutMs: 300000 });
+}
+
+export function proposeWorkshopCard(
+  boardId: string, cardId: string, body: { instruction: string; selection?: WorkshopSelection; source_range?: SourceRange; prior_versions?: number[] },
+): Promise<{ ok: boolean; proposal: WorkshopProposal }> {
+  return apiPost(`/api/workshop/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/proposals`,
+    body, { timeoutMs: 300000 });
+}
+
+export function applyWorkshopProposal(
+  boardId: string, cardId: string, body: { proposal_id: string; accepted_hunk_ids: string[] },
+): Promise<{ ok: boolean; card: WorkshopCard; applied: boolean }> {
+  return apiPost(`/api/workshop/boards/${encodeURIComponent(boardId)}/cards/${encodeURIComponent(cardId)}/proposals/apply`,
+    body, { timeoutMs: 12000 });
 }
 
 export function listOwnerCheckpoints(limit = 10): Promise<any> {

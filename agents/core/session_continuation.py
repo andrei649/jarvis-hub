@@ -7,7 +7,12 @@ import uuid
 from datetime import UTC, datetime
 
 from .conversation_clock import ClockSnapshot, parse_started_at
-from .memory.conversation import _tool_names, validated_board_sources, validated_history_source
+from .memory.conversation import (
+    _tool_names,
+    validated_board_sources,
+    validated_history_source,
+    validated_workshop_source,
+)
 from .validation import is_valid_session_id
 
 MAX_SEED_BYTES = 512 * 1024
@@ -143,7 +148,8 @@ def seed_json(turns):
         }
         foreign_origin = turn.get("foreign_origin")
         if foreign_origin is not None:
-            if foreign_origin not in {"claude", "codex"}:
+            from .foreign_history import SOURCES
+            if foreign_origin not in SOURCES:
                 raise ContinuationRefused("invalid_history")
             carried["foreign_origin"] = foreign_origin
         if foreign_origin is None and turn["role"] == "user" and "history_source" in turn:
@@ -156,6 +162,11 @@ def seed_json(turns):
             if sources is None:
                 raise ContinuationRefused("invalid_history")
             carried["board_sources"] = sources
+        if foreign_origin is None and turn["role"] == "user" and "workshop_source" in turn:
+            source = validated_workshop_source(turn["workshop_source"])
+            if source is None:
+                raise ContinuationRefused("invalid_history")
+            carried["workshop_source"] = source
         tools = _tool_names(turn.get("tools"))   # H441: names only, absent when none
         if tools:
             carried["tools"] = tools
@@ -561,7 +572,9 @@ def _load_locked(orch, sid):
             foreign_origin=value.get("foreign_origin"),
             history_source=value.get("history_source") if not origin.tainted else None,
             board_sources=value.get("board_sources") if not origin.tainted and not legacy else None,
+            workshop_source=value.get("workshop_source") if not origin.tainted and not legacy else None,
             model_calls=value.get("model_calls") if not origin.tainted and not lineage else None,
+            reply_usage=value.get("reply_usage") if not origin.tainted and not lineage else None,
             tool_activity=value.get("tool_activity") if not origin.tainted and not lineage else None,
         )
         turn.timestamp = value["timestamp"]

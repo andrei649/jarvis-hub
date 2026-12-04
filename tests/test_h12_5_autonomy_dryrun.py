@@ -12,6 +12,42 @@ from agents.core.autonomy.dry_run import preview_task
 
 # ── preview semantics ────────────────────────────────────────────────────────
 
+async def test_admin_preview_shows_only_the_requested_command_or_edit(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from agents.core.routers import autonomy
+
+    task = SimpleNamespace(kind="toolrpc.terminal_run", risk_tier=3, payload={})
+    queue = {1: task}
+    monkeypatch.setattr(autonomy, "require_component", lambda *_: (None, queue, None))
+
+    async def review(tool, **args):
+        task.kind = "toolrpc." + tool
+        task.payload = {"tool": tool, "target": tool, "args": args}
+        response = await autonomy.autonomy_task_preview(1)
+        card = json.loads(response.body)
+        assert card["requires_approval"] and not card["would_execute"]
+        assert "private extra" not in str(card)
+        assert "python -m unittest" not in str(preview_task(task))
+        return {item["field"]: item["value"] for item in card["effects"]}
+
+    fields = await review("terminal_run", target="local-host", cwd="example", command="python -m unittest",
+                          env={"extra": "private extra"})
+    assert fields == {"target": "local-host", "cwd": "example", "command": "python -m unittest"}
+    fields = await review("file_patch", path="calc.py", old_text="return price\n", new_text="", replace_all=True)
+    assert fields == {"path": "calc.py", "old_text": repr("return price\n"), "new_text": "''", "replace_all": True}
+    fields = await review("file_patch", path="calc.py", patches=[{"old_text": "private extra"}])
+    assert "1" in fields["patches"] and "review" in fields["patches"].lower()
+    marker = "sk-" + "a" * 44
+    fields = await review("terminal_run", target="local-host", command=marker)
+    assert marker not in str(fields) and "command" not in fields
+    fields = await review("file_patch", path="calc.py", patch="line 1\n  line 2", old_text="private extra")
+    assert fields == {"path": "calc.py", "patch": repr("line 1\n  line 2")}
+    fields = await review("terminal_run", target="local-host", command="x" * 399 + "\U0001f30c")
+    assert "command" not in fields and "review" in str(fields).lower()
+
+
 def test_preview_irreversible_send():
     p = preview_task({"kind": "send_email", "title": "Reply to Bob",
                       "payload": {"to": "bob@x.com", "body": "hi"}, "risk_tier": 2})
@@ -21,6 +57,19 @@ def test_preview_irreversible_send():
     assert any(e["field"] == "to" for e in p["effects"])
     assert p["would_execute"] is False
     assert "IRREVERSIBLE" in p["summary"]
+
+
+def test_prompt_review_preview_describes_only_the_decision():
+    preview = preview_task({
+        "kind": "prompt_optimization",
+        "risk_tier": 2,
+        "payload": {"agent": "ana", "proposed_prompt": "private example", "body": "unused"},
+    })
+    assert preview["requires_approval"] and not preview["would_execute"]
+    assert "manual commit" in preview["summary"]
+    assert preview["target"] == "ana"
+    assert preview["effects"] == []
+    assert "private example" not in str(preview)
 
 
 def test_preview_reversible_low_risk():

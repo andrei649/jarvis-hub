@@ -254,6 +254,8 @@
   line-height: var(--n-lh-label);
   color: var(--n-text-3);
 }
+.n-footnote__usage summary { cursor: pointer; padding-block: 0.3rem; }
+.n-footnote__usage { overflow-wrap: anywhere; }
 .n-footnote__line {
   display: flex;
   flex-wrap: wrap;
@@ -568,12 +570,20 @@
 .n-composer__count[data-over] { color: var(--n-text); font-weight: var(--n-w-semi); }
 
 .n-composer__bar {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   padding: 0 var(--n-s-2) var(--n-s-2) var(--n-s-1);
 }
+/* Anchor the expanding Skills list to the toolbar so it fits at either edge. */
+.n-composer__bar [data-talk-menu="options"] { position: static; }
+.n-composer__bar [data-talk-menu="options"] > .n-tmenu__panel {
+  width: min(380px, 100%);
+  min-width: 0;
+}
+.n-composer__bar [data-embed="skills"] { flex: none; cursor: default; }
 .n-composer__ico {
   width: 14px;
   height: 14px;

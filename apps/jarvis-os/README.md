@@ -1,6 +1,8 @@
-# ANDREI OS — J.A.R.V.I.S. Second Brain & 3D Workshop
+# Nerva Galaxy · Obsidian and the 3D workshop
 
-Interactive local **J.A.R.V.I.S. Second Brain + Unified Multi-Platform AI Hub + 3D Workshop** (`http://localhost:4719`).
+From Nerva Home, choose **Open Galaxy**. You can also press **Ctrl+K**, search for **Galaxy**, and open it from any HUD page. **Nerva Home** takes you back. Existing links to the former OS interface still work. In Romanian, choose **Deschide Galaxia** or search for **Galaxia**. For a board where you can ask the AI to create and revise cards, open **Workshop** at `/v2/workshop`.
+
+Search by title, folder, category or a phrase in the note. Matches show their paths so you can distinguish notes with the same title. Use **↑** and **↓** to choose, then **Enter** to read the note. **Esc** in the inspector returns to search. You can also click a result. The selection follows the file path when the index changes. Identical copies have separate paths in the graph. They contribute at most one match to AI retrieval.
 
 ## Quick Start
 
@@ -10,8 +12,19 @@ This app lives in the `jarvis-hub` repository at `apps/jarvis-os/` and runs two 
 **http://127.0.0.1:8080/os/**. The hub serves `public/` itself and the page talks to the hub: chat
 goes through the hub's orchestrator (`/chat`). Select **Include matching notes** to attach
 excerpts to the next message. Speech uses the hub's `/tts` and the graph comes from `/api/os/*`. The provider
-settings below do not apply there, so the AI Connections tab is hidden. Set
-`JARVIS_OS_VAULT_PATH` if the vault is not at `~/Documents/Andrei OS Obsidian`.
+settings below apply to standalone mode. The integrated app hides the AI Connections tab.
+
+**Keep a vault connected.** Set `NERVA_OS_VAULT_PATH` to the absolute vault directory in the hub's private environment. Named profiles read their own configuration. Set `NERVA_OS_REPOSITORY_DOCS=0` for a vault-only graph. Structured vaults require an explicit folder list in `NERVA_OS_VAULT_INCLUDE`. Separate relative paths with semicolons. Keep private areas in `NERVA_OS_VAULT_EXCLUDE`. Restart the hub after changing the configuration.
+
+Galaxy checks the local index every four seconds while the tab is visible. Large vaults can take longer to scan. Reopening the page uses the configured vault again. The sidebar counts indexed and filtered Markdown files within the allowed folders. Open **Which notes are included?** to see how many files matched each filter. The panel shows the first reason for each file and omits note names and text. If a note is missing, check its folder and whether the file is available locally. Galaxy filters out `*.local.md` files, including mixed-case names. A note with a `privacy` field needs the value `public` to qualify. Keep private labels intact. Unsupported front matter and file size can also keep notes out of the index. Folders outside the configured scope do not count toward the filtered total. A file that becomes available locally is checked again even if its size and timestamp stay the same.
+
+The first scan after upgrading rechecks previously filtered files and stores a reason in the derived SQLite index. If you return to an older build that writes the previous three-column cache, use a fresh index for that build. Leave the vault itself intact.
+
+To bring a Workshop board into the graph, choose **Copy board Markdown** and save the text as a new Markdown note in an included folder with the appropriate privacy label. Galaxy picks it up on a later scan. This is a snapshot. Continue editing the interactive original in Workshop. For indexed notes, **Open in Obsidian** uses the native app when it is installed and knows the vault.
+
+Opening the graph does not attach notes to a chat. In Galaxy, **Include matching notes** lets the next AI message use matching excerpts. In HUD Chat, **Vault** lets you review and select individual excerpts.
+
+Projects, canvases and section nodes can also appear in the graph, so the node count differs from the note count. A disconnected vault clears the integrated graph. Reconnecting it restores eligible content automatically.
 
 **Standalone** — a zero-dependency Python 3.9+ server (stdlib only) with its own provider router,
 separate from the hub:
@@ -138,8 +151,7 @@ Use `"andrei_os"` to display only the vault.
 
 ## Frontend notes
 
-Open **Artifacts → Open 3D workshop** in the hub, or visit `/os/?studio=house`
-for the house. **Edit with AI** sends a material or layout request to the hub’s
+In Galaxy choose **Robot 3D** or **House 3D** in the sidebar. On narrow screens, open **Notes/filters** first. The hub also offers **Artifacts → Open 3D workshop** and the house link `/os/?studio=house`. **Edit with AI** sends a material or layout request to the hub’s
 local model. For example, ask it to set the robot shell to `#7359ae` or widen
 the kitchen by 1.25 metres. The result changes the scene in the open tab.
 

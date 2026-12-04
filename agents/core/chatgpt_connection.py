@@ -204,9 +204,11 @@ async def _json(method, endpoint, generation, **kwargs):
         await data_handling.check_physical_request(request)
         async with (_http() as client,
                     client.stream(method, endpoint, follow_redirects=False, **kwargs) as response):
+            # Account model catalogs include long model instructions and tool descriptions.
+            limit = 4 * 1024 * 1024 if endpoint == CATALOG else 512 * 1024
             body = bytearray()
-            async for chunk in response.aiter_bytes():
-                if len(body) + len(chunk) > 512 * 1024:
+            async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
+                if len(body) + len(chunk) > limit:
                     raise ConnectionError("invalid_provider_response", 502)
                 body.extend(chunk)
             if response.status_code != 200:

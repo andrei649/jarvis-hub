@@ -21,6 +21,32 @@ In one-shot `-z` mode it goes to stderr; stdout remains the final answer. Chat
 does not prompt on a terminal to choose between sessions. JSON mode remains
 structured output.
 
+## Move one Nerva conversation
+
+1. In the source profile, open **Console → Sessions**. Look in **archived** if necessary. Preview the conversation and choose **download portable JSON**. Keep that file private. Secret redaction is best effort and the text remains readable.
+2. Switch to the destination profile and check the hub address. In **Sessions**, choose the file under **Restore one portable chat**. Choosing a file sends it to that hub for validation. No chat is created during preview. Check the source ID, turn count, suggested title, archive and pin.
+3. Cancel to discard the preview or confirm to save the copy. A new copy receives a new ID. The panel shows its list and final name. If that name was taken, Nerva appends a number. Open the chat yourself when ready. Importing never sends a message or runs a tool.
+
+The portable file (version 2) carries the retained user and assistant text, a display title when available, and whether the chat was pinned and archived. Nerva stamps those choices when saving. Original times for pinning and archiving, the reason for archiving, hidden conversation parts, original agent identity, project membership, files, tool activity and executable state do not transfer. Archive controls the list a chat appears in. Imported text stays owner-only and carries imported provenance. Review it before using it in a new message.
+
+The ordinary **download JSON** and older CLI transcripts (version 1) lack placement information. Their preview defaults to archived and unpinned. You can change either setting after import. Repeating the same source ID and normalized text history returns the existing copy, even if its title or placement has since changed. A changed history can produce a new copy.
+
+Files must be UTF-8 JSON up to 2 MiB. Import accepts 1–100 retained text turns, each up to 32,768 characters with a timezone-aware timestamp. The normalized history must fit the existing 512 KiB import limit. Oversized histories are refused in full. Use a profile backup when you need the complete store.
+
+### CLI transfer
+
+Set `NERVA_HUB_URL` to the running source hub for the first command. Point it at the destination local hub before the other two. The profile flag alone does not change which running hub receives an online command. Replace the ID and digest placeholders. The preview prints the digest to use. Preview again if the file changes.
+
+```text
+nerva sessions transcript SESSION_ID --transfer --out conversation.json
+nerva sessions restore conversation.json
+nerva sessions restore conversation.json --confirm PREVIEW_SHA256
+```
+
+Export creates a new file and refuses to overwrite an existing path. The confirmation digest identifies the reviewed file. It does not authenticate its author. The CLI checks the file before sending it again and the hub checks the submitted text. Neither step grants native provenance to imported turns.
+
+The checkpoint store upgrades the existing import table in a transaction to recognize Nerva as a source alongside Claude and Codex. Keep a backup before upgrading if you plan to downgrade. An older hub cannot interpret new Nerva import receipts. The native mobile app remains frozen. Use the web panel or CLI for transfer.
+
 ## Import from the CLI host
 
 `nerva sessions import --from claude PATH.jsonl` and

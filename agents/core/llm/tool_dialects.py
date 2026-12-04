@@ -258,7 +258,10 @@ def _canonical_pair_usage(raw: Any) -> TokenUsage:
     completion = raw.get("completion_tokens")
     prompt_valid = type(prompt) is int and prompt >= 0
     completion_valid = type(completion) is int and completion >= 0
+    details = raw.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, Mapping) else None
     return TokenUsage(
+        observed_cache_read=cached if prompt_valid and type(cached) is int and 0 <= cached <= prompt else None,
         input_tokens=prompt if prompt_valid else 0,
         output_tokens=completion if completion_valid else 0,
         counts_complete=prompt_valid and completion_valid,
@@ -297,7 +300,10 @@ def gemini_usage(data: Mapping[str, Any]) -> TokenUsage:
     if complete and "totalTokenCount" in raw:
         total = raw.get("totalTokenCount")
         complete = type(total) is int and total >= 0 and total == sum(observed.values())
-    return TokenUsage(input_tokens=_local_count(observed, "promptTokenCount"),
+    cached = raw.get("cachedContentTokenCount")
+    return TokenUsage(observed_cache_read=cached if complete and type(cached) is int
+                      and 0 <= cached <= observed["promptTokenCount"] else None,
+                      input_tokens=_local_count(observed, "promptTokenCount"),
                       output_tokens=_local_count(observed, "candidatesTokenCount")
                       + _local_count(observed, "thoughtsTokenCount"),
                       counts_complete=complete)

@@ -84,6 +84,8 @@ class TokenUsage:
     cache_write: int = 0
     counts_complete: bool | None = None
     prompt_counts_complete: bool | None = None
+    # Display-only subset of input. Inclusive providers may report it without a billing split.
+    observed_cache_read: int | None = None
 
     @property
     def reported(self) -> bool:

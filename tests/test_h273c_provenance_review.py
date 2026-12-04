@@ -58,6 +58,16 @@ import os, sys
 reads = []
 original = os._Environ.__getitem__
 def spy(self, key):
+    # tqdm's import-time envwrap walks the *entire* process environment to
+    # discover TQDM_* overrides. Its iteration calls __getitem__ for every
+    # unrelated key; those are not Nerva configuration reads or frozen values.
+    frame = sys._getframe(1)
+    while frame is not None:
+        code = frame.f_code
+        if (code.co_name == "envwrap"
+                and code.co_filename.replace("\\", "/").endswith("/tqdm/utils.py")):
+            return original(self, key)
+        frame = frame.f_back
     reads.append(key)
     return original(self, key)
 os._Environ.__getitem__ = spy
@@ -73,12 +83,14 @@ def _declared_in_example() -> set:
 
 
 def test_every_nerva_name_read_while_the_hub_is_imported_is_classified(tmp_path):
-    env = {**os.environ, "JARVIS_HOME": str(tmp_path / "home"), "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {**os.environ, "JARVIS_HOME": str(tmp_path / "home"), "PYTHONDONTWRITEBYTECODE": "1",
+           "JARVIS_H273C_SPY_SENTINEL": "synthetic"}
     out = subprocess.run([sys.executable, "-c", _SPY], cwd=ROOT, env=env, capture_output=True, text=True,
                          timeout=240)
     assert out.returncode == 0, out.stderr[-2000:]
     read = set(out.stdout.split())
     assert {"JARVIS_RATE_LIMIT", "JARVIS_CORS_ORIGINS", "NEO4J_URL"} <= read      # the spy works
+    assert "JARVIS_H273C_SPY_SENTINEL" not in read  # tqdm enumeration is not a hub setting read
     from scripts import doctor
 
     hub_names = doctor.hub_env_names(ROOT)

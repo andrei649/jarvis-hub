@@ -1,1 +1,31 @@
 export { modelCalls, type ModelCall } from '../../mobile/src/api/modelCallProvenance';
+
+export type ReplyUsage = {
+  api_calls: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  estimated_cost_usd: number | null;
+  cost_basis: 'price_table' | 'local_zero' | 'unknown';
+  price_verified_at: string | null;
+};
+
+const count = (n: unknown): n is number =>
+  typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= 1e12;
+
+export function replyUsage(value: unknown): ReplyUsage | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 7) return;
+  const u = value as ReplyUsage;
+  if (!count(u.api_calls) || u.api_calls < 1 || u.api_calls > 1e6) return;
+  if (u.input_tokens === null) {
+    if (u.output_tokens !== null || u.cache_read_tokens !== null || u.cost_basis !== 'unknown') return;
+  } else if (!count(u.input_tokens) || !count(u.output_tokens)
+    || (u.cache_read_tokens !== null && (!count(u.cache_read_tokens) || u.cache_read_tokens > u.input_tokens))) return;
+  if (u.cost_basis === 'price_table') {
+    const cost = u.estimated_cost_usd;
+    if (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0 || cost > 1e9
+      || typeof u.price_verified_at !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(u.price_verified_at)) return;
+  } else if (u.price_verified_at !== null || !(u.cost_basis === 'unknown' && u.estimated_cost_usd === null
+    || u.cost_basis === 'local_zero' && u.estimated_cost_usd === 0)) return;
+  return u;
+}

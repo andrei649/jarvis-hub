@@ -7,7 +7,7 @@ import * as api from '../api/images';
 // under test, and a stubbed validator would let an invalid reference through it.
 vi.mock('../api/images', async importOriginal => ({
   ...(await importOriginal<typeof import('../api/images')>()),
-  imageStatus: vi.fn(), proposeCloudImage: vi.fn(), proposeImage: vi.fn(), imageTask: vi.fn(), imageBlob: vi.fn(),
+  imageStatus: vi.fn(), proposeCloudImage: vi.fn(), proposeImage: vi.fn(), imageTask: vi.fn(), imageBlob: vi.fn(), referencePng: vi.fn(),
 }));
 const artifact = { id: 'a'.repeat(32), bytes: 8, width: 512, height: 512 };
 beforeEach(() => {
@@ -19,6 +19,7 @@ beforeEach(() => {
   vi.mocked(api.proposeImage).mockResolvedValue(17);
   vi.mocked(api.imageTask).mockResolvedValue({ task_id: 17, state: 'awaiting_approval', artifact: null });
   vi.mocked(api.imageBlob).mockResolvedValue(new Blob(['png'], { type: 'image/png' }));
+  vi.mocked(api.referencePng).mockResolvedValue({blob:new Blob(['png'],{type:'image/png'}),width:512,height:512,sha256:'b'.repeat(64)});
   URL.createObjectURL = vi.fn().mockReturnValue('blob:owned-image');
   URL.revokeObjectURL = vi.fn();
 });
@@ -247,4 +248,48 @@ it('uses the configured default service model and capabilities', async()=>{
   fireEvent.change(screen.getByLabelText('Image backend'),{target:{value:'comfyui'}});
   expect(screen.getByLabelText('Edit an image')).toBeTruthy();
   expect(screen.getByLabelText('2× bicubic upscale')).toBeTruthy();
+});
+
+it('proposes only a verified rectangle on one local ComfyUI source', async()=>{
+  vi.mocked(api.imageStatus).mockResolvedValue(providerCapabilities);
+  render(<ImagesPanel/>);
+  fireEvent.click(await screen.findByLabelText('Edit an image'));
+  fireEvent.change(screen.getByLabelText('Reference artifact ID'),{target:{value:artifact.id}});
+  fireEvent.change(screen.getByLabelText('Image prompt'),{target:{value:'paint the window'}});
+  fireEvent.click(screen.getByLabelText('Edit selected region only'));
+  expect((screen.getByRole('button',{name:'Propose edit'}) as HTMLButtonElement).disabled).toBe(true);
+  await screen.findByText(/Source: 512 × 512 original pixels/);
+  fireEvent.change(screen.getByLabelText('Region X'),{target:{value:'20'}});
+  fireEvent.change(screen.getByLabelText('Region Y'),{target:{value:'30'}});
+  fireEvent.change(screen.getByLabelText('Region width'),{target:{value:'40'}});
+  fireEvent.change(screen.getByLabelText('Region height'),{target:{value:'50'}});
+  expect(screen.getByText(/ends at 60, 80 \(exclusive\)/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Propose edit'}));
+  await waitFor(()=>expect(api.proposeImage).toHaveBeenCalledWith('paint the window',
+    {reference:artifact.id,strength:60,region:{x:20,y:30,width:40,height:50,sha256:'b'.repeat(64)}},expect.any(AbortSignal)));
+});
+
+it('keeps region editing required when the source changes or PNG read fails', async()=>{
+  vi.mocked(api.imageStatus).mockResolvedValue(providerCapabilities);
+  render(<ImagesPanel/>);
+  fireEvent.click(await screen.findByLabelText('Edit an image'));
+  fireEvent.change(screen.getByLabelText('Reference artifact ID'),{target:{value:artifact.id}});
+  fireEvent.change(screen.getByLabelText('Image prompt'),{target:{value:'paint the window'}});
+  fireEvent.click(screen.getByLabelText('Edit selected region only'));
+  await screen.findByText(/Source: 512 × 512 original pixels/);
+  for (const [label,value] of [['Region X','20'],['Region Y','30'],['Region width','40'],['Region height','50']])
+    fireEvent.change(screen.getByLabelText(label),{target:{value}});
+  vi.mocked(api.referencePng).mockRejectedValueOnce({code:'unavailable'});
+  fireEvent.change(screen.getByLabelText('Reference artifact ID'),{target:{value:'c'.repeat(32)}});
+  await screen.findByText(/Saved source PNG is unavailable/);
+  expect((screen.getByLabelText('Edit selected region only') as HTMLInputElement).checked).toBe(true);
+  expect((screen.getByRole('button',{name:'Propose edit'}) as HTMLButtonElement).disabled).toBe(true);
+  expect(api.proposeImage).not.toHaveBeenCalled();
+});
+
+it('does not expose region selection without a reported ComfyUI edit backend', async()=>{
+  vi.mocked(api.imageStatus).mockResolvedValue({configured:true,edit:true});
+  render(<ImagesPanel/>);
+  fireEvent.click(await screen.findByLabelText('Edit an image'));
+  expect(screen.queryByLabelText('Edit selected region only')).toBeNull();
 });

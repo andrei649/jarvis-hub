@@ -29,6 +29,13 @@ describe('Restart / Update panel', () => {
     expect(CONSOLE_PANELS).toContainEqual({ id: 'restart-update', label: 'Restart / Update', group: 'Admin', component: 'SystemUpdatePanel' });
   });
 
+  it('labels the local comparison when an interrupted fetch left no timestamp', async () => {
+    hub(() => ({ status: 200, body: { ...CHECK, behind: 0, fetched_seconds_ago: null } }));
+    render(<SystemUpdatePanel />);
+    expect(await screen.findByText(/0 commit\(s\) · local comparison, fetch time unknown/)).toBeTruthy();
+    expect(screen.queryByText(/never fetched/)).toBeNull();
+  });
+
   it('shows the behind count with its age, the dirty tree, and why updating here is not offered', async () => {
     hub(() => ({ status: 200, body: CHECK }));
     render(<SystemUpdatePanel />);
@@ -136,7 +143,7 @@ describe('Restart / Update panel', () => {
   });
 
   it('formats ages', () => {
-    expect(ago(null)).toBe('never fetched');
+    expect(ago(null)).toBe('fetch time unknown');
     expect(ago(30)).toBe('30s ago');
     expect(ago(600)).toBe('10 min ago');
   });

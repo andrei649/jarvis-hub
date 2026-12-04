@@ -63,8 +63,13 @@ def test_owner_browser_receives_only_the_public_link_and_owns_the_return(http, m
         assert code == "SYNTHETIC_CODE" and client_id == "oaiapp_fixture" and error is None
 
     monkeypatch.setattr(service, "complete", record_return)
-    accepted = http.get(CALLBACK, params={"state": state, "code": "SYNTHETIC_CODE", "client_id": "oaiapp_fixture"})
-    assert accepted.status_code == 200 and "ChatGPT" in accepted.text
+    accepted = http.get(CALLBACK, params={"state": state, "code": "SYNTHETIC_CODE", "client_id": "oaiapp_fixture"},
+                        follow_redirects=False)
+    assert accepted.status_code == 303
+    assert accepted.headers["location"] == "/v2/console/integrations"
+    assert "no-store" in accepted.headers["cache-control"] and accepted.headers["referrer-policy"] == "no-referrer"
+    replay = http.get(CALLBACK, params={"state": state, "code": "SYNTHETIC_CODE"})
+    assert replay.status_code == 403 and '/v2/console/integrations' in replay.text
     assert "SYNTHETIC_CODE" not in accepted.text and "max-age=0" in accepted.headers["set-cookie"].lower()
     assert http.post(BASE + "/disconnect", headers=ADMIN, json={}).status_code == 200
 

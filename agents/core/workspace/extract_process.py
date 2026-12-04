@@ -332,9 +332,11 @@ def _spawn_owned(kind: str, seconds: float, env: dict[str, str]) -> subprocess.P
     """Retain the isolated session leader until the owner signals its group."""
     # _owned_command supplies the current Python executable and fixed module;
     # kind/deadline are separate argv elements, with owned cwd/env and no shell.
+    # Each native math thread reserves address space inside the child's 512 MiB limit.
+    child_env = dict(env, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
     return subprocess.Popen(  # nosec B603
         [*_owned_command(), kind, str(seconds), "--owned-ocr"],
-        cwd=_REPO, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        cwd=_REPO, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True, shell=False)
 
 

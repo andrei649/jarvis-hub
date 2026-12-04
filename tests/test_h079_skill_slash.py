@@ -54,11 +54,15 @@ def test_helper_checks_owner_even_for_a_resolved_skill():
 @pytest.mark.parametrize("stream", [False, True])
 async def test_owner_slash_loads_one_skill_through_shared_turn(tmp_path, monkeypatch, stream):
     orch, seen = _hub(tmp_path, monkeypatch, _md_skill("weather"))
+    proposed = []
+    monkeypatch.setattr(orch, "_detect_skill_learning", lambda *args: proposed.append(True))
     reply, notices = await _say(orch, "/weather umbrella today", stream=stream)
+    assert proposed == []
     assert _answered(reply) and len(seen.sent) == 1
     prompt = seen.sent[0]
     assert '[The owner invoked the "weather" skill for this turn.' in prompt
     assert "Skill: weather" in prompt and "User instruction: umbrella today" in prompt
+    assert "[learn:" not in prompt
     assert '<loaded-skill name="weather">' in prompt and _BODIES["weather"] in prompt
     assert "bundle=" not in prompt and "skill bundle" not in prompt
     assert notices == ["Skill weather: loaded weather."]
@@ -66,6 +70,56 @@ async def test_owner_slash_loads_one_skill_through_shared_turn(tmp_path, monkeyp
     history = await orch.memory.get_history("s")
     assert history[0]["content"] == "/weather umbrella today"
     assert _BODIES["weather"] not in str(history)
+    if not stream:
+        await _say(orch, "Teach me something new")
+        assert "[learn:" in seen.sent[-1]
+        assert proposed == [True]
+    orch.checkpoints.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_default_web_agent_keeps_its_own_skill_despite_classifier(tmp_path, monkeypatch, stream):
+    from agents.core.agent import Agent
+
+    orch, seen = _hub(tmp_path, monkeypatch, _md_skill("weather", agents=("jarvis",)))
+    # The fixture classifier always suggests Athena. The HUD sends no override for Jarvis.
+    agent = Agent("jarvis", {}, orch.llm_router)
+    agent.soul = {"content": "identity"}
+    agent._checkpoint_manager = orch.checkpoints
+    orch.agents["jarvis"] = agent
+    reply, _ = await _say(orch, "/weather tomorrow", stream=stream)
+    assert _answered(reply) and len(seen.sent) == 1
+    assert _BODIES["weather"] in seen.sent[0]
+    assert "[learn:" not in seen.sent[0]
+
+    # One explicit skill runs once even if classification suggests a second recipient.
+    orch.skills.skills["weather"] = _md_skill("weather", agents=("athena",))
+    orch._route_candidates = lambda intent: ["athena", "jarvis"]
+    seen.sent.clear()
+    reply, notices = await _say(orch, "/weather next week", stream=stream)
+    assert _answered(reply) and len(seen.sent) == 1
+    assert _BODIES["weather"] in seen.sent[0]
+    assert notices == ["Skill weather: loaded weather."]
+    orch.checkpoints.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("reason", ["scope", "budget"])
+@pytest.mark.parametrize("managed", [False, True])
+async def test_missing_single_skill_stops_before_a_model_can_guess(tmp_path, monkeypatch, stream, reason, managed):
+    agents = ("friday",) if reason == "scope" else ()
+    orch, seen = _hub(tmp_path, monkeypatch, _md_skill("weather", agents=agents))
+    seen.values["memory.context_compression"] = managed
+    if reason == "budget":
+        monkeypatch.setattr(bundles, "load_budget", lambda window: 0)
+    reply, notices = await _say(orch, "/weather tomorrow", stream=stream)
+    assert not seen.sent
+    assert seen.bumps == [("weather", "view")]  # preflight read, no model execution
+    assert "could not use the selected skill" in reply
+    assert any("skipped weather" in notice for notice in notices)
+    assert not any("loaded weather" in notice for notice in notices)
     orch.checkpoints.close()
 
 
@@ -118,8 +172,7 @@ def test_turn_prompt_rechecks_switch_after_initial_read(tmp_path, monkeypatch):
         assert slash_load.begin_load(inv, orch.skills, owner=True, session="s") is None
         settings_db.put_category("skills", {"disabled": ["weather"]})
         block = bundles.turn_block(orch.skills, "athena", session="s")
-        assert _BODIES["weather"] not in block
-        assert "Skills skipped: weather (switched off)" in block
+        assert block == ""
         assert bundles.commit_turn() == 0
     finally:
         bundles.reset_turn(token)

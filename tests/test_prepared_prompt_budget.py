@@ -219,8 +219,8 @@ async def test_parallel_budget_refusal_preserves_peer_settlement(tmp_path, monke
     orch.agents = {"athena": reject, "stark": peer}
     plan = SimpleNamespace(
         history="", routes={
-            "athena": SimpleNamespace(route="local", model="fixture"),
-            "stark": SimpleNamespace(route="local", model="fixture"),
+            "athena": SimpleNamespace(route="local", model="fixture", backend=Backend()),
+            "stark": SimpleNamespace(route="local", model="fixture", backend=Backend()),
         },
         prompts={"athena": ("prompt", 0, "a"), "stark": ("prompt", 0, "b")},
     )

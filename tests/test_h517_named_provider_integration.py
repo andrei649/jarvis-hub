@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from core.voice import tts as tm
 from fastapi import FastAPI
 
 from agents import web
@@ -95,6 +96,22 @@ async def test_http_signed_named_registration_selection_speech_and_revocation(ht
         assert response.status_code == 503
         assert len(_records(value.env.tmp)) == 1
         assert value.rig.q.verified_mediation_stats()['valid']
+
+
+async def test_http_named_tts_runtime_failure_remains_server_error(http_rig, monkeypatch):
+    async with http_rig.client() as client:
+        tid = await propose(http_rig, client, 'tts', 'speech')
+        await accept(http_rig, client, tid)
+
+        async def failed_synthesis(_engine, _text, *, voice, lang):
+            assert voice == 'provider:speech'
+            return None
+
+        monkeypatch.setattr(tm.TTSEngine, 'speak', failed_synthesis)
+        response = await client.post('/tts', json={'text': 'hello world', 'voice': 'provider:speech'})
+        assert response.status_code == 500
+        assert response.json()['error'] == 'TTS synthesis failed'
+        assert provider_store.load('tts', 'speech')['provider_revision'] == 1
 
 
 async def test_pending_http_clear_cannot_be_reinstalled_by_old_human_accept(http_rig):

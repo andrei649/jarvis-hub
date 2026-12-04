@@ -10,6 +10,9 @@
      voice       a resident voice command (panels/voice-commands.tsx VOICE_COMMAND_KIND)
      guardian    a guardian's terminal verdict (judge.advisory === false): approved only through
                  the owner-once path the inbox draws
+     prompt_optimization  a proposed agent prompt: review the full text in Decisions before
+                          accepting; any Prompt VC commit remains manual
+     agent_promotion  a proposed bench activation: review the rationale in Decisions first
 
    The image predicates were the Decision Inbox's own closures (gap.tsx DecisionInboxPanel); they
    moved here unchanged and the inbox imports them, so the two surfaces cannot disagree about
@@ -23,7 +26,7 @@ export const RETENTION_KIND = 'settings.retention';
 /** panels/voice-commands.tsx VOICE_COMMAND_KIND, mirrored. */
 export const VOICE_COMMAND_KIND = 'settings.voice_command';
 
-export type SpecialKind = 'image' | 'consent' | 'retention' | 'voice' | 'guardian';
+export type SpecialKind = 'image' | 'consent' | 'retention' | 'voice' | 'guardian' | 'prompt_optimization' | 'agent_promotion';
 
 // ---- image proposals (moved verbatim from gap.tsx DecisionInboxPanel) ----------------------------
 
@@ -115,6 +118,8 @@ export function specialKindOf(task: DocketTask, consentOffered: boolean): Specia
   if (judge && typeof judge === 'object' && judge.advisory === false) return 'guardian';
   if (task.kind === RETENTION_KIND) return 'retention';
   if (task.kind === VOICE_COMMAND_KIND) return 'voice';
+  if (task.kind === 'prompt_optimization') return 'prompt_optimization';
+  if (task.kind === 'agent_promotion') return 'agent_promotion';
   if (looksLikeImage(task)) return 'image';
   return null;
 }

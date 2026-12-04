@@ -95,3 +95,58 @@ async def test_review_refuses_nonloopback_before_generation(monkeypatch):
                 system="review", prompt="synthetic private conversation", max_tokens=512, temperature=.2)
     finally:
         await backend.aclose()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direct,supported", [(False, True), (True, True), (True, False)])
+async def test_private_oneshot_uses_only_verified_reasoning_options(monkeypatch, direct, supported):
+    from agents.core.llm.auxiliary_text import run_oneshot
+
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.path, body))
+            if self.path == "/api/show":
+                result = {"thinking": {"values": [False, True]}} if supported else {}
+            elif body.get("think") is False or not supported:
+                result = {"response": "saved answer", "done": True}
+            else:
+                result = {"response": "", "thinking": "working", "done_reason": "length", "done": True}
+            encoded = json.dumps(result).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    backend = OllamaBackend(f"http://127.0.0.1:{server.server_port}", trust_env=False)
+    router = SimpleNamespace(local_backend=backend, active_model="local")
+    monkeypatch.setattr(data_handling, "authorize", lambda *_args, **_kwargs: None)
+    try:
+        from agents.core.turn_usage import model_calls_from_snapshot, turn_usage_scope
+
+        with turn_usage_scope() as usage:
+            result = await run_oneshot(router, "private source", purpose="workshop_refine",
+                                       private_direct=True, recover_reasoning=not direct, prefer_no_think=direct)
+        assert model_calls_from_snapshot(usage.snapshot()) == [{"provider": "ollama", "model": "local:latest:local"}]
+        assert result == "saved answer"
+        if direct:
+            assert [path for path, _ in requests] == ["/api/show", "/api/generate"]
+            assert requests[0][1] == {"model": "local:latest:local"}
+            assert requests[1][1].get("think") is (False if supported else None)
+            return
+        assert [path for path, _ in requests] == ["/api/generate", "/api/show", "/api/generate"]
+        original, metadata, retry = [body for _, body in requests]
+        assert metadata == {"model": "local:latest:local"}
+        assert retry == {**original, "think": False}
+    finally:
+        await backend.aclose()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

@@ -349,6 +349,7 @@ def create_task(payload: CreateTaskBody, board: str | None = None):
 
 class CommentBody(StrictBody):
     body: str
+    resume_after_event: int | None = Field(default=None, strict=True, gt=0)
 
 
 @router.post("/tasks/{task_id}/comments")
@@ -356,10 +357,25 @@ def add_comment(task_id: str, payload: CommentBody, board: str | None = None):
     context = _scope(mutate=True)
     if not payload.body.strip():
         raise _error(400, "body is required")
+    resume = payload.resume_after_event
+    if resume is not None and (not board or len(payload.body.strip().encode("utf-8")) > 2000):
+        raise _error(400, "choose a board and keep the answer within 2000 UTF-8 bytes")
     with _conn(board, mutate=True) as (_slug, conn):
-        _task(conn, task_id)
-        kb.add_comment(conn, task_id, author=context.profile, body=payload.body)
-        return {"ok": True}
+        if resume is None:
+            _task(conn, task_id)
+            kb.add_comment(conn, task_id, author=context.profile, body=payload.body)
+            return {"ok": True}
+
+        # Bind the answer to the exact pause the owner saw. A retry cannot answer a later block.
+        with kb.write_txn(conn):
+            task = _active_guard(conn, task_id, destructive=True)
+            latest = conn.execute("SELECT MAX(id) FROM task_events WHERE task_id = ?", (task_id,)).fetchone()[0]
+            if task.status != "blocked" or latest != resume:
+                raise _error(409, "task changed, review the current request before answering")
+            kb.add_comment(conn, task_id, author=context.profile, body=payload.body)
+            if not kb.unblock_task(conn, task_id, allow_nested=True):
+                raise _error(409, "could not resume this task")
+            return {"ok": True, "status": _task(conn, task_id).status}
 
 
 class LinkBody(StrictBody):

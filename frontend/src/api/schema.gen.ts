@@ -2062,6 +2062,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/sessions/{session_id}/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Browser Session Handoff */
+        post: operations["browser_session_handoff_api_browser_sessions__session_id__handoff_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/check": {
         parameters: {
             query?: never;
@@ -6077,6 +6094,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/subagents/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Subagents History
+         * @description Read retained delegation summaries across hub boots without claiming results.
+         */
+        get: operations["subagents_history_api_subagents_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/subagents/{spawn_id}/result": {
         parameters: {
             query?: never;
@@ -6297,7 +6334,7 @@ export interface paths {
         };
         /**
          * Autonomy List
-         * @description List autonomy tasks, optionally filtered by status/origin.
+         * @description List tasks. The blocked inbox can also include learning proposals awaiting review.
          */
         get: operations["autonomy_list_autonomy_tasks_get"];
         put?: never;
@@ -13713,7 +13750,7 @@ export interface paths {
         put?: never;
         /**
          * Import Session
-         * @description Accept owner-attested, canonical text only; SQLite owns the durable seed.
+         * @description Import owner-attested text or preview and confirm a portable Nerva conversation.
          */
         post: operations["import_session_sessions_import_post"];
         delete?: never;
@@ -16110,6 +16147,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workshop/transcript/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Workshop Transcript Preview
+         * @description Review supplied text without capturing a transcript or proposing tasks.
+         */
+        post: operations["workshop_transcript_preview_api_workshop_transcript_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workshop/boards": {
         parameters: {
             query?: never;
@@ -16230,6 +16287,211 @@ export interface paths {
          * @description Compile Context Lens + Style Preset + Margin Comments and co-create/refine a card.
          */
         post: operations["workshop_refine_board_api_workshop_boards__board_id__refine_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards/{board_id}/cards/{card_id}/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Workshop Propose Card */
+        post: operations["workshop_propose_card_api_workshop_boards__board_id__cards__card_id__proposals_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards/{board_id}/cards/{card_id}/proposals/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Workshop Apply Proposal */
+        post: operations["workshop_apply_proposal_api_workshop_boards__board_id__cards__card_id__proposals_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Workshop Search */
+        get: operations["workshop_search_api_workshop_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Workshop Inspect */
+        get: operations["workshop_inspect_api_workshop_inspect_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards/{board_id}/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Board Tasks */
+        get: operations["board_tasks_api_workshop_boards__board_id__tasks_get"];
+        put?: never;
+        /** Launch Board Task */
+        post: operations["launch_board_task_api_workshop_boards__board_id__tasks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards/{board_id}/tasks/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Board Task */
+        get: operations["get_board_task_api_workshop_boards__board_id__tasks__task_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards/{board_id}/tasks/{task_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Board Task */
+        post: operations["cancel_board_task_api_workshop_boards__board_id__tasks__task_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards/{board_id}/tasks/{task_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve Board Task */
+        post: operations["approve_board_task_api_workshop_boards__board_id__tasks__task_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards/{board_id}/handoff/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Workshop Handoff */
+        post: operations["preview_workshop_handoff_api_workshop_boards__board_id__handoff_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/handoff/download/{snapshot_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Workshop Handoff */
+        get: operations["download_workshop_handoff_api_workshop_handoff_download__snapshot_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/handoff/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Inspect Workshop Handoff */
+        post: operations["inspect_workshop_handoff_api_workshop_handoff_inspect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/handoff/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Workshop Handoff */
+        post: operations["import_workshop_handoff_api_workshop_handoff_import_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -16862,6 +17124,126 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/workshop-publications/recipients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Recipients */
+        get: operations["recipients_api_workspace_workshop_publications_recipients_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/workshop-publications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Publications */
+        get: operations["list_publications_api_workspace_workshop_publications_get"];
+        put?: never;
+        /** Create Publication */
+        post: operations["create_publication_api_workspace_workshop_publications_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/workshop-publications/{publication_id}/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add Revision */
+        post: operations["add_revision_api_workspace_workshop_publications__publication_id__revisions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/workshop-publications/{publication_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Publication */
+        get: operations["get_publication_api_workspace_workshop_publications__publication_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/workshop-publications/{publication_id}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Request Activation */
+        post: operations["request_activation_api_workspace_workshop_publications__publication_id__activate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/workshop-publications/{publication_id}/recipients/{recipient_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke Recipient */
+        post: operations["revoke_recipient_api_workspace_workshop_publications__publication_id__recipients__recipient_id__revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/workshop-publications/{publication_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download */
+        get: operations["download_api_workspace_workshop_publications__publication_id__download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/conversations": {
         parameters: {
             query?: never;
@@ -16880,7 +17262,9 @@ export interface paths {
         put?: never;
         /**
          * Create Conversation
-         * @description ``{department_id, title?}`` → 201 conversation (default title by the user's locale).
+         * @description ``{department_id, title?, report_run_id?}`` → 201 for a new private conversation.
+         *
+         *     Opening the same readable report in the same department returns the user's existing chat (200).
          */
         post: operations["create_conversation_api_workspace_conversations_post"];
         delete?: never;
@@ -16934,7 +17318,7 @@ export interface paths {
         put?: never;
         /**
          * Post Message
-         * @description ``{content}`` → SSE with ``Accept: text/event-stream``, else JSON (spec §7, §8).
+         * @description ``{content, report_run_id?}`` → SSE with ``Accept: text/event-stream``, else JSON (spec §7, §8).
          *
          *     Everything that can fail before the model starts — the policy read included — runs
          *     before the turn is opened or finishes it, so no failure leaves a live pending row.
@@ -17666,6 +18050,13 @@ export interface components {
             /** Lang */
             lang?: string | null;
         };
+        /** ApplyProposalBody */
+        ApplyProposalBody: {
+            /** Proposal Id */
+            proposal_id: string;
+            /** Accepted Hunk Ids */
+            accepted_hunk_ids: string[];
+        };
         /** AssignSpaceBody */
         AssignSpaceBody: {
             /** Agent */
@@ -17829,6 +18220,13 @@ export interface components {
             action: "extract";
             /** Selector */
             selector: string;
+        };
+        /** BrowserHandoffBody */
+        BrowserHandoffBody: {
+            /** Paused */
+            paused: boolean;
+            /** Expected Generation */
+            expected_generation: number;
         };
         /** BrowserNavigateStep */
         BrowserNavigateStep: {
@@ -18175,6 +18573,12 @@ export interface components {
              * @default false
              */
             allow_board_cloud: boolean;
+            workshop_source?: components["schemas"]["WorkshopChatSource"] | null;
+            /**
+             * Allow Workshop Cloud
+             * @default false
+             */
+            allow_workshop_cloud: boolean;
             cloud_history?: components["schemas"]["HistoryChoice"] | null;
         };
         /** ChatResponse */
@@ -18189,6 +18593,10 @@ export interface components {
             board_sources?: components["schemas"]["BoardSource"][] | null;
             /** Model Calls */
             model_calls?: components["schemas"]["ModelCall"][] | null;
+            /** Reply Usage */
+            reply_usage?: {
+                [key: string]: unknown;
+            } | null;
             /** Usage */
             usage?: {
                 [key: string]: unknown;
@@ -18276,6 +18684,8 @@ export interface components {
         CommentBody: {
             /** Body */
             body: string;
+            /** Resume After Event */
+            resume_after_event?: number | null;
         };
         /** CommentMutationBody */
         CommentMutationBody: {
@@ -18395,6 +18805,14 @@ export interface components {
              * @default
              */
             label: string;
+            /** Excerpt */
+            excerpt?: string | null;
+            /** Source Id */
+            source_id?: string | null;
+            /** Galaxy Id */
+            galaxy_id?: string | null;
+            /** Sha256 */
+            sha256?: string | null;
         };
         /** ContinueSessionRequest */
         ContinueSessionRequest: {
@@ -18464,6 +18882,8 @@ export interface components {
              * @default derives
              */
             link_label: string;
+            /** Expected Board Updated At */
+            expected_board_updated_at?: number | null;
         };
         /** CreateMandateBody */
         CreateMandateBody: {
@@ -19124,6 +19544,22 @@ export interface components {
             /** Height */
             height: number;
         };
+        /**
+         * ImageEditRegion
+         * @description Rectangle in original PNG pixels, bound to the exact bytes reviewed.
+         */
+        ImageEditRegion: {
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+            /** Width */
+            width: number;
+            /** Height */
+            height: number;
+            /** Sha256 */
+            sha256: string;
+        };
         /** ImageStyleReference */
         ImageStyleReference: {
             /** Url */
@@ -19343,6 +19779,13 @@ export interface components {
             /** Model */
             model?: string | null;
         };
+        /** LaunchBody */
+        LaunchBody: {
+            /** Card Id */
+            card_id: string;
+            /** Instruction */
+            instruction: string;
+        };
         /** LinkBody */
         LinkBody: {
             /** Parent Id */
@@ -19528,6 +19971,7 @@ export interface components {
             reference?: string | null;
             /** Strength */
             strength?: number | null;
+            region?: components["schemas"]["ImageEditRegion"] | null;
             /** References */
             references?: string[] | null;
             /** Upscale */
@@ -20140,6 +20584,8 @@ export interface components {
         ProcedureRevisionSurface: {
             /** Skill */
             skill: string;
+            /** Description */
+            description: string;
             /** Steps */
             steps: string[];
             /** Base Hash */
@@ -20159,11 +20605,39 @@ export interface components {
             pending: true;
             /** Skill */
             skill: string;
+            /** Review Deferred */
+            review_deferred: boolean;
         };
         /** PromoteRequest */
         PromoteRequest: {
             /** Bench Agent */
             bench_agent: string;
+        };
+        /** ProposalSelection */
+        ProposalSelection: {
+            /**
+             * Kind
+             * @default lines
+             * @enum {string}
+             */
+            kind: "lines" | "data_row" | "diagram_node";
+            /** Start Line */
+            start_line?: number | null;
+            /** End Line */
+            end_line?: number | null;
+            /** Index */
+            index?: number | null;
+            /** Node Id */
+            node_id?: string | null;
+        };
+        /** ProposeCardBody */
+        ProposeCardBody: {
+            source_range?: components["schemas"]["SourceRange"] | null;
+            /** Instruction */
+            instruction: string;
+            selection?: components["schemas"]["ProposalSelection"] | null;
+            /** Prior Versions */
+            prior_versions?: number[];
         };
         /** ProviderPackageDecision */
         ProviderPackageDecision: {
@@ -20271,6 +20745,12 @@ export interface components {
         };
         /** RefineBoardBody */
         RefineBoardBody: {
+            /**
+             * Interactive
+             * @default false
+             */
+            interactive: boolean;
+            source_range?: components["schemas"]["SourceRange"] | null;
             /** Instruction */
             instruction: string;
             /** Card Id */
@@ -20291,7 +20771,7 @@ export interface components {
             agent: string;
             /**
              * Resolve Comments
-             * @default true
+             * @default false
              */
             resolve_comments: boolean;
         };
@@ -20386,6 +20866,13 @@ export interface components {
         RestartBody: {
             /** Confirm */
             confirm: string;
+        };
+        /** RestoreSessionRequest */
+        RestoreSessionRequest: {
+            /** Transcript */
+            transcript: string;
+            /** Confirm Sha256 */
+            confirm_sha256?: string | null;
         };
         /** ReviewBody */
         ReviewBody: {
@@ -20840,6 +21327,19 @@ export interface components {
              */
             message: string;
         };
+        /** SourceRange */
+        SourceRange: {
+            /** Source Id */
+            source_id: string;
+            /** Sha256 */
+            sha256: string;
+            /** Start Line */
+            start_line: number;
+            /** End Line */
+            end_line: number;
+            /** Include First Line */
+            include_first_line?: boolean;
+        };
         /** SubAgentBatchBody */
         SubAgentBatchBody: {
             /** Tasks */
@@ -21151,6 +21651,11 @@ export interface components {
             /** Target */
             target?: string | null;
         };
+        /** TranscriptPreviewBody */
+        TranscriptPreviewBody: {
+            /** Transcript */
+            transcript: string;
+        };
         /** TurnCompletion */
         TurnCompletion: {
             /** Kind */
@@ -21353,6 +21858,8 @@ export interface components {
         };
         /** UpdateBoardBody */
         UpdateBoardBody: {
+            /** Expected Board Updated At */
+            expected_board_updated_at?: number | null;
             /** Title */
             title?: string | null;
             /** Goal */
@@ -21368,6 +21875,8 @@ export interface components {
         };
         /** UpdateCardBody */
         UpdateCardBody: {
+            /** Expected Version */
+            expected_version?: number | null;
             /** Title */
             title?: string | null;
             /** Kind */
@@ -21741,6 +22250,15 @@ export interface components {
             steps: {
                 [key: string]: unknown;
             }[];
+        };
+        /** WorkshopChatSource */
+        WorkshopChatSource: {
+            /** Board Id */
+            board_id: string;
+            /** Card Id */
+            card_id: string;
+            /** Version */
+            version: number;
         };
         /** WorkshopEditBody */
         WorkshopEditBody: {
@@ -24625,6 +25143,11 @@ export interface operations {
                     replacement: string;
                     /** Sheet */
                     sheet?: string | null;
+                    /**
+                     * Formula Mode
+                     * @default false
+                     */
+                    formula_mode?: boolean;
                 };
             };
         };
@@ -25172,6 +25695,41 @@ export interface operations {
             };
         };
     };
+    browser_session_handoff_api_browser_sessions__session_id__handoff_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrowserHandoffBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     browser_check_api_browser_check_post: {
         parameters: {
             query?: never;
@@ -25526,6 +26084,7 @@ export interface operations {
                 targetId?: string | null;
                 q?: string;
                 local_only?: boolean;
+                workshopId?: string | null;
             };
             header?: never;
             path?: never;
@@ -31340,6 +31899,26 @@ export interface operations {
             };
         };
     };
+    subagents_history_api_subagents_history_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     subagents_result_api_subagents__spawn_id__result_get: {
         parameters: {
             query?: never;
@@ -31620,6 +32199,7 @@ export interface operations {
                 status?: string;
                 origin?: string;
                 limit?: number;
+                include_learning_proposals?: boolean;
             };
             header?: never;
             path?: never;
@@ -43154,7 +43734,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ImportSessionRequest"];
+                "application/json": components["schemas"]["ImportSessionRequest"] | components["schemas"]["RestoreSessionRequest"];
             };
         };
         responses: {
@@ -43440,6 +44020,7 @@ export interface operations {
             query?: {
                 download?: boolean;
                 references?: boolean;
+                transfer?: boolean;
             };
             header?: never;
             path: {
@@ -46500,6 +47081,39 @@ export interface operations {
             };
         };
     };
+    workshop_transcript_preview_api_workshop_transcript_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranscriptPreviewBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     workshop_list_boards_api_workshop_boards_get: {
         parameters: {
             query?: never;
@@ -46556,7 +47170,9 @@ export interface operations {
     workshop_get_board_api_workshop_boards__board_id__get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "x-workshop-proposal"?: string | null;
+            };
             path: {
                 board_id: string;
             };
@@ -46838,6 +47454,421 @@ export interface operations {
                 "application/json": components["schemas"]["RefineBoardBody"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workshop_propose_card_api_workshop_boards__board_id__cards__card_id__proposals_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+                card_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProposeCardBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workshop_apply_proposal_api_workshop_boards__board_id__cards__card_id__proposals_apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+                card_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyProposalBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workshop_search_api_workshop_search_get: {
+        parameters: {
+            query: {
+                query: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workshop_inspect_api_workshop_inspect_get: {
+        parameters: {
+            query: {
+                board_id: string;
+                card_id?: string | null;
+                version?: number | null;
+                source_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    board_tasks_api_workshop_boards__board_id__tasks_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                board_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    launch_board_task_api_workshop_boards__board_id__tasks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LaunchBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_board_task_api_workshop_boards__board_id__tasks__task_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_board_task_api_workshop_boards__board_id__tasks__task_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_board_task_api_workshop_boards__board_id__tasks__task_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_workshop_handoff_api_workshop_boards__board_id__handoff_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_workshop_handoff_api_workshop_handoff_download__snapshot_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                snapshot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    inspect_workshop_handoff_api_workshop_handoff_inspect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    import_workshop_handoff_api_workshop_handoff_import_post: {
+        parameters: {
+            query: {
+                expected_sha256: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -47734,6 +48765,222 @@ export interface operations {
             header?: never;
             path: {
                 document_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recipients_api_workspace_workshop_publications_recipients_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    list_publications_api_workspace_workshop_publications_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    create_publication_api_workspace_workshop_publications_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    add_revision_api_workspace_workshop_publications__publication_id__revisions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                publication_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_publication_api_workspace_workshop_publications__publication_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                publication_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    request_activation_api_workspace_workshop_publications__publication_id__activate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                publication_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_recipient_api_workspace_workshop_publications__publication_id__recipients__recipient_id__revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                publication_id: number;
+                recipient_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_api_workspace_workshop_publications__publication_id__download_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                publication_id: number;
             };
             cookie?: never;
         };

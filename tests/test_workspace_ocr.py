@@ -96,12 +96,14 @@ def test_owned_child_launch_is_fixed_argv_without_shell(monkeypatch):
         return process
 
     monkeypatch.setattr(extract_process.subprocess, 'Popen', fake_popen)
-    env = {'TEST_ONLY': 'value'}
+    env = {'TEST_ONLY': 'value', 'OPENBLAS_NUM_THREADS': '16'}
     assert extract_process._spawn_owned('pdf', 1.5, env) is process
     argv, kwargs = seen[0]
     assert argv == [*extract_process._owned_command(), 'pdf', '1.5', '--owned-ocr']
     assert os.path.isabs(argv[0])
-    assert kwargs['cwd'] == extract_process._REPO and kwargs['env'] is env
+    assert kwargs['cwd'] == extract_process._REPO
+    assert kwargs['env'] == {**env, 'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'}
+    assert env['OPENBLAS_NUM_THREADS'] == '16'
     assert kwargs['start_new_session'] is True and kwargs['close_fds'] is True
     assert kwargs['shell'] is False
     assert kwargs['stdin'] is subprocess.PIPE and kwargs['stdout'] is subprocess.PIPE
@@ -271,6 +273,167 @@ def test_ocr_page_budget_includes_engine_work(monkeypatch):
     assert caught.value.code == "timeout"
 
 
+def test_tesseract_column_retry_requires_matching_rows_and_preserves_the_page(monkeypatch):
+    original = "Office order\nOrder\nPaper\nPen\nUnits\nPrice\n2.35\n\n19.90\nTotal\n28.20\n59.70"
+    recovered = "Office order\nOrder Units Price Total\nPaper 12 2.35 28.20\nPen 3 19.90 59.70"
+    calls = []
+
+    def recognize(image, **kwargs):
+        calls.append(kwargs)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(extract, "time", SimpleNamespace(monotonic=lambda: 12.0))
+    retry = extract._retry_ocr_columns
+    answer = recovered
+    assert retry(original, recognize, object(), "ron", 20.0) == recovered
+    assert len(calls) == 1 and calls[0]["config"] == "--psm 4"
+    assert calls[0]["lang"] == "ron" and 0 < calls[0]["timeout"] < 8
+    missing_column = original.replace("Units\n", "")
+    assert retry(missing_column, recognize, object(), "ron", 20.0) == recovered
+    answer = recovered.replace("Office order", "Office order extra")
+    assert retry(missing_column, recognize, object(), "ron", 20.0) == missing_column
+    for invalid in (recovered.replace("28.20", "28.21"), recovered.replace("Order ", ""),
+                   recovered.replace("Office order", "order Office"),
+                   recovered.replace("Paper", "temp").replace("Pen", "Paper").replace("temp", "Pen"),
+                   recovered.replace("28.20", "temp").replace("59.70", "28.20").replace("temp", "59.70"),
+                   recovered + "\nUnexpected", RuntimeError("optional pass timed out")):
+        answer = invalid
+        assert retry(original, recognize, object(), "ron", 20.0) == original
+
+    colors = "Item\nA\nB\nColor\nBlue\nRed\nQty\n1\n2\nTotal\n10\n20"
+    answer = "Item Color Total Qty\nA Blue 1 10\nB Red 2 20"
+    assert retry(colors, recognize, object(), "ron", 20.0) == colors
+    answer = "Item Color Qty Total\nA Red 1 10\nB Blue 2 20"
+    assert retry(colors, recognize, object(), "ron", 20.0) == colors
+    answer = "Item Color Qty Total\nA Blue 1 10\nB Red 2 20"
+    assert retry(colors, recognize, object(), "ron", 20.0) == answer
+
+    calls.clear()
+    assert retry(original, recognize, object(), "ron", 12.0) == original
+    for ordinary in ("Two columns of prose", "Price\n1\n2", recovered):
+        assert retry(ordinary, recognize, object(), "ron", 20.0) == ordinary
+    assert not calls
+
+
+def test_wrapped_invoice_can_recover_a_confirmed_quantity_column():
+    # Default segmentation read one quantity and put both descriptions in a separate column.
+    original = [
+        ("Code", 0, 0), ("A", 0, 60), ("B", 0, 170),
+        ("Item", 100, 0), ("Paper", 100, 60), ("recycled", 100, 90),
+        ("Clips", 100, 170), ("black", 100, 200), ("12", 260, 60),
+        ("Price", 350, 0), ("2.00", 350, 60), ("3.00", 350, 170), ("Total", 350, 270),
+        ("Amount", 450, 0), ("24.00", 450, 60), ("9.00", 450, 170), ("33.00", 450, 270),
+    ]
+    text = "\n".join(word for word, _, _ in original)
+
+    def read(header, confirmation, candidate="3"):
+        def boxes(image, *, config, **kwargs):
+            words = original
+            if config:
+                qty = confirmation if config == "--psm 6" else candidate
+                words = sorted(original + [(header, 260, 0), (qty, 260, 170)], key=lambda w: (w[2], w[1]))
+            return "\n".join(f"5\t1\t1\t1\t{y}\t1\t{x}\t{y}\t50\t16\t95\t{s}" for s, x, y in words)
+        return extract._retry_ocr_columns(text, None, object(), "eng", time.monotonic() + 10, boxes)
+
+    assert read("Qty", "3") == ("Code Item Qty Price Amount\nA Paper recycled 12 2.00 24.00\n"
+                                "B Clips black 3 3.00 9.00\nTotal 33.00")
+    assert read("Qty", "8") == text
+    assert read("Qty", "8", "8") == text  # Two reads agree but contradict the printed price and amount.
+    assert read("Unrelated", "3") == text
+
+
+@pytest.mark.parametrize("separator", [".", ","])
+def test_discounted_return_recovers_only_confirmed_signed_quantities(separator):
+    # The default reading loses both quantities. A minus splits the last numeric column.
+    words = [
+        ("Description", 0, 0), ("Paper", 0, 60), ("Return", 0, 120), ("Qty", 180, 0),
+        ("Price", 280, 0), ("12.50", 280, 60), ("7.00", 280, 120),
+        ("Discount", 400, 0), ("2.00", 400, 60), ("0.00", 400, 120),
+        ("Total", 400, 220), ("Amount", 520, 0), ("48.00", 520, 60),
+        ("-7.00", 520, 120), ("41.00", 520, 220),
+    ]
+    text = "\n".join(s for s, _, _ in words).replace(".", separator)
+
+    def read(first="-1", second="-1", count="4"):
+        def boxes(image, *, config, **_):
+            cells = words
+            if config:
+                qty = first if config == "--psm 4" else second
+                cells = sorted([*words, (count, 180, 60), (qty, 180, 120)], key=lambda w: (w[2], w[1]))
+            return "\n".join(f"5\t1\t1\t1\t{y}\t1\t{x}\t{y}\t60\t16\t95\t{s.replace('.', separator)}"
+                             for s, x, y in cells)
+        return extract._retry_ocr_columns(text, None, object(), "eng", time.monotonic() + 10, boxes)
+
+    assert read() == ("Description Qty Price Discount Amount\nPaper 4 12.50 2.00 48.00\n"
+                      "Return -1 7.00 0.00 -7.00\nTotal 41.00").replace(".", separator)
+    assert read("-1", "1") == text
+    assert read("1", "1") == text
+    assert read(count="5") == text
+
+
+def test_tesseract_invoice_keeps_verified_rows_blanks_and_footer(monkeypatch):
+    # The first reading lost quantities and detached the totals, including the footer.
+    original = "Shop\nItem Color\nBlue pen Red\nPad\nQty\nPrice\n1,25\n2,50\nSum\nAmount\n2,50\n7,50\n10,00"
+    words = [
+        ("Shop", 0, 0), ("Item", 0, 40), ("Color", 120, 40), ("Blue", 0, 80),
+        ("pen", 35, 80), ("Red", 120, 80), ("Pad", 0, 120), ("Qty", 220, 40),
+        ("Price", 320, 40), ("1,25", 320, 80), ("2,50", 320, 120), ("Sum", 320, 180),
+        ("Amount", 420, 40), ("2,50", 420, 80), ("7,50", 420, 120), ("10,00", 420, 180),
+    ]
+    complete = words + [("2", 220, 80), ("3", 220, 120)]
+    calls = []
+
+    def data(image, *, config, lang, timeout):
+        assert lang == "ron" and 0 < timeout < 8
+        calls.append(config)
+        if isinstance(candidate, Exception):
+            raise candidate
+        retry = candidate
+        if config == "--psm 6" and ("Blue", 120, 120) in candidate:
+            retry = complete
+        source = sorted(retry, key=lambda w: (w[2], w[1])) if config else words
+        return "\n".join(f"5\t1\t1\t1\t{y}\t1\t{x}\t{y}\t30\t16\t95\t{s}"
+                         for s, x, y in source)
+
+    monkeypatch.setattr(extract, "time", SimpleNamespace(monotonic=lambda: 12.0))
+
+    def read(text=original, deadline=20.0):
+        return extract._retry_ocr_columns(text, None, object(), "ron", deadline, data)
+
+    candidate = complete
+    assert read() == (
+        "Shop\n| Item | Color | Qty | Price | Amount |\n"
+        "| Blue pen | Red | 2 | 1,25 | 2,50 |\n| Pad | | 3 | 2,50 | 7,50 |\nSum 10,00"
+    )
+    assert calls == ["", "--psm 4", "--psm 6"]
+    assert read(original.replace("Shop", "Shop notes")) == original.replace("Shop", "Shop notes")
+    for invalid in (
+        complete[1:], complete + [("extra", 120, 0)], complete + [("0", 355, 80)],
+        complete + [("Blue", 120, 120)],
+        [(("125" if s == "1,25" else s), x, y) for s, x, y in complete],
+        [(s, x, 200 - y if x == 420 and y in (80, 120) else y) for s, x, y in complete],
+        [(s, 165 if s == "Red" else x, y) for s, x, y in complete],
+        RuntimeError("optional pass timed out"), ValueError("malformed boxes"),
+    ):
+        candidate = invalid
+        assert read() == original
+    # Romanian cedilla and comma-below spellings can name the same word. Keep the first reading.
+    words[6] = ("Șervețele", 0, 120)
+    complete[6] = ("Şerveţele", 0, 120)
+    candidate = complete
+    romanian = original.replace("Pad", "Șervețele")
+    assert "| Șervețele | | 3 | 2,50 | 7,50 |" in read(romanian)
+    calls.clear()
+    assert read(deadline=12.0) == original
+    assert not calls
+    # Stop before a further pass when the first layout consumes the spare page budget.
+    monkeypatch.setattr(extract, "time", SimpleNamespace(monotonic=lambda: 19.99 if calls else 12.0))
+    assert read(romanian) == romanian
+    assert calls == [""]
+
+
 def test_ocr_render_consumes_engine_budget_without_rounding(monkeypatch):
     calls = []
 
@@ -387,6 +550,7 @@ async def test_owned_cleanup_survives_dual_enumerator_failure(
     script = (
         "from agents.core.workspace import extract; "
         + _FAKE_ENGINE_PATCH +
+        ("extract.OCR_PAGE_TIMEOUT_SECONDS = 0.8; " if ending == "deadline" else "") +
         "from agents.core.workspace.extract_process import _worker; _worker()"
     )
     captured, command, spawn = _capture_owned(monkeypatch, script)
@@ -400,14 +564,12 @@ async def test_owned_cleanup_survives_dual_enumerator_failure(
     monkeypatch.setattr(extract_process, "_session_members", lambda sid: None)
     monkeypatch.setattr(extract_process, "_kernel_session_members", lambda sid: None)
     monkeypatch.setattr(extract_process, "_watch_owned_memory", idle_watch)
-    task = asyncio.create_task(extract.extract_document(
-        samples.build_blank_pdf(1), "pdf", timeout=0.8 if ending == "deadline" else 4))
+    task = asyncio.create_task(extract.extract_document(samples.build_blank_pdf(1), "pdf", timeout=20))
     try:
-        for _ in range(200):
-            if pid_file.exists():
-                break
+        ready_deadline = asyncio.get_running_loop().time() + 15
+        while not pid_file.exists() and not task.done() and asyncio.get_running_loop().time() < ready_deadline:
             await asyncio.sleep(0.01)
-        assert pid_file.exists()
+        assert pid_file.exists(), "the native descendant must start before its cleanup is tested"
         if ending == "cancel":
             task.cancel()
             with pytest.raises(asyncio.CancelledError):

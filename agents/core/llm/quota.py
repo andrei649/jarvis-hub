@@ -314,6 +314,17 @@ def _cloud(request: httpx.Request) -> bool:
     return not host_is_local((request.url.host or "").lower().rstrip("."))
 
 
+def _notice_hold(until: float) -> None:
+    from ..turn_notices import record_turn_notice
+
+    try:
+        deadline = datetime.fromtimestamp(math.ceil(until), UTC).astimezone().isoformat(" ")
+    except (OSError, OverflowError, ValueError):
+        return
+    record_turn_notice("provider.rate_limit", f"A provider limited a request. Nerva will hold matching "
+                       f"requests until {deadline}. If you still need a reply, try again after that time.")
+
+
 def request_hook(backend: str):
     """Refuse a request to a backend and key a provider rate-limited, before it is sent."""
 
@@ -327,6 +338,7 @@ def request_hook(backend: str):
             logger.debug("quota guard unavailable", exc_info=True)
             return
         if until is not None:
+            _notice_hold(until)
             wait = max(0.0, until - time.time())
             named = f" ({model})" if model else ""
             raise ProviderRateLimited(f"{backend}{named} is rate-limited for {wait:.0f}s more (shared 429 guard)",
@@ -350,6 +362,7 @@ def response_hook(backend: str):
                 store.record(backend, key_fp, data, model=model)
             if response.status_code == 429:
                 until = store.block(backend, key_fp, data.get("retry_after"), 429, model=model)
+                _notice_hold(until)
                 logger.warning("%s answered 429: every process holds %s on this key for %.0fs",
                                backend, model or "every model", until - time.time())
         except Exception:

@@ -48,6 +48,31 @@ describe('MCP panel', () => {
     expect(CONSOLE_PANELS).toContainEqual({ id: 'mcp', label: 'MCP Servers', group: 'Interop', component: 'McpPanel' });
   });
 
+  it('shows the server policy and unknown price, then drops removed tools on reload', async () => {
+    const server = { name: 'demo', connected: true, trust: 'read-only', conversation_only: true, tools: [
+      { name: 'lookup', read_only: true, description: 'Read one row' },
+      { name: 'save', read_only: false, description: 'Write one row' },
+    ] };
+    const calls = hub((url, method) => url.endsWith('/api/admin/mcp')
+      ? { status: 200, body: { servers: [server] } } : base(url, method));
+    render(<McpPanel />);
+    fireEvent.click(await screen.findByText('2 tools'));
+    expect(screen.getByText(/Cost per call is unknown/)).toBeTruthy();
+    expect(screen.getByText(/Server reports read-only/)).toBeTruthy();
+    expect(screen.getByText(/Blocked by the read-only setting/)).toBeTruthy();
+    expect(screen.getByText('Read one row')).toBeTruthy();
+    expect(screen.getByText(/Only for the conversation/)).toBeTruthy();
+    server.conversation_only = false;
+    server.tools = server.tools.slice(0, 1);
+    server.trust = 'full';
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(await screen.findByText('1 tool')).toBeTruthy();
+    expect(screen.getByText(/Full access/)).toBeTruthy();
+    expect(screen.getByText(/Configured for the hub/)).toBeTruthy();
+    expect(screen.queryByText('save')).toBeNull();
+    expect(calls.every(c => c.method === 'GET')).toBe(true);
+  });
+
   it('lists the servers and the catalog, with a search', async () => {
     const calls = hub(base);
     render(<McpPanel />);

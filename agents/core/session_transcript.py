@@ -36,7 +36,7 @@ def _revision(identity_value, session_id, row):
     return hashlib.sha256(json.dumps(material, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-async def read_transcript(orch, session_id, *, references=False):
+async def read_transcript(orch, session_id, *, references=False, transfer=False):
     """Return bounded UTF-8 JSON while holding the addressed session's turn lease."""
     if not is_valid_session_id(session_id):
         raise ContinuationRefused("invalid_identifier", 422)
@@ -103,10 +103,27 @@ async def read_transcript(orch, session_id, *, references=False):
                     row[field] = value
             if references and can_reference:
                 row["reference_revision"] = _revision(expected, session_id, row)
-        raw = _encode(document)
         with cp._lock:
             if identity(cp._conn, session_id) != expected:
                 raise ContinuationRefused("history_identity_changed")
+            if transfer:
+                from .session_import import placement_fields
+                row = cp._conn.execute("SELECT metadata FROM sessions WHERE id=?", (session_id,)).fetchone()
+                placement = placement_fields(json.loads(row[0] or "{}"))
+                if placement["title"]:
+                    placement["title"] = scanner.redact(placement["title"])
+                document.update(schema_version=2, placement=placement)
+        if transfer:
+            # Local turn numbers are not references in a different profile.
+            for row in turns:
+                del row["turn"]
+        raw = _encode(document)
+        if transfer:
+            from .session_import import ForeignHistoryRefused, prepare_transfer
+            try:
+                prepare_transfer(raw.decode("utf-8"))
+            except ForeignHistoryRefused as exc:
+                raise ContinuationRefused("not_transferable", exc.status) from exc
         return raw
 
 

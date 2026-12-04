@@ -230,8 +230,24 @@ async def test_a_reminder_is_delivered_and_recorded(store, no_estop):
     assert [r.status for r in store.runs(job.id)] == ["ok"]
     assert runner.snapshot() == {
         "alive": True, "registered": [job.id], "jobs": 1, "runnable": 1, "paused": 0,
-        "held": 0, "quiet_hours": False, "timezone": "Europe/Bucharest",
+        "held": 0, "quiet_hours": False, "timezone": "Europe/Bucharest", "next_runs": {},
     }
+
+
+def test_snapshot_uses_the_registered_next_run_and_omits_inactive_jobs(store, monkeypatch):
+    from datetime import UTC, datetime
+
+    runner, scheduler = _runner(store, _orch())
+    job = runner.create(name="leap", schedule_text="34 14 29 2 *", action=REMIND)
+    instant = datetime(2028, 2, 29, 12, 34, tzinfo=UTC)
+    scheduled = SimpleNamespace(id=f"job-{job.id}", next_run_time=instant)
+    monkeypatch.setattr(scheduler, "get_jobs", lambda: [scheduled])
+    assert runner.snapshot()["next_runs"] == {job.id: "2028-02-29T14:34:00+02:00"}
+    scheduler.running = False
+    assert runner.snapshot()["next_runs"] == {}
+    scheduler.running = True
+    runner.pause(job.id, "fixture pause")
+    assert runner.snapshot()["next_runs"] == {}
 
 
 @pytest.mark.asyncio

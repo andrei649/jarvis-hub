@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import io
 import json
 import math
 import os
@@ -23,6 +24,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..archive_safe import _fsync_dir
 from ..env_config import truthy
@@ -207,7 +209,18 @@ def resolve_config(options=None):
 
 
 ARTIFACT_ID = re.compile(r"[a-f0-9]{32}")
-OPTION_KEYS = ("seed", "width", "height", "steps", "reference", "strength", "references", "upscale", "backend", "model")
+class ImageEditRegion(BaseModel):
+    """Rectangle in original PNG pixels, bound to the exact bytes reviewed."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    x: int = Field(ge=0, lt=1024)
+    y: int = Field(ge=0, lt=1024)
+    width: int = Field(ge=1, le=1024)
+    height: int = Field(ge=1, le=1024)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+OPTION_KEYS = ("seed", "width", "height", "steps", "reference", "strength", "references", "upscale", "backend", "model", "region")
 
 
 def validate_options(prompt, options):
@@ -252,6 +265,13 @@ def validate_options(prompt, options):
             raise ImageGenerationError("invalid_options")
         result = {"seed": 0, "steps": 20, "strength": 60, **options}
         bounds = (("seed", 0, 2**63 - 1), ("steps", 1, 40), ("strength", 1, 100))
+    if "region" in options:
+        if "reference" not in options or "upscale" in options:
+            raise ImageGenerationError("invalid_options")
+        try:
+            result["region"] = ImageEditRegion.model_validate(options["region"]).model_dump()
+        except ValidationError:
+            raise ImageGenerationError("invalid_options") from None
     for key, low, high in bounds:
         value = result[key]
         if type(value) is not int or not low <= value <= high:
@@ -333,6 +353,45 @@ def _expected_artifact_digest(sidecar: Path) -> str | None:
     return value["sha256"]
 
 
+def checked_region_box(data, region, size):
+    from PIL import Image
+
+    if max(size) > 1024:
+        raise ImageGenerationError("reference_dimensions_exceeded")
+    if hashlib.sha256(data).hexdigest() != region["sha256"]:
+        raise ImageGenerationError("region_reference_changed")
+    # Browser coordinates must match raw PNG coordinates used by the mask.
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            orientation = image.getexif().get(274, 1)
+    except (OSError, ValueError, SyntaxError) as exc:
+        raise ImageGenerationError("invalid_image") from exc
+    if orientation != 1:
+        raise ImageGenerationError("region_reference_orientation")
+    x, y = region["x"], region["y"]
+    right, bottom = x + region["width"], y + region["height"]
+    if right > size[0] or bottom > size[1]:
+        raise ImageGenerationError("region_out_of_bounds")
+    return x, y, right, bottom
+
+
+def _keep_region(original, generated, box):
+    # Latent masking guides the model, but decoding can alter even unmasked pixels.
+    # Copy only the requested rectangle onto the original before publishing.
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(original)) as source, Image.open(io.BytesIO(generated)) as edit:
+            canvas = source.convert("RGBA")
+            canvas.paste(edit.convert("RGBA").crop(box), box)
+            canvas.info.clear()
+            output = io.BytesIO()
+            canvas.save(output, format="PNG")
+            return output.getvalue()
+    except (OSError, ValueError) as exc:
+        raise ImageGenerationError("invalid_image") from exc
+
+
 def _workflow(config, prompt, opts, reference_name=None, reference_size=None):
     """One graph in two fixed shapes. Node "9" is the only output in both, so the
     result extraction never has to ask which shape ran.
@@ -374,6 +433,17 @@ def _workflow(config, prompt, opts, reference_name=None, reference_size=None):
         graph[blend] = {"class_type": "ImageBlend", "inputs": {"image1": pixels, "image2": [scale, 0], "blend_factor": 1 / (index + 1), "blend_mode": "normal"}}
         pixels = [blend, 0]
     graph["10"]["inputs"]["pixels"] = pixels
+    if region := opts.get("region"):
+        graph["40"] = {"class_type": "SolidMask", "inputs": {
+            "value": 0.0, "width": reference_size[0], "height": reference_size[1]}}
+        graph["41"] = {"class_type": "SolidMask", "inputs": {
+            "value": 1.0, "width": region["width"], "height": region["height"]}}
+        graph["42"] = {"class_type": "MaskComposite", "inputs": {
+            "destination": ["40", 0], "source": ["41", 0], "operation": "add",
+            "x": region["x"], "y": region["y"]}}
+        graph["43"] = {"class_type": "SetLatentNoiseMask", "inputs": {
+            "samples": ["10", 0], "mask": ["42", 0]}}
+        graph["3"]["inputs"]["latent_image"] = ["43", 0]
     return graph
 
 
@@ -540,6 +610,7 @@ class ComfyUIBackend:
         reference_size = validate_png(references[0]) if references else None
         if reference_size and (reference_size[0] > 1024 or reference_size[1] > 1024):
             raise ImageGenerationError("reference_dimensions_exceeded")
+        box = checked_region_box(references[0], opts["region"], reference_size) if "region" in opts else None
         try:
             async with asyncio.timeout(self.config.timeout):
                 async with httpx.AsyncClient(
@@ -600,6 +671,11 @@ class ComfyUIBackend:
 
         withheld = withheld_after_generation(recheck)
         withheld()
+        if box is not None:
+            if (width, height) != reference_size:
+                raise ImageGenerationError("region_output_size")
+            data = await asyncio.to_thread(_keep_region, references[0], data, box)
+            validate_png(data)
         return save_artifact(self.config.output_root, data, width, height,
                              prompt_id=prompt_id, guard=withheld)
 

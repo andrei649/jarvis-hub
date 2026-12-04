@@ -47,13 +47,18 @@ that floor.
 """
 
 import contextlib
+import json
 import os
 import re
 import socket
 import subprocess
 import sys
+import threading
 from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath, PureWindowsPath
+
+import pytest
 
 repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
@@ -266,17 +271,71 @@ def _network_capable(command: str) -> bool:
 # ── the proof ────────────────────────────────────────────────────────────────────
 
 
-def test_a_default_install_attempts_no_outbound_egress(monkeypatch):
-    """Boot, hold a real conversation, let background work tick, shut down — count egress.
+@pytest.fixture
+def offline_endpoint(monkeypatch):
+    # Hold an unlistened port so parallel workers cannot start a provider there.
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{unused.getsockname()[1]}"
+        monkeypatch.setenv("JARVIS_LM_STUDIO_URL", url)
+        monkeypatch.setenv("JARVIS_OLLAMA_URL", url)
+        yield
 
-    The `/chat` turn is the round-1 gap: a beacon that only fires on a user path was never
-    reached by a boot-only test. It must be **authenticated**, or `_user_guard` answers 403
-    and the handler never runs — which is what the first version of this test actually did
-    while claiming to hold a conversation. The turn is asserted past the guard below so it
-    cannot silently regress to that. It runs against whatever local backend exists (or
-    degrades honestly); the assertion is about *non-loopback* attempts either way, so the
-    result does not depend on a model being present.
-    """
+
+def test_offline_install_attempts_no_outbound_egress(monkeypatch, offline_endpoint):
+    _check_default_install(monkeypatch)
+
+
+def test_a_default_install_attempts_no_outbound_egress(monkeypatch, offline_endpoint):
+    """Complete a real local HTTP turn within the CI deadline, independent of host inference."""
+    model = "privacy-fixture:latest"
+    reply = "Local privacy check complete."
+
+    class Handler(BaseHTTPRequestHandler):
+        def respond(self, body):
+            payload = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self):
+            if self.path == "/api/tags":
+                self.respond({"models": [{"name": model, "model": model}]})
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            if self.path == "/api/generate":
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.respond({"model": model, "response": reply, "done": True})
+            else:
+                self.send_error(404)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        monkeypatch.setenv("JARVIS_OLLAMA_URL", f"http://127.0.0.1:{server.server_port}")
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            result = _check_default_install(monkeypatch)
+        finally:
+            server.shutdown()
+            worker.join()
+    assert result["reply"] == reply
+    assert result["model_calls"] == [{"provider": "ollama", "model": model}]
+
+
+@pytest.mark.skipif(os.environ.get("NERVA_RUN_PRIVACY_ACCEPTANCE") != "1", reason="requires a live local Ollama model")
+@pytest.mark.parametrize("reasoning", [None, "none"], ids=["default", "direct"])
+def test_live_ollama_attempts_no_outbound_egress(monkeypatch, reasoning):
+    result = _check_default_install(monkeypatch, reasoning=reasoning)
+    assert result["reply"].strip()
+    assert any(call["provider"] == "ollama" for call in result.get("model_calls", []))
+
+
+def _check_default_install(monkeypatch, *, reasoning=None):
+    """Count attempts across startup, authenticated request handling and shutdown."""
     from fastapi.testclient import TestClient
 
     monkeypatch.setenv("JARVIS_USER_TOKEN", "no-telemetry-proof-token")
@@ -287,11 +346,11 @@ def test_a_default_install_attempts_no_outbound_egress(monkeypatch):
 
         with TestClient(web.app) as client:            # real lifespan startup
             assert client.get("/api/status").status_code == 200
-            chat = client.post("/chat", json={"message": "hello"}, headers=headers)
-            assert chat.status_code not in (401, 403), (
-                "the /chat turn never reached the handler — this test would be claiming to "
-                f"exercise a user path it never entered (got {chat.status_code})"
-            )
+            body = {"message": "hello"}
+            if reasoning is not None:
+                body["reasoning"] = reasoning
+            chat = client.post("/chat", json=body, headers=headers)
+            assert chat.status_code == 200, f"authenticated chat failed with HTTP {chat.status_code}"
             client.get("/status")                              # background-facing read
         # exiting runs shutdown — a flush-on-exit beacon lands here
 
@@ -305,6 +364,8 @@ def test_a_default_install_attempts_no_outbound_egress(monkeypatch):
     assert not network_spawns, (
         f"A default install spawned network-capable subprocess(es): {network_spawns}"
     )
+
+    return chat.json()
 
 
 def test_the_recorder_catches_unconnected_udp(monkeypatch):

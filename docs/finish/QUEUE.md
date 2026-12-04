@@ -1,8 +1,7 @@
 # Coada de finalizare Nerva
 
 „Gata” înseamnă cele nouă comportamente din
-[decizia din 2026-11-25](../decisions/2026-11-25-nerva-finish-line.md). Coada de mai jos e tot ce
-mai rămâne de făcut și singurul loc unde se adaugă lucru.
+[decizia din 2026-11-25](../decisions/2026-11-25-nerva-finish-line.md). Coada de mai jos urmărește acele nouă comportamente. Lucrul aprobat pe 2 decembrie pentru Atelier și comparația între produse este în [foaia de parcurs](../WORKSHOP_ROADMAP.md).
 
 Reguli:
 
@@ -18,7 +17,7 @@ Reguli:
 
 ## Itemi
 
-Starea e cea verificată la 2026-12-02 pe `5d782cd40`; detaliile probelor sunt în
+Dovezile de produs provin din verificările de la 2026-12-02. Starea CI pentru itemul 9 este cea de la `dec0537bf`; detaliile sunt în
 [FINISH_LINE_STATUS.md](../FINISH_LINE_STATUS.md).
 
 | # | Comportament | Stare |
@@ -31,7 +30,7 @@ Starea e cea verificată la 2026-12-02 pe `5d782cd40`; detaliile probelor sunt �
 | 6 | Folosește un dispozitiv (browser guvernat) | trecut pe Windows |
 | 7 | Word și Excel din chat | trecut pe Windows |
 | 8 | Unelte profesionale (Blender, MCP) | așteaptă ownerul (aplicații deschise) |
-| 9 | HUD Ledger pe main cu CI verde | trecut pe main (Ubuntu + Windows + Frontend + HUD v2) |
+| 9 | HUD Ledger pe main cu CI verde | HUD verificat anterior; CI Windows eșuat pe main, reluare în WP-01 |
 
 ## F01 · scheletul: coada, banda Windows, scripts/finish.py
 - item: igiena

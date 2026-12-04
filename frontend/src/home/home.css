@@ -18,6 +18,22 @@
 
 .n-home { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 
+.n-home__galaxy {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--n-s-2) var(--n-s-4);
+  padding: var(--n-s-3) var(--n-page-x);
+  border-bottom: var(--n-hair) solid var(--n-rule);
+  background: var(--n-sheet);
+}
+.n-home__galaxy-copy { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--n-s-1) var(--n-s-3); min-width: 0; }
+.n-home__galaxy-copy strong { font-size: var(--n-fs-ui); }
+.n-home__galaxy-copy span { color: var(--n-text-2); font-size: var(--n-fs-label); }
+.n-home__galaxy > a { flex: none; }
+
 .n-home__bandrow { flex: none; }
 
 /* "More in Home · 8 pages" at the foot of the day register; the list opens in place */

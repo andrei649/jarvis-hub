@@ -1464,6 +1464,7 @@ class ProcedureSuccess(BaseModel):
     ok: Literal[True]
     pending: Literal[True]
     skill: str
+    review_deferred: bool
 
 
 def _procedure_reply(body: dict, status: int = 200) -> JSONResponse:
@@ -1482,7 +1483,11 @@ def _procedure_pending_reply(loader, folder):
     except (OSError, UnicodeError, ValueError, SkillSourceSnapshotError):
         return _procedure_reply({"error": "procedure review is unavailable",
                                  "reason": "procedure_unavailable"}, 503)
-    return _procedure_reply(ProcedureSuccess(ok=True, pending=True, skill=name).model_dump(), 202)
+    from agents.core import safe_mode
+
+    # Safe mode writes the pending folder but leaves personal skills out of discovery.
+    result = ProcedureSuccess(ok=True, pending=True, skill=name, review_deferred=safe_mode.enabled())
+    return _procedure_reply(result.model_dump(), 202)
 
 
 def _recover_interrupted_procedure(folder, request_id, digest):
@@ -1673,6 +1678,7 @@ class ProcedureRevisionBody(BaseModel):
 
 class ProcedureRevisionSurface(BaseModel):
     skill: str
+    description: str
     steps: list[str]
     base_hash: str
 
@@ -1713,7 +1719,7 @@ async def get_procedure_revision(agent: str = Query(..., min_length=1, max_lengt
     surface = await asyncio.to_thread(_revision_surface, get_orch(), agent, command)
     if surface is None:
         return _procedure_reply({"reason": "procedure_unavailable"}, 404)
-    return _procedure_reply({k: surface[k] for k in ("skill", "steps", "base_hash")})
+    return _procedure_reply({k: surface[k] for k in ("skill", "description", "steps", "base_hash")})
 
 
 @router.post("/api/skills/procedures/revision", dependencies=[Depends(admin_guard)],

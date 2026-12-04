@@ -27,6 +27,7 @@ from agents.core.app_state import get_orch
 from agents.core.desktop_drivers import driver_for_host
 from agents.core.env_config import env_flag
 from agents.core.image_generation_view import ImageTaskView, project_image_task
+from agents.core.media_backends.comfyui import ImageEditRegion
 from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.web_helpers import error_json, nocache_json
 
@@ -419,6 +420,7 @@ class MediaGenBody(BaseModel):
     # generator at a file the owner did not produce through this same route.
     reference: str | None = Field(None, pattern=r"^[a-f0-9]{32}$")
     strength: int | None = Field(None, strict=True, ge=1, le=100)
+    region: ImageEditRegion | None = None
     references: list[str] | None = Field(None, min_length=1, max_length=16)
     upscale: int | None = Field(None, strict=True, ge=2, le=2)
     backend: str | None = Field(None, pattern=r"^[a-z][a-z0-9_-]{0,31}$")
@@ -456,6 +458,9 @@ async def media_generate(body: MediaGenBody):
     0.62: paused when the active system profile turns heavy features off (e.g. the
     *gaming* profile frees the GPU). Default ``balanced`` leaves them on → unchanged."""
     from agents.core.system_profiles import active_name, heavy_features_enabled
+    if body.region is not None and (body.cloud or body.kind != "image" or not body.reference
+                                    or body.references is not None or body.upscale is not None):
+        return nocache_json({"ok": False, "reason": "region requires one local reference at original size"}, status_code=422)
     if ((body.resume_task_id is not None or body.enhance_task_id is not None or body.refresh_catalog is not None)
             and (not body.cloud or body.kind != 'image')):
         return nocache_json({'ok': False, 'reason': 'cloud image operation required'}, status_code=422)
@@ -510,6 +515,8 @@ async def media_generate(body: MediaGenBody):
         args = {"prompt": body.prompt}
         args.update({key: value for key in ("seed", "width", "height", "steps", "reference", "strength", "references", "upscale", "backend", "model")
                      if (value := getattr(body, key)) is not None})
+        if body.region is not None:
+            args["region"] = body.region.model_dump()
         result = await server.handle({"tool": "image_generate", "args": args}, actor="pepper")
         queued = result.get("reason") == "approval_required" and "task_id" in result
         return nocache_json(result, status_code=202 if queued else 422)

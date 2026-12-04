@@ -582,7 +582,7 @@ async def test_real_parallel_agent_deadline_maps_partial_without_reply_text_heur
     orch._language_block = lambda: ''
     orch._data_grounding_block = lambda *_: ''
     orch._prompt_context = lambda *_: {}
-    orch._timeout_inputs_for = lambda *_args, **_kwargs: ('local', 'synthetic')
+    orch._timeout_inputs_for = lambda *_args, **_kwargs: ('local', 'synthetic', None)
     orch._agent_call_timeout = lambda **_kwargs: (0.01, 'flat')
     orch._route_for_agent = lambda *_: 'local'
     sink, token = turn_outcome.open_turn_outcome()

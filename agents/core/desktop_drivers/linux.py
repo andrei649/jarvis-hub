@@ -29,9 +29,15 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from itertools import islice
 from typing import Any
 
-from agents.core.desktop_drivers.base import AccessibilityDriver, DriverError, DriverUnavailable
+from agents.core.desktop_drivers.base import (
+    MAX_ELEMENTS,
+    AccessibilityDriver,
+    DriverError,
+    DriverUnavailable,
+)
 from agents.core.desktop_drivers.capture import capture
 from agents.core.host_probe import portal_remote_desktop_version
 
@@ -48,6 +54,7 @@ WAYLAND_INPUT_ROUTES = ("portal", "libei")
 # AT-SPI states that make an element unusable. Read as names rather than enum
 # values so a version difference cannot silently invert the meaning.
 _DISABLED_STATES = ("STATE_DEFUNCT", "STATE_INSENSITIVE")
+_MAX_APPS = 16
 
 
 def _atspi():
@@ -169,27 +176,36 @@ class LinuxDesktopDriver(AccessibilityDriver):
     # ── seams ────────────────────────────────────────────────────────────
 
     def _elements(self) -> list[tuple[dict, Any]]:
-        """The active application's AT-SPI children, one level deep.
-
-        Shallow for the same reason as macOS: a full recursive walk of a modern
-        toolkit is enormous, and a driver nobody waits for is a driver nobody uses.
-        """
+        """Walk bounded AT-SPI app trees so nested controls can be targeted."""
         atspi = self._bridge()
         if self._roots is not None:
-            roots = list(self._roots())
+            roots = list(islice(self._roots(), _MAX_APPS + 1))
         else:
             desktop = atspi.get_desktop(0)
+            count = _count(desktop)
+            if count > _MAX_APPS:
+                raise DriverError("element_list_truncated")
             roots = [
-                desktop.get_child_at_index(i)
-                for i in range(min(int(desktop.get_child_count()), 16))
+                _child(desktop, i) for i in range(count)
             ]
+        if len(roots) > _MAX_APPS or any(root is None for root in roots):
+            raise DriverError("element_list_truncated")
         rows: list[tuple[dict, Any]] = []
-        for app in roots:
-            for index in range(min(int(_count(app)), 32)):
-                child = _child(app, index)
+        pending = [(root, False) for root in reversed(roots)]
+        while pending:
+            node, include = pending.pop()
+            if include:
+                if len(rows) >= MAX_ELEMENTS:
+                    raise DriverError("element_list_truncated")
+                rows.append((self._describe(node), node))
+            count = _count(node)
+            if len(rows) + len(pending) + count > MAX_ELEMENTS + len(roots):
+                raise DriverError("element_list_truncated")
+            for index in reversed(range(count)):
+                child = _child(node, index)
                 if child is None:
-                    continue
-                rows.append((self._describe(child), child))
+                    raise DriverError("element_list_truncated")
+                pending.append((child, True))
         return rows
 
     def _describe(self, node: Any) -> dict[str, Any]:
@@ -354,9 +370,12 @@ def _text(node: Any, method: str) -> str:
 
 def _count(node: Any) -> int:
     try:
-        return int(node.get_child_count())
-    except Exception:
-        return 0
+        count = int(node.get_child_count())
+        if count < 0:
+            raise ValueError("negative child count")
+        return count
+    except Exception as exc:
+        raise DriverError("element_list_truncated") from exc
 
 
 def _child(node: Any, index: int) -> Any:

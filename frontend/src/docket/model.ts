@@ -1,5 +1,5 @@
 /* The docket model (PHASE_B_PLAN.md §5.4): the Decision Inbox's own feed —
-   GET /autonomy/tasks?status=blocked&limit=200 (admin), its tasks and its top-level groups[] —
+   GET /autonomy/tasks?status=blocked&limit=200&include_learning_proposals=true (admin), its tasks and its top-level groups[] —
    turned into the entries the docket draws. Pure: no React, no fetch, no words (the components
    word everything from their {en, ro} tables).
 

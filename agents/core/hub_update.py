@@ -125,7 +125,8 @@ def _fetched_age() -> float | None:
         return None
     path = Path(out) if os.path.isabs(out) else repo_root() / out
     try:
-        return max(0.0, time.time() - path.stat().st_mtime)
+        stat = path.stat()
+        return max(0.0, time.time() - stat.st_mtime) if stat.st_size else None
     except OSError:
         return None
 

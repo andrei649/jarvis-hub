@@ -116,6 +116,55 @@ async def escalation_send(req: Request):
     return nocache_json(await router_.escalate(message, (body or {}).get("channels")))
 
 
+def _review_tool_args(preview: dict, payload: dict) -> None:
+    """Keep argument details on the admin card, out of shared previews and notifications."""
+    tool = payload.get("tool")
+    args = payload.get("args")
+    if (tool not in ("terminal_run", "file_patch") or preview["kind"] != f"toolrpc.{tool}"
+            or not isinstance(args, dict)):
+        return
+    from agents.core.security.scanner import SecretScanner
+
+    scanner = SecretScanner()
+    fields = {}
+    review = "Review the full request before approving. In Docket, open Edit, then sign to inspect the JSON."
+
+    def show(key: str, *, quoted: bool = False) -> None:
+        value = args.get(key)
+        if not isinstance(value, str):
+            return
+        # Docket clips values at 400 UTF-16 units. Never present a fragment as the command.
+        if len(value) > 400:
+            fields[key + " (hidden)"] = review
+            return
+        shown = repr(value) if quoted or not value.isprintable() else value
+        if len(shown.encode("utf-16-le")) > 800 or scanner.redact(value) != value:
+            fields[key + " (hidden)"] = review
+        elif not quoted and shown != value:
+            fields[key + " (escaped)"] = shown
+        else:
+            fields[key] = shown
+
+    if tool == "terminal_run":
+        for key in ("target", "cwd", "command"):
+            show(key)
+        preview["summary"] = "Review the command and destination. Changes may be permanent."
+    else:
+        show("tree")
+        show("path")
+        if isinstance(args.get("patch"), str) and args["patch"].strip():
+            show("patch", quoted=True)
+        elif isinstance(args.get("patches"), list) and args["patches"]:
+            fields["patches"] = f"{len(args['patches'])} requested. {review}"
+        else:
+            show("old_text", quoted=True)
+            show("new_text", quoted=True)
+            fields["replace_all"] = bool(args.get("replace_all"))
+        preview["summary"] = "Review the requested file changes before approving."
+    preview["target"] = fields.get("path") or fields.get("target") or tool
+    preview["effects"] = [{"field": key, "value": value} for key, value in fields.items()]
+
+
 # Admin like every sibling autonomy read (ch05 gap 7): the preview echoes the
 # queued task's real payload values (to/body/amount/command/path) via effects[].
 @router.get("/api/autonomy/tasks/{task_id}/preview", dependencies=[Depends(admin_guard)])
@@ -129,6 +178,9 @@ async def autonomy_task_preview(task_id: int):
         return JSONResponse({"error": "not found"}, status_code=404)
     from agents.core.autonomy.dry_run import preview_task
     preview = preview_task(task)
+    payload = task.get("payload") if isinstance(task, dict) else getattr(task, "payload", None)
+    if isinstance(payload, dict):
+        _review_tool_args(preview, payload)
     return nocache_json(preview)
 
 
@@ -278,12 +330,17 @@ def _consent_projection(queue, task) -> dict:
 
 
 @router.get("/autonomy/tasks", dependencies=[Depends(admin_guard)])
-async def autonomy_list(status: str = None, origin: str = None, limit: int = Query(100, ge=1, le=200)):
-    """List autonomy tasks, optionally filtered by status/origin."""
+async def autonomy_list(
+    status: str = None, origin: str = None, limit: int = Query(100, ge=1, le=200),
+    include_learning_proposals: bool = False,
+):
+    """List tasks. The blocked inbox can also include learning proposals awaiting review."""
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
-    tasks = orch.autonomy_queue.list(status=status, origin=origin, limit=limit)
+    tasks = orch.autonomy_queue.list(
+        status=status, origin=origin, limit=limit, include_learning_proposals=include_learning_proposals,
+    )
     groups = []
     if status in (None, 'blocked'):
         visible = {task.id for task in tasks}

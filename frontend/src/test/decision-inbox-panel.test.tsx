@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor, fireEvent, act, cleanup } from '@testing-library/react';
 import { DecisionInboxPanel } from '../gap';
+import { DOCKET_FEED_PATH } from '../docket/types';
 
 beforeEach(() => { try { localStorage.clear(); } catch { /* ignore */ } });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -191,6 +192,63 @@ describe('DecisionInboxPanel — independent grouped approvals', () => {
 });
 
 describe('DecisionInboxPanel — the north-star resolve action is live', () => {
+  it('reviews the full prompt optimization on the normal card before a separate manual commit', async () => {
+    const proposed = 'Synthetic heading <script>bad()</script> & "quoted"\n' + 'Long prompt line. '.repeat(350);
+    const fn = mockFetch({ tasks: [
+      { id: 501, title: 'Optimizează promptul agentului test', kind: 'prompt_optimization',
+        risk_tier: 2, status: 'proposed', payload: { agent: 'test', proposed_prompt: proposed } },
+      { id: 502, title: 'Unrelated proposal', kind: 'other', risk_tier: 0,
+        status: 'blocked', payload: { proposed_prompt: 'must stay in JSON' } },
+    ] });
+    const { container } = render(<DecisionInboxPanel />);
+    await screen.findByText('Optimizează promptul agentului test');
+    const proposalCard = container.querySelector('#decision-card-501');
+    const unrelatedCard = container.querySelector('#decision-card-502');
+    const disclosure = proposalCard.querySelector('details');
+    expect(disclosure.open).toBe(false);
+    expect(disclosure.textContent).toContain('Proposed prompt (read only)');
+    expect(proposalCard.textContent).toContain('Copy any text you want to keep before accepting. Save a new version separately in Prompt VC.');
+    expect(unrelatedCard.querySelector('details')).toBeNull();
+    expect(unrelatedCard.textContent).not.toContain(proposed);
+    fireEvent.click(disclosure.querySelector('summary'));
+    expect(disclosure.open).toBe(true);
+    expect(screen.getByLabelText('Full proposed prompt').textContent).toBe(proposed);
+    expect(proposalCard.querySelector('script')).toBeNull();
+    fireEvent.click(proposalCard.querySelector('[title="accept"]'));
+    finishConfirmation('accept');
+    await waitFor(() => expect(posts(fn).map(([url, init]) => [url, init.body]))
+      .toEqual([['/autonomy/tasks/501/decision', '{"action":"accept"}']]));
+    expect(fn.mock.calls.some(([url]) => url === DOCKET_FEED_PATH)).toBe(true);
+  });
+
+  it('reviews proposed agent promotions without claiming acceptance activates an agent', async () => {
+    const fn = mockFetch({ tasks: [
+      { id: 503, title: "Activează agentul 'bench'", kind: 'agent_promotion',
+        risk_tier: 2, status: 'proposed', payload: { bench_agent: 'bench', source_agent: 'stark',
+          count: 23, threshold: 20, rationale: 'Synthetic <script>reason</script> & count',
+          expected: "Agentul 'bench' devine activ (reversibil)." } },
+      { id: 504, title: 'Older promotion', kind: 'agent_promotion', risk_tier: 2,
+        status: 'proposed', payload: { expected: 'Becomes active immediately' } },
+    ] });
+    const { container } = render(<DecisionInboxPanel />);
+    await screen.findByText("Activează agentul 'bench'");
+    const proposal = container.querySelector('#decision-card-503');
+    const older = container.querySelector('#decision-card-504');
+    expect(proposal.textContent).toContain('Accept records your review and closes this proposal. Activate the agent separately in Learning.');
+    expect(proposal.textContent).toContain('Source agent · stark');
+    expect(proposal.textContent).toContain('Interactions · 23 / 20 threshold');
+    expect(proposal.textContent).toContain('Rationale · Synthetic <script>reason</script> & count');
+    expect(proposal.querySelector('script')).toBeNull();
+    expect(proposal.textContent).not.toContain('devine activ');
+    expect(older.textContent).toContain('Accept records your review and closes this proposal. Activate the agent separately in Learning.');
+    expect(older.textContent).not.toContain('Becomes active immediately');
+    expect(proposal.querySelector('[title="reject"]').disabled).toBe(false);
+    fireEvent.click(proposal.querySelector('[title="accept"]'));
+    finishConfirmation('accept');
+    await waitFor(() => expect(posts(fn).map(([url, init]) => [url, init.body]))
+      .toEqual([['/autonomy/tasks/503/decision', '{"action":"accept"}']]));
+  });
+
   it('GETs the blocked queue and shows a decision with its risk tier', async () => {
     const fn = mockFetch({ tasks: [
       { id: 5, title: 'Send the follow-up email', kind: 'call.outbound', risk_tier: 2, status: 'blocked' },
@@ -284,6 +342,22 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     expect(fn.mock.calls.some((c) => String(c[0]).includes('/decision') && c[1]?.method === 'POST')).toBe(false);
   });
 
+  it('shows the queued tool values, including the last edit option, before a decision', async () => {
+    mockFetch({
+      tasks: [{ id: 6, title: 'Correct total', kind: 'toolrpc.file_patch', risk_tier: 3, status: 'blocked' }],
+      effects: [
+        { field: 'tree', value: 'example' }, { field: 'path', value: 'calc.py' },
+        { field: 'old_text', value: 'return price' }, { field: 'new_text', value: 'return units * price' },
+        { field: 'replace_all', value: false },
+      ],
+    });
+    render(<DecisionInboxPanel />);
+    fireEvent.click(await screen.findByTitle('dry-run preview'));
+    expect(await screen.findByText('return units * price')).toBeTruthy();
+    expect(screen.getByText('calc.py')).toBeTruthy();
+    expect(screen.getByText('false')).toBeTruthy();
+  });
+
   it('preview GETs the dry-run and shows the consequences (effects + irreversible + would-execute)', async () => {
     const fn = mockFetch({
       // GET blocked queue AND the dry-run share one mock payload
@@ -321,6 +395,7 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
       } } }] });
     render(<DecisionInboxPanel />);
     await screen.findByText('A rain-soaked tree');
+    expect(screen.getByText('Local image · 512 × 512 · 20 steps')).toBeTruthy();
     expect(screen.getByText(/Changes require a fresh proposal/)).toBeTruthy();
     expect(screen.queryByTitle('edit')).toBeNull();
     expect(screen.queryByTitle('dry-run preview')).toBeNull();
@@ -328,6 +403,42 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     accept();   // tier 2: typed
     await waitFor(() => expect(fn.mock.calls.some(c => c[0] === '/autonomy/tasks/17/decision'
       && c[1].body === '{"action":"accept"}')).toBe(true));
+  });
+
+  it('previews a local reference edit at source size with exact strength and explicit upscale', async () => {
+    const reference = 'a'.repeat(32);
+    mockFetch({ tasks: [{ id: 19, kind: 'tool.rpc', title: 'Local reference edit', status: 'blocked',
+      payload: { tool: 'image_generate', target: 'image_generate', args: {
+        prompt: 'Change the light', reference, strength: 37, steps: 24, upscale: 2,
+      } } }] });
+    render(<DecisionInboxPanel />);
+    await screen.findByText('Change the light');
+    expect(screen.getByText('Local image edit · source size from first reference · 24 steps · change strength 37% · 2× bicubic upscale')).toBeTruthy();
+    expect(Array.from(screen.getByRole('list', { name: 'Local image references' }).querySelectorAll('li'))
+      .map(row => row.textContent)).toEqual([`Reference 1 · ${reference}`]);
+    expect(document.body.textContent).not.toContain('512 × 512');
+    expect(screen.queryByTitle('edit')).toBeNull();
+  });
+
+  it('keeps multiple local edit references in order and withholds malformed identifiers', async () => {
+    const references = ['b'.repeat(32), 'a'.repeat(32), 'c'.repeat(32)];
+    const malformed = 'https://invalid.example/' + 'x'.repeat(5000);
+    mockFetch({ tasks: [
+      { id: 20, kind: 'tool.rpc', title: 'Ordered blend', status: 'blocked', payload: {
+        tool: 'image_generate', target: 'image_generate', args: { prompt: 'Blend in order', references, strength: 81 },
+      } },
+      { id: 21, kind: 'tool.rpc', title: 'Malformed source', status: 'blocked', payload: {
+        tool: 'image_generate', target: 'image_generate', args: { prompt: 'Unsafe source', reference: malformed, strength: 60 },
+      } },
+    ] });
+    render(<DecisionInboxPanel />);
+    await screen.findByText('Blend in order');
+    expect(screen.getByText('Local image edit · source size from first reference · 20 steps · change strength 81%')).toBeTruthy();
+    expect(Array.from(screen.getByRole('list', { name: 'Local image references' }).querySelectorAll('li'))
+      .map(row => row.textContent)).toEqual(references.map((reference, index) => `Reference ${index + 1} · ${reference}`));
+    expect(screen.getByText('Local image edit · source details unavailable')).toBeTruthy();
+    expect(document.body.textContent).not.toContain(malformed);
+    expect(document.body.textContent).not.toContain('512 × 512');
   });
 
   it('keeps ordinary canonical tool requests editable and does not treat their payload as an image', async () => {
@@ -685,6 +796,29 @@ describe('H277 Decision Inbox advisory judge', () => {
 
 describe('H137 — ?card=<id> opens the inbox on that card', () => {
   afterEach(() => { history.replaceState(null, '', '/'); });
+  it('reveals the eleventh actionable card through Show more', async () => {
+    const fn = mockFetch({ tasks: Array.from({ length: 11 }, (_, i) =>
+      ({ id: i + 1, title: `task ${i + 1}`, kind: 'x', status: 'blocked' })) });
+    render(<DecisionInboxPanel />);
+    await screen.findByText('task 1');
+    expect(screen.queryByText('task 11')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show more decisions (1 remaining)' }));
+    expect(await screen.findByText('task 11')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'All 11 decisions shown' }).disabled).toBe(true);
+    expect(fn.mock.calls.some(([url]) => url === DOCKET_FEED_PATH)).toBe(true);
+  });
+
+  it('opens a linked card beyond the old 100-row feed limit without a false gone message', async () => {
+    history.replaceState(null, '', '/v2/console/decision-inbox?card=150');
+    const fn = mockFetch({ tasks: Array.from({ length: 150 }, (_, i) =>
+      ({ id: i + 1, title: `task ${i + 1}`, kind: 'x', status: 'blocked' })) });
+    const { container } = render(<DecisionInboxPanel />);
+    await screen.findByText('task 150');
+    expect(container.querySelector('[id^="decision-card-"]').id).toBe('decision-card-150');
+    expect(screen.queryByText(/card #150 is no longer waiting/)).toBeNull();
+    expect(fn.mock.calls.some(([url]) => url === DOCKET_FEED_PATH)).toBe(true);
+  });
+
   it('puts the linked card first, outlined and scrolled into view; a decided one is said to be gone', async () => {
     const scrolled = vi.fn();
     Element.prototype.scrollIntoView = scrolled;

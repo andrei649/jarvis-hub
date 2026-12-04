@@ -8,7 +8,7 @@ type SelectionRequirement={needs:SelectionNeed;message:string};
 type ActiveImage={handle:string;count:number;question:string};
 export type VisionDraft={images:string[];names:string[];active_image_handles?:string[];expected_destination:string;expected_binding:string;review_token:string;agent:string;session_id:string;selected_turn?:true;selected_main?:true;selected_ollama?:true;remote_ack:boolean;acknowledge_training?:true;confirm_expensive?:true};
 type Draft={id:number;name:string;identity:string;url:string;reader:FileReader;data?:string;error?:string};
-type Destination={configured:boolean;destination?:string;binding?:string;review_token?:string;model?:string;backend?:string;local?:boolean;warning?:string;data_policy_note?:string;empty_retries?:number;retry_notice?:string;selection_source?:string;selection_requirements?:SelectionRequirement[];session_id?:string;selected_turn?:boolean;selected_ollama?:boolean;active_image_count?:number};
+type Destination={configured:boolean;ownerRequired?:boolean;destination?:string;binding?:string;review_token?:string;model?:string;backend?:string;local?:boolean;warning?:string;data_policy_note?:string;empty_retries?:number;retry_notice?:string;selection_source?:string;selection_requirements?:SelectionRequirement[];session_id?:string;selected_turn?:boolean;selected_ollama?:boolean;active_image_count?:number};
 
 const AUTO_SOURCES=new Set(['auto:main','auto:override','auto:openrouter','auto:nous','auto:deepinfra']);
 const PROVIDER_NAMES:Record<string,string>={openrouter:'OpenRouter',nous:'Nous',deepinfra:'DeepInfra',anthropic:'Anthropic Claude',gemini:'Google Gemini','openai-responses':'OpenAI Responses',xai:'xAI Grok',lmstudio:'LM Studio',ollama:'Ollama',custom:'Custom'};
@@ -44,7 +44,7 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
   const [activeImages,setActiveImages]=useState<ActiveImage[]>([]);
   const [selectedHandles,setSelectedHandles]=useState<string[]>([]);
   const [activeSession,setActiveSession]=useState('');
-  const [activeState,setActiveState]=useState<'idle'|'loading'|'ready'|'unavailable'>('idle');
+  const [activeState,setActiveState]=useState<'idle'|'loading'|'ready'|'unavailable'|'owner'>('idle');
   const [destination,setDestination]=useState<Destination|null>(null),[ack,setAck]=useState('');
   const [reviewedSelection,setReviewedSelection]=useState<string|null>(null);
   const [consents,setConsents]=useState<Partial<Record<SelectionNeed,string>>>({});
@@ -93,7 +93,11 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
     const controller=new AbortController();activeRequest.current=controller;
     setActiveState('loading');setActiveImages([]);setSelectedHandles([]);setActiveSession('');invalidateReview();
     try {
-      const response=await apiFetchOnce(`/api/vlm/composer/active-images?agent=${encodeURIComponent(agent)}${sessionId?`&session_id=${encodeURIComponent(sessionId)}`:''}`,{signal:controller.signal});
+      const response=await apiFetchOnce(`/api/vlm/composer/active-images?agent=${encodeURIComponent(agent)}${sessionId?`&session_id=${encodeURIComponent(sessionId)}`:''}`,{admin:true,signal:controller.signal});
+      if(response.status===401||response.status===403){
+        if(!controller.signal.aborted)setActiveState('owner');
+        return;
+      }
       if(!response.ok)throw new Error('active images unavailable');
       const text=await response.text();if(text.length>8192)throw new Error('invalid active images');
       const data=JSON.parse(text) as {session_id?:unknown;images?:unknown};
@@ -166,15 +170,19 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
         let response:Response;
         let selectedOllama=false;
         if(selectedTurn&&sessionId){
-          response=await apiFetchOnce('/api/vlm/composer/selected-prepare',{method:'POST',body:{prompt:reviewPrompt,agent,session_id:sessionId,image_digests,active_image_handles:selectedHandles},signal:controller.signal});
+          response=await apiFetchOnce('/api/vlm/composer/selected-prepare',{admin:true,method:'POST',body:{prompt:reviewPrompt,agent,session_id:sessionId,image_digests,active_image_handles:selectedHandles},signal:controller.signal});
           selectedOllama=response.ok;
         }else response=new Response(null,{status:409});
-        if(!selectedOllama){
+        if(!selectedOllama&&response.status!==401&&response.status!==403){
           const statusPath='/api/vlm/composer/prepare'+(refreshCatalog.current?'?refresh_catalog=true':'');
-          response=await apiFetchOnce(statusPath,{method:'POST',body:{prompt:reviewPrompt,agent,selected_turn:true,
+          response=await apiFetchOnce(statusPath,{admin:true,method:'POST',body:{prompt:reviewPrompt,agent,selected_turn:true,
             ...(sessionId?{session_id:sessionId}:{}),...(images.length?{image_digests}:{}),...(selectedHandles.length?{active_image_handles:selectedHandles}:{})},signal:controller.signal});
         }
         refreshCatalog.current=false;
+        if(response.status===401||response.status===403){
+          if(active)setDestination({configured:false,ownerRequired:true});
+          return;
+        }
         const text=await response.text();if(text.length>8192)throw new Error('Invalid vision status');
         const data=JSON.parse(text) as Destination&{reason?:string};
         if(selectedOllama){data.binding=data.review_token;data.selected_turn=true;data.selected_ollama=true;}
@@ -224,39 +232,61 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
     refresh:()=>{refreshCatalog.current=true;setConsents({});setRefreshId(id=>id+1);}};
 }
 
-export function ComposerImages({draft,disabled=false}:{draft:ReturnType<typeof useComposerImages>;disabled?:boolean}){
+export function ComposerImages({draft,disabled=false,ro=false}:{draft:ReturnType<typeof useComposerImages>;disabled?:boolean;ro?:boolean}){
   const d=draft.destination;
+  const previous=ro?'Folosește imaginea anterioară':'Use previous image';
+  const savedTurn=d?.selected_ollama||d?.selection_source==='auto:main';
+  const ownerRequired=ro?'Ai nevoie de acces de proprietar pentru imaginile conversației. Verifică accesul la Nerva și încearcă din nou.':'Owner access is required for conversation images. Check your Nerva access and try again.';
+  function destinationLabel(){
+    if(draft.selectedTurn&&!draft.sessionId)return ro?'Se selectează conversația…':'Selecting conversation…';
+    if(!d)return ro?'Verific destinația imaginii…':'Checking vision configuration…';
+    if(d.ownerRequired)return ownerRequired;
+    if(!d.configured)return ro?'Modelul vizual nu este disponibil. Elimină imaginile pentru a trimite doar text.':'Vision model unavailable. Remove image selections to send text.';
+    const provider=PROVIDER_NAMES[d.backend||'']||d.backend;
+    const automatic=d.selection_source?`${ro?'Selectat automat':'Automatically selected'} ${provider} · `:'';
+    const location=ro?(d.local?'pe acest dispozitiv':'serviciu extern'):(d.local?'loopback':'remote');
+    return `${automatic}${d.model} · ${d.destination} · ${location} · ${ro?'conexiune neverificată':'reachability not probed'}`;
+  }
   return <div style={{padding:'6px 8px',fontSize:'var(--n-fs-meta)'}}>
-    <button type="button" className="tool-btn" disabled={disabled} onClick={draft.loadActiveImages}>Use previous image</button>
-    {draft.activeState==='loading'&&<span role="status"> Checking earlier images…</span>}
-    {draft.activeState==='unavailable'&&<span role="status"> Earlier images are unavailable in this session. Attach them again if needed.</span>}
+    <button type="button" className="tool-btn" disabled={disabled} onClick={draft.loadActiveImages}>{previous}</button>
+    {draft.activeState==='loading'&&<span role="status">{ro?' Verific imaginile anterioare…':' Checking earlier images…'}</span>}
+    {draft.activeState==='owner'&&!d?.ownerRequired&&<span role="status">{ownerRequired}</span>}
+    {draft.activeState==='unavailable'&&<span role="status">{ro?' Imaginile anterioare nu mai sunt disponibile aici. Atașează din nou imaginea dorită.':' Earlier images are unavailable in this session. Attach them again if needed.'}</span>}
     {draft.activeState==='ready'&&<div style={{display:'flex',gap:8,overflowX:'auto',marginTop:5}}>
       {draft.activeImages.map(image=><label key={image.handle} style={{flex:'0 0 150px',border:'1px solid var(--panel-line)',borderRadius:6,padding:5}}>
         <input type="checkbox" disabled={disabled} checked={draft.selectedHandles.includes(image.handle)} onChange={()=>draft.toggleActive(image.handle)}/>
-        {`Use previous image: ${image.question} (${image.count})`}
+        {`${previous} · ${image.question} (${image.count})`}
         {draft.selectedHandles.includes(image.handle)&&<span>{` · #${draft.selectedHandles.indexOf(image.handle)+1}`}</span>}
       </label>)}
     </div>}
     <div style={{display:'flex',gap:8,overflowX:'auto'}}>{draft.images.map(image=><div key={image.id} style={{flex:'0 0 92px'}}>
       <img src={image.url} alt={image.name} style={{width:88,height:64,objectFit:'contain'}}/>
       <div style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{image.name}</div>
-      <button className="tool-btn" onClick={()=>draft.remove(image.id)} aria-label={`Remove ${image.name}`}>Remove</button>
-      {!image.data&&!image.error&&<span> Reading…</span>}{image.error&&<span>{image.error}</span>}
+      <button className="tool-btn" onClick={()=>draft.remove(image.id)} aria-label={`${ro?'Elimină':'Remove'} ${image.name}`}>{ro?'Elimină':'Remove'}</button>
+      {!image.data&&!image.error&&<span>{ro?' Se citește…':' Reading…'}</span>}{image.error&&<span>{image.error}</span>}
     </div>)}</div>
-    {(draft.enabled||draft.note)&&<div role="status">{draft.note || (draft.selectedTurn&&!draft.sessionId?'Selecting conversation…':!d?'Checking vision configuration…':!d.configured?'Vision model unavailable. Remove image selections to send text.':`${d.selection_source?`Automatically selected ${PROVIDER_NAMES[d.backend||'']||d.backend} · `:''}${d.model} · ${d.destination} · ${d.local?'loopback':'remote'} · reachability not probed`)}</div>}
-    {draft.xaiUnsupported&&<div role="status" style={{color:'var(--amber)'}}>xAI accepts PNG or JPEG images. Remove GIF/WebP images before sending.</div>}
+    {(draft.enabled||draft.note)&&<div role="status">{draft.note || destinationLabel()}</div>}
+    {draft.xaiUnsupported&&<div role="status" style={{color:'var(--amber)'}}>{ro?'xAI acceptă imagini PNG sau JPEG. Elimină imaginile GIF și WebP înainte de trimitere.':'xAI accepts PNG or JPEG images. Remove GIF/WebP images before sending.'}</div>}
     {d?.configured&&d.warning&&<div style={{color:'var(--amber)'}}>{d.warning}</div>}
     {d?.configured&&d.backend==='openai-responses'&&d.data_policy_note&&<div>{d.data_policy_note}</div>}
     {d?.configured&&d.retry_notice&&<div role="status" style={{color:'var(--amber)'}}>{d.retry_notice}</div>}
-    {draft.enabled&&<button className="tool-btn" onClick={draft.refresh}>Refresh vision destination</button>}
+    {draft.enabled&&<button className="tool-btn" onClick={draft.refresh}>{ro?'Verifică din nou destinația imaginii':'Refresh vision destination'}</button>}
     {d?.configured&&d.local!==true&&<label style={{display:'block'}}>
       <input type="checkbox" checked={draft.ack===d.binding} onChange={event=>draft.acknowledge(event.target.checked)}/>
-      {`Send these images and the assembled conversation prompt to ${d.destination}. The prompt may include earlier messages, agent context and a checkpoint. I acknowledge they leave this host.`}
+      {ro?`Trimit imaginile și contextul conversației către ${d.destination}. Contextul poate include mesaje anterioare, informații despre agent și un punct de restaurare. Sunt de acord ca aceste date să părăsească dispozitivul.`:
+        `Send these images and the assembled conversation prompt to ${d.destination}. The prompt may include earlier messages, agent context and a checkpoint. I acknowledge they leave this host.`}
     </label>}
     {d?.configured&&d.selection_requirements?.map(requirement=><label key={requirement.needs} style={{display:'block'}}>
       <input type="checkbox" checked={draft.consents[requirement.needs]===d.binding} onChange={event=>draft.confirm(requirement.needs,event.target.checked)}/>
-      {requirement.needs==='acknowledge_training'?'Training use: ':'Cost confirmation: '}{requirement.message}
+      {requirement.needs==='acknowledge_training'?(ro?'Utilizare pentru antrenare · ':'Training use: '):(ro?'Confirmarea costului · ':'Cost confirmation: ')}{requirement.message}
     </label>)}
-    {draft.enabled&&<div>Selected {draft.activeCount} previous + {draft.images.length} new images · up to eight static images total · 4 MiB each · {d?.selection_source==='auto:main'?'image bytes are transient; the question and answer are saved in this conversation.':'images are transient and are not added to agent memory.'}</div>}
+    {draft.enabled&&<div>
+      {ro?`Imagini selectate · ${draft.activeCount} anterioare + ${draft.images.length} noi · maximum 8 imagini statice, 4 MiB fiecare. `:
+        `Selected ${draft.activeCount} previous + ${draft.images.length} new images · up to eight static images total · 4 MiB each. `}
+      {savedTurn
+        ? (ro?'Întrebarea și răspunsul se salvează în conversație. Poți selecta din nou imaginea timp de cel mult 30 de minute. După repornirea serverului, atașeaz-o din nou.':
+          'The question and answer are saved in this conversation. You can select the image again for up to 30 minutes. Attach it again if the server restarts.')
+        : (ro?'Imaginile sunt temporare și nu intră în memoria agentului.':'Images are temporary and are not added to agent memory.')}
+    </div>}
   </div>;
 }

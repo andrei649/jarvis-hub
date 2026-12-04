@@ -9,6 +9,7 @@ from typing import Optional
 
 import httpx
 from .base import LLMBackend, LMStudioBackend, OllamaBackend
+from .moe_routing import is_reasoning_model
 
 logger = logging.getLogger("jarvis.llm.router")
 
@@ -67,6 +68,7 @@ class LLMRouter:
         await self._close_backend(self._backend)  # BUG-7: close the prior backend's pool before re-detect
         self._backend = None
         self._detected_model = None
+        self._served_models.clear()
         lm_url = (self.lm_studio_url or "http://localhost:1234").rstrip("/")
         ol_url = (self.ollama_url or "http://localhost:11434").rstrip("/")
         bt = self.backend_type or "auto"
@@ -154,6 +156,7 @@ class LLMRouter:
         LM Studio: GET /v1/models -> {"data": [{"id": ...}]}
         Ollama:    GET /api/tags  -> {"models": [{"name": ...}]}
         """
+        backend = self._backend
         try:
             async with httpx.AsyncClient(timeout=3.0) as c:
                 resp = await c.get(url)
@@ -166,6 +169,14 @@ class LLMRouter:
                         i.get("id") for i in items if i.get("id")}  # O26-P0.5
                     return items[0].get("id") if items else None
                 items = data.get("models") or []
+                if isinstance(backend, OllamaBackend):
+                    # Keep alias metadata on the backend that requested this catalog.
+                    backend.reasoning_models = {
+                        item["name"] for item in items
+                        if isinstance(item.get("name"), str)
+                        and isinstance(item.get("details"), dict)
+                        and is_reasoning_model(item["details"].get("family"))
+                    }
                 self._served_models = {
                     i.get("name") for i in items if i.get("name")}  # O26-P0.5
                 return items[0].get("name") if items else None

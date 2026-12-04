@@ -13,6 +13,7 @@
    openable. */
 import React from 'react';
 import { documentFileUrl } from '../../api/documents';
+import { runExportUrl } from '../../api/reports';
 import type { Citation } from '../../api/types';
 import { useI18n, type MessageKey } from '../../i18n';
 import { Drawer, Icon, Notice } from '../../ui';
@@ -34,6 +35,7 @@ const COPY: Record<SourceContext, { note: MessageKey; notOpenable: MessageKey }>
 export function SourceDrawer({ citation, context, onClose }: { citation: Citation | null; context: SourceContext; onClose: () => void }) {
   const { t } = useI18n();
   const openable = citation?.can_open !== false;
+  const isReport = citation !== null && 'report_run_id' in citation;
   const copy = COPY[context];
   return (
     <Drawer
@@ -42,12 +44,18 @@ export function SourceDrawer({ citation, context, onClose }: { citation: Citatio
       title={citation ? t('source.title', { n: String(citation.n) }) : ''}
       footer={citation && openable && (
         <>
-          <DownloadLink href={documentFileUrl(citation.document_id)} icon="download">{t('source.download')}</DownloadLink>
-          <ButtonLink to={`/documents/${citation.document_id}`} variant="primary" icon="file" onClick={onClose}>{t('source.openDocument')}</ButtonLink>
+          {isReport ? <>
+            <DownloadLink href={runExportUrl(citation.report_run_id, 'md')} icon="download">{t('source.downloadReport')}</DownloadLink>
+            <ButtonLink to={`/report-runs/${citation.report_run_id}`} variant="primary" icon="file" onClick={onClose}>{t('source.openReport')}</ButtonLink>
+          </> : 'document_id' in citation ? <>
+            <DownloadLink href={documentFileUrl(citation.document_id)} icon="download">{t('source.download')}</DownloadLink>
+            <ButtonLink to={`/documents/${citation.document_id}`} variant="primary" icon="file" onClick={onClose}>{t('source.openDocument')}</ButtonLink>
+          </> : null}
         </>
       )}
     >
-      {citation && (
+      {isReport && !openable && <Notice tone="accent">{t('source.notOpenableReportAnswer')}</Notice>}
+      {citation && (!isReport || openable) && (
         <div className="ws-stack">
           <p className="ws-source-doc">
             <Icon name="file" size={18} />
@@ -61,7 +69,7 @@ export function SourceDrawer({ citation, context, onClose }: { citation: Citatio
               <CitedMarkdown text={excerptMarkdown(citation.excerpt)} citations={NO_CITATIONS} onCite={ignore} headingOffset={2} />
             </blockquote>
           </figure>
-          <p className="ws-muted ws-small">{t(copy.note)}</p>
+          <p className="ws-muted ws-small">{t(isReport ? 'source.noteReportAnswer' : copy.note)}</p>
           {!openable && <Notice tone="accent">{t(copy.notOpenable)}</Notice>}
         </div>
       )}

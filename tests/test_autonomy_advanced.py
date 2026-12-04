@@ -93,6 +93,19 @@ class TestDigest:
         assert "Done task" in text
         assert "Proposed task" in text
 
+    @pytest.mark.parametrize(("kind", "outcome"), [
+        ("prompt_optimization", "promptul rămâne neschimbat"),
+        ("agent_promotion", "activarea se face separat"),
+    ])
+    def test_completed_learning_review_reports_only_the_decision(self, q, kind, outcome):
+        task_id = q.enqueue("ana", kind, "Legacy action title", {"proposed_prompt": "private example"})
+        q.transition(task_id, TaskStatus.APPROVED)
+        q.transition(task_id, TaskStatus.RUNNING)
+        q.transition(task_id, TaskStatus.DONE, result={"status": "noop", "applied": False})
+        for text in (build_morning_brief(q), build_evening_retro(q)):
+            assert outcome in text and f"#{task_id}" in text
+            assert "Legacy action title" not in text and "private example" not in text
+
     def test_evening_retro_lists_pending(self, q):
         b = q.enqueue("jarvis", "delete_file", "Risky thing", risk_tier=3)
         q.transition(b, TaskStatus.BLOCKED)

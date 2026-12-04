@@ -2,6 +2,101 @@
 
 ## [Unreleased]
 
+- Chat can review and send images on hubs that require owner access. Local Ollama now accepts the reviewed request. Choose **Attach → Use previous image** for a follow-up while the image is available. The composer explains when to attach it again.
+- In Workshop, select a flowchart node by its label and ID when names repeat. Review a proposed rename before applying it. Connections on the same line stay intact.
+- Move one conversation between local profiles from Console → Sessions or the CLI. Review the placement before importing. Portable copies carry retained text, title, pin and archive state. Older text exports default to the archive. Repeating an import keeps the existing copy.
+
+- Scheduled Jobs and `nerva jobs list` show the next registered run with its UTC offset and hub time zone. Paused jobs have no upcoming slot. The web panel checks again after the next slot.
+- Local Ollama chat recognizes reasoning models listed under custom names when their catalog family is known. The primary request can use the existing reasoning budget even when the reply takes more than two minutes.
+
+- Windows scanned invoice import can correct a malformed discount when two additional readings agree on the printed row and its arithmetic checks out. Verify signed quantities against the page.
+
+- Workshop can download a working calculator as a single offline HTML file. It includes current input values, even unsaved ones. Reopening resets the calculator to those values.
+- Workshop can reopen a pending review after a reload in the same tab while the local hub still has it. Select the changes again before accepting. Reviews expire after ten minutes or a hub restart.
+- Local card generation can request a direct answer on compatible Ollama models and recover a misplaced calculator chart after full validation.
+
+- Docket and Decision Inbox show the requested command or file edit before approval. Docket preserves spacing and flags details that need a full review.
+
+- When a provider limits requests, Chat shows when you can try again, including the time zone. An early retry shows the same deadline. Nerva does not resend the message automatically.
+
+- Opening Nerva no longer adds a blank startup conversation to the history list. The saved identity appears there after the first turn or a rename. Older entries stay visible.
+
+- Expand a server in **Console → MCP Servers** to inspect its tools, read-only restrictions and connection scope. Pricing is marked unknown. After an interrupted update, **Restart / Update** identifies a local comparison when the fetch record is empty.
+- Scanned invoices with discounts and returns can recover additional printed values when two readings agree. Check amounts against the original, especially on Windows.
+
+- In **Console → Settings → Move a configuration**, choose stored settings by key or label, review selections across searches, and download only the checked values. The receiving profile previews changes before applying them. A Windows browser trial moved one setting between named profiles while leaving an excluded preference different; the approved procedure followed its separate review path. [Trial and limits](docs/benchmarks/2026-12-02-workshop-comparison.md#selective-profile-transfer).
+
+- Run an explicitly selected skill with one agent. Chat stops when that agent cannot load the steps, reports a successful load only after including them in the prompt, and no longer asks for another lesson during reuse.
+
+- Save an approved procedure from **Options → Skills**, reopen its steps for a reviewed rollback or propose a new copy for another agent. Safe mode tells you when review must wait for normal startup. The picker fits narrow screens and the review shows separate lines even when a file lacks its final newline.
+
+- Reindex scanned orders to keep repeated two-line descriptions beside their quantities and amounts. Check product codes and unclear digits against the original.
+
+- Open **Tokens and cost** under a chat reply to see its model call count, input, output, reported cache reads and cost estimate after reopening the conversation. Missing values remain unknown. Compatible local streams now request token counts.
+- The Hermes comparison index gives every page a next step or a scope decision. Filter by review action to find the 329 proposed comparisons across 438 pages.
+
+### Find interrupted sub-agents after restart
+
+In Console → Sub Agents, choose **show retained jobs** to inspect the latest 50 jobs as an administrator. Open a transcript or result without claiming it. If a job says **lost**, check for changes it may already have made before starting it again.
+
+### Keep scanned invoice amounts beside their products
+
+Windows Workspace OCR can check damaged invoice amounts at two smaller render sizes. It also keeps an empty product code in its own column when the rest of the row aligns. Reindex the original scan to update search. Check codes, empty cells and totals against the page.
+
+With local Tesseract OCR enabled, Workspace can recover rows split into separate columns when the final column includes a grand total. Two layouts must agree on the recovered fields. Reindex a retained scan to update search results. Check figures against the original page.
+
+### Open Nerva Galaxy from Home
+
+Galaxy search shows the folder of each matching note. Click a match or choose it with the arrow keys and Enter. Escape returns from the note to search. When the index refreshes, Galaxy keeps the highlighted path if it still matches. A slow file response can no longer replace the text of another open note. Copies with identical contents now appear at each indexed path while contributing only once to AI retrieval.
+
+Open **Which notes are included?** below the note count to see why Galaxy filtered notes. The breakdown contains counts only. Galaxy checks a returning offline file again even if its size and modification time are unchanged.
+
+Choose **Open Galaxy** or search for **Galaxy** with **Ctrl+K**. The connected Obsidian graph follows changes to the local index. The sidebar shows how many Markdown notes are indexed and filtered. When the vault disconnects, the graph clears and checks for reconnection. Even a brief interruption during a refresh now recovers when the same index returns. Setup stays accessible while you use Home.
+
+### Edit a 3D model in the separate Workshop
+
+Open **Artifacts → Open 3D workshop** or visit `/os/?studio=house`. **Edit with AI** can retry on the same local model when reasoning exhausted the first answer budget. Robot instructions distinguish the outer shell from the front housing. These edits change supported parameters of the existing models.
+
+### Build a calculator in Visual Workshop
+
+Choose **Interactive preview** and describe the inputs, calculation and chart. Change values locally and save them as a new version when ready. **Continue with AI** can include up to six earlier requests you select on that card. Try the proposed version, accept or reject it, and restore earlier versions from **History & review**. Saved values follow matching field IDs. Check any renamed fields. Setup stays available without covering the board.
+
+### Schedule a Workspace report from a conversation
+
+Open a private conversation, choose **Schedule a report from this conversation**, enter the instructions and select the documents. Your department can read the report. Leaving the selection empty lets the report use all eligible department and company documents. The scheduler never copies your chat history.
+
+Open a completed run and choose **Continue in Assistant** to return to the original conversation. The report name and run number show which edition is attached to your questions. Clear it to ask an ordinary question. Other readers can continue in their own private conversations.
+
+Workspace reports and questions that use a report as a source now request a direct answer from supported local Ollama models. This leaves the output budget available for the answer. Ordinary chat settings stay unchanged.
+
+### Backup verification during first startup
+
+A backup taken while settings are first being created can contain a database with no tables. Verification now flags that archive and prevents staging it for restore. Let startup finish and make a new backup.
+
+### Delivery history
+
+When two deliveries have the same timestamp, the most recently inserted receipt now appears first.
+
+### Windows cleanup and command output
+
+Chromium cleanup now coordinates with the background worker so both can finish without removing the same record twice. The backlog and ledger commands also handle a Windows pipe closing early when a reader stops after a few lines.
+
+### Workshop review comments
+
+When a card has open comments, Workshop asks the model to keep the existing format and check related calculations. Review the proposed lines before accepting them. The Romanian visual preset and Markdown version headings now display their characters correctly.
+
+### Review learning proposals in Decisions
+
+Open a suggested prompt or agent promotion from the Docket to review it in Decisions. New prompt proposals retain the full text up to the queue limit. Approval records the review. Save a prompt version in Prompt VC or activate the agent in Learning as a separate step. The optional model reviewer skips these proposals.
+
+### Scanned invoice rows
+
+Workspace now keeps quantities and prices together in more scanned tables. Windows WinRT handles compact rows, right-aligned amounts, group headings and gaps. When Tesseract reads numeric columns separately, Workspace can retry within the same page deadline. Choose **Reindex** for older scans. Verify decimal points, empty fields and product codes against the original.
+
+### Workspace PDF citations
+
+New answers cite the physical PDF page containing the passage, including on short scanned pages. For a PDF indexed before this fix, choose **Reindex** in Documents and ask the question again. Previously saved answers and reports keep their original citations.
+
 ### What changed for you — 2026-12-01
 
 **A spatial workbench beyond chat (`/v2/workshop`)**

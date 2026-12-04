@@ -750,6 +750,15 @@ def invocation(text: Any, *, taken: Any = None) -> Invocation | None:
     return Invocation(bundle, word, rest, False)
 
 
+class SkillUnavailable(Exception):
+    """An explicit single skill could not be included in the agent's prompt."""
+
+    @staticmethod
+    def reply() -> str:
+        return ("Nerva could not use the selected skill. Check the agent, the skill's "
+                "availability and its size before retrying.")
+
+
 @dataclass
 class _Load:
     bundle: Bundle | None
@@ -758,7 +767,11 @@ class _Load:
     skipped: tuple[tuple[str, str], ...]     # (member, why), when invoked
     reads: list = field(default_factory=list)   # what the model was given, for the ledger
     skill_name: str = ""                       # nonempty for a single-skill slash invocation
-    skill_names: tuple[str, ...] = ()           # requested names for a stacked slash invocation
+    skill_names: tuple[str, ...] = ()           # requested names for a slash invocation
+
+    @property
+    def single(self) -> bool:
+        return len(self.skill_names) == 1
 
 
 _TURN: contextvars.ContextVar[dict | None] = contextvars.ContextVar("nerva_skill_bundle_turn", default=None)
@@ -860,8 +873,9 @@ def _begin_members(bundle: Bundle | None, skill_name: str, members: tuple[str, .
                 note(name, "view")
         except Exception:
             logger.debug("bundle load: usage note skipped for %s", name, exc_info=True)
-    record_turn_notice(NOTICE_CODE if bundle is not None else "skill_slash",
-                       _summary(load, readable, skipped))
+    if not load.single:
+        record_turn_notice(NOTICE_CODE if bundle is not None else "skill_slash",
+                           _summary(load, readable, skipped))
     return None
 
 
@@ -974,6 +988,11 @@ def turn_block(loader: Any, agent: str, *, session: str, template_vars: Any = No
                            + "; ".join(f"{n} ({why})" for n, why in late) + ".")
     skipped += late
     count = len(loaded)
+    if load.single:
+        if not count:
+            return ""
+        # Only announce success once this agent's prompt actually contains the skill.
+        record_turn_notice("skill_slash", _summary(load, loaded, skipped))
     if load.bundle is not None:
         lines = [f'[The owner invoked the "{load.bundle.name}" skill bundle, loading {count} '
                  f'skill{"s" if count != 1 else ""} together. Treat every skill below as active guidance '
@@ -987,7 +1006,9 @@ def turn_block(loader: Any, agent: str, *, session: str, template_vars: Any = No
                  f"Skills loaded: {', '.join(loaded) if loaded else 'none'}"]
     else:
         lines = [f'[The owner invoked the "{load.skill_name}" skill for this turn. '
-                 "Treat the readable skill below as active guidance for this turn.]",
+                 "Treat the readable skill below as active guidance for this turn. "
+                 "Use its steps to interpret the short title. Before replying, check each requested "
+                 "result, its units where relevant, and the requested format.]",
                  f"Skill: {load.skill_name}",
                  f"Skills loaded: {', '.join(loaded) if loaded else 'none'}"]
     if skipped:

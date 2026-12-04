@@ -7,6 +7,7 @@ just return values. Hermetic: scripted orchestrators, no network, no LLM.
 import asyncio
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -51,12 +52,14 @@ def _post(client, **body):
     return client.post("/api/workflows/hierarchical", json=payload)
 
 
-@pytest.fixture(scope="module")
-def client():
+@pytest.fixture
+def client(monkeypatch):
     from fastapi.testclient import TestClient
 
     from agents import web
-    with TestClient(web.app) as c:
+    monkeypatch.setattr(web, "orch", _CountingOrch(reply="scripted result"))
+    monkeypatch.setattr(web.app.router, "lifespan_context", lambda _: pytest.fail("unexpected hub startup"))
+    with closing(TestClient(web.app)) as c:
         yield c
 
 
@@ -84,7 +87,9 @@ def test_negative_max_retries_refused(client):
 def test_max_retries_at_cap_accepted(client):
     r = _post(client, max_retries=MAX_RETRIES_CAP)
     assert r.status_code == 200
-    assert "members" in r.json()
+    body = r.json()
+    assert body["ok"] and body["final"] == "scripted result"
+    assert [member["output"] for member in body["members"]] == ["scripted result"]
 
 
 def test_string_max_retries_still_accepted(client):

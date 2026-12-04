@@ -121,7 +121,7 @@ export function useRunningTasks(opts: HookOptions = {}): Polled<readonly TaskLit
   });
 }
 
-/** The docket's own feed (GET /autonomy/tasks?status=blocked&limit=200, admin), 30 s, as a short
+/** The docket's own feed (blocked tasks plus proposed learning reviews, admin), 30 s, as a short
  *  list of tasks. The same request the docket reads (identical paths share one). */
 export function useBlockedTasks(opts: HookOptions = {}): Polled<readonly TaskLite[]> {
   return usePolled(DOCKET_FEED_PATH, {

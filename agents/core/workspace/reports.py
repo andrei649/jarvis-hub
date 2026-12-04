@@ -508,11 +508,17 @@ def create_report(conn: sqlite3.Connection, user: WorkspaceUser, body: Mapping[s
     approve.
     """
     fields = parse_new_report(body)
+    origin = optional_int(body, "origin_conversation_id", minimum=1)
     emails = fields.delivery_emails
     document_ids = fields.document_ids
     stamp = db.now()
     with db.tx(conn):
         _usable_department(conn, user, fields.department_id)
+        if origin is not None and conn.execute(
+            "SELECT 1 FROM conversations WHERE id = ? AND user_id = ? AND department_id = ? "
+            "AND report_linked = 0", (origin, user.id, fields.department_id),
+        ).fetchone() is None:
+            raise _not_found("conversation")
         _check_documents(conn, fields.department_id, document_ids)
         schedule = fields.schedule
         next_run = compute_next_run({"schedule_kind": schedule.kind, "schedule_time": schedule.time,
@@ -521,11 +527,11 @@ def create_report(conn: sqlite3.Connection, user: WorkspaceUser, body: Mapping[s
         report_id = int(conn.execute(
             "INSERT INTO reports (department_id, name, instructions, document_ids_json, "
             "schedule_kind, schedule_time, schedule_weekday, timezone, delivery_emails_json, "
-            "owner_id, active, next_run_at, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+            "owner_id, active, next_run_at, created_at, updated_at, origin_conversation_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
             (fields.department_id, fields.name, fields.instructions, json.dumps(document_ids),
              schedule.kind, schedule.time, schedule.weekday, schedule.timezone, json.dumps(emails),
-             user.id, next_run, stamp, stamp),
+             user.id, next_run, stamp, stamp, origin),
         ).lastrowid)
         audit.record(conn, actor=user, action="report.created", target_type="report",
                      target_id=report_id, department_id=fields.department_id, ip=ip,
@@ -591,8 +597,9 @@ def update_report(conn: sqlite3.Connection, user: WorkspaceUser, report_id: int,
         conn.execute(
             "UPDATE reports SET department_id = ?, name = ?, instructions = ?, document_ids_json = ?, "
             "schedule_kind = ?, schedule_time = ?, schedule_weekday = ?, timezone = ?, "
-            "delivery_emails_json = ?, next_run_at = ?, updated_at = ? WHERE id = ?",
-            (*new.values(), next_run, stamp, report_id),
+            "delivery_emails_json = ?, next_run_at = ?, updated_at = ?, "
+            "origin_conversation_id = CASE WHEN ? THEN NULL ELSE origin_conversation_id END WHERE id = ?",
+            (*new.values(), next_run, stamp, moved, report_id),
         )
         _sync_delivery(conn, user, row, emails, moved=moved,
                        explicit=changes.delivery_emails is not None, ip=ip)
@@ -675,9 +682,11 @@ def _delivery_closed(conn: sqlite3.Connection, row: sqlite3.Row, outcome: str) -
 # ── runs: reading ────────────────────────────────────────────────────────────────────
 
 _RUN_DETAIL_SQL = (
-    "SELECT rr.*, r.name AS report_name, r.department_id, r.owner_id, r.timezone, "
+    "SELECT rr.*, r.name AS report_name, r.department_id, r.owner_id, r.timezone, c.id AS origin_id, "
     "d.name AS department_name, d.archived AS department_archived, t.name AS triggered_by_name "
     "FROM report_runs rr JOIN reports r ON r.id = rr.report_id "
+    "LEFT JOIN conversations c ON c.id = r.origin_conversation_id AND c.user_id = r.owner_id "
+    "AND c.department_id = r.department_id AND c.report_linked = 0 "
     "JOIN departments d ON d.id = r.department_id LEFT JOIN users t ON t.id = rr.triggered_by "
     "WHERE rr.id = ?"
 )
@@ -786,6 +795,9 @@ def run_detail_json(conn: sqlite3.Connection, row: sqlite3.Row, user: WorkspaceU
     ``already_requested``) and the UI says the share is waiting instead.
     """
     data = run_json(row, user)
+    if (row["origin_id"] is not None and row["owner_id"] == user.id
+            and user.can_access_department(int(row["department_id"]))):
+        data["origin_conversation_id"] = int(row["origin_id"])
     succeeded = row["status"] == "succeeded" and bool(row["content_md"])
     pending = not row["shared_company"] and _share_pending(conn, int(row["id"]))
     data.update({"content_md": row["content_md"],
@@ -1427,7 +1439,7 @@ async def _execute(run_id: int) -> None:
     try:
         result = await llm.complete(system=job.system, prompt=job.prompt, policy=job.policy,
                                     max_tokens=REPORT_MAX_TOKENS, temperature=0.2,
-                                    timeout_seconds=REPORT_TIMEOUT_SECONDS)
+                                    timeout_seconds=REPORT_TIMEOUT_SECONDS, report=True)
     except WorkspaceError as exc:
         await offload(_fail_run, run_id, exc.code, failure_reason(exc))
         return

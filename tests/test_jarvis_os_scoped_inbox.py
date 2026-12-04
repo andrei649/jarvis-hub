@@ -19,7 +19,9 @@ def inbox(tmp_path, monkeypatch):
     return root, destination
 
 
-def test_capture_and_retrieve_inside_existing_scoped_inbox(inbox):
+def test_capture_and_retrieve_inside_existing_scoped_inbox(inbox, monkeypatch):
+    monkeypatch.delenv("NERVA_OS_MASK_VAULT_PATH", raising=False)
+    monkeypatch.delenv("JARVIS_OS_MASK_VAULT_PATH", raising=False)
     root, destination = inbox
     client = TestClient(web.app)
     status = client.get("/api/os/status").json()
@@ -41,6 +43,17 @@ def test_capture_and_retrieve_inside_existing_scoped_inbox(inbox):
     assert sources[0]["path"] == str(root)
     assert "2 Markdown" in sources[0]["detail"]
     assert not any("backup" in s["name"].lower() for s in sources)
+
+    monkeypatch.setenv("NERVA_OS_MASK_VAULT_PATH", "1")
+    masked_sources = client.get("/api/os/brain").json()["discoveredSources"]
+    assert [s["name"] for s in masked_sources] == [s["name"] for s in sources]
+    assert all(s["path"] == "" for s in masked_sources)
+    saved = client.post("/api/os/brain/capture", json={"title": "Masked", "content": "Synthetic note"}).json()
+    assert saved["path"] == saved["node"]["relPath"] == "Journal/Inbox/Masked.md"
+    assert (root / saved["path"]).is_file()
+    engine = jarvis_os._engine()
+    receipt = engine.capture_inbox_note(jarvis_os._config(engine), "Quick", "Synthetic note", reindex=False)
+    assert receipt["path"] == receipt["relPath"] == "Journal/Inbox/Quick.md"
 
 
 @pytest.mark.parametrize("folder", ["Journal/Missing", "../external", "Journal/Inbox/Absent", "C:/outside", ".obsidian"])

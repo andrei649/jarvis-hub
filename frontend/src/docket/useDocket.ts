@@ -1,7 +1,7 @@
 /* The docket's readings (PHASE_B_PLAN.md §5.4, §5.6).
 
    useDocket({demo})   the docket itself: the decisions feed (GET /autonomy/tasks?status=blocked
-                       &limit=200, admin) every 30 s, on window focus and after every decision,
+                       &limit=200&include_learning_proposals=true, admin) every 30 s, on window focus and after every decision,
                        through the shared poller; plus the counts of what waits elsewhere —
                        payments (GET /api/payments, admin, every 60 s: the cadence of the
                        masthead's own payments count, signals/hooks.ts, so Home does not quicken

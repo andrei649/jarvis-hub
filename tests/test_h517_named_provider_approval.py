@@ -223,10 +223,10 @@ def test_named_capability_metadata_does_not_hash_approved_content(rig, monkeypat
     settings_db.put_category('voice', {'stt_command_provider': 'studio'})
     calls = []
     original = lp.command_ready
-    def capture(side, *, provider_id=None, verify_content=True):
+    def capture(side, *, provider_id=None, verify_content=True, expected_revision=None):
         if provider_id is not None:
             calls.append(verify_content)
-        return original(side, provider_id=provider_id, verify_content=verify_content)
+        return original(side, provider_id=provider_id, verify_content=verify_content, expected_revision=expected_revision)
     monkeypatch.setattr(lp, 'command_ready', capture)
     _local_providers_state(False)
     assert calls and not any(calls)

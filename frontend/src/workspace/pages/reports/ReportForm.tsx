@@ -60,24 +60,25 @@ export interface ReportFormProps {
   /** The report being edited; null creates one in *defaultDepartmentId*. */
   report: Report | null;
   defaultDepartmentId: number;
+  originConversationId?: number;
   onClose: () => void;
   onSaved: (report: Report, created: boolean) => void;
 }
 
-export function ReportForm({ report, defaultDepartmentId, onClose, onSaved }: ReportFormProps) {
+export function ReportForm({ report, defaultDepartmentId, originConversationId, onClose, onSaved }: ReportFormProps) {
   const i18n = useI18n();
   const { t, tn } = i18n;
   const toast = useToast();
   const { departments } = useWorkspace();
   const userId = useUser().id;
-  const draftKey = report ? `report.${report.id}` : 'report.new';
+  const draftKey = report ? `report.${report.id}` : originConversationId ? `report.origin.${originConversationId}` : 'report.new';
   const [restored] = useState<ReportDraft | null>(() => readDraft<ReportDraft>(userId, draftKey));
-  const [departmentId, setDepartmentId] = useState(restored?.departmentId ?? report?.department_id ?? defaultDepartmentId);
+  const [departmentId, setDepartmentId] = useState(originConversationId ? defaultDepartmentId : restored?.departmentId ?? report?.department_id ?? defaultDepartmentId);
   const [name, setName] = useState(restored?.name ?? report?.name ?? '');
   const [instructions, setInstructions] = useState(restored?.instructions ?? report?.instructions ?? '');
   const [documentIds, setDocumentIds] = useState<number[]>(restored?.documentIds ?? report?.document_ids ?? []);
   const [docSearch, setDocSearch] = useState('');
-  const [kind, setKind] = useState<ScheduleKind>(restored?.kind ?? report?.schedule_kind ?? 'manual');
+  const [kind, setKind] = useState<ScheduleKind>(restored?.kind ?? report?.schedule_kind ?? (originConversationId ? 'weekly' : 'manual'));
   const [time, setTime] = useState(restored?.time ?? (report?.schedule_time || DEFAULT_TIME));
   const [weekday, setWeekday] = useState(restored?.weekday ?? report?.schedule_weekday ?? 0);
   const [timezone, setTimezone] = useState(restored?.timezone ?? (report?.timezone || DEFAULT_TIMEZONE));
@@ -133,6 +134,7 @@ export function ReportForm({ report, defaultDepartmentId, onClose, onSaved }: Re
 
   const body = (): ReportRequest => ({
     department_id: departmentId,
+    ...(!report && originConversationId ? { origin_conversation_id: originConversationId } : {}),
     name: name.trim(),
     instructions: instructions.trim(),
     document_ids: documentIds.filter((id) => availableIds.has(id)),
@@ -194,10 +196,11 @@ export function ReportForm({ report, defaultDepartmentId, onClose, onSaved }: Re
       )}
     >
       <p className="ws-muted">{t('reports.form.desc')}</p>
+      {originConversationId && <Notice tone="accent">{t('reports.form.originPrivacy')}</Notice>}
       {restored && <Notice tone="accent">{t('reports.form.draftRestored')}</Notice>}
       {formError && <Notice tone="danger" live="assertive">{formError}</Notice>}
       <form id="ws-report-form" ref={formRef} className="ws-form" onSubmit={submit} noValidate>
-        {!report && (
+        {!report && !originConversationId && (
           <Select
             label={t('shell.department')} value={String(departmentId)}
             onChange={(e) => { setDepartmentId(Number(e.target.value)); setDocumentIds([]); }}

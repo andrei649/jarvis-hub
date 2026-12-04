@@ -1,11 +1,11 @@
 # Nerva — your AI cabinet
 
-**Current sprint → [Hermes equivalence: status of all 697 capabilities](HERMES_STATUS.md)**
+**[December Workshop roadmap](docs/WORKSHOP_ROADMAP.md)** · [Compare AI apps](docs/research/2026-12-02-ai-app-capabilities.md) · [Test results](docs/benchmarks/2026-12-02-workshop-comparison.md)
 
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue?logo=python&logoColor=white)
 ![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)
 <!-- project-status:badges:start -->
-![Backend tests](https://img.shields.io/badge/backend_tests-37425-brightgreen?logo=pytest)
+![Backend tests](https://img.shields.io/badge/backend_tests-37694-brightgreen?logo=pytest)
 ![Version](https://img.shields.io/badge/version-1.0.0-orange)
 <!-- project-status:badges:end -->
 
@@ -92,7 +92,7 @@ support: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md); tester-level answers:
 ## Run
 
 <!-- project-status:run:start -->
-Generated test matrix: backend **37,425** · frontend **5,029** · mobile **535**. Route surface: **952**.
+Generated test matrix: backend **37,694** · frontend **5,195** · mobile **534**. Route surface: **976**.
 <!-- project-status:run:end -->
 
 **One step per OS.** Every path ends the same way: a `.venv` with the **hash-pinned**
@@ -162,6 +162,15 @@ launcher binds the hub to loopback and uses the port and vault in the profile's
 own `.env`. Open the local URL printed at startup. Stop the running hub with
 Ctrl+C before using the same profile from another checkout.
 
+To move selected preferences between profiles, open **Console → Settings → Move a
+configuration** in the source profile. Choose stored settings, filter by key or
+label, review the checked list and download that selection. In the destination
+profile, import the file, preview the changes, then apply them. Move an approved
+procedure separately through **Chat → Options → Skills → Import procedure file →
+Propose new copy**; it remains unusable until reviewed and approved. See the
+[isolated browser trial](docs/benchmarks/2026-12-02-workshop-comparison.md#selective-profile-transfer)
+for the tested scope.
+
 Under a chat reply, **Agent tool calls recorded** shows how many tool executions
 the hub observed for that turn. A draft can show zero. For a message you asked
 the agent to send, check the messaging service's confirmation for delivery.
@@ -183,6 +192,14 @@ confirm that it may receive the passage. When you send, the hub checks the saved
 message again. The question in your history keeps a citation to the source.
 On iOS and Android, choose **Use passage in next message** in the source review
 to attach the passage to your current draft.
+
+### Move one conversation between Nerva profiles
+
+Open **Console → Sessions**, preview the conversation and choose **download portable JSON**.
+In the destination profile, select the file in **Restore one portable chat**. Review the title,
+archive and pin before confirming. Keep the file private because it contains readable text.
+The [transfer guide](docs/foreign-session-resume.md#move-one-nerva-conversation) covers older
+exports, what stays behind and the equivalent CLI commands.
 
 ### Saved facts in chat
 
@@ -332,27 +349,51 @@ changed, the source viewer labels the new version. The saved citation contains
 the board, task ID, result type and content fingerprint. Reading a citation
 requires owner access and leaves your draft in place.
 
-### ANDREI OS — J.A.R.V.I.S. Second Brain & 3D Workshop (`apps/jarvis-os/`)
+### Ask a follow-up about an image
 
-A 3D knowledge galaxy over an Obsidian vault plus this repo's own docs, a chat HUD, and a 3D
-workshop. It runs two ways from one set of files:
+In **Chat → Attach → Images**, choose a screenshot, type your question and check the model and destination before sending. Conversation images require owner access. With a supported local Ollama vision model, reopen the conversation and choose **Attach → Use previous image**. Select the earlier question, enter the follow-up and review the destination again. The same command remains under **Options**.
+
+The question and answer stay in the conversation. The hub holds reusable images in memory for up to 30 minutes. Restarting the hub or reaching the cache limit can remove them sooner. Keep your original file if you will need it later. Try the [two-question screenshot example](docs/benchmarks/2026-12-02-workshop-comparison.md#asking-a-second-question-about-a-screenshot).
+
+### Nerva Galaxy · Obsidian and the 3D workshop (`apps/jarvis-os/`)
+
+Choose **Home → Open Galaxy** or press **Ctrl+K** and search for **Galaxy**.
+Explore the connected vault, open a note or edit a 3D scene. See the
+[Galaxy guide](apps/jarvis-os/README.md) for persistent vault settings.
 
 - **Inside the hub — http://127.0.0.1:8080/os/.** The hub serves the interface next to the V2
-  cockpit. Chat goes through the hub's orchestrator (`/chat`, with its guards and approval gates;
-  matching vault notes ride along as fenced attachments), speech through `/tts`, and the vault graph
-  through user-guarded `/api/os/*` routes. Point it at a vault with `JARVIS_OS_VAULT_PATH`; without
-  one it shows the demo galaxy. To teach an agent a workflow from a single reply in Chat
+  cockpit. Chat goes through the hub's orchestrator. You can attach matching note excerpts
+  to a message. The graph refreshes when the local index changes. If the vault disconnects,
+  Galaxy clears the graph and retries. To teach an agent a workflow from a single reply in Chat
   or Cockpit, select **Teach skill**, give the procedure a description, and edit its steps.
   Follow the review link to read and approve the saved version. In a new chat with that
   agent, choose the procedure from **Skills** in the HUD or **Commands → Skills**
   in mobile Chat. When several skills are available, search by words from their
   names. The selection keeps your task in the editor until you send it. Changing
-  agents drops the selected skill and keeps the task text. To correct a procedure
+  agents drops the selected skill and keeps the task text. When you invoke one skill,
+  Nerva uses one agent. It stops if the selected steps cannot enter that agent's
+  prompt. Choose an agent allowed to use the skill and retry. The loaded notice
+  confirms the instructions reached the prompt. Check the answer against the steps.
+  To correct a procedure
   you taught from a reply, open **Skills → Edit steps** in Chat or Cockpit. Submit
   your changes and follow the review link to compare the steps. Once approved
   and applied, the same skill uses the new steps in a fresh chat. For a review of the
   whole conversation, open **Skills → Review this conversation** in the HUD,
   add a focus if needed, and send.
+
+  **Move a procedure or recover earlier steps.** In **Options → Skills → Edit steps**,
+  select **Download approved version** before making a change. Keep the JSON private.
+  It contains the approved instructions and their source identifiers. Unsaved edits,
+  conversation history, attachments and permissions stay out of the file.
+
+  - To create a copy, choose the destination agent and **Options → Skills → Import
+    procedure file**. Check the description and steps, then propose the copy.
+    Review it in **Pending skills**. In safe mode, the hub saves the proposal
+    for review at the next normal startup.
+  - To undo a change in the same procedure, choose **Edit steps → Load saved steps**.
+    Review the file, replace the draft and propose the revision. Follow the review link,
+    select the change, then approve it. The current version stays active until the
+    approved revision applies.
 - **Standalone — http://localhost:4719.** A zero-dependency Python 3.9+ server (stdlib
   `ThreadingHTTPServer`, loopback only) with its own multi-provider chat router, sharing nothing
   with the hub's runtime:
@@ -390,7 +431,10 @@ Details: [`apps/jarvis-os/README.md`](apps/jarvis-os/README.md).
 
 ## Docs
 
-- **`docs/FEATURES.md`** — the one-page product sheet: every feature that ships today, how to install, and what's next on the road to 1.0.
+- [Workshop roadmap](docs/WORKSHOP_ROADMAP.md) lists the 18 delivery items, their acceptance tests and the remaining decisions.
+- [Capability comparison](docs/research/2026-12-02-ai-app-capabilities.md) covers 40 workflows. The [comparison runs](docs/benchmarks/2026-12-02-workshop-comparison.md) identify which interfaces were tested.
+- [Hermes release review](docs/research/2026-12-02-hermes-capability-refresh.md) tracks newer features. The [original 697 contracts](HERMES_STATUS.md) retain their separate assessment.
+- [Product overview](docs/FEATURES.md) covers features and installation.
 - **`MOONSHOT.md`** — the north star: vision, principles, phase gates, and how the project stays on track. Read this first for the *why* and *where we're going*.
 - **`NERVA_VISION.md`** — the Nerva product & capability vision: the brand architecture (Cortex/Atlas/Synapse/Vision/Ultron), the six pillars (perception, communication, action, house, media, capability evolution), the target architecture, the capability registry, graduated autonomy, and the measurable "superior to Hermes" bar.
 - **`docs/ARCHITECTURE.md`** — AI-navigable map of the codebase (entry points, request lifecycle, module index, how-to recipes). Start here to find where things live.
@@ -402,35 +446,14 @@ Details: [`apps/jarvis-os/README.md`](apps/jarvis-os/README.md).
 - **`NERVA.md`** — architecture & directory structure · **`AGENTS.md`** — assistant conventions · **`BACKLOG.md`** — priorities & tasks.
 - **`GO_LIVE_PLAN.md`** — features + marketing brief + v1.0 launch checklist · **`docs/VALUATION_AND_PRICING.md`** — valuation, pricing & unit economics.
 - **`docs/MANUAL_TESTING.md`** — human pre-release checklist: everything the offline test suite can't verify (real LLMs, channels, services, HUD rendering).
-- **`docs/2026-06-08-future-developments-report.md`** — forward roadmap: remaining v1.0 gate, WorldView follow-ups, audit-debt hardening, post-1.0 horizons (Hermes, Cognition), and recommended sequencing.
+- [June planning report](docs/2026-06-08-future-developments-report.md) records earlier proposals and priorities.
 
 ## Status
 
 <!-- project-status:readme-status:start -->
-Generated status: **v1.0.0** · backend **37,425** · frontend **5,029** · mobile **535** · **952** routes · **16** active agents · open release gates: **A1, A3, A4, A6** · backlog: **308 done · 6 open or blocked of 314 horizon rows** (proof status: [`docs/OWNER_TASKS.md`](docs/OWNER_TASKS.md) → Production-verification checklist) · source commit `504d218da3ec`. Full data: [`project-status.json`](project-status.json).
+Generated status: **v1.0.0** · backend **37,694** · frontend **5,195** · mobile **534** · **976** routes · **16** active agents · open release gates: **A1, A3, A4, A6** · backlog: **308 done · 6 open or blocked of 314 horizon rows** (proof status: [`docs/OWNER_TASKS.md`](docs/OWNER_TASKS.md) → Production-verification checklist) · source commit `dec0537bf851`. Full data: [`project-status.json`](project-status.json).
 <!-- project-status:readme-status:end -->
 
-**v1.0.0 — the proof track is closed** (the version line is the roadmap — see [BACKLOG.md](BACKLOG.md#version-roadmap): productionization done, the 72h soak now grades itself, design partners running on non-owner installs, owner-host proof passed. The AI-OS capability program, [`NERVA_VISION.md`](NERVA_VISION.md), continues past 1.0 as roadmap rather than as a gate). 16 specialist agents (incl. **Howard**, the emerging digital twin; + 14 bench) across 4 tiers; real-embeddings recall (LM Studio) + fused recall +
-RAG injection; hot-path perf (SQLite WAL, event-loop offload, checkpoint debounce, query-embedding
-cache, complexity-based model tiering); autonomous proactive cortex (ORIZONT 6); security wedge (encrypted
-secrets, signed skills, reversible/irreversible approval split, quarantine/capability/kill-switch); competitive edge
-(workflow engine, model arena, quality monitor, review queue); living memory (bi-temporal KG, decay-forgetting,
-sleep-time consolidation). **Full offline test suite green** — current counts auto-synced in [STATUS.md](STATUS.md) (+ frontend JS tests).
+The generated totals above count tests and historical horizon rows. For the December candidate, use the [Workshop roadmap](docs/WORKSHOP_ROADMAP.md) to see what passed locally and what remains open. The [finish-line report](docs/FINISH_LINE_STATUS.md) records release checks and the [owner tasks](docs/OWNER_TASKS.md) describe the live walkthroughs.
 
-**Road to v1.0:** the original feature backlog (H1–H17) is **code-complete at 194/196 items (≈99% by story points)** —
-the only two open items (H12.14 fine-tuned agentic model, H13.3 speculative decoding) need the GPU host
-(runbook: `docs/GPU_RUNBOOK.md`). What stands between `0.11.0` and the `1.0.0` tag is now two-fold:
-**(a) the proof track** — the **productionization layer** (H23: agentic-safety budgets, DB migrations,
-backup/restore + export-delete, operability, quality + user docs — see the
-[version roadmap](BACKLOG.md#version-roadmap)) proven with real design-partner users — **and (b) the
-AI-OS capability program** (ORIZONT 27–33: capability registry, computer/browser operator, media
-director, capability acquisition, ambient intelligence; house brain and cameras were
-removed 2026-11-25 —
-[`NERVA_VISION.md`](NERVA_VISION.md), gate expanded 2026-07-11); manual testing
-([`docs/MANUAL_TESTING.md`](docs/MANUAL_TESTING.md)) + code audit
-([`docs/AUDIT.md`](docs/AUDIT.md)) are the release step that tags a version. The HUD V2 cockpit is the default UI;
-deep write-controls for ~37 newer backend surfaces are tracked in
-[`docs/design/HUD_V2_REMAINING.md`](docs/design/HUD_V2_REMAINING.md). See
-[BACKLOG.md](BACKLOG.md#status-general) + [MOONSHOT.md](MOONSHOT.md) §4.
-
-See `STATUS.md`, `BACKLOG.md`, and `docs/ARCHITECTURE.md` for details.
+For repository-wide priorities, see the [backlog](BACKLOG.md). The [status history](STATUS.md) and [architecture guide](docs/ARCHITECTURE.md) provide background.

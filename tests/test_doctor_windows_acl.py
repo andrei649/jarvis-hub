@@ -35,7 +35,10 @@ def test_check_data_root_private_skips_on_posix(monkeypatch, tmp_path):
 def test_fix_data_root_acl_builds_directory_only_sid_icacls_command(monkeypatch, tmp_path):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    monkeypatch.setenv("JARVIS_HOME", str(data_dir))
+    process_home = tmp_path / "process-default"
+    monkeypatch.setenv("JARVIS_HOME", str(process_home))
+    env = {"NERVA_HOME": str(data_dir), "NERVA_PROFILE": "walkthrough"}
+    profile_dir = tmp_path / "data-profiles" / "walkthrough"
     monkeypatch.setattr(doctor, "_is_windows", lambda: True)
 
     state = {"private": False, "closed": 0}
@@ -63,7 +66,7 @@ def test_fix_data_root_acl_builds_directory_only_sid_icacls_command(monkeypatch,
         fake_mod,
     )
 
-    warn = doctor.check_data_root_private(tmp_path)
+    warn = doctor.check_data_root_private(tmp_path, env)
     assert (warn.status, warn.reason) == (doctor.WARN, "data_root_not_private")
     assert doctor.help_for(warn) == "docs/TROUBLESHOOTING.md#symptom-cause-fix"
 
@@ -74,12 +77,16 @@ def test_fix_data_root_acl_builds_directory_only_sid_icacls_command(monkeypatch,
         state["private"] = True
         return subprocess.CompletedProcess(cmd, 0, stdout="Successfully processed 1 files", stderr="")
 
-    outcome = doctor.fix_data_root_acl(tmp_path, runner=fake_runner)
+    outcome = doctor.fix_data_root_acl(tmp_path, env, runner=fake_runner)
+    assert Path(outcome["path"]) == profile_dir
+    assert profile_dir.is_dir()
+    assert not process_home.exists()
     assert outcome["ok"] is True
     assert outcome["status"] == doctor.OK
     assert outcome["reason"] == "private"
     assert len(seen_cmds) == 1
     cmd = seen_cmds[0]
+    assert cmd[1] == str(profile_dir)
     assert "/T" not in cmd and "/t" not in cmd
     assert "/inheritance:r" in cmd
     assert "*S-1-5-21-111-222-333-1001:(OI)(CI)F" in cmd
@@ -128,8 +135,17 @@ def test_nerva_cli_forwards_fix_acl_flag(monkeypatch):
     assert ns.fix_acl is True
     assert ns.json is True
 
-    captured: list[list[str]] = []
-    monkeypatch.setattr(doctor, "main", lambda argv=None: captured.append(list(argv or [])) or 0)
-    rc = nerva.cmd_doctor(ns, nerva.Context(environ={}))
+    captured = []
+    monkeypatch.setattr(doctor, "main", lambda argv=None, *, env=None: captured.append((argv, env)) or 0)
+    supplied = {"NERVA_HOME": "other-root", "NERVA_PROFILE": "work"}
+    rc = nerva.cmd_doctor(ns, nerva.Context(environ=supplied))
     assert rc == 0
-    assert captured == [["--json", "--fix-acl"]]
+    assert captured == [(["--json", "--fix-acl"], supplied)]
+
+
+def test_nerva_cli_profile_reaches_doctor_environment(monkeypatch):
+    captured = []
+    monkeypatch.setattr(doctor, "main", lambda argv=None, *, env=None: captured.append(env) or 0)
+    assert nerva.main(["-p", "walkthrough", "doctor", "--fix-acl"],
+                      context=nerva.Context(environ={"NERVA_HOME": "other-root"})) == 0
+    assert captured == [{"NERVA_HOME": "other-root", "JARVIS_PROFILE": "walkthrough"}]

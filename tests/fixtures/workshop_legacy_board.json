@@ -1,0 +1,119 @@
+{
+  "id": "board-nerva-workbench",
+  "title": "Nerva Beyond-Chat Workbench",
+  "goal": "Design and verify visual AI co-creation workflows that go beyond linear chat threads.",
+  "instructions": "Keep diagrams deterministic, local-first, and governed by the Action Kernel.",
+  "style_preset": "visual",
+  "context_refs": [
+    {
+      "kind": "vault",
+      "ref": "architecture/hud-v2-ledger",
+      "label": "HUD v2 Ledger Contract"
+    },
+    {
+      "kind": "file",
+      "ref": "agents/core/workshop_studio.py",
+      "label": "workshop_studio.py"
+    },
+    {
+      "kind": "skill",
+      "ref": "file_patch",
+      "label": "H304 Multi-Hunk Patch"
+    }
+  ],
+  "cards": [
+    {
+      "id": "card-arch-flow",
+      "kind": "diagram",
+      "title": "Governed Visual Co-Creation Loop",
+      "col_span": 1,
+      "pinned": true,
+      "versions": [
+        {
+          "version": 1,
+          "content": "graph LR\n  Owner[Owner Intent & Context Lens] --> Board[Spatial Workshop Board]\n  Board -->|Margin Comments| Compiler[Refinement Compiler]\n  Compiler -->|Style Preset| Agent[Local / Hybrid Agent]\n  Agent -->|Governed Diff| Version[Card vN+1 & H011 Checkpoint]\n  Version --> Owner",
+          "author": "owner",
+          "summary": "Initial architecture topology",
+          "created_at": 0
+        }
+      ],
+      "comments": [
+        {
+          "id": "cmt-starter-1",
+          "anchor": "Compiler",
+          "text": "Ensure unresolved inline margin comments are bundled automatically.",
+          "author": "owner",
+          "resolved": false,
+          "created_at": 0
+        }
+      ]
+    },
+    {
+      "id": "card-ai-matrix",
+      "kind": "data",
+      "title": "AI Workspace Capability Index",
+      "col_span": 1,
+      "pinned": true,
+      "versions": [
+        {
+          "version": 1,
+          "content": "[\n  {\n    \"Platform\": \"Nerva Workshop\",\n    \"VisualScore\": 96,\n    \"Governance\": 98,\n    \"LocalFirst\": 100\n  },\n  {\n    \"Platform\": \"Antigravity\",\n    \"VisualScore\": 91,\n    \"Governance\": 92,\n    \"LocalFirst\": 80\n  },\n  {\n    \"Platform\": \"Claude Artifacts\",\n    \"VisualScore\": 86,\n    \"Governance\": 78,\n    \"LocalFirst\": 25\n  },\n  {\n    \"Platform\": \"ChatGPT Canvas\",\n    \"VisualScore\": 84,\n    \"Governance\": 75,\n    \"LocalFirst\": 20\n  },\n  {\n    \"Platform\": \"Hermes Agent\",\n    \"VisualScore\": 64,\n    \"Governance\": 88,\n    \"LocalFirst\": 95\n  },\n  {\n    \"Platform\": \"OpenClaw\",\n    \"VisualScore\": 72,\n    \"Governance\": 70,\n    \"LocalFirst\": 90\n  }\n]",
+          "author": "owner",
+          "summary": "Comparative workspace index",
+          "created_at": 0
+        }
+      ],
+      "comments": []
+    },
+    {
+      "id": "card-workbench-spec",
+      "kind": "markdown",
+      "title": "Workspace Design Principles",
+      "col_span": 1,
+      "pinned": false,
+      "versions": [
+        {
+          "version": 1,
+          "content": "### Beyond Linear Chat\n1. **Spatial Permanence:** Ideas live on persistent multi-card boards, not buried 80 messages up.\n2. **Targeted Margin Review:** Attach comments to specific nodes or lines, then refine in one turn.\n3. **Verifiable Diffs:** Every edit records an immutable card version (`v1..vN`) alongside `H011` file checkpoints.",
+          "author": "owner",
+          "summary": "Core principles",
+          "created_at": 0
+        }
+      ],
+      "comments": []
+    },
+    {
+      "id": "card-launch-check",
+      "kind": "checklist",
+      "title": "Release Verification Checklist",
+      "col_span": 1,
+      "pinned": false,
+      "versions": [
+        {
+          "version": 1,
+          "content": "- [x] Pure-SVG flowchart & dependency curve rendering (zero iframe)\n- [x] Interactive KPI table + SVG bar/line chart lens\n- [x] Side-by-side version diff scrubber & 1-click rollback\n- [ ] Run final owner refinement pass on live board",
+          "author": "owner",
+          "summary": "Verification gates",
+          "created_at": 0
+        }
+      ],
+      "comments": []
+    }
+  ],
+  "links": [
+    {
+      "id": "lnk-1",
+      "from_card_id": "card-arch-flow",
+      "to_card_id": "card-workbench-spec",
+      "label": "governs"
+    },
+    {
+      "id": "lnk-2",
+      "from_card_id": "card-ai-matrix",
+      "to_card_id": "card-launch-check",
+      "label": "validates"
+    }
+  ],
+  "created_at": 0,
+  "updated_at": 0
+}

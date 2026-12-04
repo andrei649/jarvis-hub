@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import hmac
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -43,14 +44,21 @@ def consent_runtime(tmp_path, monkeypatch, request):
         lambda: heads[0],
         lambda before, after: (heads.__setitem__(0, after) or True) if heads[0] == before else False,
     )
+    # Issue and check receipts on one advancing timeline, even if the host adjusts wall time.
+    epoch_offset = time.time_ns() - time.monotonic_ns()
+
+    def receipt_clock_ms():
+        return (epoch_offset + time.monotonic_ns()) // 1_000_000
+
     queue = TaskQueue(str(tmp_path / 'queue.db'), mediation_signer=signer,
+                      mediation_clock_ms=receipt_clock_ms,
                       mediation_mode=request.param, mediation_head_anchor=mediation_anchor,
                       mediation_scope='*',
                       consent_categories=terminal_consent_catalog(),
                       consent_head_anchor=make_consent_head_anchor(tmp_path / 'consent-head.json')).initialize()
     halted = [False]
     kill_switch = SimpleNamespace(is_halted=lambda scope: halted[0])
-    worker = AutonomyWorker(queue, kill_switch=kill_switch)
+    worker = AutonomyWorker(queue, kill_switch=kill_switch, mediation_clock_ms=receipt_clock_ms)
     orch = SimpleNamespace(agents={}, autonomy=worker, autonomy_queue=queue, sandbox=None,
                            get_setting=lambda key, default=None: default,
                            kill_switch=kill_switch)
@@ -74,6 +82,7 @@ async def ask(runtime, command='git reset --hard', *, session='owner-chat', inst
         reply = await runtime.orch.tool_rpc.handle(
             {'tool': 'terminal_run', 'args': {'target': 'local-host', 'command': command}}, actor='jarvis',
         )
+        assert 'task_id' in reply, 'expected a queued consent task'
         return runtime.q.get(reply['task_id'])
     finally:
         close_approval_turn(turn, token)

@@ -90,7 +90,6 @@ async def test_native_choice_resumes_actual_rpc_without_another_model_turn(tmp_p
 @pytest.mark.asyncio
 async def test_polling_callback_bypasses_the_waiting_chat_lane(tmp_path):
     orch, cap, _gateway, _server, ready, _pairing, answers, channel, requests = await native_host(tmp_path)
-    done = asyncio.Event()
     page = 0
 
     async def pages(timeout=25):
@@ -102,17 +101,17 @@ async def test_polling_callback_bypasses_the_waiting_chat_lane(tmp_path):
             await ready.wait()
             assert any("reply_markup" in body for method, body in requests if method == "sendMessage")
             return [{"update_id": 101, "callback_query": tap(keyboard(requests)[1][0]["callback_data"])}]
-        while not answers:
-            await asyncio.sleep(0.01)
+        if not answers:
+            callbacks = tuple(channel._pending_callback_fast.values())
+            assert callbacks, "the polling loop did not dispatch the native callback"
+            await asyncio.gather(*callbacks)
         channel._running = False
-        done.set()
         return []
 
     channel._get_updates = pages
     poll = asyncio.create_task(channel._poll_loop())
     try:
-        await asyncio.wait_for(done.wait(), 1)
-        await asyncio.wait_for(poll, 1)
+        await asyncio.wait_for(poll, 10)
         assert answers[0][0]["result"]["user_response"] == "Remote"
         assert len(cap["sessions"]) == 1
     finally:

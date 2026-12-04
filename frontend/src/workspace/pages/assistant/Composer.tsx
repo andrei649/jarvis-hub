@@ -17,6 +17,7 @@ export interface ComposerProps {
   onStop: () => void;
   phase: 'idle' | 'creating' | 'streaming';
   error: string | null;
+  disabled?: boolean;
   placeholder: string;
   /** Used below 600 px instead of `placeholder`. */
   shortPlaceholder?: string;
@@ -37,7 +38,7 @@ function useNarrow(): boolean {
   return narrow;
 }
 
-export function Composer({ value, onChange, onSubmit, onStop, phase, error, placeholder, shortPlaceholder, inputRef }: ComposerProps) {
+export function Composer({ value, onChange, onSubmit, onStop, phase, error, disabled = false, placeholder, shortPlaceholder, inputRef }: ComposerProps) {
   const { t } = useI18n();
   const narrow = useNarrow();
   const id = `c${useId().replace(/:/g, '')}`;
@@ -58,18 +59,19 @@ export function Composer({ value, onChange, onSubmit, onStop, phase, error, plac
         <label htmlFor={id} className="ws-sr-only">{t('chat.composer.label')}</label>
         <textarea
           ref={inputRef} id={id} className="ws-composer__input" rows={2} value={value}
+          disabled={disabled}
           placeholder={narrow && shortPlaceholder ? shortPlaceholder : placeholder}
           aria-invalid={Boolean(error) || over || undefined} aria-describedby={describedBy}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
             event.preventDefault();
-            if (phase === 'idle') onSubmit();
+            if (phase === 'idle' && !disabled) onSubmit();
           }}
         />
         {phase === 'streaming'
           ? <Button variant="secondary" icon="stop" onClick={onStop}>{t('chat.composer.stop')}</Button>
-          : <Button variant="primary" type="submit" icon="send" busy={phase === 'creating'} disabled={!value.trim()}>{t('chat.composer.send')}</Button>}
+          : <Button variant="primary" type="submit" icon="send" busy={phase === 'creating'} disabled={disabled || !value.trim()}>{t('chat.composer.send')}</Button>}
       </div>
       <p className="ws-composer__hint" id={`${id}-hint`}>
         <span>{t('chat.composer.hint')}</span>

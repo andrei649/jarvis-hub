@@ -32,7 +32,7 @@ type UpdateCheck = Check & { trust?: Trust; target?: Target; in_progress?: Recei
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 12) : '—');
 
 export function ago(s: number | null | undefined): string {
-  if (s == null) return 'never fetched';
+  if (s == null) return 'fetch time unknown';
   if (s < 90) return `${s}s ago`;
   if (s < 5400) return `${Math.round(s / 60)} min ago`;
   if (s < 172800) return `${Math.round(s / 3600)} h ago`;
@@ -142,7 +142,7 @@ export function SystemUpdatePanel({ pollMs = 1000 }: { pollMs?: number }) {
         <dl style={{ margin: 0, fontSize: 'var(--n-fs-meta)', display: 'grid', gridTemplateColumns: 'max-content 1fr', gap: '2px 8px' }}>
           <dt>Install</dt><dd style={{ margin: 0 }}>{c.install}</dd>
           <dt>Branch</dt><dd style={{ margin: 0, ...mono }}>{c.branch || '—'}{c.upstream ? ` → ${c.upstream}` : ''}</dd>
-          <dt>Behind</dt><dd style={{ margin: 0 }}>{c.behind == null ? 'unknown' : `${c.behind} commit(s)`}{c.ahead ? ` · ${c.ahead} ahead` : ''} · as of the last fetch, {ago(c.fetched_seconds_ago)}</dd>
+          <dt>Behind</dt><dd style={{ margin: 0 }}>{c.behind == null ? 'unknown' : `${c.behind} commit(s)`}{c.ahead ? ` · ${c.ahead} ahead` : ''} · {c.fetched_seconds_ago == null ? 'local comparison, ' : 'as of the last fetch, '}{ago(c.fetched_seconds_ago)}</dd>
           <dt>Working tree</dt><dd style={{ margin: 0 }}>{c.dirty == null ? 'unknown' : c.dirty ? <Tag c="var(--amber)">uncommitted changes</Tag> : 'clean'}</dd>
           <dt>Restart</dt><dd style={{ margin: 0 }}>{c.restart === 'self' ? 'Nerva can restart itself' : 'restart it the way it was started'}</dd>
           {/* Pinned trust is identifiers (the mode, a commit or key fingerprints); the fallback is a sentence. */}

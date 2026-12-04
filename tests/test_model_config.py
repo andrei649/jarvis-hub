@@ -101,6 +101,24 @@ async def test_detect_uses_real_loaded_model(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_detect_preserves_available_profile_model_on_restart(monkeypatch):
+    async def catalog(self):
+        self._backend = object()
+        self._served_models = {"first-listed", "chosen"}
+        self._detected_model = "first-listed"
+
+    monkeypatch.setattr(LLMRouter, "detect", catalog)
+    router = HybridRouter()
+    monkeypatch.setattr(router, "_check", _no_network_check)
+    monkeypatch.setattr(router, "_admin_setting", lambda key, default: "chosen" if key == "default_model" else default)
+    await router.detect()
+    assert router.active_model == router._local_model == "chosen"
+    monkeypatch.setattr(router, "_admin_setting", lambda key, default: "removed" if key == "default_model" else default)
+    await router.detect()
+    assert router.active_model == router._local_model == "first-listed"
+
+
+@pytest.mark.asyncio
 async def test_detect_falls_back_to_admin_default(monkeypatch):
     async def fake_super_detect(self):
         self._backend = object()

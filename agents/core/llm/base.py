@@ -208,6 +208,9 @@ THINKING_EXHAUSTED_REPLY = (
     "answer. Ask again more narrowly, or raise llm.max_tokens (or load a "
     "larger-context model)."
 )
+NO_VISIBLE_ANSWER_REPLY = (
+    "⚠️ The model finished without a visible answer. Ask again more narrowly."
+)
 
 
 #: H681 — the exact replies a backend answers a failed call with. ``is_degraded_reply``
@@ -220,6 +223,7 @@ BACKEND_FAILURE_PREFIXES = (
     "⚠️ I can't reach the local ",
     "⚠️ The local ",
     "⚠️ The model spent its whole answer budget thinking",
+    "⚠️ The model finished without a visible answer",
     "[Claude API error", "[Claude API stream error", "[OpenRouter error]", "[Gemini error",
     "[OpenAI Responses error", "[xAI Responses error", "[VLM error]",
 )
@@ -895,13 +899,14 @@ class LMStudioBackend(LLMBackend):
             "messages": _chat_messages(system, prompt),
             "temperature": temperature,
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
         # Auto (max_tokens <= 0): omit the cap so LM Studio answers up to the
         # loaded model's full context — the single dial sized in LM Studio.
         if not is_auto_max_tokens(max_tokens):
             payload["max_tokens"] = max_tokens
         # Auxiliary parameter repair is permitted only for this exact task, backend
-        # and model. Ordinary streams keep their original unload-only behavior.
+        # and model. All streams can recover from an unsupported usage request.
         auxiliary_recovery = may_repair_temperature(self, model)
         cap_recovery = may_repair_output_cap(self, model)
         if auxiliary_recovery and omit_rejected_temperature(self, model):
@@ -909,7 +914,7 @@ class LMStudioBackend(LLMBackend):
         unloaded_retried = False
         temperature_retried = False
         output_cap_retried = False
-        for _ in range(2 + int(auxiliary_recovery) + int(cap_recovery and "max_tokens" in payload)):
+        for _ in range(3 + int(auxiliary_recovery) + int(cap_recovery and "max_tokens" in payload)):
             _require_no_job_reasoning()
             emitted = ""          # filtered text actually streamed to the user
             reasoning_full = ""   # accumulated reasoning_content (never emitted live)
@@ -1003,6 +1008,12 @@ class LMStudioBackend(LLMBackend):
                     can_retry = (can_retry and response_cleanup_ok
                                  and not status_body_too_large
                                  and may_repair_temperature(self, model))
+                # Older compatible servers reject this optional field before generation.
+                if (can_retry and "stream_options" in payload and isinstance(e, httpx.HTTPStatusError)
+                        and e.response.status_code in (400, 422)
+                        and re.search(r"\b(?:stream_options|include_usage)\b", _server_error_detail(e))):
+                    payload = {k: v for k, v in payload.items() if k != "stream_options"}
+                    continue
                 if can_retry and not unloaded_retried and is_model_unloaded_error(e):
                     unloaded_retried = True
                     logger.info(
@@ -1082,6 +1093,20 @@ class OllamaBackend(LLMBackend):
         if ollama_no_think_bound(self, ollama_wire_model(model)):
             payload["think"] = False
 
+    def _primary_wait(self, model: str) -> dict:
+        from .request_context import primary_ollama_deadline
+
+        deadline = primary_ollama_deadline(self, model)
+        if deadline is None:
+            return {}
+        remaining = deadline - asyncio.get_running_loop().time()
+        timeout = httpx.Timeout(self.client.timeout)
+        if timeout.read is None or remaining <= timeout.read:
+            return {}
+        # Only this request gets the longer read. The client also serves other turns.
+        timeout.read = remaining
+        return {"timeout": timeout}
+
     async def verified_no_think(self, wire_model, check, *, recovery=False):
         from .vision_capability import read_local_model_metadata
 
@@ -1097,7 +1122,7 @@ class OllamaBackend(LLMBackend):
         from .direct_transport import require_direct_async_transport
         from .request_context import primary_ollama_bound, primary_ollama_request
 
-        with primary_ollama_request(self, wire_model, no_think=False):
+        with primary_ollama_request(self, wire_model, no_think=False, deadline=deadline):
             try:
                 return await send()
             except _OllamaReasoningExhausted:
@@ -1122,12 +1147,13 @@ class OllamaBackend(LLMBackend):
                     if body.get("model") != wire_model or body.get("think") is not False:
                         raise DataHandlingRefused("Ollama recovery request changed")
 
-                with primary_ollama_request(self, wire_model, no_think=True):
+                with primary_ollama_request(self, wire_model, no_think=True, deadline=deadline):
                     return await send(request_check=same_request)
 
     def __init__(self, base_url: str = "http://localhost:11434", num_ctx: int = 0, *,
                  trust_env: bool = True):
         self.num_ctx = max(0, int(num_ctx or 0))
+        self.reasoning_models: set[str] = set()
         self._context_windows: dict[str, int] = {}
         self.base_url = base_url
         # H23.12: short connect / long read so a down server fails fast (no hang).
@@ -1211,7 +1237,7 @@ class OllamaBackend(LLMBackend):
             payload["format"] = json_schema
         self._apply_no_think(payload, model)
         try:
-            resp = await self.client.post("/api/generate", json=payload)
+            resp = await self.client.post("/api/generate", json=payload, **self._primary_wait(payload["model"]))
             resp.raise_for_status()
             data = resp.json()
             raw_answer = strip_thinking(data.get("response", "") or "")
@@ -1235,6 +1261,10 @@ class OllamaBackend(LLMBackend):
                             and primary_ollama_bound(self, payload["model"], no_think=False)):
                         raise _OllamaReasoningExhausted()
                     return THINKING_EXHAUSTED_REPLY
+            if (not raw_answer.strip() and data.get("done") is True
+                    and data.get("done_reason") == "stop"
+                    and isinstance(data.get("thinking"), str) and data["thinking"].strip()):
+                answer = NO_VISIBLE_ANSWER_REPLY
             report_text_usage(ollama_usage(data))
             return answer
         except _OllamaReasoningExhausted:
@@ -1287,6 +1317,10 @@ class OllamaBackend(LLMBackend):
                 reasoning = message.get("thinking") or message.get("reasoning_content") or ""
                 if strip_thinking(reasoning).strip():
                     content = THINKING_EXHAUSTED_REPLY
+            if (not raw_content.strip() and not tool_calls and finish == "stop"
+                    and data.get("done") is True
+                    and isinstance(message.get("thinking"), str) and message["thinking"].strip()):
+                content = NO_VISIBLE_ANSWER_REPLY
             return ToolTurn(content=content, tool_calls=tool_calls, finish_reason=finish,
                             usage=ollama_usage(data))
         except Exception as e:
@@ -1325,7 +1359,9 @@ class OllamaBackend(LLMBackend):
         rg = RepetitionStreamGuard()   # H393: never paint a loop live
         saw_native_thinking = False
         try:
-            async with self.client.stream("POST", "/api/generate", json=payload) as resp:
+            async with self.client.stream(
+                "POST", "/api/generate", json=payload, **self._primary_wait(payload["model"])
+            ) as resp:
                 resp.raise_for_status()
                 async for line in resp.aiter_lines():
                     if line.strip():
@@ -1373,9 +1409,11 @@ class OllamaBackend(LLMBackend):
         # Ollama's native thinking is private. Some compatible proxies put
         # their completed answer in reasoning_content, which has a separate contract.
         exhausted = finish == "length" and not emitted.strip() and (saw_native_thinking or bool(reasoning_full.strip()))
+        no_visible = finish == "stop" and not emitted.strip() and saw_native_thinking and not usage_failed
         proxy_fallback = (not saw_native_thinking and finish == "stop" and not usage_failed
                           and payload.get("think") is not False)
         answer = (THINKING_EXHAUSTED_REPLY if exhausted else
+                  NO_VISIBLE_ANSWER_REPLY if no_visible else
                   self._finalize_stream(emitted, reasoning_full if proxy_fallback else "", finish, model))
         if on_token:   # H393: withheld text reaches the bubble iff the answer is kept
             await _emit(on_token, rg.release(answer))

@@ -16,6 +16,7 @@ from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 _SCHEMA = "nerva.turn.usage.v1"
@@ -51,6 +52,42 @@ def validated_model_calls(value: Any) -> list[dict[str, str]] | None:
         seen.add((provider, model))
         calls.append({"provider": provider, "model": model})
     return calls
+
+
+def validated_reply_usage(value: Any) -> dict | None:
+    """Only retain bounded accounting fields beside a native reply's measured model pairs."""
+    keys = {"api_calls", "input_tokens", "output_tokens", "cache_read_tokens",
+            "estimated_cost_usd", "cost_basis", "price_verified_at"}
+    if type(value) is not dict or set(value) != keys:
+        return None
+    calls = value["api_calls"]
+    if type(calls) is not int or not 1 <= calls <= _MAX_CALLS:
+        return None
+    inputs, outputs, cached = (value[k] for k in ("input_tokens", "output_tokens", "cache_read_tokens"))
+    if inputs is None:
+        if outputs is not None or cached is not None or value["cost_basis"] != "unknown":
+            return None
+    elif (any(type(n) is not int or not 0 <= n <= _MAX_TOKENS for n in (inputs, outputs))
+          or (cached is not None and (type(cached) is not int or not 0 <= cached <= inputs))):
+        return None
+    cost, basis, verified = (value[k] for k in ("estimated_cost_usd", "cost_basis", "price_verified_at"))
+    if basis == "unknown":
+        if cost is not None or verified is not None:
+            return None
+    elif type(cost) not in (int, float) or not 0 <= cost <= _MAX_COST:
+        return None
+    elif basis == "local_zero":
+        if cost != 0 or verified is not None:
+            return None
+    elif basis == "price_table":
+        try:
+            if date.fromisoformat(verified).isoformat() != verified:
+                return None
+        except (TypeError, ValueError):
+            return None
+    else:
+        return None
+    return dict(value)
 
 
 def model_calls_from_snapshot(snapshot: Any) -> list[dict[str, str]] | None:
@@ -202,6 +239,8 @@ class TurnUsage:
         self._claim_invalid = False
         self._reply_committed = False
         self._reply_calls: list[dict[str, str]] | None = None
+        self._reply_usage: dict | None = None
+        self._cache_reads: int | None = 0
 
     def claim_session(self, session_id: str) -> bool:
         """One collector may attribute one turn in one session."""
@@ -221,7 +260,15 @@ class TurnUsage:
                     or self._reply_committed or session_id != self._claimed_session):
                 return None
             self._reply_committed = True
-            self._reply_calls = model_calls_from_snapshot(self.snapshot())
+            snapshot = self.snapshot()
+            self._reply_calls = model_calls_from_snapshot(snapshot)
+            if self._reply_calls:
+                fields = ("api_calls", "input_tokens", "output_tokens", "estimated_cost_usd",
+                          "cost_basis", "price_verified_at")
+                self._reply_usage = validated_reply_usage({
+                    **{key: snapshot.get(key) for key in fields},
+                    "cache_read_tokens": self._cache_reads if snapshot["input_tokens"] is not None else None,
+                })
             return self.reply_model_calls(session_id)
 
     def reply_model_calls(self, session_id: str) -> list[dict[str, str]] | None:
@@ -229,6 +276,12 @@ class TurnUsage:
             if self._claim_invalid or not self._reply_committed or session_id != self._claimed_session:
                 return None
             return [dict(row) for row in self._reply_calls] if self._reply_calls else None
+
+    def reply_usage(self, session_id: str) -> dict | None:
+        with self._lock:
+            if not self.reply_model_calls(session_id) or self._reply_usage is None:
+                return None
+            return dict(self._reply_usage)
 
     def bind_status_scope(self, scope: tuple[str, str, str]) -> bool:
         """Bind authenticated principal and durable conversation instance once."""
@@ -351,6 +404,13 @@ class TurnUsage:
                     EPOCHS.contaminate(attempt.status_key)
                 return
             inputs, outputs, cache_read, cache_write = fields
+            observed = getattr(usage, "observed_cache_read", None)
+            if getattr(usage, "prompt_counts_complete", None) is True or cache_read:
+                observed = cache_read
+            if type(observed) is not int or not 0 <= observed <= inputs + cache_read + cache_write:
+                self._cache_reads = None
+            elif self._cache_reads is not None:
+                self._cache_reads += observed
             if attempt.status_key is not None:
                 from .status_cache_epoch import EPOCHS
 

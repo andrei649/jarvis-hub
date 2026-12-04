@@ -254,7 +254,12 @@ def test_sidecar_symlink_added_after_open_blocks_mutation(tmp_path, monkeypatch)
         pid = pdb.create_project(conn, name="Original")
         target = tmp_path / "outside.db"
         sidecar = home / "projects.db-shm"
-        sidecar.unlink(missing_ok=True)
+        try:
+            sidecar.unlink(missing_ok=True)
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) == 32:
+                pytest.skip("SQLite holds an exclusive Windows share on the active sidecar")
+            raise
         sidecar.symlink_to(target)
         with pytest.raises(PermissionError):
             pdb.update_project(conn, pid, name="Escaped")

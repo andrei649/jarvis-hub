@@ -60,22 +60,38 @@ def env(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _boot(env):
-    """A hub as ``web.lifespan`` builds it: the registry from disk, then ``load_agents``."""
+@pytest.fixture
+def boot(env, request):
+    """Own every hub opened for a restart check, even if loading fails."""
     from agents.core.config import JarvisConfig
     from agents.core.orchestrator import Orchestrator
     from agents.core.soul_versioning import SoulVersionStore
 
-    orch = Orchestrator(JarvisConfig())
-    orch.soul_versions = SoulVersionStore(env / "soul_versions.json")
-    orch.audit = _Audit()
-    asyncio.run(orch.load_agents())
-    return orch
+    def start():
+        orch = Orchestrator(JarvisConfig())
+        # These test hubs never start the scheduler. Release its stores too.
+        if orch.jobs is not None:
+            request.addfinalizer(orch.jobs.store.close)
+        request.addfinalizer(orch.missions.close)
+        request.addfinalizer(orch.attention_ledger.close)
+        request.addfinalizer(lambda: asyncio.run(orch.aclose()))
+        orch.soul_versions = SoulVersionStore(env / "soul_versions.json")
+        orch.audit.close()
+        orch.audit = _Audit()
+        try:
+            asyncio.run(orch.load_agents())
+        finally:
+            for ledger in (orch.permission_ledger, orch.work_runs):
+                if ledger is not None:
+                    request.addfinalizer(ledger.close)
+        return orch
+
+    return start
 
 
 @pytest.fixture
-def hub(env):
-    return _boot(env)
+def hub(boot):
+    return boot()
 
 
 @pytest.fixture
@@ -101,7 +117,7 @@ def _listed(http) -> dict:
 # ── create ───────────────────────────────────────────────────────────────────
 
 
-def test_create_from_a_template_is_live_and_survives_a_restart(http, hub, env):
+def test_create_from_a_template_is_live_and_survives_a_restart(http, hub, env, boot):
     got = http.post("/api/admin/agents", json={"name": "Vega", "template": "researcher"}, headers=HDR)
     assert got.status_code == 201, got.text
     body = got.json()
@@ -132,7 +148,7 @@ def test_create_from_a_template_is_live_and_survives_a_restart(http, hub, env):
     assert entry["created"] is True and [r["action"] for r in entry["revisions"]] == ["create"]
 
     # Persisted: a second hub booted from disk loads it, persona included.
-    again = _boot(env)
+    again = boot()
     assert again.agents["vega"].name == "Vega"
     assert "Research & OSINT analyst" in again.agents["vega"].system_prompt()
     assert again.router.ROUTING_TABLE["vega"] == ["vega"]
@@ -190,11 +206,11 @@ def test_a_failed_persona_write_leaves_no_half_made_agent(http, hub, env, monkey
 # ── rename ───────────────────────────────────────────────────────────────────
 
 
-def test_rename_persists_where_the_in_memory_override_did_not(http, hub, env):
+def test_rename_persists_where_the_in_memory_override_did_not(http, hub, env, boot):
     # The old path: an in-memory display override, gone at the next boot.
     assert http.put("/api/admin/agents/pepper", json={"updates": {"name": "Pep"}}, headers=HDR).status_code == 200
     assert _listed(http)["pepper"]["name"] == "Pep"
-    assert _boot(env).agents["pepper"].name == "Pepper"
+    assert boot().agents["pepper"].name == "Pepper"
 
     got = http.post("/api/admin/agents/pepper/rename", json={"name": "Penny"}, headers=HDR)
     assert got.status_code == 200, got.text
@@ -204,7 +220,7 @@ def test_rename_persists_where_the_in_memory_override_did_not(http, hub, env):
     assert "Respond as Penny." in hub.agents["pepper"].build_prompt("hi", {})
     assert _listed(http)["pepper"]["name"] == "Penny"                # the stale override no longer hides it
     assert hub.audit.actions() == ["agent_rename"]
-    assert _boot(env).agents["pepper"].name == "Penny"                 # persisted
+    assert boot().agents["pepper"].name == "Penny"                 # persisted
 
     again = http.post("/api/admin/agents/pepper/rename", json={"name": "Penny"}, headers=HDR).json()
     assert again["changed"] is False
@@ -220,7 +236,7 @@ def test_rename_persists_where_the_in_memory_override_did_not(http, hub, env):
 # ── retire / restore ─────────────────────────────────────────────────────────
 
 
-def test_retire_needs_the_id_keeps_everything_and_restore_brings_it_back(http, hub, env):
+def test_retire_needs_the_id_keeps_everything_and_restore_brings_it_back(http, hub, env, boot):
     edited = "You are Stark, terse and numerate.\n"
     assert http.put("/api/admin/agents/stark/soul", json={"content": edited, "message": "terse"},
                     headers=HDR).status_code == 200
@@ -245,7 +261,7 @@ def test_retire_needs_the_id_keeps_everything_and_restore_brings_it_back(http, h
     assert (env / "home" / "souls" / "stark" / "SOUL.local.md").read_text(encoding="utf-8") == edited
     assert http.post("/api/admin/agents/stark/retire", json={"confirm": "stark"}, headers=HDR).json()["error"] == "already_retired"
 
-    booted = _boot(env)                                                    # persisted: stays out
+    booted = boot()                                                    # persisted: stays out
     assert "stark" not in booted.agents and "stark" not in booted.router.ROUTING_TABLE
 
     back = http.post("/api/admin/agents/stark/restore", headers=HDR)
@@ -254,18 +270,18 @@ def test_retire_needs_the_id_keeps_everything_and_restore_brings_it_back(http, h
     assert hub.router.ROUTING_TABLE["stark"] == ["stark"]
     assert "terse and numerate" in hub.agents["stark"].system_prompt()     # as it was
     assert http.post("/api/admin/agents/stark/restore", headers=HDR).json()["error"] == "not_retired"
-    assert "stark" in _boot(env).agents
+    assert "stark" in boot().agents
     assert hub.audit.actions() == ["soul_apply", "agent_retire", "agent_restore"]
     assert [r["action"] for r in _roster_file(env)["agents"]["stark"]["revisions"]] == ["retire", "restore"]
 
 
-def test_a_created_agent_retires_and_restores_and_jarvis_cannot_be_retired(http, hub, env):
+def test_a_created_agent_retires_and_restores_and_jarvis_cannot_be_retired(http, hub, boot):
     assert http.post("/api/admin/agents", json={"name": "Vega"}, headers=HDR).status_code == 201
     assert http.post("/api/admin/agents/vega/retire", json={"confirm": "vega"}, headers=HDR).status_code == 200
-    assert "vega" not in _boot(env).agents
+    assert "vega" not in boot().agents
     assert http.post("/api/admin/agents", json={"name": "Vega"}, headers=HDR).json()["error"] == "agent_exists"
     assert http.post("/api/admin/agents/vega/restore", headers=HDR).status_code == 200
-    assert _boot(env).agents["vega"].name == "Vega"
+    assert boot().agents["vega"].name == "Vega"
 
     refused = http.post("/api/admin/agents/jarvis/retire", json={"confirm": "jarvis"}, headers=HDR)
     assert refused.status_code == 409 and refused.json()["error"] == "protected" and "jarvis" in hub.agents
@@ -274,7 +290,7 @@ def test_a_created_agent_retires_and_restores_and_jarvis_cannot_be_retired(http,
 # ── routing after a retire ───────────────────────────────────────────────────
 
 
-def test_a_turn_for_a_retired_agent_goes_to_jarvis_on_both_chat_paths(http, hub, env, monkeypatch):
+def test_a_turn_for_a_retired_agent_goes_to_jarvis_on_both_chat_paths(http, hub, boot, monkeypatch):
     """A retired agent's keyword rules no longer route to it: the turn is Jarvis's on the
     plain and the streaming chat path, no plugin is fetched on the retired agent's behalf,
     and the same holds on the next boot. (Before, the keyword stage still picked friday or ultron,
@@ -293,7 +309,7 @@ def test_a_turn_for_a_retired_agent_goes_to_jarvis_on_both_chat_paths(http, hub,
         got = http.post(f"/api/admin/agents/{ident}/retire", json={"confirm": ident}, headers=HDR)
         assert got.status_code == 200, got.text
 
-    for orch in (hub, _boot(env)):
+    for orch in (hub, boot()):
         intent = asyncio.run(orch.router.classify("what's the weather forecast", orch.agents))
         assert intent.target_agents == ["jarvis"] and intent.is_general
         assert "weather" not in intent.context.get("keywords_found", [])
@@ -457,7 +473,7 @@ def test_the_kernel_denies_a_change_while_halted_before_anything_is_written(http
     assert http.post("/api/admin/agents", json={"name": "Vega"}, headers=HDR).status_code == 201
 
 
-def test_an_unreadable_roster_is_refused_never_overwritten_and_left_out_at_boot(http, env):
+def test_an_unreadable_roster_is_refused_never_overwritten_and_left_out_at_boot(http, env, boot):
     path = env / "data" / "agent_roster.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("{not json", encoding="utf-8")
@@ -465,14 +481,14 @@ def test_an_unreadable_roster_is_refused_never_overwritten_and_left_out_at_boot(
     assert got.status_code == 503 and got.json()["error"] == "roster_unreadable"
     assert path.read_text(encoding="utf-8") == "{not json"
     assert http.get("/api/admin/agents/roster", headers=HDR).json()["error"] == "roster_unreadable"
-    assert "pepper" in _boot(env).agents                                   # the shipped registry still loads
+    assert "pepper" in boot().agents                                   # the shipped registry still loads
 
 
-def test_safe_mode_leaves_the_roster_out_and_refuses_changes(http, env, monkeypatch):
+def test_safe_mode_leaves_the_roster_out_and_refuses_changes(http, boot, monkeypatch):
     assert http.post("/api/admin/agents", json={"name": "Vega"}, headers=HDR).status_code == 201
     assert http.post("/api/admin/agents/stark/retire", json={"confirm": "stark"}, headers=HDR).status_code == 200
     monkeypatch.setenv("JARVIS_SAFE_MODE", "1")
-    booted = _boot(env)
+    booted = boot()
     assert "vega" not in booted.agents and "stark" in booted.agents        # only the shipped registry
     refused = http.post("/api/admin/agents/stark/restore", headers=HDR)
     assert refused.status_code == 409 and refused.json()["error"] == "safe_mode"
@@ -526,7 +542,7 @@ def _nerva(argv, http, typed=""):
     return main(argv, context=ctx), out.getvalue(), err.getvalue()
 
 
-def test_the_nerva_agents_verbs_create_rename_retire_and_restore(http, hub, env):
+def test_the_nerva_agents_verbs_create_rename_retire_and_restore(http, hub, boot):
     from agents.cli.nerva import EXIT_FAILED, EXIT_OK
 
     code, out, _ = _nerva(["agents", "create", "Vega", "--template", "coder"], http)
@@ -551,7 +567,7 @@ def test_the_nerva_agents_verbs_create_rename_retire_and_restore(http, hub, env)
 
     code, out, _ = _nerva(["agents", "restore", "vega", "--json"], http)
     assert code == EXIT_OK and json.loads(out)["agent"]["status"] == "active"
-    assert _boot(env).agents["vega"].name == "Vee"
+    assert boot().agents["vega"].name == "Vee"
 
 
 # ── batch 3 integration review ────────────────────────────────────────────────

@@ -951,6 +951,44 @@ async def test_the_heartbeat_beats_on_its_interval_and_stops_with_the_request(st
     await asyncio.sleep(0.1)
     assert len(beats) == ended                                           # nothing refreshes a finished request
 
+    entered, release = threading.Event(), threading.Event()
+    leaving = asyncio.Event()
+    in_flight = []
+
+    def blocked_touch(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        in_flight.append(kwargs["attempt"])
+        return True
+
+    monkeypatch.setattr(store, "touch", blocked_touch)
+    got = store.reserve("s", "another", "fp")
+
+    async def request():
+        async with idem.Claim(store, "s", "another", "fp", got.attempt).kept_alive():
+            assert await asyncio.wait_for(asyncio.to_thread(entered.wait, 5), 6)
+            leaving.set()
+
+    task = asyncio.create_task(request())
+    try:
+        await asyncio.wait_for(leaving.wait(), 6)
+        await asyncio.sleep(0)                                           # let the request enter cleanup
+        assert not task.done()                                           # the touch is still in flight
+        task.cancel()                                                    # cancellation during cleanup
+        await asyncio.sleep(0)
+        assert not task.done()                                           # cancellation does not detach touch
+        task.cancel()                                                    # a second cancellation still drains it
+        await asyncio.sleep(0)
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 6)
+        assert in_flight == [got.attempt]                                # no touch can finish after exit
+    finally:
+        release.set()
+        if not task.done():
+            await asyncio.gather(task, return_exceptions=True)
+
 
 def test_every_reply_that_says_the_turn_did_not_run_is_a_failed_turn():
     from agents.core import orchestrator as orch

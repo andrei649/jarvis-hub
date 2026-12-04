@@ -236,6 +236,8 @@ async def os_status():
         "vaultMode": cfg["vaultMode"] if _vault_available(cfg) else "demo_550",
         "vaultPath": Path(cfg["vaultPath"]).name if mask else cfg["vaultPath"],
         "indexedNotes": indexed.get("indexedNotes", 0),
+        "filteredNotes": indexed.get("filteredNotes", 0),
+        "filterReasons": indexed.get("filterReasons", {}),
         "excludedZones": indexed.get("excludedZones", 0),
         "skippedHardlinks": indexed.get("skippedHardlinks", 0),
         "lastIndexedAt": indexed.get("lastIndexedAt"),
@@ -290,12 +292,22 @@ async def os_brain(request: Request, reindex: int = 0):
 @router.get("/api/os/brain/note", dependencies=[Depends(user_guard)])
 async def os_brain_note(request: Request, relPath: str = "",  # noqa: N803 — the page's query names
                         targetId: Annotated[str | None, Query(pattern=r"^v1-[0-9a-f]{64}$", max_length=67)] = None,
-                        q: str = "", local_only: bool = False):
+                        q: str = "", local_only: bool = False,
+                        workshopId: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None):  # noqa: N803
     engine = _engine()
     if engine is None:
         return _unavailable()
     # An allowlist, not a path check: only Markdown the graph itself indexed is served
     # (never config.json, .env or a *.local.md), read without following any link.
+    if workshopId is not None:
+        if relPath or targetId is not None or q or local_only:
+            return nocache_json({"ok": False, "error": "choose one note selector"}, status_code=400)
+        cfg = _config(engine)
+        cfg["localProjectMetadata"] = direct_local_owner(request)
+        try:
+            return nocache_json(await asyncio.to_thread(engine.read_workshop_source, cfg, workshopId))
+        except (OSError, ValueError):
+            return nocache_json({"ok": False, "error": "note unavailable"}, status_code=404)
     if local_only and (not direct_local_owner(request) or targetId is not None):
         return nocache_json({"ok": False, "error": "direct local reader required"}, status_code=403)
     try:
@@ -431,8 +443,9 @@ async def os_workshop_edit(body: WorkshopEditBody):
         if estop.is_engaged():
             return nocache_json({"ok": False, "error": "workshop edit unavailable"}, status_code=503)
         try:
+            # Allow the same local model one bounded retry if reasoning used its answer budget.
             params = await asyncio.wait_for(
-                workshop_edit.propose(llm_router, body.view, body.instruction), timeout=20.0)
+                workshop_edit.propose(llm_router, body.view, body.instruction), timeout=90.0)
         except workshop_edit.InvalidEdit:
             return nocache_json({"ok": False, "error": "unsupported workshop edit"}, status_code=422)
         except Exception:

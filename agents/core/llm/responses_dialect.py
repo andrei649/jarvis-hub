@@ -117,7 +117,7 @@ def usage(raw):
         cached = 0
     return TokenUsage(
         input_tokens=total - cached, output_tokens=output,
-        cache_read=cached, counts_complete=complete,
+        cache_read=cached, counts_complete=complete, observed_cache_read=cached if complete else None,
     )
 
 

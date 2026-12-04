@@ -1,6 +1,7 @@
 """Committed owner choices must reach the exact native tool which is waiting."""
 
 import asyncio
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -11,7 +12,13 @@ from agents.core.routers import _deps
 from agents.core.routers import autonomy as routes
 from agents.core.routers._deps import admin_guard
 from tests.test_h487_consent_runtime_integration import consent_runtime  # noqa: F401
-from tests.test_h487_telegram_consent_integration import _tap, _telegram
+from tests.test_h487_telegram_consent_integration import _tap, _telegram, _wait_card_registered
+
+# These bound only the synthetic harness. Prompt expiry is injected after the
+# actual card is delivered; it is never inferred from Windows scheduler latency.
+_DELIVERY_WATCHDOG = 15
+_COMPLETION_WATCHDOG = 15
+_MODEL_OPTIONS = {'tool_timeout_seconds': 12, 'max_wall_seconds': 15}
 
 
 def _admin_app(runtime, monkeypatch, *, current=lambda: True):
@@ -30,13 +37,10 @@ def _admin_app(runtime, monkeypatch, *, current=lambda: True):
 
 async def _delivered(h, runtime):
     await h.channel._deliver_turn(-500, 42, 'Synthetic native inline request')
-    await asyncio.wait_for(h.ready.wait(), 2)
-    for _ in range(100):
-        if any(p.source is not None and p.message_id is not None
-               for p in runtime.worker._consent_prompts._pending.values()):
-            return runtime.q.list()[0]
-        await asyncio.sleep(0.01)
-    raise AssertionError('the actual native receipt was not registered')
+    await _wait_card_registered(runtime, h, timeout=_DELIVERY_WATCHDOG)
+    assert any(p.source is not None and p.message_id is not None
+               for p in runtime.worker._consent_prompts._pending.values())
+    return runtime.q.list()[0]
 
 
 async def _post(app, task_id, *, revision, choice, reason=None):
@@ -53,9 +57,8 @@ async def _post(app, task_id, *, revision, choice, reason=None):
 @pytest.mark.parametrize('completion_delay', [0, 0.85], ids=['immediate', 'delayed'])
 async def test_actual_http_choice_wakes_native_inline_tool(consent_runtime, monkeypatch, choice, completion_delay):
     runtime = consent_runtime
-    h = await _telegram(runtime, monkeypatch, via_model=True, model_options={
-        'tool_timeout_seconds': 2, 'max_wall_seconds': 3,
-    }, completion_delay=completion_delay)
+    h = await _telegram(runtime, monkeypatch, via_model=True, model_options=_MODEL_OPTIONS,
+                        completion_delay=completion_delay)
     app = _admin_app(runtime, monkeypatch)
     try:
         task = await _delivered(h, runtime)
@@ -63,8 +66,9 @@ async def test_actual_http_choice_wakes_native_inline_tool(consent_runtime, monk
         response = await _post(app, task.id, revision=offer.revision, choice=choice)
         assert response.status_code == 200 and response.json()['ok'] is True
         assert runtime.q.get(task.id).human_decision['action'] == choice
-        # Completion includes the model response within its unchanged wall budget.
-        await asyncio.wait_for(h.finished.wait(), 3)
+        # Completion includes the model response; the outer watchdog is not the
+        # product's approval deadline.
+        await asyncio.wait_for(h.finished.wait(), _COMPLETION_WATCHDOG)
         assert h.finished.is_set(), 'committed cross-surface choice must wake its exact native tool'
         assert len(h.replies) == 1
         assert runtime.q.get(task.id).decided_by == 'admin'
@@ -86,25 +90,24 @@ async def test_native_inline_timeout_and_withdrawal_are_distinct_from_denial(con
     from agents.core.autonomy import consent_prompts
 
     runtime = consent_runtime
-    monkeypatch.setattr(consent_prompts, '_REPLY_SECONDS', 0.1 if ending == 'silence' else 3)
-    h = await _telegram(runtime, monkeypatch, via_model=True, model_options={
-        'tool_timeout_seconds': 2, 'max_wall_seconds': 3,
-    })
+    monkeypatch.setattr(consent_prompts, '_REPLY_SECONDS', 30)
+    h = await _telegram(runtime, monkeypatch, via_model=True, model_options=_MODEL_OPTIONS)
     try:
+        task = await _delivered(h, runtime)
         if ending == 'silence':
-            # A 0.1-second prompt may expire before a separate observer sees it
-            # in _pending. The settled native reply is the evidence under test.
-            await h.channel._deliver_turn(-500, 42, 'Synthetic native inline request')
-            await asyncio.wait_for(h.finished.wait(), 3)
-            assert h.cards
-            task = runtime.q.list()[0]
+            # Expire the delivered, exact native card, not its setup time.
+            prompt = next(p for p in runtime.worker._consent_prompts._pending.values()
+                          if p.source is not None and p.message_id is not None)
+            prompt.deadline = time.monotonic() - 1
+            runtime.worker._consent_prompts._prune_dead()
         else:
-            task = await _delivered(h, runtime)
             if ending == 'withdrawal':
                 runtime.worker._consent_prompts.stop(h.channel._owner_once_generation)
             else:
                 h.settings['autonomy.owner_user_ids'] = [99]
-            await asyncio.sleep(0.3)
+        # Any later unsolicited card gets a short lifetime of its own.
+        monkeypatch.setattr(consent_prompts, '_REPLY_SECONDS', 0.1)
+        await asyncio.wait_for(h.finished.wait(), _COMPLETION_WATCHDOG)
         assert h.finished.is_set(), 'lost or expired native request must settle promptly'
         reply = h.replies[0]
         expected = 'timeout' if ending == 'silence' else 'withdrawn'
@@ -120,9 +123,8 @@ async def test_native_inline_timeout_and_withdrawal_are_distinct_from_denial(con
         # ... while the still-pending task may get its unsolicited owner-chat card
         # (notify), which keeps its own short deadline. Asserting an empty map at once
         # raced that card on main and on #1321; nothing may outlive its deadline.
-        import time
-        latest = max((p.deadline for p in prompts._pending.values()), default=0.0)
-        await asyncio.sleep(max(0.0, latest - time.monotonic()) + 0.05)
+        for prompt in tuple(prompts._pending.values()):
+            prompt.deadline = time.monotonic() - 1
         prompts._prune_dead()
         assert not prompts._pending
     finally:
@@ -134,12 +136,8 @@ async def test_native_inline_timeout_and_withdrawal_are_distinct_from_denial(con
 async def test_inline_wait_preserves_first_retirement_outcome(
     consent_runtime, monkeypatch, retirement,
 ):
-    import time
-
     runtime = consent_runtime
-    h = await _telegram(runtime, monkeypatch, via_model=True, model_options={
-        'tool_timeout_seconds': 2, 'max_wall_seconds': 3,
-    })
+    h = await _telegram(runtime, monkeypatch, via_model=True, model_options=_MODEL_OPTIONS)
     loop = asyncio.get_running_loop()
     original_schedule = loop.call_soon_threadsafe
     delayed_wakes = []
@@ -164,7 +162,7 @@ async def test_inline_wait_preserves_first_retirement_outcome(
             monkeypatch.setattr(loop, 'call_soon_threadsafe', delay_wake)
             prompts.stop(h.channel._owner_once_generation)
             prompt.deadline = time.monotonic() - 1
-        await asyncio.wait_for(h.finished.wait(), 2)
+        await asyncio.wait_for(h.finished.wait(), _COMPLETION_WATCHDOG)
         expected = 'timeout' if retirement == 'expired_prune' else 'withdrawn'
         assert h.replies[0]['ok'] is False
         assert h.replies[0]['reason'] == (
@@ -193,7 +191,7 @@ async def test_actual_http_denial_reason_reaches_waiting_tool_verbatim(consent_r
         offer = runtime.q.pending_consent_offer(task.id)
         response = await _post(app, task.id, revision=offer.revision, choice='deny', reason=reason)
         assert response.status_code == 200
-        await asyncio.wait_for(h.finished.wait(), 2)
+        await asyncio.wait_for(h.finished.wait(), _COMPLETION_WATCHDOG)
         assert h.replies[0]['reason'] == 'owner_denied' and not h.replies[0]['ok']
         assert h.replies[0].get('denial_reason') == reason
         assert h.replies[0]['approval_outcome'] == 'denied'
@@ -241,7 +239,7 @@ async def test_native_notification_cannot_substitute_a_committed_exact_snapshot(
         if forgery == 'uncommitted':
             assert runtime.q.get(task.id).status == 'blocked'
             await h.channel._handle_update(_tap(h.cards[-1], 'deny', message_id=len(h.cards) + 16))
-        await asyncio.wait_for(h.finished.wait(), 2)
+        await asyncio.wait_for(h.finished.wait(), _COMPLETION_WATCHDOG)
         if forgery == 'uncommitted':
             assert h.replies[0]['reason'] == 'owner_denied' and h.effects == []
         else:
@@ -264,7 +262,7 @@ async def test_native_denial_reason_empty_and_unicode_boundary(consent_runtime, 
         offer = runtime.q.pending_consent_offer(task.id)
         response = await _post(app, task.id, revision=offer.revision, choice='deny', reason=reason)
         assert response.status_code == 200
-        await asyncio.wait_for(h.finished.wait(), 2)
+        await asyncio.wait_for(h.finished.wait(), _COMPLETION_WATCHDOG)
         reply = h.replies[0]
         assert reply['approval_outcome'] == 'denied'
         assert (reply.get('denial_reason') == reason if reason.strip() else 'denial_reason' not in reply)
@@ -306,7 +304,7 @@ async def test_committed_choice_is_not_misreported_while_native_wake_is_delayed(
         assert response.status_code == 200
         # Completion depends on the native waiter, not a particular amount of
         # scheduler time after the HTTP commit.
-        await asyncio.wait_for(h.finished.wait(), 2)
+        await asyncio.wait_for(h.finished.wait(), _COMPLETION_WATCHDOG)
         assert h.replies[0]['ok'] is (choice != 'deny')
         if choice == 'deny':
             assert h.replies[0]['reason'] == 'owner_denied' and h.effects == []
@@ -326,7 +324,7 @@ async def test_choice_after_native_wait_ended_is_reported_without_reviving_execu
     from agents.core.autonomy.consent_types import ConsentWaitOutcome
 
     runtime = consent_runtime
-    monkeypatch.setattr(consent_prompts, '_REPLY_SECONDS', 0.1)
+    monkeypatch.setattr(consent_prompts, '_REPLY_SECONDS', 30)
     h = await _telegram(runtime, monkeypatch)
     app = _admin_app(runtime, monkeypatch)
     prompts = runtime.worker._consent_prompts
@@ -343,16 +341,18 @@ async def test_choice_after_native_wait_ended_is_reported_without_reviving_execu
 
     monkeypatch.setattr(prompts, 'request', delayed_return)
     try:
-        await h.channel._deliver_turn(-500, 42, 'Synthetic native inline request')
-        await asyncio.wait_for(h.ready.wait(), 2)
-        await asyncio.wait_for(ended.wait(), 2)
+        task = await _delivered(h, runtime)
+        prompt = next(p for p in prompts._pending.values()
+                      if p.source is not None and p.message_id is not None)
+        prompt.deadline = time.monotonic() - 1
+        prompts._prune_dead()
+        await asyncio.wait_for(ended.wait(), _COMPLETION_WATCHDOG)
         assert type(observed[0]) is ConsentWaitOutcome
-        task = runtime.q.list()[0]
         offer = runtime.q.pending_consent_offer(task.id)
         response = await _post(app, task.id, revision=offer.revision, choice=choice, reason='Late human choice')
         assert response.status_code == 200
         release.set()
-        await asyncio.wait_for(h.finished.wait(), 2)
+        await asyncio.wait_for(h.finished.wait(), _COMPLETION_WATCHDOG)
         reply = h.replies[0]
         assert reply['ok'] is False and h.effects == []
         if choice == 'deny':
@@ -377,12 +377,12 @@ async def test_refused_http_choice_does_not_wake_or_consume_native_offer(consent
         revision = '0' * 64 if refusal == 'stale_revision' else offer.revision
         response = await _post(app, task.id, revision=revision, choice='always')
         assert response.status_code == 409
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0)  # let a mistakenly woken waiter run without adding a time deadline
         assert not h.finished.is_set() and h.effects == []
         assert runtime.q.get(task.id).human_decision is None
         assert runtime.q.pending_consent_offer(task.id) == offer
         await h.channel._handle_update(_tap(h.cards[-1], 'deny', message_id=len(h.cards) + 16))
-        await asyncio.wait_for(h.finished.wait(), 2)
+        await asyncio.wait_for(h.finished.wait(), _COMPLETION_WATCHDOG)
         assert h.replies[0]['reason'] == 'owner_denied'
         assert h.effects == []
     finally:

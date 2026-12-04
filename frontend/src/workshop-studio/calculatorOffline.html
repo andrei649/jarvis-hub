@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="LANGUAGE">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-NONCE'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nerva Workshop</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f6f2;color:#182e32;font:1rem/1.5 system-ui,sans-serif}
+main{max-width:52rem;margin:auto;padding:clamp(1rem,4vw,3rem);overflow-wrap:anywhere}
+header{color:#11665d;font-weight:700;letter-spacing:.12em;font-size:.8rem}
+h1{line-height:1.15;margin:.6rem 0 1.6rem;font-size:clamp(1.65rem,5vw,2.6rem)}
+section{display:grid;gap:1rem;padding:1.25rem;margin:1rem 0;background:white;border:1px solid #d6dfda;border-radius:1rem}
+#inputs,#results{grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr))}
+label{display:grid;gap:.35rem;align-content:start;min-width:0}
+input,button{font:inherit;color:inherit;padding:.6rem .8rem;border:1px solid #738885;border-radius:.45rem;background:white;min-width:0;width:100%}
+input,output{font-variant-numeric:tabular-nums}
+input[aria-invalid=true]{border:2px solid #a33920}
+:focus-visible{outline:3px solid #04756b;outline-offset:3px}
+button{width:auto;cursor:pointer}
+#results{background:#153a3e;color:white}
+#results output{display:block;font-size:1.65rem;font-weight:650}
+#chart div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.25rem .8rem}
+#chart span{width:100%;height:.88rem;background:linear-gradient(90deg,#edf2ef 49.8%,#738885 49.8% 50.2%,#edf2ef 50.2%);border-radius:.2rem}
+i{display:block;height:100%;margin-left:50%;background:#09776b}
+i.negative{transform:translateX(-100%);background:#bb4826}
+p{color:#465e60}
+#warning,small{color:#99361f}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<header>NERVA WORKSHOP</header>
+<h1></h1>
+<noscript>Enable JavaScript to use this offline calculator.</noscript>
+<section id="inputs"></section>
+<p id="warning" role="status"></p>
+<section id="results" aria-live="polite"></section>
+<section id="chart" hidden></section>
+<button type="button"></button>
+<p id="note"></p>
+</main>
+<script type="application/json" id="data">CALCULATOR_DATA</script>
+<script type="module" nonce="NONCE">
+CALCULATOR_MATH
+const byId = id => document.getElementById(id);
+const {title, calculator} = JSON.parse(byId('data').textContent);
+const lang = document.documentElement.lang;
+const ro = lang === 'ro';
+document.title = document.querySelector('h1').textContent = title;
+byId('note').textContent = ro ? 'Calculele rulează în acest fișier. Redeschiderea lui restabilește valorile descărcate.' : 'Calculations run in this file. Reopening it restores the downloaded values.';
+function add(parent, tag, text) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  parent.append(node);
+  return node;
+}
+const inputs = calculator.fields.map((field, index) => {
+  const input = add(add(byId('inputs'), 'label', field.label), 'input');
+  input.inputMode = 'decimal';
+  input.autocomplete = 'off';
+  const error = add(input.parentNode, 'small', ro ? 'Introdu un număr între −1 miliard și 1 miliard.' : 'Enter a number between −1 billion and 1 billion.');
+  error.id = 'error-' + index;
+  input.setAttribute('aria-describedby', error.id);
+  input.addEventListener('input', update);
+  return [field, input, error];
+});
+const outputs = calculator.results.map(result => {
+  const output = add(add(byId('results'), 'div', result.label), 'output');
+  return [result, output];
+});
+const labels = new Map([...calculator.fields, ...calculator.results].map(row => [row.id, row.label]));
+const bars = (calculator.chart || []).map(id => {
+  const row = add(byId('chart'), 'div', labels.get(id));
+  const number = add(row, 'strong');
+  const bar = add(add(row, 'span'), 'i');
+  return {id, number, bar};
+});
+byId('chart').hidden = !bars.length;
+byId('chart').setAttribute('aria-label', ro ? 'Comparație' : 'Comparison');
+function update() {
+  const values = Object.fromEntries(inputs.map(([field, input]) => [field.id, input.value]));
+  const numbers = calculate(calculator, values, lang);
+  for (const [field, input, error] of inputs) {
+    error.hidden = numbers[field.id] !== undefined;
+    input.setAttribute('aria-invalid', String(!error.hidden));
+  }
+  for (const [result, output] of outputs) {
+    output.textContent = display(numbers[result.id], lang);
+    output.setAttribute('aria-label', result.label + ' ' + output.textContent);
+  }
+  const max = Math.max(0, ...bars.map(({id}) => Math.abs(numbers[id] ?? 0)));
+  for (const {id, number, bar} of bars) {
+    const value = numbers[id] ?? 0;
+    number.textContent = display(numbers[id], lang);
+    bar.classList.toggle('negative', value < 0);
+    bar.style.width = (max ? 50 * Math.abs(value) / max : 0) + '%';
+  }
+  byId('warning').textContent = outputs.some(([result]) => numbers[result.id] === undefined)
+    ? (ro ? 'Un rezultat lipsă poate indica o valoare invalidă, împărțirea la zero sau depășirea limitei numerice.' : 'A missing result can mean an invalid input, division by zero or numeric overflow.') : '';
+}
+function reset() {
+  for (const [field, input] of inputs) input.value = String(field.initial);
+  update();
+}
+const button = document.querySelector('button');
+button.textContent = ro ? 'Restabilește valorile inițiale' : 'Reset inputs';
+button.addEventListener('click', reset);
+reset();
+</script>
+</body>
+</html>

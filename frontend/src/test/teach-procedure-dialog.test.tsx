@@ -136,6 +136,16 @@ it('posts one admin request with the reply author, exact steps, and a 32-hex key
   expect(screen.getByRole('link', { name: 'Review pending skills' }).getAttribute('href')).toContain('/v2/console/pending-skills#skill=research%20notes');
 });
 
+it('explains deferred review without offering an immediate review link in safe mode', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(202,
+    { ok: true, pending: true, skill: 'safe procedure', review_deferred: true })));
+  open();
+  fill();
+  fireEvent.click(submitButton());
+  expect((await screen.findByRole('status')).textContent).toMatch(/saved and remains inactive.*next normal startup outside safe mode/i);
+  expect(screen.queryByRole('link', { name: 'Review pending skills' })).toBeNull();
+});
+
 it('preserves the same payload and key across an uncertain failure, close, and retry', async () => {
   const fetchMock = vi.fn().mockRejectedValueOnce(new Error('lost reply')).mockResolvedValueOnce(reply(202, { ok: true, pending: true, skill: 'new skill' }));
   vi.stubGlobal('fetch', fetchMock);

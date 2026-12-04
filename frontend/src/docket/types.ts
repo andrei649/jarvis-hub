@@ -1,6 +1,6 @@
 /* Docket types (PHASE_B_PLAN.md §5.4).
 
-   The docket reads the Decision Inbox's own feed — GET /autonomy/tasks?status=blocked&limit=200
+   The docket reads the Decision Inbox's own feed — GET /autonomy/tasks?status=blocked&limit=200&include_learning_proposals=true
    (admin), groups included — and decides through api/decisions.ts only. These are the shapes
    the docket model (docket/model.ts) produces and the other modules read: AreaNav and Glance
    read the summary, the conversation's approval slip reads an entry's title (docket/links.ts).
@@ -150,11 +150,11 @@ export interface DocketEntry {
   readonly deadlineAt: number | null;
   /** The verbs this entry offers, in order. */
   readonly verbs: readonly Verb[];
-  /** A kind that opens in Decisions instead of being signed here (image proposal, consent
-   *  offer, retention, voice command, guardian verdict). */
+  /** A kind that opens in Decisions instead of being signed here (image, prompt or promotion
+   *  proposal, consent offer, retention, voice command, guardian verdict). */
   readonly special: boolean;
   /** Which special kind (docket/special.ts), when `special`. */
-  readonly specialKind?: 'image' | 'consent' | 'retention' | 'voice' | 'guardian' | null;
+  readonly specialKind?: 'image' | 'consent' | 'retention' | 'voice' | 'guardian' | 'prompt_optimization' | 'agent_promotion' | null;
   // Optional rows — present only when the hub sent the field.
   /** The Why row (approval_mode / asked_under). */
   readonly why?: DocketWhy | null;
@@ -216,4 +216,4 @@ export interface DocketModel {
 }
 
 /** The feed the docket reads (the Decision Inbox's own). */
-export const DOCKET_FEED_PATH = '/autonomy/tasks?status=blocked&limit=200';
+export const DOCKET_FEED_PATH = '/autonomy/tasks?status=blocked&limit=200&include_learning_proposals=true';

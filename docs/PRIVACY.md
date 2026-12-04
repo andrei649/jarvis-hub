@@ -34,6 +34,12 @@ beacon. It also instruments `subprocess.Popen`, `os.system` and `os.popen` and *
 recognised network tool before it runs** (including via `sh -c`, `env`, `shell=True`,
 `cmd /c`, and PowerShell web cmdlets). Measured result: **zero** egress attempts.
 
+The regular suite runs the authenticated turn twice. One run points both local providers at a reserved port with no listener. The other starts a loopback HTTP server, answers Ollama discovery and generation, and checks the exact reply and model receipt. This exercises the app's HTTP path without depending on the speed of an installed model. The same attempt recorder covers startup, the request and shutdown in both runs.
+
+A CPU reasoning model can take several minutes. A local alias with a recognized Ollama catalog family now receives the configured reasoning budget on the selected backend. See the [measured alias trial](benchmarks/2026-12-02-workshop-comparison.md#reasoning-budgets-for-a-local-alias).
+
+For the additional live check, use an isolated test environment with a local Ollama model, set `JARVIS_OLLAMA_URL` to its loopback address and point `JARVIS_LM_STUDIO_URL` at an unused loopback port. Set `JARVIS_TESTING=1` and `NERVA_RUN_PRIVACY_ACCEPTANCE=1`. Run `python -m pytest tests/test_no_telemetry_proof.py::test_live_ollama_attempts_no_outbound_egress` with a time budget appropriate to the model. The two cases send the same synthetic greeting. The first uses the default reasoning choice. The second requests direct output (`reasoning=none`) and needs a model that supports it. Both require an Ollama receipt. Run the individual `[default]` or `[direct]` case when reporting a model limitation. Network activity inside the separate provider process remains outside the measurement.
+
 What it does **not** prove, stated plainly rather than implied:
 
 - it observes *this process*. A fully general guarantee needs an OS-level egress deny

@@ -43,6 +43,8 @@ import sys
 import threading
 from pathlib import Path
 
+from workspace_state import write_state
+
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tests" / "support"))
 
@@ -68,13 +70,6 @@ class Hold:
         if state != self.shown:
             write_state(self.state_file, state)
             self.shown = state
-
-
-def write_state(path: Path, state: str) -> None:
-    """Replace the state file in one step, so the spec never reads half of it."""
-    partial = path.with_suffix(".tmp")
-    partial.write_text(state, encoding="utf-8")
-    partial.replace(path)
 
 
 def serve(sink: SmtpSink, control: Path, state_file: Path, stop: threading.Event, hold: Hold) -> None:

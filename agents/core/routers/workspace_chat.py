@@ -58,6 +58,7 @@ from agents.core.workspace.errors import WorkspaceError
 from agents.core.workspace.http import (
     MAX_ID,
     offload,
+    optional_int,
     read_json,
     require_int,
     require_str,
@@ -134,6 +135,13 @@ def _cited_document_id(citation: object) -> int | None:
     return None
 
 
+def _cited_report_id(citation: object) -> int | None:
+    if not isinstance(citation, dict):
+        return None
+    run_id = citation.get("report_run_id")
+    return run_id if isinstance(run_id, int) and not isinstance(run_id, bool) else None
+
+
 def openable_documents(conn: sqlite3.Connection, user: WorkspaceUser,
                        rows: list[sqlite3.Row]) -> set[int]:
     """The documents cited by *rows* that *user* may open now (``documents.visible_ids``).
@@ -147,7 +155,15 @@ def openable_documents(conn: sqlite3.Connection, user: WorkspaceUser,
     return documents.visible_ids(conn, user, wanted)
 
 
-def message_json(row: sqlite3.Row, openable: set[int] | None = None) -> dict:
+def openable_reports(conn: sqlite3.Connection, conversation_id: int, department_id: int,
+                     rows: list[sqlite3.Row]) -> set[int]:
+    wanted = {run_id for row in rows for citation in _citations(row["citations_json"])
+              if (run_id := _cited_report_id(citation)) is not None}
+    return assistant.readable_report_ids(conn, conversation_id, department_id, wanted)
+
+
+def message_json(row: sqlite3.Row, openable: set[int] | None = None,
+                 openable_report_ids: set[int] | None = None) -> dict:
     """A message as the API shows it. A pending row no process is producing reads as
     ``error`` / ``interrupted`` — that is what it is.
 
@@ -159,8 +175,19 @@ def message_json(row: sqlite3.Row, openable: set[int] | None = None) -> dict:
         status, error_code = "error", "interrupted"
     citations = _citations(row["citations_json"])
     if openable is not None:
-        citations = [{**citation, "can_open": _cited_document_id(citation) in openable}
-                     if isinstance(citation, dict) else citation for citation in citations]
+        shown = []
+        for citation in citations:
+            if not isinstance(citation, dict):
+                shown.append(citation)
+                continue
+            report_id = _cited_report_id(citation)
+            if report_id is None:
+                shown.append({**citation, "can_open": _cited_document_id(citation) in openable})
+            elif openable_report_ids and report_id in openable_report_ids:
+                shown.append({**citation, "can_open": True})
+            else:
+                shown.append({**citation, "can_open": False, "title": "", "excerpt": ""})
+        citations = shown
     return {
         "id": int(row["id"]), "conversation_id": int(row["conversation_id"]),
         "role": row["role"],
@@ -173,12 +200,17 @@ def message_json(row: sqlite3.Row, openable: set[int] | None = None) -> dict:
 
 
 def conversation_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
-    """``{id, title, department_id, created_at, updated_at, message_count}``."""
+    """A conversation with the current readable report link, if any."""
     count = conn.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ?",
                          (row["id"],)).fetchone()[0]
+    source = (assistant.report_source(conn, int(row["id"]), int(row["department_id"]))
+              if row["report_run_id"] is not None else None)
     return {"id": int(row["id"]), "title": row["title"],
             "department_id": int(row["department_id"]), "created_at": row["created_at"],
-            "updated_at": row["updated_at"], "message_count": int(count)}
+            "updated_at": row["updated_at"], "message_count": int(count),
+            "report_linked": bool(row["report_linked"]),
+            "report_run_id": int(source["id"]) if source is not None else None,
+            "report_run_title": source["title"] if source is not None else None}
 
 
 def _message(conn: sqlite3.Connection, message_id: int) -> sqlite3.Row | None:
@@ -259,19 +291,40 @@ def list_conversations(user: WsUser, conn: Db,
 
 @router.post("/conversations")
 async def create_conversation(request: Request, user: WsUser, conn: Db) -> JSONResponse:
-    """``{department_id, title?}`` → 201 conversation (default title by the user's locale)."""
+    """``{department_id, title?, report_run_id?}`` → 201 for a new private conversation.
+
+    Opening the same readable report in the same department returns the user's existing chat (200).
+    """
     body = await read_json(request)
     department_id = require_int(body, "department_id", minimum=1)
     title = require_str(body, "title", max_len=MAX_TITLE, required=False)
+    report_run_id = optional_int(body, "report_run_id", minimum=1)
     stamp = db.now()
 
     def _sync_1():
         with tx(conn):
             _usable_department(conn, user, department_id)
+            if report_run_id is not None:
+                source = conn.execute(
+                    "SELECT rr.content_md FROM report_runs rr JOIN reports r ON r.id = rr.report_id "
+                    "WHERE rr.id = ? AND rr.status = 'succeeded' "
+                    "AND (r.department_id = ? OR rr.shared_company = 1)",
+                    (report_run_id, department_id),
+                ).fetchone()
+                if source is None or not (source["content_md"] or "").strip():
+                    raise _not_found("report run")
+                existing = conn.execute(
+                    "SELECT id FROM conversations WHERE user_id = ? AND department_id = ? "
+                    "AND report_run_id = ?", (user.id, department_id, report_run_id),
+                ).fetchone()
+                if existing is not None:
+                    return ws_json(conversation_json(conn, _own_conversation(conn, user,
+                                                                              int(existing["id"]))))
             conversation_id = int(conn.execute(
-                "INSERT INTO conversations (user_id, department_id, title, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (user.id, department_id, title or assistant.default_title(user.locale), stamp, stamp),
+                "INSERT INTO conversations (user_id, department_id, report_run_id, report_linked, "
+                "title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (user.id, department_id, report_run_id, int(report_run_id is not None),
+                 title or assistant.default_title(user.locale), stamp, stamp),
             ).lastrowid)
         return ws_json(conversation_json(conn, _own_conversation(conn, user, conversation_id)),
                        status=201)
@@ -294,7 +347,8 @@ def get_conversation(conversation_id: ConversationId, user: WsUser, conn: Db) ->
     truncated = len(rows) > MAX_MESSAGES
     shown = rows[:MAX_MESSAGES]
     openable = openable_documents(conn, user, shown)
-    messages = [message_json(message, openable) for message in reversed(shown)]
+    report_ids = openable_reports(conn, conversation_id, int(row["department_id"]), shown)
+    messages = [message_json(message, openable, report_ids) for message in reversed(shown)]
     return ws_json({"conversation": conversation_json(conn, row), "messages": messages,
                     "truncated": truncated})
 
@@ -421,7 +475,7 @@ def _insert_turn_rows(conn: sqlite3.Connection, conversation_id: int, content: s
 
 
 def open_turn(conn: sqlite3.Connection, user: WorkspaceUser, conversation: sqlite3.Row,
-              content: str, *, ip: str) -> Turn:
+              content: str, *, ip: str, report_run_id: int | None = None) -> Turn:
     """Step 1: store the question and its pending answer row, in one transaction.
 
     The assistant row is marked live before the commit: the code between the insert
@@ -433,6 +487,9 @@ def open_turn(conn: sqlite3.Connection, user: WorkspaceUser, conversation: sqlit
     assistant_id = 0  # rowids start at 1: 0 means "not inserted yet"
     try:
         with tx(conn):
+            if (conversation["report_linked"] or report_run_id is not None) and assistant.report_source(
+                    conn, conversation_id, department_id, report_run_id) is None:
+                raise WorkspaceError("source_unavailable", "the linked report is unavailable", 409)
             _refuse_if_busy(conn, conversation_id)
             _check_rate(conn, user.id)
             user_message_id, assistant_id = _insert_turn_rows(conn, conversation_id, content,
@@ -498,7 +555,8 @@ def _store_outcome(turn: Turn, *, status: str, content: str = "", citations: lis
         row = conn.execute("SELECT * FROM messages WHERE id = ? AND conversation_id = ? "
                            "AND created_at = ?", identity).fetchone()
         stored = None if row is None else message_json(
-            row, openable_documents(conn, turn.user, [row]))
+            row, openable_documents(conn, turn.user, [row]),
+            openable_reports(conn, turn.conversation_id, turn.department_id, [row]))
     finally:
         conn.close()
         _release(turn)
@@ -544,6 +602,7 @@ async def produce_answer(turn: Turn, plan: AnswerPlan, policy: str,
                 system=plan.system, prompt=plan.prompt, policy=policy,
                 max_tokens=ANSWER_MAX_TOKENS, temperature=ANSWER_TEMPERATURE,
                 on_token=on_token, timeout_seconds=ANSWER_TIMEOUT_SECONDS,
+                report=any(source.get("report_run_id") is not None for source in plan.citations),
             )
         except asyncio.CancelledError:
             try:
@@ -677,14 +736,19 @@ def _wants_stream(request: Request) -> bool:
     return "text/event-stream" in request.headers.get("accept", "").lower()
 
 
-def _plan(conn: sqlite3.Connection, turn: Turn, question: str) -> AnswerPlan:
+def _plan(conn: sqlite3.Connection, turn: Turn, question: str, report_run_id: int | None) -> AnswerPlan:
     """Step 2. A failure here still finishes the turn — stored as ``internal_error`` and
     answered as the workspace's own 500 JSON, never as an unhandled exception."""
     try:
         return assistant.plan_answer(conn, conversation_id=turn.conversation_id,
                                      department_id=turn.department_id, question=question,
                                      user_message_id=int(turn.user_message["id"]),
-                                     locale=turn.user.locale)
+                                     locale=turn.user.locale, report_run_id=report_run_id)
+    except WorkspaceError as error:
+        message, failure = _stored(turn, error, status="error", error_code=error.code)
+        raise WorkspaceError(failure.code, failure.message, failure.status,
+                             user_message=turn.user_message,
+                             assistant_message=message) from error
     except Exception as exc:
         logger.exception("workspace answer context failed (conversation %s)",
                          turn.conversation_id)
@@ -698,13 +762,14 @@ def _plan(conn: sqlite3.Connection, turn: Turn, question: str) -> AnswerPlan:
 @router.post("/conversations/{conversation_id}/messages")
 async def post_message(conversation_id: ConversationId, request: Request, user: WsUser,
                        conn: Db) -> Response:
-    """``{content}`` → SSE with ``Accept: text/event-stream``, else JSON (spec §7, §8).
+    """``{content, report_run_id?}`` → SSE with ``Accept: text/event-stream``, else JSON (spec §7, §8).
 
     Everything that can fail before the model starts — the policy read included — runs
     before the turn is opened or finishes it, so no failure leaves a live pending row.
     """
     body = await read_json(request, max_bytes=MAX_MESSAGE_BODY_BYTES)
     content = require_str(body, "content", max_len=MAX_CONTENT, min_len=1, multiline=True)
+    report_run_id = optional_int(body, "report_run_id", minimum=1)
     ip = auth.client_ip(request)
     opened: list[Turn] = []
 
@@ -712,10 +777,21 @@ async def post_message(conversation_id: ConversationId, request: Request, user: 
         conversation = _own_conversation(conn, user, conversation_id)
         if conversation["department_archived"]:
             raise WorkspaceError("department_archived", "this department is archived", 409)
+        if (conversation["report_linked"] or report_run_id is not None) and assistant.report_source(
+                conn, conversation_id, int(conversation["department_id"]), report_run_id) is None:
+            raise WorkspaceError("source_unavailable", "the linked report is unavailable", 409)
         policy = _org_policy(conn)
-        turn = open_turn(conn, user, conversation, content, ip=ip)
+        turn = open_turn(conn, user, conversation, content, ip=ip, report_run_id=report_run_id)
         opened.append(turn)
-        return policy, turn, _plan(conn, turn, content)
+        plan = _plan(conn, turn, content, report_run_id)
+        if (conversation["report_linked"] or report_run_id is not None) and assistant.report_source(
+                conn, conversation_id, turn.department_id, report_run_id) is None:
+            error = WorkspaceError("source_unavailable", "the linked report is unavailable", 409)
+            message, failure = _stored(turn, error, status="error", error_code=error.code)
+            raise WorkspaceError(failure.code, failure.message, failure.status,
+                                 user_message=turn.user_message,
+                                 assistant_message=message)
+        return policy, turn, plan
 
     try:
         policy, turn, plan = await offload(prepare)
@@ -774,7 +850,9 @@ async def message_feedback(message_id: MessageId, request: Request, user: WsUser
                          details={"value": value, "has_note": stored_note is not None})
             rated = _message(conn, message_id)
             openable = openable_documents(conn, user, [rated])
-        return ws_json({"message": message_json(rated, openable)})
+            report_ids = openable_reports(conn, int(rated["conversation_id"]),
+                                        int(row["department_id"]), [rated])
+        return ws_json({"message": message_json(rated, openable, report_ids)})
 
     return await offload(_sync_1)
 

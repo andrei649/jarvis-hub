@@ -36,19 +36,32 @@ test('owner connects, chooses a visible ChatGPT model, reloads and disconnects i
   await expect(link).toHaveAttribute('href', /^https:\/\/auth\.openai\.com\/api\/accounts\/authorize\?/);
 
   const [returnTab] = await Promise.all([page.waitForEvent('popup'), link.click()]);
-  await expect(returnTab.getByText('ChatGPT is connected. Return to Nerva')).toBeVisible();
-  expect(new URL(returnTab.url()).origin).toBe(origin);
+  await expect(returnTab).toHaveURL(`${origin}/v2/console/integrations`);
+  const returnCard = returnTab.getByRole('listitem', { name: 'ChatGPT plan account connection' });
+  await expect(returnCard.getByText('connected', { exact: true })).toBeVisible();
   expect(authorizationRequests).toBe(1);
+  const providerCalls = (await (await request.get(`${origin}/_test/state`)).json()).provider_calls;
+  await returnTab.reload();
+  await expect(returnTab).toHaveURL(`${origin}/v2/console/integrations`);
+  await expect(returnCard.getByText('connected', { exact: true })).toBeVisible();
+  await expect(returnTab.getByText(/This sign-in link has already been used/)).toHaveCount(0);
+  expect(authorizationRequests).toBe(1);
+  expect((await (await request.get(`${origin}/_test/state`)).json()).provider_calls).toEqual(providerCalls);
 
   await card.getByRole('button', { name: 'Refresh connection' }).click();
   await expect(card.getByText('connected', { exact: true })).toBeVisible();
+  expect((await (await request.get(`${origin}/_test/state`)).json()).provider_calls).toEqual(providerCalls);
   await card.getByRole('button', { name: 'Show available models' }).click();
   const models = card.getByRole('list', { name: 'available models' });
   await expect(models.getByRole('listitem').locator('span')).toHaveText(['Second (second)', 'First (first)']);
   await models.getByRole('listitem').filter({ hasText: 'First (first)' }).getByRole('button').click();
   const choice = card.getByRole('dialog', { name: 'Use ChatGPT plan for chat' });
   await expect(choice.getByText('Model: first', { exact: true })).toBeVisible();
-  await choice.getByRole('button', { name: 'Confirm chat model' }).click();
+  const [selection] = await Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/api/admin/chatgpt-plan/select')),
+    choice.getByRole('button', { name: 'Confirm chat model' }).click(),
+  ]);
+  expect(selection.status()).toBe(200);
   await expect(card.getByText('Selected for chat: first', { exact: true })).toBeVisible();
   await page.reload();
   await expect(card.getByText('Selected for chat: first', { exact: true })).toBeVisible();

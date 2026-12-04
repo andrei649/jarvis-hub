@@ -74,7 +74,9 @@ it('keeps both replies in their own bubbles when the older stream finishes later
     streams[1].event({ type: 'token', text: 'Second partial' });
     streams[0].event({ type: 'start', agent: 'jarvis' });
     streams[0].event({ type: 'token', text: 'First partial' });
-    streams[0].event({ type: 'end', text: 'First final', agent: 'jarvis', model_calls: [{provider:'ollama',model:'first-model'}] });
+    streams[0].event({ type: 'end', text: 'First final', agent: 'jarvis', model_calls: [{provider:'ollama',model:'first-model'}],
+      reply_usage:{api_calls:1,input_tokens:100,output_tokens:5,cache_read_tokens:44,
+        estimated_cost_usd:0,cost_basis:'local_zero',price_verified_at:null} });
   });
   expect(screen.getByText('First final')).toBeTruthy();
   expect(screen.getByText('Second partial')).toBeTruthy();
@@ -92,6 +94,8 @@ it('keeps both replies in their own bubbles when the older stream finishes later
   expect(footnote('First final')?.textContent).not.toContain('second-model');
   expect(footnote('Second final')?.textContent).toContain('Sent to OpenAI (cloud) · second-model');
   expect(footnote('Second final')?.textContent).not.toContain('first-model');
+  expect(footnote('First final')?.textContent).toContain('44 cached');
+  expect(footnote('Second final')?.textContent).not.toContain('44 cached');
   expect(reply('First final').textContent).not.toContain('old-plugin');
 });
 

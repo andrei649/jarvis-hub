@@ -12,6 +12,7 @@ import pytest
 from agents.core.checkpoint_inventory import CheckpointInventory
 from agents.core.checkpoint_maintenance import CheckpointMaintenance
 from agents.core.checkpoint_payloads import CheckpointPayloadStore
+from agents.core.checkpoint_windows_write import stat_file_ids
 from agents.core.commands import Principal
 from agents.core.file_checkpoint_history import FileCheckpointHistory, _locked
 from agents.core.file_tools import FileScope, SnapshotStore
@@ -45,7 +46,7 @@ def add_file(root, note, store, history, *, status="applied", ident=None):
                 (path,root,root_dev,root_ino,op,pre_ref,status,post_existed,
                  post_sha,post_size,post_mode,source_kind,created_at)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (str(note), str(root), info.st_dev, info.st_ino, "write",
+                (str(note), str(root), *stat_file_ids(info), "write",
                  generic.ref, status, 1, post_sha, 5, 0o644, "filetools", 1.0))
             ident = cursor.lastrowid
         else:
@@ -53,7 +54,7 @@ def add_file(root, note, store, history, *, status="applied", ident=None):
                 (id,path,root,root_dev,root_ino,op,pre_ref,status,post_existed,
                  post_sha,post_size,post_mode,source_kind,created_at)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (ident, str(note), str(root), info.st_dev, info.st_ino, "write",
+                (ident, str(note), str(root), *stat_file_ids(info), "write",
                  generic.ref, status, 1, post_sha, 5, 0o644, "filetools", float(ident)))
         db.commit()
     return f"file:{ident}", generic.ref

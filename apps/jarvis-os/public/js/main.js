@@ -7,14 +7,16 @@ import { HouseWorkshop } from "./workshop-house.js";
 import { WorkshopProjects } from "./workshop-projects.js";
 import { ComputerUseController } from "./computer-use.js";
 import { AgentEngine } from "./agent-engine.js";
-import { HUB, apiGet, apiPost, applyBackendMode } from "./api.js";
+import { HUB, apiGet, apiPost, applyBackendMode, hubPageUrl } from "./api.js";
 import { escapeHtml, filterRowsHtml, hubRowsHtml, modelOptionsHtml, sourceCardsHtml } from "./templates.js";
 
 class JarvisOSApp {
   constructor() {
     this.activeView = "galaxy"; // 'galaxy' | 'robot' | 'house' | 'computer'
     this.workshopViewRevision = 0;
-    this.dataset = createBrainDataset();
+    this.dataset = HUB
+      ? hydrateServerBrainDataset({ nodes: [], edges: [], brandTitle: "Nerva Galaxy", vaultLabel: "Connecting to vault…" })
+      : createBrainDataset();
     this.oauthPollTimer = null;
 
     this.hud = new JarvisHUD({
@@ -49,9 +51,10 @@ class JarvisOSApp {
     this._startRenderLoop();
 
     applyBackendMode();
+    if (HUB) this._setHubGraphState("loading", "Connecting to your vault…");
 
     // Hydrate real Second Brain & AI status from server immediately
-    this.loadServerBrain(false);
+    if (!HUB) this.loadServerBrain(false);
     this.refreshAIStatus(false);
     if (HUB) setInterval(() => {
       if (!document.hidden && !this._checkingVault) {
@@ -64,7 +67,8 @@ class JarvisOSApp {
   /* =========================================================
      REAL SECOND BRAIN LOADING & SIDEBAR POPULATION
      ========================================================= */
-  async loadServerBrain(reindex = false) {
+  async loadServerBrain(reindex = false, revision = null) {
+    const request = this._brainRequest = (this._brainRequest || 0) + 1;
     try {
       if (reindex && HUB) {
         const sync = await apiPost("/brain/reindex", {});
@@ -72,16 +76,37 @@ class JarvisOSApp {
       }
       const res = await apiGet(`/brain${reindex && !HUB ? "?reindex=1" : ""}`);
       const data = await res.json();
+      if (request !== this._brainRequest) return;
+      if (res.ok === false || !data?.ok || (HUB && data.mode !== "demo_550" && !Array.isArray(data.nodes))) {
+        throw new Error("Vault graph unavailable");
+      }
       if (data && data.ok) {
+        if (HUB && data.mode === "demo_550") {
+          this._vaultRevision = null;
+          this._setHubGraphState("disconnected", "Vault disconnected. Connect a vault to browse your notes.");
+          return;
+        }
+        const focusedPath = this.dataset.nodes[this.galaxy.focusedIndex]?.relPath;
         if (data.mode === "demo_550" || !Array.isArray(data.nodes)) {
           this.dataset = createBrainDataset();
         } else {
           this.dataset = hydrateServerBrainDataset(data);
         }
         this.galaxy.setDataset(this.dataset);
+        this._refreshBrainSearch?.();
         this._populateSidebarHubsAndFilters();
         this._renderDiscoveredSources(data.discoveredSources || []);
         this._applyUrlDeepLink();
+        if (focusedPath) {
+          const idx = this.dataset.nodes.findIndex((node) => node.relPath === focusedPath);
+          if (idx >= 0) this.galaxy.focusNode(idx, true);
+        }
+        if (HUB) {
+          this._vaultRevision = revision ?? this._statusRevision;
+          const hasContent = this.dataset.nodes.some((node) => !node.isHub);
+          this._setHubGraphState(hasContent ? "live" : "empty",
+            hasContent ? "" : "The connected vault has no visible notes or projects.");
+        }
         const skipped = data.skipped && data.skipped.count ? data.skipped : null;
         const vaultMsg = document.getElementById("vault-status-msg");
         if (vaultMsg) vaultMsg.textContent = data.mode === "demo_550"
@@ -95,13 +120,74 @@ class JarvisOSApp {
         }
       }
     } catch (_) {
+      if (request !== this._brainRequest) return;
+      if (HUB) {
+        this._vaultRevision = null;
+        this._setHubGraphState("error", "Could not load the vault graph. Retrying…");
+      }
       if (reindex) document.getElementById("vault-status-msg").textContent = "Could not confirm the index update.";
+      if (!HUB) this._populateSidebarHubsAndFilters();
+    }
+  }
+
+  _renderFilterReasons(counts = {}) {
+    const list = document.getElementById("vault-filter-reasons");
+    if (!list) return;
+    const reasons = [
+      ["privacy", "Privacy setting", "These notes have a privacy setting other than public. Galaxy keeps them out of the graph."],
+      ["format", "Unreadable format", "Galaxy could not verify the note header or read the file as UTF-8."],
+      ["local", "Local notes", "Files ending in .local.md stay outside the graph."],
+      ["size", "File size", "Galaxy reads notes smaller than 350,000 bytes."],
+      ["offline", "Offline files", "Make these files available on this device. Galaxy checks again automatically."],
+      ["incomplete", "Incomplete read", "Galaxy will try these files again on the next scan."],
+    ];
+    const rows = [];
+    for (const [key, label, help] of reasons) {
+      const count = counts?.[key];
+      if (!Number.isInteger(count) || count <= 0) continue;
+      const term = document.createElement("dt");
+      const detail = document.createElement("dd");
+      term.textContent = `${label} · ${count}`;
+      detail.textContent = help;
+      rows.push(term, detail);
+    }
+    list.replaceChildren(...rows);
+  }
+
+  _setHubGraphState(state, message) {
+    if (!HUB) return;
+    document.body.dataset.graphState = state;
+    const notice = document.getElementById("galaxy-state-message");
+    notice.hidden = state === "live";
+    notice.textContent = message;
+    if (state !== "live" && this.dataset.nodes.length) {
+      this.dataset = hydrateServerBrainDataset({ nodes: [], edges: [], brandTitle: "Nerva Galaxy" });
+      this.galaxy.setDataset(this.dataset);
+      this._refreshBrainSearch?.();
+      this._deepLinkApplied = false;
       this._populateSidebarHubsAndFilters();
+    }
+    if (state === "disconnected" || state === "error") this._renderDiscoveredSources([]);
+    if (state === "disconnected" || state === "error") {
+      document.getElementById("vault-coverage").hidden = true;
+      document.getElementById("vault-coverage-note").hidden = true;
+      document.getElementById("vault-sync-now").hidden = true;
+      document.getElementById("vault-live-status").textContent = message;
+    }
+    if (state !== "live") {
+      document.getElementById("vault-source-badge").textContent = state === "loading" ? "Connecting to vault…"
+        : state === "disconnected" ? "Vault disconnected" : state === "empty" ? "Vault connected"
+          : "Vault unavailable";
+      document.getElementById("galaxy-stats-subtitle").textContent = message;
+      document.getElementById("mobile-galaxy-summary").textContent = state === "disconnected" ? "Vault offline"
+        : state === "error" ? "Vault unavailable" : state === "empty" ? "No visible notes" : "Connecting…";
     }
   }
 
   _populateSidebarHubsAndFilters() {
-    document.getElementById("brand-title").textContent = this.dataset.brandTitle || "ANDREI OS";
+    document.getElementById("brand-title").textContent = HUB ? "Nerva Galaxy" : this.dataset.brandTitle || "ANDREI OS";
+    if (!HUB) document.getElementById("mobile-galaxy-summary").textContent =
+      this.dataset.mode === "demo_550" ? "Demo graph" : `${this.dataset.nodes.length} nodes`;
     document.getElementById("vault-source-badge").textContent =
       this.dataset.vaultLabel || "Andrei OS Obsidian";
     document.getElementById("galaxy-stats-subtitle").textContent =
@@ -145,7 +231,7 @@ class JarvisOSApp {
     const el = document.getElementById("discovered-sources-list");
     if (!el) return;
     if (!sources.length) {
-      el.innerHTML = `<div class="source-item-card"><div class="source-item-detail">Switch to Andrei OS mode to inspect local vaults.</div></div>`;
+      el.innerHTML = `<div class="source-item-card"><div class="source-item-detail">${HUB ? "No connected vault sources." : "Switch to Andrei OS mode to inspect local vaults."}</div></div>`;
       return;
     }
     el.innerHTML = sourceCardsHtml(sources);
@@ -157,20 +243,24 @@ class JarvisOSApp {
 
   _applyUrlDeepLink() {
     if (this._deepLinkApplied) return;
-    this._deepLinkApplied = true;
     try {
       const params = new URLSearchParams(window.location.search || "");
       const noteParam = (params.get("note") || "").trim();
-      if (!noteParam || !Array.isArray(this.dataset?.nodes)) return;
+      if (!noteParam) { this._deepLinkApplied = true; return; }
+      if (!Array.isArray(this.dataset?.nodes) || !this.dataset.nodes.length) return;
       const norm = noteParam.replace(/\\/g, "/").toLowerCase();
       const stem = norm.replace(/\.md$/, "").split("/").pop() || norm;
-      const idx = this.dataset.nodes.findIndex((n) => {
+      const pathIdx = this.dataset.nodes.findIndex((n) => {
         const rel = String(n.relPath || "").replace(/\\/g, "/").toLowerCase();
+        return rel === norm || rel === `${norm}.md`;
+      });
+      const idx = pathIdx >= 0 ? pathIdx : this.dataset.nodes.findIndex((n) => {
         const title = String(n.title || "").toLowerCase();
-        return rel === norm || rel === `${norm}.md` || title === norm || title === stem;
+        return title === norm || title === stem;
       });
       if (idx >= 0) {
         this.galaxy.focusNode(idx, true);
+        this._deepLinkApplied = true;
       }
     } catch (_) {
       // Ignore malformed URL parameters
@@ -191,6 +281,9 @@ class JarvisOSApp {
     const card = document.getElementById("inspector-card");
     const cleanBody = (node.body || "").replace(/^#+\s*/gm, "").trim();
     const sourceUri = obsidianOpenUri(node.obsidianSource);
+    const workshopSourceId = HUB && !node.isHub && typeof node.relPath === "string" && /\.md$/i.test(node.relPath)
+      && typeof node.workshopSourceId === "string" && /^[a-f0-9]{64}$/.test(node.workshopSourceId)
+      ? node.workshopSourceId : null;
 
     card.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:4px;">
@@ -205,6 +298,7 @@ class JarvisOSApp {
       ${node.relPath ? `<div class="inspector-path-badge">${this._escapeHtml(node.relPath)}</div>` : ""}
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
         ${sourceUri ? `<a class="inspector-source-link" href="${this._escapeHtml(sourceUri)}">Open in Obsidian</a>` : ""}
+        ${workshopSourceId ? `<span style="display:inline-flex;flex-direction:column;gap:2px;"><a class="inspector-source-link" href="${hubPageUrl(`/v2/workshop#galaxy-note=${workshopSourceId}`)}">Use in Workshop</a><small>Review the note before attaching it.</small></span>` : ""}
         <a class="inspector-source-link" href="/v2/">HUD /v2</a>
       </div>
       <div class="inspector-node-body" id="inspector-body-content">${this._escapeHtml(cleanBody)}</div>
@@ -225,14 +319,14 @@ class JarvisOSApp {
 
     // On-demand hydration if a file was ever cloud-evicted
     if (node.cloudEvicted && node.relPath) {
+      const bodyEl = card.querySelector("#inspector-body-content");
       try {
         const res = await apiGet(`/brain/note?relPath=${encodeURIComponent(node.relPath)}`);
         const d = await res.json();
         if (d.ok && d.body) {
           node.body = d.body;
           node.cloudEvicted = false;
-          const bodyEl = document.getElementById("inspector-body-content");
-          if (bodyEl) bodyEl.textContent = d.body.replace(/^#+\s*/gm, "").trim();
+          if (bodyEl?.isConnected) bodyEl.textContent = d.body.replace(/^#+\s*/gm, "").trim();
         }
       } catch (_) {}
     }
@@ -301,10 +395,12 @@ class JarvisOSApp {
   }
 
   async refreshAIStatus(force = false) {
+    const request = this._statusRequest = (this._statusRequest || 0) + 1;
     try {
       const res = await apiGet(`/status${force ? "?refresh=1" : ""}`);
       const st = await res.json();
-      if (!st.ok) return;
+      if (request !== this._statusRequest) return;
+      if (res.ok === false || !st.ok) throw new Error("Vault status unavailable");
 
       const engineLabel = st.activeEngine || "ollama";
       document.getElementById("settings-active-engine").textContent = engineLabel;
@@ -316,8 +412,30 @@ class JarvisOSApp {
       document.getElementById("cfg-vault-path").value = st.vaultPath || "";
       if (HUB && Number.isInteger(st.indexedNotes)) {
         const info = document.getElementById("vault-live-status");
-        if (this._vaultIndexedAt && st.lastIndexedAt !== this._vaultIndexedAt) await this.loadServerBrain();
-        this._vaultIndexedAt = st.lastIndexedAt;
+        const revision = JSON.stringify([st.vaultMode, st.vaultAvailable, st.indexReady, st.indexedNotes, st.lastIndexedAt]);
+        this._statusRevision = revision;
+        const coverage = document.getElementById("vault-coverage");
+        const coverageNote = document.getElementById("vault-coverage-note");
+        coverage.hidden = coverageNote.hidden = !(st.vaultAvailable && st.indexReady);
+        this._renderFilterReasons(coverage.hidden ? {} : st.filterReasons);
+        if (st.vaultAvailable) coverage.textContent = `Markdown notes · ${st.indexedNotes} indexed · ${Number.isInteger(st.filteredNotes) ? st.filteredNotes : "—"} filtered`;
+        if (st.vaultAvailable && st.indexReady) document.getElementById("mobile-galaxy-summary").textContent = `Notes indexed · ${st.indexedNotes}`;
+        if (!st.vaultAvailable || st.vaultMode === "demo_550") {
+          this._brainRequest = (this._brainRequest || 0) + 1;
+          this._loadingRevision = null;
+          this._vaultRevision = revision;
+          this._setHubGraphState("disconnected", "Vault disconnected. Connect a vault to browse your notes.");
+        } else if (!st.indexReady) {
+          this._brainRequest = (this._brainRequest || 0) + 1;
+          this._loadingRevision = null;
+          this._vaultRevision = revision;
+          this._setHubGraphState("error", "Vault index unavailable. Retrying…");
+        } else if (revision !== this._vaultRevision && revision !== this._loadingRevision) {
+          this._loadingRevision = revision;
+          try { await this.loadServerBrain(false, revision); }
+          finally { if (this._loadingRevision === revision) this._loadingRevision = null; }
+        }
+        if (request !== this._statusRequest) return;
         document.getElementById("vault-sync-now").hidden = !st.vaultAvailable;
         const excluded = Array.isArray(st.excludedZones) ? st.excludedZones.length : st.excludedZones;
         info.hidden = false;
@@ -327,6 +445,8 @@ class JarvisOSApp {
           st.lastIndexedAt ? `Last indexed ${st.lastIndexedAt}` : "Awaiting first index",
           `Memory Copilot ${st.copilotConnected ? "connected" : "offline"}`,
         ].join(" · ");
+      } else if (HUB) {
+        throw new Error("Vault status incomplete");
       }
       if (st.inboxFolder) document.getElementById("inbox-capture-msg").textContent = `Saves new notes to ${st.inboxFolder}/`;
       document.getElementById("cfg-nerva-path").value = st.nervaPath || "";
@@ -400,7 +520,14 @@ class JarvisOSApp {
         eb.textContent = "macOS Daniel Active";
         eb.className = "conn-pill connected";
       }
-    } catch (_) {}
+    } catch (_) {
+      if (HUB && request === this._statusRequest) {
+        this._brainRequest = (this._brainRequest || 0) + 1;
+        this._loadingRevision = null;
+        this._vaultRevision = null;
+        this._setHubGraphState("error", "Could not check the vault connection. Retrying…");
+      }
+    }
   }
 
   _restoreVisualPrefs() {
@@ -701,7 +828,14 @@ class JarvisOSApp {
     document.getElementById("workshop-header-left").classList.remove("hidden");
     this.activeView = "galaxy";
     document.body.dataset.view = "galaxy";
+    this._setMobileGalaxyPanel(null);
     this.hud.setStatus("online");
+  }
+
+  _setMobileGalaxyPanel(panel) {
+    document.body.dataset.mobilePanel = panel || "";
+    document.getElementById("mobile-notes-toggle").setAttribute("aria-expanded", String(panel === "notes"));
+    document.getElementById("mobile-controls-toggle").setAttribute("aria-expanded", String(panel === "controls"));
   }
 
   _downloadDataUrl(dataUrl, filename) {
@@ -820,7 +954,98 @@ class JarvisOSApp {
   /* =========================================================
      GLOBAL UI & KEYBOARD EVENT BINDINGS
      ========================================================= */
+  _bindBrainSearch() {
+    const input = document.getElementById("brain-search");
+    const list = document.getElementById("brain-matches");
+    const count = document.getElementById("brain-search-count");
+    const card = document.getElementById("inspector-card");
+    let active = 0;
+    let selectedPath = "";
+    const close = () => {
+      list.replaceChildren();
+      list.hidden = true;
+      count.textContent = "";
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+    };
+    const select = (index) => {
+      list.children[active]?.setAttribute("aria-selected", "false");
+      active = Math.max(0, Math.min(index, list.children.length - 1));
+      const option = list.children[active];
+      selectedPath = option.dataset.path;
+      option.setAttribute("aria-selected", "true");
+      input.setAttribute("aria-activedescendant", option.id);
+      option.scrollIntoView?.({ block: "nearest" });
+    };
+    this._refreshBrainSearch = () => {
+      close();
+      const matches = this.galaxy.search(input.value);
+      // Reindexing can reorder equal titles while the user is choosing.
+      active = selectedPath ? matches.findIndex((node) => node.relPath === selectedPath) : 0;
+      if (active < 0 || !matches.length) {
+        active = 0;
+        selectedPath = "";
+      }
+      if (document.activeElement !== input || !input.value.trim()) return;
+      if (!matches.length) {
+        count.textContent = "No matches";
+        return;
+      }
+      count.textContent = matches.length + " found · ↑ ↓ to choose, Enter to open";
+      matches.forEach((node, i) => {
+        const option = document.createElement("div");
+        option.id = "brain-match-" + i;
+        option.dataset.path = node.relPath || "";
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", "false");
+        option.textContent = node.title;
+        const path = document.createElement("small");
+        path.textContent = node.relPath || node.category;
+        option.append(path);
+        option.addEventListener("click", () => {
+          selectedPath = option.dataset.path;
+          this.galaxy.focusNode(node.index, true);
+          close();
+          card.focus();
+        });
+        list.append(option);
+      });
+      list.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+      select(active);
+    };
+    input.addEventListener("input", () => {
+      selectedPath = "";
+      this._refreshBrainSearch();
+    });
+    input.addEventListener("focus", this._refreshBrainSearch);
+    input.addEventListener("blur", close);
+    list.addEventListener("mousedown", (e) => e.preventDefault());
+    input.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Escape") close();
+      else if (e.key === "Enter" && !list.hidden) list.children[active].click();
+      else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (list.hidden) this._refreshBrainSearch();
+        else select(active + (e.key === "ArrowDown" ? 1 : -1));
+      } else return;
+      e.preventDefault();
+    });
+    card.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !input.value) return;
+      e.stopPropagation();
+      input.focus();
+    });
+  }
+
   _bindGlobalControls() {
+    for (const [id, panel] of [["mobile-notes-toggle", "notes"], ["mobile-controls-toggle", "controls"]]) {
+      document.getElementById(id).addEventListener("click", () => {
+        this._setMobileGalaxyPanel(document.body.dataset.mobilePanel === panel ? null : panel);
+      });
+    }
+    document.getElementById("open-robot-scene").addEventListener("click", () => this.openRobotWorkshop(false));
+    document.getElementById("open-house-scene").addEventListener("click", () => this.openHouseWorkshop(false));
     // Sidebar Collapse
     const sidebar = document.getElementById("left-sidebar");
     const collapseBtn = document.getElementById("sidebar-collapse-btn");
@@ -829,17 +1054,7 @@ class JarvisOSApp {
       collapseBtn.textContent = collapsed ? "›" : "‹";
     });
 
-    // Search Brain
-    const searchInput = document.getElementById("brain-search");
-    searchInput.addEventListener("input", () => {
-      this.galaxy.search(searchInput.value);
-    });
-    searchInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        const matches = this.galaxy.search(searchInput.value);
-        if (matches.length > 0) this.galaxy.focusNode(matches[0].index, true);
-      }
-    });
+    this._bindBrainSearch();
 
     // Force Sliders (inside Settings -> Visuals)
     document.getElementById("force-repel").addEventListener("input", (e) => {
@@ -899,7 +1114,7 @@ class JarvisOSApp {
     // Top Galaxy Pills
     document.getElementById("btn-fit-galaxy").addEventListener("click", () => {
       document.getElementById("brain-search").value = "";
-      this.galaxy.search("");
+      this._refreshBrainSearch();
       this.galaxy.clearSelection();
       this.galaxy.fitView();
     });
@@ -1141,6 +1356,8 @@ class JarvisOSApp {
           document.getElementById("quick-modal").classList.add("hidden");
         } else if (this.activeView !== "galaxy") {
           this.closeOverlays();
+        } else if (document.body.dataset.mobilePanel) {
+          this._setMobileGalaxyPanel(null);
         } else {
           this.galaxy.clearSelection();
         }

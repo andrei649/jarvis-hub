@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Card, asLive, codeS, taS } from '../panel-kit';
 import { appUrl } from '../base-path';
-import { imageStatus, proposeCloudImage, proposeKreaResume, proposeKreaEnhance, proposeDeepInfraRefresh, cloudOptionsValid, type CloudImageOptions, type CloudImageProviderId, type CloudImageQuality, proposeImage, imageTask, imageBlob, editValid, type ImageCapability, type ImageTask } from '../api/images';
+import { imageStatus, proposeCloudImage, proposeKreaResume, proposeKreaEnhance, proposeDeepInfraRefresh, cloudOptionsValid, type CloudImageOptions, type CloudImageProviderId, type CloudImageQuality, proposeImage, imageTask, imageBlob, editValid, type ImageCapability, type ImageTask, type ImageRegion } from '../api/images';
+import { ImageRegionEditor } from './image-region';
 
 const cloudLabels: Record<CloudImageProviderId, string> = {
   openai: 'OpenAI', 'openai-codex': 'Codex OAuth', fal: 'FAL', openrouter: 'OpenRouter', krea: 'Krea', xai:'xAI', deepinfra:'DeepInfra',
@@ -56,6 +57,9 @@ export function ImagesPanel() {
   const [backend, setBackend] = useState('');
   const [model, setModel] = useState('');
   const [upscale, setUpscale] = useState(false);
+  const [regionOptIn, setRegionOptIn] = useState(false);
+  const [region, setRegion] = useState<ImageRegion | null>(null);
+  const [verifiedRegionHash, setVerifiedRegionHash] = useState<string | null>(null);
   const [existingId, setExistingId] = useState('');
   const [submitted, setSubmitted] = useState<string | null>(()=>requestedTask() ? "" : null);
   const [taskId, setTaskId] = useState<number | null>(requestedTask);
@@ -122,8 +126,11 @@ export function ImagesPanel() {
   const canEdit = selectedBackend?.edit ?? configuration?.edit ?? false;
   const canUpscale = (selectedBackend?.upscale ?? configuration?.upscale)?.includes(2) ?? false;
   const editing = mode === 'edit' && canEdit;
+  const canRegion = configuration?.configured === true && mode === 'edit' && selectedBackend?.protocol === 'comfyui'
+    && selectedBackend.edit === true && extras.length === 0 && !upscale;
   const selection = { ...(backend ? {backend} : {}), ...(model ? {model} : {}), ...(upscale && canUpscale ? {upscale:2} : {}) };
-  const edit = editing ? { ...(extras.length ? {references:[reference.trim(), ...extras]} : {reference:reference.trim()}), strength, ...selection }
+  const edit = editing ? { ...(extras.length ? {references:[reference.trim(), ...extras]} : {reference:reference.trim()}), strength, ...selection,
+      ...(regionOptIn && region ? {region} : {}) }
     : Object.keys(selection).length ? selection : null;
   const cloudProvider = configuration?.cloudProviders?.find(p => p.id === cloudBackend);
   const selectedCloudModel = cloudModel
@@ -152,7 +159,7 @@ export function ImagesPanel() {
     ? cloudOptionsValid(cloudOptions) && (cloudMode !== 'edit' || cloudCanEdit)
       && (!cloudEditing || cloudRefs.length <= (cloudCapability?.max_reference_images ?? 0))
       && (!kreaUseStyle || (kreaStyleGuided && kreaRefs.length <= (cloudCapability?.max_style_references ?? 0)))
-    : edit === null || editValid(edit));
+    : (!regionOptIn || (canRegion && !!region && region.sha256 === verifiedRegionHash)) && (edit === null || editValid(edit)));
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -249,7 +256,7 @@ export function ImagesPanel() {
     {submitted === null && message && <div role="status" style={{fontSize:'var(--n-fs-label)'}}>{message}</div>}
     {catalogRefreshTaskId && <p>Catalog refresh task {catalogRefreshTaskId} · review it in the <a href={appUrl('/v2/console/decision-inbox')}>Decision Inbox</a>, then check configuration.</p>}
     {submitted === null ? <><form onSubmit={submit}>
-      <label>Image provider <select aria-label="Image provider" value={provider} onChange={e=>{setProvider(e.target.value as 'local'|'cloud'); setCloudMode('create'); setCloudReferences(''); setKreaUseStyle(false); setKreaStyleUrls('');}}>
+      <label>Image provider <select aria-label="Image provider" value={provider} onChange={e=>{setProvider(e.target.value as 'local'|'cloud'); setCloudMode('create'); setCloudReferences(''); setKreaUseStyle(false); setKreaStyleUrls(''); setRegion(null); setVerifiedRegionHash(null);}}>
         <option value="local">Local image service</option>{(configuration?.cloud || cloudCatalogSeen) && <option value="cloud">{cloudCatalogSeen ? 'Cloud image providers' : 'OpenAI cloud'}</option>}
       </select></label>
       {provider === 'cloud' && <div>
@@ -280,21 +287,21 @@ export function ImagesPanel() {
       </div>}
       {(provider === 'local' ? canEdit : cloudCanEdit) && <div role="radiogroup" aria-label="Generation mode" style={{ marginTop: 10, fontSize: 'var(--n-fs-label)' }}>
         <label style={{ marginRight: 12 }}>
-          <input type="radio" name="image-mode" checked={(provider === 'local' ? mode : cloudMode) === 'create'} onChange={() => provider === 'local' ? setMode('create') : setCloudMode('create')} /> New image
+          <input type="radio" name="image-mode" checked={(provider === 'local' ? mode : cloudMode) === 'create'} onChange={() => provider === 'local' ? (setMode('create'),setRegionOptIn(false),setRegion(null),setVerifiedRegionHash(null)) : setCloudMode('create')} /> New image
         </label>
         <label>
           <input type="radio" name="image-mode" checked={(provider === 'local' ? mode : cloudMode) === 'edit'} onChange={() => provider === 'local' ? setMode('edit') : setCloudMode('edit')} /> Edit an image
         </label>
       </div>}
       {provider === "local" && !!configuration?.backends?.length && <div>
-        <label>Image backend <select aria-label="Image backend" value={backend} onChange={e => {setBackend(e.target.value); setModel(''); setMode('create'); setUpscale(false); setReference(''); setAdditionalReferences('');}}>
+        <label>Image backend <select aria-label="Image backend" value={backend} onChange={e => {setBackend(e.target.value); setModel(''); setMode('create'); setUpscale(false); setReference(''); setAdditionalReferences(''); setRegionOptIn(false); setRegion(null); setVerifiedRegionHash(null);}}>
           <option value="">Hub default</option>{configuration.backends.map(b => <option key={b.id} value={b.id}>{b.id} · {b.protocol === 'openai_images' ? 'local images API' : 'local ComfyUI'}</option>)}
         </select></label>
         <label>Image model <select aria-label="Image model" value={model} onChange={e => setModel(e.target.value)}>
           <option value="">Backend default</option>{selectedBackend?.models.map(m => <option key={m} value={m}>{m}</option>)}
         </select></label>
       </div>}
-      {provider === "local" && canUpscale && <label><input aria-label="2× bicubic upscale" type="checkbox" checked={upscale} onChange={e => setUpscale(e.target.checked)} />2× bicubic upscale</label>}
+      {provider === "local" && canUpscale && <label><input aria-label="2× bicubic upscale" type="checkbox" checked={upscale} disabled={regionOptIn} onChange={e => setUpscale(e.target.checked)} />2× bicubic upscale</label>}
       <label style={{ display: 'block', marginTop: 10 }}>Image prompt
         <textarea aria-label="Image prompt" value={prompt} maxLength={4000} required style={{ ...taS, minHeight: 100 }}
           onChange={event => setPrompt(event.target.value)} />
@@ -314,12 +321,16 @@ export function ImagesPanel() {
       {provider === 'local' && editing ? <>
         <label style={{ display: 'block', fontSize: 'var(--n-fs-label)' }}>Reference artifact ID
           <input aria-label="Reference artifact ID" value={reference} required pattern="[a-f0-9]{32}"
-            onChange={event => setReference(event.target.value.trim())} style={{ width: '100%' }} />
+            onChange={event => {setReference(event.target.value.trim()); setRegion(null); setVerifiedRegionHash(null);}} style={{ width: '100%' }} />
         </label>
         {(selectedBackend?.max_references ?? configuration?.max_references ?? 1) > 1 && <label>Additional reference IDs (up to three, comma separated)
-          <input aria-label="Additional reference IDs" value={additionalReferences} maxLength={100} onChange={e => setAdditionalReferences(e.target.value)} />
+          <input aria-label="Additional reference IDs" value={additionalReferences} maxLength={100} disabled={regionOptIn} onChange={e => setAdditionalReferences(e.target.value)} />
           <small>References are resized to the first image and blended equally before editing.</small>
         </label>}
+        {(canRegion || regionOptIn) && <label><input aria-label="Edit selected region only" type="checkbox" checked={regionOptIn}
+          disabled={!canRegion && !regionOptIn} onChange={e => {setRegionOptIn(e.target.checked);setRegion(null);setVerifiedRegionHash(null);}} />Edit selected region only</label>}
+        {regionOptIn && (canRegion ? <ImageRegionEditor reference={reference.trim()} region={region} onChange={setRegion} onSource={setVerifiedRegionHash} />
+          : <p role="alert">Region editing requires one saved PNG reference, no upscale, and an available local ComfyUI edit backend. Clear this option or restore that setup.</p>)}
         <label style={{ display: 'block', fontSize: 'var(--n-fs-label)' }}>Change strength · {strength}%
           <input aria-label="Change strength" type="range" min={1} max={100} value={strength}
             onChange={event => setStrength(Number(event.target.value))} style={{ width: '100%' }} />
@@ -374,7 +385,7 @@ export function ImagesPanel() {
           const id = task.artifact!.id;
           reset();
           if (provider === 'cloud') {setCloudMode('edit'); setCloudReferences(id);}
-          else {setMode('edit'); setReference(id);}
+          else {setMode('edit'); setReference(id); setRegion(null); setVerifiedRegionHash(null);}
         }}>Edit this image</button>}
       </figure>}
       <p><a href={appUrl("/v2/console/media-gallery")}>Open Media Gallery</a> · Catalog recording must be enabled for generated images to appear there.</p>

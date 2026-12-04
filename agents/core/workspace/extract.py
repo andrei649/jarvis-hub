@@ -42,6 +42,7 @@ import codecs
 import csv
 import functools
 import io
+import json
 import logging
 import math
 import posixpath
@@ -54,12 +55,15 @@ import tempfile
 import threading
 import time
 import unicodedata
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import groupby, pairwise
 from pathlib import Path
+from statistics import median
 from typing import Protocol
 
 from defusedxml.common import DefusedXmlException
@@ -467,7 +471,21 @@ if ($null -eq $engine) {
 }
 $ocr = Await-Op ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-[Console]::Out.Write($ocr.Text)
+$lines = @()
+if ($ocr.Text.Length -le 1000000) {
+    $lineCount = 0
+    $missingBoxes = $false
+    $lines = foreach ($line in $ocr.Lines) {
+        if (++$lineCount -gt 10000) { break }
+        $words = @($line.Words)
+        if ($words.Count -eq 0) { $missingBoxes = $true; break }
+        $rect = $words[0].BoundingRect
+        $last = $words[-1].BoundingRect
+        [pscustomobject]@{ text = $line.Text; x = $rect.X; right = ($last.X + $last.Width); y = $rect.Y; h = $rect.Height }
+    }
+    if ($lineCount -gt 10000 -or $missingBoxes) { $lines = @() }
+}
+[Console]::Out.Write((@{ text = $ocr.Text; lines = @($lines); width = $bmp.PixelWidth } | ConvertTo-Json -Depth 3 -Compress))
 """
 
 _TESS_TO_BCP47 = {
@@ -478,6 +496,375 @@ _TESS_TO_BCP47 = {
     "spa": "es-ES",
     "ita": "it-IT",
 }
+
+
+_OCR_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def _aligned_numeric_table(rows: list[list[dict]], tolerance: float) -> list[list[dict]] | None:
+    """Match either edge to a unique column, allowing gaps but never guessing a value."""
+    edges = {"x": [cell["x"] for cell in rows[0]]}
+    if all("right" in cell for row in rows for cell in row):
+        if any(a["right"] >= b["x"] for row in rows for a, b in pairwise(row)):
+            return None
+        edges["right"] = [cell["right"] for cell in rows[0]]
+    if any(b - a <= tolerance for axis in edges.values() for a, b in pairwise(axis)):
+        return None
+
+    width = len(rows[0])
+    cells = [rows[0]]
+    missing_lead = False
+    numeric_rows = 0
+    for row in rows[1:]:
+        if len(row) == 1:
+            cells.append(row)
+            continue
+        # Bound padding even for pages with many spurious column anchors.
+        if len(row) * 2 < width:
+            return None
+        values = [{"text": ""} for _ in range(width)]
+        previous = -1
+        numbers = 0
+        for cell in row:
+            matches = set()
+            for edge, axis in edges.items():
+                lo = bisect_left(axis, cell[edge] - tolerance)
+                hi = bisect_right(axis, cell[edge] + tolerance)
+                matches.update(range(lo, hi))
+            if len(matches) != 1:
+                return None
+            column = matches.pop()
+            if column <= previous:
+                return None
+            values[column] = cell
+            previous = column
+            if column and _OCR_NUMBER.fullmatch(cell["text"].strip()):
+                numbers += 1
+        if not values[0]["text"]:
+            # One lost identifier need not detach an otherwise aligned numeric row.
+            if missing_lead or width < 4 or not values[1]["text"] or numbers < 2:
+                return None
+            missing_lead = True
+        elif numbers >= 2:
+            numeric_rows += 1
+        cells.append(values)
+    if numeric_rows < 2:
+        return None
+    return cells
+
+
+_MONEY = re.compile(r"[0-9]{1,10}[.,][0-9]{2}")
+
+
+def _winrt_table(output: str, quantity_anchor: tuple[dict, float] | None = None) -> tuple[str, dict, list[list[dict]]]:
+    page = json.loads(output)
+    original = page["text"]
+    lines = page.get("lines", [])
+    # A partial set of boxes must never discard words or punctuation from the full reading.
+    if (not isinstance(lines, list) or not lines
+            or not all(isinstance(c, dict) and isinstance(c.get("text"), str) for c in lines)
+            or original.split() != " ".join(c["text"] for c in lines).split()):
+        return original, page, []
+    tables: list[list[list[dict]]] = []
+    text = _layout_rows(original, lines, tables)
+    if not tables and quantity_anchor and len(lines) <= 10_000:
+        # A smaller rendering can lose the quantity heading. Use the original
+        # position only to check alignment. The blank anchor supplies no text.
+        cell, width = quantity_anchor
+        scale = page["width"] / width
+        anchor = {k: cell[k] * scale for k in ("x", "right", "y", "h")}
+        _layout_rows(original, [*lines, dict(anchor, text="")], tables)
+    return text, page, tables[0] if len(tables) == 1 else []
+
+
+def _same_grid(grid: list[list[dict]], other: list[list[dict]], ratio: float) -> bool:
+    # Check physical row and column positions even if both readings have the same shape.
+    if len(grid) != len(other):
+        return False
+    for row, peer in zip(grid, other, strict=True):
+        if len(row) != len(peer):
+            return False
+        anchor = next(c for c in row if "y" in c)
+        if any(abs(anchor["y"] - c["y"] * ratio) > anchor["h"] * 0.75 for c in peer if "y" in c):
+            return False
+    return all(abs(a["x"] - b["x"] * ratio) <= a["h"]
+               for a, b in zip(grid[0], other[0], strict=True))
+
+
+def _cents(value: str) -> int:
+    return int(value[:-3] + value[-2:])
+
+
+def _matches_line_amount(qty: str, price: str, amount: str, discount: str | None = None) -> bool:
+    if not (re.fullmatch(r"-?[0-9]{1,8}", qty) and _MONEY.fullmatch(price)
+            and _MONEY.fullmatch(amount.removeprefix("-")) and price[-3] == amount[-3]):
+        return False
+    expected = int(qty) * _cents(price)
+    if discount is not None:
+        if not _MONEY.fullmatch(discount) or discount[-3] != price[-3]:
+            return False
+        expected -= _cents(discount)
+    return expected == _cents(amount)
+
+
+def _discount_column(header: list[dict]) -> bool:
+    return (len(header) >= 5 and header[-4]["text"].casefold() in {"qty", "quantity", "cantitate"}
+            and header[-2]["text"].casefold() in {"discount", "reducere"})
+
+
+def _confirm_amounts(row: list[dict], first: list[dict], second: list[dict]) -> bool:
+    # Arithmetic can veto a reading. Only the two matching printed strings can supply digits.
+    qty, price, amount = (c["text"] for c in first[-3:])
+    if (any(a["text"] != b["text"] for a, b in zip(first[-3:], second[-3:], strict=True))
+            or qty != row[-3]["text"] or not _matches_line_amount(qty, price, amount)):
+        return False
+    for cell, value in zip(row[-2:], (price, amount), strict=True):
+        old = cell["text"]
+        if old == value:
+            continue
+        if (not re.fullmatch(r"[0-9]{1,10}[a-zA-Z ]?[0-9]{2}", old)
+                or re.sub("[^0-9]", "", old) != value[:-3] + value[-2:]):
+            return False
+    row[-2]["text"], row[-1]["text"] = price, amount
+    return True
+
+
+def _printed_total(page: dict, grid: list[list[dict]]) -> dict | None:
+    # Only a separate, labelled amount directly below the final column qualifies.
+    last = grid[-1][-1]
+    if "y" not in last:
+        return None
+    tail = [c for c in page["lines"] if c["y"] > last["y"] + last["h"]]
+    if len(tail) != 2:
+        return None
+    label, amount = sorted(tail, key=lambda c: c["x"])
+    if (label["text"].casefold() == grid[0][-1]["text"].casefold()
+            and abs(label["y"] - amount["y"]) <= last["h"]
+            and abs(last["x"] - amount["x"]) <= last["h"]):
+        return amount
+    return None
+
+
+def _confirm_total(total: dict | None, first: dict | None, second: dict | None, rows: list[list[dict]]) -> None:
+    if not total or not first or not second:
+        return
+    old, value = total["text"], first["text"]
+    if not re.fullmatch("[0-9]+", old) or not _MONEY.fullmatch(value) or value != second["text"]:
+        return
+    digits = value[:-3] + value[-2:]
+    if len(old) != len(digits) or sum(x != y for x, y in zip(old, digits, strict=True)) > 1:
+        return
+    amounts = [row[-1]["text"] for row in rows]
+    if all(v[-3] == value[-3] for v in amounts) and sum(map(_cents, amounts)) == _cents(value):
+        total["text"] = value
+
+
+def _winrt_row_text(output: str, retry: Callable[[float], str] | None = None) -> str:
+    """Retry only a single aligned table with decimal amounts and questionable cells."""
+    text, page, grid = _winrt_table(output)
+    if retry is None or not grid or len(grid[0]) < 4:
+        return text
+    data = [row for row in grid[1:] if len(row) > 1]
+    discounted = _discount_column(grid[0])
+    amounts = [c["text"] for row in data for c in row[-2:]]
+    separators = [v[-3] for v in amounts if _MONEY.fullmatch(v)]
+    if len(separators) < 2 or len(set(separators)) != 1:
+        return text
+    if discounted:
+        if all(_MONEY.fullmatch(row[-2]["text"]) for row in data):
+            return text
+        broken = True
+    else:
+        if not all(re.fullmatch(r"[0-9]{1,8}", row[-3]["text"]) for row in data):
+            return text
+        broken = any(not _MONEY.fullmatch(v) for v in amounts)
+        if not broken and all(c["text"] for row in data for c in row[1:-3]):
+            return text
+    try:
+        # Smaller renderings can separate punctuation. Keep more detail for missing words.
+        anchor = (grid[0][-3], page["width"]) if broken and not discounted else None
+        _, a, first = _winrt_table(retry(1.125), anchor)
+        _, b, second = _winrt_table(retry(1.0 if broken else 1.375), anchor)
+        ratio = page["width"] / a["width"]
+        other_ratio = page["width"] / b["width"]
+        if (not (ratio > 1 and other_ratio > 1 and ratio != other_ratio)
+                or not _same_grid(grid, first, ratio)
+                or not _same_grid(grid, second, other_ratio)):
+            return text
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, ZeroDivisionError):
+        return text
+
+    def add_cell(left: dict, right: dict, height: float) -> None:
+        if ("right" in left and "right" in right
+                and abs(left["x"] * ratio - right["x"] * other_ratio) <= height):
+            box = {k: left[k] * ratio for k in ("x", "right", "y", "h")}
+            page["lines"].append(dict(box, text=left["text"], recovered=True))
+
+    if discounted:
+        # Only recover an unreadable discount when both readings reproduce the printed row.
+        headers = [[c["text"] for c in table[0]] for table in (grid, first, second)]
+        if not headers[0] == headers[1] == headers[2]:
+            return text
+        for row, left, right in zip(grid[1:], first[1:], second[1:], strict=True):
+            if len(row) == 1 or not row[0]["text"] or _MONEY.fullmatch(row[-2]["text"]):
+                continue
+            discount = left[-2]["text"]
+            expected = [c["text"] for c in row]
+            expected[-2] = discount
+            if (expected == [c["text"] for c in left] == [c["text"] for c in right]
+                    and discount[-3:-2] == separators[0]
+                    and _matches_line_amount(expected[-4], expected[-3], expected[-1], discount)):
+                if row[-2]["text"]:
+                    row[-2]["text"] = discount
+                else:
+                    add_cell(left[-2], right[-2], row[0]["h"])
+        return _layout_rows(text, page["lines"])
+
+    confirmed = True
+    for row, left, right in zip(grid[1:], first[1:], second[1:], strict=True):
+        if len(row) == 1:
+            continue
+        if left[-1]["text"][-3:-2] != separators[0] or not _confirm_amounts(row, left, right):
+            confirmed = False
+        if not row[0]["text"] or not (row[0]["text"] == left[0]["text"] == right[0]["text"]):
+            continue
+        for i in range(1, len(row) - 3):
+            word = left[i]["text"]
+            if (not row[i]["text"] and word.isalpha() and word == right[i]["text"]
+                    and grid[0][i]["text"].casefold() == first[0][i]["text"].casefold()
+                    == second[0][i]["text"].casefold()):
+                add_cell(left[i], right[i], row[0]["h"])
+
+    if confirmed and broken:
+        _confirm_total(_printed_total(page, grid), _printed_total(a, first), _printed_total(b, second), data)
+    return _layout_rows(text, page["lines"])
+
+
+def _layout_rows(original: str, lines: list[dict], tables: list[list[list[dict]]] | None = None) -> str:
+    if not isinstance(lines, list) or len(lines) < 9:
+        return original
+    try:
+        if any(not isinstance(line["text"], str) or line["h"] <= 0 or
+               ("right" in line and (not math.isfinite(line["right"]) or line["right"] <= line["x"])) or
+               not all(math.isfinite(line[key]) for key in ("x", "y", "h"))
+               for line in lines):
+            return original
+    except (KeyError, TypeError, ValueError):
+        return original
+    height = median(line["h"] for line in lines)
+    # Preserve reading order outside a table.
+    for index, line in enumerate(lines):
+        line["index"] = index
+    bands: list[list[dict]] = []
+    for line in sorted(lines, key=lambda cell: cell["y"]):
+        if not bands or line["y"] - bands[-1][0]["y"] > height * 0.75:
+            bands.append([])
+        bands[-1].append(line)
+
+    for band in bands:
+        band.sort(key=lambda cell: cell["x"])
+
+    # A second line must fit beneath an interior text cell and be closer to
+    # that row than the next. Only consume it after the whole table aligns.
+    wraps = {}
+    for i, band in enumerate(bands):
+        if not i or len(band) != 1:
+            continue
+        tail = band[0]
+        row = bands[i - 1]
+        if (len(row) < 4 or "right" not in tail or tail.get("recovered")
+                or not any(c.isalpha() for c in tail["text"])
+                or sum(bool(_OCR_NUMBER.fullmatch(c["text"])) for c in row) < 2):
+            continue
+        for cell, following in pairwise(row[1:]):
+            gap = tail["y"] - cell["y"]
+            if (height < gap <= height * 2.25
+                    and (i + 1 == len(bands) or bands[i + 1][0]["y"] - tail["y"] > gap)
+                    and abs(cell["x"] - tail["x"]) <= height / 2 and tail["right"] < following["x"]
+                    and any(c.isalpha() for c in cell["text"])):
+                wraps[cell["index"]] = tail
+                break
+    tails = {cell["index"] for cell in wraps.values()}
+
+    def table_band(index: int) -> bool:
+        band = bands[index]
+        if len(band) >= 3 or band[0]["index"] in tails:
+            return True
+        # A single group heading can separate the header from the first data row.
+        if len(band) != 1 or index == 0 or index == len(bands) - 1:
+            return False
+        return all(len(neighbor) >= 3 and
+                   abs(neighbor[0]["x"] - band[0]["x"]) <= height and
+                   abs(neighbor[0]["y"] - band[0]["y"]) <= height * 4
+                   for neighbor in (bands[index - 1], bands[index + 1]))
+
+    rendered: list[str | None] = [line["text"] for line in lines]
+    recovered = {line["index"] for line in lines if line.get("recovered")}
+
+    def render(rows: list[list[dict]]) -> bool:
+        pending = {row[0]["index"] for row in rows if row[0]["index"] in tails}
+        if pending:
+            rows = [row for row in rows if row[0]["index"] not in pending]
+        if len(rows) < 3:
+            return False
+        tops = [row[0]["y"] for row in rows]
+        if median(b - a for a, b in pairwise(tops)) < height * 1.25:
+            return False
+        table = _aligned_numeric_table(rows, height * 1.5)
+        if table is None:
+            return False
+        positions = [cell["index"] for row in rows for cell in row]
+        if pending:
+            # A lone annotation or a continuation in a different column is ambiguous.
+            joined = [(row, col, wraps[cell["index"]]) for row in table
+                      for col, cell in enumerate(row) if cell.get("index") in wraps]
+            if (len(joined) < 2 or {tail["index"] for _, _, tail in joined} != pending
+                    or len({col for _, col, _ in joined}) != 1 or joined[0][0] is table[0]):
+                return False
+            for row, col, tail in joined:
+                row[col] = {**row[col], "text": row[col]["text"] + " " + tail["text"]}
+                positions.append(tail["index"])
+        # Both Tesseract retries can recover a lost quantity heading together
+        # with its integer column. Other new headings remain untrusted.
+        qty = -4 if _discount_column(table[0]) else -3
+        if (recovered and len(table[0]) >= 4
+                and table[0][qty]["text"].casefold() in {"qty", "quantity", "cantitate"}):
+            heading = table[0][qty]
+            for row in table[1:]:
+                if len(row) == 1 or not (heading.get("recovered") or any(c.get("recovered") for c in row[qty:])):
+                    continue
+                discount = row[-2]["text"] if qty == -4 else None
+                if not _matches_line_amount(row[qty]["text"], row[qty + 1]["text"], row[-1]["text"], discount):
+                    return False
+            recovered.discard(heading["index"])
+        # Only accept newly recovered words inside aligned data rows.
+        recovered.difference_update(cell["index"] for row in rows[1:] if len(row) > 1 for cell in row)
+        for index in positions:
+            rendered[index] = None
+        if tables is not None:
+            tables.append(table)
+        # Show gaps explicitly so a missing value cannot shift its neighbors under another heading.
+        sparse = any(1 < len(row) < len(rows[0]) for row in rows)
+        values = [[cell["text"] for cell in row] for row in table]
+        rendered[min(positions)] = "\n".join(
+            _row_line([_table_cell(value) for value in row]) if sparse and len(row) > 1 else " ".join(row)
+            for row in values
+        )
+        return True
+
+    for candidate, consecutive in groupby(range(len(bands)), key=table_band):
+        if not candidate:
+            continue
+        rows = [bands[i] for i in consecutive]
+        if not render(rows) and any(len(row) == 1 for row in rows):
+            # A heading between incompatible layouts separates two independent tables.
+            for wide, part in groupby(rows, key=lambda row: len(row) >= 3):
+                if wide:
+                    render(list(part))
+
+    if recovered or None not in rendered:
+        return original
+    return "\n".join(text for text in rendered if text is not None)
 
 
 def _winrt_ocr_engine() -> Callable[[bytes, int, float], str] | None:
@@ -491,6 +878,8 @@ def _winrt_ocr_engine() -> Callable[[bytes, int, float], str] | None:
     raw_lang = env_str("NERVA_WORKSPACE_OCR_LANG").strip()
     primary = raw_lang.split("+", 1)[0].strip().lower() if raw_lang else "eng"
     bcp47 = _TESS_TO_BCP47.get(primary, primary if "-" in primary else "")
+    # One engine serves the document. Limit optional work across pages as well as per page.
+    retry_seconds = 10.0
 
     def read(data: bytes, index: int, seconds: float) -> str:
         from agents.core.workspace.win_job_process import in_owned_child
@@ -505,38 +894,236 @@ def _winrt_ocr_engine() -> Callable[[bytes, int, float], str] | None:
             ps_file = work / "winrt_ocr.ps1"
             pdf_file.write_bytes(data)
             ps_file.write_text(_WINRT_OCR_PS1, encoding="utf-8")
-            try:
-                proc = subprocess.run(  # nosec B603
-                    [
-                        str(ps_exe),
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-File",
-                        str(ps_file),
-                        str(pdf_file),
-                        str(int(index)),
-                        f"{OCR_RENDER_SCALE:g}",
-                        bcp47,
-                    ],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=seconds,
-                    check=False,
-                    shell=False,
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise TimeoutError("OCR page exhausted the page budget") from exc
-            if proc.returncode != 0:
-                detail = (proc.stderr or "").strip()[:200]
-                raise RuntimeError(f"WinRT OCR failed (rc={proc.returncode}): {detail}")
-            return proc.stdout
+            deadline = time.monotonic() + seconds
+
+            def recognize(scale: float, budget: float) -> str:
+                try:
+                    proc = subprocess.run(  # nosec B603
+                        [
+                            str(ps_exe),
+                            "-NoProfile",
+                            "-NonInteractive",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-File",
+                            str(ps_file),
+                            str(pdf_file),
+                            str(int(index)),
+                            f"{scale:g}",
+                            bcp47,
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=budget,
+                        check=False,
+                        shell=False,
+                    )
+                except subprocess.TimeoutExpired as exc:
+                    raise TimeoutError("OCR page exhausted the page budget") from exc
+                if proc.returncode != 0:
+                    detail = (proc.stderr or "").strip()[:200]
+                    raise RuntimeError(f"WinRT OCR failed (rc={proc.returncode}): {detail}")
+                return proc.stdout
+
+            def retry(scale: float) -> str:
+                nonlocal retry_seconds
+                start = time.monotonic()
+                budget = min(retry_seconds, (deadline - start) / 2)
+                if budget < 0.5:
+                    raise TimeoutError("No time for another WinRT reading")
+                try:
+                    return recognize(scale, budget)
+                finally:
+                    retry_seconds -= time.monotonic() - start
+
+            return _winrt_row_text(recognize(OCR_RENDER_SCALE, seconds), retry)
 
     return read
+
+
+def _same_ocr_columns(lines: list[str], width: int, candidate: str) -> bool:
+    """Reconstruct the first reading column by column, including headers and surrounding prose."""
+    headings = [a for a, b in pairwise(lines)
+                if not _OCR_NUMBER.fullmatch(a) and _OCR_NUMBER.fullmatch(b)]
+    if len(headings) != width:
+        return False
+    header: list[str] = []
+    rows: list[list[str]] = []
+    first_column = []
+    for line in candidate.splitlines():
+        words = line.split()
+        if not words:
+            continue
+        if len(words) > width and words[-width:] == headings:
+            if header or rows:
+                return False
+            header = words
+        elif len(words) > width and all(_OCR_NUMBER.fullmatch(word) for word in words[-width:]):
+            rows.append(words)
+        else:
+            first_column.append(line.strip())
+            continue
+        first_column.append(words[0])
+    if not header or not rows:
+        return False
+
+    numeric: list[str] = []
+    for i, heading in enumerate(headings, -width):
+        numeric.append(heading)
+        numeric.extend(row[i] for row in rows)
+
+    def reproduces(extra: list[str]) -> bool:
+        # The original can place the remaining columns before or after the footer.
+        tail = extra + numeric
+        if tail[0] not in lines:
+            return False
+        start = lines.index(tail[0])
+        return lines == first_column[:start] + tail + first_column[start:]
+
+    # An optional text column can have gaps. A whole quantity column can also
+    # be missing from the first reading, with or without its heading.
+    for recovered in (0, 1):
+        fields = len(header) - width - recovered
+        if fields not in (1, 2):
+            continue
+        labels = [row[:-(width + recovered)] for row in rows]
+        if any(not 1 <= len(label) <= fields for label in labels):
+            continue
+        extra = []
+        if fields == 2:
+            extra = [header[1]] + [label[1] for label in labels if len(label) == 2]
+        if not recovered:
+            if reproduces(extra):
+                return True
+            continue
+        if not header[fields].isalpha() or not all(_OCR_NUMBER.fullmatch(row[-width - 1]) for row in rows):
+            continue
+        if reproduces(extra + [header[fields]]) or reproduces(extra):
+            return True
+    return False
+
+
+def _ocr_words(tsv: str) -> list[dict]:
+    """Read Tesseract level-five word boxes, keeping the engine's line identifiers."""
+    words = []
+    if len(tsv) > 1_000_000:
+        raise ValueError("oversized OCR layout")
+    for record in tsv.splitlines():
+        if not record.startswith("5\t"):
+            continue
+        fields = record.split("\t", 11)
+        x, y, width, height = map(int, fields[6:10])
+        if len(fields) != 12 or min(x, y) < 0 or min(width, height) <= 0 or len(words) >= 2048:
+            raise ValueError("invalid or oversized OCR layout")
+        words.append({"text": fields[11], "x": x, "right": x + width, "y": y, "h": height,
+                      "line": fields[1:5], "recovered": True})
+    return words
+
+
+_ROMANIAN_COMMAS = str.maketrans("ŞşŢţ", "ȘșȚț")
+
+
+def _same_word_box(a: dict, b: dict) -> bool:
+    return all(abs(a[k] - b[k]) <= min(a["h"], b["h"]) / 2 for k in ("x", "right", "y"))
+
+
+def _invoice_rows(text: str, first: str, retry: str, confirmation: str) -> str:
+    """Require agreement on new cells and keep the spelling of every original word."""
+    before, after, check = map(_ocr_words, (first, retry, confirmation))
+    if len(after) != len(check) or any(
+        a["text"] != b["text"] or not _same_word_box(a, b) for a, b in zip(after, check, strict=True)
+    ):
+        return text
+    if [word["text"] for word in before] != text.split():
+        return text
+    by_text: dict[str, list[dict]] = {}
+    for word in after:
+        matches = by_text.setdefault(word["text"].translate(_ROMANIAN_COMMAS), [])
+        if len(matches) >= 32:  # Bound the positional comparisons on highly repetitive scans.
+            return text
+        matches.append(word)
+    for old in before:
+        matches = by_text.get(old["text"].translate(_ROMANIAN_COMMAS), [])
+        nearby = [word for word in matches if _same_word_box(word, old)]
+        if len(nearby) != 1 or not nearby[0]["recovered"]:
+            return text
+        nearby[0]["text"] = old["text"]
+        nearby[0]["recovered"] = False
+
+    lines = []
+    for _, group in groupby(after, key=lambda word: word["line"]):
+        # A normal word space belongs inside a cell. Larger gaps can separate columns.
+        cells: list[dict] = []
+        for word in group:
+            if cells and word["x"] - cells[-1]["right"] < min(word["h"], cells[-1]["h"]):
+                # A retry may fill a missing cell, never extend an existing amount or label.
+                if word["x"] < cells[-1]["right"] or word["recovered"] != cells[-1]["recovered"]:
+                    return text
+                cells[-1]["text"] += " " + word["text"]
+                cells[-1]["right"] = word["right"]
+            else:
+                cells.append(word)
+        if len(cells) == 2:
+            # Preserve prose and the label and amount on a separate total line.
+            if any(cell["recovered"] for cell in cells):
+                return text
+            cells[0]["text"] += " " + cells[1]["text"]
+            cells.pop()
+        lines.extend(cells)
+    return _layout_rows(text, lines)
+
+
+def _invoice_column_counts(counts: list[int]) -> bool:
+    # A partial first column can hold quantities. The amount column also holds the total.
+    return (len(counts) >= 2 and counts[-2] >= 2 and counts[-1] == counts[-2] + 1
+            and counts[0] <= counts[-2] and all(n == counts[-2] for n in counts[1:-1]))
+
+
+def _retry_ocr_columns(text: str, recognize: Callable[..., str], image: object,
+                       lang: str, deadline: float, boxes: Callable[..., str] | None = None) -> str:
+    """Try Tesseract's single-column layout only for repeated, detached numeric columns."""
+    if not text or len(text) > 1_000_000:
+        return text
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+
+    def counts(signed: bool) -> list[int]:
+        def numeric(line: str) -> bool:
+            return bool(_OCR_NUMBER.fullmatch(line.removeprefix("-") if signed else line))
+        return [sum(1 for _ in group) for number, group in groupby(lines, key=numeric) if number]
+
+    columns = counts(False)
+    invoice = _invoice_column_counts(columns)
+    if not invoice and boxes is not None and any(line.startswith("-") for line in lines):
+        # A return can split the amount column. Only the two agreeing box reads may recover it.
+        invoice = _invoice_column_counts(counts(True))
+    if not invoice and (len(columns) < 2 or columns[0] < 2 or len(set(columns)) != 1):
+        return text
+
+    # Leave half of the remaining page budget for cleanup and returning the original.
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return text
+    try:
+        if invoice:
+            if boxes is None:
+                return text
+            layouts = []
+            for config in ("", "--psm 4", "--psm 6"):
+                left = deadline - time.monotonic()
+                if left < 0.5:
+                    return text
+                layouts.append(boxes(image, lang=lang, config=config, timeout=left / 2))
+            if deadline - time.monotonic() < 0.25:
+                return text
+            return _invoice_rows(text, *layouts)
+        candidate = recognize(image, lang=lang, config="--psm 4", timeout=remaining / 2)
+    except (OSError, RuntimeError, ValueError):
+        return text
+
+    return candidate if _same_ocr_columns(lines, len(columns), candidate) else text
 
 
 def _ocr_engine() -> Callable[[bytes, int, float], str] | None:
@@ -563,7 +1150,9 @@ def _ocr_engine() -> Callable[[bytes, int, float], str] | None:
                 raise TimeoutError("OCR render exhausted the page budget")
             # pytesseract passes this float to subprocess timeout. Never round a
             # tiny remaining deadline up to a whole second.
-            return pytesseract.image_to_string(image, lang=lang, timeout=remaining)
+            text = pytesseract.image_to_string(image, lang=lang, timeout=remaining)
+            return _retry_ocr_columns(text, pytesseract.image_to_string, image, lang, started + seconds,
+                                      getattr(pytesseract, "image_to_data", None))
         finally:
             if document is not None:
                 document.close()

@@ -11,6 +11,7 @@
    called "Decisions" because they only open a page. Nothing here posts anything: an action
    either navigates, opens a surface, re-reads, or sets an appearance preference. */
 import { LANGUAGES } from '../data';
+import { appUrl } from '../base-path';
 import { FORBIDDEN_TARGET, ACTIONS_MAP, chordOf, displayChord, type Overrides } from '../shortcuts';
 import { THEMES } from '../theme/registry';
 import { defineStrings, fmt, pick, type Lang } from '../frame/strings';
@@ -32,7 +33,7 @@ export const COMMAND_STRINGS = defineStrings({
     kindArea: 'Area', kindPage: 'Page', kindPanel: 'Panel', kindAgent: 'Agent', kindAction: 'Action',
     openAgent: 'Open {name}', agentOpenHint: 'Opens the dossier, not the conversation',
     agentWriteHint: 'Changes who you write to',
-    glance: 'Glance', cinema: 'Cinema', shortcuts: 'Keyboard shortcuts', verifyRecord: 'Verify the record again',
+    glance: 'Glance', cinema: 'Cinema', galaxy: 'Open Nerva Galaxy', shortcuts: 'Keyboard shortcuts', verifyRecord: 'Verify the record again',
     refresh: 'Refresh live data', demoOn: 'Turn the demo sample on', demoOff: 'Turn the demo sample off',
     personalisation: 'Personalisation…', actionHint: 'Opens a view or re-reads; changes nothing on your behalf',
     displayHint: 'Appearance',
@@ -43,7 +44,7 @@ export const COMMAND_STRINGS = defineStrings({
     kindArea: 'Zonă', kindPage: 'Pagină', kindPanel: 'Panou', kindAgent: 'Agent', kindAction: 'Acțiune',
     openAgent: 'Deschide {name}', agentOpenHint: 'Deschide dosarul, nu conversația',
     agentWriteHint: 'Schimbă destinatarul mesajelor tale',
-    glance: 'Dintr-o privire', cinema: 'Cinema', shortcuts: 'Scurtături de tastatură', verifyRecord: 'Verifică din nou registrul',
+    glance: 'Dintr-o privire', cinema: 'Cinema', galaxy: 'Deschide Nerva Galaxy', shortcuts: 'Scurtături de tastatură', verifyRecord: 'Verifică din nou registrul',
     refresh: 'Reîmprospătează datele live', demoOn: 'Activează exemplul demo', demoOff: 'Dezactivează exemplul demo',
     personalisation: 'Personalizare…', actionHint: 'Deschide o vedere sau citește din nou; nu face nimic în numele tău',
     displayHint: 'Aspect',
@@ -297,6 +298,7 @@ export function buildCommands(ctx: CommandContext): Command[] {
   const cinemaChord = chordFor('view.cinema', ctx);
   const shortcutsChord = chordFor('session.shortcuts', ctx);
   list.push(
+    action('galaxy', both(en.galaxy, ro.galaxy), () => window.location.assign(appUrl('/os/')), { aliases: ['Galaxy', 'Galaxia', 'ANDREI OS', '3D workshop', 'atelier 3D'] }),
     action('glance', both(en.glance, ro.glance), a.onGlance, { aliases: ['Ambient', 'Ambiental'], ...(glanceChord ? { chord: glanceChord } : {}) }),
     action('cinema', both(en.cinema, ro.cinema), a.onCinema, { ...(cinemaChord ? { chord: cinemaChord } : {}) }),
     action('shortcuts', both(en.shortcuts, ro.shortcuts), a.onShortcuts, { aliases: ['Hotkeys', 'Keys', 'Taste'], ...(shortcutsChord ? { chord: shortcutsChord } : {}) }),

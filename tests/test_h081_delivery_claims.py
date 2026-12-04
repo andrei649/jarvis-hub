@@ -22,7 +22,7 @@ def _claim_in_process(path: str, ready, start, results) -> None:
 
     store._insert = delayed_insert
     ready.put(True)
-    start.wait(10)
+    start.wait()
     try:
         claim = store.open_delivery("telegram", "123", "notice", key="restart:42")
         results.put((claim.send, None))
@@ -38,20 +38,24 @@ def test_two_spawned_processes_can_claim_one_key_only_once(tmp_path):
     path = str(tmp_path / "delivery.sqlite")
     workers = [ctx.Process(target=_claim_in_process, args=(path, ready, start, results))
                for _ in range(2)]
-    for worker in workers:
-        worker.start()
+    started = []
     try:
-        assert [ready.get(timeout=10) for _ in workers] == [True, True]
+        for worker in workers:
+            worker.start()
+            started.append(worker)
+        assert [ready.get(timeout=60) for _ in workers] == [True, True]
         start.set()
         received = [results.get(timeout=10) for _ in workers]
         assert sorted(received) == [(False, None), (True, None)]
     finally:
         start.set()
-        for worker in workers:
+        for worker in started:
             worker.join(timeout=10)
             if worker.is_alive():
                 worker.terminate()
                 worker.join(timeout=5)
+        ready.close()
+        results.close()
     assert all(worker.exitcode == 0 for worker in workers)
 
 

@@ -274,6 +274,7 @@
 /* one sentence per line inside a consequence */
 .n-entry__sentence { display: block; }
 .n-entry__ident {
+  white-space: pre-wrap;
   font-family: var(--n-font-mono);
   font-size: var(--n-fs-label);
   font-variant-numeric: tabular-nums;

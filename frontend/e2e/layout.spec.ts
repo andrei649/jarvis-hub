@@ -135,6 +135,35 @@ for (const width of WIDTHS) {
 }
 
 for (const width of [320, 390]) {
+  test(`a saved procedure is reachable in Options at ${width}px`, async ({ page }) => {
+    await page.route('**/api/commands?agent=*', route => route.fulfill({ json: {
+      ok: true, commands: [], shortcuts: [{ kind: 'skill', tier: 'admin', name: 'check-totals',
+        command: '/check-totals', description: 'Skill', editable_procedure: true }],
+    } }));
+    await page.route('**/api/skills/procedures/revision?*', route => route.fulfill({ json: {
+      skill: 'Check Totals', description: 'Check regional totals', steps: ['Compare both regions'], base_hash: 'a'.repeat(64),
+    } }));
+    // The initial history response sets the session and remounts the Skills picker.
+    await page.route('**/memory', route => route.fulfill({ json: {
+      session: 'layout-procedure-session', turns: [],
+    } }));
+    await page.setViewportSize({ width, height: 850 });
+    await page.goto('/v2/cockpit');
+    await page.waitForFunction(() => sessionStorage.getItem('nerva.chat.session_id') === 'layout-procedure-session');
+    await page.locator('[data-talk-menu="options"] > button').click();
+    await page.locator('.composer-skills > button').click();
+    await page.getByRole('button', { name: 'Edit steps for Check Totals' }).click();
+    const download = page.getByRole('button', { name: 'Download approved version' });
+    await download.click({ trial: true });
+    const panel = page.locator('[data-talk-menu="options"] .n-tmenu__panel');
+    expect(await panel.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return box.left >= 0 && box.right <= innerWidth && el.scrollWidth <= el.clientWidth + 1;
+    })).toBe(true);
+  });
+}
+
+for (const width of [320, 390]) {
   test(`vault passage and Send fit after resizing to ${width}px`, async ({ page, browserName }) => {
     test.skip(browserName !== 'chromium', 'Chrome phone-width layout');
     const name = 'Project index summary #PRJ-642';

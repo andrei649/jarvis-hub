@@ -87,7 +87,7 @@ describe('a finished reply', () => {
     const more = reply.querySelector('[data-talk-menu="more"]') as HTMLElement;
     fireEvent.click(within(more).getByRole('button', { name: 'More actions for this reply' }));
     expect(within(more).getAllByRole('button').slice(1).map((node) => node.textContent)).toEqual(
-      ['Download Word', 'Download PowerPoint', 'Save to Obsidian', 'Teach skill']);
+      ['Download Word', 'Download PowerPoint', 'Open reply in Workshop', 'Save to Obsidian', 'Teach skill']);
   });
 
   it('opens a dialog from More with the More button as its opener', () => {

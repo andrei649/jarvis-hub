@@ -6,7 +6,7 @@ import re
 from dataclasses import replace
 
 from .advisory_judgements import JUDGE_MAX_PENDING, AdvisoryJudgements
-from .queue import TaskQueue, TaskStatus, approval_is_pending
+from .queue import LEARNING_PROPOSAL_KINDS, TaskQueue, TaskStatus, approval_is_pending
 
 logger = logging.getLogger("jarvis.autonomy.task_approval_judge")
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}\Z")
@@ -22,6 +22,8 @@ class TaskApprovalJudge(AdvisoryJudgements):
         self._init_judgements()
 
     def _snapshot(self, task) -> dict | None:
+        if task.kind in LEARNING_PROPOSAL_KINDS:
+            return None  # Learning evidence belongs only in the owner inbox.
         from ..security import taint
         from .approval_judge import action_is_tainted, normalise_snapshot
 

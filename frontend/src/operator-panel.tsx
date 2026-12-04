@@ -40,6 +40,7 @@ interface BrowserSessionView {
   generation: number;
   refs: { ref: string; role: string; name: string }[];
   active: boolean;
+  paused?: boolean;
   expires_in: number;
 }
 
@@ -386,6 +387,7 @@ export function OperatorPanel() {
   const [browserPreview, setBrowserPreview] = useState<BrowserPreviewRow[] | null>(null);
   const [browserSessions, setBrowserSessions] = useState<BrowserSessionView[]>([]);
   const [browserSessionId, setBrowserSessionId] = useState('');
+  const [browserSessionNotice, setBrowserSessionNotice] = useState<{ id: string; text: string } | null>(null);
   const [browserSessionAction, setBrowserSessionAction] = useState<'snapshot' | 'console' | 'get_images' | 'click' | 'scroll' | 'back' | 'press'>('snapshot');
   const [browserSessionRef, setBrowserSessionRef] = useState('');
   const shownSessionRef = useRef('');
@@ -400,14 +402,12 @@ export function OperatorPanel() {
   }, [browserSessionId]);
   const [browserSessionKey, setBrowserSessionKey] = useState('Enter');
   const [browserSessionDirection, setBrowserSessionDirection] = useState<'up' | 'down'>('down');
+  const selectedBrowserSession = browserSessions.find((item) => item.id === browserSessionId);
 
-  useEffect(() => {
-    let live = true;
-    const refresh = () => apiGet('/api/browser/status').then((value) => {
-      if (live) setBrowserAvailable(isRecord(value) && value.available === true);
-    }).catch(() => { if (live) setBrowserAvailable(false); });
-    const refreshSessions = () => apiGet('/api/browser/sessions', { admin: true }).then((value) => {
-      if (!live) return;
+  const refreshBrowserSessions = async (live = () => true) => {
+    try {
+      const value = await apiGet('/api/browser/sessions', { admin: true });
+      if (!live()) return;
       if (!isRecord(value) || !Array.isArray(value.sessions)) {
         setBrowserOwnerAvailable(false);
         return;
@@ -415,12 +415,23 @@ export function OperatorPanel() {
       setBrowserOwnerAvailable(true);
       const safe = value.sessions.filter((item): item is BrowserSessionView =>
         isRecord(item) && typeof item.id === 'string' && /^[0-9a-f]{32}$/.test(item.id)
-        && typeof item.origin === 'string' && typeof item.generation === 'number'
+        && typeof item.origin === 'string' && Number.isSafeInteger(item.generation)
         && Array.isArray(item.refs) && typeof item.active === 'boolean'
+        && (item.paused === undefined || typeof item.paused === 'boolean')
         && typeof item.expires_in === 'number').slice(0, 4);
       setBrowserSessions(safe);
       setBrowserSessionId((old) => safe.some((item) => item.id === old) ? old : (safe[0]?.id || ''));
-    }).catch(() => { if (live) { setBrowserSessions([]); setBrowserOwnerAvailable(false); } });
+    } catch {
+      if (live()) { setBrowserSessions([]); setBrowserOwnerAvailable(false); }
+    }
+  };
+
+  useEffect(() => {
+    let live = true;
+    const refresh = () => apiGet('/api/browser/status').then((value) => {
+      if (live) setBrowserAvailable(isRecord(value) && value.available === true);
+    }).catch(() => { if (live) setBrowserAvailable(false); });
+    const refreshSessions = () => refreshBrowserSessions(() => live);
     void refresh();
     void refreshSessions();
     const timer = window.setInterval(() => { void refresh(); void refreshSessions(); }, 5_000);
@@ -681,6 +692,7 @@ export function OperatorPanel() {
     if (!browserSessionId) return setBrowserError('Select a live browser session');
     const action = browserSessionAction;
     const live = browserSessions.find((item) => item.id === browserSessionId);
+    if (live?.paused) return setBrowserError('Session paused for handoff / Sesiune în pauză pentru predare');
     if (!['snapshot', 'console', 'get_images', 'back'].includes(action)
         && (!/^@e[1-9][0-9]{0,5}$/.test(browserSessionRef)
           || !live?.refs.some((item) => isRecord(item) && item.ref === browserSessionRef))) {
@@ -691,6 +703,39 @@ export function OperatorPanel() {
       : action === 'scroll' ? { action, ref: browserSessionRef, direction: browserSessionDirection, pixels: 300 }
       : { action, ref: browserSessionRef };
     void queueBrowserSession({ mode: 'act', session_id: browserSessionId, steps: [step] });
+  };
+
+  const toggleBrowserHandoff = async () => {
+    const session = selectedBrowserSession;
+    if (!session || browserBusy !== null) return;
+    const paused = session.paused !== true;
+    setBrowserError(null);
+    setBrowserSessionNotice(null);
+    setBrowserBusy('session');
+    try {
+      const value = await apiPost(`/api/browser/sessions/${session.id}/handoff`,
+        { paused, expected_generation: session.generation }, { admin: true });
+      if (!isRecord(value) || value.paused !== paused || !Number.isSafeInteger(value.generation)
+          || Number(value.generation) <= session.generation) {
+        throw new Error('Invalid handoff response');
+      }
+      setBrowserSessions((old) => old.map((item) => item.id === session.id
+        ? { ...item, paused, generation: Number(value.generation) } : item));
+      await refreshBrowserSessions();
+      setBrowserSessionNotice({ id: session.id, text: paused
+        ? 'Paused for handoff / Pauză pentru predare'
+        : 'Session resumed; all interactions still require approval / Sesiune reluată; toate interacțiunile necesită aprobare' });
+    } catch (error) {
+      if (isRecord(error) && error.status === 409) {
+        await refreshBrowserSessions();
+        setBrowserSessionNotice({ id: session.id,
+          text: 'Session busy or changed; refreshed state. Review before retry / Sesiune ocupată sau schimbată; verifică starea înainte de a reîncerca' });
+      } else {
+        setBrowserError(boundedError(error));
+      }
+    } finally {
+      setBrowserBusy(null);
+    }
   };
 
   const closeBrowserSession = async () => {
@@ -942,11 +987,17 @@ export function OperatorPanel() {
           {browserSessions.length > 0 && <div style={{ ...note, marginTop: 8 }}>
             <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-browser-session">Live fresh-profile session</label>
             <select id="operator-browser-session" value={browserSessionId}
-              onChange={(event) => { setBrowserSessionId(event.target.value); setBrowserSessionRef(''); }}>
+              onChange={(event) => { setBrowserSessionId(event.target.value); setBrowserSessionRef(''); setBrowserSessionNotice(null); }}>
               {browserSessions.map((session) => <option key={session.id} value={session.id}>
-                {session.origin} · {session.expires_in}s remaining
+                {session.origin} · {session.expires_in}s remaining{session.paused ? ' · paused / în pauză' : ''}
               </option>)}
             </select>
+            <p role="status" aria-label="session handoff status" style={note}>
+              {browserSessionNotice?.id === browserSessionId ? browserSessionNotice.text
+                : selectedBrowserSession?.paused
+                  ? 'Paused for handoff / Pauză pentru predare'
+                  : 'Active session; actions require approval / Sesiune activă; acțiunile necesită aprobare'}
+            </p>
             <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-browser-session-action">Session action</label>
             <select id="operator-browser-session-action" value={browserSessionAction}
               onChange={(event) => setBrowserSessionAction(event.target.value as typeof browserSessionAction)}>
@@ -972,8 +1023,12 @@ export function OperatorPanel() {
               onChange={(event) => setBrowserSessionDirection(event.target.value as 'up' | 'down')}>
               <option value="down">down</option><option value="up">up</option>
             </select>}
-            <button className="tool-btn" type="button" disabled={browserBusy !== null}
+            <button className="tool-btn" type="button" disabled={browserBusy !== null || selectedBrowserSession?.paused === true}
               onClick={actBrowserSession}>Queue session action</button>
+            <button className="tool-btn" type="button" disabled={browserBusy !== null}
+              onClick={() => { void toggleBrowserHandoff(); }}>
+              {selectedBrowserSession?.paused ? 'Resume session / Reia sesiunea' : 'Pause for handoff / Pauză pentru predare'}
+            </button>
             <button className="tool-btn" type="button" disabled={browserBusy !== null}
               onClick={() => { void closeBrowserSession(); }}>Close fresh session</button>
           </div>}

@@ -29,6 +29,7 @@ import React, { useState } from 'react';
 import { apiPost } from '../api/client';
 import { HUD_MODES_SET } from '../hud-modes';
 import { navigateHud } from '../hud-routing';
+import { openWorkshopImport } from '../workshop-import';
 import { useApi, arr, mono, note, Card, State, Row, Tag, inpS } from '../panel-kit';
 import { LABEL } from '../theme/type';
 
@@ -180,7 +181,11 @@ export function QuickbarPanel() {
               <button
                 type="button"
                 className="tool-btn"
-                onClick={() => navigateHud('/v2/workshop')}
+                onClick={() => openWorkshopImport({
+                  title: String(plan.input).slice(0, 100),
+                  content: String(plan.input),
+                  kind: 'note',
+                })}
               >
                 open in workshop
               </button>

@@ -10,7 +10,7 @@
    server's list on every load, so a department the user lost access to is never used. Pages
    that change departments (admin) or decide approvals call the refresh functions, which keeps
    the sidebar honest without polling for everything. */
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getModelPosture, listDepartments, pendingApprovalsCount } from '../api/account';
 import type { Department, ModelPosture } from '../api/types';
 import { usePolling } from './hooks';
@@ -81,12 +81,16 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   }, []);
   usePolling(refreshPendingApprovals, APPROVALS_POLL_MS, userId !== null);
 
+  const latestPostureRead = useRef(0);
   const refreshPosture = useCallback(async () => {
+    const read = ++latestPostureRead.current;
     try {
-      setPosture(await getModelPosture());
+      const current = await getModelPosture();
+      if (read !== latestPostureRead.current) return;
+      setPosture(current);
       setPostureFailed(false);
     } catch {
-      setPostureFailed(true);
+      if (read === latestPostureRead.current) setPostureFailed(true);
     }
   }, []);
   usePolling(refreshPosture, POSTURE_POLL_MS, userId !== null);

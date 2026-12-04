@@ -88,9 +88,6 @@ def preview_task(task: Union[dict, object], *, autonomy_level: str | None = None
     payload = t.get("payload") or {}
     tier = _tier_of(t.get("risk_tier"))
 
-    target = (payload.get("target") or payload.get("url") or payload.get("to")
-              or payload.get("recipient") or "")
-    effects = [{"field": k, "value": payload[k]} for k in _EFFECT_KEYS if payload.get(k)]
     irreversible = _is_irreversible(kind, title)
     # RiskTier scale: 0=READ_ONLY, 1=REVERSIBLE, 2=EXTERNAL, 3=IRREVERSIBLE_OR_MONEY —
     # approval is required from EXTERNAL up. GOV-038: this comparison used to be
@@ -101,12 +98,22 @@ def preview_task(task: Union[dict, object], *, autonomy_level: str | None = None
     if autonomy_level is not None and autonomy_level != "act":
         requires_approval = True
 
-    summary = (
-        f"Would run '{kind or 'task'}'"
-        + (f" → {target}" if target else "")
-        + f"; {'IRREVERSIBLE' if irreversible else 'reversible'}"
-        + f"; {'approval required' if requires_approval else 'auto-approvable'}."
-    )
+    if kind in ("prompt_optimization", "agent_promotion"):
+        from ..capability_manifests import ACTION_CAPABILITY_MANIFESTS
+
+        target = t.get("agent") or payload.get("agent" if kind == "prompt_optimization" else "bench_agent", "")
+        effects = []
+        summary = ACTION_CAPABILITY_MANIFESTS[kind].description
+    else:
+        target = (payload.get("target") or payload.get("url") or payload.get("to")
+                  or payload.get("recipient") or "")
+        effects = [{"field": k, "value": payload[k]} for k in _EFFECT_KEYS if payload.get(k)]
+        summary = (
+            f"Would run '{kind or 'task'}'"
+            + (f" → {target}" if target else "")
+            + f"; {'IRREVERSIBLE' if irreversible else 'reversible'}"
+            + f"; {'approval required' if requires_approval else 'auto-approvable'}."
+        )
     return {
         "kind": kind,
         "title": title,

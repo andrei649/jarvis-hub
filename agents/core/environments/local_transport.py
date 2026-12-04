@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agents.core.checkpoint_windows_write import stat_file_ids
 from agents.core.env_config import env_int, env_list
 
 from .output_limits import read_capped_stream, render_capped
@@ -272,7 +273,7 @@ class LocalHostTransport:
                 return True
             try:
                 info = os.stat(workdir, follow_symlinks=False)
-                return (info.st_dev, info.st_ino) == checkpoint["root_identity"]
+                return stat_file_ids(info) == checkpoint["root_identity"]
             except OSError:
                 return False
 

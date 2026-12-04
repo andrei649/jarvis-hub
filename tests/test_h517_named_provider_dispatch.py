@@ -90,6 +90,25 @@ async def test_two_registered_programs_use_actual_registry_lookup_and_distinct_p
     assert len(_records(named.tmp)) == 2
 
 
+@pytest.mark.parametrize("side", ["tts", "stt"])
+@pytest.mark.asyncio
+async def test_reapproval_after_lookup_cannot_authorize_a_new_command(named, side):
+    from agents.core.voice import provider_store
+    from agents.core.voice.provider_registry import speech_registry
+
+    await approve(named, side, "alpha")
+    selected = speech_registry(side).get(side, "alpha")
+    original = provider_store.load(side, "alpha")
+    provider_store.save_approved(side, "alpha", original, expected_revision=selected.provider_revision)
+    assert not selected.is_available()
+    if side == "tts":
+        with pytest.raises(lp.SpeechApprovalChanged):
+            await selected.synthesize("hello", "en", temp_dir=named.temp)
+    else:
+        assert await selected.transcribe(WAV, "en", temp_dir=named.temp) == "[STT error: command changed_before_spawn]"
+    assert _records(named.tmp) == []
+
+
 @pytest.mark.asyncio
 async def test_named_runtime_failure_uses_safe_fallback_without_legacy_command(named, monkeypatch):
     await approve(named, "tts", "broken", failing=True)
@@ -161,6 +180,10 @@ async def test_named_waiter_pins_id_and_original_row_revision(named, monkeypatch
     await approve(named, side, "beta")
     settings_db.put_category("voice", {"stt_engine": "command", "stt_command_provider": "alpha"})
     engine = tm.TTSEngine(default_voice="provider:alpha") if side == "tts" else stt_engine()
+    fallback = AsyncMock(return_value="unexpected-fallback")
+    if side == "tts":
+        monkeypatch.setattr(tm, "HAS_EDGE", True)
+        monkeypatch.setattr(engine, "_speak_edge", fallback)
     gate = HeldSlot()
     monkeypatch.setattr(lp, "_slot", lambda: gate)
     async def invoke():
@@ -186,6 +209,7 @@ async def test_named_waiter_pins_id_and_original_row_revision(named, monkeypatch
         assert len(_records(named.tmp)) == 1
     else:
         assert result is None if side == "tts" else result == "[STT error: command changed_before_spawn]"
+        fallback.assert_not_awaited()
         assert _records(named.tmp) == []
 
 

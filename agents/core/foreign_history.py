@@ -11,7 +11,7 @@ from fastapi import HTTPException, Request
 
 from .validation import is_valid_session_id
 
-SOURCES = frozenset({"claude", "codex"})
+SOURCES = frozenset({"claude", "codex", "nerva"})
 MARKER = "foreign_history_v1"
 
 
@@ -32,20 +32,48 @@ class Origin:
         return self.kind != "native"
 
 
-def initialize(conn: sqlite3.Connection) -> None:
-    conn.execute("""CREATE TABLE IF NOT EXISTS session_imports (
+_IMPORT_TABLE = """CREATE TABLE IF NOT EXISTS session_imports (
         session_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL,
         kind TEXT NOT NULL CHECK(kind IN ('imported','derived')),
-        source TEXT NOT NULL CHECK(source IN ('claude','codex')),
+        source TEXT NOT NULL CHECK(source IN ('claude','codex','nerva')),
         external_id TEXT NOT NULL, content_sha256 TEXT NOT NULL,
         source_sha256 TEXT NOT NULL,
         request_id TEXT NOT NULL UNIQUE, seed_json TEXT NOT NULL,
         seed_sha256 TEXT NOT NULL, parent_id TEXT,
         created_at TEXT NOT NULL, snapshot_required INTEGER NOT NULL DEFAULT 0
-    )""")
-    if "snapshot_required" not in {row[1] for row in conn.execute("PRAGMA table_info(session_imports)")}:
-        conn.execute("ALTER TABLE session_imports ADD COLUMN snapshot_required INTEGER NOT NULL DEFAULT 0")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_session_import_lookup ON session_imports(source,external_id,content_sha256)")
+    )"""
+
+
+def initialize(conn: sqlite3.Connection) -> None:
+    # SQLite cannot widen a CHECK in place. Upgrade receipt rows and the lookup
+    # index together, including databases predating snapshot_required.
+    conn.execute("SAVEPOINT import_schema")
+    try:
+        conn.execute(_IMPORT_TABLE)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(session_imports)")}
+        if "snapshot_required" not in columns:
+            conn.execute("ALTER TABLE session_imports ADD COLUMN snapshot_required INTEGER NOT NULL DEFAULT 0")
+        sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='session_imports'").fetchone()[0]
+        if "'nerva'" not in sql:
+            # Refuse an unfamiliar extension instead of dropping its data or indexes.
+            extra = conn.execute("""SELECT 1 FROM sqlite_master WHERE tbl_name='session_imports'
+                AND type IN ('index','trigger') AND sql IS NOT NULL AND name!='idx_session_import_lookup'""").fetchone()
+            conn.execute("ALTER TABLE session_imports RENAME TO session_imports_previous")
+            conn.execute(_IMPORT_TABLE)
+            expected = {row[1] for row in conn.execute("PRAGMA table_info(session_imports)")}
+            if extra or (columns | {"snapshot_required"}) != expected:
+                raise sqlite3.DatabaseError("unexpected session import schema")
+            conn.execute("""INSERT INTO session_imports
+                SELECT session_id,instance_id,kind,source,external_id,content_sha256,source_sha256,
+                       request_id,seed_json,seed_sha256,parent_id,created_at,snapshot_required
+                FROM session_imports_previous""")
+            conn.execute("DROP TABLE session_imports_previous")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_session_import_lookup ON session_imports(source,external_id,content_sha256)")
+    except Exception:
+        conn.execute("ROLLBACK TO import_schema")
+        raise
+    finally:
+        conn.execute("RELEASE import_schema")
 
 
 def status(checkpoints, sid: str) -> Origin:

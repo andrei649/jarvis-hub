@@ -11,7 +11,8 @@
    changed since then as it is and naming it. A reset is REVERSIBLE (tier 1, H168).
    - Export downloads the hub's settings document. The hub leaves out secrets, values
      that look like credentials and settings that hold credentials by design, and this
-     panel names what was left out so nobody expects it on the other box.
+     panel names what was left out for a full export. A selective export contains only
+     checked entries from that same filtered snapshot.
    - Import takes a document (pasted, or a file), asks the hub what would change (a dry
      run: every key validated as a single write is, nothing written), shows each change,
      and applies it only on a second step. The hub writes all of it or none of it; a
@@ -181,17 +182,78 @@ function download(doc: any) {
     a.href = url;
     a.download = `nerva-settings-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);   // some browsers cancel a download revoked at once
+    try { a.click(); } finally {
+      a.remove();
+      setTimeout(URL.revokeObjectURL.bind(URL), 1000, url); // allow the browser to start reading the file
+    }
     return true;
   } catch {
-    return false;          // no Blob URLs here (an old browser, a test): the note still says what was exported
+    return false;
   }
 }
 
-export function SettingsTransfer({ onDone }: { onDone?: (categories: string[]) => void }) {
-  const [exported, setExported] = useState<any>(null);
+type SettingsDocument = {
+  format: string;
+  exported_at?: number;
+  settings: Record<string, Record<string, unknown>>;
+  excluded?: { setting: string; reason: string }[];
+};
+
+type SettingLabels = Record<string, { key: string; label?: string }[]>;
+
+function ExportSelection({ doc, categories, save, cancel }: {
+  doc: SettingsDocument; categories: SettingLabels; save: (part: SettingsDocument) => void; cancel: () => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState(new Set<string>());
+  const [onlySelected, setOnlySelected] = useState(false);
+  const review = useRef<HTMLInputElement>(null);
+  const rows = Object.entries(doc.settings).flatMap(([category, values]) => {
+    const labels = new Map((categories[category] || []).map(item => [item.key, item.label]));
+    return Object.entries(values).map(([key, value]) => ({
+      category, key, name: `${category}.${key}`, label: labels.get(key), value,
+    }));
+  });
+  const visible = rows.filter(row => onlySelected ? selected.has(row.name) : settingMatches(row.category, row, query));
+  const submit = () => {
+    // Build only from the hub's exportable snapshot. Omit unrelated keys and exclusion metadata.
+    const settings = Object.fromEntries(Object.entries(doc.settings).flatMap(([category, values]) => {
+      const entries = Object.entries(values).filter(([key]) => selected.has(`${category}.${key}`));
+      return entries.length ? [[category, Object.fromEntries(entries)]] : [];
+    }));
+    save({ format: doc.format, exported_at: doc.exported_at, settings });
+  };
+  return <fieldset style={{ minWidth: 0, margin: '8px 0', border: '1px solid var(--panel-line)' }}>
+    <legend>Choose saved settings</legend>
+    <p style={noteS}>Only checked values go into this file. Review them before sharing. Cancel and reopen to refresh saved values.</p>
+    <input type="search" aria-label="Filter export settings" placeholder={onlySelected ? 'Showing selected settings' : 'Search by label or key'}
+      style={{ ...inpS, width: '100%', boxSizing: 'border-box' }} value={onlySelected ? '' : query} disabled={onlySelected}
+      onChange={e => setQuery(e.target.value)} />
+    <label><input ref={review} type="checkbox" checked={onlySelected} onChange={e => setOnlySelected(e.target.checked)} /> Show all selected</label>
+    <div style={{ maxHeight: '32vh', overflowY: 'auto', margin: '6px 0' }}>
+      {visible.length === 0 && <p style={noteS}>{onlySelected ? 'No settings selected.' : 'No matching settings.'}</p>}
+      {visible.map(({ name, label, value }) => <label key={name} style={{ display: 'block', padding: '6px 0', overflowWrap: 'anywhere' }}>
+        <input type="checkbox" aria-label={label ? `${label} ${name}` : name} aria-description={`Saved value ${shown(value)}`} checked={selected.has(name)} onChange={e => {
+          const next = new Set(selected);
+          if (e.target.checked) next.add(name); else next.delete(name);
+          if (onlySelected) review.current?.focus();
+          setSelected(next);
+        }} /> {label || name}
+        <span style={{ ...mono, display: 'block', marginLeft: 22 }}>{label && <>{name}<br /></>}Saved value · {shown(value)}</span>
+      </label>)}
+    </div>
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+      <button className="tool-btn" disabled={!selected.size} onClick={submit}>download {plural(selected.size, 'setting')}</button>
+      <button className="tool-btn" onClick={cancel}>cancel selection</button>
+    </div>
+  </fieldset>;
+}
+
+export function SettingsTransfer({ categories = {}, onDone }: { categories?: SettingLabels; onDone?: (categories: string[]) => void }) {
+  const [exported, setExported] = useState('');
+  const [selection, setSelection] = useState<SettingsDocument | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportError, setExportError] = useState('');
   const [text, setText] = useState('');
   const [plan, setPlan] = useState<any>(null);       // { doc, changes }
   const [errors, setErrors] = useState<string[]>([]);
@@ -199,9 +261,31 @@ export function SettingsTransfer({ onDone }: { onDone?: (categories: string[]) =
   const [busy, setBusy] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
-  const doExport = () => apiGet(EXPORT_PATH, { admin: true })
-    .then((doc: any) => { download(doc); setExported(doc); })
-    .catch((err) => setErrors([`export refused · ${refusalReason(err, 'refused')}`]));
+  const save = (doc: SettingsDocument) => {
+    setExportError('');
+    if (!download(doc)) {
+      setExportError('Could not start the download. Check your browser and retry.');
+      return;
+    }
+    const count = Object.values(doc.settings).reduce((n, values) => n + Object.keys(values).length, 0);
+    const excluded = doc.excluded?.map(x => `${x.setting} (${x.reason})`).join(', ');
+    setExported(`Started download of ${plural(count, 'setting')}${excluded ? ' · left out: ' + excluded : ''}`);
+    setSelection(null);
+  };
+  const doExport = async (choose: boolean) => {
+    setExported(''); setExportError(''); setExportBusy(true);
+    try {
+      const doc = await apiGet<SettingsDocument>(EXPORT_PATH, { admin: true });
+      if (doc?.format !== 'nerva-settings/1' || !doc.settings || typeof doc.settings !== 'object'
+        || Array.isArray(doc.settings) || Object.values(doc.settings).some(v => !v || typeof v !== 'object' || Array.isArray(v))) {
+        setExportError('The hub did not return a valid settings document.');
+        return;
+      }
+      if (choose) setSelection(doc); else save(doc);
+    } catch (err) {
+      setExportError(`export refused · ${refusalReason(err, 'refused')}`);
+    } finally { setExportBusy(false); }
+  };
 
   const preview = () => {
     setNote(''); setErrors([]); setPlan(null);
@@ -239,20 +323,19 @@ export function SettingsTransfer({ onDone }: { onDone?: (categories: string[]) =
     file.text().then((t) => { setText(t); setPlan(null); setErrors([]); }).catch(() => setErrors(['the file could not be read']));
   };
 
-  const count = exported ? Object.values(exported.settings || {}).reduce((n: number, o: any) => n + Object.keys(o || {}).length, 0) : 0;
   return <div style={{ marginTop: 10, borderTop: '1px solid var(--panel-line)', paddingTop: 8 }}>
     <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 4 }}>MOVE A CONFIGURATION</div>
     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-      <button className="tool-btn" onClick={doExport}>⬇ export JSON</button>
+      <button className="tool-btn" disabled={exportBusy || !!selection} onClick={() => doExport(false)}>⬇ export JSON</button>
+      <button className="tool-btn" disabled={exportBusy || !!selection} onClick={() => doExport(true)}>choose settings to export</button>
       <button className="tool-btn" onClick={() => fileInput.current && fileInput.current.click()}>⬆ import file</button>
       <input ref={fileInput} type="file" accept="application/json,.json" aria-label="import settings file"
         tabIndex={-1} style={{ position: 'absolute', width: 1, height: 1, opacity: 0, pointerEvents: 'none' }}
         onChange={(e) => readFile(e.target.files && e.target.files[0])} />
     </div>
-    {exported && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
-      exported {count} settings{(exported.excluded || []).length ? ' · left out: ' : ''}
-      {(exported.excluded || []).map((x: any) => `${x.setting} (${x.reason})`).join(', ')}
-    </div>}
+    {selection && <ExportSelection doc={selection} categories={categories} save={save} cancel={() => { setSelection(null); setExportError(''); }} />}
+    {exportError && <p role="alert">{exportError}</p>}
+    {exported && <div role="status" style={noteS}>{exported}</div>}
     <textarea aria-label="settings document" value={text} placeholder='{"settings": {"system": {"log_level": "INFO"}}}'
       disabled={busy} onChange={(e) => { setText(e.target.value); setPlan(null); }} style={{ ...codeS, marginTop: 6 }} />
     <div style={{ display: 'flex', gap: 6, marginTop: 4, alignItems: 'center' }}>

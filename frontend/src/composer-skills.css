@@ -1,8 +1,5 @@
-.composer-skills { position: relative; flex: none; }
 .composer-skills-panel {
-  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 35;
-  box-sizing: border-box; width: min(360px, calc(100vw - 24px));
-  max-height: min(54vh, 26rem); overflow: auto; padding: 12px 14px;
+  box-sizing: border-box; width: 100%; overflow-wrap: anywhere; padding: 12px 14px;
   background: var(--void-2); border: 1px solid var(--panel-line);
   border-radius: var(--radius, 10px); color: var(--ink); font-size: var(--n-fs-ui);
 }
@@ -34,3 +31,7 @@
 .composer-skills-step .tool-btn { justify-self: start; }
 .composer-skills-revision-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .composer-skills-revision a { color: var(--accent-light); }
+.composer-skills-transfer { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.composer-skills-transfer label { position: relative; cursor: pointer; }
+.composer-skills-transfer input[type="file"] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.composer-skills-transfer label:focus-within { outline: 2px solid var(--accent-light); outline-offset: 2px; }

@@ -593,9 +593,14 @@ async def test_full_cell_stream_reaches_sink_with_bounded_preview(tmp_path):
 async def test_cancelled_cell_kills_namespace_before_reuse(tmp_path):
     manager = _manager(tmp_path)
     invocation = _bind(_server())
+    started = tmp_path / "cell-started"
     task = asyncio.create_task(manager.run(invocation,
-        "import time\nmarker = 123\ntime.sleep(30)"))
-    await asyncio.sleep(.15)
+        f"import time\nfrom pathlib import Path\nmarker = 123\n"
+        f"Path({str(started)!r}).write_text('ready')\ntime.sleep(30)"))
+    deadline = asyncio.get_running_loop().time() + 15
+    while not started.is_file() and not task.done() and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(.01)
+    assert started.is_file(), "the cell must start before its cancellation is tested"
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -610,8 +615,14 @@ async def test_cancelled_cell_kills_namespace_before_reuse(tmp_path):
 async def test_estop_during_cell_kills_it_without_waiting_for_timeout(tmp_path):
     stopped = False
     manager = _manager(tmp_path, estop=lambda: stopped)
-    task = asyncio.create_task(manager.run(_bind(_server()), 'import time\ntime.sleep(30)'))
-    await asyncio.sleep(.15)
+    started = tmp_path / "cell-started"
+    task = asyncio.create_task(manager.run(_bind(_server()),
+        f"import time\nfrom pathlib import Path\n"
+        f"Path({str(started)!r}).write_text('ready')\ntime.sleep(30)"))
+    deadline = asyncio.get_running_loop().time() + 15
+    while not started.is_file() and not task.done() and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(.01)
+    assert started.is_file(), "the cell must start before its E-stop is tested"
     stopped = True
     try:
         result = await asyncio.wait_for(task, 4)

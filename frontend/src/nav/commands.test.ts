@@ -77,6 +77,16 @@ describe('the index', () => {
     expect(find(commands, 'logs')[0].id).toBe('page:panel:logs');
   });
 
+  it('finds the Galaxy entry in both languages and opens its base-path URL', () => {
+    const galaxy = find(commands, 'galaxy')[0];
+    expect(galaxy.id).toBe('action:galaxy');
+    expect(ids(find(commands, 'galaxia', 'ro'))).toContain('action:galaxy');
+    const assign = vi.fn();
+    vi.stubGlobal('window', { __NERVA_BASE_PATH__: '/nerva', location: { assign } });
+    try { galaxy.run(); } finally { vi.unstubAllGlobals(); }
+    expect(assign).toHaveBeenCalledWith('/nerva/os/');
+  });
+
   it('puts a page hint of Area › Group beside a panel', () => {
     const logs = commands.find((c) => c.id === 'page:panel:logs') as Command;
     expect(hintOf(logs, 'en')).toBe('Observe › Health');

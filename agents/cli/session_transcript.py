@@ -6,62 +6,50 @@ session storage nor resumes a session.
 
 from __future__ import annotations
 
-import json
 import os
+import stat
 import tempfile
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from agents.core.validation import is_valid_session_id as valid_session_id
+from agents.core.session_document import (
+    MAX_TRANSCRIPT_BYTES,
+    encode_document,
+    project_transcript,
+)
+from agents.core.session_document import (
+    MAX_TRANSCRIPT_TURNS as MAX_TRANSCRIPT_TURNS,
+)
+from agents.core.validation import is_valid_session_id
 
-MAX_TRANSCRIPT_TURNS = 100
-MAX_TRANSCRIPT_BYTES = 2 * 1024 * 1024
-
-
-def project_transcript(raw: Any, session_id: str) -> dict:
-    """Validate required known fields and copy only the V64 public document."""
-    invalid = "Invalid retained session transcript received from the hub"
-    if (not valid_session_id(session_id) or not isinstance(raw, dict)
-            or type(raw.get("schema_version")) is not int or raw["schema_version"] != 1
-            or raw.get("session_id") != session_id
-            or raw.get("scope") != "retained_current_history"
-            or raw.get("redacted") is not True
-            or not isinstance(raw.get("turns"), list)
-            or len(raw["turns"]) > MAX_TRANSCRIPT_TURNS
-            or type(raw.get("turn_count")) is not int
-            or raw["turn_count"] != len(raw["turns"])):
-        raise ValueError(invalid)
-    turns = []
-    for turn in raw["turns"]:
-        if (not isinstance(turn, dict) or turn.get("role") not in ("user", "assistant")
-                or not isinstance(turn.get("content"), str)
-                or not isinstance(turn.get("timestamp"), str)
-                or "agent_id" not in turn
-                or not (turn["agent_id"] is None or isinstance(turn["agent_id"], str))):
-            raise ValueError(invalid)
-        if any(isinstance(turn[field], str) and len(turn[field]) > MAX_TRANSCRIPT_BYTES
-               for field in ("content", "timestamp", "agent_id")):
-            raise ValueError(invalid)
-        turns.append({field: turn[field] for field in ("role", "content", "agent_id", "timestamp")})
-    document = {"schema_version": 1, "session_id": session_id,
-                "scope": "retained_current_history", "redacted": True,
-                "turn_count": len(turns), "turns": turns}
-    # Bound the compact UTF-8 projection, never untrusted unknown fields.
-    _encode(document)
-    return document
+valid_session_id = is_valid_session_id
 
 
-def _encode(document: dict) -> bytes:
-    data = json.dumps(document, ensure_ascii=False, allow_nan=False,
-                      separators=(",", ":")).encode("utf-8")
-    if len(data) > MAX_TRANSCRIPT_BYTES:
-        raise ValueError("Invalid retained session transcript received from the hub")
-    return data
+def encode_transcript(raw: Any, session_id: str, *, transfer: bool = False) -> bytes:
+    return encode_document(project_transcript(raw, session_id, transfer=transfer))
 
 
-def encode_transcript(raw: Any, session_id: str) -> bytes:
-    return _encode(project_transcript(raw, session_id))
+def read_transcript_file(path: str) -> str:
+    """Read one stable, regular UTF-8 transfer file within the import bound."""
+    source = Path(path).expanduser().absolute()
+    if any(part.is_symlink() for part in (source, *source.parents)):
+        raise ValueError("Invalid transfer file")
+    descriptor = os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        before = os.fstat(descriptor)
+        if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_TRANSCRIPT_BYTES:
+            raise ValueError("Invalid transfer file")
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            raw = handle.read(MAX_TRANSCRIPT_BYTES + 1)
+        after = os.fstat(descriptor)
+        if (len(raw) > MAX_TRANSCRIPT_BYTES or len(raw) != before.st_size
+                or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+                != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)):
+            raise ValueError("Invalid transfer file")
+        return raw.decode("utf-8")
+    finally:
+        os.close(descriptor)
 
 
 def write_transcript_file(path: str, data: bytes) -> None:

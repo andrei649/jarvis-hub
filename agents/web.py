@@ -897,10 +897,15 @@ async def chat_reference_validation_handler(request: Request, exc: RequestValida
     """Redact reference input before delegating to Workspace or FastAPI validation."""
     # The matched route uses the logical path even under a configured root path.
     path = getattr(request.scope.get("route"), "path", None)
+    if path == "/sessions/import":
+        # Union validation errors can otherwise echo a whole private transcript.
+        return _nocache_json({"detail": "invalid_import"}, status_code=422)
     if path == "/api/kanban/board-note/preview":
         return _nocache_json({"detail": "invalid_board_reference"}, status_code=422)
     if path in {"/chat", "/chat/stream"}:
         body = exc.body if isinstance(exc.body, dict) else {}
+        if "workshop_source" in body:
+            return _nocache_json({"detail": "invalid_workshop_source"}, status_code=422)
         if "board_references" in body:
             return _nocache_json({"detail": "invalid_board_reference"}, status_code=422)
         if "history_reference" in body or any("history_reference" in error.get("loc", ()) for error in exc.errors()):
@@ -1285,6 +1290,14 @@ class HistoryReference(BaseModel):
 from agents.core import chat_cloud_history
 
 
+class WorkshopChatSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    board_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,256}$")
+    card_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,256}$")
+    version: StrictInt = Field(ge=1)
+
+
 class ChatRequest(BaseModel):
     # Unknown fields still fail; explicit sessions are validated and hydrated.
     model_config = ConfigDict(extra="forbid")
@@ -1306,6 +1319,8 @@ class ChatRequest(BaseModel):
     history_reference: HistoryReference | None = None
     board_references: list[BoardReference] | None = Field(default=None, min_length=1, max_length=8)
     allow_board_cloud: StrictBool = False
+    workshop_source: WorkshopChatSource | None = None
+    allow_workshop_cloud: StrictBool = False
     cloud_history: chat_cloud_history.HistoryChoice | None = None
 
     @field_validator("session_id")
@@ -1428,6 +1443,7 @@ class ChatResponse(BaseModel):
     board_sources: list[BoardSource] | None = Field(default=None, exclude_if=lambda value: value is None)
     model_calls: list[ModelCall] | None = Field(default=None, min_length=1, max_length=8,
                                                 exclude_if=lambda value: value is None)
+    reply_usage: dict | None = Field(default=None, exclude_if=lambda value: value is None)
     usage: dict | None = None
     runtime_stops: list[str] = []
     # The turn's reply is prose ("…this action requires approval"), which names
@@ -1654,6 +1670,8 @@ async def _bind_status_scope(collector, orchestrator, session_id: str | None) ->
 async def chat(req: ChatRequest, request: Request):
     _validate_strict_attachment_request(req)
     if not orch:
+        if req.workshop_source:
+            raise HTTPException(status_code=503, detail="workshop_source_unavailable")
         if req.board_references:
             raise HTTPException(status_code=503, detail="board_reference_unavailable")
         return ChatResponse(reply="Jarvis not initialized.")
@@ -1687,7 +1705,7 @@ async def _busy_command_refusal(request: Request, session_id, message) -> str | 
 async def _guard_chat_request(req: ChatRequest, request: Request):
     from agents.core.foreign_history import http_owner_guard
     origin = await http_owner_guard(orch.checkpoints, req.session_id or getattr(orch, "session_id", None), request)
-    if (req.history_reference is not None or req.board_references) and origin.tainted:
+    if (req.history_reference is not None or req.board_references or req.workshop_source) and origin.tainted:
         raise HTTPException(status_code=409, detail="history_destination_untrusted")
     if (_AGENT_SETTINGS.get(req.agent, {}).get("enabled") is False
             or (req.agent != "jarvis" and req.agent not in orch.agents)):
@@ -1697,7 +1715,7 @@ async def _guard_chat_request(req: ChatRequest, request: Request):
 def _pin_sourced_destination(req: ChatRequest, request: Request) -> ChatRequest:
     if req.board_references and not _web_principal(request).admin:
         raise HTTPException(status_code=403, detail="board_reference_owner_required")
-    if (req.history_reference is None and not req.board_references) or req.session_id is not None:
+    if (req.history_reference is None and not req.board_references and not req.workshop_source) or req.session_id is not None:
         return req
     from agents.core.session_continuation import identity
     from agents.core.validation import is_valid_session_id
@@ -1809,6 +1827,17 @@ def _consumed_board_sources(verified, expansion):
 
 
 def _validate_strict_attachment_request(req: ChatRequest):
+    if req.workshop_source:
+        from agents.core.commands import preappend_command_name, side_question_command_name
+        from agents.core.llm.hybrid_router import LOCAL_ONLY_AGENTS
+
+        if (not req.require_full_attachments or len(req.attachments or []) != 1
+                or req.history_reference or req.board_references or req.cloud_history
+                or "@file:" in req.message or "@diff" in req.message
+                or preappend_command_name(req.message) or side_question_command_name(req.message)):
+            raise HTTPException(status_code=422, detail="invalid_workshop_source")
+        if req.agent not in LOCAL_ONLY_AGENTS and not req.allow_workshop_cloud:
+            raise HTTPException(status_code=403, detail="workshop_cloud_disclosure_required")
     if req.require_full_attachments:
         if not req.attachments:
             raise HTTPException(status_code=422, detail="attachments_required")
@@ -1816,7 +1845,25 @@ def _validate_strict_attachment_request(req: ChatRequest):
             raise HTTPException(status_code=422, detail="attachments_require_message")
 
 
-def _attach_editor_attachments(req: ChatRequest, expansion):
+def _verify_workshop_passage(source: WorkshopChatSource, passage: ChatAttachment) -> None:
+    from agents.core.workshop_studio import WorkshopStudioError, get_workshop_store
+
+    try:
+        board = get_workshop_store().get_board(source.board_id)
+    except WorkshopStudioError as exc:
+        raise HTTPException(status_code=409, detail="workshop_source_changed") from exc
+    card = next((item for item in board["cards"] if item["id"] == source.card_id), None)
+    if card and card["versions"]:
+        latest = card["versions"][-1]
+        name = f"Workshop · {card['title'][:160]} · v{source.version}"
+        text = latest["content"].replace("\r\n", "\n").replace("\r", "\n")
+        if (latest["version"] == source.version and passage.name == name
+                and passage.text.strip() and passage.text in text):
+            return
+    raise HTTPException(status_code=409, detail="workshop_source_changed")
+
+
+async def _attach_editor_attachments(req: ChatRequest, expansion):
     if expansion is None or not req.attachments:
         return expansion
     from agents.core import context_refs
@@ -1830,6 +1877,10 @@ def _attach_editor_attachments(req: ChatRequest, expansion):
                 or any(row["truncated"] or row["text"] != item.text
                        for row, item in zip(added, req.attachments, strict=True))):
             raise HTTPException(status_code=413, detail="attachment_limit")
+    if req.workshop_source:
+        await asyncio.to_thread(_verify_workshop_passage, req.workshop_source, req.attachments[0])
+        expansion.workshop_source = req.workshop_source.model_dump()
+        expansion.history_destination = req.session_id
     return expansion
 
 
@@ -1869,7 +1920,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
         # or prefixed to it.
         checkpoint_command = preappend_command_name(req.message) is not None
         expansion = None if checkpoint_command else await asyncio.to_thread(context_refs.expand, req.message)
-        expansion = _attach_editor_attachments(req, expansion)
+        expansion = await _attach_editor_attachments(req, expansion)
         if expansion is not None:
             expansion = _attach_history_source(req, expansion, verified_history)
             expansion = _attach_board_sources(req, expansion, verified_boards)
@@ -1958,6 +2009,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                             board_sources=_consumed_board_sources(verified_boards, expansion),
                             history_source_used=(expansion.history_source is None) if verified_history else None,
                             model_calls=collector.reply_model_calls(orch.session_id),
+                            reply_usage=collector.reply_usage(orch.session_id),
                             pending_approvals=queued_approvals, warming=warming, notices=turn_notices,
                             outcome=_selected_turn_outcome(orch, measured_outcome, usage=collector.snapshot(),
                                                            session_id=orch.session_id), usage=collector.snapshot(),
@@ -2109,7 +2161,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                      _selected_turn_outcome(orch, measured, usage=collector.snapshot(),
                                                             session_id=session), collector.snapshot(),
                                      stops.snapshot(), transition_sink.finish(session),
-                                     collector.reply_model_calls(session))))
+                                     collector.reply_model_calls(session), collector.reply_usage(session))))
 
         try:
             if refused is not None:
@@ -2217,11 +2269,13 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 if not acknowledged.done():
                     acknowledged.set_result(True)
             elif kind == "end":
-                full, actual_session, outcome, usage, stops, transition, model_calls = data
+                full, actual_session, outcome, usage, stops, transition, model_calls, reply_usage = data
                 turn_notices[:] = safe_notices(turn_notices)
                 extra = {"session_transition": transition} if transition is not None else {}
                 if model_calls:
                     extra["model_calls"] = model_calls
+                    if reply_usage is not None:
+                        extra["reply_usage"] = reply_usage
                 if sourced:
                     extra["history_source_used"] = attached.history_source is None
                 if board_sources is not None:
@@ -2282,7 +2336,7 @@ async def chat_stream(req: ChatRequest, request: Request):
     checkpoint_command = preappend_command_name(req.message) is not None   # see /chat
     expansion = (None if checkpoint_command or refused is not None
                  else await asyncio.to_thread(context_refs.expand, req.message))
-    expansion = _attach_editor_attachments(req, expansion)
+    expansion = await _attach_editor_attachments(req, expansion)
     if expansion is not None:
         expansion = _attach_history_source(req, expansion, verified_history)
         expansion = _attach_board_sources(req, expansion, verified_boards)
@@ -2647,6 +2701,12 @@ app.include_router(_channel_config_router)
 
 from agents.core.routers.workshop_studio import router as _workshop_studio_router  # noqa: E402
 app.include_router(_workshop_studio_router)
+from agents.core.routers.workshop_search import router as _workshop_search_router  # noqa: E402
+app.include_router(_workshop_search_router)
+from agents.core.routers.workshop_tasks import router as _workshop_tasks_router  # noqa: E402
+app.include_router(_workshop_tasks_router)
+from agents.core.routers.workshop_handoff import router as _workshop_handoff_router  # noqa: E402
+app.include_router(_workshop_handoff_router)
 
 # Nerva Workspace — the B2B pilot app (docs/business/WORKSPACE_PILOT_SPEC.md). Every
 # /api/workspace route answers 404 workspace_disabled while NERVA_WORKSPACE is off and
@@ -2657,11 +2717,13 @@ from agents.core.routers.workspace_approvals import router as _workspace_approva
 from agents.core.routers.workspace_auth import router as _workspace_auth_router  # noqa: E402
 from agents.core.routers.workspace_chat import router as _workspace_chat_router  # noqa: E402
 from agents.core.routers.workspace_documents import router as _workspace_documents_router  # noqa: E402
+from agents.core.routers.workspace_workshop_publications import router as _workspace_workshop_publications_router  # noqa: E402
 from agents.core.routers.workspace_reports import router as _workspace_reports_router  # noqa: E402
 
 app.include_router(_workspace_auth_router)
 app.include_router(_workspace_admin_router)
 app.include_router(_workspace_documents_router)
+app.include_router(_workspace_workshop_publications_router)
 app.include_router(_workspace_chat_router)
 app.include_router(_workspace_reports_router)
 app.include_router(_workspace_approvals_router)

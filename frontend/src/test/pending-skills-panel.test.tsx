@@ -178,7 +178,8 @@ describe('PendingSkillsPanel — H331 review, discard and bulk decisions', () =>
       history.replaceState(null, '', '/v2/console/pending-skills#proposal=p10');
       render(<PendingSkillsPanel />);
       expect(await screen.findByText(/\+new 10/)).toBeTruthy();
-      expect(screen.getByLabelText('select change to skill-10')).toBeTruthy();
+      expect(screen.getByText(/select the checkbox beside the change/i)).toBeTruthy();
+      expect((screen.getByLabelText('select change to skill-10') as HTMLInputElement).checked).toBe(false);
       expect(screen.queryByText('skill-9')).toBeNull();
       expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/api/skills/proposals?focus=p10'))).toBe(true);
       fireEvent.click(screen.getAllByTitle(/^diff — the whole proposed change/)[1]);

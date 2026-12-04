@@ -41,7 +41,7 @@ def provider(tmp_path, monkeypatch):
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public = private.public_key().public_numbers()
     scenario = SimpleNamespace(calls=[], claims={}, token_fields={}, form=None, pause=None,
-                               wrong_signature=False, catalog_code=200, headers={}, query={})
+                               wrong_signature=False, catalog_code=200, catalog_extra=0, headers={}, query={})
     def token():
         claims = {"iss": "https://auth.openai.com", "aud": [CLIENT], "sub": "owner-one",
                   "exp": int(time.time()) + 3600, "iat": int(time.time()),
@@ -78,7 +78,7 @@ def provider(tmp_path, monkeypatch):
             if scenario.catalog_code != 200:
                 return httpx.Response(scenario.catalog_code, headers={"Location": "https://other.invalid/catalog"},
                                       json={"error": "private remote detail"})
-            data = {"models": [{"slug": "second", "display_name": "Second", "visibility": "list", "extra": 1},
+            data = {"models": [{"slug": "second", "display_name": "Second", "visibility": "list", "extra": "x" * scenario.catalog_extra},
                                {"slug": "hidden", "display_name": "Hidden", "visibility": "hide"},
                                {"slug": "first", "display_name": "First", "visibility": "list"}]}
         else:
@@ -97,6 +97,17 @@ def provider(tmp_path, monkeypatch):
         return result["state"]
     scenario.start = start
     return scenario
+
+
+@pytest.mark.asyncio
+async def test_provider_reply_limits_are_specific_to_the_endpoint(provider):
+    await connect(provider)
+    provider.catalog_extra = 4 * 1024 * 1024
+    with pytest.raises(connection.ConnectionError, match="invalid_provider_response"):
+        await connection.models()
+    provider.token_fields["extra"] = "x" * (512 * 1024)
+    with pytest.raises(connection.ConnectionError, match="invalid_provider_response"):
+        await connect(provider)
 
 
 async def connect(s):
@@ -221,6 +232,7 @@ async def test_malformed_token_type_is_a_public_provider_error(provider):
 
 @pytest.mark.asyncio
 async def test_register_catalog_reauthorize_and_forget(provider):
+    provider.catalog_extra = 850_000
     s = provider
     assert connection.status() == {"connected": False}
     state = s.start()

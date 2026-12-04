@@ -340,7 +340,7 @@ class ReliabilityStore:
             if key is not None:
                 rows = self._conn.execute(
                     "SELECT state FROM deliveries WHERE key=? AND channel=? AND created>=? "
-                    "ORDER BY created DESC", (key, channel, now - IDEMPOTENCY_WINDOW_S)).fetchall()
+                    "ORDER BY created DESC, rowid DESC", (key, channel, now - IDEMPOTENCY_WINDOW_S)).fetchall()
                 states = [r[0] for r in rows if r[0] != STATE_SKIPPED]
                 if any(s in _BLOCKING for s in states):
                     duplicate_of_sent = STATE_SENT in states
@@ -403,7 +403,7 @@ class ReliabilityStore:
         self._conn.execute("DELETE FROM deliveries WHERE updated < ? AND state NOT IN (?, ?)",
                            (now - RETENTION_S, STATE_PENDING, STATE_ATTEMPTING))
         self._conn.execute(
-            "DELETE FROM deliveries WHERE id NOT IN (SELECT id FROM deliveries ORDER BY created DESC "
+            "DELETE FROM deliveries WHERE id NOT IN (SELECT id FROM deliveries ORDER BY created DESC, rowid DESC "
             "LIMIT ?) AND state NOT IN (?, ?) AND NOT "
             "(key IS NOT NULL AND state != ? AND created >= ?)",
             (MAX_ROWS, STATE_PENDING, STATE_ATTEMPTING, STATE_SKIPPED,
@@ -461,7 +461,7 @@ class ReliabilityStore:
             args.extend(states)
         if where:
             query += " WHERE " + " AND ".join(where)
-        query += " ORDER BY created DESC LIMIT ?"
+        query += " ORDER BY created DESC, rowid DESC LIMIT ?"
         args.append(limit)
         with self._lock:
             rows = self._conn.execute(query, args).fetchall()

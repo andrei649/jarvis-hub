@@ -3,23 +3,25 @@
 from __future__ import annotations
 
 import multiprocessing
+from queue import Empty
 
 import pytest
 
 from agents.core.autonomy.queue import TaskQueue, TaskStatus
-from tests.test_h084_update_kernel import _request, _rig
 
 
 def _race_insert(db_path, ready, start, outcome):
     """Each spawned interpreter opens its own SQLite connection."""
-    from agents.core.autonomy.queue import TaskQueue
-
-    queue = TaskQueue(db_path).initialize()
-    ready.put(True)
-    if not start.wait(10):
-        outcome.put("timeout")
+    try:
+        queue = TaskQueue(db_path).initialize()
+    except Exception as exc:
+        ready.put(f"{type(exc).__name__}: {exc}")
         return
     try:
+        ready.put(True)
+        if not start.wait(90):
+            outcome.put("parent did not release the workers")
+            return
         queue.enqueue("owner", "hub.update", "Update", {"target": "different-plan"})
         outcome.put("inserted")
     except Exception as exc:
@@ -36,10 +38,18 @@ def test_two_spawned_processes_share_one_sqlite_singleton(tmp_path):
     ready, start, outcome = mp.Queue(), mp.Event(), mp.Queue()
     processes = [mp.Process(target=_race_insert, args=(path, ready, start, outcome))
                  for _ in range(2)]
-    for process in processes:
-        process.start()
+    started = []
     try:
-        assert ready.get(timeout=15) and ready.get(timeout=15)
+        for process in processes:
+            process.start()
+            started.append(process)
+        try:
+            for _ in started:
+                signal = ready.get(timeout=60)
+                assert signal is True, signal
+        except Empty as exc:
+            codes = [p.exitcode for p in started]
+            raise AssertionError(f"child startup timed out with exit codes {codes}") from exc
         start.set()
         results = sorted((outcome.get(timeout=15), outcome.get(timeout=15)))
         assert results == ["HubUpdateActive", "inserted"]
@@ -53,10 +63,12 @@ def test_two_spawned_processes_share_one_sqlite_singleton(tmp_path):
             check.close()
     finally:
         start.set()
-        for process in processes:
+        for process in started:
             if process.is_alive():
                 process.terminate()
             process.join(5)
+        ready.close()
+        outcome.close()
 
 
 @pytest.mark.parametrize("status", [
@@ -110,6 +122,8 @@ def test_terminal_status_allows_a_new_distinct_update_card(tmp_path, status):
 
 
 def test_signed_enforce_rejection_has_no_second_task_or_mediation_event(tmp_path, monkeypatch):
+    from tests.test_h084_update_kernel import _request, _rig
+
     rig = _rig(tmp_path, monkeypatch)
     try:
         first = _request(rig)["pending"]

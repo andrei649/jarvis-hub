@@ -519,3 +519,115 @@ describe('SubAgentsPanel — live parallel register', () => {
     }
   });
 });
+
+describe('SubAgentsPanel — retained child jobs', () => {
+  const emptyLive = { spawns: [], stats: { total: 0, active: 0, cap: 2, max_depth: 2 } };
+  const jobs = { items: [
+    { delegation_id: 'old-1', agent: 'reader', goal: 'check local report', status: 'done', created_at: 1700000000 },
+    { delegation_id: 'old-2', agent: 'writer', goal: 'prepare local note', status: 'lost', created_at: 1700000001 },
+  ] };
+
+  it('loads retained jobs only on demand after a restart and reads by stable delegation ID', async () => {
+    const calls = [];
+    global.fetch = vi.fn().mockImplementation((url, init = {}) => {
+      const path = String(url);
+      calls.push({ path, method: init.method || 'GET' });
+      if (path === '/api/subagents') return ok(emptyLive);
+      if (path === '/api/subagents/history') return ok(jobs);
+      if (path.includes('/old-2/transcript')) return ok({ events: [{ seq: 1, kind: 'start' }], next: 1, status: 'lost' });
+      if (path === '/api/subagents/old-2/result') return ok({ delegation_id: 'old-2', status: 'lost', result: { error: 'lost' } });
+      throw new Error(`unexpected request: ${path}`);
+    });
+    render(<SubAgentsPanel />);
+    await waitFor(() => expect(screen.getByText('0/2 active')).toBeTruthy());
+    expect(calls.some((c) => c.path === '/api/subagents/history')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'show retained jobs' }));
+    await waitFor(() => expect(screen.getByText('old-2')).toBeTruthy());
+    expect(screen.getByText('retained child jobs · latest 50')).toBeTruthy();
+    expect(screen.getByText('old-1')).toBeTruthy();
+    expect(screen.getByText('0/2 active')).toBeTruthy();
+    expect(screen.getByText(/check what it did before retrying/i)).toBeTruthy();
+    const row = screen.getByText('old-2').closest('.n-row');
+    fireEvent.click(within(row).getByRole('button', { name: 'transcript' }));
+    await waitFor(() => expect(screen.getByText('start')).toBeTruthy());
+    fireEvent.click(within(row).getByRole('button', { name: 'result' }));
+    await waitFor(() => expect(screen.getByText(/"error": "lost"/)).toBeTruthy());
+    expect(within(row).getByText(/created \d/)).toBeTruthy();
+    expect(calls).toContainEqual({ path: '/api/subagents/old-2/result', method: 'GET' });
+    expect(calls.some((c) => c.path === '/api/subagents/completions/claim')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'hide retained jobs' }));
+    expect(screen.queryByText('old-2')).toBeNull();
+    expect(screen.queryByText(/"error": "lost"/)).toBeNull();
+    expect(screen.getByText('0/2 active')).toBeTruthy();
+  });
+
+  it('shows loading, empty and refusal states for the on-demand read', async () => {
+    let finish;
+    global.fetch = vi.fn().mockImplementation((url) => String(url) === '/api/subagents/history'
+      ? new Promise((resolve) => { finish = resolve; }) : ok(emptyLive));
+    const first = render(<SubAgentsPanel />);
+    await waitFor(() => expect(screen.getByText('0/2 active')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'show retained jobs' }));
+    expect(screen.getByText('loading retained jobs…')).toBeTruthy();
+    finish({ ok: true, status: 200, json: async () => ({ items: [] }) });
+    await waitFor(() => expect(screen.getByText('no retained jobs')).toBeTruthy());
+    first.unmount();
+
+    global.fetch = vi.fn().mockImplementation((url) => String(url) === '/api/subagents/history'
+      ? Promise.resolve({ ok: false, status: 403, json: async () => ({ reason: 'admin_required' }) }) : ok(emptyLive));
+    render(<SubAgentsPanel />);
+    await waitFor(() => expect(screen.getByText('0/2 active')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'show retained jobs' }));
+    await waitFor(() => expect(screen.getByText(/refused · admin_required/)).toBeTruthy());
+    expect(screen.queryByText('no retained jobs')).toBeNull();
+  });
+
+  it('does not show an earlier child’s late details under a newly selected child', async () => {
+    let finishOld;
+    global.fetch = vi.fn().mockImplementation((url) => {
+      const path = String(url);
+      if (path === '/api/subagents') return ok(emptyLive);
+      if (path === '/api/subagents/history') return ok(jobs);
+      if (path.includes('/old-1/transcript')) return new Promise((resolve) => { finishOld = resolve; });
+      if (path.includes('/old-2/transcript')) return ok({ events: [{ seq: 1, kind: 'final', detail: 'second child only' }], next: 1, status: 'lost' });
+      throw new Error(`unexpected request: ${path}`);
+    });
+    render(<SubAgentsPanel />);
+    await waitFor(() => expect(screen.getByText('0/2 active')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'show retained jobs' }));
+    await waitFor(() => expect(screen.getByText('old-1')).toBeTruthy());
+    fireEvent.click(within(screen.getByText('old-1').closest('.n-row')).getByRole('button', { name: 'transcript' }));
+    fireEvent.click(within(screen.getByText('old-2').closest('.n-row')).getByRole('button', { name: 'transcript' }));
+    await waitFor(() => expect(screen.getByText(/second child only/)).toBeTruthy());
+    finishOld({ ok: true, status: 200, json: async () => ({ events: [{ seq: 1, kind: 'final', detail: 'first child only' }], next: 1 }) });
+    await act(async () => {});
+    expect(screen.queryByText(/first child only/)).toBeNull();
+    expect(screen.getByText(/second child only/)).toBeTruthy();
+  });
+
+  it('clears retained details if refreshing the admin history is refused', async () => {
+    let refusedRefresh = false;
+    global.fetch = vi.fn().mockImplementation((url) => {
+      const path = String(url);
+      if (path === '/api/subagents') return ok(emptyLive);
+      if (path === '/api/subagents/history') return refusedRefresh
+        ? Promise.resolve({ ok: false, status: 403, json: async () => ({ reason: 'admin_required' }) })
+        : ok(jobs);
+      if (path === '/api/subagents/old-2/result') return ok({ result: 'private result text' });
+      throw new Error(`unexpected request: ${path}`);
+    });
+    render(<SubAgentsPanel />);
+    await waitFor(() => expect(screen.getByText('0/2 active')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'show retained jobs' }));
+    await waitFor(() => expect(screen.getByText('old-2')).toBeTruthy());
+    fireEvent.click(within(screen.getByText('old-2').closest('.n-row')).getByRole('button', { name: 'result' }));
+    await waitFor(() => expect(screen.getByText('private result text')).toBeTruthy());
+    refusedRefresh = true;
+    fireEvent.click(screen.getByRole('button', { name: 'refresh retained jobs' }));
+    expect(screen.getByText('loading retained jobs…')).toBeTruthy();
+    expect(screen.queryByText('old-2')).toBeNull();
+    await waitFor(() => expect(screen.getByText(/refused · admin_required/)).toBeTruthy());
+    expect(screen.queryByText('private result text')).toBeNull();
+    expect(screen.queryByText('old-2')).toBeNull();
+  });
+});

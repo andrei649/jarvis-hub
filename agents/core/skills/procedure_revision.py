@@ -70,7 +70,11 @@ def read(loader, skill, agent: str) -> dict | None:
             if step is None or int(step.group(1)) != index:
                 return None
             parsed.append(step.group(2))
-        return {"skill": skill.name, "steps": parsed, "base_hash": manifest_hash(current),
+        # Keep the exported description bound to these approved bytes, even if the
+        # catalog is stale. A nonstandard heading can still be edited in place.
+        descriptions = re.findall(r"^> ([^\r\n]*)\r?$", prefix, re.MULTILINE)
+        return {"skill": skill.name, "description": descriptions[0] if len(descriptions) == 1 else "",
+                "steps": parsed, "base_hash": manifest_hash(current),
                 "prefix": prefix, "newline": "\r\n" if prefix.endswith("\r\n") else "\n",
                 "current": current}
     except (OSError, UnicodeError, ValueError, TypeError, AttributeError):
