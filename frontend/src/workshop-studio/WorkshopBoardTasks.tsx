@@ -55,6 +55,9 @@ export function WorkshopBoardTasks({ boardId, cards, lang, onApplied }: {
     void refresh();
   }, [boardId]);
   useEffect(() => {
+    setCardId((current) => cards.some((card) => card.id === current) ? current : cards[0]?.id || '');
+  }, [cards]);
+  useEffect(() => {
     if (!tasks.some((task) => ['planned', 'active'].includes(task.status))) return;
     const timer = window.setInterval(() => { void refresh(); }, 2000);
     return () => window.clearInterval(timer);

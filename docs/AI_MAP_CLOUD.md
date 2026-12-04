@@ -1404,7 +1404,7 @@
 - personality_presets.py (297L) by:2 sym:Preset:74,presets_dir:82 caps:MAX_PRESET_CHARS=4000,_MAX_KEY_CHARS=128 tst:test_personality_presets — H592 — named personality presets and a per-co
 - store.py (49L) by:1 sym:KeyedStore:16 — store.py — durable cognition state base (H21.
 - turn_context.py (52L) by:2 sym:TurnContext:21 — turn_context.py — per-request transient cogni
-### Domain: core (244 modules, 99,062 LOC)
+### Domain: core (244 modules, 99,083 LOC)
 - __init__.py (10L) by:205 tst:test_a2a_outbound+560
 - a2a.py (673L) by:4 sym:A2ARefused:84,context_of:94 env:NERVA_A2A_ENABLED caps:DEFAULT_OUTBOUND_TIMEOUT=60,MAX_OUTBOUND_TIMEOUT=90 tst:test_a2a_hf16_2+7 — a2a.py — H16.2 Agent-to-Agent (A2A) endpoint
 - a2a_outbound.py (518L) by:1 sym:A2AOutbound:134,outbound_enabled:478 caps:MAX_TEXT_CHARS=20000 tst:test_a2a_outbound+1 — a2a_outbound.py — G14 / H562: call the owner'
@@ -1644,7 +1644,7 @@
 - workshop_edit.py (79L) by:1 sym:InvalidEdit:39,propose:43 tst:test_jarvis_os_workshop_edit — Small, validated parameter edits for the loca
 - workshop_handoff.py (321L) by:3 sym:make_package:134,inspect_package:157 caps:MAX_PACKAGE_BYTES=2000000 tst:test_workshop_handoff+2 — Bounded, owner-operated portable copies of Wo
 - workshop_preview.py (175L) by:1 sym:valid_preview:122,parse_preview:127 tst:test_workshop_preview+1 — Validate the inert JSON contract rendered by
-- workshop_studio.py (1108L) by:7 sym:compute_structured_diff:106,WorkshopStudioError:174 caps:MAX_CONTENT_CHARS=64000,MAX_CONTEXT_EXCERPT_CHARS=8000 tst:test_chat_http+6 — workshop_studio.py — Nerva Visual Workshop ("
+- workshop_studio.py (1129L) by:7 sym:compute_structured_diff:106,WorkshopStudioError:174 caps:MAX_CONTENT_CHARS=64000,MAX_CONTEXT_EXCERPT_CHARS=8000 tst:test_chat_http+6 — workshop_studio.py — Nerva Visual Workshop ("
 - worktree_commands.py (309L) by:2 sym:worktree_command:108,opportunistic_reclaim:201 tst:test_g18_worktrees_delegation — ``/worktree`` and ``/delegations`` — the owne
 - worktrees.py (822L) by:9 sym:WorktreeRefused:81,run_git:163 tst:test_g11_acp+4 — worktrees.py — G18: one shared, hardened git-
 - writeback.py (693L) by:3 sym:live_rail_enabled:84,WriteAction:119 tst:test_action_auth_matrix+6 — writeback.py — H10.30 Governed write-back int
@@ -2405,7 +2405,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (431 files, 94,619 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (431 files, 94,622 LOC)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
 - frontend/src/api/actions.ts (237L) apis:/api/agents,/api/channels/inbox,/api/ops/estop+8
@@ -2715,7 +2715,7 @@
 - frontend/src/workshop-studio/types.ts (131L)
 - frontend/src/workshop-studio/VersionDiffView.tsx (246L)
 - frontend/src/workshop-studio/worksheet.ts (128L)
-- frontend/src/workshop-studio/WorkshopBoardTasks.tsx (115L)
+- frontend/src/workshop-studio/WorkshopBoardTasks.tsx (118L)
 - frontend/src/workshop-studio/WorkshopCalculator.tsx (106L)
 - frontend/src/workshop-studio/WorkshopHandoff.tsx (138L) apis:/api/workshop/handoff/inspect
 - frontend/src/workshop-studio/WorkshopPublication.tsx (155L) apis:/api/workspace/session,/api/workspace/workshop-publications,/api/workspace/workshop-publications/recipients

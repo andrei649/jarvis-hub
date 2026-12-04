@@ -700,6 +700,26 @@ class WorkshopStudioStore:
                 if not isinstance(parsed, list) or index >= len(parsed) or len(spans) != len(parsed) or not isinstance(parsed[index], dict):
                     raise WorkshopStudioError("invalid_selection", 400)
                 left, right = spans[index]
+            elif (trimmed_lines := content.strip().split("\n")) and (
+                trimmed_lines[0].startswith("|")
+                or (len(trimmed_lines) > 1 and re.match(r"\s*\|?\s*:?-+:?\s*\|", trimmed_lines[1]))
+            ):
+                rows = []
+                cursor = 0
+                markdown_lines = content.split("\n")
+                for number, line in enumerate(markdown_lines):
+                    value = line.strip()
+                    end = cursor + len(line) + (1 if number < len(markdown_lines) - 1 else 0)
+                    if value and not re.fullmatch(r"\|?[\s:-]+\|[\s|:-]*", value):
+                        cells = [cell.strip() for cell in value.removeprefix("|").removesuffix("|").split("|")]
+                        rows.append((cells, cursor, end))
+                    cursor = end
+                if (len(rows) < index + 2 or any(not cell for cell in rows[0][0])
+                        or len(set(rows[0][0])) != len(rows[0][0])
+                        or len(rows[0][0]) * (len(rows) - 1) > 16000
+                        or any(len(row[0]) != len(rows[0][0]) for row in rows[1:])):
+                    raise WorkshopStudioError("invalid_selection", 400)
+                left, right = rows[index + 1][1:]
             else:
                 try:
                     reader = csv.reader(io.StringIO(content, newline=""), strict=True)
@@ -885,8 +905,9 @@ class WorkshopStudioStore:
                         raise ValueError()
                 except ValueError:
                     raise WorkshopStudioError("invalid_data_output", 502) from None
+            line_end = "\r\n" if base[left:right].endswith("\r\n") else "\n"
             if base[left:right].endswith("\n") and replacement and not replacement.endswith("\n"):
-                replacement += "\n"
+                replacement += line_end
             proposed = base[:left] + replacement + base[right:]
         else:
             proposed = reply

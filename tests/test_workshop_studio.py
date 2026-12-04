@@ -310,6 +310,37 @@ def test_proposal_selects_json_row_and_diagram_node(tmp_path):
     assert " A[Start] --> B[End]" in store.apply_proposal(board["id"], diagram["id"], proposal["id"], ["h1"])["card"]["versions"][-1]["content"]
 
 
+@pytest.mark.parametrize("content, selected, replacement, expected", [
+    ("| Name | Total |\n| --- | ---: |\n| A | 1 |\n| B | 2 |\n",
+     "| B | 2 |\n", "| B | 3 |", "| Name | Total |\n| --- | ---: |\n| A | 1 |\n| B | 3 |\n"),
+    ("Name | Total\r\n--- | ---:\r\nA | 1\r\n\r\nB | 2\r\n",
+     "B | 2\r\n", "B | 3", "Name | Total\r\n--- | ---:\r\nA | 1\r\n\r\nB | 3\r\n"),
+    ("| Name | Total |\n| A | 1 |\n| B | 2 |",
+     "| B | 2 |", "| B | 3 |", "| Name | Total |\n| A | 1 |\n| B | 3 |"),
+    ("| Name | Total |\n| --- | ---: |\n| A | 1\u2028note |\n| B | 2 |\n",
+     "| B | 2 |\n", "| B | 3 |", "| Name | Total |\n| --- | ---: |\n| A | 1\u2028note |\n| B | 3 |\n"),
+])
+def test_proposal_selects_displayed_markdown_data_row(tmp_path, content, selected, replacement, expected):
+    store = WorkshopStudioStore(tmp_path / "boards.json")
+    board = store.create_board(title="Review")
+    card = store.add_card(board["id"], title="Data", kind="data", content=content)
+    selection = {"kind": "data_row", "index": 1}
+    compiled = store.compile_refinement_prompt(board["id"], instruction="Correct", card_id=card["id"], selection=selection)
+    assert f"--- SELECTED CONTENT ---\n{selected}" in compiled["prompt"]
+    proposal = store.create_proposal(board["id"], card["id"], compiled, replacement)
+    assert store.apply_proposal(board["id"], card["id"], proposal["id"], ["h1"])["card"]["versions"][-1]["content"] == expected
+
+
+@pytest.mark.parametrize("content", [
+    "| Name | Total |\n| --- | ---: |\n| A | 1 |\n| B | 2 | 3 |\n",
+    "| Name | Name |\n| --- | --- |\n| A | 1 |\n| B | 2 |\n",
+    "| Name | Total |\n| --- | ---: |\n| A | 1 |\n",
+])
+def test_markdown_data_row_selection_fails_closed_on_ambiguous_or_missing_row(content):
+    with pytest.raises(WorkshopStudioError, match="invalid_selection"):
+        WorkshopStudioStore._selection_span(content, "data", {"kind": "data_row", "index": 1})
+
+
 def test_proposal_http_previews_before_apply_and_rejects_stale_source(monkeypatch, tmp_path):
     import agents.web as web
     from agents.core.routers import workshop_studio as route
