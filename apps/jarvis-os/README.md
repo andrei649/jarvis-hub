@@ -4,6 +4,28 @@ From Nerva Home, choose **Open Galaxy**. You can also press **Ctrl+K**, search f
 
 Search by title, folder, category or a phrase in the note. Matches show their paths so you can distinguish notes with the same title. Use **↑** and **↓** to choose, then **Enter** to read the note. **Esc** in the inspector returns to search. You can also click a result. The selection follows the file path when the index changes. Identical copies have separate paths in the graph. They contribute at most one match to AI retrieval.
 
+## Local Obsidian Galaxy
+
+On a fresh Nerva hub installation, open Galaxy from Home and select **Obsidian · Connect local Galaxy**.
+The same connection is available under **Settings → Second Brain Vaults** or directly at
+`/os/?view=local`. Paste the absolute path of a local folder containing `.obsidian` and
+confirm inclusion of private notes and archives. The map becomes the default at `/os/`.
+Choose **Conectare Obsidian** to switch folders or disconnect. Disconnecting leaves notes intact.
+
+Each dot represents a Markdown file. Select a note to inspect incoming and outgoing links
+or open it in Obsidian. The layout groups notes by folder. Lines represent resolved links
+between files. Unresolved or ambiguous links never create placeholder nodes. Hidden folders,
+including Obsidian internals, are omitted. Files above 8 MiB and unreadable notes
+can appear by name without outgoing links. The map reports these separately.
+
+The direct local owner view checks for changes every ten seconds while visible and on return.
+It keeps parsed links in memory and saves the folder choice outside the checkout, under
+the local application configuration for this installation and profile. Connect each new
+installation separately. No vault or personal configuration is distributed with the app.
+The assistant view at `/os/?view=assistant` continues to use its own filtered index.
+Connecting the local map does not grant chat, Workshop, or cloud models additional note access.
+This viewer is desktop-only while mobile development is frozen.
+
 ## Quick Start
 
 This app lives in the `jarvis-hub` repository at `apps/jarvis-os/` and runs two ways.

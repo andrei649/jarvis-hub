@@ -22,6 +22,7 @@ export function hubPageUrl(path) {
 
 // Hub routes are written out in full: the hub's route-coverage gate looks for each one.
 const HUB_ROUTES = {
+  "/local-map": "/api/os/local-map",
   "/status": "/api/os/status",
   "/brain": "/api/os/brain",
   "/brain/note": "/api/os/brain/note",
@@ -175,6 +176,8 @@ export async function tts(text) {
 export function applyBackendMode() {
   if (!HUB) return;
   document.body.dataset.backend = "hub";
+  document.getElementById("local-map-link").hidden = false;
+  document.getElementById("local-map-settings").hidden = false;
   const hubChat = document.getElementById("hub-chat-link");
   hubChat.href = HUB_ROOT + "/v2/chat";
   hubChat.hidden = false;

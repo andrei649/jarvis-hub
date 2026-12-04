@@ -53,6 +53,9 @@ class Entry:
     #: Number of names this file has. More than one means a hard link exists.
     links: int = 1
     mtime_ns: int = 0
+    #: Optional directory-listing identity and change time; zero when not requested/available.
+    file_id: int = 0
+    change_ns: int = 0
 
 
 def check_name(name: str) -> str:
@@ -335,8 +338,8 @@ class _WindowsApi:
             raise self._last_error("final path")
         return os.listdir(buffer.value)
 
-    def list_entries(self, handle: int) -> list[tuple[str, Entry]]:
-        """Directory metadata from a pinned handle; used only when hard links are allowed."""
+    def list_entries(self, handle: int, *, with_identity: bool = False) -> list[tuple[str, Entry | None]]:
+        """Directory metadata from a pinned handle, optionally including identity/change time."""
         class DirectoryInfo(self.c.Structure):
             _fields_ = [("NextEntryOffset", self.w.DWORD), ("FileIndex", self.w.DWORD)]
             _fields_ += [(name, self.c.c_int64) for name in
@@ -361,7 +364,10 @@ class _WindowsApi:
                                          info.FileNameLength // self.c.sizeof(self.w.WCHAR))
                 if not info.FileAttributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
                     found.append((name, Entry(bool(info.FileAttributes & 0x10), int(info.EndOfFile),
-                                              mtime_ns=int(info.LastWriteTime) * 100 - 11_644_473_600_000_000_000)))
+                                              mtime_ns=int(info.LastWriteTime) * 100 - 11_644_473_600_000_000_000,
+                                              file_id=int(info.FileId) if with_identity else 0,
+                                              change_ns=(int(info.ChangeTime) * 100 - 11_644_473_600_000_000_000)
+                                              if with_identity and info.ChangeTime else 0)))
                 else:
                     found.append((name, None))
                 if not info.NextEntryOffset:

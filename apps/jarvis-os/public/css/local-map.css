@@ -1,0 +1,72 @@
+* { box-sizing: border-box }
+:root { color-scheme: dark; font: 15px/1.45 "Segoe UI", system-ui, sans-serif; color: #edf4ff; background: #060b17; --mint: #83e3cd; --muted: #adbed4; --line: #29394f; --glass: #0b1424f5 }
+[hidden] { display: none !important }
+body { margin: 0; height: 100dvh; display: flex; flex-direction: column }
+button, input, a { font: inherit; color: inherit }
+button, .primary, input { border-radius: 9px; border: 1px solid #35475e; background: #142136; padding: 8px 13px }
+button, a, summary { cursor: pointer }
+button:hover, .item:hover, button[aria-pressed=true] { background: #213449; border-color: #689baf }
+:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px }
+button:disabled { opacity: .55; cursor: wait }
+a { color: var(--mint); text-decoration: none }
+a:hover { text-decoration: underline }
+header, .row, .actions, .tools { display: flex; align-items: center; gap: 10px }
+header { padding: 13px 22px; border-bottom: 1px solid var(--line); background: #0a1120; gap: 20px }
+.home { font-weight: 650; white-space: nowrap }
+h1, h2 { margin: 0; line-height: 1.24; letter-spacing: -.025em }
+h1 { padding-left: 20px; border-left: 1px solid var(--line); font-size: 20px }
+h2 { font-size: 24px; margin: 7px 0 10px; overflow-wrap: anywhere }
+.badge { font-size: 12px; color: var(--mint); background: #11312f; border: 1px solid #235047; border-radius: 20px; padding: 3px 10px }
+#settings, #cancel { margin-left: auto }
+main { position: relative; flex: 1; min-height: 0; overflow: hidden }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none }
+.panel, dialog { border: 1px solid var(--line); border-radius: 18px; background: var(--glass); padding: 20px; box-shadow: 0 16px 48px #0004; color: inherit }
+.panel { position: absolute; top: 20px; max-height: calc(100% - 112px); display: flex; flex-direction: column; overflow: auto; width: min(306px, 32vw) }
+#library { left: 20px }
+#inspector { right: 20px; width: min(330px, 32vw) }
+.eyebrow { color: var(--mint); font-size: 11px; font-weight: 700; letter-spacing: .13em }
+.stats, p, summary, #hint, small { color: var(--muted); font-size: 13px }
+.stats strong { color: #fff; font-size: 16px; font-variant-numeric: tabular-nums }
+.stats span { margin: 0 4px }
+#state { margin: 5px 0 15px; font-size: 12px }
+#state[data-error=true], #problem { color: #ffb5a8 }
+#explore { display: flex; flex-direction: column; min-height: 155px }
+.edge-choice { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 13px; color: var(--muted); accent-color: var(--mint) }
+input:not([type=checkbox]) { display: block; width: 100%; background: #060f1e; margin: 4px 0 10px; padding: 11px; font-size: 14px }
+input::placeholder { color: #9aaec4 }
+.row { justify-content: space-between; min-height: 35px }
+.text, .close { background: none; border: 0; color: var(--mint); padding: 4px 6px; font-size: 13px }
+.close { position: absolute; right: 12px; top: 7px; font-size: 22px }
+.scroll { overflow: auto; min-height: 72px; scrollbar-width: thin; padding-right: 3px }
+.item { display: flex; width: 100%; align-items: center; gap: 10px; text-align: left; padding: 7px 5px; border: 0; background: none; font-size: 14px }
+.item span { min-width: 0; overflow-wrap: anywhere }
+.item i { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0 }
+.item small { margin-left: auto; font-variant-numeric: tabular-nums }
+.item em { display: block; color: var(--muted); font-size: 11px; font-style: normal }
+details, .assistant { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px }
+.assistant { font-size: 13px }
+#path { overflow-wrap: anywhere; margin: 0 0 15px }
+.primary { display: inline-block; font-weight: 650; color: #06241e; background: var(--mint); border-color: var(--mint); text-align: center }
+.primary:hover { background: #aff7e6 }
+#neighbors .eyebrow { margin-top: 20px }
+.tools { position: absolute; bottom: 37px; left: 50%; transform: translateX(-50%); white-space: nowrap; padding: 5px; background: var(--glass); border: 1px solid var(--line); border-radius: 14px }
+.tools button { font-size: 13px }
+#hint { position: absolute; bottom: 10px; width: 100%; text-align: center; pointer-events: none; text-shadow: 0 1px 4px #000 }
+dialog { width: min(490px, 94vw); padding: 26px }
+dialog::backdrop { background: #020610b8; backdrop-filter: blur(5px) }
+dialog p { font-size: 14px }
+.consent { display: flex; align-items: flex-start; gap: 9px; margin-top: 16px }
+.consent input { accent-color: var(--mint); width: 18px; height: 18px; flex-shrink: 0 }
+.actions { margin-top: 20px; flex-wrap: wrap }
+#disconnect { color: #ffbdaf }
+@media (max-width: 780px) {
+  header { padding: 10px; gap: 10px }
+  h1 { font-size: 16px; padding-left: 9px }
+  .badge, #hint { display: none }
+  #settings { font-size: 12px; padding: 7px }
+  .panel, #inspector { top: 10px; width: min(320px, calc(100% - 20px)); max-height: calc(100% - 85px); padding: 16px }
+  #library { left: 10px }
+  #inspector { right: 10px; z-index: 1 }
+  .tools { bottom: 12px; gap: 2px; max-width: 98%; overflow: auto }
+  .tools button { padding: 8px; font-size: 12px }
+}

@@ -5,7 +5,7 @@
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue?logo=python&logoColor=white)
 ![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)
 <!-- project-status:badges:start -->
-![Backend tests](https://img.shields.io/badge/backend_tests-37694-brightgreen?logo=pytest)
+![Backend tests](https://img.shields.io/badge/backend_tests-37708-brightgreen?logo=pytest)
 ![Version](https://img.shields.io/badge/version-1.0.0-orange)
 <!-- project-status:badges:end -->
 
@@ -92,7 +92,7 @@ support: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md); tester-level answers:
 ## Run
 
 <!-- project-status:run:start -->
-Generated test matrix: backend **37,694** · frontend **5,195** · mobile **534**. Route surface: **976**.
+Generated test matrix: backend **37,708** · frontend **5,195** · mobile **534**. Route surface: **978**.
 <!-- project-status:run:end -->
 
 **One step per OS.** Every path ends the same way: a `.venv` with the **hash-pinned**
@@ -361,6 +361,13 @@ Choose **Home → Open Galaxy** or press **Ctrl+K** and search for **Galaxy**.
 Explore the connected vault, open a note or edit a 3D scene. See the
 [Galaxy guide](apps/jarvis-os/README.md) for persistent vault settings.
 
+**Connect your own Obsidian vault.** On the computer running Nerva, select
+**Obsidian · Connect local Galaxy** and paste the folder containing `.obsidian`.
+Confirm that private and archived notes may appear in the local map. Galaxy
+remembers the folder for this profile and refreshes links while the page is open.
+Each new profile starts disconnected. Connecting the map leaves AI access unchanged.
+Use **Conectare Obsidian** to change or disconnect the folder.
+
 - **Inside the hub — http://127.0.0.1:8080/os/.** The hub serves the interface next to the V2
   cockpit. Chat goes through the hub's orchestrator. You can attach matching note excerpts
   to a message. The graph refreshes when the local index changes. If the vault disconnects,
@@ -451,7 +458,7 @@ Details: [`apps/jarvis-os/README.md`](apps/jarvis-os/README.md).
 ## Status
 
 <!-- project-status:readme-status:start -->
-Generated status: **v1.0.0** · backend **37,694** · frontend **5,195** · mobile **534** · **976** routes · **16** active agents · open release gates: **A1, A3, A4, A6** · backlog: **308 done · 6 open or blocked of 314 horizon rows** (proof status: [`docs/OWNER_TASKS.md`](docs/OWNER_TASKS.md) → Production-verification checklist) · source commit `dec0537bf851`. Full data: [`project-status.json`](project-status.json).
+Generated status: **v1.0.0** · backend **37,708** · frontend **5,195** · mobile **534** · **978** routes · **16** active agents · open release gates: **A1, A3, A4, A6** · backlog: **308 done · 6 open or blocked of 314 horizon rows** (proof status: [`docs/OWNER_TASKS.md`](docs/OWNER_TASKS.md) → Production-verification checklist) · source commit `79f8a5f31683`. Full data: [`project-status.json`](project-status.json).
 <!-- project-status:readme-status:end -->
 
 The generated totals above count tests and historical horizon rows. For the December candidate, use the [Workshop roadmap](docs/WORKSHOP_ROADMAP.md) to see what passed locally and what remains open. The [finish-line report](docs/FINISH_LINE_STATUS.md) records release checks and the [owner tasks](docs/OWNER_TASKS.md) describe the live walkthroughs.
