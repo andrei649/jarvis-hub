@@ -311,8 +311,8 @@ def test_proposal_selects_json_row_and_diagram_node(tmp_path):
 
 
 @pytest.mark.parametrize("content, selected, replacement, expected", [
-    ("| Name | Total |\n| --- | ---: |\n| A | 1 |\n| B | 2 |\n",
-     "| B | 2 |\n", "| B | 3 |", "| Name | Total |\n| --- | ---: |\n| A | 1 |\n| B | 3 |\n"),
+    ("| Name | Total |\n| --- | ---: |\n| A | 1 |\n| East, US | 2 |\n",
+     "| East, US | 2 |\n", "| East, US | 3 |", "| Name | Total |\n| --- | ---: |\n| A | 1 |\n| East, US | 3 |\n"),
     ("Name | Total\r\n--- | ---:\r\nA | 1\r\n\r\nB | 2\r\n",
      "B | 2\r\n", "B | 3", "Name | Total\r\n--- | ---:\r\nA | 1\r\n\r\nB | 3\r\n"),
     ("| Name | Total |\n| A | 1 |\n| B | 2 |",
@@ -321,13 +321,17 @@ def test_proposal_selects_json_row_and_diagram_node(tmp_path):
      "| B | 2 |\n", "| B | 3 |", "| Name | Total |\n| --- | ---: |\n| A | 1\u2028note |\n| B | 3 |\n"),
 ])
 def test_proposal_selects_displayed_markdown_data_row(tmp_path, content, selected, replacement, expected):
+    from agents.core.routers.workshop_studio import _validate_generated_content
+
     store = WorkshopStudioStore(tmp_path / "boards.json")
     board = store.create_board(title="Review")
     card = store.add_card(board["id"], title="Data", kind="data", content=content)
     selection = {"kind": "data_row", "index": 1}
     compiled = store.compile_refinement_prompt(board["id"], instruction="Correct", card_id=card["id"], selection=selection)
     assert f"--- SELECTED CONTENT ---\n{selected}" in compiled["prompt"]
-    proposal = store.create_proposal(board["id"], card["id"], compiled, replacement)
+    with pytest.raises(WorkshopStudioError, match="invalid_data_output"):
+        store.create_proposal(board["id"], card["id"], compiled, "| wrong width |", _validate_generated_content)
+    proposal = store.create_proposal(board["id"], card["id"], compiled, replacement, _validate_generated_content)
     assert store.apply_proposal(board["id"], card["id"], proposal["id"], ["h1"])["card"]["versions"][-1]["content"] == expected
 
 

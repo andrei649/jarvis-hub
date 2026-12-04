@@ -24,6 +24,7 @@ from agents.core.workshop_studio import (
     STYLE_PRESETS,
     WorkshopStudioError,
     get_workshop_store,
+    markdown_data_spans,
     validated_interaction,
 )
 
@@ -185,6 +186,11 @@ def _validate_generated_content(text: str, kind: str) -> None:
         try:
             data = json.loads(text)
         except ValueError:
+            spans = markdown_data_spans(text)
+            if spans is not None:
+                if not spans:
+                    raise WorkshopStudioError("invalid_data_output", 502) from None
+                return
             try:
                 rows = list(csv.reader(io.StringIO(text), strict=True))
             except csv.Error:

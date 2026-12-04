@@ -235,6 +235,35 @@ def validated_interaction(content: str, base: str) -> str:
     raise WorkshopStudioError("invalid_interactive_preview", 502)
 
 
+def markdown_data_spans(content: str) -> list[tuple[int, int]] | None:
+    """Match DataChartLens rows. None means another format, [] an invalid table."""
+    lines = content.strip().split("\n", 2)
+    if not (lines[0].startswith("|") or (
+        len(lines) > 1 and re.match(r"\s*\|?\s*:?-+:?\s*\|", lines[1])
+    )):
+        return None
+    width = 0
+    spans = []
+    cursor = 0
+    for line in io.StringIO(content):
+        start = cursor
+        cursor += len(line)
+        value = line.strip()
+        if not value or re.fullmatch(r"\|?[\s:-]+\|[\s|:-]*", value):
+            continue
+        cells = value.removeprefix("|").removesuffix("|").split("|")
+        if not width:
+            names = [cell.strip() for cell in cells]
+            if not all(names) or len(set(names)) != len(names):
+                return []
+            width = len(names)
+        else:
+            if len(cells) != width or width * (len(spans) + 1) > 16000:
+                return []
+            spans.append((start, cursor))
+    return spans
+
+
 class WorkshopStudioStore:
     """Thread-safe persistent JSON store for Nerva Visual Workshop boards."""
 
@@ -700,26 +729,10 @@ class WorkshopStudioStore:
                 if not isinstance(parsed, list) or index >= len(parsed) or len(spans) != len(parsed) or not isinstance(parsed[index], dict):
                     raise WorkshopStudioError("invalid_selection", 400)
                 left, right = spans[index]
-            elif (trimmed_lines := content.strip().split("\n")) and (
-                trimmed_lines[0].startswith("|")
-                or (len(trimmed_lines) > 1 and re.match(r"\s*\|?\s*:?-+:?\s*\|", trimmed_lines[1]))
-            ):
-                rows = []
-                cursor = 0
-                markdown_lines = content.split("\n")
-                for number, line in enumerate(markdown_lines):
-                    value = line.strip()
-                    end = cursor + len(line) + (1 if number < len(markdown_lines) - 1 else 0)
-                    if value and not re.fullmatch(r"\|?[\s:-]+\|[\s|:-]*", value):
-                        cells = [cell.strip() for cell in value.removeprefix("|").removesuffix("|").split("|")]
-                        rows.append((cells, cursor, end))
-                    cursor = end
-                if (len(rows) < index + 2 or any(not cell for cell in rows[0][0])
-                        or len(set(rows[0][0])) != len(rows[0][0])
-                        or len(rows[0][0]) * (len(rows) - 1) > 16000
-                        or any(len(row[0]) != len(rows[0][0]) for row in rows[1:])):
+            elif (spans := markdown_data_spans(content)) is not None:
+                if index >= len(spans):
                     raise WorkshopStudioError("invalid_selection", 400)
-                left, right = rows[index + 1][1:]
+                left, right = spans[index]
             else:
                 try:
                     reader = csv.reader(io.StringIO(content, newline=""), strict=True)
