@@ -59,6 +59,7 @@
             <span id="vault-source-badge">Loading vault…</span>
           </div>
           <div class="stats-subtitle" id="galaxy-stats-subtitle">Indexing real vault...</div>
+          <a id="local-map-link" class="link-emerald" href="?view=local" hidden>Obsidian · Connect local Galaxy</a>
           <div id="vault-coverage" class="stats-subtitle" hidden></div>
           <details id="vault-coverage-note" class="stats-subtitle" hidden>
             <summary>Which notes are included?</summary>
@@ -710,10 +711,17 @@
 
       <!-- TAB 2: SECOND BRAIN VAULT SOURCES & CAPTURE -->
       <div class="settings-tab-pane" id="stab-brain">
+        <div id="local-map-settings" class="ai-routing-banner" hidden>
+          <div>
+            <div class="section-title">LOCAL OBSIDIAN GALAXY</div>
+            <p>View private notes and archives on this computer. The assistant keeps its existing access.</p>
+            <a class="link-emerald" href="?view=local">Connect or manage a local vault →</a>
+          </div>
+        </div>
         <div class="ai-routing-banner">
           <div>
             <div class="section-title" style="margin-bottom:3px;">ACTIVE SECOND BRAIN DATASET</div>
-            <div class="routing-live-line">
+            <div class="routing-live-line" data-standalone-only>
               Switch between your real Obsidian + Nerva knowledge base and the 550-node video demo.
             </div>
           </div>

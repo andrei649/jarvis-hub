@@ -20,10 +20,13 @@ file's own `config.json` (provider API keys) is never read on this path.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import importlib.util
+import json
 import logging
 import mimetypes
+import os
 import re
 import sys
 import threading
@@ -40,6 +43,7 @@ from agents.core import estop, workshop_edit
 from agents.core.app_state import get_orch
 from agents.core.env_config import env_flag, env_str
 from agents.core.paths import app_root, data_root
+from agents.core.persistence.private_file import atomic_private_write
 from agents.core.routers._deps import direct_local_owner, user_guard
 from agents.core.web_base_path import normalize_root_path
 from agents.core.web_helpers import error_json, nocache_json
@@ -122,8 +126,8 @@ def _vault_available(cfg: dict) -> bool:
 
 # ── page shell + static assets ───────────────────────────────────
 
-def _render_shell(root_path: str) -> str:
-    page = (_public_dir() / "index.html").read_text(encoding="utf-8")
+def _render_shell(root_path: str, *, local_map: bool = False) -> str:
+    page = (_public_dir() / ("local-map.html" if local_map else "index.html")).read_text(encoding="utf-8")
     page = _BLOCKED_LINK.sub("", page)
     marker = f'<meta name="jarvis-os-hub" content="{html.escape(root_path, quote=True)}" />'
     return page.replace("<head>", "<head>\n  " + marker, 1)
@@ -141,8 +145,19 @@ async def os_asset(request: Request, path: str = ""):
     if not (public / "index.html").is_file():
         return HTMLResponse(f"<h1>Not available</h1><p>{html.escape(_NOT_INSTALLED)}.</p>", status_code=503)
     if path in ("", "index.html"):
-        shell = _render_shell(normalize_root_path(request.app.root_path))
-        return HTMLResponse(shell, headers={"Cache-Control": "no-store"})
+        view = request.query_params.get("view")
+        local_map = view == "local" or (
+            view is None and "note" not in request.query_params and _map_config().is_file()
+        )
+        shell = _render_shell(normalize_root_path(request.app.root_path), local_map=local_map)
+        headers = {"Cache-Control": "no-store"}
+        if local_map:
+            headers["Referrer-Policy"] = "no-referrer"
+            headers["Content-Security-Policy"] = (
+                "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+                "frame-ancestors 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'"
+            )
+        return HTMLResponse(shell, headers=headers)
     target = (public / path).resolve()
     if not target.is_relative_to(public) or not target.is_file():
         return HTMLResponse("Not found", status_code=404)
@@ -151,6 +166,86 @@ async def os_asset(request: Request, path: str = ""):
 
 
 # ── vault routes ─────────────────────────────────────────────────
+
+_map_lock = threading.Lock()
+
+
+def _map_config() -> Path:
+    """Keep the opt-in outside the checkout, per local installation and profile."""
+    base = env_str("LOCALAPPDATA" if os.name == "nt" else "XDG_CONFIG_HOME")
+    home = Path(base) if base else Path.home() / ".config"
+    identity = os.path.normcase(str(data_root().resolve()))
+    name = hashlib.sha256(identity.encode()).hexdigest() + ".json"
+    return home / "Nerva" / "local-maps" / name
+
+
+def _map_root(folder: str) -> Path:
+    root = Path(folder)
+    if (not root.is_absolute() or ".." in root.parts or root.drive.startswith("\\\\")
+            or str(root).startswith("//") or root == Path(root.anchor)):
+        raise ValueError("local vault required")
+    for part in (*root.parents, root, root / ".obsidian"):
+        if part.is_symlink() or part.is_junction() or not part.is_dir():
+            raise ValueError("local Obsidian folder required")
+    return root
+
+
+def _local_reader(request: Request) -> bool:
+    # Only the directly connected owner's same-origin page can use the private view.
+    return request.headers.get("sec-fetch-site") == "same-origin" and direct_local_owner(request)
+
+
+class LocalMapChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    folder: str = Field("", max_length=4096)
+    includePrivate: bool = False
+    disconnect: bool = False
+
+
+@router.post("/api/os/local-map", dependencies=[Depends(user_guard)], include_in_schema=False)
+def os_local_map_connect(request: Request, body: LocalMapChoice):
+    if not _local_reader(request):
+        return nocache_json({"ok": False, "error": "local_owner_required"}, 403)
+    engine = _engine()
+    if engine is None:
+        return _unavailable()
+    with _map_lock:
+        path = _map_config()
+        try:
+            if body.disconnect and not body.folder and not body.includePrivate:
+                path.unlink(missing_ok=True)
+            elif body.includePrivate and not body.disconnect:
+                root = _map_root(body.folder)
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                value = json.dumps({"folder": str(root)})
+                atomic_private_write(path, lambda stage: stage.write_text(value, encoding="utf-8"))
+            else:
+                return nocache_json({"ok": False, "error": "explicit_choice_required"}, 400)
+        except (OSError, ValueError):
+            return nocache_json({"ok": False, "error": "cannot_connect_vault"}, 400)
+        engine.local_map.clear()
+        return nocache_json({"ok": True, "connected": not body.disconnect})
+
+
+@router.get("/api/os/local-map", dependencies=[Depends(user_guard)], include_in_schema=False)
+def os_local_map(request: Request, since: str = Query("", max_length=128)):
+    if not _local_reader(request):
+        return nocache_json({"ok": False, "error": "local_owner_required"}, 403)
+    engine = _engine()
+    if engine is None:
+        return _unavailable()
+    with _map_lock:
+        path = _map_config()
+        try:
+            if not path.is_file():
+                engine.local_map.clear()
+                return nocache_json({"ok": True, "connected": False})
+            root = _map_root(json.loads(path.read_text(encoding="utf-8"))["folder"])
+            graph = engine.local_map.snapshot(root, since)
+            return nocache_json({"ok": True, "connected": True, "vault": root.name, **graph})
+        except (OSError, ValueError, KeyError, TypeError):
+            engine.local_map.clear()
+            return nocache_json({"ok": False, "error": "local_vault_unavailable"}, 409)
 
 class CaptureBody(BaseModel):
     title: str = Field("", max_length=200)

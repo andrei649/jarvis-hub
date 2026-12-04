@@ -69,6 +69,7 @@ def _load_sibling(name: str):
 
 # Every read and create under a vault goes through this: handle-relative, no link followed.
 vault_fs = _load_sibling("vault_fs")
+local_map = _load_sibling("local_map")
 vault_search = _load_sibling("vault_search")
 vault_projects = _load_sibling("vault_projects")
 vault_index = _load_sibling("vault_index")

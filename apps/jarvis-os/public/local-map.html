@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nerva Galaxy · Galaxia memoriei</title>
+  <link rel="stylesheet" href="./css/local-map.css">
+  <script type="module" src="./js/local-map.js"></script>
+</head>
+<body>
+  <header>
+    <a class="home" href="../v2/cockpit" aria-label="Înapoi la Nerva">‹ Nerva</a>
+    <h1>Galaxia memoriei</h1>
+    <span class="badge">Doar local</span>
+    <button id="settings">Conectare Obsidian</button>
+  </header>
+  <main>
+    <canvas id="space" aria-label="Harta notițelor. Folosește căutarea pentru navigare din tastatură."></canvas>
+    <aside id="library" class="panel" aria-label="Vault Obsidian">
+      <div class="eyebrow">OBSIDIAN</div>
+      <h2 id="vault">Niciun vault conectat</h2>
+      <div class="stats"><strong id="count">—</strong> notițe <span>·</span> <strong id="links">—</strong> legături</div>
+      <p id="state" role="status">Verific conexiunea…</p>
+      <div id="explore" hidden>
+        <label class="edge-choice"><input id="all-edges" type="checkbox" checked> Arată toate legăturile</label>
+        <input id="search" type="search" placeholder="Caută o notiță sau un folder" aria-label="Caută o notiță sau un folder" autocomplete="off" spellcheck="false">
+        <div class="row"><span class="eyebrow" id="list-title">FOLDERE</span><button class="text" id="reset" hidden>Arată tot</button></div>
+        <div id="results" class="scroll"></div>
+        <details><summary>Ce apare pe hartă?</summary>
+          <p>Fiecare punct este un fișier Markdown. Culorile indică folderele. Numărăm o singură trimitere în fiecare sens între două notițe. Debifează „Arată toate legăturile” pentru o vedere simplificată a hărților dense.</p>
+          <p id="limits"></p>
+        </details>
+      </div>
+      <a class="assistant" href="?view=assistant">Deschide Galaxia pentru AI ↗</a>
+    </aside>
+    <section id="inspector" class="panel" hidden aria-label="Notița selectată">
+      <button id="close-note" class="close" aria-label="Închide detaliile">×</button>
+      <div class="eyebrow">NOTIȚĂ</div><h2 id="title"></h2><p id="path"></p>
+      <a id="open" class="primary">Deschide în Obsidian ↗</a>
+      <p id="native-error" hidden>Deschide această cale direct în Obsidian.</p>
+      <div id="neighbors" class="scroll"></div>
+    </section>
+    <div class="tools">
+      <button id="library-toggle" aria-expanded="true">Bibliotecă</button>
+      <button id="fit">Recentrează</button>
+      <button id="flat" aria-pressed="false">2D</button>
+      <button id="refresh">Actualizează</button>
+    </div>
+    <div id="hint">Trage pentru rotire · Shift + trage pentru deplasare · Rotița pentru zoom · Selectează un punct pentru detalii</div>
+  </main>
+  <dialog id="setup" aria-labelledby="setup-title">
+    <form id="connect">
+      <div class="eyebrow">NERVA / CONEXIUNI LOCALE</div>
+      <h2 id="setup-title">Conectează Obsidian</h2>
+      <p>Alege folderul principal al vaultului, cel care conține directorul <code>.obsidian</code>. Nerva reține alegerea în profilul local și reconstruiește harta la pornire.</p>
+      <label for="folder">Calea completă a folderului</label>
+      <input id="folder" type="text" required autocomplete="off" spellcheck="false" placeholder="Lipește calea din Explorer">
+      <label class="consent"><input type="checkbox" id="consent" required> Include și notițele private și arhivele în această hartă locală.</label>
+      <p>Nerva citește fișierele pentru a identifica legăturile. Harta arată numele, căile relative și legăturile. Nu modifică fișierele și nu extinde accesul AI. Textul se deschide în Obsidian.</p>
+      <p id="problem" role="alert"></p>
+      <div class="actions"><button type="button" id="disconnect" hidden>Deconectează</button><button type="button" id="cancel">Închide</button><button class="primary" id="save">Conectează</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

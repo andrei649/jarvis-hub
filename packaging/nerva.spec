@@ -58,6 +58,13 @@ datas = [
      os.path.join("agents", "core")),
 ]
 
+# The hub loads Galaxy's Python files by path. Keep local configuration out of the bundle.
+galaxy = os.path.join("apps", "jarvis-os")
+for source in ("public", "server.py", "local_map.py", "vault_fs.py", "vault_index.py",
+               "vault_projects.py", "vault_search.py", "workshop_projects.py"):
+    destination = os.path.join(galaxy, source) if source == "public" else galaxy
+    datas.append((os.path.join(ROOT, galaxy, source), destination))
+
 # H696: ship only the seven curated optional skill sources. A directory-wide
 # PyInstaller data entry would also package local __pycache__ and other generated
 # files from a development checkout.
