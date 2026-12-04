@@ -172,7 +172,7 @@ _map_lock = threading.Lock()
 
 def _map_config() -> Path:
     """Keep the opt-in outside the checkout, per local installation and profile."""
-    base = os.environ.get("LOCALAPPDATA" if os.name == "nt" else "XDG_CONFIG_HOME")
+    base = env_str("LOCALAPPDATA" if os.name == "nt" else "XDG_CONFIG_HOME")
     home = Path(base) if base else Path.home() / ".config"
     identity = os.path.normcase(str(data_root().resolve()))
     name = hashlib.sha256(identity.encode()).hexdigest() + ".json"
