@@ -149,6 +149,7 @@ export function WorkshopPage({ lang, demo = false, onDiscussCard }: WorkshopPage
   const [acceptedHunkIds, setAcceptedHunkIds] = useState<string[]>([]);
   const [lastAccepted, setLastAccepted] = useState<{ boardId: string; cardId: string; baseVersion: number; appliedVersion: number } | null>(null);
 
+  const boardSelectRef = useRef<HTMLSelectElement>(null);
   const newBoardButton = useRef<HTMLButtonElement>(null);
   const addCardButton = useRef<HTMLButtonElement>(null);
   const [creatingBoard, setCreatingBoard] = useState<boolean>(false);
@@ -645,6 +646,18 @@ export function WorkshopPage({ lang, demo = false, onDiscussCard }: WorkshopPage
 
   return (
     <div className="n-ws" data-page="workshop">
+      {board && boards.length > 0 && (
+        <a
+          className="n-ws__skip"
+          href="#n-ws-board-select"
+          onClick={(event) => {
+            event.preventDefault();
+            boardSelectRef.current?.focus();
+          }}
+        >
+          {s.skipToBoardSelect}
+        </a>
+      )}
       <div className="n-ws-tools">
         <details><summary>{isRo ? 'Găsește lucrări' : 'Find saved work'}</summary>
           <WorkshopSearch lang={lang} onOpenBoard={(id) => void loadBoardById(id)} /></details>
@@ -723,6 +736,8 @@ export function WorkshopPage({ lang, demo = false, onDiscussCard }: WorkshopPage
               <span>{s.boardLabel}</span>
               {boards.length > 0 ? (
                 <select
+                  ref={boardSelectRef}
+                  id="n-ws-board-select"
                   className="n-field n-ws-select"
                   aria-label={s.boardLabel}
                   value={board.id}
