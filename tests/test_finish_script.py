@@ -288,3 +288,38 @@ def test_tests_for_prints_one_pytest_command_for_named_paths(monkeypatch, tmp_pa
     out = capsys.readouterr()
     assert out.out.strip() == "python -m pytest tests/test_finish_script.py -q -p no:cacheprovider"
     assert "direct importers only" in out.err
+
+
+def test_job_logs_retry_with_allow_escape_sequences_and_parse_ansi_crlf(monkeypatch, tmp_path, capsys):
+    rules = tmp_path / "rules.json"
+    rules.write_text(json.dumps(RULES), encoding="utf-8")
+    monkeypatch.setattr(finish, "LANE_RULES", rules)
+    calls = []
+    ansi_log = (
+        "2026-12-04T23:42:02.9292896Z ____________________ test_alpha ____________________\r\n"
+        "2026-12-04T23:42:02.9295470Z \x1b[32mINFO\x1b[0m overflow: Python int too large to convert to SQLite INTEGER\r\n"
+        "2026-12-04T23:42:03.7739130Z =========================== short test summary info ===========================\r\n"
+        "2026-12-04T23:42:03.7740106Z FAILED tests/test_one.py::test_alpha - AssertionError: \x1b[31mboom\x1b[0m\r\n"
+    )
+
+    def fake_gh(args):
+        calls.append(args)
+        if args == ["api", "repos/andrei649/jarvis-hub/actions/jobs/99/logs"]:
+            raise finish.FinishError(
+                "gh api repos/andrei649/jarvis-hub/actions/jobs/99/logs failed: "
+                "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway"
+            )
+        if args == ["api", "--allow-escape-sequences", "repos/andrei649/jarvis-hub/actions/jobs/99/logs"]:
+            return ansi_log
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    monkeypatch.setattr(finish, "gh", fake_gh)
+
+    assert finish.main(["lane", "--job", "99"]) == 0
+    assert calls == [
+        ["api", "repos/andrei649/jarvis-hub/actions/jobs/99/logs"],
+        ["api", "--allow-escape-sequences", "repos/andrei649/jarvis-hub/actions/jobs/99/logs"],
+    ]
+    out = capsys.readouterr().out
+    assert "    1    1 fișiere  sqlite" in out
+

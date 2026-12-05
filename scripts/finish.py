@@ -173,8 +173,21 @@ def set_tracked_backend(status_text: str, count: int) -> str:
     return pattern.sub(lambda m: f"{m.group(1)}{count}", status_text, count=1)
 
 
+def gh_job_logs(job_id: str | int, run=None) -> str:
+    """Fetch a GitHub Actions job log, retrying with --allow-escape-sequences when needed."""
+    caller = gh if run is None else run
+    endpoint = f"repos/{REPO}/actions/jobs/{job_id}/logs"
+    try:
+        return caller(["api", endpoint])
+    except FinishError as exc:
+        if "--allow-escape-sequences" not in str(exc):
+            raise
+        return caller(["api", "--allow-escape-sequences", endpoint])
+
+
 # ------------------------------------------------------------ Windows lane
 
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 SUMMARY_RE = re.compile(r"^(?:\S+Z )?(FAILED|ERROR) (tests/[^\s:]+)::(\S.*?)(?: - (.*))?$")
 SECTION_RE = re.compile(r"^(?:\S+Z )?_{2,} (.+?) _{2,}$")
 STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\S+Z ")
@@ -183,7 +196,8 @@ STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\S+Z ")
 def parse_job_log(text: str) -> tuple[list[tuple[str, str, str, str]], dict[str, list[str]]]:
     """Return (failures, sections): summary rows and traceback text per test name."""
     rows, sections, current, in_summary = [], collections.defaultdict(list), None, False
-    for raw in text.splitlines():
+    for line in text.splitlines():
+        raw = ANSI_RE.sub("", line.rstrip("\r"))
         if "short test summary info" in raw:
             in_summary = True
             continue
@@ -479,7 +493,7 @@ def cmd_counters(args) -> int:
         job = next((j for j in jobs if j["name"] == "test (ubuntu-latest)"), None)
         if job is None:
             raise FinishError(f"run {run_id} has no 'test (ubuntu-latest)' job")
-        log_text = gh(["api", f"repos/{REPO}/actions/jobs/{job['databaseId']}/logs"])
+        log_text = gh_job_logs(job["databaseId"])
     count = measured_backend_count(log_text)
     before = STATUS_JSON.read_text(encoding="utf-8")
     after = set_tracked_backend(before, count)
@@ -504,7 +518,7 @@ def cmd_lane(args) -> int:
         text = Path(args.log).read_text(encoding="utf-8", errors="replace")
         source = args.source or f"jurnalul `{Path(args.log).name}`"
     else:
-        text = gh(["api", f"repos/{REPO}/actions/jobs/{args.job}/logs"])
+        text = gh_job_logs(args.job)
         source = args.source or f"jobul {args.job}"
     rules_doc = json.loads(LANE_RULES.read_text(encoding="utf-8"))
     rows, sections = parse_job_log(text)

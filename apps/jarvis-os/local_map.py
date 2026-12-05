@@ -147,9 +147,9 @@ def snapshot(root: Path, since: str = "") -> dict:
         def record_note(handle, entry, path, listed):
             # shortcut: POSIX uses mtime and size, use content hashes if timestamp-preserving edits matter.
             signature = (
-                (listed.file_id, listed.change_ns, listed.mtime_ns, listed.size)
+                (listed.file_id, listed.change_ns, listed.mtime_ns, listed.size, listed.links)
                 if listed is not None
-                else (entry.mtime_ns, entry.size)
+                else (entry.mtime_ns, entry.size, entry.links)
             )
             if (
                 (
@@ -209,7 +209,11 @@ def snapshot(root: Path, since: str = "") -> dict:
                                 listed.change_ns,
                                 listed.mtime_ns,
                                 listed.size,
+                                listed.links,
                             )
+                            if listed.links != 1:
+                                current[path] = (signature, (), True)
+                                continue
                             if (
                                 path in previous
                                 and previous[path][0] == signature

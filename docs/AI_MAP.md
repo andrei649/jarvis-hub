@@ -27,12 +27,12 @@
 ## 3. Domain Clusters & Primary Entry Hubs
 | Domain | Mods | LOC | Routes | Top Hub Modules (used_by) |
 |---|---:|---:|---:|---|
-| core | 244 | 99,096 | 0 | __init__.py(205), paths.py(204), web_helpers.py(104) |
+| core | 244 | 99,106 | 0 | __init__.py(205), paths.py(204), web_helpers.py(104) |
 | autonomy | 79 | 37,620 | 0 | queue.py(28), __init__.py(21), policy.py(18) |
 | routers | 119 | 36,325 | 914 | _deps.py(105), _component.py(19), integrations_setup.py(7) |
 | llm | 103 | 32,181 | 0 | __init__.py(47), data_handling.py(36), __init__.py(35) |
 | kanban | 48 | 21,966 | 46 | kanban_db.py(27), __init__.py(27), context.py(26) |
-| scripts | 55 | 21,341 | 0 | doctor.py(2), query_output.py(2), nerva_import.py(1) |
+| scripts | 55 | 21,355 | 0 | doctor.py(2), query_output.py(2), nerva_import.py(1) |
 | skills | 29 | 18,567 | 0 | __init__.py(30), loader.py(19), switches.py(13) |
 | orchestration | 18 | 18,360 | 0 | env_config.py(187), app_state.py(97), orchestrator.py(28) |
 | cli | 26 | 15,787 | 0 | nerva.py(9), client.py(7), chat_prompts.py(3) |
@@ -50,7 +50,7 @@
 | voice | 17 | 5,316 | 0 | __init__.py(15), local_providers.py(11), tts.py(5) |
 | plugins | 25 | 5,277 | 0 | degradation.py(12), web_providers.py(5), oauth.py(5) |
 | environments | 12 | 5,088 | 0 | output_limits.py(10), terminal_contract.py(9), local_transport.py(9) |
-| jarvis-os | 8 | 4,487 | 0 | server.py(0), vault_fs.py(0), local_map.py(0) |
+| jarvis-os | 8 | 4,529 | 0 | server.py(0), vault_fs.py(0), local_map.py(0) |
 | extensions | 15 | 4,266 | 0 | manifest.py(15), consent.py(9), events.py(5) |
 | entry | 4 | 4,084 | 13 | __init__.py(16), web.py(6), serve.py(0) |
 | ambient | 12 | 3,785 | 0 | contracts.py(9), policy.py(8), store.py(6) |

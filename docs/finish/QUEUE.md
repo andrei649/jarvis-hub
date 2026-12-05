@@ -422,6 +422,18 @@ Dovezile de produs provin din verificările de la 2026-12-02. Starea CI pentru i
 - depinde: F32
 - nota: îmbinat în `main` prin PR-urile #1499 (`c0de8c45b`), #1500 (`bfbe41908`), #1506 (`504d218da`) și #1507 (`5d782cd40`); toate taskurile construibile din `BACKLOG.md` sunt închise și contoarele sunt sincronizate (`37,425` backend, `5,029` frontend, `535` mobile, `952` rute HTTP).
 
+## F34 · main verde: reparația celor 4 regresii Windows post-Workshop și finish.py logs (WP-01)
+- item: 9
+- stare: in-review
+- ramura: fix/wp01-windows-ci-and-finish-logs
+- cai: apps/jarvis-os/vault_fs.py, apps/jarvis-os/local_map.py, agents/core/workshop_studio.py, scripts/finish.py, tests/test_jarvis_os_local_map.py, tests/test_pending_input_web.py, tests/test_workshop_studio.py, tests/test_h277_nous_runtime_invariants.py, tests/test_finish_script.py, docs/finish/QUEUE.md, project-status.json
+- dovada: `python -m pytest tests/test_jarvis_os_local_map.py tests/test_pending_input_web.py tests/test_workshop_studio.py tests/test_h277_nous_runtime_invariants.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `test (windows-latest)`, `hud-v2-build`, `in-sync`
+- rollback: revert la PR-ul feliei
+- depinde: F33
+- nota: rezolvă cele 4 eșecuri `test (windows-latest)` apărute pe `main` după #1509 și #1510 (`local_map.py` / `vault_fs.py` invalidare hard-link NTFS prin număr real de legături MFT fără `FILE_READ_DATA`, `workshop_studio.py` avansare monotonă `updated_at` sub ceasul Windows, `test_pending_input_web.py` așteptare SSE fără auto-anulare de 2s în timpul inițializării clientului HTTP și `test_h277_nous_runtime_invariants.py` plafon `python -O` sub încărcare xdist), plus suport `--allow-escape-sequences` și curățare ANSI/CRLF în `scripts/finish.py`.
+
 ## Verificat și lăsat în afara cozii
 
 - `agents/core/routers/webhooks.py` și `frontend/src/panels/webhooks.tsx` sunt declanșatoarele
