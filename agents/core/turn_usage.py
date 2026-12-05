@@ -416,6 +416,10 @@ class TurnUsage:
 
                 if getattr(usage, "prompt_counts_complete", None) is True:
                     EPOCHS.observe(attempt.status_key, inputs, cache_read, cache_write)
+                elif (getattr(usage, "prompt_counts_complete", None) is None
+                      and cache_read == 0 and cache_write == 0
+                      and type(observed) is int and 0 <= observed <= inputs):
+                    EPOCHS.observe(attempt.status_key, inputs - observed, observed, 0)
                 else:
                     EPOCHS.contaminate(attempt.status_key)
             finished = time.monotonic()

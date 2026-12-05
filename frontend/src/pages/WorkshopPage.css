@@ -3,10 +3,29 @@
    zero legacy styles.css classes, zero colour literals. */
 
 .n-ws {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--n-s-5);
   min-width: 0;
+}
+
+.n-ws__skip {
+  position: absolute;
+  z-index: 60;
+  left: var(--n-s-2);
+  top: -64px;
+  padding: var(--n-s-2) var(--n-s-3);
+  background: var(--n-text);
+  color: var(--n-bg);
+  font-weight: var(--n-w-semi);
+  font-size: var(--n-fs-ui);
+  line-height: var(--n-lh-ui);
+  text-decoration: none;
+}
+
+.n-ws__skip:focus {
+  top: var(--n-s-2);
 }
 
 .n-ws__subtitle {

@@ -234,10 +234,20 @@ def ollama_usage(data: Mapping[str, Any]) -> TokenUsage:
         return TokenUsage(counts_complete=False)
     prompt = data.get("prompt_eval_count")
     completion = data.get("eval_count")
-    return TokenUsage(input_tokens=_local_count(data, "prompt_eval_count"),
-                      output_tokens=_local_count(data, "eval_count"),
-                      counts_complete=(type(prompt) is int and prompt >= 0
-                                       and type(completion) is int and completion >= 0))
+    prompt_valid = type(prompt) is int and prompt >= 0
+    completion_valid = type(completion) is int and completion >= 0
+    details = data.get("prompt_tokens_details")
+    cached = (
+        data.get("prompt_cache_tokens")
+        if "prompt_cache_tokens" in data
+        else details.get("cached_tokens") if isinstance(details, Mapping) else None
+    )
+    return TokenUsage(
+        observed_cache_read=cached if prompt_valid and type(cached) is int and 0 <= cached <= prompt else None,
+        input_tokens=_local_count(data, "prompt_eval_count"),
+        output_tokens=_local_count(data, "eval_count"),
+        counts_complete=prompt_valid and completion_valid,
+    )
 
 
 def lmstudio_usage(data: Mapping[str, Any]) -> TokenUsage:

@@ -16,9 +16,8 @@
 
 The [new roadmap](docs/WORKSHOP_ROADMAP.md) defines acceptance and dependencies for each row. The December 1 closure below records the previous sprint.
 
-- [ ] **WP-01 — Restore a green integrated Windows build.** Milestone 0.
-  The [latest HUD run](docs/benchmarks/2026-12-02-workshop-comparison.md#asking-a-second-question-about-a-screenshot) passed 5,155 tests. The [earlier Windows run](docs/benchmarks/2026-12-02-workshop-comparison.md#december-4-integrated-verification) left 125 link-dependent failures after a timing fix. This host still refuses symbolic link creation with error 1314.
-  Run the full candidate on a link-capable Windows host and verify all six hosted jobs on the same revision. [Run history](docs/benchmarks/2026-12-02-workshop-comparison.md#evidence-for-the-open-release-checks).
+- [x] **WP-01 — Restore a green integrated Windows build.** Milestone 0. **Closed 2026-12-05 (`#1511`, `ab59b204`, integrated `main` CI [run 47499117513](https://github.com/andrei649/jarvis-hub/actions/runs/47499117513)).**
+  Resolved the four post-Workshop Windows CI regressions (`local_map.py`/`vault_fs.py` NTFS MFT link-count cache invalidation without `FILE_READ_DATA`, `workshop_studio.py` monotonic `updated_at` under coarse Windows clock ticks, `test_pending_input_web.py` SSE startup deadline, and `test_h277_nous_runtime_invariants.py` `python -O` cold-import budget under xdist) plus `scripts/finish.py` `--allow-escape-sequences` ANSI log parsing; all six hosted `ci.yml` jobs (`frontend`, `sandbox-isolation`, `openapi-types`, `hud-v2-build`, `test (ubuntu-latest)`, and `test (windows-latest)`) and all 23 Hermes area suites passed green on `main`. [Run history](docs/benchmarks/2026-12-02-workshop-comparison.md#evidence-for-the-open-release-checks).
 - [x] **WP-02 — Qualify the local Workshop release.** Packaged Windows Chrome passed the CSV correction, restore, export, legacy-board reopen and local-model outage recovery checks on the frozen candidate. [Acceptance results](docs/benchmarks/2026-12-02-workshop-comparison.md).
 - [ ] **WP-03 — Complete the two owner walkthroughs.** Milestone 0. The local and history-off ChatGPT turns passed. The remaining history-sharing turn needs separate consent. The hands-on editor check is deferred. [Owner steps](docs/OWNER_TASKS.md#finish-line-owner-inputs).
 - [x] **WP-04 — Trace a generated claim to its source.** Milestone 1.
@@ -40,6 +39,7 @@ The [new roadmap](docs/WORKSHOP_ROADMAP.md) defines acceptance and dependencies 
   Use the [evidence index](docs/benchmarks/2026-12-02-workshop-comparison.md#evidence-for-the-open-release-checks) and the [workflow matrix](docs/research/2026-12-02-ai-app-capabilities.md) to pick an unresolved case. Record the exact client and manual steps. Keep previous results unless the input, build or access changed.
   The [screenshot trial](docs/benchmarks/2026-12-02-workshop-comparison.md#asking-a-second-question-about-a-screenshot) found a retention difference after restart. Nerva kept the conversation text. OpenCode and OpenClaw also kept the image. Local retention beyond the temporary cache remains a product decision.
   The [December 4 Hermes review](docs/research/2026-12-04-hermes-development.md) adds chat recovery, unattended work and shared installations. Keep runtime comparisons subject to the existing execution decision.
+  **2026-12-05 Nerva-side capability closures (`#1512` `e0818f27`, `#1513` `c916dd86`, `#1514`):** integrated `once` vs `session` MCP consent duration, per-tool `tool_prices` and per-chat `spend_ceiling_usd`, scoped `connector:account_id` handles and `delayed_return_route`, portable chat `archive_origin` / destination `project_id` resolution / pre-open seed search, separable procedure `prior_hashes` / `source_files` / `runtime_dependencies`, single-claim `lost` sub-agent transcript continuation, inclusive LM Studio/Ollama `cache_hit` accounting, and the `/v2/workshop` keyboard `Skip to board` link.
   When access is available, run the [six Hermes cases](docs/research/2026-12-02-hermes-capability-refresh.md#suggested-parity-work-in-dependency-order) and the [outstanding app trials](docs/benchmarks/2026-12-02-workshop-comparison.md#access-for-the-six-remaining-hosted-or-account-backed-trials). Record which steps a person completed in each product.
 
 ## Beyond-Chat Visual Workshop & Hermes / Backlog Closure Sprint (2026-12-01)
@@ -8178,7 +8178,7 @@ local 132/136 ⇒ exactly one unexcused case) but **not named**.
       #1017 comment records what was ruled out. And it is a *diagnosis* improvement: today all three
       offline siblings pass, so the `live` guard is protecting against a future regression rather than
       catching a present one.
-  The first attempt of CI run 33917767914 recorded 131 of 136 capabilities passing. Its log omitted the name of the unexpected failure, and the job retained neither its temporary result file nor JUnit output. The same commit passed on the second attempt. The cause remains open.
+  The first attempt of CI run 33917767914 recorded 131 of 136 capabilities passing. Its log omitted the name of the unexpected failure, and the job retained neither its temporary result file nor JUnit output. The same commit passed on the second attempt. **2026-12-05 diagnostic hardening (`#1513`, `c916dd86`):** `reality_harness.format_reality_failures` and `reality_evidence.explain_verdict` now include each failing capability's explicit `ref` and diagnostic `detail` in failure output; the historical uncaptured flake in run 33917767914 remains un-reproduced.
 
 **Consent copy failed AA contrast, and the a11y gate could not see it (2026-09-04).** An axe
 sweep forcing `color-contrast` over the ten mode hotkeys found **8 failing elements** (six

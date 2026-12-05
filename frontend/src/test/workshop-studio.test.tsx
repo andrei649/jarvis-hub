@@ -799,6 +799,20 @@ describe('Nerva Visual Workshop (/v2/workshop)', () => {
 
     await expect(apiGet('/api/workshop/boards', { timeoutMs: 25 })).rejects.toThrow();
   });
+
+  it('offers a keyboard skip link at page entry that moves focus directly to the board selector in EN and RO', async () => {
+    const view = render(<WorkshopPage lang="en" />);
+    const skipEn = await screen.findByRole('link', { name: 'Skip to board selector' });
+    const selectEn = screen.getByLabelText('Board');
+    expect(skipEn.compareDocumentPosition(screen.getAllByText('Find saved work')[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(skipEn);
+    expect(document.activeElement).toBe(selectEn);
+
+    view.rerender(<WorkshopPage lang="ro" />);
+    const skipRo = await screen.findByRole('link', { name: 'Sari la selectorul planșei' });
+    fireEvent.click(skipRo);
+    expect(document.activeElement).toBe(screen.getByLabelText('Planșă'));
+  });
 });
 
 it('shows only the chosen row until the user also selects the first line', () => {

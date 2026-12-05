@@ -17,7 +17,7 @@ Reguli:
 
 ## Itemi
 
-Dovezile de produs provin din verificările de la 2026-12-02. Starea CI pentru itemul 9 este cea de la `dec0537bf`; detaliile sunt în
+Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Starea CI pentru itemul 9 este cea de la `ab59b204` (rularea `47499117513`, toate cele 6 joburi `ci.yml` verzi pe `main`, urmată de #1512–#1514); detaliile sunt în
 [FINISH_LINE_STATUS.md](../FINISH_LINE_STATUS.md).
 
 | # | Comportament | Stare |
@@ -30,7 +30,7 @@ Dovezile de produs provin din verificările de la 2026-12-02. Starea CI pentru i
 | 6 | Folosește un dispozitiv (browser guvernat) | trecut pe Windows |
 | 7 | Word și Excel din chat | trecut pe Windows |
 | 8 | Unelte profesionale (Blender, MCP) | așteaptă ownerul (aplicații deschise) |
-| 9 | HUD Ledger pe main cu CI verde | HUD verificat anterior; CI Windows eșuat pe main, reluare în WP-01 |
+| 9 | HUD Ledger pe main cu CI verde | trecut pe main (rularea 47499117513 pe `ab59b204`: toate cele 6 joburi `ci.yml` verzi, inclusiv Windows și Ubuntu) |
 
 ## F01 · scheletul: coada, banda Windows, scripts/finish.py
 - item: igiena
@@ -424,15 +424,28 @@ Dovezile de produs provin din verificările de la 2026-12-02. Starea CI pentru i
 
 ## F34 · main verde: reparația celor 4 regresii Windows post-Workshop și finish.py logs (WP-01)
 - item: 9
-- stare: in-review
+- stare: gata
 - ramura: fix/wp01-windows-ci-and-finish-logs
 - cai: apps/jarvis-os/vault_fs.py, apps/jarvis-os/local_map.py, agents/core/workshop_studio.py, scripts/finish.py, tests/test_jarvis_os_local_map.py, tests/test_pending_input_web.py, tests/test_workshop_studio.py, tests/test_h277_nous_runtime_invariants.py, tests/test_finish_script.py, docs/finish/QUEUE.md, project-status.json
 - dovada: `python -m pytest tests/test_jarvis_os_local_map.py tests/test_pending_input_web.py tests/test_workshop_studio.py tests/test_h277_nous_runtime_invariants.py tests/test_finish_script.py -q -p no:cacheprovider`
 - dovada: `python scripts/status_sync.py --check --reuse-test-counts`
-- dovada-ci: `test (ubuntu-latest)`, `test (windows-latest)`, `hud-v2-build`, `in-sync`
-- rollback: revert la PR-ul feliei
+- dovada-ci: `test (ubuntu-latest)`, `test (windows-latest)`, `hud-v2-build`, `in-sync` verzi pe `main` (PR #1511, `ab59b204`, rularea `47499117513`: toate cele 6 joburi `ci.yml` finalizate cu succes)
+- rollback: revert la #1511
 - depinde: F33
-- nota: rezolvă cele 4 eșecuri `test (windows-latest)` apărute pe `main` după #1509 și #1510 (`local_map.py` / `vault_fs.py` invalidare hard-link NTFS prin număr real de legături MFT fără `FILE_READ_DATA`, `workshop_studio.py` avansare monotonă `updated_at` sub ceasul Windows, `test_pending_input_web.py` așteptare SSE fără auto-anulare de 2s în timpul inițializării clientului HTTP și `test_h277_nous_runtime_invariants.py` plafon `python -O` sub încărcare xdist), plus suport `--allow-escape-sequences` și curățare ANSI/CRLF în `scripts/finish.py`.
+- nota: îmbinat în `main` în PR #1511 (`ab59b204`) împreună cu actualizările de dependențe #1501–#1505; rularea `47499117513` pe `main` a trecut 100% pe verde toate cele 6 joburi `ci.yml` (`frontend`, `sandbox-isolation`, `openapi-types`, `hud-v2-build`, `test (ubuntu-latest)`, `test (windows-latest)`), închizând WP-01.
+
+## F35 · capabilitățile Nerva din WP-18, diagnosticarea L8177 și sincronizarea foii de parcurs
+- item: igiena
+- stare: gata
+- ramura: feat/wp18-local-cache-workshop-and-roadmap-sync
+- cai: agents/core/mcp/client.py, agents/core/routers/mcp.py, agents/core/writeback_connectors.py, agents/core/writeback.py, agents/core/checkpoint.py, agents/core/session_import.py, agents/core/routers/sessions.py, agents/core/skills/procedure_revision.py, agents/core/autonomy/queue.py, agents/core/subagents.py, agents/core/observability/reality_harness.py, agents/core/llm/tool_dialects.py, agents/core/turn_usage.py, frontend/src/pages/WorkshopPage.tsx, docs/WORKSHOP_ROADMAP.md, docs/FINISH_LINE_STATUS.md, docs/finish/QUEUE.md, BACKLOG.md, project-status.json
+- dovada: `python -m pytest tests/test_mcp_consent_and_spend.py tests/test_writeback_connectors.py tests/test_session_transcript.py tests/test_session_transfer_cli.py tests/test_owner_procedure_revision.py tests/test_subagent_resume_and_capability_diag.py tests/test_local_cache_usage.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python scripts/ai_graph.py verify-fast --strict`
+- dovada: `python scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `in-sync` și `SAST (bandit — blocking gate)` verzi pe PR-urile #1512, #1513 și #1514
+- rollback: revert la #1512, #1513, #1514
+- depinde: F34
+- nota: livrează pe `main` toate extensiile construibile Nerva identificate în WP-18 și recenziile Hermes din 2–4 decembrie (#1512 `e0818f27`: durată de consimțământ MCP `once`/`session`, plafon de cheltuieli per chat, mânere multi-cont `connector:account_id` și rutare întârziată la origine; #1513 `c916dd86`: proveniență `archive_origin`, atașare `project_id` și căutare înainte de deschidere la transferul de chat, linie de revizie/surse/dependințe separabile pentru proceduri, continuare cu o singură revendicare a sub-agenților `lost` și raportarea explicită `ref` în `reality_harness`; #1514: raportarea `cache_hit` pentru LM Studio/Ollama, link `Skip to board` în `/v2/workshop` și reconcilierea `WORKSHOP_ROADMAP.md` / `BACKLOG.md`).
 
 ## Verificat și lăsat în afara cozii
 
