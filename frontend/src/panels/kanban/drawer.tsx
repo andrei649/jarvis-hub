@@ -39,7 +39,10 @@ function eventText(event: KanbanEvent): string {
     case 'spawned': return `Worker started${data.pid ? ` · pid ${data.pid}` : ''}`;
     case 'completed': return 'Completed';
     case 'blocked': return `Blocked${str('reason') ? ` · ${str('reason')}` : ''}`;
-    case 'unblocked': return `Unblocked${str('status') ? ` → ${str('status')}` : ''}`;
+    case 'unblocked':
+      return str('mode') === 'owner_joined'
+        ? `Owner joined${str('joined_by') ? ` (${str('joined_by')})` : ''}${str('status') ? ` → ${str('status')}` : ''}`
+        : `Unblocked${str('status') ? ` → ${str('status')}` : ''}`;
     case 'reclaimed': return `Reclaimed${str('reason') ? ` · ${str('reason')}` : ''}`;
     case 'specified': return 'Specified';
     case 'promoted': return 'Promoted';
@@ -337,6 +340,7 @@ function TaskDetails({
     {detail && task && <div className="kb-drawer-body">
       <main className="kb-drawer-main">
         {task.status === 'ready' && !task.assignee && <div className="kb-alert">Ready task is unassigned; it will wait for an available assignee.</div>}
+        {task.status === 'blocked' && task.block_kind === 'needs_input' && <div className="kb-notice" role="status">Decision needed · Unattended execution paused for owner input.</div>}
         {!!task.diagnostics?.length && <Section title={`Diagnostics · ${task.diagnostics.length}`}>{task.diagnostics.map((d, i) => <article className="kb-diagnostic" key={`${d.kind}-${i}`} style={{borderLeft:`3px solid ${SEVERITY_TONE[d.severity]}`}}><strong>{d.title}</strong><p>{d.detail}</p><div className="kb-inline-actions">{d.actions.map((a, j) => {
           const supported = (a.kind === 'reclaim' && Boolean(activeRun)) || (a.kind === 'reassign' && !a.payload?.reclaim_first) || a.kind === 'unblock' || a.kind === 'cli_hint';
           return <button key={j} type="button" disabled={busy || !supported} onClick={() => handleDiagnosticAction(a)}>{supported ? a.label : `${a.label} · unavailable`}</button>;

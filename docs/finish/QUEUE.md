@@ -445,7 +445,20 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 - dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `in-sync` și `SAST (bandit — blocking gate)` verzi pe PR-urile #1512, #1513 și #1514
 - rollback: revert la #1512, #1513, #1514
 - depinde: F34
-- nota: livrează pe `main` toate extensiile construibile Nerva identificate în WP-18 și recenziile Hermes din 2–4 decembrie (#1512 `e0818f27`: durată de consimțământ MCP `once`/`session`, plafon de cheltuieli per chat, mânere multi-cont `connector:account_id` și rutare întârziată la origine; #1513 `c916dd86`: proveniență `archive_origin`, atașare `project_id` și căutare înainte de deschidere la transferul de chat, linie de revizie/surse/dependințe separabile pentru proceduri, continuare cu o singură revendicare a sub-agenților `lost` și raportarea explicită `ref` în `reality_harness`; #1514: raportarea `cache_hit` pentru LM Studio/Ollama, link `Skip to board` în `/v2/workshop` și reconcilierea `WORKSHOP_ROADMAP.md` / `BACKLOG.md`).
+- nota: livrează pe `main` toate extensiile construibile Nerva identificate în WP-18 și recenziile Hermes din 2–4 decembrie (#1512 `e0818f27`: durată de consimțământ MCP `once`/`session`, plafon de cheltuieli per chat, mânere multi-cont `connector:account_id` și rutare întârziată la origine; #1513 `c916dd86`: proveniență `archive_origin`, atașare `project_id` și căutare înainte de deschidere la transferul de chat, linie de revizie/surse/dependințe separabile pentru proceduri, continuare cu o singură revendicare a sub-agenților `lost` și raportarea explicită `ref` în `reality_harness`; #1514 `deca00b4`: raportarea `cache_hit` pentru LM Studio/Ollama, link `Skip to board` în `/v2/workshop` și reconcilierea `WORKSHOP_ROADMAP.md` / `BACKLOG.md`).
+
+## F36 · pachet OOXML determinist, normalizare OCR română, izolarea skills/souls pe profil, canalul de update al instalării și owner-join în Kanban
+- item: igiena
+- stare: gata
+- ramura: feat/wp18-profile-isolation-update-channel-and-owner-join
+- cai: agents/core/office_export.py, agents/core/workspace/extract.py, agents/core/paths.py, agents/core/hub_update.py, agents/core/kanban/upstream/kanban_db.py, agents/core/kanban/dashboard_api.py, frontend/src/panels/kanban/types.ts, frontend/src/panels/kanban/drawer.tsx, tests/test_office_edit.py, tests/test_workspace_ocr.py, tests/test_wp18_profile_update_and_kanban_join.py, frontend/src/kanban-drawer.test.tsx, mobile/PARITY.md, docs/WORKSHOP_ROADMAP.md, docs/finish/QUEUE.md, BACKLOG.md, project-status.json
+- dovada: `python -m pytest tests/test_office_edit.py tests/test_workspace_ocr.py tests/test_wp18_profile_update_and_kanban_join.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python scripts/ai_graph.py verify-fast --strict`
+- dovada: `python scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `in-sync` și `SAST (bandit — blocking gate)` verzi pe PR-urile #1515 și #1516
+- rollback: revert la #1515, #1516
+- depinde: F35
+- nota: elimină cursa de 2 secunde din antetul DOS `ZipInfo.date_time` la rescrierea pachetelor OOXML (cauza singurului eșec `test_xlsx_explicit_safe_formula_edit_preserves_other_native_parts` din rularea Windows `47507119146`), normalizează sedilele legacy `Ş/ş/Ţ/ţ` la virgula românească `Ș/ș/Ț/ț` în OCR-ul Tesseract/WinRT pentru limba română (`NWS-10`), izolează `skills/` și `souls/` per `JARVIS_PROFILE` sub `data_root` (incluse automat în backupul profilului), expune canalul de update la nivel de instalare și starea `last_fetch` (`interrupted` / `ok`) persistată în `.git/nerva-update-fetch.json` între profiluri și reporniri, și marchează explicit intervenția ownerului (`execution_mode="owner_joined"`) pe taskurile Kanban blocate în `needs_input`.
 
 ## Verificat și lăsat în afara cozii
 
