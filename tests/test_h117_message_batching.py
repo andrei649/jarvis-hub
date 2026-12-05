@@ -172,6 +172,27 @@ async def test_a_message_after_the_window_is_its_own_turn(monkeypatch):
     assert [t for t, _ in received] == ["first", "second"]
 
 
+async def test_early_sleep_wakeup_still_flushes_due_batch_before_next_poll(monkeypatch):
+    # Windows ProactorEventLoop timers can wake 1-15 ms before time.monotonic()
+    # reaches Coalescer.deadline(); the poll loop must finish waiting out the
+    # monotonic deadline before consuming the post-window empty poll.
+    channel, received = _channel(monkeypatch)
+    real_sleep = asyncio.sleep
+    shortened = [False]
+
+    async def tick_aligned_sleep(delay):
+        if delay > 0.01 and not shortened[0]:
+            shortened[0] = True
+            await real_sleep(delay * 0.5)
+            return
+        await real_sleep(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", tick_aligned_sleep)
+    await _run(channel, [(0, [_msg("first")]), (0, []), (0, [_msg("second")])])
+    assert shortened == [True]
+    assert [t for t, _ in received] == ["first", "second"]
+
+
 async def test_a_sender_who_keeps_typing_is_answered_at_the_hard_cap(monkeypatch):
     channel, received = _channel(monkeypatch, window_ms="60", cap_ms="150")
     script = [(0, [_msg("p1")])] + [(0.04, [_msg(f"p{i}")]) for i in range(2, 9)]

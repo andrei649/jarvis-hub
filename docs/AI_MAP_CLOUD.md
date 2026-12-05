@@ -1287,7 +1287,7 @@
 - browser_windows_journal.py (352L) by:2 sym:WindowsJournal:179 tst:test_browser_windows_journal — Private NTFS ownership records, with mutation
 - file_browser.py (934L) by:2 sym:FileBrowserError:112,denied_name:138 caps:DEFAULT_MAX_BYTES=104857600,MAX_BYTES_CEILING=1073741824 tst:test_g17_hooks+1 — file_browser.py — the owner's HUD file browse
 - file_browser_windows.py (805L) by:1 sym:open_dir_win:367,close_dir_win:405 tst:test_g21_ops_surfaces — Handle-relative Windows NTFS implementation f
-### Domain: channels [agents/core/channels/*] (48 modules, 14,634 LOC)
+### Domain: channels [agents/core/channels/*] (48 modules, 14,638 LOC)
 - __init__.py (1L) by:9 tst:test_aud7_sse_hotpath+65
 - audio_container.py (145L) by:2 sym:sniff:47,VoiceClip:70 caps:MAX_OUTPUT_BYTES=20971520 tst:test_g16_channel_media_sms — audio_container.py — what an audio clip reall
 - backfill.py (147L) by:1 sym:configured_window:67,configured_max:71 tst:test_g15_channel_reliability+1 — backfill.py — catching up on what was sent wh
@@ -1332,7 +1332,7 @@
 - skill_menu.py (96L) by:1 sym:Entry:24,Projection:31 tst:test_h069_native_metadata+2 — Owner-only native picker candidates for insta
 - spoken_reply.py (279L) by:3 sym:speakable:69,Audio:93 caps:MAX_AUDIO_BYTES=8388608,MAX_SPOKEN_CHARS=1500 tst:test_g16_channel_media_sms+8 — A reply becomes a voice note — bounded, plain
 - sticker_reader.py (221L) by:1 sym:StickerCaptioner:55,note:210 tst:test_h070_telegram_stickers+1 — Static WebP sticker validation and transient,
-- telegram.py (2877L) by:2 sym:TelegramDraft:163,TelegramHostRefused:356 tst:test_autonomy_telegram_callback+63 — telegram.py — Telegram channel adapter.
+- telegram.py (2881L) by:2 sym:TelegramDraft:163,TelegramHostRefused:356 tst:test_autonomy_telegram_callback+63 — telegram.py — Telegram channel adapter.
 - voice.py (93L) by:1 sym:VoiceChannel:19 tst:test_h069_outbound_safety+3 — voice.py — Voice channel adapter.
 - voice_mode.py (144L) by:2 sym:wants_voice:51,VoiceModeStore:72 caps:_MAX_KEY_CHARS=128 tst:test_h117_reason_replies+4 — Per-chat voice mode: whether a chat channel a
 - web.py (121L) by:1 sym:WebClient:20,WebChannel:28 tst:test_h069_outbound_safety+1 — web.py — Web channel adapter (SSE-based).
@@ -2049,7 +2049,7 @@
 - protocol.py (384L) by:1 sym:ApiError:44,error_body:62 caps:MAX_CONVERSATION_ID_CHARS=256 tst:test_g12_openai_compat+1 — G12 — the OpenAI wire shapes: request parsing
 - store.py (245L) by:3 sym:ApiKey:48,OpenAIApiStore:69 caps:MAX_NAME_CHARS=64 tst:test_g12_openai_compat+1 — G12 (H560 / H614) — durable state of the Open
 - turn.py (182L) by:1 sym:TurnBusy:37,TurnIncomplete:41 tst:test_g12_openai_compat — G12 — one Nerva turn started by an OpenAI-com
-### Domain: orchestration (18 modules, 18,469 LOC)
+### Domain: orchestration (18 modules, 18,478 LOC)
 - agent.py (1675L) by:7 sym:soul_path_for:389,identity_path:438 env:NERVA_SOUL_MAX_CHARS tst:test_agent_model_lease+72 — agent.py — Single agent runtime. Loads SOUL.m
 - agent_opinions.py (175L) by:1 sym:acquire_comparison:38,release_comparison:43 env:NERVA_STRICT_LOCAL tst:test_agent_opinions — Two isolated, text-only model calls for the o
 - agent_roster.py (589L) by:2 sym:roster_path:74,read:94 tst:test_agent_roster_routes+1 — H202 — the owner's roster: create an agent, r
@@ -2059,7 +2059,7 @@
 - channel_config.py (385L) by:3 sym:EnvOwned:51,FrontDoorRefused:55 tst:test_g21_ops_surfaces+1 — channel_config.py — view and edit the messagi
 - config.py (164L) by:11 sym:data_path:26,AgentConfig:31 env:NERVA_PUBLIC_PROFILE tst:test_admin_knobs_wiring+48 — config.py — Jarvis configuration loader.
 - config_preview.py (61L) by:1 sym:validate_prompt:20,preview_change:39 tst:test_h10_28_config_preview — config_preview.py — H10.28 Agent Config Previ
-- config_read_errors.py (132L) by:3 sym:report_unreadable:123 — Recovery evidence for unreadable persisted co
+- config_read_errors.py (141L) by:3 sym:report_unreadable:131 tst:test_h492_website_policy — Recovery evidence for unreadable persisted co
 - config_resolve.py (232L) by:1 sym:explain_setting:57,explain_env:115 tst:test_h248_config_explain — H248 — one effective-value view over Nerva's
 - env_config.py (467L) by:187 sym:truthy:74,is_recognized_bool:96 tst:test_g1_managed_review+15 — env_config.py — O26-P2.1 (AUD-14): ONE home f
 - operator_router.py (461L) by:3 sym:OperatorRoute:20,OperatorImplementation:36 env:NERVA_DESKTOP_HOST,NERVA_DESKTOP_ISOLATED,NERVA_TERMINAL_TARGETS tst:test_browser_chromium_runtime+1 — Risk-ordered implementation selection for the
@@ -2275,7 +2275,7 @@
 - scripts/update_thirdparty.py (326L) sym:AutoUpdateDisabledError:56,git_vendor_runner:76 — update_thirdparty.py — auto-update variant of
 - scripts/venv_ownership.py (128L) by:1 sym:preflight_venv:42 tst:test_h690_macos_tcc_anchor+1 — Bounded POSIX ownership preflight for an acti
 - scripts/workshop_browser_acceptance.py (166L) sym:require:12,verify:17 — Exercise the shipped Workshop using Chrome, a
-### Domain: security [agents/core/security/*] (29 modules, 7,208 LOC)
+### Domain: security [agents/core/security/*] (29 modules, 7,220 LOC)
 - __init__.py (41L) by:34 tst:test_auth_audit_events+54
 - anchor.py (266L) by:2 sym:IntentLog:44,TransparencyAnchor:213 tst:test_action_audit_sink+11 — anchor.py — H17.4 Externally-anchored audit +
 - audit.py (404L) by:5 sym:AuditLogger:48 tst:test_audit_hardening+16 — audit.py — SQLite audit logger with Merkle ha
@@ -2304,7 +2304,7 @@
 - taint.py (87L) by:39 sym:is_untrusted_source:26,mark:32 tst:test_a2a_outbound+43 — taint.py — H23.6: a minimal taint flag for co
 - token_store.py (294L) by:3 sym:TokenStore:41,get_token_store:233 tst:test_auth_audit_events+18 — token_store.py — managed API tokens with TTL,
 - types.py (66L) by:37 sym:ThreatLevel:9,RedactionMode:16 tst:test_admin_knobs_wiring+23 — types.py — Security data types: scan results,
-- website_policy.py (269L) by:7 sym:WebsitePolicyError:41,invalidate_cache:45 env:NERVA_WEB_BLOCKED_DOMAINS caps:_MAX_FILES=16,_MAX_FILE_BYTES=262144 tst:test_chatgpt_connection+2 — H492 owner website refusals for URL-taking to
+- website_policy.py (281L) by:7 sym:WebsitePolicyError:43,invalidate_cache:47 env:NERVA_WEB_BLOCKED_DOMAINS caps:_MAX_FILES=16,_MAX_FILE_BYTES=262144 tst:test_chatgpt_connection+2 — H492 owner website refusals for URL-taking to
 ### Domain: security_skills [agents/core/security_skills/*] (2 modules, 298 LOC)
 - __init__.py (29L) by:1 tst:test_security_skills_pack — security_skills — 0.42 Security Skills Pack (
 - pack.py (269L) by:1 sym:tactics:172,techniques:177 tst:test_security_skills_pack — pack.py — 0.42 Security Skills Pack (curated

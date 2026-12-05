@@ -33,6 +33,8 @@ _MAX_FILE_BYTES = 256 * 1024
 _MAX_PATH_CHARS = 1024
 _RULE_CHARS = re.compile(r"^[a-z0-9*?._!\[\]-]+$")
 _cache_lock = threading.Lock()
+_refresh_lock = threading.Lock()
+_cache_epoch = 0
 _cache: dict[str, tuple[float, bool, tuple[str, ...]]] = {}
 _known_stores: set[str] = set()
 _known_rows: set[str] = set()
@@ -44,7 +46,9 @@ class WebsitePolicyError(ValueError):
 
 def invalidate_cache() -> None:
     """Discard cached owner rules after a settings write or in an isolated test."""
+    global _cache_epoch
     with _cache_lock:
+        _cache_epoch += 1
         _cache.clear()
 
 
@@ -191,30 +195,38 @@ def _owner_rules() -> tuple[bool, tuple[str, ...]]:
         saved = _cache.get(key)
         if saved is not None and now - saved[0] < _CACHE_SECONDS:
             return saved[1], saved[2]
-    found, value = settings_db.read_setting("security", "website_blocklist", readonly=True)
-    with _cache_lock:
-        if found:
-            _known_rows.add(key)
-        elif key in _known_rows:
-            raise WebsitePolicyError("known website policy row disappeared")
-    policy = value if found else _DEFAULT
-    problem = configuration_problem(policy)
-    if problem:
-        raise WebsitePolicyError(problem)
-    enabled = policy.get("enabled", False)
-    rules: list[str] = []
-    if enabled:
-        rules.extend(_rule(item) for item in policy.get("domains", []))
-        for filename in policy.get("shared_files", []):
-            rules.extend(_file_rules(filename))
-            if len(rules) > _MAX_RULES:
-                raise WebsitePolicyError("website list exceeds rule bound")
-    result = enabled, tuple(dict.fromkeys(rules))
-    with _cache_lock:
-        _cache[key] = (now, *result)
-        if len(_cache) > 16:
-            _cache.pop(next(iter(_cache)))
-    return result
+    with _refresh_lock:
+        now = time.monotonic()
+        with _cache_lock:
+            saved = _cache.get(key)
+            if saved is not None and now - saved[0] < _CACHE_SECONDS:
+                return saved[1], saved[2]
+            epoch = _cache_epoch
+        found, value = settings_db.read_setting("security", "website_blocklist", readonly=True)
+        with _cache_lock:
+            if found:
+                _known_rows.add(key)
+            elif key in _known_rows:
+                raise WebsitePolicyError("known website policy row disappeared")
+        policy = value if found else _DEFAULT
+        problem = configuration_problem(policy)
+        if problem:
+            raise WebsitePolicyError(problem)
+        enabled = policy.get("enabled", False)
+        rules: list[str] = []
+        if enabled:
+            rules.extend(_rule(item) for item in policy.get("domains", []))
+            for filename in policy.get("shared_files", []):
+                rules.extend(_file_rules(filename))
+                if len(rules) > _MAX_RULES:
+                    raise WebsitePolicyError("website list exceeds rule bound")
+        result = enabled, tuple(dict.fromkeys(rules))
+        with _cache_lock:
+            if _cache_epoch == epoch:
+                _cache[key] = (now, *result)
+                if len(_cache) > 16:
+                    _cache.pop(next(iter(_cache)))
+        return result
 
 
 def _env_rules() -> tuple[str, ...]:

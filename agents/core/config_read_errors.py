@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import sqlite3
 import stat
 import threading
 import time
@@ -120,6 +121,13 @@ def _private_subdir(parent_fd: int, name: str, flags: int) -> int:
     return child_fd
 
 
+def _is_transient_sqlite_lock(exc: Exception) -> bool:
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    text = str(exc).lower()
+    return "locked" in text or "busy" in text
+
+
 def report_unreadable(path: Path, exc: Exception) -> None:
     """Warn once per path/mtime/size and snapshot persisted corrupt bytes."""
     signature = _signature(path)
@@ -127,6 +135,7 @@ def report_unreadable(path: Path, exc: Exception) -> None:
         if signature in _warned:
             return
         _warned.add(signature)
-    snapshot = _snapshot_corrupt(path) if not isinstance(exc, OSError) else None
+    skip_snapshot = isinstance(exc, OSError) or _is_transient_sqlite_lock(exc)
+    snapshot = None if skip_snapshot else _snapshot_corrupt(path)
     suffix = f"; corrupt bytes saved to {snapshot}" if snapshot else ""
     logger.warning("Unreadable persisted settings %s (%s)%s", path, type(exc).__name__, suffix)

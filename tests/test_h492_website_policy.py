@@ -275,3 +275,50 @@ def test_shared_file_reader_opens_without_unix_only_flags(monkeypatch, tmp_path)
     monkeypatch.delattr(website_policy.os, "O_NONBLOCK", raising=False)
     monkeypatch.delattr(website_policy.os, "O_CLOEXEC", raising=False)
     assert "blocked.example" in website_policy._file_rules(str(shared))
+
+
+def test_concurrent_cold_cache_reads_single_flight_and_transient_lock_skips_corrupt_snapshot(
+    monkeypatch, tmp_path
+):
+    import threading
+    import time as _time
+
+    from agents.core import config_read_errors
+
+    path = _settings(monkeypatch, tmp_path)
+    policy = {"enabled": True, "domains": ["blocked.example"], "shared_files": []}
+    assert settings_db.put_category("security", {"website_blocklist": policy}) == (1, [])
+    website_policy.invalidate_cache()
+
+    real_read_setting = settings_db.read_setting
+    read_calls = 0
+    count_lock = threading.Lock()
+
+    def counted_read_setting(category: str, key: str, *, readonly: bool = False):
+        nonlocal read_calls
+        with count_lock:
+            read_calls += 1
+        _time.sleep(0.03)
+        return real_read_setting(category, key, readonly=readonly)
+
+    monkeypatch.setattr(settings_db, "read_setting", counted_read_setting)
+
+    barrier = threading.Barrier(12)
+    outcomes: list[str | None] = [None] * 12
+
+    def worker(idx: int) -> None:
+        barrier.wait(timeout=5.0)
+        outcomes[idx] = website_refusal("https://blocked.example/")
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(12)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+
+    assert outcomes == ["website_blocked"] * 12
+    assert read_calls == 1
+
+    monkeypatch.setattr(config_read_errors, "_warned", set())
+    config_read_errors.report_unreadable(path, sqlite3.OperationalError("database is locked"))
+    assert list((tmp_path / "backups" / "config").glob("settings.db.corrupt.*")) == []

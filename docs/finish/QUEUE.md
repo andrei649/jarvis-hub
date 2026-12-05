@@ -473,6 +473,19 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 - depinde: F36
 - nota: elimină cursa pe ceas `assert time.monotonic() - started < 0.3` și partajarea directorului de sesiuni din `tests/test_recall_gate.py::test_a_slow_turn_embedding_never_blocks_the_turn` (singurul eșec din rularea `test (ubuntu-latest)` `47528128804` / job `145699129357` pe `main`), folosind o barieră `threading.Event` și `JARVIS_HOME` izolat per test, și extinde `preview_meeting` (`POST /api/workshop/transcript/preview`) pentru vorbitori formatați Markdown/cu marcaje de timp `(hh:mm)` / `[Name]`, nume complete din două cuvinte și formulări românești fără diacritice sau cu sedilă (`o sa`, `urmeaza sa`, `s-a stabilit`, `hotarat:`, `ma ocup eu de`, `preiau eu`).
 
+## F38 · banda Windows: trezirea prematură a ferestrei de batching Telegram și single-flight pentru website_policy pe SQLite mode=ro
+- item: 9
+- stare: gata
+- ramura: fix/windows-batch-sleep-and-website-policy-concurrency
+- cai: agents/core/channels/telegram.py, agents/core/security/website_policy.py, agents/core/settings_db.py, agents/core/config_read_errors.py, tests/test_h117_message_batching.py, tests/test_h492_website_policy.py, docs/FINISH_LINE_STATUS.md, docs/finish/QUEUE.md, docs/ai_graph.json, project-status.json
+- dovada: `python -m pytest tests/test_h117_message_batching.py tests/test_h492_website_policy.py tests/test_hermes_adopt_lane.py tests/test_config_recovery_h256.py tests/test_h153c_webhook_sends.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python scripts/ai_graph.py verify-fast --strict`
+- dovada: `python scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `in-sync` și `SAST (bandit — blocking gate)` verzi pe PR #1518
+- rollback: revert la #1518
+- depinde: F37
+- nota: elimină singurele două defecte de concurență/ceas observate în cele trei rulări complete `test (windows-latest)` de pe `main` (`145722322092` pe `651dd6b2`, `145699129469` pe `6f980840` și `145691534265` pe `4737b22f`, după ce #1515 a eliminat complet cursa OOXML `ZipInfo.date_time` în toate cele trei rulări): (1) în `TelegramChannel._poll_loop()`, înlocuiește singurul `await asyncio.sleep(wait)` cu o buclă monotonă pe `self._batch.wait()`, astfel încât trezirea cu 1–15 ms mai devreme a `ProactorEventLoop` pe Windows să nu consume poll-ul gol înainte de expirarea ferestrei `Coalescer` și să nu lipească mesajul următor (`test_a_message_after_the_window_is_its_own_turn`); (2) adaugă `_refresh_lock` + `_cache_epoch` single-flight în `website_policy._owner_rules()`, un timeout mărginit `timeout=0.25` pe conexiunea `sqlite3.connect(...?mode=ro)` din `settings_db.read_setting(..., readonly=True)` și omiterea carantinei `.corrupt.*` în `config_read_errors.report_unreadable()` pentru blocările tranzitorii `SQLITE_BUSY`/`locked`, eliminând eșecul `PolicyBlock: egress_blocked` din `test_many_concurrent_searches_do_not_starve_the_default_executor` fără a slăbi comportamentul fail-closed.
+
 ## Verificat și lăsat în afara cozii
 
 - `agents/core/routers/webhooks.py` și `frontend/src/panels/webhooks.tsx` sunt declanșatoarele
