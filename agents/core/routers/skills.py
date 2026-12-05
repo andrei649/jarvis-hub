@@ -1705,7 +1705,8 @@ def _revision_surface(orch, agent: str, command: str):
     if invocation is None or invocation.problem:
         return None
     skill = loader.skills.get(invocation.skill_name)
-    return procedure_revision.read(loader, skill, agent) if skill is not None else None
+    proposals = getattr(orch, "skill_proposals", None)
+    return procedure_revision.read(loader, skill, agent, proposals=proposals) if skill is not None else None
 
 
 @router.get("/api/skills/procedures/revision", dependencies=[Depends(admin_guard)],
@@ -1719,7 +1720,11 @@ async def get_procedure_revision(agent: str = Query(..., min_length=1, max_lengt
     surface = await asyncio.to_thread(_revision_surface, get_orch(), agent, command)
     if surface is None:
         return _procedure_reply({"reason": "procedure_unavailable"}, 404)
-    return _procedure_reply({k: surface[k] for k in ("skill", "description", "steps", "base_hash")})
+    return _procedure_reply({
+        k: surface[k]
+        for k in ("skill", "description", "steps", "base_hash",
+                  "prior_hashes", "source_files", "runtime_dependencies")
+    })
 
 
 @router.post("/api/skills/procedures/revision", dependencies=[Depends(admin_guard)],

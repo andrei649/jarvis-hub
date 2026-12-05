@@ -2,25 +2,50 @@ import React, { useEffect, useRef, useState } from 'react';
 import { apiPost } from '../api/client';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+type ArchiveOrigin = 'manual' | 'auto_idle' | 'imported';
+type ProjectStatus = 'attached' | 'absent';
+type PlacementExtras = {
+  archive_origin?: ArchiveOrigin | null;
+  project_id?: string | null;
+  requested_project_id?: string | null;
+  project_status?: ProjectStatus;
+};
 type Preview = { preview_sha256: string; source_session_id: string; turn_count: number;
-  title: string | null; archived: boolean; pinned: boolean; legacy: boolean; existing: boolean };
+  title: string | null; archived: boolean; pinned: boolean; legacy: boolean; existing: boolean } & PlacementExtras;
 type Imported = { session_id: string; turn_count: number; title: string | null;
-  archived: boolean; pinned: boolean; existing: boolean };
+  archived: boolean; pinned: boolean; existing: boolean } & PlacementExtras;
 
+const VALID_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+function validOrigin(value: unknown): boolean {
+  return value === undefined || value === null || value === 'manual' || value === 'auto_idle' || value === 'imported';
+}
+function validOptionalId(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === 'string' && VALID_ID_RE.test(value));
+}
 function validSummary(value: any): boolean {
   return value && typeof value === 'object' && !Array.isArray(value)
     && Number.isSafeInteger(value.turn_count) && value.turn_count >= 0
     && (value.title === null || (typeof value.title === 'string' && Array.from(value.title).length <= 100))
-    && typeof value.archived === 'boolean' && typeof value.pinned === 'boolean';
+    && typeof value.archived === 'boolean' && typeof value.pinned === 'boolean'
+    && validOrigin(value.archive_origin)
+    && validOptionalId(value.project_id)
+    && validOptionalId(value.requested_project_id)
+    && (value.project_status === undefined || value.project_status === 'attached' || value.project_status === 'absent');
+}
+function originLabel(origin?: ArchiveOrigin | null): string {
+  if (origin === 'auto_idle') return 'auto-idle';
+  if (origin === 'manual' || origin === 'imported') return origin;
+  return '';
 }
 function validPreview(value: any): value is Preview {
   return validSummary(value) && /^[a-f0-9]{64}$/.test(value.preview_sha256)
-    && typeof value.source_session_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.source_session_id)
+    && typeof value.source_session_id === 'string' && VALID_ID_RE.test(value.source_session_id)
     && typeof value.legacy === 'boolean' && typeof value.existing === 'boolean';
 }
 function validImported(value: any): value is Imported {
   return validSummary(value) && typeof value.session_id === 'string'
-    && /^[A-Za-z0-9_-]{1,128}$/.test(value.session_id) && typeof value.existing === 'boolean';
+    && VALID_ID_RE.test(value.session_id) && typeof value.existing === 'boolean';
 }
 function safeError(error: any): string {
   if (error?.name === 'AbortError') return 'File selection cancelled.';
@@ -109,7 +134,10 @@ export function SessionRestore({ onImported }: { onImported: (result: Imported) 
     {pending && stage === 'ready' && <div style={{ marginTop: 6 }}>
       <div role="status" style={{ fontSize: 'var(--n-fs-meta)' }}>
         {pending.preview.existing ? 'Already imported' : 'Preview'} · {pending.preview.title || 'Untitled'} · {pending.preview.turn_count} turns · source {pending.preview.source_session_id}
-        {' · '}will appear in {pending.preview.archived ? 'archived' : 'chats'} · {pending.preview.pinned ? 'pinned' : 'unpinned'}.
+        {' · '}will appear in {pending.preview.archived ? `archived${originLabel(pending.preview.archive_origin) ? ` (${originLabel(pending.preview.archive_origin)})` : ''}` : 'chats'}
+        {' · '}{pending.preview.pinned ? 'pinned' : 'unpinned'}
+        {pending.preview.project_status === 'attached' && pending.preview.project_id ? ` · project ${pending.preview.project_id} attached` : ''}
+        {pending.preview.project_status === 'absent' && pending.preview.requested_project_id ? ` · project ${pending.preview.requested_project_id} absent · will restore detached` : ''}.
       </div>
       {pending.preview.legacy && !pending.preview.existing && <div style={{ fontSize: 'var(--n-fs-meta)' }}>Older exports default to archived and unpinned.</div>}
       <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
@@ -126,7 +154,10 @@ export function SessionRestore({ onImported }: { onImported: (result: Imported) 
     </div>}
     {imported && stage === 'done' && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 5 }}>
       Chat {imported.session_id} {imported.existing ? 'already existed' : 'restored'} · {imported.turn_count} turns
-      {' · '}{imported.title || 'Untitled'} · shown in {imported.archived ? 'archived' : 'chats'} · {imported.pinned ? 'pinned' : 'unpinned'}.
+      {' · '}{imported.title || 'Untitled'} · shown in {imported.archived ? `archived${originLabel(imported.archive_origin) ? ` (${originLabel(imported.archive_origin)})` : ''}` : 'chats'}
+      {' · '}{imported.pinned ? 'pinned' : 'unpinned'}
+      {imported.project_status === 'attached' && imported.project_id ? ` · project ${imported.project_id}` : ''}
+      {imported.project_status === 'absent' && imported.requested_project_id ? ` · detached from missing project ${imported.requested_project_id}` : ''}.
     </div>}
     {error && <div role="alert" style={{ color: 'var(--red)', fontSize: 'var(--n-fs-meta)', marginTop: 5 }}>{error}</div>}
   </section>;

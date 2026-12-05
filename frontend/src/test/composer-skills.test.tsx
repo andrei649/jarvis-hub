@@ -390,3 +390,27 @@ it('rejects mismatched procedure data and clears a loaded draft when owner crede
   expect(screen.queryByRole('region', { name: 'Available chat skills' })).toBeNull();
   localStorage.removeItem('hud.admin_token');
 });
+
+it('displays separable revision lineage, source files, and advisory runtime dependencies on import', async () => {
+  HTMLDialogElement.prototype.showModal ||= function () { this.setAttribute('open', ''); };
+  HTMLDialogElement.prototype.close ||= function () { this.removeAttribute('open', ''); };
+  vi.stubGlobal('fetch', vi.fn(async () => catalog({ shortcuts: [] })));
+  render(<InputBar {...props} agent="howard" onSubmit={vi.fn()}/>);
+  openSkills();
+  await screen.findByText(/No skills are available/);
+  upload({
+    ...transfer,
+    prior_hashes: ['f'.repeat(64)],
+    source_files: ['docs/stock-policy.md', 'data/warehouse.csv'],
+    runtime_dependencies: {
+      required_tools: ['file_read', 'mcp__warehouse__inventory_lookup'],
+      mcp_servers: ['warehouse'],
+    },
+  });
+  const dialog = await screen.findByRole('dialog', { name: 'Create a copy of imported procedure' });
+  expect(dialog.textContent).toContain('docs/stock-policy.md');
+  expect(dialog.textContent).toContain('mcp__warehouse__inventory_lookup');
+  expect(dialog.textContent).toContain('warehouse');
+  expect(dialog.textContent).toMatch(/never enables tools/i);
+});
+

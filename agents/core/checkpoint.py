@@ -7,6 +7,7 @@ Also tracks agent stats for promotion/demotion and structured sessions.
 import contextlib
 import json
 import logging
+import re
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -772,16 +773,45 @@ class CheckpointManager:
             logger.warning(f"Failed to stamp session {sorted(stamps)}: {e}")
             return None
 
-    def set_archived(self, session_id: str, archived: bool, *, at: str | None = None) -> bool | None:
-        """H218 — stamp (or clear) ``archived_at`` in a session's metadata (see ``_set_stamp``)."""
-        return self._set_stamp(session_id, "archived_at", archived, at)
+    ARCHIVE_REASONS = ("manual", "auto_idle", "imported")
+    _PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+    def set_archived(
+        self,
+        session_id: str,
+        archived: bool,
+        *,
+        at: str | None = None,
+        reason: str | None = None,
+    ) -> bool | None:
+        """H218 — stamp (or clear) ``archived_at`` and optional ``archived_reason`` in metadata."""
+        if reason is not None and reason not in self.ARCHIVE_REASONS:
+            raise ValueError("invalid_archive_reason")
+        if not archived:
+            return self._set_stamps(session_id, {"archived_at": None, "archived_reason": None})
+        stamps: dict[str, str | None] = {"archived_at": at or datetime.now(timezone.utc).isoformat()}
+        if reason is not None:
+            stamps["archived_reason"] = reason
+        return self._set_stamps(session_id, stamps)
 
     def unarchive(self, session_id: str, *, at: str | None = None) -> bool | None:
         """H262 review — the owner keeps a chat (the unarchive and resume routes): clear
-        ``archived_at`` and stamp ``kept_at`` in one write, so the archiver measures its idle
-        time from now and does not archive it again for another ``auto_archive_days``."""
-        return self._set_stamps(session_id, {"archived_at": None,
-                                             "kept_at": at or datetime.now(timezone.utc).isoformat()})
+        ``archived_at`` / ``archived_reason`` and stamp ``kept_at`` in one write, so the
+        archiver measures its idle time from now and does not archive it again for another
+        ``auto_archive_days``."""
+        return self._set_stamps(session_id, {
+            "archived_at": None,
+            "archived_reason": None,
+            "kept_at": at or datetime.now(timezone.utc).isoformat(),
+        })
+
+    def set_session_project(self, session_id: str, project_id: str | None) -> bool | None:
+        """Attach a conversation lineage to a local project/board id, or detach with None."""
+        if project_id is not None and (
+            not isinstance(project_id, str) or self._PROJECT_ID_RE.fullmatch(project_id) is None
+        ):
+            raise ValueError("invalid_project_id")
+        return self._set_stamps(session_id, {"project_id": project_id})
 
     def set_pinned(self, session_id: str, pinned: bool, *, at: str | None = None) -> bool | None:
         """H262 — stamp (or clear) ``pinned_at``: a pinned chat is never auto-archived and

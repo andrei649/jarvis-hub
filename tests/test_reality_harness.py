@@ -169,7 +169,7 @@ async def test_seeded_cases_prove_rails_and_promote():
                 assert item["metadata"].get("reason") == "owner_live_opt_in_missing"
     else:
         # Unit/PR lane (env unset): live cases are skipped, every hermetic case passes.
-        assert out["total"] == out["passed"] == hermetic_count
+        assert out["total"] == out["passed"] == hermetic_count, rh.format_reality_failures(out)
         assert out["skipped"] == len(live_cases)
     assert {"component:kill_switch", "component:capabilities"} <= set(out["promoted"])
     snap = cr.snapshot()  # plugins derive statically (no orch needed)

@@ -94,11 +94,19 @@ def run_auto_archive(checkpoints: Any, days: int, *, active: str | Iterable[str]
     moment = now or _now()
     before = (moment - timedelta(days=days)).isoformat()
     done: list[str] = []
+    import inspect
+
     members = getattr(checkpoints, "lineage_members", None)
+    accepts_reason = "reason" in inspect.signature(checkpoints.set_archived).parameters
     for sid in checkpoints.stale_sessions(before):
         if sid in live or (callable(members) and live.intersection(members(sid))):
             continue
-        if checkpoints.set_archived(sid, True, at=moment.isoformat()):
+        archived = (
+            checkpoints.set_archived(sid, True, at=moment.isoformat(), reason="auto_idle")
+            if accepts_reason
+            else checkpoints.set_archived(sid, True, at=moment.isoformat())
+        )
+        if archived:
             done.append(sid)
             forget_skill_loads(sid)
     if done:

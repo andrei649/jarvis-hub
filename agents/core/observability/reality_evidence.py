@@ -245,7 +245,11 @@ def explain_verdict(record: dict) -> dict:
         else:
             tag = "UNEXCUSED"
             unexcused.append(row)
-        lines.append(f"    [{tag}] {cid} -> {row.get('name')}")
+        ref = row.get("ref")
+        detail = row.get("detail")
+        suffix = f" ({ref})" if ref else ""
+        reason = f": {detail}" if detail else ""
+        lines.append(f"    [{tag}] {cid}{suffix} -> {row.get('name')}{reason}")
     return {"unexcused": unexcused, "lines": lines}
 
 

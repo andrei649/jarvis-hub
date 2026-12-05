@@ -3,13 +3,16 @@ import { apiFetchOnce } from './api/client';
 import { onOwnerSession } from './api/owner-session';
 import { appUrl } from './base-path';
 import { historyOwnerKey } from './chat-history-search';
-import { MAX_PROCEDURE_FILE_BYTES, parseProcedureTransfer, procedureLine, procedureTransferText, type ProcedureTransfer } from './procedure-transfer';
+import { MAX_PROCEDURE_FILE_BYTES, parseProcedureTransfer, procedureLine, procedureTransferText, type ProcedureRuntimeDependencies, type ProcedureTransfer } from './procedure-transfer';
 import { TeachProcedureDialog } from './teach-procedure-dialog';
 import './composer-skills.css';
 
 type Shortcut = { kind: 'skill'; name: string; command: string; description: string; editable_procedure?: boolean };
 type Catalog = { skills: Shortcut[]; refine: boolean; truncated: boolean; unavailable: boolean };
-type Revision = { skill: string; command: string; description: string; steps: string[]; original: string[]; base_hash: string; proposal_id?: string };
+type Revision = {
+  skill: string; command: string; description: string; steps: string[]; original: string[]; base_hash: string; proposal_id?: string;
+  prior_hashes?: string[]; source_files?: string[]; runtime_dependencies?: ProcedureRuntimeDependencies;
+};
 const SAFE_SKILL = /^\/[a-z][a-z0-9_-]{0,63}$/;
 const skillSlug = (name: string) => name.trim().toLowerCase().replace(/[\s_]+/g, '-')
   .replace(/[^a-z0-9-]/g, '').replace(/-{2,}/g, '-').replace(/^-|-$/g, '');
@@ -103,9 +106,24 @@ export function ComposerSkills({ agent, draft, lang, onInsert }: {
           || !body.steps.every((step: unknown) => procedureLine(step, 300))
           || typeof body.base_hash !== 'string' || !/^[a-f0-9]{64}$/.test(body.base_hash)
           || (body.description !== undefined && typeof body.description !== 'string')) throw new Error('invalid revision');
-      if (!request.signal.aborted && ownerKey === historyOwnerKey())
-        setRevision({ skill: body.skill, command: skill.name, description: typeof body.description === 'string' ? body.description : '',
-          steps: body.steps, original: body.steps.slice(), base_hash: body.base_hash });
+      if (!request.signal.aborted && ownerKey === historyOwnerKey()) {
+        const priorHashes = Array.isArray(body.prior_hashes) && body.prior_hashes.every((h: unknown) => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h))
+          ? (body.prior_hashes as string[]).slice(0, 20) : undefined;
+        const sourceFiles = Array.isArray(body.source_files) && body.source_files.every((s: unknown) => procedureLine(s, 128) && !(s as string).includes('..') && !(s as string).includes('://'))
+          ? (body.source_files as string[]).slice(0, 20) : undefined;
+        const rawDeps = body.runtime_dependencies;
+        const runtimeDeps: ProcedureRuntimeDependencies | undefined = rawDeps && typeof rawDeps === 'object' && !Array.isArray(rawDeps)
+          && Array.isArray(rawDeps.required_tools) && Array.isArray(rawDeps.mcp_servers)
+          && rawDeps.required_tools.every((t: unknown) => typeof t === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(t))
+          && rawDeps.mcp_servers.every((m: unknown) => typeof m === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(m))
+          ? { required_tools: (rawDeps.required_tools as string[]).slice(0, 20), mcp_servers: (rawDeps.mcp_servers as string[]).slice(0, 20) }
+          : undefined;
+        setRevision({
+          skill: body.skill, command: skill.name, description: typeof body.description === 'string' ? body.description : '',
+          steps: body.steps, original: body.steps.slice(), base_hash: body.base_hash,
+          prior_hashes: priorHashes, source_files: sourceFiles, runtime_dependencies: runtimeDeps,
+        });
+      }
     } catch {
       if (!request.signal.aborted) setRevisionError(ro ? 'Pașii nu s-au încărcat. Reîncearcă.' : 'Steps could not be loaded. Try again.');
     } finally { if (!request.signal.aborted) setRevisionBusy(false); }
@@ -139,8 +157,14 @@ export function ComposerSkills({ agent, draft, lang, onInsert }: {
 
   function downloadApproved() {
     if (!revision || !exportable || ownerKey !== historyOwnerKey()) return;
-    const file: ProcedureTransfer = { version: 1, agent, description: revision.description,
-      steps: revision.original, original_skill: revision.skill, base_hash: revision.base_hash };
+    const file: ProcedureTransfer = {
+      version: 1, agent, description: revision.description,
+      steps: revision.original, original_skill: revision.skill, base_hash: revision.base_hash,
+      ...(revision.prior_hashes?.length ? { prior_hashes: revision.prior_hashes } : {}),
+      ...(revision.source_files?.length ? { source_files: revision.source_files } : {}),
+      ...((revision.runtime_dependencies?.required_tools.length || revision.runtime_dependencies?.mcp_servers.length)
+        ? { runtime_dependencies: revision.runtime_dependencies } : {}),
+    };
     try {
       const url = URL.createObjectURL(new Blob([procedureTransferText(file)], { type: 'application/json' }));
       const link = document.createElement('a');
@@ -307,7 +331,13 @@ export function ComposerSkills({ agent, draft, lang, onInsert }: {
     {imported && importOpen && imported.destination === agent && imported.owner === ownerKey && ownerKey === historyOwnerKey()
       && <TeachProcedureDialog key={imported.id} message={imported.message} agent={agent}
       lang={lang} opener={trigger.current!} initialDescription={imported.file.description}
-      importedFrom={{ agent: imported.file.agent, skill: imported.file.original_skill }}
+      importedFrom={{
+        agent: imported.file.agent,
+        skill: imported.file.original_skill,
+        priorHashes: imported.file.prior_hashes,
+        sourceFiles: imported.file.source_files,
+        runtimeDependencies: imported.file.runtime_dependencies,
+      }}
       onClose={finished => { setImportOpen(false); if (finished) setImported(null); }} />}
   </div>;
 }

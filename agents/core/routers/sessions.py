@@ -119,6 +119,42 @@ class SearchSessionsResponse(BaseModel):
     stopped_by: str | None
 
 
+def _seed_search_candidates(checkpoints, terms: list[str], seen_pairs: set[tuple[str, int]], limit: int = 200) -> tuple[list[dict], bool]:
+    """Scan unopened imported/continued SQLite seeds for the owner-only HTTP search route."""
+    from agents.core.memory.session_search import _match_turn
+
+    conn = getattr(checkpoints, "_conn", None)
+    lock = getattr(checkpoints, "_lock", None)
+    if conn is None or lock is None:
+        return [], False
+    with lock:
+        rows = conn.execute(
+            "SELECT session_id, seed_json FROM ("
+            "  SELECT i.session_id AS session_id, i.seed_json AS seed_json, COALESCE(s.started_at, i.created_at) AS ts "
+            "  FROM session_imports i JOIN sessions s ON s.id = i.session_id AND s.instance_id = i.instance_id "
+            "  UNION ALL "
+            "  SELECT c.session_id AS session_id, c.seed_json AS seed_json, COALESCE(s.started_at, c.created_at) AS ts "
+            "  FROM session_continuations c JOIN sessions s ON s.id = c.session_id AND s.instance_id = c.instance_id"
+            ") ORDER BY ts DESC, session_id DESC LIMIT ?",
+            (limit + 1,),
+        ).fetchall()
+    capped = len(rows) > limit
+    out: list[dict] = []
+    for sid, raw_seed in rows[:limit]:
+        try:
+            seed_turns = json.loads(raw_seed)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(seed_turns, list):
+            continue
+        for idx, turn in enumerate(seed_turns):
+            if (sid, idx) in seen_pairs or not isinstance(turn, dict):
+                continue
+            if _match_turn(turn, terms, None) is not None:
+                out.append({"session_id": sid, "turn": idx, "role": turn.get("role")})
+    return out, capped
+
+
 @router.post("/sessions/search", dependencies=[Depends(admin_guard)], response_model=SearchSessionsResponse)
 async def search_session_messages(body: SearchSessionsRequest):
     """Find retained user/assistant turns; project only current owner-readable text."""
@@ -142,10 +178,15 @@ async def search_session_messages(body: SearchSessionsRequest):
         # identity and redacts the full turn before a snippet is ever derived.
         candidates = await asyncio.to_thread(search_sessions, clean["query"], limit=20)
         terms = candidates["terms"]
+        seen_pairs = {(c["session_id"], c["turn"]) for c in candidates["hits"]}
+        seed_hits, seed_capped = await asyncio.to_thread(
+            _seed_search_candidates, orch.checkpoints, terms, seen_pairs
+        )
+        combined = list(candidates["hits"]) + seed_hits
         histories = {}
         hits = []
         unavailable = False
-        for candidate in candidates["hits"]:
+        for candidate in combined:
             if candidate.get("injection_flagged"):
                 continue
             sid = candidate["session_id"]
@@ -171,8 +212,11 @@ async def search_session_messages(body: SearchSessionsRequest):
     except Exception:
         _log.exception("Failed to search session messages")
         return JSONResponse({"error": "session_search_unavailable"}, status_code=503, headers=_NO_STORE)
-    stopped_by = candidates["stopped_by"] or ("history_unavailable" if unavailable else
-                                              "limit" if len(hits) > clean["limit"] else None)
+    stopped_by = candidates["stopped_by"] or (
+        "scan_cap" if seed_capped else
+        "history_unavailable" if unavailable else
+        "limit" if len(hits) > clean["limit"] else None
+    )
     return JSONResponse({"hits": hits[:clean["limit"]], "truncated": stopped_by is not None,
                          "stopped_by": stopped_by}, headers=_NO_STORE)
 
@@ -325,7 +369,20 @@ def _stamp_fields(row: dict) -> dict:
         meta = {}
     if not isinstance(meta, dict):
         meta = {}
-    return {key: meta.get(key) if isinstance(meta.get(key), str) else None for key in ("archived_at", "pinned_at")}
+    archived_at = meta.get("archived_at") if isinstance(meta.get("archived_at"), str) else None
+    pinned_at = meta.get("pinned_at") if isinstance(meta.get("pinned_at"), str) else None
+    reason = meta.get("archived_reason")
+    project_id = meta.get("project_id")
+    return {
+        "archived_at": archived_at,
+        "pinned_at": pinned_at,
+        "archived_reason": reason if archived_at and reason in ("manual", "auto_idle", "imported") else None,
+        "project_id": (
+            project_id
+            if isinstance(project_id, str) and len(project_id) <= 128 and _CURSOR_TOKEN_RE.fullmatch(project_id) is not None
+            else None
+        ),
+    }
 
 
 #: The stamps a route may set or clear: the store's writer and the answer's field.
@@ -348,6 +405,11 @@ async def _set_stamp(session_id: str, field: str, on: bool, req: Request):
                             status_code=503)
     if (field, on) == ("archived", False):
         done = _keep(orch.checkpoints, session_id)
+    elif (field, on) == ("archived", True):
+        import inspect
+
+        writer = getattr(orch.checkpoints, _STAMPS[field])
+        done = writer(session_id, on, reason="manual") if "reason" in inspect.signature(writer).parameters else writer(session_id, on)
     else:
         done = getattr(orch.checkpoints, _STAMPS[field])(session_id, on)
     if done is None:

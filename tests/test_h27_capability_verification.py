@@ -199,10 +199,10 @@ async def test_all_executable_capability_cases_pass_hermetically_without_flag_le
             case.capability_id == "action:plugin.load"} == {"action:plugin.load"}
     # + hook.exec (G17) + 22 DRA-59 autonomy task kinds.
     assert result["total"] == 63
-    assert result["passed"] == 63
+    assert result["passed"] == 63, rh.format_reality_failures(result)
     assert result["skipped"] == 0
     assert result["promoted"] == []
-    assert all(item["passed"] for item in result["results"])
+    assert all(item["passed"] for item in result["results"]), rh.format_reality_failures(result)
     assert __import__("os").environ["JARVIS_UNIFIED_ACTION_API"] == "before"
     assert __import__("os").environ["JARVIS_ACTION_KERNEL"] == "before"
 
@@ -360,7 +360,7 @@ async def test_registry_policy_cases_pass_while_default_off_plugins_remain_seams
 
     _assert_h696_boot_skill_split(records.values())
     assert result["total"] == 73   # + browser_broker and pets construction probes; - signal-layer; - nine messaging manifests; - osint_enrich
-    assert result["passed"] == 72
+    assert result["passed"] == 72, rh.format_reality_failures(result, excusable={"skill:Weather Intel"})
     assert by_id["component:browser_broker"]["passed"] is True
     assert by_id["component:pets"]["passed"] is True
     assert result["skipped"] == 0
@@ -368,7 +368,7 @@ async def test_registry_policy_cases_pass_while_default_off_plugins_remain_seams
         by_id[case.capability_id]["passed"]
         for case in cases
         if records[case.capability_id].state == cr.WIRED
-    )
+    ), rh.format_reality_failures(result, excusable={"skill:Weather Intel"})
     # An egress policy can be executable even though its optional producer is
     # disabled by default. This proof does not promote the provider to WIRED.
     default_off = {f"plugin:cloud-image-{provider}" for provider in (

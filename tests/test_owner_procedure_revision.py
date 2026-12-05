@@ -230,3 +230,59 @@ def test_proposal_focus_prioritizes_a_pending_record_without_losing_counts(ready
     decided = http.get("/api/skills/proposals", params={"focus": ids[-1]}, headers=HEADERS).json()
     assert decided["count"] == 20 and decided["more"] == 3
     assert ids[-1] not in [row["id"] for row in decided["proposals"]]
+
+
+def test_procedure_revision_separates_lineage_sources_and_runtime_dependencies(ready):
+    http, orch, _, curator, _ = ready
+    body = {
+        "agent": "frigga",
+        "description": "Audit stock CSV with warehouse MCP",
+        "steps": [
+            "Read docs/stock-policy.md and data/warehouse.csv with file_read",
+            "Query mcp__warehouse__inventory_lookup for current counts",
+        ],
+        "request_id": "c" * 32,
+    }
+    created = http.post("/api/skills/procedures", json=body, headers=HEADERS)
+    assert created.status_code == 202
+    name = created.json()["skill"]
+    assert orch.skills.approve_generated_skill(name, orch.skills.pending_skill_fingerprint(name))
+    command = bundles.slugify(name)
+
+    v1 = http.get("/api/skills/procedures/revision", params={"agent": "frigga", "command": command},
+                  headers=HEADERS).json()
+    assert v1["prior_hashes"] == []
+    assert v1["source_files"] == ["data/warehouse.csv", "docs/stock-policy.md"]
+    assert v1["runtime_dependencies"] == {
+        "required_tools": ["file_read", "mcp__warehouse__inventory_lookup"],
+        "mcp_servers": ["warehouse"],
+    }
+
+    # Revise steps in a later chat, apply after owner approval, and verify prior_hashes + updated evidence.
+    rev = http.post(
+        "/api/skills/procedures/revision",
+        json={
+            "agent": "frigga",
+            "command": command,
+            "steps": [
+                "Read docs/stock-policy.md and notes/reconciled.json with file_read",
+                "Query mcp__warehouse__inventory_lookup and mcp__billing__ledger_read",
+            ],
+            "base_hash": v1["base_hash"],
+        },
+        headers=HEADERS,
+    ).json()
+    card = orch.skill_proposals.get(rev["proposal_id"])["card"]
+    orch.action_approvals.decide(card, True)
+    assert curator.apply_decisions()["applied"] == [name]
+
+    v2 = http.get("/api/skills/procedures/revision", params={"agent": "frigga", "command": command},
+                  headers=HEADERS).json()
+    assert v2["base_hash"] != v1["base_hash"]
+    assert v2["prior_hashes"] == [v1["base_hash"]]
+    assert v2["source_files"] == ["docs/stock-policy.md", "notes/reconciled.json"]
+    assert v2["runtime_dependencies"] == {
+        "required_tools": ["file_read", "mcp__billing__ledger_read", "mcp__warehouse__inventory_lookup"],
+        "mcp_servers": ["billing", "warehouse"],
+    }
+

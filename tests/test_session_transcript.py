@@ -803,3 +803,157 @@ async def test_transfer_rollback_before_title_never_publishes_partial_chat(host,
     assert [row["id"] for row in cp.get_sessions()] == ["chosen"]
     assert cp._conn.execute("SELECT count(*) FROM session_imports").fetchone()[0] == 0
     assert http.post("/sessions/import", headers=owner, json=body).status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_transfer_archive_origin_project_resolution_and_preopen_search(host, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from agents.core import session_archive, workshop_studio
+    from agents.core.memory.session_search import search_sessions
+
+    orch, root = host
+    cp = orch.checkpoints
+    http = client(monkeypatch, orch)
+    owner = {"X-Admin-Token": "owner-secret"}
+    guest = {"X-User-Token": "guest-secret"}
+
+    # 1. Detached chat archived by auto-idle sweep preserves archive_origin="auto_idle".
+    await seed(orch, sid="detached_idle", text="detached idle needle")
+    now = datetime.now(UTC)
+    with cp._lock:
+        old_ts = (now - timedelta(days=40)).isoformat()
+        cp._conn.execute("UPDATE sessions SET started_at=?, ended_at=? WHERE id='detached_idle'", (old_ts, old_ts))
+        cp._conn.commit()
+    assert session_archive.run_auto_archive(cp, 30, active="existing-default", now=now) == ["detached_idle"]
+    detached_export = http.get("/sessions/detached_idle/transcript?transfer=true", headers=owner)
+    assert detached_export.status_code == 200
+    assert detached_export.json()["placement"] == {
+        "title": None,
+        "archived": True,
+        "pinned": False,
+        "archive_origin": "auto_idle",
+    }
+
+    # 2. Pinned chat filed under a Workshop board exports project_id.
+    src_store = workshop_studio.WorkshopStudioStore(root / "source_boards.json")
+    src_board = src_store.create_board(title="Alpha Project")
+    await seed(orch, sid="project_pinned", text="alpha roadmap needle")
+    cp.set_session_title("project_pinned", "Alpha Plan", "human")
+    cp.set_pinned("project_pinned", True)
+    assert cp.set_session_project("project_pinned", src_board["id"]) is True
+    pinned_export = http.get("/sessions/project_pinned/transcript?transfer=true", headers=owner)
+    assert pinned_export.status_code == 200
+    assert pinned_export.json()["placement"] == {
+        "title": "Alpha Plan",
+        "archived": False,
+        "pinned": True,
+        "project_id": src_board["id"],
+    }
+
+    # 3. Chat referencing a project absent on destination restores detached without error.
+    absent_doc = json.loads(pinned_export.text)
+    absent_doc["session_id"] = "absent_src"
+    absent_doc["placement"] = {
+        "title": "Orphaned Project Chat",
+        "archived": False,
+        "pinned": False,
+        "project_id": "board-missing-in-dest",
+    }
+    absent_doc["turns"][0]["content"] = "orphan project needle"
+    absent_raw = json.dumps(absent_doc, ensure_ascii=False, separators=(",", ":"))
+
+    # 4. Legacy v1 export defaults to archive_origin="imported".
+    await seed(orch, sid="legacy_src", text="legacy archive needle")
+    legacy_raw = http.get("/sessions/legacy_src/transcript", headers=owner).text
+
+    # Switch to a clean destination profile with only src_board["id"] present.
+    dest_mem_dir = root / "dest_mem"
+    dest_mem_dir.mkdir()
+    monkeypatch.setattr(persistence, "MEMORY_DIR", dest_mem_dir)
+    monkeypatch.setattr(conversation, "MEMORY_DIR", dest_mem_dir)
+    dest_boards = workshop_studio.WorkshopStudioStore(root / "dest_boards.json")
+    with dest_boards._lock:
+        dest_boards._save_unlocked({"boards": [src_board]})
+    monkeypatch.setattr(workshop_studio, "get_workshop_store", lambda: dest_boards)
+
+    dest_cp = CheckpointManager(str(root / "dest_profile.db"))
+    dest_cp.initialize()
+    dest_mem = MemoryManager()
+    dest_mem.set_checkpoint_manager(dest_cp)
+    orch.checkpoints = dest_cp
+    orch.memory = dest_mem
+    try:
+        # Restore 1: detached auto_idle chat
+        p1 = http.post("/sessions/import", headers=owner, json={"transcript": detached_export.text}).json()
+        assert p1["archive_origin"] == "auto_idle" and "project_status" not in p1
+        r1 = http.post("/sessions/import", headers=owner,
+                       json={"transcript": detached_export.text, "confirm_sha256": p1["preview_sha256"]}).json()
+        assert r1["archive_origin"] == "auto_idle" and r1["archived"] is True
+
+        # Restore 2: attached project + pinned chat
+        p2 = http.post("/sessions/import", headers=owner, json={"transcript": pinned_export.text}).json()
+        assert p2["project_id"] == src_board["id"] and p2["project_status"] == "attached"
+        r2 = http.post("/sessions/import", headers=owner,
+                       json={"transcript": pinned_export.text, "confirm_sha256": p2["preview_sha256"]}).json()
+        assert r2["project_id"] == src_board["id"] and r2["project_status"] == "attached" and r2["pinned"] is True
+
+        # Restore 3: absent project -> detached cleanly
+        p3 = http.post("/sessions/import", headers=owner, json={"transcript": absent_raw}).json()
+        assert p3["project_id"] is None
+        assert p3["requested_project_id"] == "board-missing-in-dest"
+        assert p3["project_status"] == "absent"
+        r3_resp = http.post("/sessions/import", headers=owner,
+                            json={"transcript": absent_raw, "confirm_sha256": p3["preview_sha256"]})
+        assert r3_resp.status_code == 201
+        r3 = r3_resp.json()
+        assert r3["project_id"] is None and r3["project_status"] == "absent"
+
+        # Restore 4: legacy v1 export -> archive_origin="imported"
+        p4 = http.post("/sessions/import", headers=owner, json={"transcript": legacy_raw}).json()
+        assert p4["legacy"] is True and p4["archive_origin"] == "imported"
+        r4 = http.post("/sessions/import", headers=owner,
+                       json={"transcript": legacy_raw, "confirm_sha256": p4["preview_sha256"]}).json()
+        assert r4["archive_origin"] == "imported"
+
+        # Check session page stamps before opening any restored chat
+        active_page = http.get("/sessions/page?archived=false", headers=owner).json()["sessions"]
+        by_id = {row["id"]: row for row in active_page}
+        assert by_id[r2["session_id"]]["project_id"] == src_board["id"]
+        assert by_id[r3["session_id"]]["project_id"] is None
+        archived_page = http.get("/sessions/page?archived=true", headers=owner).json()["sessions"]
+        arch_by_id = {row["id"]: row for row in archived_page}
+        assert arch_by_id[r1["session_id"]]["archived_reason"] == "auto_idle"
+        assert arch_by_id[r4["session_id"]]["archived_reason"] == "imported"
+
+        # Owner search finds restored chats BEFORE opening them (no .json snapshots on disk yet!)
+        assert list(dest_mem_dir.glob("*.json")) == []
+        for needle, expected_sid in [
+            ("detached idle needle", r1["session_id"]),
+            ("alpha roadmap needle", r2["session_id"]),
+            ("orphan project needle", r3["session_id"]),
+            ("legacy archive needle", r4["session_id"]),
+        ]:
+            res = http.post("/sessions/search", headers=owner, json={"query": needle})
+            assert res.status_code == 200
+            assert [h["session_id"] for h in res.json()["hits"]] == [expected_sid]
+        assert orch.memory.conversation.current_session_id != r2["session_id"]
+        # Non-owner tool search never sees foreign imported seeds
+        assert search_sessions("alpha roadmap needle")["hits"] == []
+        assert http.post("/sessions/search", headers=guest, json={"query": "alpha"}).status_code in (401, 403)
+
+        # Simulate full hub restart (reopen SQLite + fresh MemoryManager, still unopened on disk)
+        dest_cp.close()
+        dest_cp = CheckpointManager(str(root / "dest_profile.db"))
+        dest_cp.initialize()
+        restarted_mem = MemoryManager()
+        restarted_mem.set_checkpoint_manager(dest_cp)
+        orch.checkpoints = dest_cp
+        orch.memory = restarted_mem
+        assert list(dest_mem_dir.glob("*.json")) == []
+        after_restart = http.post("/sessions/search", headers=owner, json={"query": "alpha roadmap needle"})
+        assert after_restart.status_code == 200
+        assert [h["session_id"] for h in after_restart.json()["hits"]] == [r2["session_id"]]
+    finally:
+        dest_cp.close()
+
