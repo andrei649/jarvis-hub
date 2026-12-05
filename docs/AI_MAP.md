@@ -39,7 +39,7 @@
 | channels | 48 | 14,634 | 0 | outbound_safety.py(19), outbound.py(9), __init__.py(9) |
 | observability | 29 | 13,551 | 0 | capability_registry.py(8), egress_monitor.py(6), tool_events.py(6) |
 | memory | 40 | 12,932 | 0 | __init__.py(18), persistence.py(12), manager.py(8) |
-| workspace | 24 | 12,883 | 0 | __init__.py(28), errors.py(18), db.py(17) |
+| workspace | 24 | 12,901 | 0 | __init__.py(28), errors.py(18), db.py(17) |
 | mcp | 18 | 10,833 | 0 | client.py(6), http_transport.py(6), catalog.py(5) |
 | vendor | 81 | 8,660 | 0 | __init__.py(24), base.py(20), providers.py(20) |
 | checkpoints | 12 | 7,664 | 0 | file_checkpoint_history.py(10), checkpoint_windows_write.py(10), checkpoint_windows_fs.py(7) |
@@ -54,7 +54,7 @@
 | extensions | 15 | 4,266 | 0 | manifest.py(15), consent.py(9), events.py(5) |
 | entry | 4 | 4,084 | 13 | __init__.py(16), web.py(6), serve.py(0) |
 | ambient | 12 | 3,785 | 0 | contracts.py(9), policy.py(8), store.py(6) |
-| blender-office | 7 | 3,468 | 0 | local_docs.py(5), document_formats.py(3), office_export.py(2) |
+| blender-office | 7 | 3,470 | 0 | local_docs.py(5), document_formats.py(3), office_export.py(2) |
 | learning | 8 | 3,291 | 0 | memory_proposals.py(7), core_block.py(4), review_policy.py(3) |
 | media | 7 | 3,106 | 0 | image_generation_runtime.py(5), cloud_image_runtime.py(3), image_generation_view.py(2) |
 | media_backends | 14 | 2,881 | 0 | comfyui.py(13), fal_image.py(5), krea_image.py(4) |

@@ -939,7 +939,10 @@ def _winrt_ocr_engine() -> Callable[[bytes, int, float], str] | None:
                 finally:
                     retry_seconds -= time.monotonic() - start
 
-            return _winrt_row_text(recognize(OCR_RENDER_SCALE, seconds), retry)
+            return _normalize_romanian_ocr(
+                _winrt_row_text(recognize(OCR_RENDER_SCALE, seconds), retry),
+                raw_lang,
+            )
 
     return read
 
@@ -1126,6 +1129,20 @@ def _retry_ocr_columns(text: str, recognize: Callable[..., str], image: object,
     return candidate if _same_ocr_columns(lines, len(columns), candidate) else text
 
 
+def _is_romanian_ocr_lang(lang: str) -> bool:
+    tokens = {part.strip().lower() for part in (lang or "").split("+") if part.strip()}
+    if not (tokens & {"ron", "ro", "ro-ro"}):
+        return False
+    return not bool(tokens & {"tur", "tr", "tr-tr"})
+
+
+def _normalize_romanian_ocr(text: str, lang: str) -> str:
+    """Canonicalize legacy Romanian cedillas (Ş/ş/Ţ/ţ) to comma-below (Ș/ș/Ț/ț) when OCR runs in Romanian."""
+    if text and _is_romanian_ocr_lang(lang):
+        return text.translate(_ROMANIAN_COMMAS)
+    return text
+
+
 def _ocr_engine() -> Callable[[bytes, int, float], str] | None:
     """Load the optional local renderer and engine only inside the extraction child."""
     try:
@@ -1151,8 +1168,9 @@ def _ocr_engine() -> Callable[[bytes, int, float], str] | None:
             # pytesseract passes this float to subprocess timeout. Never round a
             # tiny remaining deadline up to a whole second.
             text = pytesseract.image_to_string(image, lang=lang, timeout=remaining)
-            return _retry_ocr_columns(text, pytesseract.image_to_string, image, lang, started + seconds,
-                                      getattr(pytesseract, "image_to_data", None))
+            resolved = _retry_ocr_columns(text, pytesseract.image_to_string, image, lang, started + seconds,
+                                          getattr(pytesseract, "image_to_data", None))
+            return _normalize_romanian_ocr(resolved, lang)
         finally:
             if document is not None:
                 document.close()

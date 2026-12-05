@@ -3,7 +3,7 @@
 import hashlib
 from io import BytesIO
 from xml.etree import ElementTree as ET
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import pytest
 from docx import Document
@@ -24,7 +24,9 @@ def _package(parts):
     output = BytesIO()
     with ZipFile(output, "w", ZIP_DEFLATED) as archive:
         for name, content in parts.items():
-            archive.writestr(name, content)
+            info = ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = ZIP_DEFLATED
+            archive.writestr(info, content)
     return output.getvalue()
 
 
@@ -325,3 +327,20 @@ def test_pptx_edits_selected_slide_or_unique_deck_match_and_preserves_other_slid
     tampered["ppt/vbaProject.bin"] = b"macro"
     with pytest.raises(ValueError, match="active"):
         edit_office(_package(tampered), "pptx", "Slide Unu", "X", sheet="Slide 1")
+
+
+def test_office_edit_and_package_helper_are_deterministic_across_dos_timestamp_boundaries(monkeypatch):
+    import zipfile
+
+    ticks = iter([1_767_225_639.999] * 6 + [1_767_225_642.001] * 12 + [1_767_225_644.5] * 20)
+    monkeypatch.setattr(zipfile.time, "time", lambda: next(ticks, 1_767_225_648.0))
+
+    parts = _parts(create_xlsx([["old", "keep"], ["5", "9"]], bold_header=True))
+    first_pkg = _package(parts)
+    second_pkg = _package(parts)
+    assert first_pkg == second_pkg
+
+    edited_one = edit_office(first_pkg, "xlsx", "A1", "updated", sheet="Sheet1")
+    edited_two = edit_office(first_pkg, "xlsx", "A1", "updated", sheet="Sheet1")
+    assert edited_one == edited_two
+
