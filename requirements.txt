@@ -5,7 +5,7 @@
 # Core
 pyyaml>=6.0.4
 apscheduler>=3.11.3
-httpx>=0.28.1
+httpx>=0.29.0
 websockets>=17.4,<18
 pillow>=13.0.0,<14
 python-dotenv>=1.2.4
@@ -21,7 +21,7 @@ ollama>=0.6.3
 # docs/research/2026-06-19-fastapi-0.137-include-router-regression.md
 fastapi>=0.165.0,<0.166
 starlette>=1.10.0,<2.0
-uvicorn>=0.54.0
+uvicorn>=0.55.0
 
 # Security
 cryptography>=50.0.2
@@ -31,7 +31,7 @@ defusedxml>=0.7.1
 
 # Nerva Workspace (docs/business/WORKSPACE_PILOT_SPEC.md)
 # pypdf: text extraction from uploaded PDF documents (pure Python, no system deps).
-pypdf>=7.1.1,<8
+pypdf>=7.2.0,<8
 # python-docx: Word (.docx) text extraction for file_read (local_docs)
 # (H444: tables, text boxes, headers/footers, notes in document order). Without it
 # a .docx read returns parser_missing.
