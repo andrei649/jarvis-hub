@@ -102,8 +102,14 @@ def _is_connector(target: str, action: str) -> bool:
     return key not in _CATALOG and key in _wbc.CATALOG
 
 
-def _credential_name(target: str) -> str:
+def _credential_name(target: str, account_id: str | None = None) -> str:
     target = (target or "").lower()
+    if account_id is not None:
+        if not _wbc.valid_account_id(account_id):
+            return ""
+        if target in _CREDENTIAL:
+            return f"{target}_{account_id}_token"
+        return _wbc.credential_names(target, account_id=account_id).get("token", "")
     return _CREDENTIAL.get(target) or _wbc.credential_names(target).get("token", "")
 
 
@@ -222,7 +228,10 @@ def _writeback_draft_contract_template() -> ContractTemplate:
 
     def credential_ref_matches(view, now):
         system = view.get("system")
-        cred_name = _credential_name(system) if isinstance(system, str) else ""
+        account_id = view.get("account_id")
+        if account_id is not None and not _wbc.valid_account_id(account_id):
+            return False
+        cred_name = _credential_name(system, account_id=account_id) if isinstance(system, str) else ""
         expected = SecretBroker.reference(cred_name) if cred_name else ""
         return view.get("credential_ref") == expected
 
@@ -515,11 +524,20 @@ class WriteBackBroker:
     # ── request (governance entry point — no network) ────────────────────────
 
     def request(self, target: str, action: str, fields: Optional[dict] = None,
-                agent: Optional[str] = None, source: str = "") -> dict:
+                agent: Optional[str] = None, source: str = "", *,
+                account_id: Optional[str] = None,
+                return_to: Optional[dict] = None) -> dict:
         """Validate + enqueue a governed write-back. Never writes externally.
 
         With no enqueue sink this is a **preview** (validation + dry-run only).
         """
+        if account_id is not None and not _wbc.valid_account_id(account_id):
+            return {"ok": False, "reason": "invalid_account_id"}
+        clean_return = None
+        if return_to is not None:
+            clean_return = _wbc.sanitize_return_to(return_to)
+            if clean_return is None:
+                return {"ok": False, "reason": "invalid_return_to"}
         target = (target or "").strip().lower()
         action = (action or "").strip().lower()
         spec = _lookup(target, action)
@@ -538,7 +556,7 @@ class WriteBackBroker:
                     "required": list(spec.required)}
 
         kind = f"{self.KIND_PREFIX}{target}.{action}"
-        cred_name = _credential_name(target)
+        cred_name = _credential_name(target, account_id=account_id)
         cred_ref = SecretBroker.reference(cred_name) if cred_name else ""
         human = _human_target(target, clean)
         title = f"{spec.label}: {human}" if spec.label else f"{kind} → {human}"
@@ -550,9 +568,13 @@ class WriteBackBroker:
             "source": source,
             "target": human,         # readable target for preview / inbox card
         }
+        if account_id is not None:
+            payload["account_id"] = account_id
+        if clean_return is not None:
+            payload["return_to"] = clean_return
         if _is_connector(target, action):
             # Handles only (Trello carries a second slot) — never a value.
-            payload["credential_refs"] = _wbc.credential_refs(target)
+            payload["credential_refs"] = _wbc.credential_refs(target, account_id=account_id)
         contract_payload = {
             **payload,
             "kind": kind,
@@ -616,6 +638,8 @@ class WriteBackBroker:
         target = payload.get("system") or payload.get("target")
         action = payload.get("action")
         fields = payload.get("fields") or {}
+        account_id = payload.get("account_id") if _wbc.valid_account_id(payload.get("account_id")) else None
+        return_to = _wbc.sanitize_return_to(payload.get("return_to"))
         if not self.supports(target, action):
             return {"status": "failed", "reason": "unknown_target_action",
                     "target": target, "action": action}
@@ -624,12 +648,12 @@ class WriteBackBroker:
         # Credentials are resolved here — at action time, behind approval. The
         # worker only dispatches APPROVED tasks, so reaching this point means the
         # human (or policy) already approved the write.
-        credentials = self._resolve_credentials(payload, target)
+        credentials = self._resolve_credentials(payload, target, account_id=account_id)
         if isinstance(self._client, HttpWriteBackClient) and not credentials.get("token"):
             # Live rail armed but the owner never stored the credential: refuse
             # with the exact missing secret rather than sending an unauthenticated
             # request (honest degradation, nothing fabricated).
-            cred_name = _credential_name(target) or "credential"
+            cred_name = _credential_name(target, account_id=account_id) or "credential"
             self._record("writeback.refuse", "credential_not_configured", target=target)
             return {"status": "failed", "reason": "credential_not_configured",
                     "target": target, "action": action,
@@ -652,6 +676,10 @@ class WriteBackBroker:
                     "target": target, "action": action}
         self._record("writeback.execute", f"{target}.{action}", target=target)
         out = {"status": "ok", "target": target, "action": action, "writeback": result}
+        if account_id is not None:
+            out["account_id"] = account_id
+        if return_to is not None:
+            out["return_to"] = return_to
         if mapped_from:
             out["mapped_from"] = mapped_from
         # A deferral (the default Null client: no credential) is not a write made: its
@@ -663,7 +691,8 @@ class WriteBackBroker:
 
     # ── internals ────────────────────────────────────────────────────────────
 
-    def _resolve_credentials(self, payload: dict, target: str = "") -> dict:
+    def _resolve_credentials(self, payload: dict, target: str = "", *,
+                             account_id: Optional[str] = None) -> dict:
         ref = payload.get("credential_ref") or ""
         token = ""
         if ref and self._secrets is not None:
@@ -671,10 +700,10 @@ class WriteBackBroker:
             if not out.get("blocked"):
                 token = out.get("text", "")
         creds = {"token": token}
-        if target and target not in _CREDENTIAL and _wbc.credential_names(target):
+        if target and target not in _CREDENTIAL and _wbc.credential_names(target, account_id=account_id):
             # Connector suite: the SecretBroker resolves every slot (Trello also
             # needs ``api_key``); the draft's own ``credential_ref`` wins for ``token``.
-            resolved = _wbc.resolve_credentials(target, self._secrets)
+            resolved = _wbc.resolve_credentials(target, self._secrets, account_id=account_id)
             for slot, value in resolved.items():
                 if slot == "token" and token:
                     continue
