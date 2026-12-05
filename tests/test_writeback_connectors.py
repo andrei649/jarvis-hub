@@ -167,3 +167,73 @@ def test_trello_descriptor_names_both_execute_time_credentials():
         "api_key": "{{secret:trello_api_key}}",
     }
 
+
+@pytest.mark.asyncio
+async def test_two_connector_accounts_and_delayed_client_return_routing():
+    from types import SimpleNamespace
+
+    from core.security.secret_broker import SecretBroker
+    from core.writeback import WriteBackBroker
+
+    secrets = SecretBroker()
+    secrets.put("linear_work_token", "lin_work_secret_1")
+    secrets.put("linear_personal_token", "lin_personal_secret_2")
+    enqueued: dict[int, dict] = {}
+    calls: list[dict] = []
+
+    def enqueue(agent, kind, title, *, payload, risk_tier, autonomy_level, origin):
+        tid = len(enqueued) + 1
+        enqueued[tid] = {"id": tid, "kind": kind, "payload": payload, "status": "proposed"}
+        return tid
+
+    class RecordingClient:
+        async def write(self, target: str, action: str, fields: dict, credentials: dict) -> dict:
+            calls.append({"target": target, "action": action, "fields": dict(fields), "token": credentials.get("token")})
+            return {"ok": True, "id": f"issue-{len(calls)}"}
+
+    broker = WriteBackBroker(enqueue=enqueue, secret_broker=secrets, client=RecordingClient())
+
+    # Invalid account identifier is refused fail-closed before enqueueing.
+    bad = broker.request(
+        "linear", "create_issue", {"team_id": "T1", "title": "Bad"},
+        account_id="../leak", return_to={"client_id": "web-a", "session_id": "chat-1"},
+    )
+    assert bad["ok"] is False and bad["reason"] == "invalid_account_id"
+
+    # Offer two synthetic accounts from Client A; cancel first choice ("work") and approve only second ("personal").
+    first = broker.request(
+        "linear", "create_issue", {"team_id": "T1", "title": "First choice"},
+        account_id="work", return_to={"client_id": "web-a", "session_id": "chat-1"},
+    )
+    second = broker.request(
+        "linear", "create_issue", {"team_id": "T1", "title": "Second choice"},
+        account_id="personal", return_to={"client_id": "web-a", "session_id": "chat-1"},
+    )
+    assert first["ok"] is True and second["ok"] is True
+    assert enqueued[first["task_id"]]["payload"]["credential_ref"] == "{{secret:linear_work_token}}"
+    assert enqueued[second["task_id"]]["payload"]["credential_ref"] == "{{secret:linear_personal_token}}"
+    assert "lin_work_secret_1" not in str(enqueued) and "lin_personal_secret_2" not in str(enqueued)
+
+    # Cancel first choice -> never executed; execute approved second choice -> uses personal account & returns to web-a/chat-1.
+    enqueued[first["task_id"]]["status"] = "rejected"
+    task2 = enqueued[second["task_id"]]
+    out_a = await broker.execute(SimpleNamespace(kind=task2["kind"], payload=task2["payload"]))
+    assert out_a["status"] == "ok"
+    assert out_a["account_id"] == "personal"
+    assert out_a["return_to"] == {"client_id": "web-a", "session_id": "chat-1"}
+    assert len(calls) == 1 and calls[0]["token"] == "lin_personal_secret_2"
+    assert calls[0]["fields"]["title"] == "Second choice"
+
+    # Repeat from Client B on "work" account -> delayed result routes exclusively to web-b/chat-2.
+    third = broker.request(
+        "linear", "create_issue", {"team_id": "T2", "title": "From client B"},
+        account_id="work", return_to={"client_id": "web-b", "session_id": "chat-2"},
+    )
+    task3 = enqueued[third["task_id"]]
+    out_b = await broker.execute(SimpleNamespace(kind=task3["kind"], payload=task3["payload"]))
+    assert out_b["status"] == "ok"
+    assert out_b["account_id"] == "work"
+    assert out_b["return_to"] == {"client_id": "web-b", "session_id": "chat-2"}
+    assert len(calls) == 2 and calls[1]["token"] == "lin_work_secret_1"
+
+

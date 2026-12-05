@@ -111,28 +111,57 @@ _reg("m365", "create_draft", ("subject", "body", "to"), (), "Outlook: create mai
 
 # ── credentials (SecretBroker handles; values only at execute time) ──────────
 
-def credential_names(target: str) -> dict[str, str]:
+import re as _re
+
+_ACCOUNT_ID_RE = _re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+_ROUTE_TOKEN_RE = _re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
+
+def valid_account_id(account_id: object) -> bool:
+    return isinstance(account_id, str) and _ACCOUNT_ID_RE.fullmatch(account_id) is not None
+
+
+def sanitize_return_to(return_to: object) -> dict[str, str] | None:
+    if not isinstance(return_to, dict) or set(return_to) != {"client_id", "session_id"}:
+        return None
+    cid = return_to.get("client_id")
+    sid = return_to.get("session_id")
+    if (not isinstance(cid, str) or not isinstance(sid, str)
+            or _ROUTE_TOKEN_RE.fullmatch(cid) is None
+            or _ROUTE_TOKEN_RE.fullmatch(sid) is None):
+        return None
+    return {"client_id": cid, "session_id": sid}
+
+
+def credential_names(target: str, account_id: str | None = None) -> dict[str, str]:
     """Which SecretBroker names a connector needs, keyed by the credential slot.
 
-    Every connector needs ``token`` → ``<target>_token``; Trello additionally
-    needs ``api_key`` → ``trello_api_key``. Unknown targets → empty dict.
+    Every connector needs ``token`` → ``<target>_token`` (or ``<target>_<account>_token``);
+    Trello additionally needs ``api_key`` → ``trello_api_key`` (or ``trello_<account>_api_key``).
+    Unknown targets or invalid account ids → empty dict.
     """
     target = str(target or "").lower()
     if not any(t == target for (t, _a) in CATALOG):
         return {}
-    names = {"token": f"{target}_token"}
+    if account_id is not None:
+        if not valid_account_id(account_id):
+            return {}
+        prefix = f"{target}_{account_id}"
+    else:
+        prefix = target
+    names = {"token": f"{prefix}_token"}
     if target == "trello":
-        names["api_key"] = "trello_api_key"
+        names["api_key"] = f"{prefix}_api_key"
     return names
 
 
-def credential_refs(target: str) -> dict[str, str]:
+def credential_refs(target: str, account_id: str | None = None) -> dict[str, str]:
     """The ``{{secret:...}}`` handles a draft carries — never a value."""
     return {slot: SecretBroker.reference(name)
-            for slot, name in credential_names(target).items()}
+            for slot, name in credential_names(target, account_id=account_id).items()}
 
 
-def resolve_credentials(target: str, secret_broker) -> dict[str, str]:
+def resolve_credentials(target: str, secret_broker, *, account_id: str | None = None) -> dict[str, str]:
     """Resolve a connector's credentials through the SecretBroker at execute time.
 
     Called only from an approved executor step (``approved=True`` is the
@@ -141,7 +170,7 @@ def resolve_credentials(target: str, secret_broker) -> dict[str, str]:
     fabricated and nothing is logged.
     """
     out: dict[str, str] = {}
-    for slot, ref in credential_refs(target).items():
+    for slot, ref in credential_refs(target, account_id=account_id).items():
         value = ""
         if secret_broker is not None:
             try:
@@ -176,21 +205,30 @@ def validate_draft(target: str, action: str, fields: dict) -> dict:
 
 
 def draft_task_payload(target: str, action: str, fields: dict,
-                       *, secret_handle: str | None = None) -> dict:
+                       *, secret_handle: str | None = None,
+                       account_id: str | None = None,
+                       return_to: dict | None = None) -> dict:
     """Build a bounded ask-tier descriptor for the approval queue.
 
     This pure function does not enqueue or execute. It marks that state explicitly and
     carries only the target-specific SecretBroker reference. A caller-provided raw token
     or a reference for another connector is refused.
     """
+    if account_id is not None and not valid_account_id(account_id):
+        return {"ok": False, "reason": "invalid_account_id"}
+    clean_return: dict[str, str] | None = None
+    if return_to is not None:
+        clean_return = sanitize_return_to(return_to)
+        if clean_return is None:
+            return {"ok": False, "reason": "invalid_return_to"}
     v = validate_draft(target, action, fields)
     if not v["ok"]:
         return {"ok": False, "reason": v["reason"]}
-    refs = credential_refs(target)
+    refs = credential_refs(target, account_id=account_id)
     expected_ref = refs["token"]
     if secret_handle is not None and secret_handle != expected_ref:
         return {"ok": False, "reason": "invalid credential reference"}
-    return {
+    out = {
         "ok": True,
         "kind": f"connector.{target}.{action}",
         "target": target,
@@ -209,6 +247,11 @@ def draft_task_payload(target: str, action: str, fields: dict,
             and len(fields[key]) > 100
         ],
     }
+    if account_id is not None:
+        out["account_id"] = account_id
+    if clean_return is not None:
+        out["return_to"] = clean_return
+    return out
 
 
 def _bearer(token: str) -> dict:

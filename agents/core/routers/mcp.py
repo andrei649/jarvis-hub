@@ -128,9 +128,15 @@ async def admin_mcp_list():
                     "name": t.name,
                     "description": t.description,
                     "read_only": getattr(t, "read_only", None) is True,
+                    **(p if (p := _tool_price_fields(srv, t))["cost_usd"] is not None else {}),
                 }
                 for t in srv.tools
             ],
+            "tool_prices": {
+                t.name: _tool_price_fields(srv, t)
+                for t in srv.tools
+                if isinstance(getattr(t, "name", None), str)
+            },
             # H552 — the resource/prompt tools this server's capabilities admit.
             "resource_tools": [t.name for t in getattr(srv, "utility_tools", [])],
             # H555 — tools withheld because their definition matched the scan (name,
@@ -188,6 +194,21 @@ def _trust_of(srv) -> Optional[str]:
 def _patterns_of(srv, attr: str) -> Optional[list]:
     value = getattr(srv, attr, None)
     return list(value) if isinstance(value, (list, tuple)) else None
+
+
+def _tool_price_fields(srv, tool) -> dict:
+    cost_fn = getattr(srv, "tool_cost", None)
+    if callable(cost_fn):
+        with suppress(Exception):
+            res = cost_fn(tool)
+            if isinstance(res, tuple) and len(res) == 2:
+                cost_usd, price_status = res
+                if isinstance(price_status, str) and (
+                    cost_usd is None
+                    or (isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool))
+                ):
+                    return {"cost_usd": cost_usd, "price_status": price_status}
+    return {"cost_usd": None, "price_status": "unknown"}
 
 
 class MCPServerConfig(BaseModel):
@@ -912,6 +933,9 @@ async def admin_mcp_oauth_sign_out(name: str):
         return _oauth_error(exc)
     with suppress(Exception):
         await srv.close()
+    if callable(getattr(srv, "record_audit_event", None)):
+        with suppress(Exception):
+            srv.record_audit_event("oauth", "account_revoked", f"revoked={bool(result.get('revoked'))}")
     audited = _audit(orch, "mcp.oauth.sign_out", f"the owner signed out of the MCP server {name}",
                      {"server": name, "revoked": result.get("revoked")})
     return nocache_json({"ok": True, "server": name, **result, "audited": audited})

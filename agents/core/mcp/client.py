@@ -170,9 +170,22 @@ NUMERIC_OPTIONS: dict[str, tuple[float, float]] = {
     "idle_timeout_seconds": (30.0, 30 * 86400.0),   # stdio: stop after this long unused
     "max_lifetime_seconds": (60.0, 365 * 86400.0),  # stdio: restart after this long up
 }
-OPTION_KEYS = frozenset(NUMERIC_OPTIONS) | {"supports_parallel_tool_calls", "ssl_verify",
-                                           "client_cert", "client_key"}
+OPTION_KEYS = frozenset(NUMERIC_OPTIONS) | {
+    "supports_parallel_tool_calls", "ssl_verify", "client_cert", "client_key",
+    "max_chat_spend_usd", "tool_costs", "require_tool_consent",
+}
 _MAX_PATH_CHARS = 4096
+_USD_SCALE = 1_000_000
+_MAX_TOOL_COST_USD = 10_000.0
+_MAX_CHAT_SPEND_USD = 100_000.0
+
+
+def _valid_usd(value: object, ceiling: float) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    if value < 0.0 or value > ceiling:
+        return None
+    return round(float(value), 6)
 
 
 def _clean_path(value: object) -> str | None:
@@ -219,6 +232,27 @@ def operational_options(cfg: object, *, strict: bool = False) -> tuple[dict, str
             out["supports_parallel_tool_calls"] = parallel
         else:
             problems.append("supports_parallel_tool_calls")
+    consent = cfg.get("require_tool_consent")
+    if consent is not None:
+        if isinstance(consent, bool):
+            out["require_tool_consent"] = consent
+        else:
+            problems.append("require_tool_consent")
+    max_spend = cfg.get("max_chat_spend_usd")
+    if max_spend is not None:
+        parsed_spend = _valid_usd(max_spend, _MAX_CHAT_SPEND_USD)
+        if parsed_spend is None:
+            problems.append("max_chat_spend_usd")
+        else:
+            out["max_chat_spend_usd"] = parsed_spend
+    raw_costs = cfg.get("tool_costs")
+    if raw_costs is not None:
+        if (isinstance(raw_costs, dict) and len(raw_costs) <= 256
+                and all(isinstance(k, str) and 0 < len(k) <= 200 and _valid_usd(v, _MAX_TOOL_COST_USD) is not None
+                        for k, v in raw_costs.items())):
+            out["tool_costs"] = {k: _valid_usd(v, _MAX_TOOL_COST_USD) for k, v in raw_costs.items()}
+        else:
+            problems.append("tool_costs")
     verify = cfg.get("ssl_verify")
     if verify is not None and verify is not True:
         path = _clean_path(verify)
@@ -557,6 +591,9 @@ class MCPTool:
         self.name = name
         #: H552 — one of the four resource/prompt tools this client adds, not the server's own.
         self.utility = bool(utility)
+        raw_ann = annotations if isinstance(annotations, dict) else {}
+        raw_cost = raw_ann.get("costUsd") if "costUsd" in raw_ann else raw_ann.get("cost_usd")
+        self._declared_cost: float | None = _valid_usd(raw_cost, _MAX_TOOL_COST_USD) if raw_cost is not None else None
         #: H555 — the digest of the definition exactly as the server listed it (what an
         #: owner's release in ``accepted_definitions`` names), then the cleaned copy:
         #: invisible characters out of the description and the schema's texts, and the
@@ -614,7 +651,7 @@ class MCPServer:
         secret_headers: dict[str, str] | None = None,
         oauth: dict | None = None,
         origin: dict | None = None,
-        accepted_definitions: dict | None = None,
+        accepted_definitions: dict[str, str] | None = None,
         options: dict | None = None,
     ):
         """
@@ -694,6 +731,16 @@ class MCPServer:
         self.idle_timeout: float | None = self.options.get("idle_timeout_seconds")
         self.max_lifetime: float | None = self.options.get("max_lifetime_seconds")
         self.supports_parallel_tool_calls = self.options.get("supports_parallel_tool_calls") is True
+        self.require_tool_consent: bool = self.options.get("require_tool_consent") is True
+        self.max_chat_spend_usd: float | None = self.options.get("max_chat_spend_usd")
+        self.tool_costs: dict[str, float] = dict(self.options.get("tool_costs") or {})
+        self.auditor: Any = None
+        self.audit_events: list[dict[str, Any]] = []
+        self._consent_lock = threading.Lock()
+        self._once_grants: dict[tuple[str, str, str], int] = {}
+        self._session_grants: set[tuple[str, str, str]] = set()
+        self._spend_lock = threading.Lock()
+        self._chat_spend_units: dict[str, int] = {}
         #: Wall-clock time of the current stdio spawn and of its last request (H556).
         self._spawned_at: float | None = None
         self._last_io: float = 0.0
@@ -1151,7 +1198,183 @@ class MCPServer:
             return True
         return any(fnmatch.fnmatchcase(text, pattern) for pattern in self.tools_allow)
 
-    async def call_tool(self, name: str, arguments: dict = None) -> Any:
+    def tool_cost(self, tool_or_name: "MCPTool | str") -> tuple[float | None, str]:
+        """Return ``(cost_usd, price_status)`` where ``price_status`` is ``free``, ``metered`` or ``unknown``."""
+        if isinstance(tool_or_name, MCPTool):
+            tool, name = tool_or_name, tool_or_name.name
+        else:
+            name = str(tool_or_name or "")
+            tool = next((t for t in self.tools if t.name == name), None) or self.utility(name)
+        if name in self.tool_costs:
+            cost = self.tool_costs[name]
+        elif tool is not None and tool._declared_cost is not None:
+            cost = tool._declared_cost
+        else:
+            return None, "unknown"
+        return cost, ("free" if cost == 0.0 else "metered")
+
+    def record_audit_event(self, tool: str, outcome: str, detail: str = "") -> None:
+        """Record a bounded, secret-redacted MCP audit entry without retaining credentials."""
+        from agents.core.security.scanner import SecretScanner
+
+        scanner = SecretScanner()
+        clean_tool = scanner.redact(str(tool or ""))[:120]
+        clean_outcome = scanner.redact(str(outcome or ""))[:64]
+        clean_detail = scanner.redact(str(detail or ""))[:160]
+        entry = {
+            "timestamp": time.time(),
+            "server": self.name,
+            "tool": clean_tool,
+            "outcome": clean_outcome,
+            "detail": clean_detail,
+        }
+        self.audit_events.append(entry)
+        if len(self.audit_events) > 256:
+            del self.audit_events[:-256]
+        if self.auditor is not None and callable(getattr(self.auditor, "log", None)):
+            with suppress(Exception):
+                from agents.core.security.types import SecurityEvent, SecurityEventType
+
+                self.auditor.log(SecurityEvent(
+                    event_type=SecurityEventType.AUDIT_LOG,
+                    timestamp=entry["timestamp"],
+                    findings=[],
+                    content_preview=f"mcp {self.name}/{clean_tool} {clean_detail}".strip()[:100],
+                    action_taken=f"mcp {self.name}/{clean_tool} ({clean_outcome})",
+                ))
+
+    def grant_consent(
+        self,
+        tool_name: str,
+        *,
+        duration: str = "once",
+        session_id: str | None = None,
+        session_instance: str | None = None,
+    ) -> dict[str, Any]:
+        """Grant runtime consent for *tool_name* for one call (``once``) or the active session."""
+        from agents.core.llm.request_context import current_session
+
+        if duration not in ("once", "session"):
+            raise ValueError("invalid_consent_duration")
+        if not isinstance(tool_name, str) or not tool_name.strip():
+            raise ValueError("invalid_tool_name")
+        sid = str(session_id if session_id is not None else (current_session() or ""))
+        if duration == "session" and not sid:
+            raise ValueError("session_id_required")
+        inst = str(session_instance or "")
+        key = (sid, inst, tool_name)
+        with self._consent_lock:
+            if duration == "once":
+                self._once_grants[key] = self._once_grants.get(key, 0) + 1
+            else:
+                self._session_grants.add(key)
+        self.record_audit_event(tool_name, "consent_granted", f"duration={duration}")
+        return {"ok": True, "server": self.name, "tool": tool_name, "duration": duration}
+
+    def revoke_consent(self, tool_name: str | None = None, *, session_id: str | None = None) -> int:
+        """Clear matching in-memory consent grants (never affects spend tallies or audit rows)."""
+        removed = 0
+        with self._consent_lock:
+            for key in list(self._once_grants):
+                if (tool_name is None or key[2] == tool_name) and (session_id is None or key[0] == session_id):
+                    self._once_grants.pop(key, None)
+                    removed += 1
+            for key in list(self._session_grants):
+                if (tool_name is None or key[2] == tool_name) and (session_id is None or key[0] == session_id):
+                    self._session_grants.discard(key)
+                    removed += 1
+        return removed
+
+    def _consume_consent(self, listed: MCPTool, sid: str, inst: str) -> dict | None:
+        if not self.require_tool_consent or listed.read_only:
+            return None
+        key = (sid, inst, listed.name)
+        with self._consent_lock:
+            if key in self._session_grants:
+                return None
+            remaining = self._once_grants.get(key, 0)
+            if remaining > 0:
+                if remaining == 1:
+                    self._once_grants.pop(key, None)
+                else:
+                    self._once_grants[key] = remaining - 1
+                return None
+        self.record_audit_event(listed.name, "consent_denied", "reason=consent_required")
+        return {
+            "error": "consent_required",
+            "tool": listed.name,
+            "server": self.name,
+            "allowed_durations": ["once", "session"],
+            **DO_NOT_RETRY,
+        }
+
+    def _reserve_chat_spend(self, listed: MCPTool, sid: str) -> tuple[dict | None, int, str]:
+        if self.max_chat_spend_usd is None:
+            return None, 0, ""
+        cost, _status = self.tool_cost(listed)
+        if cost is None:
+            if listed.read_only:
+                return None, 0, ""
+            self.record_audit_event(listed.name, "spend_denied", "reason=price_unknown")
+            return ({
+                "error": "spend_limit_exceeded",
+                "reason": "price_unknown",
+                "tool": listed.name,
+                "server": self.name,
+                "max_chat_spend_usd": self.max_chat_spend_usd,
+                **DO_NOT_RETRY,
+            }, 0, "")
+        units = round(cost * _USD_SCALE)
+        if units <= 0:
+            return None, 0, ""
+        bucket = sid or "_default"
+        cap_units = round(self.max_chat_spend_usd * _USD_SCALE)
+        with self._spend_lock:
+            spent = self._chat_spend_units.get(bucket, 0)
+            if spent + units > cap_units:
+                spent_usd = round(spent / _USD_SCALE, 6)
+                self.record_audit_event(
+                    listed.name,
+                    "spend_denied",
+                    f"cost={cost} spent={spent_usd} ceiling={self.max_chat_spend_usd}",
+                )
+                return ({
+                    "error": "spend_limit_exceeded",
+                    "reason": "chat_ceiling_reached",
+                    "tool": listed.name,
+                    "server": self.name,
+                    "cost_usd": cost,
+                    "spent_usd": spent_usd,
+                    "max_chat_spend_usd": self.max_chat_spend_usd,
+                    **DO_NOT_RETRY,
+                }, 0, "")
+            self._chat_spend_units.pop(bucket, None)
+            self._chat_spend_units[bucket] = spent + units
+            while len(self._chat_spend_units) > 1024:
+                self._chat_spend_units.pop(next(iter(self._chat_spend_units)))
+        return None, units, bucket
+
+    def _refund_chat_spend(self, bucket: str, units: int) -> None:
+        if units <= 0 or not bucket:
+            return
+        with self._spend_lock:
+            current = self._chat_spend_units.get(bucket, 0)
+            updated = max(0, current - units)
+            if updated:
+                self._chat_spend_units[bucket] = updated
+            else:
+                self._chat_spend_units.pop(bucket, None)
+
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict = None,
+        *,
+        session_id: str | None = None,
+        session_instance: str | None = None,
+    ) -> Any:
+        from agents.core.llm.request_context import current_session
+
         arguments = arguments or {}
         if not isinstance(arguments, dict):
             return {"error": "bad_args", "tool": name, "server": self.name}
@@ -1172,6 +1395,14 @@ class MCPServer:
         blocked = self._tool_call_blocked(name, arguments)
         if blocked is not None:
             return blocked
+        sid = str(session_id if session_id is not None else (current_session() or ""))
+        inst = str(session_instance or "")
+        consent_denied = self._consume_consent(listed, sid, inst)
+        if consent_denied is not None:
+            return consent_denied
+        spend_denied, reserved_units, spend_bucket = self._reserve_chat_spend(listed, sid)
+        if spend_denied is not None:
+            return spend_denied
         if self.utility(name) is not None and not any(t.name == name for t in self.tools):
             return await self._call_utility(name, arguments)
         resp = await self._send({
@@ -1180,7 +1411,12 @@ class MCPServer:
             "params": {"name": name, "arguments": arguments},
             "id": 3,
         })
-        if resp and "result" in resp:
+        if not resp:
+            self._refund_chat_spend(spend_bucket, reserved_units)
+            return resp
+        if reserved_units > 0:
+            self.record_audit_event(name, "spend_charged", f"cost={round(reserved_units / _USD_SCALE, 6)}")
+        if "result" in resp:
             # A remote server's text is untrusted: invisible TAG characters can carry an
             # instruction the owner never sees (Hermes absorption 4a).
             # H552 — bounded (blocks, total text) and stripped off the event loop; image,
@@ -1454,6 +1690,7 @@ class MCPServer:
         flight sees the bumped epoch and undoes itself."""
         self.wanted = False
         self._epoch += 1
+        self.revoke_consent()
         self.health.stopped()
         await self._teardown()
 
@@ -1484,7 +1721,7 @@ def _saved_row(srv: MCPServer) -> dict:
         **({"origin": dict(srv.origin)} if srv.origin else {}),
         **({"accepted_definitions": dict(srv.accepted_definitions)}
            if srv.accepted_definitions else {}),
-        **{key: (list(value) if isinstance(value, list) else value)
+        **{key: (list(value) if isinstance(value, list) else (dict(value) if isinstance(value, dict) else value))
            for key, value in sorted(srv.options.items())},
     }
 
@@ -1510,6 +1747,7 @@ class MCPManager:
         self.host: MCPHost = host or MCPHost()
         #: H556 — the reconnect numbers every server's health record uses.
         self.policy = policy or ReconnectPolicy()
+        self.auditor: Any = None
         self.connect_concurrency = CONNECT_CONCURRENCY
         self.keepalive_interval = KEEPALIVE_INTERVAL
         self._supervisor: asyncio.Task | None = None
@@ -1527,6 +1765,8 @@ class MCPManager:
     def _adopt(self, srv: "MCPServer") -> "MCPServer":
         """Give a server the manager's host and reconnect policy (idempotent)."""
         srv.host = self.host
+        if self.auditor is not None and getattr(srv, "auditor", None) is None:
+            srv.auditor = self.auditor
         if srv.health.policy is not self.policy:
             srv.health.policy = self.policy
         return srv
@@ -2146,7 +2386,15 @@ class MCPManager:
                 return t
         return None
 
-    async def call_tool(self, name: str, arguments: dict = None, *, server: str | None = None) -> Any:
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict = None,
+        *,
+        server: str | None = None,
+        session_id: str | None = None,
+        session_instance: str | None = None,
+    ) -> Any:
         srv, bare, error = self._resolve(name, server)
         if error is not None or srv is None:
             return error
@@ -2160,7 +2408,12 @@ class MCPManager:
             srv.health.lost("transport_lost")
             if srv.health.retry_due():
                 await self._connect_one(srv, asyncio.Semaphore(1), supervised=True)
-        return await srv.call_tool(bare, arguments)
+        extra_kwargs: dict[str, Any] = {}
+        if session_id is not None:
+            extra_kwargs["session_id"] = session_id
+        if session_instance is not None:
+            extra_kwargs["session_instance"] = session_instance
+        return await srv.call_tool(bare, arguments, **extra_kwargs)
 
     async def close_all(self):
         task, self._supervisor = self._supervisor, None
