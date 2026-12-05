@@ -1187,7 +1187,7 @@
 - registry.py (71L) by:4 sym:MonitorRegistry:11 tst:test_h33_ambient_adapters+4 — Versioned owner-managed registry for declarat
 - runtime.py (233L) by:5 sym:AmbientRuntime:27,build_ambient_runtime:91 tst:test_h33_ambient_engine+2 — Default-off composition root for the H33 ambi
 - store.py (798L) by:6 sym:AmbientStoreError:24,AmbientStore:41 caps:_MAX_BYTES=67108864,_MAX_ROWS=100000 tst:test_h33_ambient_adapters+4 — Fail-closed SQLite state for H33 monitors, de
-### Domain: autonomy [agents/core/autonomy/*] (79 modules, 37,688 LOC)
+### Domain: autonomy [agents/core/autonomy/*] (79 modules, 37,708 LOC)
 - __init__.py (108L) by:21 tst:test_action_audit_sink+79 — autonomy — Proactive Cortex (ORIZONT 6).
 - action_approvals.py (426L) sym:ActionApprovalQueue:52 tst:test_action_approvals_persist+26 — action_approvals.py — H10.18 Action-Level App
 - advisory_judgements.py (340L) by:3 sym:JudgementCapacity:39,AdvisoryJudgements:65 tst:test_h277_task_judge+1 — Bounded, optional advisory work shared by act
@@ -1261,7 +1261,7 @@
 - terminal_consent_categories.py (148L) by:4 sym:terminal_consent_catalog:81,terminal_consent_descriptions:86 tst:test_h487_consent_real_followers+2 — Closed H487 category catalog for pinned Herme
 - terminal_consent_runtime.py (149L) by:1 sym:build_terminal_consent_resolver:87 env:NERVA_TERMINAL_LOCAL_HOST,NERVA_TERMINAL_SSH_HOST,NERVA_TERMINAL_SSH_HOSTS tst:test_h487_consent_terminal_resolver — Trusted, passive descriptor resolution for th
 - terminal_review.py (278L) by:1 sym:review_terminal_task:22 tst:test_h485_owner_once_continuation+1 — Same-invocation terminal review; execution re
-- transcript_watcher.py (188L) by:2 sym:extract_action_items:51,preview_meeting:113 tst:test_h12_25_transcript+1 — transcript_watcher.py — H12.25 Meeting transc
+- transcript_watcher.py (208L) by:2 sym:extract_action_items:51,preview_meeting:133 tst:test_h12_25_transcript+1 — transcript_watcher.py — H12.25 Meeting transc
 - watchers.py (509L) by:2 sym:EmailProbe:38,CalendarProbe:110 tst:test_autonomy_settings_wiring+4 — watchers.py — Proactive Personal Event Watche
 - work_judge.py (321L) by:2 sym:GoalTerms:56,Judgement:77 tst:test_company_supervisor+3 — work_judge.py — did the run actually meet the
 - work_runs.py (2050L) by:11 sym:WorkRunError:188,Budget:223 caps:MAX_SUBGOAL_CHARS=500,_MAX_BARRIER_BYTES=2048 tst:test_action_auth_matrix+22 — work_runs.py — the durable ledger a company-m

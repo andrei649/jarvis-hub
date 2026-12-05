@@ -183,6 +183,43 @@ def test_workshop_preview_limits_and_unmarked_text(monkeypatch, tmp_path):
     assert more["items"] == exact["items"] and more["truncated"]
 
 
+def test_workshop_preview_handles_formatted_speakers_full_names_and_romanian_variants():
+    import time
+    from agents.core.autonomy.transcript_watcher import preview_meeting
+
+    transcript = "\n".join([
+        "**Mia (09:14)**: I'll send the draft.",
+        "[10:02] [Andrei Popescu] Mă ocup eu de devizul final.",
+        "Ştefan Ionescu o sa trimita raportul luni.",
+        "Sarah Chen will review the contract.",
+        "S-a stabilit că păstrăm ambele variante.",
+        "Hotarat: Lansam marti dimineata.",
+        "Dan [11:05]: Preiau eu migrarea bazei de date.",
+        "Just ordinary conversation without decisions or commitments.",
+    ])
+    out = preview_meeting(transcript)
+    assert out["ok"] is True and out["suspicious"] is False and out["truncated"] is False
+    assert [(i["line"], i["kind"], i["assignee"], i["text"]) for i in out["items"]] == [
+        (1, "action", "Mia", "send the draft."),
+        (2, "action", "Andrei Popescu", "devizul final."),
+        (3, "action", "Ştefan Ionescu", "trimita raportul luni."),
+        (4, "action", "Sarah Chen", "review the contract."),
+        (5, "decision", "", "că păstrăm ambele variante."),
+        (6, "decision", "", "Lansam marti dimineata."),
+        (7, "action", "Dan", "migrarea bazei de date."),
+    ]
+
+    # ReDoS safety on pathological untrusted lines in preview_meeting.
+    pathological = (
+        "**Speaker**:" + " " * 50_000 + "\n"
+        "Andrei Popescu o sa" + " " * 50_000 + "\n"
+        "S-a stabilit" + " " * 50_000 + "\n"
+    )
+    started = time.monotonic()
+    assert preview_meeting(pathological)["items"] == []
+    assert time.monotonic() - started < 2.0
+
+
 def test_endpoint_ingests_into_queue(monkeypatch, tmp_path):
     client, hdr, q = _client(monkeypatch, tmp_path)
     body = {"transcript": "- [ ] ship it\nAction item: write docs\n", "source": "weekly"}

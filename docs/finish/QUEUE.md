@@ -460,6 +460,19 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 - depinde: F35
 - nota: elimină cursa de 2 secunde din antetul DOS `ZipInfo.date_time` la rescrierea pachetelor OOXML (cauza singurului eșec `test_xlsx_explicit_safe_formula_edit_preserves_other_native_parts` din rularea Windows `47507119146`), normalizează sedilele legacy `Ş/ş/Ţ/ţ` la virgula românească `Ș/ș/Ț/ț` în OCR-ul Tesseract/WinRT pentru limba română (`NWS-10`), izolează `skills/` și `souls/` per `JARVIS_PROFILE` sub `data_root` (incluse automat în backupul profilului), expune canalul de update la nivel de instalare și starea `last_fetch` (`interrupted` / `ok`) persistată în `.git/nerva-update-fetch.json` între profiluri și reporniri, și marchează explicit intervenția ownerului (`execution_mode="owner_joined"`) pe taskurile Kanban blocate în `needs_input`.
 
+## F37 · main verde: poartă deterministă în test_recall_gate.py și extinderea previzualizării notițelor de ședință în Atelier
+- item: 9
+- stare: gata
+- ramura: fix/recall-gate-determinism-and-meeting-preview
+- cai: agents/core/autonomy/transcript_watcher.py, tests/test_recall_gate.py, tests/test_h12_25_transcript.py, mobile/PARITY.md, docs/WORKSHOP_ROADMAP.md, docs/finish/QUEUE.md, BACKLOG.md, project-status.json
+- dovada: `python -m pytest tests/test_recall_gate.py tests/test_h12_25_transcript.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python scripts/ai_graph.py verify-fast --strict`
+- dovada: `python scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `in-sync` și `SAST (bandit — blocking gate)` verzi pe PR #1517
+- rollback: revert la #1517
+- depinde: F36
+- nota: elimină cursa pe ceas `assert time.monotonic() - started < 0.3` și partajarea directorului de sesiuni din `tests/test_recall_gate.py::test_a_slow_turn_embedding_never_blocks_the_turn` (singurul eșec din rularea `test (ubuntu-latest)` `47528128804` / job `145699129357` pe `main`), folosind o barieră `threading.Event` și `JARVIS_HOME` izolat per test, și extinde `preview_meeting` (`POST /api/workshop/transcript/preview`) pentru vorbitori formatați Markdown/cu marcaje de timp `(hh:mm)` / `[Name]`, nume complete din două cuvinte și formulări românești fără diacritice sau cu sedilă (`o sa`, `urmeaza sa`, `s-a stabilit`, `hotarat:`, `ma ocup eu de`, `preiau eu`).
+
 ## Verificat și lăsat în afara cozii
 
 - `agents/core/routers/webhooks.py` și `frontend/src/panels/webhooks.tsx` sunt declanșatoarele

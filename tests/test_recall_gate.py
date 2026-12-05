@@ -254,11 +254,22 @@ async def test_a_hung_search_blocks_neither_the_reply_nor_other_sessions(monkeyp
             await asyncio.wait({task})
 
 
+@pytest.fixture(autouse=True)
+def _isolated_recall_data_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "home"))
+
+
 class _ByTextEmbedder(_HashEmbedder):
-    """The first turn embeds slowly, the second fast: only the queue keeps them in order."""
+    """The first turn blocks on a gate while the second is fast: only the queue keeps them in order."""
+
+    def __init__(self):
+        self.first_started = threading.Event()
+        self.allow_first = threading.Event()
 
     def embed(self, text):
-        time.sleep(0.4 if "espresso" in text and "noted" not in text else 0.05)
+        if "espresso" in text and "noted" not in text:
+            self.first_started.set()
+            self.allow_first.wait(timeout=10.0)
         return super().embed(text)
 
 
@@ -266,13 +277,16 @@ async def test_a_slow_turn_embedding_never_blocks_the_turn():
     from agents.core.memory.manager import MemoryManager
 
     mm = MemoryManager()
-    mm._embedder = _ByTextEmbedder()
+    embedder = _ByTextEmbedder()
+    mm._embedder = embedder
     mm.embed_turns = True
     sid = await mm.new_session()
-    started = time.monotonic()
-    await mm.add_turn(sid, "user", "remember that I like espresso")
-    await mm.add_turn(sid, "assistant", "noted, espresso")
-    assert time.monotonic() - started < 0.3
+    try:
+        await asyncio.wait_for(mm.add_turn(sid, "user", "remember that I like espresso"), timeout=5.0)
+        await asyncio.wait_for(mm.add_turn(sid, "assistant", "noted, espresso"), timeout=5.0)
+        assert len(mm.vectors) == 0
+    finally:
+        embedder.allow_first.set()
     await mm.flush_embeddings()
     assert len(mm.vectors) == 2
     texts = [r.metadata["text"] for r in mm.vectors.records]
