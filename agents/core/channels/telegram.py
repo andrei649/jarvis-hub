@@ -1528,7 +1528,11 @@ class TelegramChannel(ChannelAdapter):
                 # so the catch-up ends (an empty page) before any live update is read.
                 wait = self._batch.wait()
                 if not self._catching_up and wait is not None and wait > 0:
-                    await asyncio.sleep(wait)
+                    while self._running and not self._catching_up:
+                        remaining = self._batch.wait()
+                        if remaining is None or remaining <= 0:
+                            break
+                        await asyncio.sleep(remaining)
                 lease, gate_wait = self._poll_circuit.admit()
                 if lease is None:
                     await _backoff_sleep(gate_wait)

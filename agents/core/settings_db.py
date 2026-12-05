@@ -1120,7 +1120,7 @@ def read_setting(category: str, key: str, *, readonly: bool = False) -> tuple[bo
     """
     try:
         if readonly:
-            conn = sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)
+            conn = sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.25)
             conn.row_factory = sqlite3.Row
         else:
             _ensure_init()
