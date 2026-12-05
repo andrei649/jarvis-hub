@@ -1070,3 +1070,42 @@ def test_mixed_text_and_scanned_pdf_ocrs_only_missing_pages_in_reading_order(mon
     assert sync_out.page_count == 2
     assert [seg.page for seg in sync_out.segments] == [1]
     assert sync_out.limits == ()
+
+
+def test_romanian_ocr_normalizes_legacy_cedillas_to_comma_below_while_preserving_turkish(monkeypatch):
+    class FakePage:
+        def render(self, *, scale):
+            return SimpleNamespace(to_pil=lambda: object())
+
+    class FakeDocument:
+        def __init__(self, _data):
+            pass
+
+        def __getitem__(self, _index):
+            return FakePage()
+
+        def close(self):
+            pass
+
+    raw_ocr = "Cod | Produs | Culoare | Preţ\nCT-02 | Şerveţele | Roşu | 19,90\nŢară: România"
+    monkeypatch.setitem(sys.modules, "pypdfium2", SimpleNamespace(PdfDocument=FakeDocument))
+    monkeypatch.setitem(
+        sys.modules,
+        "pytesseract",
+        SimpleNamespace(image_to_string=lambda *_a, **_kw: raw_ocr, image_to_data=None),
+    )
+    monkeypatch.setattr(extract.shutil, "which", lambda _cmd: "/bin/true")
+
+    for ro_lang in ("ron", "ron+eng", "eng+ron"):
+        monkeypatch.setenv("NERVA_WORKSPACE_OCR_LANG", ro_lang)
+        engine = extract._ocr_engine()
+        assert engine is not None
+        out = engine(b"pdf", 0, 10.0)
+        assert out == "Cod | Produs | Culoare | Preț\nCT-02 | Șervețele | Roșu | 19,90\nȚară: România"
+
+    for non_ro_lang in ("eng", "tur", "ron+tur"):
+        monkeypatch.setenv("NERVA_WORKSPACE_OCR_LANG", non_ro_lang)
+        engine = extract._ocr_engine()
+        assert engine is not None
+        assert engine(b"pdf", 0, 10.0) == raw_ocr
+

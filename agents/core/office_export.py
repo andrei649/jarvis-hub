@@ -6,7 +6,7 @@ from html import escape
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlsplit
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from agents.core.archive_safe import ArchiveLimits, ArchiveRejected, extract_zip_bytes
 
@@ -938,7 +938,9 @@ def _write_edited_package(parts: dict[str, bytes]) -> bytes:
     output = BytesIO()
     with ZipFile(output, "w", ZIP_DEFLATED) as archive:
         for name, content in parts.items():
-            archive.writestr(name, content)
+            info = ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = ZIP_DEFLATED
+            archive.writestr(info, content)
     return output.getvalue()
 
 
