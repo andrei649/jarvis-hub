@@ -340,16 +340,24 @@ export function McpPanel() {
                   {' '}Individual actions may still need approval.</p>
                 {s.tools.length === 0 && <p>No tools listed. Check the connection and reload.</p>}
                 {s.tools.length > 0 && <>
-                  <p>Cost per call is unknown. Check the provider before use.</p>
+                  {typeof s.options?.max_chat_spend_usd === 'number' && (
+                    <p>Per-chat spend ceiling: ${s.options.max_chat_spend_usd.toFixed(2)} USD.</p>
+                  )}
+                  <p>Cost per call is unknown unless a tool tariff is configured. Check the provider before use.</p>
                   <ul aria-label={`Tools listed by ${s.name}`}>
-                    {s.tools.map((t: { name: string; description?: string; read_only?: boolean }) => (
-                      <li key={t.name} style={{ marginBottom: 6 }}>
-                        <bdi style={mono}>{t.name}</bdi>
-                        <div>{t.read_only === true ? 'Server reports read-only'
-                          : s.trust === 'read-only' ? 'Blocked by the read-only setting' : 'May make changes'}</div>
-                        {t.description && <div dir="auto" style={{ color: 'var(--ink-2)' }}>{t.description}</div>}
-                      </li>
-                    ))}
+                    {s.tools.map((t: { name: string; description?: string; read_only?: boolean; cost_usd?: number | null; price_status?: string }) => {
+                      const priceInfo = s.tool_prices?.[t.name];
+                      const costUsd = typeof t.cost_usd === 'number' ? t.cost_usd : (typeof priceInfo?.cost_usd === 'number' ? priceInfo.cost_usd : null);
+                      const priceText = costUsd === null ? 'Price unknown' : (costUsd === 0 ? 'Free ($0.00 / call)' : `$${costUsd.toFixed(2)} / call`);
+                      return (
+                        <li key={t.name} style={{ marginBottom: 6 }}>
+                          <bdi style={mono}>{t.name}</bdi>
+                          <div>{t.read_only === true ? 'Server reports read-only'
+                            : s.trust === 'read-only' ? 'Blocked by the read-only setting' : 'May make changes'} · {priceText}</div>
+                          {t.description && <div dir="auto" style={{ color: 'var(--ink-2)' }}>{t.description}</div>}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </>}
               </details>
