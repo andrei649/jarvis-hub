@@ -1,5 +1,13 @@
 # Mobile ⇄ Browser parity ledger
 
+**Kanban waiting-task owner join & installation update channel (2026-12-05, mobile: frozen, 2026-11-25).**
+Desktop Work → Projects (`TaskDrawer`) highlights `needs_input` blocked tasks with a
+`Decision needed` banner before resuming and records `execution_mode="owner_joined"`
+(`Owner joined (<profile>) → <status>`) on `POST /api/kanban/tasks/{task_id}/comments`
+when `resume_after_event` unblocks a waiting task; `GET /api/admin/ops/update` exposes
+installation-scoped `channel` metadata and `.git`-persisted `last_fetch` status across
+named profiles. Mobile: frozen, 2026-11-25.
+
 **Beyond-Chat Visual Workshop (`/v2/workshop`, 2026-12-01, mobile: frozen, 2026-11-25).**
 Desktop HUD Build → Visual Workshop (`/v2/workshop`) adds persistent spatial
 boards, Context Lens chips, Style Presets, pure-SVG flowchart and KPI chart

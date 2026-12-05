@@ -125,6 +125,7 @@ export interface KanbanTaskFull extends KanbanTask {
   workspace_path?: null | string
   branch_name?: null | string
   consecutive_failures?: number
+  block_kind?: null | string
   diagnostics?: Diagnostic[]
 }
 
