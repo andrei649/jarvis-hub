@@ -734,9 +734,16 @@ class TaskQueue:
                 transcript_path TEXT,
                 dump_path TEXT,
                 delivered_at REAL,
-                delivered_to TEXT
+                delivered_to TEXT,
+                resumed_at REAL,
+                resumed_by TEXT,
+                resumed_from TEXT
             )
         """)
+        delegation_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(subagent_delegations)")}
+        for col, sql_type in (("resumed_at", "REAL"), ("resumed_by", "TEXT"), ("resumed_from", "TEXT")):
+            if col not in delegation_columns:
+                self._conn.execute(f"ALTER TABLE subagent_delegations ADD COLUMN {col} {sql_type}")
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_subagent_delegations_undelivered "
             "ON subagent_delegations(delivered_at, status)"
@@ -5479,13 +5486,14 @@ class TaskQueue:
             self._conn.execute(
                 "INSERT INTO subagent_delegations (delegation_id, spawn_id, boot_id, kind, parent, agent, "
                 "parent_session, child_session, goal, background, status, created_at, heartbeat_at, "
-                "activity_at, worktree_json, transcript_path) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "activity_at, worktree_json, transcript_path, resumed_from) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (str(row["delegation_id"]), str(row["spawn_id"]), str(row["boot_id"]),
                  str(row.get("kind") or "delegate")[:20], str(row.get("parent") or "")[:200],
                  str(row.get("agent") or "")[:80], _opt_text(row.get("parent_session"), 200),
                  _opt_text(row.get("child_session"), 200), str(row.get("goal") or "")[:DELEGATION_GOAL_MAX],
                  1 if row.get("background") else 0, "running", now, now, now,
-                 _json_or_none(row.get("worktree")), _opt_text(row.get("transcript_path"), 1000)),
+                 _json_or_none(row.get("worktree")), _opt_text(row.get("transcript_path"), 1000),
+                 _opt_text(row.get("resumed_from"), 80)),
             )
             self._conn.commit()
 
@@ -5593,6 +5601,66 @@ class TaskQueue:
                 self._conn.rollback()
                 raise
         return claimed
+
+    def delegation_claim_resume(self, target_id: str, consumer: str) -> tuple[str, dict | None]:
+        """Atomically claim a ``lost`` delegation for continuation once across competing dispatchers."""
+        consumer_str = str(consumer or "dispatcher")[:80]
+        lookup = str(target_id or "")
+        now = time.time()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT * FROM subagent_delegations WHERE delegation_id=?", (lookup,)
+                ).fetchone()
+                if row is None:
+                    row = self._conn.execute(
+                        "SELECT * FROM subagent_delegations WHERE spawn_id=? ORDER BY created_at DESC LIMIT 1",
+                        (lookup,),
+                    ).fetchone()
+                if row is None:
+                    self._conn.commit()
+                    return "unknown_spawn", None
+                as_dict = dict(row)
+                if as_dict.get("status") != "lost":
+                    self._conn.commit()
+                    return "not_lost", _delegation_row(as_dict)
+                if as_dict.get("resumed_at") is not None or as_dict.get("resumed_by"):
+                    self._conn.commit()
+                    return "already_resumed", _delegation_row(as_dict)
+                cursor = self._conn.execute(
+                    "UPDATE subagent_delegations SET resumed_at=?, resumed_by=? "
+                    "WHERE delegation_id=? AND status='lost' AND resumed_at IS NULL",
+                    (now, consumer_str, as_dict["delegation_id"]),
+                )
+                self._conn.commit()
+                if cursor.rowcount != 1:
+                    return "already_resumed", _delegation_row(as_dict)
+                return "claimed", _delegation_row({
+                    **as_dict, "resumed_at": now, "resumed_by": consumer_str,
+                })
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def delegation_bind_resume(self, original_delegation_id: str, new_delegation_id: str) -> None:
+        """Bind a claimed ``lost`` delegation to the continuation child's ``delegation_id``."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE subagent_delegations SET resumed_by=? WHERE delegation_id=?",
+                (str(new_delegation_id)[:80], str(original_delegation_id)),
+            )
+            self._conn.commit()
+
+    def delegation_release_resume(self, original_delegation_id: str) -> None:
+        """Release a continuation claim if child admission was refused before execution started."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE subagent_delegations SET resumed_at=NULL, resumed_by=NULL "
+                "WHERE delegation_id=? AND status='lost'",
+                (str(original_delegation_id),),
+            )
+            self._conn.commit()
 
     def delegation_get(self, delegation_id: str) -> dict | None:
         with self._lock:

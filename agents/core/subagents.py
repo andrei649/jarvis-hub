@@ -802,7 +802,13 @@ class Transcript:
     :data:`TRANSCRIPT_MAX_BYTES` bytes one ``truncated`` marker is written and the rest
     is dropped. Writes never raise into the child."""
 
-    def __init__(self, path: Optional[Path], on_activity: Optional[Callable[[float], None]] = None) -> None:
+    def __init__(
+        self,
+        path: Optional[Path],
+        on_activity: Optional[Callable[[float], None]] = None,
+        *,
+        resume: bool = False,
+    ) -> None:
         self.path = Path(path) if path is not None else None
         self._lock = threading.Lock()
         self._count = 0
@@ -811,6 +817,22 @@ class Transcript:
         self.recent: list[dict] = []
         self.tool_calls = 0
         self._on_activity = on_activity
+        if resume and self.path is not None:
+            with contextlib.suppress(OSError):
+                if self.path.is_file() and not self.path.is_symlink():
+                    raw_bytes = self.path.read_bytes()
+                    self._bytes = len(raw_bytes)
+                    for raw_line in raw_bytes.decode("utf-8", errors="replace").splitlines():
+                        try:
+                            item = json.loads(raw_line)
+                        except ValueError:
+                            continue
+                        if isinstance(item, dict):
+                            seq = int(item.get("seq") or 0)
+                            if seq > self._count:
+                                self._count = seq
+                            if item.get("type") == "truncated":
+                                self._truncated = True
 
     def append(self, kind: str, **fields: Any) -> None:
         now = time.time()
@@ -1224,7 +1246,8 @@ class SubAgentManager:
                     answer_schema: Optional[dict] = None, focused: bool = False,
                     read_only: bool = False, kind: str = "delegate", background: bool = False,
                     confine: Optional[str] = None,
-                    _admitted: Optional[asyncio.Future] = None) -> dict:
+                    _admitted: Optional[asyncio.Future] = None,
+                    _resume_from: Optional[dict] = None) -> dict:
         """Spawn an isolated sub-agent for `task` — the one place a child starts.
 
         G18: every spawn has a durable row (``delegation_id``), a live transcript and a
@@ -1326,6 +1349,16 @@ class SubAgentManager:
                 session_id = f"session::{spawn_id}"   # isolated session
                 delegation_id = uuid.uuid4().hex[:20]
                 now = time.time()
+                resumed_from_id = (
+                    str(_resume_from["delegation_id"])
+                    if isinstance(_resume_from, dict) and _resume_from.get("delegation_id")
+                    else None
+                )
+                parent_session = (
+                    _resume_from.get("parent_session")
+                    if isinstance(_resume_from, dict) and _resume_from.get("parent_session") is not None
+                    else _parent_session()
+                )
                 rec = {"id": spawn_id, "parent": parent, "agent": agent or "sub",
                    "task": task, "session_id": session_id, "status": "running",
                    "created_at": now, "finished_at": None, "result": None,
@@ -1337,8 +1370,8 @@ class SubAgentManager:
                    # G18
                    "delegation_id": delegation_id, "kind": str(kind or "delegate")[:20],
                    "read_only": bool(read_only), "background": bool(background),
-                   "parent_session": _parent_session(), "activity_at": now, "stalled": False,
-                   "worktree": None, "transcript": None}
+                   "parent_session": parent_session, "activity_at": now, "stalled": False,
+                   "worktree": None, "transcript": None, "resumed_from": resumed_from_id}
                 self._spawns[spawn_id] = rec
                 chan = SteerChannel(spawn_id)
                 self._channels[spawn_id] = chan
@@ -1359,7 +1392,7 @@ class SubAgentManager:
         monitor: Optional[asyncio.Future] = None
         try:
             before = _cost_totals(self._safe_probe())
-            transcript = self._open_transcript(rec)
+            transcript = self._open_transcript(rec, resume_from=_resume_from)
             tree = None
             if not read_only and self._worktree_provider is not None:
                 try:
@@ -1381,9 +1414,19 @@ class SubAgentManager:
                 await self._persist(rec)
                 await self._settle_owned(rec, child)
                 return await self._answer(rec, selection, child)
-            transcript.append("start", goal=task, agent=rec["agent"], read_only=bool(read_only),
-                              tools=len(allowed) if allowed is not None else None,
-                              worktree=(rec["worktree"] or {}).get("path"), background=bool(background))
+            if isinstance(_resume_from, dict) and _resume_from.get("delegation_id"):
+                transcript.append(
+                    "resumed",
+                    from_delegation_id=str(_resume_from["delegation_id"]),
+                    delegation_id=delegation_id,
+                    consumer=str(_resume_from.get("consumer") or "dispatcher"),
+                    goal=task,
+                    agent=rec["agent"],
+                )
+            else:
+                transcript.append("start", goal=task, agent=rec["agent"], read_only=bool(read_only),
+                                  tools=len(allowed) if allowed is not None else None,
+                                  worktree=(rec["worktree"] or {}).get("path"), background=bool(background))
             if _admitted is not None and not _admitted.done():
                 _admitted.set_result(rec)
             child = asyncio.ensure_future(
@@ -1513,13 +1556,23 @@ class SubAgentManager:
     def transcript_path(self, rec: dict) -> Path:
         return self.state_dir() / "transcripts" / f"{rec['delegation_id']}.jsonl"
 
-    def _open_transcript(self, rec: dict) -> Transcript:
+    def _open_transcript(self, rec: dict, *, resume_from: Optional[dict] = None) -> Transcript:
         def activity(ts: float) -> None:
             rec["activity_at"] = ts
             if rec.get("stalled"):
                 rec["stalled"] = False
-        path = self.transcript_path(rec)
-        transcript = Transcript(path, on_activity=activity)
+
+        prior_path = (
+            resume_from.get("transcript_path")
+            if isinstance(resume_from, dict) and resume_from.get("transcript_path")
+            else None
+        )
+        if prior_path:
+            path = Path(prior_path)
+            transcript = Transcript(path, on_activity=activity, resume=True)
+        else:
+            path = self.transcript_path(rec)
+            transcript = Transcript(path, on_activity=activity)
         rec["transcript"] = str(path)
         self._transcripts[rec["id"]] = transcript
         return transcript
@@ -1537,6 +1590,10 @@ class SubAgentManager:
             if store is not None:
                 with contextlib.suppress(Exception):
                     row = store.delegation_get(spawn_id) or store.delegation_by_spawn(spawn_id)
+                    if row and row.get("status") == "lost" and row.get("resumed_by"):
+                        cont = store.delegation_get(str(row["resumed_by"]))
+                        if cont is not None and cont.get("status"):
+                            row = {**row, "status": cont["status"]}
             if not row or not row.get("transcript_path"):
                 return None
             path, status = row["transcript_path"], row.get("status")
@@ -1550,7 +1607,10 @@ class SubAgentManager:
             "kind": rec["kind"], "parent": rec["parent"], "agent": rec["agent"],
             "parent_session": rec.get("parent_session"), "child_session": rec["session_id"],
             "goal": task, "background": rec["background"], "created_at": rec["created_at"],
-            "worktree": rec.get("worktree"), "transcript_path": rec.get("transcript")})
+            "worktree": rec.get("worktree"), "transcript_path": rec.get("transcript"),
+            "resumed_from": rec.get("resumed_from")})
+        if rec.get("resumed_from"):
+            await self._store_call("delegation_bind_resume", rec["resumed_from"], rec["delegation_id"])
 
     async def _monitor(self, rec: dict, transcript: Transcript) -> None:
         """Heartbeat the durable row and mark a child that has shown no activity for
@@ -1708,6 +1768,55 @@ class SubAgentManager:
         if lost:
             logger.warning("%d sub-agent(s) stopped with their process; reported as lost", len(lost))
         return lost
+
+    async def resume_lost(
+        self,
+        target_id: str,
+        *,
+        consumer: str = "dispatcher",
+        background: bool = False,
+        continuation: Optional[str] = None,
+    ) -> dict:
+        """Explicitly resume a ``lost`` child transcript once across competing dispatchers."""
+        claimed = await self._store_call("delegation_claim_resume", target_id, consumer)
+        if not isinstance(claimed, tuple) or len(claimed) != 2:
+            return {"ok": False, "reason": "store_unavailable", "id": target_id}
+        verdict, row = claimed
+        if verdict != "claimed" or not isinstance(row, dict):
+            orig_id = row.get("delegation_id") if isinstance(row, dict) else None
+            return {
+                "ok": False,
+                "reason": verdict,
+                "id": target_id,
+                **({"original_delegation_id": orig_id} if orig_id else {}),
+            }
+        orig_id = str(row["delegation_id"])
+        goal = continuation if isinstance(continuation, str) and continuation.strip() else str(row.get("goal") or "")
+        resume_meta = {**row, "consumer": consumer}
+        if background:
+            out = await self.spawn_background(
+                goal,
+                agent=str(row.get("agent") or ""),
+                parent=str(row.get("parent") or ""),
+                kind=str(row.get("kind") or "delegate"),
+                _resume_from=resume_meta,
+            )
+        else:
+            out = await self.spawn(
+                goal,
+                agent=str(row.get("agent") or ""),
+                parent=str(row.get("parent") or ""),
+                kind=str(row.get("kind") or "delegate"),
+                _resume_from=resume_meta,
+            )
+        if not isinstance(out, dict) or not out.get("delegation_id"):
+            await self._store_call("delegation_release_resume", orig_id)
+            return {
+                **(out if isinstance(out, dict) else {"ok": False, "reason": "spawn_failed"}),
+                "original_delegation_id": orig_id,
+            }
+        await self._store_call("delegation_bind_resume", orig_id, out["delegation_id"])
+        return {**out, "original_delegation_id": orig_id}
 
     def _prune_state(self, keep: int = STATE_FILES_KEPT) -> None:
         """Keep the newest *keep* transcripts and dumps; older files are removed (they

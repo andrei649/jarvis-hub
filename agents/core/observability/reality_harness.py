@@ -89,6 +89,7 @@ async def run_reality(
                 {
                     "capability_id": case.capability_id,
                     "name": case.name,
+                    "ref": case.ref,
                     "skipped": True,
                     "passed": False,
                     "detail": "live (set JARVIS_REALITY_HARNESS=1)",
@@ -113,6 +114,7 @@ async def run_reality(
             {
                 "capability_id": case.capability_id,
                 "name": case.name,
+                "ref": case.ref,
                 "skipped": False,
                 "passed": passed,
                 "detail": detail,
@@ -143,6 +145,20 @@ async def run_reality(
         "skipped": sum(1 for r in results if r["skipped"]),
         "promoted": promoted,
     }
+
+
+def format_reality_failures(result: Mapping, *, excusable: set[str] | frozenset[str] = frozenset()) -> str:
+    """Format every unexpected failing capability case with its id, ref, and detail."""
+    excused = set(excusable or ())
+    lines: list[str] = []
+    for item in result.get("results") or ():
+        if item.get("passed") or item.get("skipped") or item.get("capability_id") in excused:
+            continue
+        cid = item.get("capability_id")
+        ref = item.get("ref") or item.get("name")
+        detail = item.get("detail") or "failed"
+        lines.append(f"  [FAIL] {cid} ({ref}): {detail}")
+    return "Unexpected capability failure(s):\n" + "\n".join(lines) if lines else "no unexpected failures"
 
 
 def _promote(capability_id: str, ts: str, passed: bool) -> None:
