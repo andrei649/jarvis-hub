@@ -135,6 +135,7 @@ async def admin_mcp_list():
             "tool_prices": {
                 t.name: _tool_price_fields(srv, t)
                 for t in srv.tools
+                if isinstance(getattr(t, "name", None), str)
             },
             # H552 — the resource/prompt tools this server's capabilities admit.
             "resource_tools": [t.name for t in getattr(srv, "utility_tools", [])],
@@ -199,8 +200,14 @@ def _tool_price_fields(srv, tool) -> dict:
     cost_fn = getattr(srv, "tool_cost", None)
     if callable(cost_fn):
         with suppress(Exception):
-            cost_usd, price_status = cost_fn(tool)
-            return {"cost_usd": cost_usd, "price_status": price_status}
+            res = cost_fn(tool)
+            if isinstance(res, tuple) and len(res) == 2:
+                cost_usd, price_status = res
+                if isinstance(price_status, str) and (
+                    cost_usd is None
+                    or (isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool))
+                ):
+                    return {"cost_usd": cost_usd, "price_status": price_status}
     return {"cost_usd": None, "price_status": "unknown"}
 
 
