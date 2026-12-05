@@ -794,3 +794,5 @@ Native mobile ⬜ has none of this structure and keeps its own tabs. What it lac
 
 2026-12-05 local WP-18 MCP consent duration & per-chat spend ceiling: desktop HUD `McpPanel` and `GET /api/admin/mcp` surface per-tool price status (`metered`, `free`, `unknown`) and optional `max_chat_spend_usd`, while `MCPServer` enforces fail-closed one-use (`once`) vs conversation-bound (`session`) runtime consent grants (cleared on disconnect/reopen) and atomic per-chat spend reservations with secret-redacted audit entries. Mobile: frozen, 2026-11-25.
 
+2026-12-05 local WP-18 portable chat recovery: v2 portable transcript exports (`GET /sessions/{id}/transcript?transfer=true`) and single-chat restore (`POST /sessions/import`, desktop HUD `SessionRestore` / `SessionsPanel` and `nerva sessions restore`) preserve optional `archive_origin` (`manual`, `auto_idle`, `imported`), resolve optional `project_id` against local Workshop boards (attaching when present and detaching cleanly when absent), and surface unopened restored/continued SQLite seeds in owner-only `POST /sessions/search` before opening and across hub restarts. Mobile: frozen, 2026-11-25.
+

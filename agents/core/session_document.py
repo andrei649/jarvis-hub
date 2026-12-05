@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from agents.core.validation import is_valid_session_id as valid_session_id
 
 MAX_TRANSCRIPT_TURNS = 100
 MAX_TRANSCRIPT_BYTES = 2 * 1024 * 1024
+ARCHIVE_ORIGINS = ("manual", "auto_idle", "imported")
+PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 def project_transcript(raw: Any, session_id: str, *, transfer: bool = False) -> dict:
@@ -41,10 +44,21 @@ def project_transcript(raw: Any, session_id: str, *, transfer: bool = False) -> 
                 "turn_count": len(turns), "turns": turns}
     if transfer:
         placement = raw.get("placement")
-        if (not isinstance(placement, dict) or set(placement) != {"title", "pinned", "archived"}
+        required = {"title", "pinned", "archived"}
+        allowed = required | {"archive_origin", "project_id"}
+        if (not isinstance(placement, dict) or not required <= set(placement) <= allowed
                 or type(placement["pinned"]) is not bool or type(placement["archived"]) is not bool
                 or (placement["title"] is not None and not isinstance(placement["title"], str))):
             raise ValueError(invalid)
+        if "archive_origin" in placement:
+            origin = placement["archive_origin"]
+            if origin is not None and (origin not in ARCHIVE_ORIGINS or not placement["archived"]):
+                raise ValueError(invalid)
+        if "project_id" in placement:
+            project_id = placement["project_id"]
+            if project_id is not None and (not isinstance(project_id, str)
+                                           or PROJECT_ID_RE.fullmatch(project_id) is None):
+                raise ValueError(invalid)
         document.update(schema_version=2, placement=dict(placement))
     # Bound the compact UTF-8 projection, never untrusted unknown fields.
     encode_document(document)

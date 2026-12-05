@@ -566,6 +566,12 @@ export function SessionsPanel() {
           : <span style={{ ...mono, color: 'var(--accent-light)' }}>{sid}</span>}
         {pinned && <span data-testid="pinned-badge" title={`pinned ${s.pinned_at}`}
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--amber)' }}>pinned</span>}
+        {typeof s?.project_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(s.project_id) && <span data-testid="project-badge"
+          title={`filed under project ${s.project_id}`}
+          style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>project · {s.project_id}</span>}
+        {archived && (s?.archived_reason === 'auto_idle' || s?.archived_reason === 'imported' || s?.archived_reason === 'manual') && <span data-testid="archive-origin-badge"
+          title={`archive origin: ${s.archived_reason}`}
+          style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>{s.archived_reason === 'auto_idle' ? 'auto-idle' : s.archived_reason}</span>}
         {more > 0 && <span data-testid="lineage-badge"
           title={`${plural(more, 'other session')} in this conversation (earlier parts, other branches)`}
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>+{more}</span>}

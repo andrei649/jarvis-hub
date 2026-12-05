@@ -117,4 +117,15 @@ describe('Sessions portable transfer', () => {
     await waitFor(() => expect(clicked).toHaveLength(2));
     expect(clicked[1]).toBe('/sessions/source-chat/transcript?download=true');
   });
+  it('displays archive origin and attached or absent project placement in preview and confirmation', async () => {
+    onImport = c => reply(200, c.body.includes('confirm_sha256')
+      ? { ...result, archive_origin: 'auto_idle', project_id: null, requested_project_id: 'board-missing', project_status: 'absent' }
+      : { ...preview, archive_origin: 'auto_idle', project_id: null, requested_project_id: 'board-missing', project_status: 'absent' });
+    render(<SessionsPanel />); await screen.findByText('Source'); await choose();
+    expect(await screen.findByText(/auto-idle/)).toBeTruthy();
+    expect(screen.getByText(/project board-missing absent · will restore detached/)).toBeTruthy();
+    expect(screen.getByText(/no original tools, files, or project links/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm chat restore' }));
+    expect(await screen.findByText(/detached from missing project board-missing/)).toBeTruthy();
+  });
 });

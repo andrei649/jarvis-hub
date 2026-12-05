@@ -92,6 +92,11 @@ def _commit(checkpoints, *, source, external_id, request_id, source_sha256, valu
                     for key in ("archived", "pinned"):
                         if placement[key]:
                             meta[key + "_at"] = now
+                    if placement["archived"] and placement.get("archive_origin") in ("manual", "auto_idle", "imported"):
+                        meta["archived_reason"] = placement["archive_origin"]
+                    project_id = placement.get("project_id")
+                    if isinstance(project_id, str) and project_id:
+                        meta["project_id"] = project_id
                 metadata = json.dumps(meta, separators=(",", ":"))
                 conn.execute(
                     "INSERT INTO sessions(id,started_at,turn_count,metadata,instance_id) VALUES(?,?,?,?,?)",
@@ -125,7 +130,13 @@ def _commit(checkpoints, *, source, external_id, request_id, source_sha256, valu
         if origin.kind != "imported":
             raise ForeignHistoryRefused()
         if placement:
-            return {"session_id": sid, "turn_count": count, "existing": existing is not None, **actual}
+            receipt = {"session_id": sid, "turn_count": count, "existing": existing is not None, **actual}
+            if placement.get("requested_project_id"):
+                current_proj = actual.get("project_id")
+                receipt["project_id"] = current_proj
+                receipt["requested_project_id"] = placement["requested_project_id"]
+                receipt["project_status"] = "attached" if current_proj else "absent"
+            return receipt
         return {"session_id": sid, "source": source, "external_id": external_id,
                 "content_sha256": digest, "turn_count": count}
     except sqlite3.Error as exc:
@@ -133,8 +144,45 @@ def _commit(checkpoints, *, source, external_id, request_id, source_sha256, valu
 
 
 def placement_fields(meta: dict) -> dict:
-    return {"title": meta.get("title") or None, "archived": meta.get("archived_at") is not None,
-            "pinned": meta.get("pinned_at") is not None}
+    from .session_document import ARCHIVE_ORIGINS, PROJECT_ID_RE
+
+    archived = meta.get("archived_at") is not None
+    out: dict = {
+        "title": meta.get("title") or None,
+        "archived": archived,
+        "pinned": meta.get("pinned_at") is not None,
+    }
+    if archived and meta.get("archived_reason") in ARCHIVE_ORIGINS:
+        out["archive_origin"] = meta["archived_reason"]
+    project_id = meta.get("project_id")
+    if isinstance(project_id, str) and PROJECT_ID_RE.fullmatch(project_id) is not None:
+        out["project_id"] = project_id
+    return out
+
+
+def _resolve_destination_project(requested_project_id: str | None, known_projects=None) -> dict:
+    if not requested_project_id:
+        return {}
+    if known_projects is not None:
+        available = set(known_projects)
+    else:
+        try:
+            from .workshop_studio import get_workshop_store
+
+            available = {b["id"] for b in get_workshop_store().list_boards() if isinstance(b.get("id"), str)}
+        except Exception:
+            available = set()
+    if requested_project_id in available:
+        return {
+            "project_id": requested_project_id,
+            "requested_project_id": requested_project_id,
+            "project_status": "attached",
+        }
+    return {
+        "project_id": None,
+        "requested_project_id": requested_project_id,
+        "project_status": "absent",
+    }
 
 
 def _unique_fields(pairs):
@@ -163,7 +211,11 @@ def prepare_transfer(raw: str) -> tuple[dict, str]:
         if set(doc) != set(obj) or any(set(row) - {"turn", "role", "content", "timestamp", "agent_id"}
                                       for row in obj["turns"]):
             raise ValueError
-        placement = doc.get("placement", {"title": None, "archived": True, "pinned": False})
+        if transfer:
+            placement = {k: v for k, v in doc["placement"].items()
+                         if k in {"title", "archived", "pinned"} or v is not None}
+        else:
+            placement = {"title": None, "archived": True, "pinned": False, "archive_origin": "imported"}
         scanner = SecretScanner()
         if placement["title"] is not None:
             title = human_title(scanner.redact(placement["title"]))
@@ -180,8 +232,10 @@ def prepare_transfer(raw: str) -> tuple[dict, str]:
         raise ForeignHistoryRefused("invalid_import", 422) from exc
 
 
-def restore_transcript(checkpoints, raw: str, confirm_sha256: str | None) -> dict:
+def restore_transcript(checkpoints, raw: str, confirm_sha256: str | None, *, known_projects=None) -> dict:
     preview, value = prepare_transfer(raw)
+    requested_project = preview.get("project_id")
+    preview.update(_resolve_destination_project(requested_project, known_projects))
     if confirm_sha256 is None:
         # A replay must describe the destination as it is now. A user may have
         # renamed, unpinned or unarchived the first copy since the export.
@@ -197,7 +251,14 @@ def restore_transcript(checkpoints, raw: str, confirm_sha256: str | None) -> dic
                     "AND i.content_sha256=?", (preview["source_session_id"], digest),
                 ).fetchone()
                 if row:
-                    preview.update(placement_fields(json.loads(row[0])))
+                    current = placement_fields(json.loads(row[0]))
+                    preview.pop("archive_origin", None)
+                    preview.update(current)
+                    if requested_project:
+                        current_proj = current.get("project_id")
+                        preview["project_id"] = current_proj
+                        preview["requested_project_id"] = requested_project
+                        preview["project_status"] = "attached" if current_proj else "absent"
                 return {**preview, "existing": row is not None}
         except (sqlite3.Error, ValueError, TypeError) as exc:
             raise ForeignHistoryRefused() from exc

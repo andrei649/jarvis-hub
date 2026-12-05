@@ -108,3 +108,42 @@ def test_restore_does_not_send_a_changed_file_for_confirmation(tmp_path):
     path.write_text("changed after preview", encoding="utf-8")
     result = run(["restore", str(path), "--confirm", "a" * 64])
     assert result.code == EXIT_FAILED and not result.calls
+
+
+def test_restore_optional_archive_origin_and_project_status(tmp_path):
+    path = tmp_path / "chat.json"
+    path.write_text(json.dumps(document(), ensure_ascii=False), encoding="utf-8")
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    preview = {
+        "preview_sha256": sha,
+        "source_session_id": SID,
+        "turn_count": 1,
+        "title": "Old chat",
+        "archived": True,
+        "pinned": False,
+        "legacy": False,
+        "existing": False,
+        "archive_origin": "auto_idle",
+        "project_id": None,
+        "requested_project_id": "board-missing",
+        "project_status": "absent",
+    }
+    first = run(["restore", str(path)], reply=preview)
+    assert first.code == EXIT_OK
+    assert "origin=auto_idle" in first.out
+    assert "project=board-missing (absent, detached)" in first.out
+    committed = {
+        "session_id": "new_chat",
+        "turn_count": 1,
+        "title": "Old chat",
+        "archived": True,
+        "pinned": False,
+        "existing": False,
+        "archive_origin": "auto_idle",
+        "project_id": None,
+        "requested_project_id": "board-missing",
+        "project_status": "absent",
+    }
+    second = run(["restore", str(path), "--confirm", sha, "--json"], reply=committed)
+    assert second.code == EXIT_OK and json.loads(second.out) == committed
+

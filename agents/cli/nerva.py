@@ -6368,19 +6368,38 @@ def _restore_session_transcript(ns: argparse.Namespace, ctx: Context) -> int:
         if not isinstance(reply, dict) or not set(keys) <= reply.keys():
             raise ValueError("Invalid restore receipt")
         result = {key: reply[key] for key in keys}
+        for opt in ("archive_origin", "project_id", "requested_project_id", "project_status"):
+            if opt in reply:
+                result[opt] = reply[opt]
         title = result["title"]
+        origin = result.get("archive_origin")
+        project_id = result.get("project_id")
+        req_project = result.get("requested_project_id")
+        proj_status = result.get("project_status")
         if (not valid_session_id(result[sid])
                 or type(result["turn_count"]) is not int or not 0 < result["turn_count"] <= MAX_TRANSCRIPT_TURNS
                 or (title is not None and not isinstance(title, str))
                 or any(type(result[key]) is not bool for key in ("archived", "pinned", "existing"))
+                or (origin is not None and origin not in ("manual", "auto_idle", "imported"))
+                or (project_id is not None and (not isinstance(project_id, str) or not valid_session_id(project_id)))
+                or (req_project is not None and (not isinstance(req_project, str) or not valid_session_id(req_project)))
+                or (proj_status is not None and proj_status not in ("attached", "absent"))
                 or (preview and (result["preview_sha256"] != digest or type(result["legacy"]) is not bool))):
             raise ValueError("Invalid restore receipt")
         if ns.json:
             ctx.dump(result)
         else:
             label = "Already restored" if result["existing"] else "Preview" if preview else "Restored"
+            extras = []
+            if origin:
+                extras.append(f"origin={origin}")
+            if proj_status == "attached" and project_id:
+                extras.append(f"project={project_id}")
+            elif proj_status == "absent" and req_project:
+                extras.append(f"project={req_project} (absent, detached)")
+            suffix = (", " + ", ".join(extras)) if extras else ""
             ctx.say(f"{label} · {result[sid]} · {result['turn_count']} turns · "
-                    f"{json.dumps(title, ensure_ascii=True)} · archived={result['archived']}, pinned={result['pinned']}")
+                    f"{json.dumps(title, ensure_ascii=True)} · archived={result['archived']}, pinned={result['pinned']}{suffix}")
             if preview:
                 if result["existing"]:
                     ctx.say("The existing copy will keep its current placement.")
