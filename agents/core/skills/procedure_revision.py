@@ -12,6 +12,64 @@ from .usage import WRITE_REVIEWED_REPLY
 
 _FOLDER = re.compile(r"procedure_([0-9a-f]{32})\Z")
 _STEP = re.compile(r"([1-9][0-9]*)\. (.+)\Z")
+_SOURCE_FILE = re.compile(
+    r"(?<![A-Za-z0-9_:/.-])"
+    r"((?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}"
+    r"|[A-Za-z0-9_-]+\.(?:md|csv|json|txt|pdf|xlsx|docx|pptx|py|yaml|yml|toml|sql|sh))"
+    r"(?![A-Za-z0-9_.-])"
+)
+_MCP_TOOL = re.compile(r"(?<![A-Za-z0-9_-])mcp__([A-Za-z0-9_]+)__([A-Za-z0-9_]+)(?![A-Za-z0-9_-])")
+_BUILTIN_TOOLS = frozenset({
+    "file_read", "file_write", "file_edit", "web_search", "web_fetch",
+    "session_search", "terminal_run", "execute_code", "browser_navigate", "memory_search",
+})
+_BUILTIN_TOOL_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(" + "|".join(sorted(_BUILTIN_TOOLS)) + r")(?![A-Za-z0-9_-])"
+)
+
+
+def extract_evidence(steps: list[str], *, proposals=None, skill_name: str = "") -> dict:
+    """Derive separable revision lineage, source file refs, and advisory runtime dependencies."""
+    prior_hashes: list[str] = []
+    lister = getattr(proposals, "list", None) if proposals is not None else None
+    if callable(lister) and skill_name:
+        try:
+            for rec in lister("applied"):
+                if not isinstance(rec, dict) or rec.get("skill") != skill_name:
+                    continue
+                orig = rec.get("original_hash")
+                if isinstance(orig, str) and re.fullmatch(r"[0-9a-f]{64}", orig) and orig not in prior_hashes:
+                    prior_hashes.append(orig)
+                    if len(prior_hashes) >= 20:
+                        break
+        except Exception:
+            prior_hashes = []
+
+    sources: set[str] = set()
+    tools: set[str] = set()
+    mcp_servers: set[str] = set()
+    for step in steps:
+        if not isinstance(step, str):
+            continue
+        for match in _SOURCE_FILE.finditer(step):
+            candidate_path = match.group(1)
+            if ".." not in candidate_path and "://" not in candidate_path and len(candidate_path) <= 128:
+                sources.add(candidate_path)
+        for match in _MCP_TOOL.finditer(step):
+            server, tool_name = match.group(1), match.group(2)
+            mcp_servers.add(server)
+            tools.add(f"mcp__{server}__{tool_name}")
+        for match in _BUILTIN_TOOL_RE.finditer(step):
+            tools.add(match.group(1))
+
+    return {
+        "prior_hashes": prior_hashes,
+        "source_files": sorted(sources)[:20],
+        "runtime_dependencies": {
+            "required_tools": sorted(tools)[:20],
+            "mcp_servers": sorted(mcp_servers)[:20],
+        },
+    }
 
 
 def candidate(loader, skill, agent: str) -> bool:
@@ -29,7 +87,7 @@ def candidate(loader, skill, agent: str) -> bool:
         return False
 
 
-def read(loader, skill, agent: str) -> dict | None:
+def read(loader, skill, agent: str, *, proposals=None) -> dict | None:
     """Return the current revision surface, or refuse an uncertain skill or filesystem."""
     try:
         path = Path(skill.path)
@@ -73,8 +131,10 @@ def read(loader, skill, agent: str) -> dict | None:
         # Keep the exported description bound to these approved bytes, even if the
         # catalog is stale. A nonstandard heading can still be edited in place.
         descriptions = re.findall(r"^> ([^\r\n]*)\r?$", prefix, re.MULTILINE)
+        evidence = extract_evidence(parsed, proposals=proposals, skill_name=skill.name)
         return {"skill": skill.name, "description": descriptions[0] if len(descriptions) == 1 else "",
                 "steps": parsed, "base_hash": manifest_hash(current),
+                **evidence,
                 "prefix": prefix, "newline": "\r\n" if prefix.endswith("\r\n") else "\n",
                 "current": current}
     except (OSError, UnicodeError, ValueError, TypeError, AttributeError):

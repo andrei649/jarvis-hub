@@ -30,7 +30,14 @@ function requestId() {
 
 export function TeachProcedureDialog({ message, agent, lang, opener, onClose, importedFrom, initialDescription }: {
   message: { text: string }; agent: string; lang?: string; opener: HTMLElement; onClose: (finished: boolean) => void;
-  importedFrom?: { agent: string; skill: string }; initialDescription?: string;
+  importedFrom?: {
+    agent: string;
+    skill: string;
+    priorHashes?: string[];
+    sourceFiles?: string[];
+    runtimeDependencies?: { required_tools: string[]; mcp_servers: string[] };
+  };
+  initialDescription?: string;
 }) {
   const ro = lang === 'ro';
   const previous = unresolved.get(message);
@@ -123,6 +130,11 @@ export function TeachProcedureDialog({ message, agent, lang, opener, onClose, im
   }
 
   const dismiss = () => onClose(!!skill || decided || conflict);
+  const priorCount = importedFrom?.priorHashes?.length ?? 0;
+  const sourceFiles = importedFrom?.sourceFiles ?? [];
+  const requiredTools = importedFrom?.runtimeDependencies?.required_tools ?? [];
+  const mcpServers = importedFrom?.runtimeDependencies?.mcp_servers ?? [];
+  const hasProvenance = priorCount > 0 || sourceFiles.length > 0 || requiredTools.length > 0 || mcpServers.length > 0;
   return <dialog ref={dialog} className="chat-task-dialog teach-procedure-dialog" aria-modal="true" aria-labelledby={titleId}
     style={{ width: 'min(520px, calc(100vw - 32px))', boxSizing: 'border-box' }}
     onCancel={event => { event.preventDefault(); if (!inFlight.current) dismiss(); }}
@@ -131,6 +143,15 @@ export function TeachProcedureDialog({ message, agent, lang, opener, onClose, im
       : (ro ? `Învață o abilitate din răspunsul lui ${agent}` : `Teach skill from ${agent}`)}</h2>
     {importedFrom && <p>{ro ? `Sursă: ${importedFrom.skill} · ${importedFrom.agent}. Destinație: ${agent}. Copia nouă va primi un ID nou și necesită aprobare.`
       : `Source: ${importedFrom.skill} · ${importedFrom.agent}. Destination: ${agent}. The new copy gets a fresh ID and requires review.`}</p>}
+    {importedFrom && hasProvenance && <div className="teach-procedure-provenance">
+      {priorCount > 0 && <p>{ro ? `Istoric revizuiri aprobate: ${priorCount}.` : `Approved revision lineage: ${priorCount} prior version(s).`}</p>}
+      {sourceFiles.length > 0 && <p>{ro ? `Fișiere sursă menționate: ${sourceFiles.join(', ')}.` : `Referenced source files: ${sourceFiles.join(', ')}.`}</p>}
+      {(requiredTools.length > 0 || mcpServers.length > 0) && <p>
+        {requiredTools.length > 0 && (ro ? `Unelte menționate: ${requiredTools.join(', ')}. ` : `Referenced tools: ${requiredTools.join(', ')}. `)}
+        {mcpServers.length > 0 && (ro ? `Servere MCP: ${mcpServers.join(', ')}. ` : `MCP servers: ${mcpServers.join(', ')}. `)}
+        {ro ? 'Importul nu activează niciodată automat unelte sau servere MCP.' : 'Importing a procedure never enables tools or MCP servers automatically.'}
+      </p>}
+    </div>}
     {skill ? <>
       <p role="status">{reviewDeferred
         ? (ro ? `${skill} a fost salvată și rămâne inactivă. Revizuirea devine disponibilă la următoarea pornire normală, în afara modului sigur.`
