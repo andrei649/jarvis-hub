@@ -411,6 +411,12 @@ class WorkshopStudioStore:
             self._save_unlocked(state)
             return self._present_board(board)
 
+    @staticmethod
+    def _bump_board_timestamp(board: dict[str, Any], now: float | None = None) -> float:
+        current = time.time() if now is None else now
+        previous = float(board.get("updated_at") or 0.0)
+        return current if current > previous else previous + 1e-6
+
     def update_board(self, board_id: str, patch: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             state = self._load_unlocked()
@@ -436,7 +442,7 @@ class WorkshopStudioStore:
             if "links" in patch and isinstance(patch["links"], list):
                 card_ids = {c["id"] for c in board.get("cards") or []}
                 board["links"] = self._sanitize_links(patch["links"], card_ids)
-            board["updated_at"] = time.time()
+            board["updated_at"] = self._bump_board_timestamp(board)
             self._save_unlocked(state)
             return self._present_board(board)
 
@@ -483,6 +489,7 @@ class WorkshopStudioStore:
                 raise WorkshopStudioError("card_limit_reached", 409)
             if link_from_card_id and not any(c["id"] == link_from_card_id for c in cards):
                 raise WorkshopStudioError("link_source_not_found", 404)
+            stamp = self._bump_board_timestamp(board, now)
             card = {
                 "id": f"card-{uuid.uuid4().hex[:10]}",
                 "kind": kind,
@@ -495,7 +502,7 @@ class WorkshopStudioStore:
                         "content": _clean_content(content),
                         "author": _clean_str(author, max_len=80, default="owner"),
                         "summary": _clean_str(summary, max_len=200, default="Initial version"),
-                        "created_at": now,
+                        "created_at": stamp,
                     }
                 ],
                 "comments": [],
@@ -513,7 +520,7 @@ class WorkshopStudioStore:
                     "to_card_id": card["id"],
                     "label": _clean_str(link_label, max_len=60, default="derives"),
                 })
-            board["updated_at"] = now
+            board["updated_at"] = stamp
             self._save_unlocked(state)
             return json.loads(json.dumps(card))
 
@@ -562,6 +569,7 @@ class WorkshopStudioStore:
             if "pinned" in patch:
                 card["pinned"] = bool(patch.get("pinned"))
 
+            stamp = self._bump_board_timestamp(board, now)
             rollback_v = patch.get("rollback_to_version")
             if rollback_v is not None:
                 target_ver = next(
@@ -577,7 +585,7 @@ class WorkshopStudioStore:
                     **({"source_receipt": target_ver["source_receipt"]} if "source_receipt" in target_ver else {}),
                     "author": _clean_str(patch.get("author"), max_len=80, default="owner"),
                     "summary": f"Rolled back to v{target_ver['version']}",
-                    "created_at": now,
+                    "created_at": stamp,
                 })
             elif "content" in patch:
                 new_content = _clean_content(patch.get("content"))
@@ -590,12 +598,12 @@ class WorkshopStudioStore:
                         **({"source_receipt": patch["source_receipt"]} if "source_receipt" in patch else {}),
                         "author": _clean_str(patch.get("author"), max_len=80, default="owner"),
                         "summary": _clean_str(patch.get("summary"), max_len=200, default=f"Revision v{next_num}"),
-                        "created_at": now,
+                        "created_at": stamp,
                     })
             if len(card["versions"]) > MAX_VERSIONS_PER_CARD:
                 card["versions"] = card["versions"][-MAX_VERSIONS_PER_CARD:]
 
-            board["updated_at"] = now
+            board["updated_at"] = stamp
             self._save_unlocked(state)
             return json.loads(json.dumps(card))
 
@@ -612,7 +620,7 @@ class WorkshopStudioStore:
                 for lnk in (board.get("links") or [])
                 if lnk.get("from_card_id") != card_id and lnk.get("to_card_id") != card_id
             ]
-            board["updated_at"] = time.time()
+            board["updated_at"] = self._bump_board_timestamp(board)
             self._save_unlocked(state)
             return {"ok": True, "deleted": card_id}
 
@@ -623,13 +631,14 @@ class WorkshopStudioStore:
             board = self._find_board_unlocked(state, board_id)
             card = self._find_card_unlocked(board, card_id)
             comments = card.setdefault("comments", [])
+            stamp = self._bump_board_timestamp(board, now)
 
             resolve_id = payload.get("resolve_comment_id")
             if resolve_id:
                 for cmt in comments:
                     if cmt.get("id") == resolve_id:
                         cmt["resolved"] = bool(payload.get("resolved", True))
-                        board["updated_at"] = now
+                        board["updated_at"] = stamp
                         self._save_unlocked(state)
                         return json.loads(json.dumps(card))
                 raise WorkshopStudioError("comment_not_found", 404)
@@ -645,9 +654,9 @@ class WorkshopStudioStore:
                 "text": text,
                 "author": _clean_str(payload.get("author"), max_len=80, default="owner"),
                 "resolved": False,
-                "created_at": now,
+                "created_at": stamp,
             })
-            board["updated_at"] = now
+            board["updated_at"] = stamp
             self._save_unlocked(state)
             return json.loads(json.dumps(card))
 
@@ -1017,14 +1026,15 @@ class WorkshopStudioStore:
                         validate(content, card["kind"])
                     except WorkshopStudioError as exc:
                         raise WorkshopStudioError("invalid_combined_changes", 422) from exc
+                stamp = self._bump_board_timestamp(board)
                 version = {"version": latest["version"] + 1, "content": content,
                            "author": "workshop:strict-local", "summary": proposal["instruction"][:200],
-                           "created_at": time.time(), "proposal_id": proposal_id}
+                           "created_at": stamp, "proposal_id": proposal_id}
                 if proposal["source_receipt"] is not None:
                     version["source_receipt"] = proposal["source_receipt"]
                 card["versions"].append(version)
                 card["versions"] = card["versions"][-MAX_VERSIONS_PER_CARD:]
-                board["updated_at"] = version["created_at"]
+                board["updated_at"] = stamp
                 self._save_unlocked(state)
             result = {"card": json.loads(json.dumps(card)), "applied": bool(accepted)}
             proposal["accepted_hunk_ids"] = accepted_hunk_ids

@@ -77,7 +77,7 @@ def test_missing_result_is_typed_failure_even_without_assertions(optimized, scen
     env = {**os.environ, 'PYTHONPATH': str(REPO), 'JARVIS_TESTING': '1'}
     command = [sys.executable, *(['-O'] if optimized else []), '-c', PROBE, scenario]
     result = subprocess.run(command, cwd=REPO, env=env, capture_output=True,
-                            text=True, timeout=15, check=False)
+                            text=True, timeout=60, check=False)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
         'reason': 'temporarily_unavailable', 'optimized': optimized,

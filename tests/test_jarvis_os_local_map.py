@@ -238,6 +238,7 @@ def test_directory_listing_skips_unchanged_note_opens_and_non_notes(
                             local_map.vault_fs.Entry(
                                 is_dir=stat.S_ISDIR(info.st_mode),
                                 size=info.st_size,
+                                links=info.st_nlink,
                                 mtime_ns=info.st_mtime_ns,
                                 file_id=file_id,
                                 change_ns=info.st_ctime_ns,
@@ -280,9 +281,72 @@ def test_directory_listing_skips_unchanged_note_opens_and_non_notes(
     assert api.opened == ["B.md"]
 
 
+def test_directory_listing_invalidates_hardlink_without_change_time_advance(
+    local_map, tmp_path, monkeypatch
+):
+    """NTFS $I30 directory entries do not advance ChangeTime when an external hard link is added;
+    live MFT link counts must still invalidate the cached note without opening FILE_READ_DATA."""
+    vault = tmp_path / "vault"
+    source = note(vault, "Inside.md", "[[Inside]]")
+
+    class StaleDirChangeTimeApi(local_map.vault_fs._PosixApi):
+        opened = []
+
+        def list_entries(self, handle, *, with_identity=False):
+            assert with_identity
+            rows = []
+            for name in sorted(os.listdir(handle)):
+                info = os.stat(name, dir_fd=handle, follow_symlinks=False)
+                file_id = int.from_bytes(
+                    info.st_ino.to_bytes(8, "little"), "little", signed=True
+                )
+                rows.append(
+                    (
+                        name,
+                        local_map.vault_fs.Entry(
+                            is_dir=stat.S_ISDIR(info.st_mode),
+                            size=info.st_size,
+                            links=info.st_nlink,
+                            mtime_ns=info.st_mtime_ns,
+                            file_id=file_id,
+                            # Frozen non-zero ChangeTime reproduces NTFS directory-entry behavior.
+                            change_ns=1_700_000_000_000_000_000,
+                        ),
+                    )
+                )
+            return rows
+
+        def open_child(self, parent, name):
+            self.opened.append(name)
+            return super().open_child(parent, name)
+
+        def identity(self, handle):
+            info = os.fstat(handle)
+            return info.st_dev, info.st_ino.to_bytes(8, "little").hex()
+
+    if os.name != "nt":
+        api = StaleDirChangeTimeApi()
+        monkeypatch.setattr(local_map.vault_fs, "_platform_api", lambda: api)
+    first = local_map.snapshot(vault)
+    assert first["unreadable"] == 0
+    try:
+        os.link(source, tmp_path / "linked.md")
+    except OSError as exc:
+        pytest.skip(f"hard links unavailable: {exc}")
+    if os.name != "nt":
+        api.opened.clear()
+    second = local_map.snapshot(vault, first["revision"])
+    assert second["unchanged"] is False
+    assert second["unreadable"] == 1
+    assert links(second) == set()
+    if os.name != "nt":
+        assert api.opened == []
+
+
 def test_oversized_note_is_reported_without_read(local_map, tmp_path, monkeypatch):
     vault = tmp_path / "vault"
     note(vault, "Big.md", "123")
     monkeypatch.setattr(local_map, "_MAX_NOTE_BYTES", 2)
     result = local_map.snapshot(vault)
     assert result["notes"] == ["Big.md"] and result["unreadable"] == 1
+

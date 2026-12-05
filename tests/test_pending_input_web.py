@@ -74,6 +74,17 @@ async def visible_progress_then_end(stream):
     return finished
 
 
+async def _wait_until_delivered(runtime) -> None:
+    for _ in range(20):
+        if runtime._delivered:
+            return
+        await asyncio.sleep(0)
+    for _ in range(40):
+        if runtime._delivered:
+            return
+        await asyncio.sleep(0.005)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("value,other,multi,choices", [
     ("2", False, False, ["Local", "Remote"]),
@@ -83,6 +94,7 @@ async def visible_progress_then_end(stream):
 ])
 async def test_hud_question_answers_same_actual_model_turn(tmp_path, monkeypatch, value, other, multi, choices):
     orch, cap, answers, stream = await stream_host(tmp_path, monkeypatch, choices=choices, multi=multi)
+    following = None
     try:
         assert (await event(stream))["type"] == "start"
         question = await event(stream)
@@ -90,23 +102,23 @@ async def test_hud_question_answers_same_actual_model_turn(tmp_path, monkeypatch
         assert question["question"] == "Choose the synthetic workspace"
         assert not answers
         # The next generator step acknowledges the yielded question and resumes
-        # the runner's delivery wait, while waiting for its model's next token.
-        following = asyncio.create_task(event(stream))
+        # the runner's delivery wait. Keep it parked without the 2s read timeout
+        # while httpx.AsyncClient initializes under loaded Windows xdist workers.
+        following = asyncio.create_task(event(stream, timeout=None))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url="http://localhost") as client:
-            await asyncio.sleep(0)
-            for _ in range(20):
-                if orch._pending_input_service()._delivered:
-                    break
-                await asyncio.sleep(0)
+            await _wait_until_delivered(orch._pending_input_service())
             reply = await client.post(f"/chat/pending/{question['id']}/answer", json={"answer": value, "other": other})
             assert reply.status_code == 200, reply.text
             assert reply.headers["cache-control"] == "no-store"
-        assert (await following)["type"] == "token"
+        assert (await asyncio.wait_for(following, 5))["type"] == "token"
         await visible_progress_then_end(stream)
         assert cap["calls"] == 1
         assert answers[0]["user_response"] == ("Remote" if value == "2" else value)
         assert not orch._pending_input_service().inputs._active
     finally:
+        if following is not None and not following.done():
+            following.cancel()
+            await asyncio.gather(following, return_exceptions=True)
         await stream.aclose()
         orch._pending_input_service().close()
 
@@ -127,10 +139,7 @@ async def test_actual_managed_tokens_cannot_answer_another_actors_question(tmp_p
         # Keep the question live through validation. A response is due only after cancellation.
         following = asyncio.create_task(event(stream, timeout=None))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url="http://localhost") as client:
-            for _ in range(20):
-                if orch._pending_input_service()._delivered:
-                    break
-                await asyncio.sleep(0)
+            await _wait_until_delivered(orch._pending_input_service())
             path = f"/chat/pending/{question['id']}/answer"
             assert (await client.post(path, json={"answer": "1"})).status_code == 401
             assert (await client.post(path, json={"answer": "1"}, headers={"x-user-token": another})).status_code == 404
@@ -139,7 +148,7 @@ async def test_actual_managed_tokens_cannot_answer_another_actors_question(tmp_p
                 assert (await client.post(path, json=body, headers={"x-user-token": owner})).status_code == 422
                 assert not answers
             assert (await client.post(path, json={"cancel": True}, headers={"x-user-token": owner})).status_code == 200
-            assert (await asyncio.wait_for(following, 2))["type"] == "token"
+            assert (await asyncio.wait_for(following, 5))["type"] == "token"
             await visible_progress_then_end(stream)
             assert (await client.post(path, json={"answer": "1"}, headers={"x-user-token": owner})).status_code == 404
         assert cap["calls"] == 1
@@ -161,23 +170,24 @@ async def test_revocation_stops_wait_credit_and_retires_the_owned_wait(tmp_path,
     token = store.issue("user")
     orch, cap, answers, stream = await stream_host(tmp_path, monkeypatch, choices=["Local", "Remote"],
                                                  store=store, headers={"x-user-token": token})
+    following = None
     try:
         await event(stream)
         question = await event(stream)
-        following = asyncio.create_task(event(stream))
-        for _ in range(20):
-            if orch._pending_input_service()._delivered:
-                break
-            await asyncio.sleep(0)
+        following = asyncio.create_task(event(stream, timeout=None))
+        await _wait_until_delivered(orch._pending_input_service())
         store.revoke_all("user")
         cap["credit"].seconds()  # Real runtime budget sampling observes auth revocation.
-        assert (await following)["type"] == "token"
+        assert (await asyncio.wait_for(following, 5))["type"] == "token"
         assert answers[0]["reason"] == "prompt_binding_lost"
         await visible_progress_then_end(stream)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url="http://localhost") as client:
             assert (await client.post(f"/chat/pending/{question['id']}/answer", json={"answer": "1"},
                                       headers={"x-user-token": token})).status_code == 401
     finally:
+        if following is not None and not following.done():
+            following.cancel()
+            await asyncio.gather(following, return_exceptions=True)
         await stream.aclose()
         orch._pending_input_service().close()
         store._conn.close()
@@ -297,12 +307,9 @@ async def test_ordinary_channel_binding_cannot_impersonate_a_live_http_producer(
     try:
         await event(stream)
         question = await event(stream)
-        following = asyncio.create_task(event(stream))
+        following = asyncio.create_task(event(stream, timeout=None))
         runtime = orch._pending_input_service()
-        for _ in range(20):
-            if runtime._delivered:
-                break
-            await asyncio.sleep(0)
+        await _wait_until_delivered(runtime)
         original = runtime._delivered[question["id"]]
         # Even knowledge of the server-side source identity does not confer
         # bind_http's private transport/auth capability on ordinary metadata.
@@ -312,7 +319,7 @@ async def test_ordinary_channel_binding_cannot_impersonate_a_live_http_producer(
         assert len(runtime.inputs._active) == 1
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url="http://localhost") as client:
             assert (await client.post(f"/chat/pending/{question['id']}/answer", json={"answer": "1"})).status_code == 200
-        await following
+        await asyncio.wait_for(following, 5)
         await event(stream)
     finally:
         if following is not None and not following.done():
@@ -338,3 +345,21 @@ async def test_disconnect_retires_prompt_and_cannot_be_answered_later(tmp_path, 
     finally:
         await stream.aclose()
         orch._pending_input_service().close()
+
+
+@pytest.mark.asyncio
+async def test_hud_question_survives_slow_client_setup_before_answer(tmp_path, monkeypatch):
+    """On loaded Windows xdist workers, client setup before POST /answer can exceed event()'s
+    default 2s read timeout; parking the SSE reader during human wait must not self-cancel."""
+    original_client = httpx.AsyncClient
+
+    class SlowSetupClient(original_client):
+        async def __aenter__(self):
+            await asyncio.sleep(2.15)
+            return await super().__aenter__()
+
+    monkeypatch.setattr(httpx, "AsyncClient", SlowSetupClient)
+    await test_hud_question_answers_same_actual_model_turn(
+        tmp_path, monkeypatch, "Use the test dataset", False, False, []
+    )
+

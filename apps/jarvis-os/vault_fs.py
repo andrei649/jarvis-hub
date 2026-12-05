@@ -338,8 +338,32 @@ class _WindowsApi:
             raise self._last_error("final path")
         return os.listdir(buffer.value)
 
+    def _stat_child_mft(self, parent: int, name: str, file_id: int) -> Entry | None:
+        """Read live MFT link count, size and timestamps without opening FILE_READ_DATA."""
+        handle = self._nt_open(parent, name, access=0x80 | 0x100000, share=self._SHARE_ALL,
+                               disposition=1, options=0)
+        try:
+            tag = self._info(handle, 9, self.AttrTag)
+            if tag.FileAttributes & 0x400:
+                return None
+            standard = self._info(handle, 1, self.Standard)
+            if standard.Directory:
+                return Entry(is_dir=True, size=0)
+            basic = self._info(handle, 0, self.Basic)
+            return Entry(
+                is_dir=False,
+                size=int(standard.EndOfFile),
+                links=int(standard.NumberOfLinks),
+                mtime_ns=int(basic.LastWriteTime) * 100 - 11_644_473_600_000_000_000,
+                file_id=file_id,
+                change_ns=(int(basic.ChangeTime) * 100 - 11_644_473_600_000_000_000)
+                if basic.ChangeTime else 0,
+            )
+        finally:
+            self.close(handle)
+
     def list_entries(self, handle: int, *, with_identity: bool = False) -> list[tuple[str, Entry | None]]:
-        """Directory metadata from a pinned handle, optionally including identity/change time."""
+        """Directory metadata from a pinned handle, optionally including live MFT identity/links."""
         class DirectoryInfo(self.c.Structure):
             _fields_ = [("NextEntryOffset", self.w.DWORD), ("FileIndex", self.w.DWORD)]
             _fields_ += [(name, self.c.c_int64) for name in
@@ -363,11 +387,25 @@ class _WindowsApi:
                 name = self.c.wstring_at(self.c.addressof(buffer) + offset + DirectoryInfo.FileName.offset,
                                          info.FileNameLength // self.c.sizeof(self.w.WCHAR))
                 if not info.FileAttributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
-                    found.append((name, Entry(bool(info.FileAttributes & 0x10), int(info.EndOfFile),
-                                              mtime_ns=int(info.LastWriteTime) * 100 - 11_644_473_600_000_000_000,
-                                              file_id=int(info.FileId) if with_identity else 0,
-                                              change_ns=(int(info.ChangeTime) * 100 - 11_644_473_600_000_000_000)
-                                              if with_identity and info.ChangeTime else 0)))
+                    is_dir = bool(info.FileAttributes & 0x10)
+                    mtime_ns = int(info.LastWriteTime) * 100 - 11_644_473_600_000_000_000
+                    if with_identity and not is_dir and not name.startswith("."):
+                        try:
+                            entry = self._stat_child_mft(handle, name, int(info.FileId))
+                        except UnsafePath:
+                            found.append((name, None))
+                        except FileNotFoundError:
+                            pass
+                        except OSError:
+                            found.append((name, Entry(False, int(info.EndOfFile), mtime_ns=mtime_ns)))
+                        else:
+                            found.append((name, entry))
+                    else:
+                        found.append((name, Entry(is_dir, int(info.EndOfFile),
+                                                  mtime_ns=mtime_ns,
+                                                  file_id=int(info.FileId) if with_identity else 0,
+                                                  change_ns=(int(info.ChangeTime) * 100 - 11_644_473_600_000_000_000)
+                                                  if with_identity and info.ChangeTime else 0)))
                 else:
                     found.append((name, None))
                 if not info.NextEntryOffset:

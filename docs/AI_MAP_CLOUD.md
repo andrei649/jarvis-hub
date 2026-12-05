@@ -1406,7 +1406,7 @@
 - personality_presets.py (297L) by:2 sym:Preset:74,presets_dir:82 caps:MAX_PRESET_CHARS=4000,_MAX_KEY_CHARS=128 tst:test_personality_presets — H592 — named personality presets and a per-co
 - store.py (49L) by:1 sym:KeyedStore:16 — store.py — durable cognition state base (H21.
 - turn_context.py (52L) by:2 sym:TurnContext:21 — turn_context.py — per-request transient cogni
-### Domain: core (244 modules, 99,096 LOC)
+### Domain: core (244 modules, 99,106 LOC)
 - __init__.py (10L) by:205 tst:test_a2a_outbound+560
 - a2a.py (673L) by:4 sym:A2ARefused:84,context_of:94 env:NERVA_A2A_ENABLED caps:DEFAULT_OUTBOUND_TIMEOUT=60,MAX_OUTBOUND_TIMEOUT=90 tst:test_a2a_hf16_2+7 — a2a.py — H16.2 Agent-to-Agent (A2A) endpoint
 - a2a_outbound.py (518L) by:1 sym:A2AOutbound:134,outbound_enabled:478 caps:MAX_TEXT_CHARS=20000 tst:test_a2a_outbound+1 — a2a_outbound.py — G14 / H562: call the owner'
@@ -1646,7 +1646,7 @@
 - workshop_edit.py (79L) by:1 sym:InvalidEdit:39,propose:43 tst:test_jarvis_os_workshop_edit — Small, validated parameter edits for the loca
 - workshop_handoff.py (321L) by:3 sym:make_package:134,inspect_package:157 caps:MAX_PACKAGE_BYTES=2000000 tst:test_workshop_handoff+2 — Bounded, owner-operated portable copies of Wo
 - workshop_preview.py (175L) by:1 sym:valid_preview:122,parse_preview:127 tst:test_workshop_preview+1 — Validate the inert JSON contract rendered by
-- workshop_studio.py (1142L) by:7 sym:compute_structured_diff:106,WorkshopStudioError:174 caps:MAX_CONTENT_CHARS=64000,MAX_CONTEXT_EXCERPT_CHARS=8000 tst:test_chat_http+6 — workshop_studio.py — Nerva Visual Workshop ("
+- workshop_studio.py (1152L) by:7 sym:compute_structured_diff:106,WorkshopStudioError:174 caps:MAX_CONTENT_CHARS=64000,MAX_CONTEXT_EXCERPT_CHARS=8000 tst:test_chat_http+6 — workshop_studio.py — Nerva Visual Workshop ("
 - worktree_commands.py (309L) by:2 sym:worktree_command:108,opportunistic_reclaim:201 tst:test_g18_worktrees_delegation — ``/worktree`` and ``/delegations`` — the owne
 - worktrees.py (822L) by:9 sym:WorktreeRefused:81,run_git:163 tst:test_g11_acp+4 — worktrees.py — G18: one shared, hardened git-
 - writeback.py (693L) by:3 sym:live_rail_enabled:84,WriteAction:119 tst:test_action_auth_matrix+6 — writeback.py — H10.30 Governed write-back int
@@ -1743,11 +1743,11 @@
 - provenance.py (214L) by:3 sym:content_fingerprint:45,ProvenanceLedger:51 tst:test_ingestion_derived_provenance+2 — provenance.py — 0.37: auditable provenance fo
 - stylometry.py (267L) by:2 sym:VoiceProfile:77,StylometryAnalyzer:120 — stylometry.py — Voice profile extraction for
 - watcher.py (128L) by:2 sym:IngestionWatcher:25 tst:test_atomic_json_writes+2 — watcher.py — Continuous Ingestion Watcher for
-### Domain: jarvis-os (8 modules, 4,487 LOC)
+### Domain: jarvis-os (8 modules, 4,529 LOC)
 - apps/jarvis-os/export_for_windows.py (74L) sym:build_bundle:35 — Creates a clean, self-contained Windows/cross
-- apps/jarvis-os/local_map.py (289L) sym:clear:59,snapshot:138 caps:_MAX_NOTE_BYTES=8388608 — Private, in-memory map of links between notes
+- apps/jarvis-os/local_map.py (293L) sym:clear:59,snapshot:138 caps:_MAX_NOTE_BYTES=8388608 — Private, in-memory map of links between notes
 - apps/jarvis-os/server.py (2767L) sym:nfc:146,find_claude_bin:150 — ANDREI OS / AI WORKSHOP OS — J.A.R.V.I.S. Loc
-- apps/jarvis-os/vault_fs.py (706L) sym:UnsafePath:41,Entry:46 — Handle-relative access to a vault folder: no
+- apps/jarvis-os/vault_fs.py (744L) sym:UnsafePath:41,Entry:46 — Handle-relative access to a vault folder: no
 - apps/jarvis-os/vault_index.py (167L) sym:connect:90,clear:130 — Private, incremental FTS5 index for the curre
 - apps/jarvis-os/vault_projects.py (128L) sym:settings:21,project_records:66 — Read-only project records from a compact vaul
 - apps/jarvis-os/vault_search.py (180L) sym:query_terms:23,score:32 — Whole-word ranking for the local Obsidian gra
@@ -2219,7 +2219,7 @@
 - workspace_ui.py (232L) by:1 sym:bootstrap_script:87,bootstrap_hash:97 tst:test_workspace_integration — The Nerva Workspace web app shell: ``/workspa
 - workspace_workshop_publications.py (105L) by:1 sym:recipients:38,list_publications:48 tst:test_workspace_workshop_publications — Workspace-authenticated named publication of
 - wyoming.py (58L) by:1 sym:wyoming_status:30 — Wyoming protocol endpoints (H12.4) — extracte
-### Domain: scripts (55 modules, 21,341 LOC)
+### Domain: scripts (55 modules, 21,355 LOC)
 - scripts/ai_graph.py (1270L) sym:build_graph:281,cmd_build:816 — AI-first codebase graph builder and sub-50ms
 - scripts/backlog.py (642L) sym:TableWorkItem:95,TableDiagnostic:109 caps:DEFAULT_LIMIT=100,MAX_TABLE_LIMIT=500 tst:test_context_query_tools — Query ``BACKLOG.md`` without loading it into
 - scripts/bench_nerva_differentiators.py (1446L) sym:suite_spec_digest:107,bench_1_resilient_hybrid_committee:278 tst:test_bench_nerva_differentiators — Offline subsystem invariant fixtures with ill
@@ -2235,7 +2235,7 @@
 - scripts/development_preflight.py (246L) sym:locked_versions_match:72,run_preflight:98 tst:test_development_preflight — Bounded local developer checks; no installs,
 - scripts/doctor.py (1442L) by:2 sym:Check:181,DoctorReport:190 tst:test_doctor+19 — ``python scripts/doctor.py`` — the install ch
 - scripts/export_partner_feedback.py (370L) sym:sanitize_environment:66,sanitize_north_star:85 — Create an explicit, local-only design-partner
-- scripts/finish.py (568L) sym:FinishError:49,parse_queue:55 — Finish-line driver: the queue, its proofs, th
+- scripts/finish.py (582L) sym:FinishError:49,parse_queue:55 — Finish-line driver: the queue, its proofs, th
 - scripts/gen_api_sweep.py (362L) sym:group_of:127,probe:134 — Generate the API-surface sweep chapter of the
 - scripts/gen_env_registry.py (420L) sym:build:346,render:399 tst:test_h264_env_registry — H264 — generate ``agents/core/env_registry.js
 - scripts/gen_hermes_catalog_docs.py (208L) sym:build_documents:119,main:185 tst:test_hermes_pin_doc_consistency — Generate local metadata pages for every skill
@@ -2409,6 +2409,7 @@
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
 ## 6. Complete Frontend TS/TSX & JS Surface (433 files, 95,368 LOC)
+- frontend/src/LiveSourceChip.tsx (42L)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
 - frontend/src/api/actions.ts (237L) apis:/api/agents,/api/channels/inbox,/api/ops/estop+8
@@ -2450,17 +2451,17 @@
 - frontend/src/data.ts (534L)
 - frontend/src/demo-mode.ts (31L)
 - frontend/src/desktop.tsx (188L)
-- frontend/src/docket/demo.ts (94L)
 - frontend/src/docket/Docket.tsx (458L)
 - frontend/src/docket/DocketEntry.tsx (432L)
+- frontend/src/docket/Outcome.tsx (95L)
+- frontend/src/docket/PayloadEditor.tsx (77L)
+- frontend/src/docket/SignLine.tsx (147L)
+- frontend/src/docket/demo.ts (94L)
 - frontend/src/docket/kinds.ts (130L)
 - frontend/src/docket/links.ts (106L)
 - frontend/src/docket/model.ts (346L)
-- frontend/src/docket/Outcome.tsx (95L)
 - frontend/src/docket/outcomes.ts (124L)
-- frontend/src/docket/PayloadEditor.tsx (77L)
 - frontend/src/docket/phrases.ts (54L)
-- frontend/src/docket/SignLine.tsx (147L)
 - frontend/src/docket/special.ts (125L)
 - frontend/src/docket/strings.ts (376L)
 - frontend/src/docket/text.tsx (59L)
@@ -2469,28 +2470,28 @@
 - frontend/src/frame/AreaDrawer.tsx (73L)
 - frontend/src/frame/AreaNav.tsx (86L)
 - frontend/src/frame/AreaPage.tsx (152L)
-- frontend/src/frame/attention.ts (14L)
-- frontend/src/frame/fit.ts (236L)
-- frontend/src/frame/frame-strings.ts (340L)
 - frontend/src/frame/Frame.tsx (77L)
-- frontend/src/frame/ids.ts (6L)
-- frontend/src/frame/kit/Consequence.tsx (30L)
-- frontend/src/frame/kit/Disclosure.tsx (123L)
-- frontend/src/frame/kit/index.ts (17L)
-- frontend/src/frame/kit/Mark.tsx (95L)
-- frontend/src/frame/kit/marks.ts (100L)
-- frontend/src/frame/kit/MarksKey.tsx (45L)
-- frontend/src/frame/kit/Register.tsx (235L)
-- frontend/src/frame/kit/SourceLabel.tsx (54L)
-- frontend/src/frame/kit/strings.ts (104L)
 - frontend/src/frame/Masthead.tsx (239L)
 - frontend/src/frame/ModePage.tsx (64L)
 - frontend/src/frame/Notices.tsx (207L)
 - frontend/src/frame/PanelPage.tsx (38L)
 - frontend/src/frame/RunningFoot.tsx (164L)
 - frontend/src/frame/RunningHead.tsx (867L)
-- frontend/src/frame/stale-now.ts (18L)
 - frontend/src/frame/StopButton.tsx (105L)
+- frontend/src/frame/attention.ts (14L)
+- frontend/src/frame/fit.ts (236L)
+- frontend/src/frame/frame-strings.ts (340L)
+- frontend/src/frame/ids.ts (6L)
+- frontend/src/frame/kit/Consequence.tsx (30L)
+- frontend/src/frame/kit/Disclosure.tsx (123L)
+- frontend/src/frame/kit/Mark.tsx (95L)
+- frontend/src/frame/kit/MarksKey.tsx (45L)
+- frontend/src/frame/kit/Register.tsx (235L)
+- frontend/src/frame/kit/SourceLabel.tsx (54L)
+- frontend/src/frame/kit/index.ts (17L)
+- frontend/src/frame/kit/marks.ts (100L)
+- frontend/src/frame/kit/strings.ts (104L)
+- frontend/src/frame/stale-now.ts (18L)
 - frontend/src/frame/strings.ts (127L)
 - frontend/src/frame/test-support.ts (34L)
 - frontend/src/frame/types.ts (238L)
@@ -2499,33 +2500,32 @@
 - frontend/src/godot-download.tsx (27L)
 - frontend/src/hermes-runtime-panel.tsx (363L) apis:/api/hermes/approvals,/api/hermes/approvals/{}/decision,/api/hermes/catalog+4
 - frontend/src/home/ChatPage.tsx (67L)
+- frontend/src/home/Home.tsx (165L)
 - frontend/src/home/day/AwayList.tsx (87L)
 - frontend/src/home/day/DayBand.tsx (100L)
 - frontend/src/home/day/DayRegister.tsx (61L)
-- frontend/src/home/day/schedule.ts (93L)
-- frontend/src/home/day/strings.ts (85L)
 - frontend/src/home/day/ThisMachine.tsx (55L)
 - frontend/src/home/day/TodayList.tsx (58L)
-- frontend/src/home/day/useDay.ts (69L)
 - frontend/src/home/day/Verdict.tsx (85L)
-- frontend/src/home/Home.tsx (165L)
+- frontend/src/home/day/schedule.ts (93L)
+- frontend/src/home/day/strings.ts (85L)
+- frontend/src/home/day/useDay.ts (69L)
 - frontend/src/home/talk/ApprovalSlip.tsx (116L)
 - frontend/src/home/talk/ComposerMode.tsx (64L)
 - frontend/src/home/talk/RecalledFactSourceDialog.tsx (128L)
-- frontend/src/home/talk/recipient-mode.ts (79L)
 - frontend/src/home/talk/RecipientPicker.tsx (251L)
 - frontend/src/home/talk/ReplyActions.tsx (126L)
 - frontend/src/home/talk/ReplyFootnote.tsx (86L)
-- frontend/src/home/talk/strings.ts (469L)
 - frontend/src/home/talk/TalkMenu.tsx (84L)
 - frontend/src/home/talk/TalkRegister.tsx (130L)
+- frontend/src/home/talk/WorkingReply.tsx (194L)
+- frontend/src/home/talk/recipient-mode.ts (79L)
+- frontend/src/home/talk/strings.ts (469L)
 - frontend/src/home/talk/test-support.ts (27L)
 - frontend/src/home/talk/types.ts (243L)
-- frontend/src/home/talk/WorkingReply.tsx (194L)
 - frontend/src/hud-modes.ts (9L)
 - frontend/src/hud-routing.ts (119L)
 - frontend/src/listening.ts (80L) apis:/api/voice/listening,/api/voice/listening/stream
-- frontend/src/LiveSourceChip.tsx (42L)
 - frontend/src/locality.ts (24L)
 - frontend/src/main.tsx (18L)
 - frontend/src/markdown.tsx (189L)
@@ -2539,11 +2539,11 @@
 - frontend/src/modes3.tsx (306L)
 - frontend/src/modes4.tsx (175L)
 - frontend/src/nav/AllPages.tsx (63L)
+- frontend/src/nav/CommandSheet.tsx (292L)
+- frontend/src/nav/ContentsColumn.tsx (119L)
 - frontend/src/nav/areas.ts (562L)
 - frontend/src/nav/commands.ts (355L)
-- frontend/src/nav/CommandSheet.tsx (292L)
 - frontend/src/nav/contents-model.ts (104L)
-- frontend/src/nav/ContentsColumn.tsx (119L)
 - frontend/src/nav/placement.ts (38L)
 - frontend/src/nav/routes.ts (97L)
 - frontend/src/nav/search.ts (105L)
@@ -2556,22 +2556,23 @@
 - frontend/src/orb.tsx (270L)
 - frontend/src/owner-sign-in.tsx (122L)
 - frontend/src/page-header.tsx (49L)
-- frontend/src/pages/agent-states.ts (22L)
 - frontend/src/pages/AgentsRecordRegister.tsx (181L)
 - frontend/src/pages/ArtifactsPage.tsx (54L)
-- frontend/src/pages/common.tsx (78L)
 - frontend/src/pages/Friction.tsx (122L)
 - frontend/src/pages/Glance.tsx (283L)
-- frontend/src/pages/lanes.ts (139L)
 - frontend/src/pages/PageSection.tsx (51L)
 - frontend/src/pages/RecordTable.tsx (102L)
-- frontend/src/pages/sources.ts (197L) apis:/api/jobs,/api/payments,/api/skills/proposals+1
-- frontend/src/pages/testkit.ts (40L)
 - frontend/src/pages/Timeline.tsx (272L)
 - frontend/src/pages/TrustOverview.tsx (621L)
 - frontend/src/pages/WorkOverview.tsx (387L)
 - frontend/src/pages/WorkshopPage.tsx (1249L)
+- frontend/src/pages/agent-states.ts (22L)
+- frontend/src/pages/common.tsx (78L)
+- frontend/src/pages/lanes.ts (139L)
+- frontend/src/pages/sources.ts (197L) apis:/api/jobs,/api/payments,/api/skills/proposals+1
+- frontend/src/pages/testkit.ts (40L)
 - frontend/src/panel-kit.tsx (245L)
+- frontend/src/panels/SessionRestore.tsx (133L)
 - frontend/src/panels/agents-arena.tsx (511L) apis:/api/agents/history,/api/arena/match,/api/arena/run+2
 - frontend/src/panels/appearance.tsx (546L)
 - frontend/src/panels/autonomy-legacy.tsx (603L) apis:/api/autonomy/call,/api/autonomy/kanban/dispatch
@@ -2603,12 +2604,12 @@
 - frontend/src/panels/job-builder.tsx (104L)
 - frontend/src/panels/job-create-dialog.tsx (46L)
 - frontend/src/panels/jobs.tsx (425L) apis:/api/jobs,/api/jobs/blueprints,/api/jobs/doctor+2
+- frontend/src/panels/kanban/KanbanView.tsx (365L)
 - frontend/src/panels/kanban/api.ts (155L) apis:/api/kanban
 - frontend/src/panels/kanban/board-switcher.tsx (161L)
 - frontend/src/panels/kanban/board.tsx (316L)
 - frontend/src/panels/kanban/drawer.tsx (504L)
 - frontend/src/panels/kanban/i18n.ts (1118L)
-- frontend/src/panels/kanban/KanbanView.tsx (365L)
 - frontend/src/panels/kanban/types.ts (359L)
 - frontend/src/panels/llm-routing.tsx (200L) apis:/api/llm/moe/route
 - frontend/src/panels/logs.tsx (264L)
@@ -2639,7 +2640,6 @@
 - frontend/src/panels/saved-facts.tsx (297L) apis:/api/dashboard/today/entries,/api/memory,/api/memory/core/undo
 - frontend/src/panels/security-skills-map.tsx (329L) apis:/api/security-skills/frameworks,/api/security-skills/map,/api/security-skills/playbook
 - frontend/src/panels/session-usage.tsx (65L) apis:/api/analytics/session-usage
-- frontend/src/panels/SessionRestore.tsx (133L)
 - frontend/src/panels/sessions.tsx (651L)
 - frontend/src/panels/settings-tools.tsx (365L) apis:/api/admin/settings/export,/api/admin/settings/import,/api/admin/settings/reseed+2
 - frontend/src/panels/skill-batches.tsx (297L) apis:/api/skills/batch,/api/skills/batches,/api/skills/consolidation/analyze
@@ -2703,8 +2703,6 @@
 - frontend/src/workshop-card-ref.ts (16L)
 - frontend/src/workshop-import.ts (39L)
 - frontend/src/workshop-projects.tsx (88L) apis:/api/os/workshop/projects
-- frontend/src/workshop-studio/api.ts (200L) apis:/api/subagents,/api/workshop/boards
-- frontend/src/workshop-studio/calculatorMath.js (35L)
 - frontend/src/workshop-studio/CardConversation.tsx (63L)
 - frontend/src/workshop-studio/DataChartLens.tsx (266L)
 - frontend/src/workshop-studio/GalaxySource.tsx (117L)
@@ -2713,17 +2711,20 @@
 - frontend/src/workshop-studio/MissionCheckpointStrip.tsx (158L)
 - frontend/src/workshop-studio/OfficeFileEditor.tsx (238L)
 - frontend/src/workshop-studio/SaveCardToVault.tsx (68L)
-- frontend/src/workshop-studio/strings.ts (212L)
 - frontend/src/workshop-studio/SvgDiagramRenderer.tsx (267L)
-- frontend/src/workshop-studio/types.ts (131L)
 - frontend/src/workshop-studio/VersionDiffView.tsx (246L)
-- frontend/src/workshop-studio/worksheet.ts (128L)
 - frontend/src/workshop-studio/WorkshopBoardTasks.tsx (118L)
 - frontend/src/workshop-studio/WorkshopCalculator.tsx (106L)
 - frontend/src/workshop-studio/WorkshopHandoff.tsx (138L) apis:/api/workshop/handoff/inspect
 - frontend/src/workshop-studio/WorkshopPublication.tsx (155L) apis:/api/workspace/session,/api/workspace/workshop-publications,/api/workspace/workshop-publications/recipients
 - frontend/src/workshop-studio/WorkshopSearch.tsx (158L)
 - frontend/src/workshop-studio/WorkshopSources.tsx (236L)
+- frontend/src/workshop-studio/api.ts (200L) apis:/api/subagents,/api/workshop/boards
+- frontend/src/workshop-studio/calculatorMath.js (35L)
+- frontend/src/workshop-studio/strings.ts (212L)
+- frontend/src/workshop-studio/types.ts (131L)
+- frontend/src/workshop-studio/worksheet.ts (128L)
+- frontend/src/workspace/App.tsx (50L)
 - frontend/src/workspace/api/account.ts (45L) apis:/api/workspace/departments,/api/workspace/invites/accept,/api/workspace/invites/lookup+11
 - frontend/src/workspace/api/admin.ts (85L) apis:/api/workspace/admin/audit/verify,/api/workspace/admin/departments,/api/workspace/admin/departments/{}+7
 - frontend/src/workspace/api/approvals.ts (31L) apis:/api/workspace/approvals,/api/workspace/approvals/{},/api/workspace/approvals/{}/cancel+1
@@ -2743,7 +2744,6 @@
 - frontend/src/workspace/app/theme.ts (10L)
 - frontend/src/workspace/app/userAgent.ts (19L)
 - frontend/src/workspace/app/workspace.tsx (121L)
-- frontend/src/workspace/App.tsx (50L)
 - frontend/src/workspace/i18n/define.ts (15L)
 - frontend/src/workspace/i18n/index.tsx (146L)
 - frontend/src/workspace/i18n/messages/admin.ts (879L)
@@ -2757,6 +2757,7 @@
 - frontend/src/workspace/i18n/messages/profile.ts (81L)
 - frontend/src/workspace/i18n/messages/reports.ts (362L)
 - frontend/src/workspace/main.tsx (21L)
+- frontend/src/workspace/pages/WorkshopPublications.tsx (60L) apis:/api/workspace/workshop-publications,/api/workspace/workshop-publications/{}/download
 - frontend/src/workspace/pages/admin/AdminArea.tsx (47L)
 - frontend/src/workspace/pages/admin/AuditSection.tsx (354L)
 - frontend/src/workspace/pages/admin/DailyBarChart.tsx (154L)
@@ -2767,13 +2768,13 @@
 - frontend/src/workspace/pages/admin/UsageSection.tsx (162L)
 - frontend/src/workspace/pages/admin/UsersSection.tsx (471L)
 - frontend/src/workspace/pages/approvals/ApprovalDrawer.tsx (215L)
-- frontend/src/workspace/pages/approvals/index.tsx (139L)
 - frontend/src/workspace/pages/approvals/PayloadPreview.tsx (117L)
+- frontend/src/workspace/pages/approvals/index.tsx (139L)
 - frontend/src/workspace/pages/assistant/ChatPane.tsx (536L)
 - frontend/src/workspace/pages/assistant/Composer.tsx (84L)
 - frontend/src/workspace/pages/assistant/ConversationList.tsx (85L)
-- frontend/src/workspace/pages/assistant/index.tsx (212L)
 - frontend/src/workspace/pages/assistant/MessageItem.tsx (124L)
+- frontend/src/workspace/pages/assistant/index.tsx (212L)
 - frontend/src/workspace/pages/assistant/prompts.ts (39L)
 - frontend/src/workspace/pages/auth/AuthLayout.tsx (50L)
 - frontend/src/workspace/pages/auth/InvitePage.tsx (145L)
@@ -2781,33 +2782,32 @@
 - frontend/src/workspace/pages/auth/PasswordPolicy.tsx (60L)
 - frontend/src/workspace/pages/auth/SetupPage.tsx (108L)
 - frontend/src/workspace/pages/documents/DocumentDrawer.tsx (98L)
+- frontend/src/workspace/pages/documents/UploadPanel.tsx (133L)
 - frontend/src/workspace/pages/documents/errors.ts (18L)
 - frontend/src/workspace/pages/documents/index.tsx (264L)
-- frontend/src/workspace/pages/documents/UploadPanel.tsx (133L)
 - frontend/src/workspace/pages/documents/useUploadQueue.ts (144L)
 - frontend/src/workspace/pages/profile/ProfilePage.tsx (237L)
-- frontend/src/workspace/pages/reports/index.tsx (36L)
 - frontend/src/workspace/pages/reports/ReportDetail.tsx (213L)
 - frontend/src/workspace/pages/reports/ReportForm.tsx (304L)
 - frontend/src/workspace/pages/reports/ReportsList.tsx (150L)
 - frontend/src/workspace/pages/reports/RunView.tsx (336L)
+- frontend/src/workspace/pages/reports/index.tsx (36L)
 - frontend/src/workspace/pages/reports/schedule.ts (78L)
 - frontend/src/workspace/pages/reports/startRun.ts (56L)
 - frontend/src/workspace/pages/shared/ApprovalDialogs.tsx (292L)
 - frontend/src/workspace/pages/shared/ButtonLink.tsx (36L)
 - frontend/src/workspace/pages/shared/CitedMarkdown.tsx (134L)
+- frontend/src/workspace/pages/shared/LocalityChip.tsx (25L)
+- frontend/src/workspace/pages/shared/SourceDrawer.tsx (78L)
 - frontend/src/workspace/pages/shared/excerpt.ts (66L)
 - frontend/src/workspace/pages/shared/labels.ts (47L)
-- frontend/src/workspace/pages/shared/LocalityChip.tsx (25L)
 - frontend/src/workspace/pages/shared/recipients.ts (30L)
 - frontend/src/workspace/pages/shared/routeId.ts (13L)
-- frontend/src/workspace/pages/shared/SourceDrawer.tsx (78L)
 - frontend/src/workspace/pages/shared/useApprovalReadiness.ts (52L)
 - frontend/src/workspace/pages/shared/useDebounced.ts (12L)
 - frontend/src/workspace/pages/shared-reports/index.tsx (82L)
 - frontend/src/workspace/pages/system.tsx (65L)
 - frontend/src/workspace/pages/types.ts (6L)
-- frontend/src/workspace/pages/WorkshopPublications.tsx (60L) apis:/api/workspace/workshop-publications,/api/workspace/workshop-publications/{}/download
 - frontend/src/workspace/router.tsx (165L)
 - frontend/src/workspace/routes.tsx (102L)
 - frontend/src/workspace/shell/AppShell.tsx (105L)
@@ -2817,15 +2817,15 @@
 - frontend/src/workspace/shell/UserMenu.tsx (101L)
 - frontend/src/workspace/shell/Wordmark.tsx (17L)
 - frontend/src/workspace/ui/Button.tsx (71L)
+- frontend/src/workspace/ui/Menu.tsx (207L)
+- frontend/src/workspace/ui/Table.tsx (132L)
+- frontend/src/workspace/ui/Tabs.tsx (101L)
 - frontend/src/workspace/ui/display.tsx (162L)
 - frontend/src/workspace/ui/fields.tsx (271L)
 - frontend/src/workspace/ui/focus.ts (51L)
 - frontend/src/workspace/ui/icons.tsx (107L)
 - frontend/src/workspace/ui/index.ts (11L)
-- frontend/src/workspace/ui/Menu.tsx (207L)
 - frontend/src/workspace/ui/modal.tsx (215L)
-- frontend/src/workspace/ui/Table.tsx (132L)
-- frontend/src/workspace/ui/Tabs.tsx (101L)
 - frontend/src/workspace/ui/toast.tsx (85L)
 - apps/jarvis-os/public/js/agent-engine.js (516L) apis:/api/chat
 - apps/jarvis-os/public/js/api.js (198L) apis:/api/os/brain,/api/os/brain/capture,/api/os/brain/note+7

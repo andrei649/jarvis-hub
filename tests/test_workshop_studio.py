@@ -543,3 +543,30 @@ def test_diagram_selection_resolves_only_unambiguous_graph_tokens(source, expect
     else:
         left, right = WorkshopStudioStore._selection_span(source, "diagram", selection)
         assert source[left:right] == expected
+
+
+def test_same_clock_tick_mutations_still_advance_board_updated_at_and_detect_staleness(
+    tmp_path, monkeypatch
+):
+    """Windows time.time() can return the exact same float across back-to-back mutations;
+    every board mutation must advance updated_at monotonically so stale proposals fail closed."""
+    monkeypatch.setattr("agents.core.workshop_studio.time.time", lambda: 1_796_511_600.125)
+    store = WorkshopStudioStore(tmp_path / "boards.json")
+    board = store.create_board(title="Coarse clock")
+    t0 = board["updated_at"]
+    card = store.add_card(board["id"], title="Text", content="A\nB\nC\nD\nE\n")
+    t1 = store.get_board(board["id"])["updated_at"]
+    assert t1 > t0
+    compiled = store.compile_refinement_prompt(board["id"], instruction="Improve", card_id=card["id"])
+    proposal = store.create_proposal(board["id"], card["id"], compiled, "A\nBB\nC\nD\nEE\n")
+    store.apply_proposal(board["id"], card["id"], proposal["id"], [proposal["hunks"][1]["id"]])
+    t2 = store.get_board(board["id"])["updated_at"]
+    assert t2 > t1
+    stale = store.compile_refinement_prompt(board["id"], instruction="Improve", card_id=card["id"])
+    proposal2 = store.create_proposal(board["id"], card["id"], stale, "A\nB\nC\nD\nE2\n")
+    store.mutate_comment(board["id"], card["id"], {"text": "Concurrent within same Windows tick"})
+    t3 = store.get_board(board["id"])["updated_at"]
+    assert t3 > t2
+    with pytest.raises(WorkshopStudioError, match="board_changed_during_refinement"):
+        store.apply_proposal(board["id"], card["id"], proposal2["id"], [proposal2["hunks"][0]["id"]])
+
