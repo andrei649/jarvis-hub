@@ -198,11 +198,9 @@ def _patterns_of(srv, attr: str) -> Optional[list]:
 def _tool_price_fields(srv, tool) -> dict:
     cost_fn = getattr(srv, "tool_cost", None)
     if callable(cost_fn):
-        try:
+        with suppress(Exception):
             cost_usd, price_status = cost_fn(tool)
             return {"cost_usd": cost_usd, "price_status": price_status}
-        except Exception:
-            pass
     return {"cost_usd": None, "price_status": "unknown"}
 
 
