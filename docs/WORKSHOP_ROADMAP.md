@@ -23,7 +23,7 @@ criteria below still apply. Browser trials used disposable profiles.
 | Projects → blocked task | Reply to the current question and resume the task. | Dispatch still needs an enabled worker and the applicable approvals. |
 | Images → Edit an image | Select and approve a rectangle on one saved PNG. | Requires local ComfyUI. The trial preserved every outside pixel, but the requested color was inaccurate. |
 | Workshop → Source passage | Compare a Galaxy passage and explicitly replace it. | Reattach legacy sources once. A private or changed note cannot silently replace a passage. |
-| Workshop → Review meeting notes | Paste or load text, review decisions and assignments, then save selected items. | Local rules recognize explicit English and Romanian phrases. Add missed items manually. No recording or automatic dispatch. |
+| Workshop → Review meeting notes | Paste or load text, review decisions and assignments, then save selected items. | Local rules recognize explicit English and Romanian phrases (including Markdown/timestamped speakers, two-word names, and diacritic-free or cedilla spellings). Add missed items manually. No recording or automatic dispatch. |
 
 ## What can close the three open items
 
@@ -31,7 +31,7 @@ criteria below still apply. Browser trials used disposable profiles.
 |---|---|---|
 | WP-01 | **Closed 2026-12-05 (`#1511`, `ab59b204`).** Keep hosted `ci.yml` green on subsequent merges. | Passed all six hosted `ci.yml` jobs (`frontend`, `sandbox-isolation`, `openapi-types`, `hud-v2-build`, `test (ubuntu-latest)`, `test (windows-latest)`) and all 23 Hermes area suites on integrated `main` ([run 47499117513](https://github.com/andrei649/jarvis-hub/actions/runs/47499117513)). Publication still needs separate authorization. |
 | WP-03 | Resume the existing private conversation only after a decision on sharing its synthetic history. Resume the hands-on editor check when the owner is ready. | A third reply with the selected model and consent outcome, plus an independently read and reopened owner edit. |
-| WP-18 | Reuse the existing fixtures and trial register for external hosted peer clients. All Nerva-side capability extensions from the December 2–4 reviews are now integrated (`#1512`–`#1514`). | Results for the agreed cases in external hosted clients, with the actual client, entitlement, revision, interventions and unresolved gaps. A related SDK or a documentation match cannot verify a client action. |
+| WP-18 | Reuse the existing fixtures and trial register for external hosted peer clients. All Nerva-side capability extensions from the December 2–4 reviews are now integrated (`#1512`–`#1517`). | Results for the agreed cases in external hosted clients, with the actual client, entitlement, revision, interventions and unresolved gaps. A related SDK or a documentation match cannot verify a client action. |
 
 The benchmark holds the detailed run history. Update the summary here when a result changes the next action or closes a requirement.
 

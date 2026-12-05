@@ -81,32 +81,52 @@ def extract_action_items(transcript: str) -> list[dict]:
 # Workshop suggestions never enter the task queue. Keep the wider language
 # coverage here so existing automatic ingestion retains its original criteria.
 _DECISION = re.compile(
-    r"^(?:(?:decision|decizie|hotărâre|hotarare|agreed)\s*[:–-]|"
-    r"(?:we decided|we agreed|am decis|am stabilit|s-a decis)\b\s*[:–-]?)\s*(\S.*)$", re.I,
+    r"^(?:(?:decision|decizie|hot[ăa]r[âa]re|hot[ăa]r[âa]t|stabilit|concluzie|agreed|resolved)\s*[:–-]|"
+    r"(?:we decided|we agreed|am decis|am stabilit|s-a decis|s-a hot[ăa]r[âa]t|s-a stabilit)\b\s*[:–-]?)\s*(\S.*)$",
+    re.I,
 )
 _RO_ACTION = re.compile(r"^(?:ac[țţt]iune|sarcin[ăa]|de f[ăa]cut|pasul urm[ăa]tor)\s*[:–-]\s*(\S.*)$", re.I)
-_RO_ASSIGN = re.compile(r"^@?([A-ZĂÂÎȘȚ][\w.-]{1,30})\s+(?:va|trebuie s[ăa]|se ocup[ăa] de)\s+(\S.*)$")
-_SPEAKER = re.compile(r"^([^:\n]{1,64}):\s+(\S.*)$")
+_WS_ASSIGN_EN = re.compile(
+    r"^@?([A-ZĂÂÎȘȚŞŢ][\w.-]{1,30}(?: [A-ZĂÂÎȘȚŞŢ][\w.-]{1,30})?)\s+"
+    r"(?:will|to|should|needs? to)\s+(\S.*)$"
+)
+_RO_ASSIGN = re.compile(
+    r"^@?([A-ZĂÂÎȘȚŞŢ][\w.-]{1,30}(?: [A-ZĂÂÎȘȚŞŢ][\w.-]{1,30})?)\s+"
+    r"(?:va|o s[ăa]|urmeaz[ăa] s[ăa]|trebuie s[ăa]|se ocup[ăa] de)\s+(\S.*)$"
+)
+_SPEAKER = re.compile(r"^([^\n]{1,64}?):(?:\*{1,2}|_{1,2})?\s+(\S.*)$")
+_BRACKET_SPEAKER = re.compile(r"^\[(@?[A-Za-zĂÂÎȘȚŞŢăâîșțşţ][^\[\]:\n]{0,62})\]\s+(\S.*)$")
+_SPEAKER_TS = re.compile(r"\s*[\(\[]\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?[\)\]]\s*$")
 _TIMESTAMP = re.compile(r"^\[?\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?\]?\s+")
-_FIRST_PERSON = re.compile(r"^(?:I will|I['’]ll|o s[ăa]|voi)\s+(\S.*)$", re.I)
+_FIRST_PERSON = re.compile(
+    r"^(?:I will|I['’]ll|I can take|m[ăa] ocup eu de|preiau eu|o s[ăa]|voi)\s+(\S.*)$", re.I,
+)
+
+
+def _clean_speaker(raw: str) -> str:
+    label = raw.strip().strip("*_").strip()
+    label = _SPEAKER_TS.sub("", label).strip("*_").strip()
+    return label
 
 
 def _meeting_line(line: str, speaker: str = "") -> tuple[str, str, str] | None:
-    line = re.sub(r"^[-*•]\s*", "", line.strip())
+    line = re.sub(r"^(?:[-•]\s*|\*\s+)", "", line.strip())
     if line.lower().startswith("[x]"):
         return None
     if decision := _DECISION.match(line):
         return "decision", decision[1], ""
     marker = _PREFIX_RE.match(line) or _CHECKBOX_RE.match(line) or _RO_ACTION.match(line)
     task = marker[1] if marker else line
-    if assignment := _ASSIGN_RE.match(task) or _RO_ASSIGN.match(task):
+    if assignment := _WS_ASSIGN_EN.match(task) or _RO_ASSIGN.match(task):
         return "action", assignment[2], assignment[1]
     if speaker and (promise := _FIRST_PERSON.match(task)):
         return "action", promise[1], speaker
     if marker:
         return "action", task, ""
-    if not speaker and (label := _SPEAKER.match(line)):
-        return _meeting_line(label[2], label[1].strip())
+    if not speaker and (label := _SPEAKER.match(line) or _BRACKET_SPEAKER.match(line)):
+        cleaned = _clean_speaker(label[1])
+        if cleaned:
+            return _meeting_line(label[2], cleaned)
     return None
 
 
