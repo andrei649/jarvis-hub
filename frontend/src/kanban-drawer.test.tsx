@@ -332,4 +332,34 @@ describe('Kanban task drawer', () => {
     await waitFor(() => expect(api.terminateRun).toHaveBeenCalledWith('alpha', 77, 'owner stop'));
     expect(await screen.findByText('Run #77 terminated.')).toBeTruthy();
   });
+
+  it('distinguishes a waiting decision task before joining and renders owner-joined provenance in activity', async () => {
+    vi.mocked(api.fetchTask).mockResolvedValueOnce({
+      ...detail,
+      task: { ...detail.task, status: 'blocked', block_kind: 'needs_input' },
+      events: [{ id: 14, kind: 'blocked', payload: { reason: 'Confirm target schema' }, created_at: 1 }],
+    }).mockResolvedValue({
+      ...detail,
+      task: { ...detail.task, status: 'ready', block_kind: 'needs_input' },
+      events: [
+        { id: 14, kind: 'blocked', payload: { reason: 'Confirm target schema' }, created_at: 1 },
+        { id: 15, kind: 'unblocked', payload: { status: 'ready', mode: 'owner_joined', joined_by: 'owner', replied_to_event: 14 }, created_at: 2 },
+        { id: 16, kind: 'unblocked', payload: { status: 'ready' }, created_at: 3 },
+      ],
+    });
+    vi.mocked(api.addComment).mockResolvedValue({ ok: true, status: 'ready' });
+
+    render(<TaskDrawer {...props} />);
+    expect(await screen.findByText(/Decision needed · Unattended execution paused for owner input/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Comments' }));
+    fireEvent.change(screen.getByLabelText('Comment'), { target: { value: 'Use schema v2.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Reply and resume' }));
+    await waitFor(() => expect(api.addComment).toHaveBeenCalledWith('alpha', 't_1', 'Use schema v2.', 14));
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Activity' }));
+    expect(await screen.findByText(/Owner joined \(owner\) → ready/)).toBeTruthy();
+    expect(screen.getByText(/Unblocked → ready/)).toBeTruthy();
+  });
 });
+

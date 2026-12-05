@@ -107,13 +107,23 @@ def user_home(environ: "Mapping[str, str] | None" = None) -> "Path | None":
     return None
 
 
-def user_skills_dir() -> "Path | None":
-    home = user_home()
+def user_skills_dir(environ: "Mapping[str, str] | None" = None) -> "Path | None":
+    refused = profile_error(environ)
+    if refused:
+        raise RuntimeError(refused)
+    if profile_name(environ):
+        return data_root(environ) / "skills"
+    home = user_home(environ)
     return home / "skills" if home else None
 
 
-def user_souls_dir() -> "Path | None":
-    home = user_home()
+def user_souls_dir(environ: "Mapping[str, str] | None" = None) -> "Path | None":
+    refused = profile_error(environ)
+    if refused:
+        raise RuntimeError(refused)
+    if profile_name(environ):
+        return data_root(environ) / "souls"
+    home = user_home(environ)
     return home / "souls" if home else None
 
 
@@ -122,9 +132,19 @@ def ensure_user_home() -> "Path | None":
 
     Creates the folder layout, writes README.md once, and copies
     ``.env.example`` → ``.env`` once so the owner has a ready-to-edit config.
+    Named profiles create their own ``skills/`` and ``souls/`` under
+    :func:`data_root` without mutating the shared user home.
     Returns the home path (or None when no user home is active).
     """
+    refused = profile_error()
+    if refused:
+        raise RuntimeError(refused)
     home = user_home()
+    if profile_name():
+        profile_root = data_root()
+        for sub in ("skills", "souls"):
+            (profile_root / sub).mkdir(parents=True, exist_ok=True)
+        return home
     if home is None:
         return None
     for sub in ("memory", "skills", "souls"):

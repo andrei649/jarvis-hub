@@ -373,9 +373,17 @@ def add_comment(task_id: str, payload: CommentBody, board: str | None = None):
             if task.status != "blocked" or latest != resume:
                 raise _error(409, "task changed, review the current request before answering")
             kb.add_comment(conn, task_id, author=context.profile, body=payload.body)
-            if not kb.unblock_task(conn, task_id, allow_nested=True):
+            if not kb.unblock_task(
+                conn, task_id, allow_nested=True, joined_by=context.profile, replied_to_event=resume,
+            ):
                 raise _error(409, "could not resume this task")
-            return {"ok": True, "status": _task(conn, task_id).status}
+            return {
+                "ok": True,
+                "status": _task(conn, task_id).status,
+                "execution_mode": "owner_joined",
+                "joined_by": context.profile,
+                "resolved_block_kind": task.block_kind,
+            }
 
 
 class LinkBody(StrictBody):

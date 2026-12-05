@@ -34,6 +34,7 @@ A log line drops a URL's userinfo (to the last ``@``) and its whole query string
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -42,6 +43,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +56,7 @@ MAX_LINE_CHARS = 400
 MAX_ACTIONS = 8
 RESTART_CONFIRM = "restart"
 RESTART_DELAY_S = 0.5
+_FETCH_STATE_NAME = "nerva-update-fetch.json"
 
 _LOCK = threading.Lock()
 _ACTIONS: dict[str, dict] = {}
@@ -73,6 +76,72 @@ _REMOTE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 def repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
+
+
+def _git_dir() -> Path | None:
+    dot_git = repo_root() / ".git"
+    try:
+        if dot_git.is_dir():
+            return dot_git
+        if dot_git.is_file():
+            lines = dot_git.read_text(encoding="utf-8", errors="replace").splitlines()
+            if lines and lines[0].startswith("gitdir:"):
+                raw = lines[0][len("gitdir:"):].strip()
+                resolved = Path(raw) if os.path.isabs(raw) else (repo_root() / raw)
+                return resolved if resolved.is_dir() else None
+    except OSError:
+        return None
+    return None
+
+
+def _fetch_state_file() -> Path | None:
+    git_dir = _git_dir()
+    return None if git_dir is None else git_dir / _FETCH_STATE_NAME
+
+
+def _write_fetch_state(payload: dict[str, Any]) -> None:
+    path = _fetch_state_file()
+    if path is None:
+        return
+    tmp = path.with_name(f".{_FETCH_STATE_NAME}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        with suppress(OSError):
+            tmp.unlink()
+
+
+def _read_fetch_state() -> dict[str, Any] | None:
+    path = _fetch_state_file()
+    if path is None:
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    data = dict(raw)
+    if data.get("status") == "running":
+        action_id = data.get("id")
+        with _LOCK:
+            in_mem = isinstance(action_id, str) and _ACTIONS.get(action_id, {}).get("status") == "running"
+        if not in_mem:
+            from agents.core.install_identity import _pid_alive
+
+            pid = data.get("pid")
+            other_live = (
+                isinstance(pid, int)
+                and not isinstance(pid, bool)
+                and pid > 0
+                and pid != os.getpid()
+                and _pid_alive(pid)
+            )
+            if not other_live:
+                data["status"] = "interrupted"
+                data.setdefault("reason", "process_exited_during_fetch")
+    return data
 
 
 def _git_argv(*args: str) -> list[str]:
@@ -143,8 +212,9 @@ def check() -> dict:
 
     install = _install_kind()
     body: dict[str, Any] = {"version": __version__, "install": install, "restart": restart_mode(),
-                            "branch": None, "commit": None, "upstream": None, "behind": None, "ahead": None,
-                            "fetched_seconds_ago": None, "dirty": None, "can_apply": False,
+                            "branch": None, "commit": None, "upstream": None, "channel": None,
+                            "behind": None, "ahead": None, "fetched_seconds_ago": None,
+                            "last_fetch": None, "dirty": None, "can_apply": False,
                             "manual_steps": "docs/UPGRADE.md"}
     from agents.core import hub_update_apply
 
@@ -182,6 +252,12 @@ def check() -> dict:
         body["fetched_seconds_ago"] = None if age is None else round(age)
     else:
         reasons.append("the branch tracks no upstream")
+    body["channel"] = {
+        "name": body["branch"],
+        "upstream": body["upstream"],
+        "scope": "installation",
+    }
+    body["last_fetch"] = _read_fetch_state()
     if body["dirty"]:
         reasons.append("the working tree has uncommitted changes")
     target = hub_update_apply.default_target_status()
@@ -257,10 +333,33 @@ def _run_fetch(record: dict, remote: str) -> None:
     if code != 0:
         _log(record, f"git fetch ended with code {code}")
         _finish(record, "failed", {"code": code})
+        persisted_status = "interrupted" if (code in (124, 130, 143) or code < 0) else "failed"
+        _write_fetch_state({
+            "id": record.get("id"),
+            "status": persisted_status,
+            "remote": remote,
+            "pid": os.getpid(),
+            "started_at": record.get("started_at"),
+            "ended_at": record.get("ended_at"),
+            "code": code,
+        })
         return
     after = check()
     _log(record, f"behind {after.get('behind')} · ahead {after.get('ahead')} · upstream {after.get('upstream')}")
     _finish(record, "ok", {k: after.get(k) for k in ("behind", "ahead", "upstream", "commit")})
+    _write_fetch_state({
+        "id": record.get("id"),
+        "status": "ok",
+        "remote": remote,
+        "pid": os.getpid(),
+        "started_at": record.get("started_at"),
+        "ended_at": record.get("ended_at"),
+        "code": 0,
+        "behind": after.get("behind"),
+        "ahead": after.get("ahead"),
+        "upstream": after.get("upstream"),
+        "commit": after.get("commit"),
+    })
 
 
 def start_fetch() -> tuple[dict | None, str | None]:
@@ -274,6 +373,15 @@ def start_fetch() -> tuple[dict | None, str | None]:
     record = _new_action("fetch")
     if record is None:
         return None, "action_running"
+    _write_fetch_state({
+        "id": record["id"],
+        "status": "running",
+        "remote": remote,
+        "pid": os.getpid(),
+        "started_at": record.get("started_at"),
+        "ended_at": None,
+        "code": None,
+    })
     threading.Thread(target=_run_fetch, args=(record, remote), name="hub-update-fetch", daemon=True).start()
     return action(record["id"]), None
 

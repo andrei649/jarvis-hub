@@ -3623,7 +3623,10 @@ def _landing_status_after_parents(conn: sqlite3.Connection, task_id: str) -> str
     return "ready" if _parents_satisfied(conn, task_id) else "todo"
 
 
-def unblock_task(conn: sqlite3.Connection, task_id: str, *, allow_nested: bool = False) -> bool:
+def unblock_task(
+    conn: sqlite3.Connection, task_id: str, *, allow_nested: bool = False,
+    joined_by: str | None = None, replied_to_event: int | None = None,
+) -> bool:
     """``blocked``/``scheduled`` -> its resumable phase (parent re-gated; ``review``
     when that is where it left off), closing any leaked run first."""
     now = int(time.time())
@@ -3656,14 +3659,21 @@ def unblock_task(conn: sqlite3.Connection, task_id: str, *, allow_nested: bool =
         )
         if cur.rowcount != 1:
             return False
-        _append_event(
-            conn, task_id, "unblocked",
-            (
-                {"status": new_status, "resume_status": resume_status}
-                if new_status != "ready" or resume_status != "ready"
-                else None
-            ),
-        )
+        event_payload: dict[str, Any] = {}
+        if new_status != "ready" or resume_status != "ready":
+            event_payload.update(status=new_status, resume_status=resume_status)
+        joiner = _nonblank_str(joined_by)
+        if joiner:
+            event_payload.setdefault("status", new_status)
+            event_payload["mode"] = "owner_joined"
+            event_payload["joined_by"] = joiner
+            if (
+                isinstance(replied_to_event, int)
+                and not isinstance(replied_to_event, bool)
+                and replied_to_event > 0
+            ):
+                event_payload["replied_to_event"] = replied_to_event
+        _append_event(conn, task_id, "unblocked", event_payload or None)
         return True
 
 
