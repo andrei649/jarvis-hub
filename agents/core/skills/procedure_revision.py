@@ -20,8 +20,8 @@ _SOURCE_FILE = re.compile(
 )
 _MCP_TOOL = re.compile(r"(?<![A-Za-z0-9_-])mcp__([A-Za-z0-9_]+)__([A-Za-z0-9_]+)(?![A-Za-z0-9_-])")
 _BUILTIN_TOOLS = frozenset({
-    "file_read", "file_write", "file_edit", "web_search", "web_fetch",
-    "session_search", "terminal_run", "execute_code", "browser_navigate", "memory_search",
+    "file_read", "file_write", "file_edit", "file_patch", "web_search", "web_extract",
+    "session_search", "terminal_run", "execute_code", "browser_run", "browser_navigate", "memory_search",
 })
 _BUILTIN_TOOL_RE = re.compile(
     r"(?<![A-Za-z0-9_-])(" + "|".join(sorted(_BUILTIN_TOOLS)) + r")(?![A-Za-z0-9_-])"
