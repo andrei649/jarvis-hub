@@ -796,3 +796,5 @@ Native mobile ⬜ has none of this structure and keeps its own tabs. What it lac
 
 2026-12-05 local WP-18 portable chat recovery: v2 portable transcript exports (`GET /sessions/{id}/transcript?transfer=true`) and single-chat restore (`POST /sessions/import`, desktop HUD `SessionRestore` / `SessionsPanel` and `nerva sessions restore`) preserve optional `archive_origin` (`manual`, `auto_idle`, `imported`), resolve optional `project_id` against local Workshop boards (attaching when present and detaching cleanly when absent), and surface unopened restored/continued SQLite seeds in owner-only `POST /sessions/search` before opening and across hub restarts. Mobile: frozen, 2026-11-25.
 
+2026-12-05 local WP-18 procedure portability, local cache usage & Workshop keyboard skip link: desktop HUD `.procedure.json` transfer and `GET /api/skills/procedures/revision` surface separable `prior_hashes`, `source_files`, and `runtime_dependencies`; `turn_usage` reports inclusive LM Studio/Ollama `cache_hit` tokens; and desktop `/v2/workshop` adds a focusable `Skip to board` link above multi-board chip selectors targeting `#workshop-canvas`. Mobile: frozen, 2026-11-25.
+
