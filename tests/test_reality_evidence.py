@@ -252,7 +252,7 @@ def test_ledger_lives_directly_under_its_root(tmp_path):
 # ── the scheduled lane's actual entry point (red 4 nights: #980 called a
 #    non-existent ``agents.core.skills.discover``) ──────────────────────────
 @pytest.mark.asyncio
-async def test_run_and_record_boots_the_orchestrator_and_discovers_skills(tmp_path):
+async def test_run_and_record_boots_the_orchestrator_and_discovers_skills(tmp_path, monkeypatch):
     """Exercise ``_run_and_record`` in-process, offline, exactly as
     ``python -m agents.core.observability.reality_evidence --lane scheduled``
     does: it must return a record (not raise) and the skills-discovery path
@@ -261,8 +261,12 @@ async def test_run_and_record_boots_the_orchestrator_and_discovers_skills(tmp_pa
 
     from agents.core.observability.reality_evidence import _run_and_record
 
+    home = tmp_path / "home"
+    monkeypatch.setenv("JARVIS_HOME", str(home))
+    monkeypatch.setenv("JARVIS_KEY_DIR", str(home / "keys"))
+    store_root = tmp_path / "evidence"
     args = argparse.Namespace(
-        store_root=str(tmp_path),
+        store_root=str(store_root),
         revision="deadbeef",
         runner_id="pytest",
         lane="scheduled",
@@ -276,7 +280,7 @@ async def test_run_and_record_boots_the_orchestrator_and_discovers_skills(tmp_pa
     skill_cases = [c for c in record["cases"] if str(c["capability_id"]).startswith("skill:")]
     assert skill_cases, "skills discovery ran, so skill:* cases must exist"
     # The ledger landed under the requested root, not the data root.
-    ledger = RealityEvidenceLedger(tmp_path)
+    ledger = RealityEvidenceLedger(store_root)
     assert ledger.path.exists()
     assert len(ledger.runs()) == 1
 
@@ -295,12 +299,15 @@ def test_run_and_record_uses_the_loader_discover_not_a_package_attribute():
     assert "skill_registry.discover()" not in source
 
 
-def test_main_exits_zero_offline_when_only_seam_capabilities_fail(tmp_path):
+def test_main_exits_zero_offline_when_only_seam_capabilities_fail(tmp_path, monkeypatch):
     """The scheduled lane's exit verdict mirrors the pytest contract: a SEAM capability
     (registered, no runtime behind it) is expected to fail its probe and must not turn the
     nightly red — anything else failing still exits 1 (CTO decision D3, 2026-09-02)."""
     from agents.core.observability.reality_evidence import main
 
+    home = tmp_path / "home"
+    monkeypatch.setenv("JARVIS_HOME", str(home))
+    monkeypatch.setenv("JARVIS_KEY_DIR", str(home / "keys"))
     out = tmp_path / "latest-run.json"
     rc = main(["--store-root", str(tmp_path), "--json-out", str(out), "--lane", "local"])
     record = json.loads(out.read_text(encoding="utf-8"))
@@ -317,6 +324,9 @@ def test_main_exits_zero_in_live_mode_when_owner_hardware_is_absent(tmp_path, mo
     'not exercised on this host', never as a red nightly (2026-09-03 run 70)."""
     from agents.core.observability.reality_evidence import main
 
+    home = tmp_path / "home"
+    monkeypatch.setenv("JARVIS_HOME", str(home))
+    monkeypatch.setenv("JARVIS_KEY_DIR", str(home / "keys"))
     monkeypatch.setenv("JARVIS_REALITY_HARNESS", "1")
     out = tmp_path / "latest-run.json"
     rc = main(["--store-root", str(tmp_path), "--json-out", str(out), "--lane", "scheduled"])
@@ -338,3 +348,21 @@ def test_main_exits_zero_in_live_mode_when_owner_hardware_is_absent(tmp_path, mo
         # failing owner-live rows are the ones the verdict excused
         if case["capability_id"] in record["owner_live_not_exercised"] and not case["passed"]:
             assert case["live"] is True and case["promotable"] is False
+
+
+def test_orchestrator_canvas_and_approvals_resolve_under_jarvis_home(tmp_path, monkeypatch):
+    """Relocated or xdist-isolated JARVIS_HOME boots must never share CWD memory_logs/."""
+    from pathlib import Path
+
+    from agents.core.config import JarvisConfig
+    from agents.core.orchestrator import Orchestrator
+
+    home = tmp_path / "isolated_home"
+    monkeypatch.setenv("JARVIS_HOME", str(home))
+    monkeypatch.setenv("JARVIS_KEY_DIR", str(home / "keys"))
+    orch = Orchestrator(JarvisConfig())
+
+    canvas_path = Path(orch.canvas.path).resolve()
+    approvals_path = Path(getattr(orch.action_approvals, "path", None) or orch.action_approvals._path).resolve()
+    assert canvas_path.is_relative_to(home.resolve())
+    assert approvals_path.is_relative_to(home.resolve())

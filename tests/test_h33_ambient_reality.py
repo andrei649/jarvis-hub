@@ -113,7 +113,32 @@ def test_timing_retries_are_bounded(monkeypatch):
         return _measurement(monitors=count, events_per_second=2.0), {"ignore": count}
 
     monkeypatch.setattr(ambient_reality, "_scenario", always_slow)
+    monkeypatch.setattr(ambient_reality, "_TIMING_RETRY_BACKOFF_SECONDS", 0.0)
     report = asyncio.run(ambient_reality._scale_report())
 
     assert report["passed"] is False
     assert all(s["timing_retries"] == ambient_reality._TIMING_RETRIES for s in report["scenarios"])
+
+
+def test_timing_only_retry_backs_off_between_attempts(monkeypatch):
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(round(delay, 4))
+
+    attempts = 0
+
+    def slow_twice_for_one(root, count):
+        nonlocal attempts
+        if count == 1:
+            attempts += 1
+            if attempts <= 2:
+                return _measurement(monitors=1, p95_decision_ms=145.0), {"ignore": 1}
+        return _measurement(monitors=count), {"ignore": count}
+
+    monkeypatch.setattr(ambient_reality.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(ambient_reality, "_scenario", slow_twice_for_one)
+    report = asyncio.run(ambient_reality._scale_report())
+
+    assert report["passed"] is True
+    assert sleeps == [0.05, 0.1]

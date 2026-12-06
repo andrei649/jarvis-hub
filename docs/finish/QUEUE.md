@@ -582,6 +582,19 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 - depinde: F44
 - nota: adaugă pachetul complet de localizare română `KANBAN_LOCALES.ro` în `frontend/src/panels/kanban/i18n.ts` cu comutare live din `AppearanceContext`, rebranding Nerva pentru toate pachetele de limbă și încadrare `--n-panel-top` / `--n-field-bg` în `kanban.css`; aplică verificarea `check_launch_containment` și pe checkout-urile Windows (`.venv\Scripts`, refuzând symlink-uri și joncțiuni NTFS care ies din checkout) și localizează dinamic EN/RO meniul tăvii, indicatorul de ascultare și titlul/butonul notificărilor native în shell-ul desktop Tauri (`indicator.rs`, `notify.rs`, `main.rs`, `desktop.tsx`, `listening.ts`, `desktop/README.md`); închide toate constatările rămase de accesibilitate din `docs/design/HUD_V2_REMAINING.md` și `CONTRACT.md` §8b (`0` containere `<div|span aria-label>` fără rol explicit ARIA 1.2 în `frontend/src/`, toate glifele simbol din butoane marcate cu `<span aria-hidden="true">`, toate butoanele cu text vizibil aliniate la WCAG 2.5.3 și aliniere `12px` în fereastra plutitoare `.desktop-floating`).
 
+## F46 · de-flake reality harness (`L8177`), izolare `data_path` pentru store-urile `Orchestrator` și configurare `pytest-asyncio` loop scope
+- item: 9
+- stare: gata
+- ramura: feat/f46-reality-deflake-store-isolation-and-pytest-loop
+- cai: pytest.ini, agents/core/observability/ambient_reality.py, agents/core/orchestrator.py, tests/test_h33_ambient_reality.py, tests/test_reality_evidence.py, tests/test_reality_harness.py, BACKLOG.md, docs/finish/QUEUE.md, docs/ai_graph.json, project-status.json
+- dovada: `python3 -m pytest tests/test_h33_ambient_reality.py tests/test_reality_evidence.py tests/test_reality_harness.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `in-sync` și `SAST (bandit — blocking gate)` pe PR #1526
+- rollback: revert la #1526
+- depinde: F45
+- nota: elimină avertismentul global `PytestDeprecationWarning` (`asyncio_default_fixture_loop_scope = function` în `pytest.ini`) și închide cele trei cauze ale flake-ului `131/136` din `BACKLOG.md` `L8177`: adaugă backoff asincron mărginit (`0.05s * retries`, până la 4 reîncercări) între remăsurările de latență din `ambient_reality._scale_report` fără a slăbi pragurile `p95 <= 100 ms` / `>= 10 ev/s`, rezolvă `canvas.json` și `action_approvals.json` din `Orchestrator` prin `data_path(...)` sub `JARVIS_HOME` (eliminând partajarea `memory_logs/` relativ la CWD între workeri xdist sau instalări relocate) și izolează `JARVIS_HOME` / `JARVIS_KEY_DIR` per test în `test_reality_evidence.py` și `test_reality_harness.py`.
+
 ## Verificat și lăsat în afara cozii
 
 - `agents/core/routers/webhooks.py` și `frontend/src/panels/webhooks.tsx` sunt declanșatoarele

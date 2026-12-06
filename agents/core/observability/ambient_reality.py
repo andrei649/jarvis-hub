@@ -234,7 +234,8 @@ class _ActionWatch:
         return None
 
 
-_TIMING_RETRIES = 2
+_TIMING_RETRIES = 4
+_TIMING_RETRY_BACKOFF_SECONDS = 0.05
 
 
 def _timing_gates_pass(scenario: dict) -> bool:
@@ -268,12 +269,14 @@ async def _scale_report() -> dict:
             # scheduling luck as much as the engine: on a loaded runner (xdist workers
             # plus a bundle build) they trip while every governance gate holds. A
             # timing-only miss is re-measured on a fresh store, at most _TIMING_RETRIES
-            # times, and the retry count is recorded so the artifact stays honest.
+            # times with bounded async backoff so a transient disk stall can clear, and
+            # the retry count is recorded so the artifact stays honest.
             # Governance gates (zero critical drops, dedup, memory, queue depth) never
             # retry — a wrong decision is a wrong decision however fast it was made.
             retries = 0
             while retries < _TIMING_RETRIES and _timing_only_failure(scenario):
                 retries += 1
+                await asyncio.sleep(_TIMING_RETRY_BACKOFF_SECONDS * retries)
                 retry_root = root / f"timing-retry-{count}-{retries}"
                 retry_root.mkdir()
                 scenario, scenario_rungs = _scenario(retry_root, count)

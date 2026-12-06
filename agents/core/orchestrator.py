@@ -866,9 +866,9 @@ class Orchestrator:
         reg.add("sender_pairing", ".channels.pairing", "SenderPairing",
                 path=data_path("sender_pairing.json"), label="sender pairing")              # H12.19
         reg.add("canvas", ".canvas", "CanvasStore",
-                path="memory_logs/canvas.json", label="agent canvas")                           # H12.18
+                path=data_path("canvas.json"), label="agent canvas")                        # H12.18
         reg.add("action_approvals", ".autonomy.action_approvals", "ActionApprovalQueue",
-                path="memory_logs/action_approvals.json", label="action approvals")            # H10.18
+                path=data_path("action_approvals.json"), label="action approvals")          # H10.18
         reg.add("notes", ".notes", "NotesStore", label="conversation notes")                   # H10.21
         reg.add("review_queue", ".observability.review_queue", "ReviewQueue", label="review queue")  # H10.25
         reg.register("secret_broker", _secret_broker, "secret broker")                         # H15.4

@@ -2014,11 +2014,11 @@
 - timeline.py (393L) by:3 sym:learning_entry_id:90,ring_fact_id:96 tst:test_h046_journey+2 — timeline.py — unified "Today in Jarvis" feed
 - turn_tools.py (81L) by:3 sym:begin:33,end:41 tst:test_h441_session_recap+2 — H441 — which tools one turn called, so its re
 - vault_sync.py (212L) by:1 sym:rebuild_if_stale:88,watch:142 env:NERVA_AUTOSTART_MEMORY_COPILOT,NERVA_AUTO_BUILD_VAULT_INDEX,NERVA_MEMORY_COPILOT_URL tst:test_vault_live_sync — Local vault synchronization for the hub lifes
-### Domain: observability [agents/core/observability/*] (29 modules, 13,551 LOC)
+### Domain: observability [agents/core/observability/*] (29 modules, 13,554 LOC)
 - __init__.py (8L) by:2 tst:test_capability_readiness_matrix+26 — observability — H9.2 Trace Explorer + H9.3 Of
 - _benchmark_e9_0_base.py (49L) tst:test_nerva_benchmark_e9_0 — Compatibility import for the canonical Nerva
 - acquisition_reality.py (462L) sym:acquisition_s2_case:11 tst:test_h32_acquisition_reality — Real-Docker S2 benchmark for the governed cap
-- ambient_reality.py (412L) by:1 sym:run_ambient_reality_pack:359 tst:test_audit_gates_measure_substance+1 — H33 hermetic scale, governance, and persisten
+- ambient_reality.py (415L) by:1 sym:run_ambient_reality_pack:362 tst:test_audit_gates_measure_substance+1 — H33 hermetic scale, governance, and persisten
 - benchmark.py (1582L) by:5 sym:Measurement:208,ResourceMeasurement:265 tst:test_continuity_suite+5 — Nerva E9.0 versioned, evaluation-only benchma
 - capability_registry.py (559L) by:8 sym:record_verification:59,clear_verifications:68 tst:test_capability_readiness_matrix+20 — capability_registry.py — V2: one queryable re
 - companion_eval.py (705L) sym:load_dialogues:92,build_prompt:98 env:NERVA_EVAL_LIVE caps:MIN_RESPONSE_CHARS=40 tst:test_companion_eval+3 — companion_eval.py — M2.5 / Track Q1: the ``co
@@ -2060,13 +2060,13 @@
 - agent_templates.py (186L) by:2 sym:list_templates:74,get_template:90 tst:test_h10_29_agent_templates — agent_templates.py — H10.29 Agent Templates L
 - app_state.py (67L) by:97 sym:get_orch:30,get_gateway:36 env:DEV_MODE tst:test_env039_dotenv_token_load+16 — app_state.py — shared application-state acces
 - channel_config.py (385L) by:3 sym:EnvOwned:51,FrontDoorRefused:55 tst:test_g21_ops_surfaces+1 — channel_config.py — view and edit the messagi
-- config.py (164L) by:11 sym:data_path:26,AgentConfig:31 env:NERVA_PUBLIC_PROFILE tst:test_admin_knobs_wiring+48 — config.py — Jarvis configuration loader.
+- config.py (164L) by:11 sym:data_path:26,AgentConfig:31 env:NERVA_PUBLIC_PROFILE tst:test_admin_knobs_wiring+49 — config.py — Jarvis configuration loader.
 - config_preview.py (61L) by:1 sym:validate_prompt:20,preview_change:39 tst:test_h10_28_config_preview — config_preview.py — H10.28 Agent Config Previ
 - config_read_errors.py (141L) by:3 sym:report_unreadable:131 tst:test_h492_website_policy — Recovery evidence for unreadable persisted co
 - config_resolve.py (232L) by:1 sym:explain_setting:57,explain_env:115 tst:test_h248_config_explain — H248 — one effective-value view over Nerva's
 - env_config.py (467L) by:187 sym:truthy:74,is_recognized_bool:96 tst:test_g1_managed_review+15 — env_config.py — O26-P2.1 (AUD-14): ONE home f
 - operator_router.py (461L) by:3 sym:OperatorRoute:20,OperatorImplementation:36 env:NERVA_DESKTOP_HOST,NERVA_DESKTOP_ISOLATED,NERVA_TERMINAL_TARGETS tst:test_browser_chromium_runtime+1 — Risk-ordered implementation selection for the
-- orchestrator.py (7778L) by:28 sym:is_failed_turn_reply:139,skill_history_enabled:251 env:ANTHROPIC_API_KEY,GEMINI_API_KEY,NERVA_DRIVE_AI_INDEX caps:DEFAULT_AGENT_TIMEOUT=120.0,DEFAULT_REASONING_TIMEOUT=600.0 tst:test_admin_knobs_wiring+209 — orchestrator.py — Main orchestration loop for
+- orchestrator.py (7778L) by:28 sym:is_failed_turn_reply:139,skill_history_enabled:251 env:ANTHROPIC_API_KEY,GEMINI_API_KEY,NERVA_DRIVE_AI_INDEX caps:DEFAULT_AGENT_TIMEOUT=120.0,DEFAULT_REASONING_TIMEOUT=600.0 tst:test_admin_knobs_wiring+210 — orchestrator.py — Main orchestration loop for
 - orchestrator_bindings.py (119L) by:7 sym:ExternalOrchestratorBindings:74,bind_external_orchestrator_attribute:102 tst:test_orchestrator_bindings — Typed contract for orchestrator slots populat
 - router.py (379L) by:5 sym:Intent:49,IntentRouter:135 tst:test_agent_roster_routes+7 — router.py — Intent classifier. Decides which
 - subagent_lifecycle_api.py (357L) sym:SubagentLifecycleError:43,SubagentLifecycleAPI:52 tst:test_lot4_hermes_equivalents — Public plugin & extension lifecycle API for s
