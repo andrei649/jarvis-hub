@@ -11901,6 +11901,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/mcp/{name}/consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admin Mcp Grant Consent
+         * @description WP-18 — grant one-use ('once') or conversation-bound ('session') MCP tool consent.
+         */
+        post: operations["admin_mcp_grant_consent_api_admin_mcp__name__consent_post"];
+        /**
+         * Admin Mcp Revoke Consent
+         * @description WP-18 — revoke matching or all runtime MCP tool consent grants without clearing spend tallies.
+         */
+        delete: operations["admin_mcp_revoke_consent_api_admin_mcp__name__consent_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/mcp/catalog": {
         parameters: {
             query?: never;
@@ -19853,6 +19877,20 @@ export interface components {
              */
             trusted: boolean;
         };
+        /** MCPConsentGrantBody */
+        MCPConsentGrantBody: {
+            /** Tool */
+            tool: string;
+            /**
+             * Duration
+             * @default once
+             */
+            duration: string;
+            /** Session Id */
+            session_id?: string | null;
+            /** Session Instance */
+            session_instance?: string | null;
+        };
         /** MCPServerConfig */
         MCPServerConfig: {
             /** Name */
@@ -19897,6 +19935,12 @@ export interface components {
             max_lifetime_seconds?: number | null;
             /** Supports Parallel Tool Calls */
             supports_parallel_tool_calls?: boolean | null;
+            /** Require Tool Consent */
+            require_tool_consent?: unknown | null;
+            /** Max Chat Spend Usd */
+            max_chat_spend_usd?: unknown | null;
+            /** Tool Costs */
+            tool_costs?: unknown | null;
             /** Ssl Verify */
             ssl_verify?: boolean | string | null;
             /** Client Cert */
@@ -22296,6 +22340,12 @@ export interface components {
              * @default
              */
             source: string;
+            /** Account Id */
+            account_id?: string | null;
+            /** Return To */
+            return_to?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** _BlockPatch */
         _BlockPatch: {
@@ -41076,6 +41126,75 @@ export interface operations {
                 "application/json": components["schemas"]["ElicitationAnswer"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_mcp_grant_consent_api_admin_mcp__name__consent_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MCPConsentGrantBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_mcp_revoke_consent_api_admin_mcp__name__consent_delete: {
+        parameters: {
+            query?: {
+                tool?: string | null;
+                session_id?: string | null;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

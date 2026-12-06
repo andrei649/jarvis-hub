@@ -47,6 +47,8 @@ class WriteBackBody(BaseModel):
     fields: dict = Field(default_factory=dict)
     agent: str | None = Field(None, max_length=40)
     source: str = Field("", max_length=120)
+    account_id: str | None = Field(None, max_length=64)
+    return_to: dict | None = None
 
 
 @router.get("/api/integrations/writeback", dependencies=[Depends(user_guard)])
@@ -73,8 +75,15 @@ async def writeback_request(body: WriteBackBody):
     if wb is None:
         q = getattr(orch, "autonomy_queue", None) if orch else None
         wb = WriteBackBroker(enqueue=q.enqueue if q is not None else None)
-    result = wb.request(body.target, body.action, body.fields,
-                        agent=body.agent, source=body.source)
+    result = wb.request(
+        body.target,
+        body.action,
+        body.fields,
+        agent=body.agent,
+        source=body.source,
+        account_id=body.account_id,
+        return_to=body.return_to,
+    )
     return nocache_json(result, status_code=200 if result.get("ok") else 422)
 
 

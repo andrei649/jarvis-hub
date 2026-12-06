@@ -134,6 +134,67 @@ def _bounded_worker_cap(value):
         return 0
 
 
+def preview_board(conn, *, board: str, limit: int = 8, orch=None) -> dict:
+    """Read-only dry-run preview of Kanban dispatch candidates with zero DB or queue writes."""
+    get_setting = getattr(orch, "get_setting", None)
+    raw_cap = get_setting("llm.kanban_max_workers", 2) if callable(get_setting) else 2
+    raw_agent_cap = get_setting("llm.kanban_max_workers_per_agent", 1) if callable(get_setting) else 1
+    cap = _bounded_worker_cap(raw_cap)
+    agent_cap = min(cap, _bounded_worker_cap(raw_agent_cap))
+    profiles = set(getattr(orch, "agents", None) or {})
+    coordinator = getattr(orch, "_autonomy", None)
+    adapter = coordinator.kanban_dispatcher() if coordinator and callable(getattr(coordinator, "kanban_dispatcher", None)) else None
+    runtime_fn = getattr(adapter, "_runtime", None)
+    runtime_ready = bool(adapter is not None and (runtime_fn()[0] is not None if callable(runtime_fn) else True))
+
+    running = kb.list_tasks(conn, status="running")
+    ready = kb.list_tasks(conn, status="ready")
+    reviews = kb.list_tasks(conn, status="review")
+    counts = Counter(t.assignee for t in running if t.assignee)
+    slots = max(0, cap - len(running))
+    max_pick = min(max(1, min(int(limit), 16)), slots)
+
+    would_queue: list[dict] = []
+    skipped: list[dict] = []
+    for task in reviews[:1] + ready + reviews[1:]:
+        entry = {
+            "id": task.id,
+            "title": task.title,
+            "status": task.status,
+            "assignee": task.assignee,
+        }
+        if not task.assignee:
+            skipped.append({**entry, "reason": "unassigned"})
+            continue
+        if profiles and task.assignee not in profiles:
+            skipped.append({**entry, "reason": "unknown_profile"})
+            continue
+        if task.claim_lock is not None:
+            skipped.append({**entry, "reason": "claimed"})
+            continue
+        if counts[task.assignee] >= agent_cap:
+            skipped.append({**entry, "reason": "agent_cap_reached"})
+            continue
+        if len(would_queue) >= max_pick:
+            skipped.append({**entry, "reason": "capacity_limit"})
+            continue
+        would_queue.append(entry)
+        counts[task.assignee] += 1
+
+    return {
+        "ok": True,
+        "status": "dry_run",
+        "dry_run": True,
+        "board": board,
+        "runtime_ready": runtime_ready,
+        "max_workers": cap,
+        "max_workers_per_agent": agent_cap,
+        "queued": [],
+        "would_queue": would_queue,
+        "skipped": skipped,
+    }
+
+
 class KanbanDispatcher:
     KIND = "kanban.worker"
     _HEARTBEAT_SECONDS = 30

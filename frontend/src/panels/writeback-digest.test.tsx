@@ -181,6 +181,41 @@ describe('WRITEBACK & DIGEST · write-back outcomes', () => {
 
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('kernel: origin untrusted (tainted:hn)'));
   });
+
+  it('forwards optional account_id and return_to routing when specified', async () => {
+    let sent: any = null;
+    mockFetch({
+      wbPost: (b: any) => {
+        sent = b;
+        return ok({
+          ok: true,
+          queued: true,
+          task_id: 55,
+          kind: 'writeback.notion.create_page',
+          title: 'Create Notion page: Work notes',
+          preview: { kind: 'writeback.notion.create_page', summary: 'Would run writeback', would_execute: false },
+        });
+      },
+    });
+    render(<WritebackDigestPanel />);
+    await waitFor(() => expect(screen.getByPlaceholderText('title · required')).toBeTruthy());
+    fireEvent.change(screen.getByPlaceholderText('title · required'), { target: { value: 'Work notes' } });
+    fireEvent.change(screen.getByLabelText('Account ID'), { target: { value: 'work' } });
+    fireEvent.change(screen.getByLabelText('Return client ID'), { target: { value: 'hud-1' } });
+    fireEvent.change(screen.getByLabelText('Return session ID'), { target: { value: 'sess-7' } });
+    fireEvent.click(screen.getByText('queue write-back'));
+
+    await waitFor(() => expect(sent).not.toBeNull());
+    expect(sent).toEqual({
+      target: 'notion',
+      action: 'create_page',
+      fields: { title: 'Work notes' },
+      agent: 'pepper',
+      source: 'hud.writeback_panel',
+      account_id: 'work',
+      return_to: { client_id: 'hud-1', session_id: 'sess-7' },
+    });
+  });
 });
 
 describe('WRITEBACK & DIGEST · digest', () => {

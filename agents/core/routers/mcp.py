@@ -27,7 +27,7 @@ The orchestrator is reached via `get_orch()`.
 import logging
 import sys
 from contextlib import suppress
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -147,6 +147,8 @@ async def admin_mcp_list():
             # H547 / H556 — the operational keys in force (timeouts, keepalive, recycling,
             # parallel calls, CA bundle and client-certificate paths; never a secret).
             "options": _safe_call(lambda s=srv: dict(s.options)) or {},
+            "require_tool_consent": bool(getattr(srv, "require_tool_consent", False)),
+            "consent_grants": _consent_summary(srv),
             # H556 — connection health (state, retries, last error, next retry) and the
             # H553 sampling/elicitation counters; H553 — the owner's settings for both.
             "health": _health_of(srv),
@@ -172,6 +174,29 @@ def _safe_call(fn):
         return fn() if callable(fn) else None
     except Exception:
         return None
+
+
+def _consent_summary(srv) -> dict:
+    lock = getattr(srv, "_consent_lock", None)
+    try:
+        if lock is not None:
+            with lock:
+                once = dict(getattr(srv, "_once_grants", {}) or {})
+                sess = set(getattr(srv, "_session_grants", set()) or set())
+        else:
+            once = dict(getattr(srv, "_once_grants", {}) or {})
+            sess = set(getattr(srv, "_session_grants", set()) or set())
+        tools = sorted(
+            {str(k[2]) for k in once if isinstance(k, tuple) and len(k) >= 3}
+            | {str(k[2]) for k in sess if isinstance(k, tuple) and len(k) >= 3}
+        )
+        return {
+            "once_total": int(sum(int(v) for v in once.values() if isinstance(v, int) and v > 0)),
+            "session_total": len(sess),
+            "tools": tools,
+        }
+    except Exception:
+        return {"once_total": 0, "session_total": 0, "tools": []}
 
 
 def _health_of(srv) -> Optional[dict]:
@@ -243,6 +268,12 @@ class MCPServerConfig(BaseModel):
     idle_timeout_seconds: Optional[float] = None
     max_lifetime_seconds: Optional[float] = None
     supports_parallel_tool_calls: Optional[bool] = None
+    #: WP-18 — runtime consent and per-chat spend ceiling validated strictly by
+    #: ``operational_options`` (typed as ``Any`` so ``bool``/out-of-range values return
+    #: ``400 invalid_option`` rather than Pydantic coercion).
+    require_tool_consent: Optional[Any] = None
+    max_chat_spend_usd: Optional[Any] = None
+    tool_costs: Optional[Any] = None
     #: H547 — HTTP only: ``true`` or a CA bundle path (``false`` is refused: verification
     #: is never turned off), and a client certificate for mTLS (a path or a list of one or
     #: two paths; ``client_key`` with a string ``client_cert``).
@@ -555,6 +586,50 @@ async def _same_origin(request: Request) -> None:
 
 
 _WRITE = [Depends(admin_guard), Depends(_same_origin)]
+
+
+class MCPConsentGrantBody(BaseModel):
+    tool: str = Field(..., min_length=1, max_length=200)
+    duration: str = "once"
+    session_id: Optional[str] = Field(None, max_length=200)
+    session_instance: Optional[str] = Field(None, max_length=200)
+
+
+@router.post("/api/admin/mcp/{name}/consent", dependencies=_WRITE)
+async def admin_mcp_grant_consent(name: str, body: MCPConsentGrantBody):
+    """WP-18 — grant one-use ('once') or conversation-bound ('session') MCP tool consent."""
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    if name not in orch.mcp.servers:
+        return JSONResponse({"error": f"MCP server '{name}' not found"}, status_code=404)
+    srv = orch.mcp.servers[name]
+    try:
+        return srv.grant_consent(
+            body.tool.strip(),
+            duration=body.duration,
+            session_id=body.session_id,
+            session_instance=body.session_instance,
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc), "server": name}, status_code=400)
+
+
+@router.delete("/api/admin/mcp/{name}/consent", dependencies=_WRITE)
+async def admin_mcp_revoke_consent(
+    name: str,
+    tool: Optional[str] = None,
+    session_id: Optional[str] = None,
+):
+    """WP-18 — revoke matching or all runtime MCP tool consent grants without clearing spend tallies."""
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    if name not in orch.mcp.servers:
+        return JSONResponse({"error": f"MCP server '{name}' not found"}, status_code=404)
+    srv = orch.mcp.servers[name]
+    removed = srv.revoke_consent(tool, session_id=session_id)
+    return {"ok": True, "server": name, "removed": removed}
 
 
 def _g9_row(srv) -> dict:
