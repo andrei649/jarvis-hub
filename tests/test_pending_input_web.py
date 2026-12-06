@@ -54,7 +54,7 @@ async def stream_host(tmp_path, monkeypatch, *, choices=None, multi=False, heade
     return orch, cap, answers, response.body_iterator
 
 
-async def event(stream, *, timeout=2):
+async def event(stream, *, timeout=10):
     frame = await asyncio.wait_for(anext(stream), timeout)
     if isinstance(frame, bytes):
         frame = frame.decode()

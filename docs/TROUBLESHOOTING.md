@@ -109,6 +109,8 @@ that fails and fix that one; the later steps would only report its consequences.
 | `model_roles` = `model_roles_attention:…` | a role's provider is unknown/unsupported, or a variable is ignored | the row names the variable; fix it, see the [checklist](#my-agent-feels-dumber) |
 | a scheduled job did not fire / did not arrive | timing, delivery, permission or skill problem | the [scheduled jobs tree](#scheduled-jobs) |
 | autonomy did something unwanted | — | `nerva estop engage --reason "investigating"`, or `POST /api/security/kill-switch`; `nerva estop resume` lifts it |
+| row `ocr` warn (`ocr_unavailable` / `ocr_partial:missing_pdftoppm`) | optional scanned-document OCR binaries (`tesseract` and `pdftoppm` on Linux/macOS, or Windows PowerShell for WinRT OCR) are missing | install `tesseract-ocr` and `poppler-utils` on Linux (`brew install tesseract poppler` on macOS) if you extract scanned PDFs or images in Workspace |
+| row `ai_graph` warn (`ai_graph_stale`) | `docs/ai_graph.json` is out of sync with added or removed Python modules or skills in this checkout | rebuild the snapshot with `python scripts/ai_graph.py build` |
 
 ## "My agent feels dumber"
 

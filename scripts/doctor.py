@@ -55,6 +55,10 @@ model_roles         advisory   informational: the H277 model roles (main, deep, 
 smoke               advisory   the install smoke (only with ``--smoke``; ~30s) failed
 data_root_private   advisory   on Windows, the runtime-data root DACL grants access beyond
                                this user, SYSTEM and Administrators (``--fix-acl`` repairs it)
+ocr                 advisory   Workspace scanned-document OCR prerequisites (``tesseract`` +
+                               ``pdftoppm`` on Linux/macOS, or Windows PowerShell for WinRT)
+ai_graph            advisory   checkout ``docs/ai_graph.json`` structural snapshot drift vs
+                               ``scripts/ai_graph.py verify-fast`` (skipped when absent)
 host_not_root       advisory   the hub runs as root, or elevated on Windows (H501)
 sshd_no_passwords   advisory   sshd accepts passwords, by its own reading of sshd_config and
                                its Include files (absent is the sshd default, yes) (H501)
@@ -110,6 +114,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess  # nosec B404 - fixed argv only (System32/icacls.exe for --fix-acl on Windows)
 import sys
@@ -140,7 +145,7 @@ LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "::1", "localhost", "::ffff:127.0.0
 
 REQUIRED = ("python", "venv", "locks_in_sync", "bind_is_loopback", "data_root_writable")
 ADVISORY = ("runtimes", "readyz", "runtime_resolves", "voice", "config_sources", "model_roles", "smoke",
-            "data_root_private", "host_not_root", "sshd_no_passwords", "container_storage")
+            "data_root_private", "ocr", "ai_graph", "host_not_root", "sshd_no_passwords", "container_storage")
 
 OK, FAIL, WARN, SKIP = "ok", "fail", "warn", "skip"
 
@@ -162,6 +167,8 @@ HELP_SECTIONS = {
     "model_roles": "my-agent-feels-dumber",
     "smoke": "recovery-sequence",
     "data_root_private": "symptom-cause-fix",
+    "ocr": "symptom-cause-fix",
+    "ai_graph": "symptom-cause-fix",
     # `--local-pilot` rows (#1254)
     "hub": "local-pilot-check",
     "local_model": "local-pilot-check",
@@ -1337,6 +1344,58 @@ def check_smoke(root: Path, *, enabled: bool, run=None) -> Check:
     return _result("smoke", True, "ok", f"{payload.get('agents')} agents")
 
 
+def check_ocr(env=None, *, which=shutil.which) -> Check:
+    """Advisory Workspace OCR readiness: WinRT PowerShell on Windows, tesseract + pdftoppm on POSIX."""
+    source = os.environ if env is None else env
+    if _is_windows():
+        sys_root = Path(source.get("SYSTEMROOT") or r"C:\Windows")
+        ps_exe = sys_root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        if ps_exe.is_file():
+            return _result("ocr", True, "ocr_ready:winrt", str(ps_exe))
+        return _result("ocr", False, "ocr_unavailable", f"{ps_exe} not found for WinRT OCR")
+    tess = which("tesseract")
+    pdf = which("pdftoppm")
+    if tess and pdf:
+        return _result("ocr", True, "ocr_ready:tesseract+pdftoppm", f"tesseract={tess}; pdftoppm={pdf}")
+    if tess:
+        return _result("ocr", False, "ocr_partial:missing_pdftoppm",
+                       f"tesseract={tess}; install poppler-utils for scanned PDF OCR")
+    return _result("ocr", False, "ocr_unavailable",
+                   "install tesseract-ocr and poppler-utils for scanned document OCR")
+
+
+def check_ai_graph(root: Path) -> Check:
+    """Advisory code-graph sync check against docs/ai_graph.json when present."""
+    graph_path = Path(root) / "docs" / "ai_graph.json"
+    if not graph_path.is_file():
+        return Check("ai_graph", SKIP, "skipped:no_graph", "docs/ai_graph.json not present")
+    try:
+        from scripts.ai_graph import verify_fast
+
+        verdict = verify_fast(root=Path(root), graph_path=graph_path)
+    except Exception as exc:  # noqa: BLE001 — broken install or malformed JSON
+        return _result("ai_graph", False, "ai_graph_stale", f"{type(exc).__name__}: {exc}")
+    if verdict.get("in_sync"):
+        return _result(
+            "ai_graph",
+            True,
+            "ai_graph_in_sync",
+            f"{verdict.get('module_count', 0)} modules, {verdict.get('skill_count', 0)} skills",
+        )
+    drift = (
+        len(verdict.get("added_modules") or ())
+        + len(verdict.get("removed_modules") or ())
+        + len(verdict.get("added_skills") or ())
+        + len(verdict.get("removed_skills") or ())
+    )
+    return _result(
+        "ai_graph",
+        False,
+        "ai_graph_stale",
+        f"{drift} structural change(s); run python scripts/ai_graph.py build",
+    )
+
+
 # ── report ─────────────────────────────────────────────────────────
 def _canonical_env(env):
     """RB-2 — ``NERVA_<X>`` is the preferred spelling of every ``JARVIS_<X>``, and the checks
@@ -1372,6 +1431,8 @@ def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
         check_model_roles(env),
         check_smoke(root, enabled=smoke, run=run),
         check_data_root_private(root, env),
+        check_ocr(env),
+        check_ai_graph(root),
         *check_host_posture(root, env),   # H501: advisory, never a FAIL
     ]
     ok = all(c.status != FAIL for c in checks)
