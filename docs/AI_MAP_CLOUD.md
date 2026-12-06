@@ -2385,7 +2385,7 @@
 - storage.py (97L) by:1 sym:WorkflowStore:18 tst:test_workflow_builder+1 — WorkflowStore — persist user-defined Pipeline
 - structured.py (89L) by:2 sym:extract_json:39,build_model:56 tst:test_h10_10_structured_outputs — structured.py — H10.10 Structured Agent Outpu
 - transforms.py (127L) by:1 sym:apply_transform:118 tst:test_h10_3_transform_nodes+1 — transforms.py — H10.3 Workflow Transform Node
-### Domain: workspace [agents/core/workspace/*] (24 modules, 13,021 LOC)
+### Domain: workspace [agents/core/workspace/*] (24 modules, 13,174 LOC)
 - __init__.py (13L) by:28 tst:test_h070_telegram_documents+68 — Nerva Workspace — the B2B pilot web applicati
 - __main__.py (5L) — ``nerva-run -m agents.core.workspace`` (``pyt
 - approvals.py (653L) by:4 sym:Hooks:124,register_hooks:134 tst:test_workspace_approvals_engine+5 — The approvals engine of Nerva Workspace: four
@@ -2398,7 +2398,7 @@
 - documents.py (1199L) by:5 sym:files_dir:179,file_path:186 tst:test_workspace_documents_api+11 — Company documents: upload, indexing, access r
 - effects_api.py (94L) by:4 sym:ValidatedRequest:29,EffectSpec:38 tst:test_workspace_approvals_api+7 — The approval effect registry (spec §5 "effect
 - errors.py (109L) by:18 sym:WorkspaceError:26,error_response:37 tst:test_workspace_approvals_engine+19 — The one error type of Nerva Workspace and its
-- extract.py (2152L) by:4 sym:ExtractionError:153,Segment:168 env:NERVA_WORKSPACE_KILLABLE_EXTRACTION,NERVA_WORKSPACE_OCR,NERVA_WORKSPACE_OCR_LANG caps:MAX_OCR_PAGES=50,MAX_PDF_PAGES=500 tst:test_h070_telegram_documents+14 — Text extraction from uploaded workspace docum
+- extract.py (2305L) by:4 sym:ExtractionError:154,Segment:169 env:NERVA_WORKSPACE_KILLABLE_EXTRACTION,NERVA_WORKSPACE_OCR,NERVA_WORKSPACE_OCR_LANG caps:MAX_OCR_PAGES=50,MAX_PDF_PAGES=500 tst:test_h070_telegram_documents+14 — Text extraction from uploaded workspace docum
 - extract_process.py (786L) by:2 sym:extract_in_child:694 env:NERVA_WORKSPACE_OCR caps:_MAX_FRAME_BYTES=134217728 tst:test_workspace_extraction_process+2 — Opt-in PDF/DOCX process containment; no shell
 - http.py (390L) by:13 sym:drain_on_cancel:32,offload:56 tst:test_workspace_approvals_engine+3 — Request/response helpers shared by every work
 - identity.py (306L) by:12 sym:hash_password:81,verify_password:132 tst:test_workspace_approvals_engine+10 — Who a workspace user is and what they may tou
