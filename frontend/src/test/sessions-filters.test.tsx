@@ -20,7 +20,7 @@ const agent = () => screen.getByLabelText('Filter loaded sessions by agent');
 const date = () => screen.getByLabelText('Filter loaded sessions by date');
 const search = () => screen.getByLabelText('Search loaded recent sessions');
 const select = (control, value) => fireEvent.change(control, { target: { value } });
-const reset = () => fireEvent.click(screen.getByRole('button', { name: 'Reset session filters' }));
+const reset = () => fireEvent.click(screen.getByRole('button', { name: 'Reset filters for sessions' }));
 const ids = () => screen.queryAllByRole('button', { name: /^resume / }).map(el => el.getAttribute('aria-label').slice(7));
 beforeEach(() => {
  vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));

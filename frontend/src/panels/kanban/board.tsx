@@ -59,13 +59,13 @@ function Card({ task, selected, onOpen, onSelect, onDelete, onMove, columns, fal
     onClick={e => (e.metaKey || e.ctrlKey) ? onSelect(task.id) : onOpen(task.id)}
     onContextMenu={e => { e.preventDefault(); setMenu(v => !v); }} tabIndex={0}
     onKeyDown={e => { if (e.key === 'Enter') onOpen(task.id); if (e.key === ' ') { e.preventDefault(); onSelect(task.id); } }}>
-    {arc === 'running' || arc === 'stale' ? <span className={`kb-arc kb-arc--${arc}`} aria-label={arc === 'stale' ? k.noHeartbeat : k.arcRunning} /> : null}
+    {arc === 'running' || arc === 'stale' ? <span role="status" className={`kb-arc kb-arc--${arc}`} aria-label={arc === 'stale' ? k.noHeartbeat : k.arcRunning} /> : null}
     <div className="kb-card-title">{task.title || task.id}</div>
     {task.status === 'done' && <div className="kb-card-source">{result ? k.result : latestSummary ? k.latestSummary : k.noRecordedResult}</div>}
     {snippet && <div className="kb-card-summary">{snippet}</div>}
     <div className="kb-card-meta">
       {task.assignee && <span className="kb-avatar" title={task.assignee}>{task.assignee.slice(0, 1).toUpperCase()}</span>}
-      {task.status === 'done' && task.assignee && <span aria-label={`${k.assignee}: ${task.assignee}`}>{task.assignee}</span>}
+      {task.status === 'done' && task.assignee && <span role="note" aria-label={`${k.assignee}: ${task.assignee}`}>{task.assignee}</span>}
       {arc === 'queued' && attached && <span title={k.attachedTip(attached)}>{task.assignee ? attached : `→ ${attached}`}</span>}
       {arc === 'running' && <RunClock task={task} />}
       {task.status === 'ready' && !attached && <span className="kb-warning">{k.wontRun}</span>}
@@ -96,7 +96,7 @@ function Column({ name, tasks, columns, selected, collapsed, onToggle, onAdd, on
   </div>;
   return <section className={`kb-lane${over ? ' kb-lane--over' : ''}`} data-testid={`lane-${name}`} {...dragHandlers}>
     <div className="kb-lane-header"><span className="kb-dot" style={{ background: tone }} /><button type="button" title={columnHelp(k, name)} onClick={onToggle} aria-label={k.collapse(label)}>{label} <small>{tasks.length}</small></button>
-      {!locked && <button type="button" aria-label={`New task in ${label}`} onClick={() => onAdd(name)}>＋</button>}</div>
+      {!locked && <button type="button" aria-label={k.newTaskIn(label)} onClick={() => onAdd(name)}><span aria-hidden="true">＋</span></button>}</div>
     <div className="kb-lane-cards">{tasks.length ? tasks.map(task => <Card key={task.id} task={task} selected={selected.has(task.id)} onOpen={onOpen} onSelect={onSelect} onDelete={onDelete} onMove={onMove} columns={columns} fallbackAssignee={fallbackAssignee} />) : <span className="kb-empty">{k.empty}</span>}</div>
   </section>;
 }
@@ -198,7 +198,7 @@ export function BoardCanvas({
       <label><input type="checkbox" checked={archived} onChange={e => onArchived(e.target.checked)} />{k.showArchived}</label>
       <label><input type="checkbox" checked={groupRunning} onChange={e => setGroupRunning(e.target.checked)} />{k.groupRunning}</label>
     </div>}
-    {showOrchestration && <div className="kb-orchestration" aria-label="Orchestration settings">
+    {showOrchestration && <div role="region" className="kb-orchestration" aria-label="Orchestration settings">
       <h3>Orchestration settings</h3>
       <p className="kb-muted">{auxiliaryError || 'Configuration changes require a Nerva adapter.'}</p>
       {config ? <p className="kb-muted">Runtime config loaded ({Object.keys(config).length} keys).</p> : configError ? <p className="kb-muted">Runtime config: {configError}</p> : null}
@@ -222,14 +222,14 @@ export function BoardCanvas({
     {profilesError && <div className="kb-muted" role="status">Agent profiles unavailable: {profilesError}. Existing task assignees remain selectable.</div>}
     {auxiliaryError && !showOrchestration && <div className="kb-muted" role="status">Additional Kanban options unavailable: {auxiliaryError}</div>}
     {board && !introDismissed && <div className="kb-intro"><p>{k.introBody}</p><button type="button" onClick={() => { setIntroDismissed(true); try { localStorage.setItem('nerva.kanban.intro', 'dismissed'); } catch { /* storage disabled */ } }}>{k.introGotIt}</button></div>}
-    {!board ? <div className="kb-loading" role="status">Loading Kanban board…</div> : <div className="kb-lanes" aria-label="Kanban board">
+    {!board ? <div className="kb-loading" role="status">Loading Kanban board…</div> : <div role="region" className="kb-lanes" aria-label="Kanban board">
       {filtered.map(c => groupRunning && c.name === 'running' && c.tasks.length ? <div className="kb-running-groups" key={c.name}>{[...new Set(c.tasks.map(t => t.assignee || k.unassigned))].sort().map(name => <div key={name}><h4 className="kb-profile-heading">{name}</h4><Column name={c.name} tasks={c.tasks.filter(t => (t.assignee || k.unassigned) === name)} columns={names} selected={selected} collapsed={false} onToggle={() => setGroupRunning(false)} onAdd={onAdd} onOpen={onOpen} onSelect={select} onMove={onMove} onDelete={onDelete} fallbackAssignee={orchestration?.resolved_default_assignee || ''} /></div>)}</div> :
         <Column key={c.name} name={c.name} tasks={c.tasks} columns={names} selected={selected} collapsed={collapsed[c.name] ?? (board.columns.some(col => col.tasks.length > 0) && c.tasks.length === 0)} onToggle={() => toggleCollapse(c.name)} onAdd={onAdd} onOpen={onOpen} onSelect={select} onMove={onMove} onDelete={onDelete} fallbackAssignee={orchestration?.resolved_default_assignee || ''} />)}
     </div>}
     {selected.size > 0 && <div className="kb-selection" role="toolbar" aria-label="Selected tasks"><strong>{k.nSelected(selected.size)}</strong>
       <select aria-label="Move selected" defaultValue="" onChange={e => { if (e.target.value) onBulk({status: e.target.value}); }}><option value="">{k.moveToShort}</option>{names.filter(n => !isLockedTarget(n)).map(n => <option key={n} value={n}>{columnLabel(k, n)}</option>)}</select>
       <select aria-label="Assign selected" defaultValue="" onChange={e => onBulk({assignee: e.target.value === '__unassign__' ? '' : e.target.value})}><option value="">{k.assign}</option>{assigneeChoices.map(p => <option key={p}>{p}</option>)}<option value="__unassign__">{k.unassignAction}</option></select>
-      <button type="button" onClick={() => onBulk({archive: true})}>{k.archive}</button><button type="button" aria-label="Delete selected" onClick={onBulkDelete}>{k.delete}</button><button type="button" aria-label={k.clearSelection} onClick={() => onSelect(new Set())}>×</button>
+      <button type="button" onClick={() => onBulk({archive: true})}>{k.archive}</button><button type="button" aria-label="Delete selected" onClick={onBulkDelete}>{k.delete}</button><button type="button" aria-label={k.clearSelection} onClick={() => onSelect(new Set())}><span aria-hidden="true">×</span></button>
     </div>}
     {meta?.default_workdir && <div className="kb-board-workspace">Board workspace: {meta.default_workdir}</div>}
     {orchestration && <div className="kb-board-workspace">Default assignee: {orchestration.resolved_default_assignee || 'none'}</div>}
@@ -283,7 +283,7 @@ export function NewTaskDialog({
     } catch (e) { setError(errText(e)); setBusy(false); }
   };
   return <div className="kb-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><div role="dialog" aria-modal="true" aria-label="New task" className="kb-dialog kb-task-create">
-    <header><h3>{k.newTaskIn(columnLabel(k, target))}</h3><button type="button" aria-label={k.close} onClick={onClose}>×</button></header>
+    <header><h3>{k.newTaskIn(columnLabel(k, target))}</h3><button type="button" aria-label={k.close} onClick={onClose}><span aria-hidden="true">×</span></button></header>
     <form onSubmit={submit}>
       <label>Title<input autoFocus required value={title} onChange={e => setTitle(e.target.value)} placeholder={target === 'triage' ? k.titlePlaceholderTriage : k.titlePlaceholder} /></label>
       <label>Description<textarea value={body} onChange={e => setBody(e.target.value)} placeholder={k.descPlaceholder} /></label>

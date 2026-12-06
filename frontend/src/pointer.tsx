@@ -188,7 +188,7 @@ export function PointerView({ pointer, onClose }: { pointer: Pointer; onClose: (
           </span>
           <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>from {pointer.agent}</span>
           {pointer.untrusted && <span role="note" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>from an untrusted turn — check before acting</span>}
-          <button type="button" aria-label="Close" onClick={onClose} style={{ marginLeft: 'auto' }}>✕</button>
+          <button type="button" aria-label="Close" onClick={onClose} style={{ marginLeft: 'auto' }}><span aria-hidden="true">✕</span></button>
         </div>
         <div>{step.caption}</div>
         {!rect && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>(not on this screen: {step.target})</div>}

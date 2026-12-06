@@ -2411,7 +2411,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (433 files, 96,144 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (433 files, 96,378 LOC)
 - frontend/src/LiveSourceChip.tsx (42L)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
@@ -2453,7 +2453,7 @@
 - frontend/src/css.d.ts (3L)
 - frontend/src/data.ts (534L)
 - frontend/src/demo-mode.ts (31L)
-- frontend/src/desktop.tsx (195L)
+- frontend/src/desktop.tsx (199L)
 - frontend/src/docket/Docket.tsx (458L)
 - frontend/src/docket/DocketEntry.tsx (432L)
 - frontend/src/docket/Outcome.tsx (95L)
@@ -2528,7 +2528,7 @@
 - frontend/src/home/talk/types.ts (243L)
 - frontend/src/hud-modes.ts (9L)
 - frontend/src/hud-routing.ts (119L)
-- frontend/src/listening.ts (80L) apis:/api/voice/listening,/api/voice/listening/stream
+- frontend/src/listening.ts (83L) apis:/api/voice/listening,/api/voice/listening/stream
 - frontend/src/locality.ts (24L)
 - frontend/src/main.tsx (18L)
 - frontend/src/markdown.tsx (189L)
@@ -2612,7 +2612,7 @@
 - frontend/src/panels/kanban/board-switcher.tsx (161L)
 - frontend/src/panels/kanban/board.tsx (316L)
 - frontend/src/panels/kanban/drawer.tsx (508L)
-- frontend/src/panels/kanban/i18n.ts (1118L)
+- frontend/src/panels/kanban/i18n.ts (1344L)
 - frontend/src/panels/kanban/types.ts (360L)
 - frontend/src/panels/llm-routing.tsx (200L) apis:/api/llm/moe/route
 - frontend/src/panels/logs.tsx (264L)
@@ -2634,7 +2634,7 @@
 - frontend/src/panels/plans.tsx (116L)
 - frontend/src/panels/presence-inbox.tsx (362L) apis:/api/channels/inbox/status,/api/presence/owner
 - frontend/src/panels/provider-check.tsx (79L) apis:/api/admin/llm/providers/probe
-- frontend/src/panels/provider-packages.tsx (1039L) apis:/api/admin/llm/provider-credentials,/api/admin/llm/provider-selection,/api/llm/provider-packages/stage+1
+- frontend/src/panels/provider-packages.tsx (1040L) apis:/api/admin/llm/provider-credentials,/api/admin/llm/provider-selection,/api/llm/provider-packages/stage+1
 - frontend/src/panels/provider-quota.tsx (54L) apis:/api/llm/quota
 - frontend/src/panels/quickbar.tsx (276L) apis:/api/commands,/api/quickbar/help,/api/quickbar/resolve
 - frontend/src/panels/retention.tsx (143L) apis:/api/admin/retention,/api/admin/settings/retention

@@ -280,10 +280,10 @@ export function StatusStrip({ outcome, power, receipt }: {
     {outcome.output && <output aria-label="Output token flow" style={{ display: 'block' }}>
       {outputText(outcome.output)}
     </output>}
-    {recall.length > 0 && <div aria-label="Memory recall">
+    {recall.length > 0 && <div role="group" aria-label="Memory recall">
       {recall.map(line => <output key={line} style={{ display: 'block' }}>{line}</output>)}
     </div>}
-    {outcome.tools && <div aria-label="Tool call accounting">
+    {outcome.tools && <div role="note" aria-label="Tool call accounting">
       Tools proposed {outcome.tools.proposed}, queued {outcome.tools.queued}; executed{' '}
       {outcome.tools.executed ?? 'unknown'}, failed {outcome.tools.failures ?? 'unknown'} ({outcome.tools.basis})
     </div>}
@@ -299,7 +299,7 @@ export function StatusStrip({ outcome, power, receipt }: {
           : item.outcome === 'unknown' ? 'effect uncertain' : 'effect not verified'}.
       </div>)}
     </aside>}
-    {outcome.file_mutation_attribution === 'unknown' && <div aria-label="File mutation attribution">
+    {outcome.file_mutation_attribution === 'unknown' && <div role="note" aria-label="File mutation attribution">
       A file mutation result could not be linked to this turn.
     </div>}
   </section>;

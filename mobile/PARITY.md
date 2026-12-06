@@ -1,5 +1,16 @@
 # Mobile ⇄ Browser parity ledger
 
+**Kanban Romanian HUD localization, Tauri desktop Windows containment/RO tray & HUD ARIA 1.2/WCAG 2.5.3 completion (2026-12-06, mobile: frozen, 2026-11-25).**
+Desktop Work → Projects (`frontend/src/panels/kanban/i18n.ts`, `kanban.css`) adds a complete
+Romanian locale bundle (`KANBAN_LOCALES.ro`), live `AppearanceContext` switching, Nerva project/
+notification copy across all locales, and Ledger `--n-panel-top` / `--n-field-bg` inset framing;
+Tauri desktop (`desktop/src-tauri/`) enforces cross-platform `check_launch_containment` on Windows
+checkouts and localizes tray menu items, listening indicator titles/tooltips, and notification
+fallback/action copy between English and Romanian; HUD v2 (`frontend/src/`) completes explicit
+ARIA 1.2 roles across all `aria-label` containers, `<span aria-hidden="true">` wrapping on symbol
+glyph buttons, WCAG 2.5.3 label-in-name alignment, and `12px` floating-chat column alignment.
+Mobile: frozen, 2026-11-25.
+
 **Standalone Nerva Galaxy `/api/local-map`, EN/RO Memory Galaxy localization & portable bundle hardening (2026-12-06, mobile: frozen, 2026-11-25).**
 Standalone Nerva Galaxy (`apps/jarvis-os/server.py`) serves `GET/POST /api/local-map` and
 `/?view=local` alongside private atomic `.config.json` writes, bounded JSON bodies, and

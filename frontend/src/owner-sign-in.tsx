@@ -55,7 +55,7 @@ export function OwnerSignIn() {
             <button className="tool-btn" type="button" onClick={() => { void signOut(); setMenu(false); }}>SIGN OUT</button>
             <button className="tool-btn" type="button"
               onClick={() => { void signOutEverywhere(); setMenu(false); }}>SIGN OUT EVERYWHERE</button>
-            <button className="tool-btn" type="button" aria-label="close" onClick={() => setMenu(false)}>×</button>
+            <button className="tool-btn" type="button" aria-label="close" onClick={() => setMenu(false)}><span aria-hidden="true">×</span></button>
           </div>
         ) : (
           <button className="tool-btn" type="button" onClick={() => setMenu(true)}>OWNER · SIGNED IN</button>

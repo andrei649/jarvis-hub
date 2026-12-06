@@ -74,7 +74,7 @@ export function WorkshopCalculator({ title, source, calculator, lang, busy, onSa
       {ro ? '— înseamnă rezultat indisponibil: valoare invalidă, împărțire la zero sau depășire numerică.'
         : '— means unavailable: invalid input, division by zero, or numeric overflow.'}
     </p>}
-    {calculator.chart && <div className="n-ws-calculator__chart" aria-label={ro ? 'Comparație' : 'Comparison'}>
+    {calculator.chart && <div role="group" className="n-ws-calculator__chart" aria-label={ro ? 'Comparație' : 'Comparison'}>
       {calculator.chart.map((id) => <div key={id} className="n-ws-calculator__bar-row">
         <span>{labels[id]}</span><div className="n-ws-calculator__bar-track" aria-hidden="true">
           {calculated[id] !== undefined && <i className={calculated[id] < 0 ? 'is-negative' : ''}

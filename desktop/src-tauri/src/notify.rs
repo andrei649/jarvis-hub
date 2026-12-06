@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 pub const ENV: &str = "NERVA_DESKTOP_NOTIFICATIONS";
 pub const ACTION_REVIEW: &str = "review";
 pub const ACTION_REVIEW_LABEL: &str = "Review in Nerva";
+pub const ACTION_REVIEW_LABEL_RO: &str = "Verifică în Nerva";
+pub const DEFAULT_TITLE_EN: &str = "Nerva needs a decision";
+pub const DEFAULT_TITLE_RO: &str = "Nerva așteaptă o decizie";
 /// The only actions a notification carries. Opening is the only thing they do.
 pub const ACTIONS: [(&str, &str); 1] = [(ACTION_REVIEW, ACTION_REVIEW_LABEL)];
 const TITLE_MAX: usize = 80;
@@ -30,6 +33,14 @@ const SEEN_MAX: usize = 256;
 pub const PER_MINUTE: usize = 6;
 /// At most this many notifications waiting for a click at once (one thread each).
 pub const MAX_WAITING: usize = 8;
+
+pub fn review_label(ro: bool) -> &'static str {
+    if ro {
+        ACTION_REVIEW_LABEL_RO
+    } else {
+        ACTION_REVIEW_LABEL
+    }
+}
 
 /// A sliding one-minute budget, so a misbehaving page cannot flood the desktop.
 #[derive(Default)]
@@ -114,6 +125,16 @@ pub fn clean(text: &str, max: usize) -> String {
 }
 
 pub fn validate(kind: &str, id: &str, title: &str, body: &str) -> Result<Request, String> {
+    validate_localized(kind, id, title, body, false)
+}
+
+pub fn validate_localized(
+    kind: &str,
+    id: &str,
+    title: &str,
+    body: &str,
+    ro: bool,
+) -> Result<Request, String> {
     let kind = match kind {
         "approval" => Kind::Approval,
         _ => return Err("unknown notification kind".into()),
@@ -123,7 +144,7 @@ pub fn validate(kind: &str, id: &str, title: &str, body: &str) -> Result<Request
     }
     let mut title = clean(title, TITLE_MAX);
     if title.is_empty() {
-        title = "Nerva needs a decision".into();
+        title = (if ro { DEFAULT_TITLE_RO } else { DEFAULT_TITLE_EN }).into();
     }
     Ok(Request {
         kind,
@@ -177,6 +198,8 @@ mod tests {
         let r = validate("approval", "a", "", "line\none\u{202E}evil\t\u{7}x").unwrap();
         assert_eq!(r.title, "Nerva needs a decision");
         assert_eq!(r.body, "line one evil x");
+        let r_ro = validate_localized("approval", "a", "", "corp", true).unwrap();
+        assert_eq!(r_ro.title, "Nerva așteaptă o decizie");
         let long = validate("approval", "a", &"t".repeat(500), &"é".repeat(500)).unwrap();
         assert_eq!(long.title.chars().count(), TITLE_MAX);
         assert!(long.title.ends_with('…'));
@@ -187,12 +210,13 @@ mod tests {
     #[test]
     fn a_notification_can_only_open_the_decision_never_decide_it() {
         assert_eq!(ACTIONS.len(), 1);
-        for (id, label) in ACTIONS {
-            let both = format!("{id} {label}").to_ascii_lowercase();
-            for word in ["approve", "deny", "allow", "reject", "accept"] {
+        for label in [review_label(false), review_label(true)] {
+            let both = format!("{ACTION_REVIEW} {label}").to_ascii_lowercase();
+            for word in ["approve", "deny", "allow", "reject", "accept", "aprob", "resping"] {
                 assert!(!both.contains(word), "{both}");
             }
         }
+        assert_eq!(review_label(true), "Verifică în Nerva");
         assert_eq!(Kind::Approval.hud_path(), "/v2/console/decision-inbox");
     }
 

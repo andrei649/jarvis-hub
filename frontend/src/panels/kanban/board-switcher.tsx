@@ -118,7 +118,7 @@ export function BoardSwitcher({ boards, current, projects, onSwitch, onRefresh, 
     </select></label>
     <button type="button" onClick={() => setDialog('new')}>{k.newBoard}</button>
     <button type="button" disabled={!currentBoard} onClick={() => setDialog('settings')}>Board settings</button>
-    <div className="kb-actions"><button type="button" aria-label="More board actions" onClick={() => setShowActions(v => !v)}>⋯</button>
+    <div className="kb-actions"><button type="button" aria-label="More board actions" onClick={() => setShowActions(v => !v)}><span aria-hidden="true">⋯</span></button>
       {showActions && <div className="kb-actions-menu">
         <button type="button" onClick={() => void pinServerBoard()}>Set active board</button>
         <button type="button" onClick={() => { setDialog('rename'); setShowActions(false); }}>Rename board</button>
@@ -128,7 +128,7 @@ export function BoardSwitcher({ boards, current, projects, onSwitch, onRefresh, 
       </div>}
     </div>
     {dialog && <div className="kb-overlay" onMouseDown={e => { if (e.target === e.currentTarget) setDialog(null); }}><div role="dialog" aria-modal="true" aria-label={dialogTitle} className="kb-dialog">
-      <header><h3>{dialog === 'new' ? k.newBoard : dialogTitle}</h3><button type="button" aria-label="Close" onClick={() => setDialog(null)}>×</button></header>
+      <header><h3>{dialog === 'new' ? k.newBoard : dialogTitle}</h3><button type="button" aria-label="Close" onClick={() => setDialog(null)}><span aria-hidden="true">×</span></button></header>
       <form onSubmit={submit}>
         {dialog === 'archive' ? <p>Archive {currentBoard?.name || current}? This board can be recovered from archived board data.</p>
           : dialog === 'export' ? <>

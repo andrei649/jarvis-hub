@@ -529,7 +529,7 @@ export function SessionsPanel() {
         <option value="30">Last 30 days</option>
         <option value="unknown">Unknown date</option>
       </select></label>
-      {filtersActive && <button className="tool-btn" aria-label="Reset session filters" onClick={resetFilters}>reset filters</button>}
+      {filtersActive && <button className="tool-btn" aria-label="Reset filters for sessions" onClick={resetFilters}>reset filters</button>}
     </div>
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 5 }}>
       Filters apply to all pages loaded here. Load older sessions to include more. Date groups use your local calendar; recent ranges exclude future dates.

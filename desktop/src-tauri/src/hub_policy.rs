@@ -174,24 +174,34 @@ pub fn trusted_path(path: &Path, uid: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the shell may run this checkout's interpreter. Checked before every spawn;
-/// the error names the path that failed. Unix only: Windows ACLs are not inspected
-/// (the checkout must still be named explicitly or be the dev layout).
-#[cfg(unix)]
-pub fn check_launch(launch: &Launch, uid: u32) -> Result<(), String> {
+/// Cross-platform containment check: `serve.py`, `agents`, `agents/web.py`, `.venv`
+/// and `.venv/Scripts` (Windows) or `.venv/bin` (Unix) must canonicalize inside the
+/// canonicalized checkout directory, refusing symlinks and NTFS junctions that escape.
+pub fn check_launch_containment(launch: &Launch, windows: bool) -> Result<PathBuf, String> {
     let dir =
         std::fs::canonicalize(&launch.dir).map_err(|e| format!("{}: {e}", launch.dir.display()))?;
-    for rel in ["serve.py", "agents", "agents/web.py", ".venv", ".venv/bin"] {
-        let real = std::fs::canonicalize(dir.join(rel))
-            .map_err(|e| format!("{}: {e}", dir.join(rel).display()))?;
+    let venv_bin = if windows { ".venv/Scripts" } else { ".venv/bin" };
+    for rel in ["serve.py", "agents", "agents/web.py", ".venv", venv_bin] {
+        let joined = dir.join(rel);
+        let real = std::fs::canonicalize(&joined)
+            .map_err(|e| format!("{}: {e}", joined.display()))?;
         if !real.starts_with(&dir) {
             return Err(format!(
                 "{} resolves outside the checkout ({})",
-                dir.join(rel).display(),
+                joined.display(),
                 real.display()
             ));
         }
     }
+    Ok(dir)
+}
+
+/// Whether the shell may run this checkout's interpreter. Checked before every spawn;
+/// the error names the path that failed. Unix adds UID and group/world write bit checks;
+/// non-Unix hosts still run `check_launch_containment` before spawning.
+#[cfg(unix)]
+pub fn check_launch(launch: &Launch, uid: u32) -> Result<(), String> {
+    let dir = check_launch_containment(launch, false)?;
     trusted_path(&dir, uid)?;
     for rel in ["serve.py", "agents", "agents/web.py", ".venv", ".venv/bin"] {
         trusted_path(&dir.join(rel), uid)?;
@@ -756,5 +766,43 @@ mod tests {
         );
         assert!(!ok);
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn launch_containment_checks_windows_scripts_and_refuses_escaping_links() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "nerva-hub-containment-{}-{stamp}",
+            std::process::id()
+        ));
+        let root = base.join("checkout");
+        std::fs::create_dir_all(root.join("agents")).unwrap();
+        std::fs::create_dir_all(root.join(".venv").join("Scripts")).unwrap();
+        std::fs::write(root.join("serve.py"), b"# serve\n").unwrap();
+        std::fs::write(root.join("agents").join("web.py"), b"# web\n").unwrap();
+        let py = root.join(".venv").join("Scripts").join("python.exe");
+        std::fs::write(&py, b"MZ").unwrap();
+        let launch = Launch {
+            dir: root.clone(),
+            python: py,
+        };
+        assert!(check_launch_containment(&launch, true).is_ok());
+
+        #[cfg(unix)]
+        {
+            let outside = base.join("outside.py");
+            std::fs::write(&outside, b"# outside\n").unwrap();
+            std::fs::remove_file(root.join("agents").join("web.py")).unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("agents").join("web.py")).unwrap();
+            let err = check_launch_containment(&launch, true).unwrap_err();
+            assert!(
+                err.contains("resolves outside the checkout"),
+                "unexpected error: {err}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

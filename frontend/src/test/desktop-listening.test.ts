@@ -30,6 +30,19 @@ describe('desktop listening push — H222', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
+  it('forwards active language and re-sends when language switches between ro and en', async () => {
+    const invoke = vi.fn().mockResolvedValue(undefined);
+    window.__TAURI__ = { core: { invoke } };
+    const d = await load();
+    d.setDesktopListening('armed', 'ro');
+    d.setDesktopListening('armed', 'ro');
+    d.setDesktopListening('armed', 'en');
+    expect(invoke.mock.calls).toEqual([
+      ['desktop_listening', { state: 'armed', lang: 'ro' }],
+      ['desktop_listening', { state: 'armed', lang: 'en' }],
+    ]);
+  });
+
   it('outside the desktop app nothing is sent', async () => {
     const d = await load();
     expect(d.hasDesktopBridge()).toBe(false);

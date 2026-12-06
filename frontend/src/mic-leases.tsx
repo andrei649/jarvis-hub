@@ -30,7 +30,7 @@ export function MicLeases() {
   const devices = Array.isArray(st.devices) ? st.devices : [];
   const paused = Array.isArray(st.paused) ? st.paused : [];
   return (
-    <div aria-label="microphones" style={{ marginTop: 8 }}>
+    <div role="region" aria-label="microphones" style={{ marginTop: 8 }}>
       <div style={{ ...LABEL, color: 'var(--accent-light)', fontSize: 'var(--n-fs-meta)' }}>MICROPHONES</div>
       {devices.length === 0 && paused.length === 0 && <div style={line}>no microphone is open</div>}
       {devices.map((d: any) => (

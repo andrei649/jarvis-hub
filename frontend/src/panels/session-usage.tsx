@@ -55,7 +55,7 @@ export function SessionUsage() {
           {Object.keys(purposes).sort().map((name) => (
             <Row key={name}>
               <span>{PURPOSE_LABELS[name] || name}</span>
-              <span aria-label={`${PURPOSE_LABELS[name] || name} usage`} style={{ ...MONO, marginLeft: 'auto' }}>{usageLine(purposes[name])}</span>
+              <span role="note" aria-label={`${PURPOSE_LABELS[name] || name} usage`} style={{ ...MONO, marginLeft: 'auto' }}>{usageLine(purposes[name])}</span>
             </Row>
           ))}
         </div>

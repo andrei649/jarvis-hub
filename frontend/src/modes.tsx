@@ -139,7 +139,7 @@ function Dossier({ id, onClose, onOpen, agents = undefined, onChanged = undefine
           <div><div className="nm">{renamed || a.name}</div><div className="ar">{d.archetype || a.role} · {a.tier}</div></div>
           {onWriteTo && <button type="button" className="tool-btn" data-dossier="write-to" style={{ marginLeft: 'auto' }}
             onClick={() => { onWriteTo(id); onClose(); }}>{fmt(talkStrings(lang).writeTo, { agent: renamed || a.name })}</button>}
-          <button className="close" onClick={onClose} aria-label="Close dossier" style={onWriteTo ? { marginLeft: 0 } : undefined}>✕</button>
+          <button className="close" onClick={onClose} aria-label="Close dossier" style={onWriteTo ? { marginLeft: 0 } : undefined}><span aria-hidden="true">✕</span></button>
         </div>
         <div className="dossier-body">
           {/* H202: rename for good, or retire (nothing deleted), beside the persona editor. */}
