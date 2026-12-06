@@ -20,11 +20,13 @@ def teardown_function():
 
 
 @pytest.mark.asyncio
-async def test_boot_registry_reality_cases_hold_for_every_wired_capability():
+async def test_boot_registry_reality_cases_hold_for_every_wired_capability(tmp_path, monkeypatch):
     """Scheduled reality lane exercises dynamic registry cases, not only static CASES."""
     from agents.core.config import JarvisConfig
     from agents.core.orchestrator import Orchestrator
 
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setenv("JARVIS_KEY_DIR", str(tmp_path / "keys"))
     orch = Orchestrator(JarvisConfig())
     orch.skills.discover()
     records = {
@@ -162,7 +164,7 @@ async def test_seeded_cases_prove_rails_and_promote():
         # degradation; a hermetic failure or any other live failure is a regression.
         assert out["total"] == len(rh.CASES) and out["skipped"] == 0
         paired = list(zip(rh.CASES, out["results"], strict=True))
-        assert [item["name"] for case, item in paired if not case.live and not item["passed"]] == []
+        assert [item["name"] for case, item in paired if not case.live and not item["passed"]] == [], rh.format_reality_failures(out)
         for case, item in paired:
             if case.live and not item["passed"]:
                 assert item["metadata"].get("status") == "degraded"

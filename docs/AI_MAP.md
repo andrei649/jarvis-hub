@@ -37,7 +37,7 @@
 | orchestration | 18 | 18,478 | 0 | env_config.py(187), app_state.py(97), orchestrator.py(28) |
 | cli | 26 | 15,806 | 0 | nerva.py(9), client.py(7), chat_prompts.py(3) |
 | channels | 48 | 14,638 | 0 | outbound_safety.py(19), outbound.py(9), __init__.py(9) |
-| observability | 29 | 13,551 | 0 | capability_registry.py(8), egress_monitor.py(6), tool_events.py(6) |
+| observability | 29 | 13,554 | 0 | capability_registry.py(8), egress_monitor.py(6), tool_events.py(6) |
 | workspace | 24 | 13,021 | 0 | __init__.py(28), errors.py(18), db.py(17) |
 | memory | 40 | 12,932 | 0 | __init__.py(19), persistence.py(13), manager.py(8) |
 | mcp | 18 | 10,833 | 0 | client.py(6), http_transport.py(6), catalog.py(5) |

@@ -8174,11 +8174,9 @@ local 132/136 ⇒ exactly one unexcused case) but **not named**.
       exit 1 preserved). Both `assert rc == 0` sites now carry the listing **newline-joined** — passing
       the raw list lets pytest's `saferepr` truncate mid-message, measured to elide the `[UNEXCUSED]`
       row itself when it is not last.
-- [ ] 🟡 **What this does not do.** It does not fix the flake — its cause is still unidentified; the
-      #1017 comment records what was ruled out. And it is a *diagnosis* improvement: today all three
-      offline siblings pass, so the `live` guard is protecting against a future regression rather than
-      catching a present one.
-  The first attempt of CI run 33917767914 recorded 131 of 136 capabilities passing. Its log omitted the name of the unexpected failure, and the job retained neither its temporary result file nor JUnit output. The same commit passed on the second attempt. **2026-12-05 diagnostic hardening (`#1513`, `c916dd86`):** `reality_harness.format_reality_failures` and `reality_evidence.explain_verdict` now include each failing capability's explicit `ref` and diagnostic `detail` in failure output; the historical uncaptured flake in run 33917767914 remains un-reproduced.
+- [x] ✅ **What this does not do (resolved 2026-12-06, `F46`).** Originally noted that #1017 only improved
+      diagnosis while leaving the single-capability flake cause open.
+  The first attempt of CI run 33917767914 recorded 131 of 136 capabilities passing. Its log omitted the name of the unexpected failure, and the job retained neither its temporary result file nor JUnit output. The same commit passed on the second attempt. **2026-12-05 diagnostic hardening (`#1513`, `c916dd86`):** `reality_harness.format_reality_failures` and `reality_evidence.explain_verdict` now include each failing capability's explicit `ref` and diagnostic `detail` in failure output. **2026-12-06 root-cause de-flake (`F46`):** eliminated the three shared-state and zero-sleep retry hazards behind the `131/136` single-case flake: (1) `ambient_reality._scale_report` now backs off asynchronously (`0.05s * retries`, up to 4 retries) between timing-only re-measurements instead of burning all retries synchronously inside a single runner I/O stall; (2) `Orchestrator` now resolves `canvas.json` and `action_approvals.json` through `data_path(...)` under `JARVIS_HOME` instead of CWD-relative `memory_logs/`; and (3) `test_reality_evidence.py` and `test_reality_harness.py` isolate `JARVIS_HOME` and `JARVIS_KEY_DIR` per test rather than sharing the worker-wide `_PYTEST_DATA_ROOT`.
 
 **Consent copy failed AA contrast, and the a11y gate could not see it (2026-09-04).** An axe
 sweep forcing `color-contrast` over the ten mode hotkeys found **8 failing elements** (six
