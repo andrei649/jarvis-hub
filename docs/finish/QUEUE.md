@@ -499,6 +499,19 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 - depinde: F38
 - nota: închide toate limitările de extracție OCR din tabelele de facturi/comenzi documentate în încercările din 2–4 decembrie (`NWS-10` / `2026-12-02-workshop-comparison.md`): recunoaște semnele minus Unicode (`−` `U+2212`) și en-dash (`–` `U+2013`) pe cantități și sume negative de retur în Tesseract și WinRT, acceptă antetele abreviate `Cant.`, `Cant`, `Buc.`, `Buc`, `Qty.`, validează reducerile întregi (`0`, `4`) doar când verificarea aritmetică a rândului se închide (fără a masca separatoarele zecimale citite greșit ca `4100`), menține alinierea tabelelor cu ≥2 coduri SKU lipsă când rămân ≥2 rânduri ancoră și recuperează codurile din coloana 0 când ambele scări auxiliare WinRT coincid, înlănțuie descrierile înfășurate pe 3–4 linii, confirmă totalul tipărit și sub subsoluri multi-rând (`Subtotal` + `TVA` + `Total`) și extinde izolarea `NERVA_WORKSPACE_KILLABLE_EXTRACTION=1` (`extract_in_child`) la `.xlsx` și `.pptx`.
 
+## F40 · reîmprospătare imediată setări runtime, raport privat `/debug` pe Windows NTFS, persistență `error_reason` în Workspace și căutare completă în sesiunile nedeschise
+- item: igiena
+- stare: gata
+- ramura: feat/f40-settings-refresh-win-debug-ws-error-reason-and-seed-search
+- cai: agents/core/autonomy/mode.py, agents/core/diagnostic_commands.py, agents/core/routers/sessions.py, agents/core/routers/workspace_chat.py, agents/core/workspace/db.py, frontend/src/workspace/api/types.ts, frontend/src/workspace/pages/assistant/ChatPane.tsx, frontend/src/workspace/pages/assistant/MessageItem.tsx, frontend/src/workspace/pages/assistant/assistant.test.tsx, agents/web/workspace, tests/test_admin_settings_mutations.py, tests/test_h084_debug_command.py, tests/test_session_transcript.py, tests/test_workspace_assistant_api.py, mobile/PARITY.md, docs/FINISH_LINE_STATUS.md, docs/finish/QUEUE.md, docs/ai_graph.json, project-status.json
+- dovada: `python3 -m pytest tests/test_admin_settings_mutations.py tests/test_h484_approval_mode.py tests/test_h084_debug_command.py tests/test_support_bundle.py tests/test_workspace_assistant_api.py tests/test_workspace_assistant_sse.py tests/test_workspace_assistant_review.py tests/test_workspace_foundation_db.py tests/test_session_transcript.py tests/test_session_search.py tests/test_session_search_index.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `in-sync` și `SAST (bandit — blocking gate)` pe PR #1520
+- rollback: revert la #1520
+- depinde: F39
+- nota: apelează `orch.load_runtime_settings()` imediat în `locked_settings_write()` înainte de ticul watcherului de 15 s (eliminând fereastra de latență de pe mutațiile `/admin/settings`, `/admin/knobs` și `/admin/settings/defaults`), ridică comanda `/debug` (`H084`) la suport nativ Windows 11 NTFS cu verificarea punctelor de reparse, pining pe director fără `FILE_SHARE_DELETE`, DACL SDDL privat deținut de SID-ul curent și curățarea mânerelor la eșec de `os.fsync`, adaugă coloana `error_reason` (`_SCHEMA_V8`) pe mesajele din Nerva Workspace astfel încât reîncărcarea unei conversații păstrează explicația specifică a eșecului de model/politică (`thinking_exhausted`, `no_local_model`, `data_policy_unacknowledged`), și elimină trunchierea prematură `LIMIT` + duplicatele din `_seed_search_candidates()` pentru `POST /sessions/search` peste >200 de semințe SQLite nedeschise.
+
 ## Verificat și lăsat în afara cozii
 
 - `agents/core/routers/webhooks.py` și `frontend/src/panels/webhooks.tsx` sunt declanșatoarele

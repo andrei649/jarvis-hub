@@ -24,8 +24,8 @@ export interface LocalMessage extends ChatMessage {
   /** Stable React key: optimistic rows get a server id later. */
   key: string;
   streaming?: boolean;
-  /** Why the model failed, when the live stream said so (stored rows keep only the code). */
-  error_reason?: string;
+  /** Specific model/policy failure reason from the live stream or stored message row. */
+  error_reason?: string | null;
   /** The person pressed Stop on this page (a stored "cancelled" may also be a disconnect). */
   stopped_by_user?: boolean;
 }
@@ -42,7 +42,7 @@ export function UserMessage({ message }: { message: LocalMessage }) {
   );
 }
 
-function FailedAnswer({ code, reason, stoppedByUser, canRetry, onRetry }: { code: string | null; reason?: string; stoppedByUser: boolean; canRetry: boolean; onRetry: () => void }) {
+function FailedAnswer({ code, reason, stoppedByUser, canRetry, onRetry }: { code: string | null; reason?: string | null; stoppedByUser: boolean; canRetry: boolean; onRetry: () => void }) {
   const i18n = useI18n();
   const { t, has } = i18n;
   const isAdmin = useUser().role === 'admin';

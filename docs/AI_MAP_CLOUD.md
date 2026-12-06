@@ -887,24 +887,24 @@
 - GET /api/self-improvement/status :106 (self_improvement_status) [admin_guard]
 ### agents/core/routers/sessions.py (19) <- ui:cockpit.tsx
 - POST /api/chat/cloud-history/preview :52 (preview_cloud_history)
-- GET /sessions :318 (get_sessions) [user_guard]
-- POST /sessions/continue :741 (continue_session) [admin_guard]
-- POST /sessions/import :225 (import_session) [admin_guard]
-- GET /sessions/page :276 (get_sessions_page) [admin_guard]
+- GET /sessions :335 (get_sessions) [user_guard]
+- POST /sessions/continue :758 (continue_session) [admin_guard]
+- POST /sessions/import :242 (import_session) [admin_guard]
+- GET /sessions/page :293 (get_sessions_page) [admin_guard]
 - POST /sessions/resolve :64 (resolve_session) [admin_guard]
-- POST /sessions/resume :669 (resume_session) [user_guard]
-- POST /sessions/search :159 (search_session_messages) [admin_guard]
-- GET /sessions/todo :616 (get_recent_plans) [user_guard]
-- DELETE /sessions/{session_id} :513 (delete_session) [admin_guard]
-- POST /sessions/{session_id}/archive :436 (archive_session) [user_guard]
-- GET /sessions/{session_id}/context :651 (get_session_context) [admin_guard]
-- POST /sessions/{session_id}/pin :448 (pin_session) [user_guard]
-- PATCH /sessions/{session_id}/title :465 (rename_session) [user_guard]
-- GET /sessions/{session_id}/todo :636 (get_session_plan) [user_guard]
-- GET /sessions/{session_id}/trajectories :581 (get_session_trajectories) [admin_guard]
-- GET /sessions/{session_id}/transcript :553 (get_session_transcript) [admin_guard]
-- POST /sessions/{session_id}/unarchive :442 (unarchive_session) [user_guard]
-- POST /sessions/{session_id}/unpin :454 (unpin_session) [user_guard]
+- POST /sessions/resume :686 (resume_session) [user_guard]
+- POST /sessions/search :174 (search_session_messages) [admin_guard]
+- GET /sessions/todo :633 (get_recent_plans) [user_guard]
+- DELETE /sessions/{session_id} :530 (delete_session) [admin_guard]
+- POST /sessions/{session_id}/archive :453 (archive_session) [user_guard]
+- GET /sessions/{session_id}/context :668 (get_session_context) [admin_guard]
+- POST /sessions/{session_id}/pin :465 (pin_session) [user_guard]
+- PATCH /sessions/{session_id}/title :482 (rename_session) [user_guard]
+- GET /sessions/{session_id}/todo :653 (get_session_plan) [user_guard]
+- GET /sessions/{session_id}/trajectories :598 (get_session_trajectories) [admin_guard]
+- GET /sessions/{session_id}/transcript :570 (get_session_transcript) [admin_guard]
+- POST /sessions/{session_id}/unarchive :459 (unarchive_session) [user_guard]
+- POST /sessions/{session_id}/unpin :471 (unpin_session) [user_guard]
 ### agents/core/routers/skill_curator.py (8)
 - GET /api/curator/backups :180 (backups) [admin_guard]
 - GET /api/curator/ledger :173 (ledger) [admin_guard]
@@ -1092,15 +1092,15 @@
 - GET /api/workspace/session :108 (session_state)
 - POST /api/workspace/setup :135 (setup)
 ### agents/core/routers/workspace_chat.py (9) <- ui:account.ts,admin.ts,chat.ts
-- POST /api/workspace/admin/model/test :885 (test_model)
-- GET /api/workspace/conversations :270 (list_conversations)
-- POST /api/workspace/conversations :293 (create_conversation)
-- DELETE /api/workspace/conversations/{conversation_id} :376 (delete_conversation)
-- GET /api/workspace/conversations/{conversation_id} :336 (get_conversation)
-- PATCH /api/workspace/conversations/{conversation_id} :357 (rename_conversation)
-- POST /api/workspace/conversations/{conversation_id}/messages :763 (post_message)
-- POST /api/workspace/messages/{message_id}/feedback :829 (message_feedback)
-- GET /api/workspace/model :863 (model_posture)
+- POST /api/workspace/admin/model/test :897 (test_model)
+- GET /api/workspace/conversations :271 (list_conversations)
+- POST /api/workspace/conversations :294 (create_conversation)
+- DELETE /api/workspace/conversations/{conversation_id} :377 (delete_conversation)
+- GET /api/workspace/conversations/{conversation_id} :337 (get_conversation)
+- PATCH /api/workspace/conversations/{conversation_id} :358 (rename_conversation)
+- POST /api/workspace/conversations/{conversation_id}/messages :775 (post_message)
+- POST /api/workspace/messages/{message_id}/feedback :841 (message_feedback)
+- GET /api/workspace/model :875 (model_posture)
 ### agents/core/routers/workspace_documents.py (6) <- ui:documents.ts
 - GET /api/workspace/documents :53 (list_documents)
 - POST /api/workspace/documents :62 (upload_document)
@@ -1187,7 +1187,7 @@
 - registry.py (71L) by:4 sym:MonitorRegistry:11 tst:test_h33_ambient_adapters+4 — Versioned owner-managed registry for declarat
 - runtime.py (233L) by:5 sym:AmbientRuntime:27,build_ambient_runtime:91 tst:test_h33_ambient_engine+2 — Default-off composition root for the H33 ambi
 - store.py (798L) by:6 sym:AmbientStoreError:24,AmbientStore:41 caps:_MAX_BYTES=67108864,_MAX_ROWS=100000 tst:test_h33_ambient_adapters+4 — Fail-closed SQLite state for H33 monitors, de
-### Domain: autonomy [agents/core/autonomy/*] (79 modules, 37,708 LOC)
+### Domain: autonomy [agents/core/autonomy/*] (79 modules, 37,717 LOC)
 - __init__.py (108L) by:21 tst:test_action_audit_sink+79 — autonomy — Proactive Cortex (ORIZONT 6).
 - action_approvals.py (426L) sym:ActionApprovalQueue:52 tst:test_action_approvals_persist+26 — action_approvals.py — H10.18 Action-Level App
 - advisory_judgements.py (340L) by:3 sym:JudgementCapacity:39,AdvisoryJudgements:65 tst:test_h277_task_judge+1 — Bounded, optional advisory work shared by act
@@ -1237,7 +1237,7 @@
 - mediation.py (802L) by:14 sym:canonical_json:132,canonical_digest:151 caps:MAX_CANONICAL_BYTES=65536,_MAX_JSON_KEY_CHARS=128 tst:test_h011_checkpoint_owner_pipeline+45 — Bounded, tamper-evident primitives for persis
 - mediation_head_store.py (215L) by:4 sym:FileMediationHeadStore:72,make_task_mediation_anchor:169 tst:test_h262_retention_approval+3 — Durable latest-head store behind ``MonotonicH
 - missions.py (429L) by:3 sym:MissionStatus:49,StepStatus:58 caps:DEFAULT_MAX_SECONDS=3600 tst:test_dra15_mission_refusal_causes+4 — missions.py — Mission Workspaces (roadmap 0.3
-- mode.py (517L) by:17 sym:ModeNotSaved:77,ModeManaged:81 tst:test_g18_worktrees_delegation+8 — The approval dial: ``autonomy.mode`` (auto |
+- mode.py (526L) by:17 sym:ModeNotSaved:77,ModeManaged:81 tst:test_g18_worktrees_delegation+8 — The approval dial: ``autonomy.mode`` (auto |
 - nl_schedule.py (248L) by:2 sym:parse_schedule:196 tst:test_h10_27_nl_schedule+2 — nl_schedule.py — H10.27 Natural-language sche
 - observer.py (361L) by:3 sym:Severity:42,Signal:49 tst:test_autonomy_endpoints+7 — observer.py — Proactive OS Observer (ORIZONT
 - owner_once.py (57L) by:5 sym:OwnerOnceOwner:17,OwnerOnceOffer:29 tst:test_h084_restart_worker_admission+5 — Process-local capabilities for one authentica
@@ -1346,7 +1346,7 @@
 - checkpoint_payloads.py (795L) [posix_only] by:3 sym:PayloadRefusal:48,CheckpointPayloadStore:325 caps:MAX_INVENTORY_READ_BYTES=536870912,MAX_METADATA_BYTES=65536 tst:test_h011_checkpoint_maintenance_executor+4 — Bounded, owner-private H011 payloads beside t
 - checkpoint_selection.py (245L) by:2 sym:CheckpointSelection:39 tst:test_h011_checkpoint_selection — Owner-only, read-only H011 checkpoint selecti
 - checkpoint_session_diff.py (218L) by:1 sym:session_diff:126 caps:_MAX_DIFF_BYTES=65536 tst:test_h084_checkpoint_session_diff+1 — Read-only comparison of a retained terminal s
-- checkpoint_windows_fs.py (551L) by:7 sym:WindowsFsRefusal:24,WinFileId:33 tst:test_browser_windows_journal+1 — Isolated, read-only native Windows H011 files
+- checkpoint_windows_fs.py (551L) by:8 sym:WindowsFsRefusal:24,WinFileId:33 tst:test_browser_windows_journal+1 — Isolated, read-only native Windows H011 files
 - checkpoint_windows_write.py (856L) by:10 sym:stored_file_ids:29,stat_file_ids:37 tst:test_h011_checkpoint_maintenance_executor+4 — Handle-relative Windows NTFS primitives for H
 - file_checkpoint_history.py (1675L) [posix_only] by:10 sym:CheckpointRefusal:65,CapturedPreimage:74 caps:MAX_CAPTURE_BYTES=16777216,MAX_SCAN_SECONDS=10 tst:test_file_mutation_receipt_execution+28 — Private checkpoint index over owned payloads
 ### Domain: cli (26 modules, 15,806 LOC)
@@ -1406,8 +1406,8 @@
 - personality_presets.py (297L) by:2 sym:Preset:74,presets_dir:82 caps:MAX_PRESET_CHARS=4000,_MAX_KEY_CHARS=128 tst:test_personality_presets — H592 — named personality presets and a per-co
 - store.py (49L) by:1 sym:KeyedStore:16 — store.py — durable cognition state base (H21.
 - turn_context.py (52L) by:2 sym:TurnContext:21 — turn_context.py — per-request transient cogni
-### Domain: core (244 modules, 99,393 LOC)
-- __init__.py (10L) by:205 tst:test_a2a_outbound+563
+### Domain: core (244 modules, 99,527 LOC)
+- __init__.py (10L) by:205 tst:test_a2a_outbound+564
 - a2a.py (673L) by:4 sym:A2ARefused:84,context_of:94 env:NERVA_A2A_ENABLED caps:DEFAULT_OUTBOUND_TIMEOUT=60,MAX_OUTBOUND_TIMEOUT=90 tst:test_a2a_hf16_2+7 — a2a.py — H16.2 Agent-to-Agent (A2A) endpoint
 - a2a_outbound.py (518L) by:1 sym:A2AOutbound:134,outbound_enabled:478 caps:MAX_TEXT_CHARS=20000 tst:test_a2a_outbound+1 — a2a_outbound.py — G14 / H562: call the owner'
 - action_origin.py (62L) by:66 sym:origin_for_channel:36,bind_action_origin:44 tst:test_a2a_outbound+67 — Per-turn provenance for kernel-mediated actio
@@ -1461,7 +1461,7 @@
 - delegate_tool.py (727L) by:1 sym:child_timeout_seconds:174,loop_timeout_seconds:182 tst:test_g18_worktrees_delegation+3 — delegate_tool.py — H400: the model hands work
 - design_manifest.py (77L) by:1 sym:extract_tokens:29,extract_components:52 tst:test_design_manifest — design_manifest.py — 0.53 Design System Manif
 - detached_kernel.py (353L) by:1 sym:DetachedDockerBackend:151 tst:test_detached_kernel+1 — Resident Docker worker over bounded, run-to-c
-- diagnostic_commands.py (127L) by:1 sym:debug_command:106 caps:MAX_REPORT_BYTES=524288 tst:test_h084_debug_command — Owner-only local diagnostic report for the H0
+- diagnostic_commands.py (261L) by:1 sym:debug_command:240 caps:MAX_REPORT_BYTES=524288 tst:test_h084_debug_command — Owner-only local diagnostic report for the H0
 - diff_commands.py (280L) by:1 sym:diff_command:262 env:NERVA_TERMINAL_CHECKPOINTS — Owner-only, local working-tree diff for the H
 - diff_paths.py (41L) by:2 sym:validate_paths:13 caps:_MAX_PATH_BYTES=256,_MAX_TOTAL_BYTES=1024 tst:test_h084_diff_path_selection — Bounded, literal project-relative path select
 - digest.py (186L) by:1 sym:idea_reality_score:54,parse_feed:66 opt:defusedxml tst:test_defusedxml_optional+1 — digest.py — H12.23 Composable multi-source di
@@ -1595,7 +1595,7 @@
 - session_transcript.py (150L) by:4 sym:read_transcript:39,resolve_history_reference:130 caps:MAX_TRANSCRIPT_BYTES=2097152 tst:test_finish_line_memory_source+1 — Owner-only projection of the exact session's
 - session_transition.py (48L) by:2 sym:SessionTransition:14,open_session_transition:32 tst:test_session_transition — Turn-scoped proof of a successfully completed
 - settings_audit.py (86L) by:2 sym:audited_values:34,change_preview:57 tst:test_h257_config_cli_guards — The audit row of a settings write, one wordin
-- settings_db.py (2381L) by:80 sym:defer_model_epoch_invalidation:31,SettingsUnreadable:694 tst:test_action_auth_matrix+198 — settings_db.py — SQLite-backed settings store
+- settings_db.py (2381L) by:80 sym:defer_model_epoch_invalidation:31,SettingsUnreadable:694 tst:test_action_auth_matrix+199 — settings_db.py — SQLite-backed settings store
 - settings_interpolation.py (390L) by:3 sym:has_refs:141,without_refs:146 tst:test_h255_settings_env_interpolation+1 — H255 — ``${NAME}`` and ``${env:NAME}`` inside
 - settings_ladder.py (393L) by:3 sym:Step:68,ensure_schema:94 tst:test_h258_settings_ladder — H258 — the settings store's schema version an
 - settings_lock.py (160L) by:3 sym:SettingsLockBusy:45,lock_path:49 tst:test_h257_config_cli_guards — The settings-write lock, across processes (re
@@ -1971,7 +1971,7 @@
 - registry.py (220L) by:3 sym:strict_json:20,registry_fingerprint:32 tst:test_h517_local_provider+3 — Data-only local image protocols. Reading conf
 - xai_image.py (187L) by:2 sym:model_capabilities:36,normalize_request:41 tst:test_xai_image — Fixed xAI Imagine image request and result co
 ### Domain: memory [agents/core/memory/*] (40 modules, 12,932 LOC)
-- __init__.py (4L) by:18 tst:test_atomic_json_writes+62
+- __init__.py (4L) by:19 tst:test_atomic_json_writes+62
 - _episode_operations.py (1267L) by:2 sym:EpisodeAuditEvent:66,EpisodeMutation:264 caps:_MAX_AUDIT_REASON_CHARS=1024 — Deterministic manual operations for the bound
 - _episode_retrieval.py (61L) by:1 sym:retrieve_episodes:14 — Current-revision selection for the bounded Ep
 - _episode_values.py (868L) by:3 sym:EpisodeReference:50,EpisodeAssertion:185 caps:_MAX_ASSERTION_TEXT_CHARS=4096 — Immutable typed values for the bounded Nerva
@@ -1992,7 +1992,7 @@
 - incremental.py (99L) sym:extract_triples:45,IncrementalKGUpdater:71 tst:test_h12_6_incremental_kg+5 — incremental.py — H12.6 Incremental KG updates
 - living_recall.py (154L) by:1 sym:rerank_with_living_memory:94 tst:test_living_memory_recall_eval — Post-fusion LivingMemory recall helpers.
 - manager.py (809L) by:8 sym:RewindRefused:31,untrusted_embeddings:41 env:MEMORY_EMBED_TURNS,VECTOR_DIMENSION tst:test_admin_knobs_wiring+39 — memory/manager.py — Memory manager integratin
-- persistence.py (366L) by:12 sym:memory_dir:28,RewindPersistenceError:62 tst:test_atomic_json_writes+51 — persistence.py — Memory persistence: saves/lo
+- persistence.py (366L) by:13 sym:memory_dir:28,RewindPersistenceError:62 tst:test_atomic_json_writes+51 — persistence.py — Memory persistence: saves/lo
 - precompress.py (281L) by:4 sym:CheckpointAborted:55,provider_name:59 tst:test_h218_archived_chats+2 — H427 — a fail-closed checkpoint before compac
 - private_db.py (68L) by:4 sym:ensure_private:24 tst:test_h381_egress_ledger_persistence — private_db.py — owner-only SQLite files for t
 - profile_extractor.py (72L) by:1 sym:legacy_status:12,ProfileFact:24 tst:test_memory_store+1 — Profile extractor — derives user facts/prefer
@@ -2072,7 +2072,7 @@
 - __init__.py (4L) by:39 tst:test_action_approvals_persist+6 — Shared persistence helpers.
 - json_store.py (92L) by:6 sym:atomic_write_json:27,JsonStore:60 tst:test_h277_approval_judge+1 — json_store.py — shared base for JSON-file-bac
 - migrations.py (85L) by:4 sym:schema_version:35,apply_migrations:40 tst:test_db_migrations+3 — migrations.py — forward-only SQLite schema mi
-- private_file.py (212L) by:24 sym:private_staging_path:124,harden_private_file:134 tst:test_h079_activation_hints+1 — Empty private scratch files for atomic writes
+- private_file.py (212L) by:25 sym:private_staging_path:124,harden_private_file:134 tst:test_h079_activation_hints+1 — Empty private scratch files for atomic writes
 ### Domain: plugins [agents/core/plugins/*] (25 modules, 5,277 LOC)
 - __init__.py (20L) by:3 tst:test_action_auth_matrix+16 — Built-in plugins for Jarvis.
 - analytics.py (177L) sym:AnalyticsPlugin:28 tst:test_analytics+2 — analytics.py — first-party local analytics pl
@@ -2099,7 +2099,7 @@
 - weather.py (48L) sym:WeatherPlugin:9 tst:test_plugin_honesty+1
 - web_providers.py (725L) by:5 sym:PolicyBlock:98,ProviderFailure:104 env:SEARXNG_URL,TAVILY_API_KEY tst:test_h310_web_parity+5 — web_providers.py — the search backends behind
 - websearch.py (717L) by:3 sym:PageRead:127,SearchOutcome:158 caps:MAX_RESULT_URL_CHARS=2048 tst:test_first_run_command_center+10 — websearch.py — Web search plugin for Vision (
-### Domain: routers [agents/core/routers/*] (119 modules, 36,416 LOC)
+### Domain: routers [agents/core/routers/*] (119 modules, 36,445 LOC)
 - __init__.py (7L) by:7 tst:test_action_auth_matrix+274 — Per-domain FastAPI routers extracted from the
 - _component.py (81L) by:19 sym:ResolvedComponent:44,component_unavailable:52 tst:test_comfyui_history_outcome+17 — Shared `orch.<component>` → 503 guard for the
 - _deps.py (57L) by:105 sym:user_guard:26,admin_guard:30 tst:test_agent_opinions+79 — Lazy auth-guard dependencies for extracted ro
@@ -2191,7 +2191,7 @@
 - security_hud.py (99L) by:1 sym:get_security:31,security_status:45 — Security HUD reads (bare /security + /securit
 - security_skills.py (77L) by:1 sym:MapBody:26,PlaybookBody:31 — Security Skills pack (0.42) — curated defensi
 - self_improvement.py (165L) by:1 sym:self_improvement_status:106,self_improvement_enable:141 tst:test_g1_managed_review+1 — Self-Improvement dashboard: read-only aggrega
-- sessions.py (750L) by:1 sym:preview_cloud_history:52,ResolveSessionRequest:57 tst:test_cli_session_history+15 — Session endpoints — extracted from web.py (CL
+- sessions.py (767L) by:1 sym:preview_cloud_history:52,ResolveSessionRequest:57 tst:test_cli_session_history+15 — Session endpoints — extracted from web.py (CL
 - skill_curator.py (229L) by:1 sym:CuratorArgs:36,PreviewBody:75 tst:test_h027_curator_route — Owner-only, review-bound HTTP surface for the
 - skill_setup.py (150L) by:2 sym:same_origin_write:50,skill_setup:93 — G20 skills distribution, H342: the values a s
 - skill_taps.py (237L) by:1 sym:taps_list:51,TapAddBody:60 tst:test_g20_skills_distribution — G20 skills distribution, H025/H335: skill tap
@@ -2213,7 +2213,7 @@
 - workspace_admin.py (778L) by:1 sym:admin_user_json:81,list_users:202 tst:test_workspace_audit_key_guard+5 — Nerva Workspace — admin console API: users, d
 - workspace_approvals.py (159L) by:1 sym:list_approvals:64,eligible_deciders:71 tst:test_workspace_documents_publish+1 — Nerva Workspace — approvals and the admin SMT
 - workspace_auth.py (585L) by:1 sym:departments_json:58,session_state:108 tst:test_workspace_assistant_helpers+18 — Nerva Workspace — sign-in, first-run setup, i
-- workspace_chat.py (911L) by:1 sym:openable_documents:145,openable_reports:158 caps:MAX_MESSAGE_BODY_BYTES=131072 tst:test_workspace_assistant_api+7 — Nerva Workspace — the assistant API (spec §7
+- workspace_chat.py (923L) by:1 sym:openable_documents:145,openable_reports:158 caps:MAX_MESSAGE_BODY_BYTES=131072 tst:test_workspace_assistant_api+7 — Nerva Workspace — the assistant API (spec §7
 - workspace_documents.py (110L) by:1 sym:content_disposition:45,list_documents:53 tst:test_workspace_documents_api+4 — Nerva Workspace — the company knowledge base
 - workspace_reports.py (135L) by:1 sym:list_reports:46,create_report:52 tst:test_workspace_report_conversations — Nerva Workspace — reports, report runs, expor
 - workspace_ui.py (232L) by:1 sym:bootstrap_script:87,bootstrap_hash:97 tst:test_workspace_integration — The Nerva Workspace web app shell: ``/workspa
@@ -2382,7 +2382,7 @@
 - storage.py (97L) by:1 sym:WorkflowStore:18 tst:test_workflow_builder+1 — WorkflowStore — persist user-defined Pipeline
 - structured.py (89L) by:2 sym:extract_json:39,build_model:56 tst:test_h10_10_structured_outputs — structured.py — H10.10 Structured Agent Outpu
 - transforms.py (127L) by:1 sym:apply_transform:118 tst:test_h10_3_transform_nodes+1 — transforms.py — H10.3 Workflow Transform Node
-### Domain: workspace [agents/core/workspace/*] (24 modules, 13,015 LOC)
+### Domain: workspace [agents/core/workspace/*] (24 modules, 13,021 LOC)
 - __init__.py (13L) by:28 tst:test_h070_telegram_documents+68 — Nerva Workspace — the B2B pilot web applicati
 - __main__.py (5L) — ``nerva-run -m agents.core.workspace`` (``pyt
 - approvals.py (653L) by:4 sym:Hooks:124,register_hooks:134 tst:test_workspace_approvals_engine+5 — The approvals engine of Nerva Workspace: four
@@ -2391,7 +2391,7 @@
 - auth.py (522L) by:8 sym:token_hash:66,base_url:75 tst:test_workspace_audit_key_guard+11 — Sessions, CSRF, throttling and invites of Ner
 - cli.py (375L) by:1 sym:normalized_base_url:87,build_parser:167 tst:test_workspace_audit_key_guard+2 — Operator recovery commands: ``nerva-run -m ag
 - config.py (282L) by:13 sym:enabled:69,workspace_dir:74 tst:test_h496_identity_credentials+10 — Runtime configuration of Nerva Workspace (spe
-- db.py (627L) by:17 sym:now:280,schema_version:285 tst:test_workspace_approvals_engine+37 — The workspace database: one SQLite file holdi
+- db.py (633L) by:17 sym:now:286,schema_version:291 tst:test_workspace_approvals_engine+37 — The workspace database: one SQLite file holdi
 - documents.py (1199L) by:5 sym:files_dir:179,file_path:186 tst:test_workspace_documents_api+11 — Company documents: upload, indexing, access r
 - effects_api.py (94L) by:4 sym:ValidatedRequest:29,EffectSpec:38 tst:test_workspace_approvals_api+7 — The approval effect registry (spec §5 "effect
 - errors.py (109L) by:18 sym:WorkspaceError:26,error_response:37 tst:test_workspace_approvals_engine+19 — The one error type of Nerva Workspace and its
@@ -2408,7 +2408,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (433 files, 95,528 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (433 files, 95,529 LOC)
 - frontend/src/LiveSourceChip.tsx (42L)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
@@ -2734,7 +2734,7 @@
 - frontend/src/workspace/api/reports.ts (46L) apis:/api/workspace/report-runs/{},/api/workspace/reports,/api/workspace/reports/{}+3
 - frontend/src/workspace/api/shape.ts (28L)
 - frontend/src/workspace/api/sse.ts (135L)
-- frontend/src/workspace/api/types.ts (601L)
+- frontend/src/workspace/api/types.ts (602L)
 - frontend/src/workspace/app/drafts.ts (101L)
 - frontend/src/workspace/app/errors.ts (93L)
 - frontend/src/workspace/app/hooks.ts (90L)

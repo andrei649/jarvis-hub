@@ -957,3 +957,69 @@ async def test_transfer_archive_origin_project_resolution_and_preopen_search(hos
     finally:
         dest_cp.close()
 
+
+def test_session_search_scans_beyond_two_hundred_unopened_seeds_without_duplicates(host, monkeypatch):
+    import uuid
+
+    from agents.core.session_import import import_turns
+
+    orch, root = host
+    cp = orch.checkpoints
+    http = client(monkeypatch, orch)
+    owner = {"X-Admin-Token": "owner-secret"}
+
+    oldest = import_turns(
+        cp,
+        source="claude",
+        external_id="ext-oldest-0",
+        turns=[
+            {"role": "user", "content": "Where is buriedneedle7749?", "timestamp": "2026-01-01T00:00:00+00:00"},
+            {"role": "assistant", "content": "Found buriedneedle7749.", "timestamp": "2026-01-01T00:00:05+00:00"},
+        ],
+        request_id=str(uuid.uuid4()),
+    )
+    for i in range(1, 206):
+        import_turns(
+            cp,
+            source="claude",
+            external_id=f"ext-filler-{i}",
+            turns=[
+                {
+                    "role": "user",
+                    "content": f"Filler conversation {i}",
+                    "timestamp": f"2026-06-{(i % 28) + 1:02d}T12:{i % 60:02d}:00+00:00",
+                }
+            ],
+            request_id=str(uuid.uuid4()),
+        )
+
+    continued_parent = import_turns(
+        cp,
+        source="claude",
+        external_id="ext-continued-parent",
+        turns=[{"role": "user", "content": "Uniquedupneedle9912 check", "timestamp": "2026-07-01T00:00:00+00:00"}],
+        request_id=str(uuid.uuid4()),
+    )
+    child_resp = http.post(
+        "/sessions/continue",
+        headers=owner,
+        json={"source_session_id": continued_parent["session_id"], "request_id": str(uuid.uuid4())},
+    )
+    assert child_resp.status_code == 201
+    child = child_resp.json()
+
+    assert list(root.glob("*.json")) == []
+    deep_res = http.post("/sessions/search", headers=owner, json={"query": "buriedneedle7749", "limit": 5})
+    assert deep_res.status_code == 200
+    deep_body = deep_res.json()
+    assert [h["session_id"] for h in deep_body["hits"]] == [oldest["session_id"], oldest["session_id"]]
+    assert deep_body["truncated"] is False
+    assert deep_body["stopped_by"] is None
+
+    dup_res = http.post("/sessions/search", headers=owner, json={"query": "Uniquedupneedle9912", "limit": 10})
+    assert dup_res.status_code == 200
+    dup_hits = [(h["session_id"], h["turn"]) for h in dup_res.json()["hits"]]
+    assert dup_hits == [(child["session_id"], 0), (continued_parent["session_id"], 0)]
+    assert len(dup_hits) == len(set(dup_hits))
+
+

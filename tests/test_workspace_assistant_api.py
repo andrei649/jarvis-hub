@@ -649,3 +649,22 @@ def test_a_conversation_deleted_just_before_the_question_is_stored_is_not_found(
     assert (caught.value.code, caught.value.status) == ("not_found", 404)
     assert cast.conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
     assert not live_answers() and audit_actions(cast.conn, "chat.asked") == []
+
+
+def test_failed_chat_turns_persist_and_reload_specific_model_error_reason(cast):
+    conversation_id = _conversation(cast)
+    cast.ws.use_engine(FakeEngine(reply=THINKING_EXHAUSTED_REPLY))
+    resp = ask(cast.client, cast.csrf, conversation_id, "Rezumat raport?")
+    body = resp.json()
+    assert (resp.status_code, body["error"], body["reason"]) == (
+        503, "model_unavailable", "thinking_exhausted"
+    )
+    assert body["assistant_message"]["error_code"] == "model_unavailable"
+    assert body["assistant_message"]["error_reason"] == "thinking_exhausted"
+
+    reloaded = cast.client.get(f"/api/workspace/conversations/{conversation_id}").json()
+    saved_assistant = reloaded["messages"][-1]
+    assert saved_assistant["status"] == "error"
+    assert saved_assistant["error_code"] == "model_unavailable"
+    assert saved_assistant["error_reason"] == "thinking_exhausted"
+

@@ -119,14 +119,20 @@ class SearchSessionsResponse(BaseModel):
     stopped_by: str | None
 
 
-def _seed_search_candidates(checkpoints, terms: list[str], seen_pairs: set[tuple[str, int]], limit: int = 200) -> tuple[list[dict], bool]:
+def _seed_search_candidates(
+    checkpoints, terms: list[str], seen_pairs: set[tuple[str, int]], max_matches: int = 5000
+) -> tuple[list[dict], bool]:
     """Scan unopened imported/continued SQLite seeds for the owner-only HTTP search route."""
+    from pathlib import Path
+
+    from agents.core.memory import persistence
     from agents.core.memory.session_search import _match_turn
 
     conn = getattr(checkpoints, "_conn", None)
     lock = getattr(checkpoints, "_lock", None)
     if conn is None or lock is None:
         return [], False
+    mem_dir = Path(persistence.MEMORY_DIR)
     with lock:
         rows = conn.execute(
             "SELECT session_id, seed_json FROM ("
@@ -135,12 +141,17 @@ def _seed_search_candidates(checkpoints, terms: list[str], seen_pairs: set[tuple
             "  UNION ALL "
             "  SELECT c.session_id AS session_id, c.seed_json AS seed_json, COALESCE(s.started_at, c.created_at) AS ts "
             "  FROM session_continuations c JOIN sessions s ON s.id = c.session_id AND s.instance_id = c.instance_id"
-            ") ORDER BY ts DESC, session_id DESC LIMIT ?",
-            (limit + 1,),
+            ") ORDER BY ts DESC, session_id DESC"
         ).fetchall()
-    capped = len(rows) > limit
+    capped = False
     out: list[dict] = []
-    for sid, raw_seed in rows[:limit]:
+    seen_sids: set[str] = set()
+    for sid, raw_seed in rows:
+        if sid in seen_sids:
+            continue
+        seen_sids.add(sid)
+        if (mem_dir / f"{sid}.json").is_file():
+            continue
         try:
             seed_turns = json.loads(raw_seed)
         except (TypeError, ValueError):
@@ -151,6 +162,10 @@ def _seed_search_candidates(checkpoints, terms: list[str], seen_pairs: set[tuple
             if (sid, idx) in seen_pairs or not isinstance(turn, dict):
                 continue
             if _match_turn(turn, terms, None) is not None:
+                if len(out) >= max_matches:
+                    capped = True
+                    return out, capped
+                seen_pairs.add((sid, idx))
                 out.append({"session_id": sid, "turn": idx, "role": turn.get("role")})
     return out, capped
 
@@ -187,6 +202,8 @@ async def search_session_messages(body: SearchSessionsRequest):
         hits = []
         unavailable = False
         for candidate in combined:
+            if len(hits) > clean["limit"]:
+                break
             if candidate.get("injection_flagged"):
                 continue
             sid = candidate["session_id"]

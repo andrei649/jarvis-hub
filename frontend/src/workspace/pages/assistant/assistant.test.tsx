@@ -445,4 +445,22 @@ describe('Assistant → answer actions', () => {
     await waitFor(() => expect(mock.find('GET', '/api/workspace/approvals/eligible')).toHaveLength(1));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Trimite pe email' })).toBeNull());
   });
+
+  it('shows the persisted specific model failure reason when reloading a saved conversation', async () => {
+    const failedMessage = {
+      ...ANSWER,
+      status: 'error' as const,
+      content: '',
+      citations: [],
+      error_code: 'model_unavailable',
+      error_reason: 'thinking_exhausted',
+    };
+    boot('/workspace/assistant/7', {
+      'GET /api/workspace/conversations/7': { conversation: CONVERSATION, messages: [QUESTION, failedMessage] },
+    });
+    expect(
+      await screen.findByText('Modelul AI nu este disponibil acum. Modelul și-a consumat tot bugetul de răspuns înainte să termine.')
+    ).toBeTruthy();
+  });
 });
+

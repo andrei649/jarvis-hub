@@ -444,6 +444,7 @@ export interface ChatMessage {
   citations: Citation[];
   status: MessageStatus;
   error_code: string | null;
+  error_reason?: string | null;
   model: string | null;
   locality: Locality | null;
   latency_ms: number | null;
@@ -463,7 +464,7 @@ export interface ChatStreamEvents {
   token: { t: string };
   done: { assistant_message: ChatMessage };
   /** `reason` names the model problem for model_unavailable / model_policy_blocked. */
-  error: { error: string; message?: string; reason?: string };
+  error: { error: string; message?: string; reason?: string; assistant_message?: ChatMessage | null };
 }
 
 // ---------------------------------------------------------------- reports (S4)
