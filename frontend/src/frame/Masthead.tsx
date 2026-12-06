@@ -165,7 +165,7 @@ function LangSeg({ lang, setLang }: { lang: Lang; setLang: (lang: Lang) => void 
     <div className="n-seg n-masthead__lang" role="radiogroup" aria-label={s.language} onKeyDown={onKeyDown}>
       {LANGS.map((code, i) => (
         <button key={code} ref={(el) => { refs.current[i] = el; }} type="button" role="radio" aria-checked={code === lang}
-          aria-label={names[code]} tabIndex={code === lang ? 0 : -1} lang={code} onClick={() => choose(code)}>
+          aria-label={`${code.toUpperCase()} — ${names[code]}`} tabIndex={code === lang ? 0 : -1} lang={code} onClick={() => choose(code)}>
           {code.toUpperCase()}
         </button>
       ))}

@@ -861,3 +861,65 @@ it('opens the cited lines in their attachment and keeps the frozen quote after r
   expect(screen.queryByText('Read current attachment')).toBeNull();
   expect(screen.getByText('Rule R-2')).toBeTruthy();
 });
+
+it('discloses non-destructive rollback version target, keyboard-focusable diff region and localized aria-labels in VersionDiffView', async () => {
+  expect(stringProblems(WORKSHOP_STRINGS)).toEqual([]);
+  const { VersionDiffView } = await import('../workshop-studio/VersionDiffView');
+  vi.mocked(workshopApi.fetchWorkshopCardDiff).mockResolvedValue({
+    ok: true,
+    diff: {
+      stats: { added: 1, removed: 1, unchanged: 0 },
+      rows: [{ kind: 'changed', left_line: 1, left_text: 'Draft v1', right_line: 1, right_text: 'Draft v2' }],
+    },
+  } as any);
+  const card = {
+    id: 'card-v',
+    kind: 'markdown',
+    title: 'Spec',
+    pinned: false,
+    col_span: 1,
+    versions: [
+      { version: 1, content: 'Draft v1', author: 'owner', summary: 'v1', created_at: 1 },
+      { version: 2, content: 'Draft v2', author: 'jarvis', summary: 'v2', created_at: 2 },
+    ],
+    comments: [],
+  };
+  const onRollback = vi.fn();
+  const view = render(
+    <VersionDiffView
+      boardId="board-1"
+      card={card as any}
+      lang="en"
+      onRollback={onRollback}
+      onAddComment={async () => true}
+      onToggleResolveComment={vi.fn()}
+      onRefineWithComments={vi.fn()}
+      busy={false}
+    />,
+  );
+  const diffEn = await screen.findByRole('region', { name: 'Side by side version diff' });
+  expect(diffEn.tabIndex).toBe(0);
+  expect(screen.getByRole('button', { name: 'Restore v1 as latest' }).hasAttribute('disabled')).toBe(false);
+  expect(screen.getByText('Restoring v1 creates v3')).toBeTruthy();
+  expect(screen.getByLabelText('Comment anchor')).toBeTruthy();
+  expect(screen.getByLabelText('Comment text')).toBeTruthy();
+
+  view.rerender(
+    <VersionDiffView
+      boardId="board-1"
+      card={card as any}
+      lang="ro"
+      onRollback={onRollback}
+      onAddComment={async () => true}
+      onToggleResolveComment={vi.fn()}
+      onRefineWithComments={vi.fn()}
+      busy={true}
+    />,
+  );
+  const diffRo = await screen.findByRole('region', { name: 'Diferențe alăturate între versiuni' });
+  expect(diffRo.tabIndex).toBe(0);
+  expect(screen.getByRole('button', { name: 'Restaurează v1 ca actuală' }).hasAttribute('disabled')).toBe(true);
+  expect(screen.getByText('Restaurarea v1 creează v3')).toBeTruthy();
+  expect(screen.getByLabelText('Ancora comentariului')).toBeTruthy();
+  expect(screen.getByLabelText('Textul comentariului')).toBeTruthy();
+});

@@ -525,6 +525,21 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 - depinde: F40
 - nota: finalizează cablarea HTTP/HUD pentru capabilitățile `WP-18` și elimină stub-urile HTTP 503 din `agents/core/kanban/dashboard_api.py`: propagă `account_id` și `return_to` (`client_id`, `session_id`) prin `POST /api/integrations/writeback` și `WritebackDigestPanel`, expune `require_tool_consent`, `max_chat_spend_usd`, `tool_costs` și rutele `POST/DELETE /api/admin/mcp/{name}/consent` cu butoane `Allow once` / `Allow session` / `Revoke` în `McpPanel`, și implementează adaptoarele Nerva izolate pe `require_scoped_path` + `archive_safe` pentru export/import de board Kanban (`POST /api/kanban/boards/{slug}/export`, `POST /api/kanban/boards/import` cu parcarea taskurilor `running` în `blocked`), invalidarea atomică a descendenților la redeschiderea unui părinte finalizat, previzualizarea read-only `POST /api/kanban/dispatch?dry_run=true` și rutele `/api/kanban/config`, `/api/kanban/orchestration` și `/api/kanban/model-options`.
 
+## F42 · Visual Workshop: parser Mermaid extins, diff/rollback accesibil și aliniere Ledger/a11y în HUD v2
+- item: 9
+- stare: gata
+- ramura: feat/f42-workshop-mermaid-diff-and-hud-a11y
+- cai: frontend/src/workshop-studio/SvgDiagramRenderer.tsx, frontend/src/workshop-studio/VersionDiffView.tsx, frontend/src/workshop-studio/strings.ts, frontend/src/pages/WorkshopPage.css, frontend/src/frame/kit/index.ts, frontend/src/pages/WorkOverview.tsx, frontend/src/pages/TrustOverview.tsx, frontend/src/pages/pages.css, frontend/src/home/Home.tsx, frontend/src/home/home.css, frontend/src/panels/jobs.tsx, frontend/src/frame/Masthead.tsx, frontend/src/desktop.tsx, frontend/src/test/svg-diagram-renderer.test.tsx, frontend/src/test/workshop-studio.test.tsx, frontend/src/test/desktop.test.tsx, frontend/src/frame/Masthead.test.tsx, frontend/src/frame/ledger-app.test.tsx, frontend/src/test/language-menu.test.tsx, agents/web/v2, agents/web/workspace, docs/design/HUD_V2_REMAINING.md, docs/WORKSHOP_ROADMAP.md, docs/FINISH_LINE_STATUS.md, mobile/PARITY.md, docs/finish/QUEUE.md, docs/ai_graph.json, project-status.json
+- dovada: `npm --prefix frontend run typecheck`
+- dovada: `npm --prefix frontend run typecheck:e2e`
+- dovada: `python3 -m pytest tests/test_hud_v2_parity.py tests/test_design_manifest.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `in-sync` și `SAST (bandit — blocking gate)` pe PR #1522
+- rollback: revert la #1522
+- depinde: F41
+- nota: extinde `SvgDiagramRenderer` pentru muchii Mermaid înlănțuite (`A --> B -.->|retry| C ==> D`), etichete între ghilimele cu paranteze, containere `subgraph … end`, săgeți punctate/îngroșate, romburi `<polygon>` și culori sanitizate `style`/`classDef`/`:::<class>` cu `aria-label` localizat; afișează ținta nedistructivă de rollback în `VersionDiffView` (`Restoring v1 creates v3` / `Restaurarea v1 creează v3`), adaugă `tabIndex={0}` și etichete ARIA românești pe regiunea diff și pe câmpurile comentariilor și elimină literalii hex de rezervă din `WorkshopPage.css`; re-exportă `useCutTitles`, `CUT_TITLE_ATTRIBUTE`, `useHeadRow` și `HEAD_ROW_PROPERTY` din `frame/kit`, aliniază capetele registrelor din `WorkOverview` prin `useHeadRow` și coloana termenilor `.n-stopsheet` din `TrustOverview` la `--n-term-max`, aliniază `.n-home__more` la `--n-register-pad` și localizează bannerul `Galaxia Nerva` în `Home`, adaugă roluri `region`/`group` pe containerele etichetate din `JobsPanel`, aliniază etichetele radio `EN | RO` din `Masthead` și mânerul de mutare din `desktop.tsx` la WCAG 2.5.3 (label-in-name), elimină prefixul gol `": "` pentru compozitoare nedenumite și localizează titlul notificării native de decizie.
+
 ## Verificat și lăsat în afara cozii
 
 - `agents/core/routers/webhooks.py` și `frontend/src/panels/webhooks.tsx` sunt declanșatoarele

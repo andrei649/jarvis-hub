@@ -109,7 +109,7 @@
 .n-pay__acts:empty { display: none; }
 .n-pay__note { color: var(--n-text-3); }
 
-.n-stopsheet { margin-top: var(--n-s-4); padding: var(--n-s-4) var(--n-s-5) var(--n-s-5); border: var(--n-hair) solid var(--n-rule-field); background: var(--n-sheet); }
+.n-stopsheet { --consequence-term-max: var(--n-term-max, 0px); margin-top: var(--n-s-4); padding: var(--n-s-4) var(--n-s-5) var(--n-s-5); border: var(--n-hair) solid var(--n-rule-field); background: var(--n-sheet); }
 .n-stopsheet__head {
   display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--n-s-3);
   margin: 0;

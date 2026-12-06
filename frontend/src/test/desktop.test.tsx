@@ -94,13 +94,13 @@ it('words the floating window\'s controls in Romanian, and they still send only 
     fireEvent.click(screen.getByRole('button', { name }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('desktop_action', { action }));
   }
-  const move = screen.getByRole('button', { name: 'Mută conversația plutitoare' });
+  const move = screen.getByRole('button', { name: 'NERVA · CONVERSAȚIE — Mută conversația plutitoare' });
   expect(move.textContent).toBe('NERVA · CONVERSAȚIE');
   fireEvent.mouseDown(move, { button: 0 });
   fireEvent.mouseDown(screen.getByRole('button', { name: 'Redimensionează conversația plutitoare' }), { button: 0 });
   await waitFor(() => expect(actions()).toEqual([{ action: 'hide' }, { action: 'reset' }, { action: 'handoff' }, { action: 'drag' }, { action: 'resize' }]));
   // no English word is left among them
-  for (const name of ['Open in app', 'Reset layout', 'Hide chat', 'Move floating chat', 'Resize floating chat']) {
+  for (const name of ['Open in app', 'Reset layout', 'Hide chat', 'NERVA · CHAT — Move floating chat', 'Resize floating chat']) {
     expect(screen.queryByRole('button', { name })).toBeNull();
   }
   expect(document.querySelector('.desktop-controls')?.textContent).not.toMatch(/NERVA · CHAT|Open in app|Reset layout|Hide chat/);
@@ -131,6 +131,37 @@ it('says what the compositor keeps to itself in Romanian', async () => {
     .toBe('Wayland: poziția și afișarea deasupra celorlalte ferestre sunt controlate de compozitorul tău.');
 });
 
+it('omits a leading colon when the compositor is unnamed and localizes native decision notification titles', async () => {
+  invoke.mockResolvedValue({ positioning: false, alwaysOnTop: false, compositor: '' });
+  const view = render(inLang('ro', <DesktopControls floating />));
+  const status = await screen.findByRole('status');
+  expect(status.textContent).toBe('Poziția și afișarea deasupra celorlalte ferestre sunt controlate de compozitorul tău.');
+  expect(status.textContent?.startsWith(':')).toBe(false);
+  view.unmount();
+
+  const { DECISION_POLL_MS, useDesktopDecisionNotifications } = await import('../desktop');
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    localStorage.setItem('hud.admin_token', 'test-admin-token');
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ pending: [] }) })
+      .mockResolvedValue({ ok: true, status: 200, json: async () => ({ pending: [{ id: 'dec-1', title: 'Trimite factura' }] }) });
+    vi.stubGlobal('fetch', fetchMock);
+    invoke.mockReset();
+    invoke.mockResolvedValue(true);
+    function NotifyHarness() { useDesktopDecisionNotifications(true); return null; }
+    render(inLang('ro', <NotifyHarness />));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(DECISION_POLL_MS);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('desktop_notify', {
+      kind: 'approval', id: 'dec-1', title: 'Nerva așteaptă o decizie', body: 'Trimite factura',
+    }));
+  } finally {
+    localStorage.removeItem('hud.admin_token');
+    vi.useRealTimers();
+  }
+});
+
 it('has every word in both languages, and words "Open in app" as the conversation and the docket do', () => {
   expect(stringProblems(DESKTOP_STRINGS)).toEqual([]);
   for (const lang of LANGS) {
@@ -146,7 +177,7 @@ it('words the main window\'s opener in the language the owner chooses in the mas
   render(<App />);
   const foot = () => document.querySelector('[data-frame="runfoot"]') as HTMLElement;
   expect(within(foot()).getByRole('button', { name: 'Float chat' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('radio', { name: 'Romanian' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'RO — Romanian' }));
   expect(await within(foot()).findByRole('button', { name: 'Deschide conversația plutitoare' })).toBeTruthy();
   expect(within(foot()).queryByRole('button', { name: 'Float chat' })).toBeNull();
   fireEvent.click(within(foot()).getByRole('button', { name: 'Deschide conversația plutitoare' }));

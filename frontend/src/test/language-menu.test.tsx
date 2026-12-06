@@ -62,13 +62,13 @@ describe('App language preference', () => {
     await waitFor(() => expect(document.documentElement.lang).toBe('en'));
     expect(chosen()).toBe('EN');
     expect(screen.getByRole('navigation', {name:'Areas'})).toBeTruthy();
-    fireEvent.click(radio('Romanian'));
+    fireEvent.click(radio('RO — Romanian'));
     await waitFor(() => expect(document.documentElement.lang).toBe('ro'));
     expect(document.documentElement.dir).toBe('ltr');
     expect(chosen()).toBe('RO');
     // the radio group names itself and its choices in the language on screen
     expect(langSeg()?.getAttribute('aria-label')).toBe('Limbă');
-    expect(radio('Română').getAttribute('aria-checked')).toBe('true');
+    expect(radio('RO — Română').getAttribute('aria-checked')).toBe('true');
     // the frame's own strings switched: the masthead's areas, its Find and the page title
     expect(screen.getByRole('navigation', {name:'Zone'})).toBeTruthy();
     expect(screen.queryByRole('navigation', {name:'Areas'})).toBeNull();
@@ -97,7 +97,7 @@ describe('App language preference', () => {
   it('keeps the chosen language across a reload from the local cache before the server answers', async () => {
     const api = server();
     const first = render(<App/>);
-    fireEvent.click(radio('Romanian'));
+    fireEvent.click(radio('RO — Romanian'));
     await waitFor(() => expect(api.saved.lang).toBe('ro'));
     first.unmount();
     vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));

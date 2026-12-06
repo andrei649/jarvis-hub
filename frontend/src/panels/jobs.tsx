@@ -269,7 +269,7 @@ export function JobsPanel() {
       {/* A <pre> defaults to the browser's monospace: JSON takes the theme's mono, a sentence inherits the interface face. */}
       {diagnostic && <pre style={{...(diagnosticJson ? mono : { ...noteS, fontFamily: 'inherit' }),fontSize:'var(--n-fs-meta)',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{diagnostic}</pre>}
       {incidentRows && incidentRows.length > 0 && (
-        <div aria-label="job incidents" style={{ padding: '4px 0' }}>
+        <div role="region" aria-label="job incidents" style={{ padding: '4px 0' }}>
           {incidentRows.map((inc: any) => (
             <Row key={String(inc.id)}>
               <span style={mono}>#{inc.id}</span>
@@ -282,7 +282,7 @@ export function JobsPanel() {
         </div>
       )}
       {recentRuns && (
-        <div aria-label="cross-job recent runs" style={{ padding: '4px 0' }}>
+        <div role="region" aria-label="cross-job recent runs" style={{ padding: '4px 0' }}>
           {recentRuns.length === 0 ? <Note>no cross-job runs recorded yet</Note> : recentRuns.map((run: RecordedRun) => (
             <RunHistoryRow key={run.id ?? `${run.job_id}-${run.started_at}`} run={run} showJob />
           ))}
@@ -335,7 +335,7 @@ export function JobsPanel() {
                   <button className="tool-btn" onClick={()=>kvEntries[id]?setKvEntries(m=>({...m,[id]:null})):apiGet(`/api/jobs/${encodeURIComponent(id)}/notepad/keys`,{admin:true}).then((r:any)=>setKvEntries(m=>({...m,[id]:arr(r,'entries')}))).catch(e=>setRunNote(m=>({...m,[id]:`refused · ${refusalReason(e)}`})))}>notepad keys</button>
                 </div>
                 {kvEntries[id] !== undefined && kvEntries[id] !== null && (
-                  <div aria-label={`notepad keys for ${id}`} style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 6px', border: '1px solid var(--panel-line)', borderRadius: 4 }}>
+                  <div role="group" aria-label={`notepad keys for ${id}`} style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '4px 6px', border: '1px solid var(--panel-line)', borderRadius: 4 }}>
                     {kvEntries[id]!.map((kv) => (
                       <Row key={kv.key}>
                         <span style={mono}>{kv.key}</span>
@@ -382,7 +382,7 @@ export function JobsPanel() {
           <option value="">blueprint…</option>
           {blueprints.map((b: any) => <option key={b.id} value={b.id}>{b.title} — {b.description}</option>)}
         </select>
-        <div aria-label="Automation blueprint gallery" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(140px,1fr))',gap:6,marginTop:8}}>
+        <div role="group" aria-label="Automation blueprint gallery" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(140px,1fr))',gap:6,marginTop:8}}>
           {blueprints.map((b:any)=><button key={b.id} className="tool-btn" title={b.description} aria-pressed={blueprint===b.id} onClick={()=>{setBlueprint(b.id);setTyped({});}}>{b.title}</button>)}
         </div>
         {chosen && (

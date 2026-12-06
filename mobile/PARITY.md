@@ -1,5 +1,15 @@
 # Mobile ⇄ Browser parity ledger
 
+**Visual Workshop Mermaid/diff polish & HUD v2 Ledger accessibility alignment (2026-12-06, mobile: frozen, 2026-11-25).**
+Desktop Visual Workshop (`/v2/workshop`) adds chained Mermaid edges, `subgraph` containers,
+dotted/thick arrows, `<polygon>` diamonds, sanitized `style`/`classDef` node colors,
+non-destructive rollback target disclosure (`Restoring v1 creates v3`), keyboard-focusable
+side-by-side diffs, and localized Romanian ARIA labels; desktop Ledger aligns `WorkOverview`
+register heads via `useHeadRow`, `TrustOverview` `.n-stopsheet` `--n-term-max`, `Home`
+`.n-home__more` `--n-register-pad` + localized `Galaxia Nerva`, `JobsPanel` ARIA `region`/`group`
+roles, WCAG 2.5.3 `Masthead` EN | RO and floating desktop drag-handle labels, unnamed-compositor
+status copy, and localized desktop decision notification titles. Mobile: frozen, 2026-11-25.
+
 **Kanban waiting-task owner join, installation update channel & Workshop meeting-notes preview (2026-12-05, mobile: frozen, 2026-11-25).**
 Desktop Work → Projects (`TaskDrawer`) highlights `needs_input` blocked tasks with a
 `Decision needed` banner before resuming and records `execution_mode="owner_joined"`

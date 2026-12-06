@@ -2410,7 +2410,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (433 files, 95,602 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (433 files, 95,925 LOC)
 - frontend/src/LiveSourceChip.tsx (42L)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
@@ -2452,7 +2452,7 @@
 - frontend/src/css.d.ts (3L)
 - frontend/src/data.ts (534L)
 - frontend/src/demo-mode.ts (31L)
-- frontend/src/desktop.tsx (188L)
+- frontend/src/desktop.tsx (195L)
 - frontend/src/docket/Docket.tsx (458L)
 - frontend/src/docket/DocketEntry.tsx (432L)
 - frontend/src/docket/Outcome.tsx (95L)
@@ -2490,7 +2490,7 @@
 - frontend/src/frame/kit/MarksKey.tsx (45L)
 - frontend/src/frame/kit/Register.tsx (235L)
 - frontend/src/frame/kit/SourceLabel.tsx (54L)
-- frontend/src/frame/kit/index.ts (17L)
+- frontend/src/frame/kit/index.ts (20L)
 - frontend/src/frame/kit/marks.ts (100L)
 - frontend/src/frame/kit/strings.ts (104L)
 - frontend/src/frame/stale-now.ts (18L)
@@ -2565,8 +2565,8 @@
 - frontend/src/pages/PageSection.tsx (51L)
 - frontend/src/pages/RecordTable.tsx (102L)
 - frontend/src/pages/Timeline.tsx (272L)
-- frontend/src/pages/TrustOverview.tsx (621L)
-- frontend/src/pages/WorkOverview.tsx (387L)
+- frontend/src/pages/TrustOverview.tsx (620L)
+- frontend/src/pages/WorkOverview.tsx (389L)
 - frontend/src/pages/WorkshopPage.tsx (1264L)
 - frontend/src/pages/agent-states.ts (22L)
 - frontend/src/pages/common.tsx (78L)
@@ -2713,8 +2713,8 @@
 - frontend/src/workshop-studio/MissionCheckpointStrip.tsx (158L)
 - frontend/src/workshop-studio/OfficeFileEditor.tsx (238L)
 - frontend/src/workshop-studio/SaveCardToVault.tsx (68L)
-- frontend/src/workshop-studio/SvgDiagramRenderer.tsx (267L)
-- frontend/src/workshop-studio/VersionDiffView.tsx (246L)
+- frontend/src/workshop-studio/SvgDiagramRenderer.tsx (563L)
+- frontend/src/workshop-studio/VersionDiffView.tsx (252L)
 - frontend/src/workshop-studio/WorkshopBoardTasks.tsx (118L)
 - frontend/src/workshop-studio/WorkshopCalculator.tsx (106L)
 - frontend/src/workshop-studio/WorkshopHandoff.tsx (138L) apis:/api/workshop/handoff/inspect
@@ -2723,7 +2723,7 @@
 - frontend/src/workshop-studio/WorkshopSources.tsx (236L)
 - frontend/src/workshop-studio/api.ts (200L) apis:/api/subagents,/api/workshop/boards
 - frontend/src/workshop-studio/calculatorMath.js (35L)
-- frontend/src/workshop-studio/strings.ts (214L)
+- frontend/src/workshop-studio/strings.ts (224L)
 - frontend/src/workshop-studio/types.ts (131L)
 - frontend/src/workshop-studio/worksheet.ts (128L)
 - frontend/src/workspace/App.tsx (50L)

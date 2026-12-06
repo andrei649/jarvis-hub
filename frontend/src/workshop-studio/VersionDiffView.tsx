@@ -145,13 +145,19 @@ export function VersionDiffView({
               </select>
             </label>
             {fromV !== latestV && (
-              <button
-                type="button"
-                className="n-btn"
-                onClick={() => onRollback(fromV)}
-              >
-                {fmt(s.rollbackBtn, { ver: `v${fromV}` })}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="n-btn"
+                  disabled={busy}
+                  onClick={() => onRollback(fromV)}
+                >
+                  {fmt(s.rollbackBtn, { ver: `v${fromV}` })}
+                </button>
+                <span className="n-ws-diffmeta">
+                  {fmt(s.rollbackTargetMeta, { from: `v${fromV}`, next: latestV + 1 })}
+                </span>
+              </>
             )}
           </div>
         </div>
@@ -166,7 +172,7 @@ export function VersionDiffView({
         {diff && (diff.stats.added === 0 && diff.stats.removed === 0 ? (
           <p className="n-ws-empty">{s.noChanges}</p>
         ) : (
-          <div className="n-ws-difftable" role="region" aria-label="Side by side version diff">
+          <div className="n-ws-difftable" role="region" tabIndex={0} aria-label={s.diffRegionAria}>
             {(diff?.rows || []).slice(0, 120).map((row, idx) => (
               <div key={idx} className={`n-ws-diffrow n-ws-diffrow--${row.kind}`}>
                 <span className="n-ws-diffnum">{row.left_line ?? ''}</span>
@@ -194,7 +200,7 @@ export function VersionDiffView({
             className="n-field"
             placeholder={s.commentAnchorPlaceholder}
             value={anchor}
-            aria-label="Comment anchor"
+            aria-label={s.commentAnchorAria}
             onChange={(e) => setAnchor(e.target.value)}
           />
           <div className="n-ws-commentform__row">
@@ -203,7 +209,7 @@ export function VersionDiffView({
               style={{ flex: 1 }}
               placeholder={s.commentTextPlaceholder}
               value={commentText}
-              aria-label="Comment text"
+              aria-label={s.commentTextAria}
               onChange={(e) => setCommentText(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') void submitComment(); }}
             />
