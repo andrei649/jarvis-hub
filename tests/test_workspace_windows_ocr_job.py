@@ -1161,3 +1161,62 @@ def test_winrt_three_line_wrapped_descriptions_and_subtotal_tax_footer():
     assert '1530' not in footer_out
     assert footer_out.endswith('Subtotal\nTVA\nTotal\n15,50\n0,00\n15,50')
 
+
+def test_winrt_repairs_confusable_skus_multiword_cells_and_romanian_diacritics():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    def ro_page(scale, *, corrupt_primary=False):
+        rows = [
+            ['Cod', 'Produs', 'Cant', 'Preț', 'Valoare'],
+            ['SKU-O1' if corrupt_primary else 'SKU-01', 'Hartie A4' if corrupt_primary else 'Hârtie A4', '2', '22,50', '45,00'],
+            ['5KU-02' if corrupt_primary else 'SKU-02', '' if corrupt_primary else 'Dosare plic', '3', '4,00', '12,00'],
+            ['SKU-03', 'Biblioraft', '1', '15,00', '15,00'],
+        ]
+        lines = [{'text': value, 'x': col * 140 * scale, 'right': (col * 140 + 80) * scale,
+                  'y': idx * 42 * scale, 'h': 16 * scale}
+                 for col in range(5) for idx, row in enumerate(rows) if (value := row[col])]
+        return json.dumps({'text': ' '.join(c['text'] for c in lines), 'lines': lines, 'width': 740 * scale})
+
+    repaired = _winrt_row_text(ro_page(2, corrupt_primary=True), lambda s: ro_page(s))
+    assert 'SKU-01 Hârtie A4 2 22,50 45,00' in repaired
+    assert 'SKU-02 Dosare plic 3 4,00 12,00' in repaired
+    # Unrelated SKU disagreement is never overwritten.
+    unrelated = ro_page(2, corrupt_primary=True).replace('SKU-O1', 'ABC-99')
+    unrelated_out = _winrt_row_text(unrelated, lambda s: ro_page(s))
+    assert 'ABC-99 Hartie A4 2 22,50 45,00' in unrelated_out
+
+
+def test_winrt_repairs_decimal_separator_swaps_and_nonzero_vat_invoice_total():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    def vat_page(scale, *, corrupt=False):
+        rows = [
+            ['Cod', 'Articol', 'Cant', 'Preț', 'Total'],
+            ['K-4', 'Pixuri', '2', '2,25', '4.50' if corrupt else '4,50'],
+            ['J-5', 'Caiete', '1', '3,00', '3100' if corrupt else '3,00'],
+            ['T-6', 'Bandă', '2', '4,00', '8,00'],
+            ['', '', '', 'Subtotal', '15,50'],
+            ['', '', '', 'TVA', '2,95'],
+            ['', '', '', 'Total', '18.45' if corrupt else '18,45'],
+        ]
+        lines = [{'text': value, 'x': col * 130 * scale, 'right': (col * 130 + 65) * scale,
+                  'y': idx * 42 * scale, 'h': 16 * scale}
+                 for col in range(5) for idx, row in enumerate(rows) if (value := row[col])]
+        return json.dumps({'text': ' '.join(c['text'] for c in lines), 'lines': lines, 'width': 700 * scale})
+
+    out = _winrt_row_text(vat_page(2, corrupt=True), lambda s: vat_page(s))
+    assert 'K-4 Pixuri 2 2,25 4,50' in out
+    assert 'J-5 Caiete 1 3,00 3,00' in out
+    assert out.endswith('Subtotal\nTVA\nTotal\n15,50\n2,95\n18,45')
+
+
+def test_winrt_bcp47_candidates_prioritize_romanian_for_bilingual_spec():
+    from agents.core.workspace.extract import _WINRT_OCR_PS1, _winrt_bcp47_candidates
+
+    assert _winrt_bcp47_candidates('') == 'ro-RO,en-US'
+    assert _winrt_bcp47_candidates('eng+ron') == 'ro-RO,en-US'
+    assert _winrt_bcp47_candidates('ron+eng') == 'ro-RO,en-US'
+    assert _winrt_bcp47_candidates('eng') == 'en-US'
+    assert _winrt_bcp47_candidates('fra+eng') == 'fr-FR,en-US'
+    assert "$langTag -split ','" in _WINRT_OCR_PS1
+

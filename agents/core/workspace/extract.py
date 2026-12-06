@@ -56,6 +56,7 @@ import threading
 import time
 import unicodedata
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -452,12 +453,15 @@ $bmp = Await-Op ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.S
 
 $engine = $null
 if ($langTag) {
-    try {
-        $langObj = New-Object Windows.Globalization.Language($langTag)
-        if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($langObj)) {
-            $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langObj)
-        }
-    } catch {}
+    foreach ($candidate in ($langTag -split ',' | Where-Object { $_ })) {
+        try {
+            $langObj = New-Object Windows.Globalization.Language($candidate)
+            if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($langObj)) {
+                $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langObj)
+                if ($null -ne $engine) { break }
+            }
+        } catch {}
+    }
 }
 if ($null -eq $engine) {
     $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
@@ -490,11 +494,17 @@ if ($ocr.Text.Length -le 1000000) {
 
 _TESS_TO_BCP47 = {
     "eng": "en-US",
+    "en": "en-US",
     "ron": "ro-RO",
+    "ro": "ro-RO",
     "fra": "fr-FR",
+    "fr": "fr-FR",
     "deu": "de-DE",
+    "de": "de-DE",
     "spa": "es-ES",
+    "es": "es-ES",
     "ita": "it-IT",
+    "it": "it-IT",
 }
 
 
@@ -503,6 +513,11 @@ _MINUS_PREFIXES = ("-", "\u2212", "\u2013")
 _QTY_HEADERS = {"qty", "quantity", "cantitate", "cant", "buc"}
 _DISCOUNT_HEADERS = {"discount", "reducere", "disc"}
 _TOTAL_HEADERS = {"total", "grand total", "total general", "total de plata", "total de plată"}
+_TAX_HEADERS = {"tva", "vat", "tax", "taxa", "taxă"}
+_CONFUSABLE_CODE_MAP = str.maketrans({
+    "O": "0", "o": "0", "I": "1", "l": "1", "|": "1",
+    "S": "5", "s": "5", "B": "8", "Z": "2",
+})
 
 
 def _strip_sign(value: str) -> tuple[int, str]:
@@ -651,6 +666,69 @@ def _discount_column(header: list[dict]) -> bool:
             and _header_key(header[-2]["text"]) in _DISCOUNT_HEADERS)
 
 
+def _strip_diacritics(text: str) -> str:
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
+
+
+def _valid_text_cell(text: str) -> bool:
+    return (
+        bool(text)
+        and len(text) <= 80
+        and any(ch.isalpha() for ch in text)
+        and not _is_signed_ocr_number(text)
+        and all(ch.isalnum() or ch in " -./(),'" for ch in text)
+    )
+
+
+def _same_code_skeleton(a: str, b: str) -> bool:
+    return (
+        bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{1,23}", a))
+        and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{1,23}", b))
+        and any(ch.isdigit() for ch in b)
+        and a.translate(_CONFUSABLE_CODE_MAP).upper() == b.translate(_CONFUSABLE_CODE_MAP).upper()
+    )
+
+
+def _suspect_code(code: str, peer_codes: list[str]) -> bool:
+    if not code or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{1,23}", code):
+        return False
+    parts = re.split(r"[._/-]+", code)
+    if len(parts) >= 2:
+        # e.g. 5KU-01 (digit leading a letter prefix) or SKU-O1 / SKU-0l (confusable letter in numeric suffix)
+        if re.fullmatch(r"[0-9]+[A-Za-z]+", parts[0]):
+            return True
+        for seg in parts[1:]:
+            if len(seg) >= 2 and any(c in "OoIl|SsBZ" for c in seg) and seg.translate(_CONFUSABLE_CODE_MAP).isdigit():
+                return True
+        prefix = code[: len(parts[0]) + 1]
+        suffix = code[len(parts[0]) + 1 :]
+        peer_parts = [re.split(r"[._/-]+", p) for p in peer_codes if p and p != code]
+        if (
+            any(len(pp) == len(parts) and pp[-1].isdigit() for pp in peer_parts)
+            and not suffix.isdigit()
+            and suffix.translate(_CONFUSABLE_CODE_MAP).isdigit()
+        ):
+            return True
+        if any(p[: len(prefix)] != prefix and _same_code_skeleton(p[: len(prefix)] + "0", prefix + "0")
+               for p in peer_codes if len(p) > len(prefix)):
+            return True
+    return False
+
+
+def _amount_digits_replaceable(old_unsigned: str, val_digits: str) -> bool:
+    # 1) Missing or non-digit separator (e.g. "450", "3t00", "4.50" on a comma table)
+    if (re.fullmatch(r"[0-9]{1,10}[a-zA-Z.,:; ]?[0-9]{2}", old_unsigned)
+            and re.sub("[^0-9]", "", old_unsigned) == val_digits):
+        return True
+    # 2) Decimal comma/dot misread as '1' or '7' (e.g. "4150" for "4,50")
+    return (
+        len(old_unsigned) == len(val_digits) + 1
+        and old_unsigned.isdigit()
+        and old_unsigned[-3] in "17"
+        and old_unsigned[:-3] + old_unsigned[-2:] == val_digits
+    )
+
+
 def _confirm_amounts(row: list[dict], first: list[dict], second: list[dict]) -> bool:
     # Arithmetic can veto a reading. Only the two matching printed strings can supply digits.
     qty, price, amount = (c["text"] for c in first[-3:])
@@ -663,16 +741,14 @@ def _confirm_amounts(row: list[dict], first: list[dict], second: list[dict]) -> 
             continue
         old_sign, old_unsigned = _strip_sign(old)
         val_sign, val_unsigned = _strip_sign(value)
-        if (old_sign != val_sign
-                or not re.fullmatch(r"[0-9]{1,10}[a-zA-Z ]?[0-9]{2}", old_unsigned)
-                or re.sub("[^0-9]", "", old_unsigned) != val_unsigned[:-3] + val_unsigned[-2:]):
+        val_digits = val_unsigned[:-3] + val_unsigned[-2:]
+        if old_sign != val_sign or not _amount_digits_replaceable(old_unsigned, val_digits):
             return False
     row[-2]["text"], row[-1]["text"] = price, amount
     return True
 
 
-def _printed_total(page: dict, grid: list[list[dict]]) -> dict | None:
-    # Only a separate, labelled amount directly below the final column qualifies.
+def _footer_labelled_amounts(page: dict, grid: list[list[dict]]) -> list[tuple[str, dict]] | None:
     last = grid[-1][-1]
     if "y" not in last:
         return None
@@ -689,33 +765,72 @@ def _printed_total(page: dict, grid: list[list[dict]]) -> dict | None:
         footer_bands[-1].append(cell)
     if len(footer_bands) > 4 or any(len(band) != 2 for band in footer_bands):
         return None
-    heading = _header_key(grid[0][-1]["text"])
-    matched: dict | None = None
+    pairs: list[tuple[str, dict]] = []
     for band in footer_bands:
         label, amount = sorted(band, key=lambda c: c["x"])
         if abs(label["y"] - amount["y"]) > last["h"] or abs(last["x"] - amount["x"]) > last["h"]:
             return None
-        key = _header_key(label["text"])
+        pairs.append((_header_key(label["text"]), amount))
+    return pairs
+
+
+def _printed_total(page: dict, grid: list[list[dict]]) -> dict | None:
+    # Only a separate, labelled amount directly below the final column qualifies.
+    pairs = _footer_labelled_amounts(page, grid)
+    if not pairs:
+        return None
+    heading = _header_key(grid[0][-1]["text"])
+    matched: dict | None = None
+    for key, amount in pairs:
         if key == heading or key in _TOTAL_HEADERS:
             matched = amount
     return matched
 
 
-def _confirm_total(total: dict | None, first: dict | None, second: dict | None, rows: list[list[dict]]) -> None:
+def _printed_tax(page: dict, grid: list[list[dict]]) -> dict | None:
+    pairs = _footer_labelled_amounts(page, grid)
+    if not pairs:
+        return None
+    matched: dict | None = None
+    for key, amount in pairs:
+        if key in _TAX_HEADERS:
+            matched = amount
+    return matched
+
+
+def _confirm_total(
+    total: dict | None,
+    first: dict | None,
+    second: dict | None,
+    rows: list[list[dict]],
+    tax: dict | None = None,
+) -> None:
     if not total or not first or not second:
         return
     old, value = total["text"], first["text"]
-    old_sign, old_digits = _strip_sign(old)
+    old_sign, old_unsigned = _strip_sign(old)
     val_sign, val_unsigned = _strip_sign(value)
-    if (old_sign != val_sign or not re.fullmatch("[0-9]+", old_digits)
-            or not _MONEY.fullmatch(val_unsigned) or value != second["text"]):
+    if (old_sign != val_sign or not _MONEY.fullmatch(val_unsigned) or value != second["text"]):
         return
     digits = val_unsigned[:-3] + val_unsigned[-2:]
-    if len(old_digits) != len(digits) or sum(x != y for x, y in zip(old_digits, digits, strict=True)) > 1:
+    digits_ok = (
+        (bool(re.fullmatch("[0-9]+", old_unsigned))
+         and len(old_unsigned) == len(digits)
+         and sum(x != y for x, y in zip(old_unsigned, digits, strict=True)) <= 1)
+        or _amount_digits_replaceable(old_unsigned, digits)
+    )
+    if not digits_ok:
         return
     amounts = [row[-1]["text"] for row in rows]
-    if (all(_strip_sign(v)[1][-3] == val_unsigned[-3] for v in amounts)
-            and sum(map(_cents, amounts)) == _cents(value)):
+    if not all(_strip_sign(v)[1][-3] == val_unsigned[-3] for v in amounts):
+        return
+    line_cents = sum(map(_cents, amounts))
+    tax_cents = 0
+    if tax is not None:
+        _, tax_unsigned = _strip_sign(tax["text"])
+        if _MONEY.fullmatch(tax_unsigned) and tax_unsigned[-3] == val_unsigned[-3]:
+            tax_cents = _cents(tax["text"])
+    if line_cents == _cents(value) or (tax_cents != 0 and line_cents + tax_cents == _cents(value)):
         total["text"] = value
 
 
@@ -728,15 +843,19 @@ def _winrt_row_text(output: str, retry: Callable[[float], str] | None = None) ->
     discounted = _discount_column(grid[0])
     amounts = [c["text"] for row in data for c in row[-2:]]
     separators = [u[-3] for v in amounts if _MONEY.fullmatch(u := _strip_sign(v)[1])]
-    if len(separators) < 2 or len(set(separators)) != 1:
+    if len(separators) < 2:
+        return text
+    sep_counts = Counter(separators)
+    dominant_sep, dominant_count = sep_counts.most_common(1)[0]
+    if dominant_count < 2 or len(separators) - dominant_count > 1:
         return text
 
     def valid_discount(val: str) -> bool:
-        return _discount_cents(val, separators[0]) is not None
+        return _discount_cents(val, dominant_sep) is not None
 
     def valid_discount_row(row: list[dict]) -> bool:
         disc = row[-2]["text"]
-        if _MONEY.fullmatch(disc) and disc[-3] == separators[0]:
+        if _MONEY.fullmatch(disc) and disc[-3] == dominant_sep:
             return True
         return bool(
             re.fullmatch(r"[0-9]{1,8}", disc)
@@ -750,8 +869,13 @@ def _winrt_row_text(output: str, retry: Callable[[float], str] | None = None) ->
     else:
         if not all(_valid_qty(row[-3]["text"]) for row in data):
             return text
-        broken = any(not _MONEY.fullmatch(_strip_sign(v)[1]) for v in amounts)
-        if not broken and all(c["text"] for row in data for c in row[:-3]):
+        broken = any(
+            not _MONEY.fullmatch(u := _strip_sign(v)[1]) or u[-3] != dominant_sep
+            for v in amounts
+        )
+        peer_codes = [row[0]["text"] for row in data]
+        suspect_codes = any(_suspect_code(row[0]["text"], peer_codes) for row in data)
+        if not broken and not suspect_codes and all(c["text"] for row in data for c in row[:-3]):
             return text
     try:
         # Smaller renderings can separate punctuation. Keep more detail for missing words.
@@ -797,8 +921,9 @@ def _winrt_row_text(output: str, retry: Callable[[float], str] | None = None) ->
     for row, left, right in zip(grid[1:], first[1:], second[1:], strict=True):
         if len(row) == 1:
             continue
-        if _strip_sign(left[-1]["text"])[1][-3:-2] != separators[0] or not _confirm_amounts(row, left, right):
+        if _strip_sign(left[-1]["text"])[1][-3:-2] != dominant_sep or not _confirm_amounts(row, left, right):
             confirmed = False
+        anchor_h = next(c["h"] for c in row if "h" in c)
         if not row[0]["text"]:
             code = left[0]["text"]
             if (code and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,23}", code)
@@ -806,20 +931,33 @@ def _winrt_row_text(output: str, retry: Callable[[float], str] | None = None) ->
                     and code == right[0]["text"]
                     and grid[0][0]["text"].casefold() == first[0][0]["text"].casefold()
                     == second[0][0]["text"].casefold()):
-                anchor_h = next(c["h"] for c in row if "h" in c)
                 add_cell(left[0], right[0], anchor_h)
             continue
+        if (row[0]["text"] != left[0]["text"]
+                and left[0]["text"] == right[0]["text"]
+                and _same_code_skeleton(row[0]["text"], left[0]["text"])
+                and grid[0][0]["text"].casefold() == first[0][0]["text"].casefold()
+                == second[0][0]["text"].casefold()):
+            row[0]["text"] = left[0]["text"]
         if not (row[0]["text"] == left[0]["text"] == right[0]["text"]):
             continue
         for i in range(1, len(row) - 3):
             word = left[i]["text"]
-            if (not row[i]["text"] and word.isalpha() and word == right[i]["text"]
-                    and grid[0][i]["text"].casefold() == first[0][i]["text"].casefold()
-                    == second[0][i]["text"].casefold()):
-                add_cell(left[i], right[i], row[0]["h"])
+            if (not _valid_text_cell(word)
+                    or word != right[i]["text"]
+                    or not (grid[0][i]["text"].casefold() == first[0][i]["text"].casefold()
+                            == second[0][i]["text"].casefold())):
+                continue
+            if not row[i]["text"]:
+                add_cell(left[i], right[i], anchor_h)
+            elif (row[i]["text"] != word
+                  and any(ord(ch) > 127 for ch in word)
+                  and _strip_diacritics(row[i]["text"]).casefold() == _strip_diacritics(word).casefold()):
+                row[i]["text"] = word
 
     if confirmed and broken:
-        _confirm_total(_printed_total(page, grid), _printed_total(a, first), _printed_total(b, second), data)
+        tax = _printed_tax(page, grid) or _printed_tax(a, first)
+        _confirm_total(_printed_total(page, grid), _printed_total(a, first), _printed_total(b, second), data, tax)
     return _layout_rows(text, page["lines"])
 
 
@@ -977,6 +1115,22 @@ def _layout_rows(original: str, lines: list[dict], tables: list[list[list[dict]]
     return "\n".join(text for text in rendered if text is not None)
 
 
+def _winrt_bcp47_candidates(raw_lang: str) -> str:
+    """Order WinRT OCR BCP-47 candidates so specific packs (e.g. ro-RO in eng+ron) try before en-US."""
+    spec = raw_lang.strip() or "eng+ron"
+    seen: list[str] = []
+    for part in re.split(r"[+,;\s]+", spec):
+        code = part.strip()
+        if not code:
+            continue
+        mapped = _TESS_TO_BCP47.get(code.lower(), code if "-" in code else "")
+        if mapped and mapped not in seen:
+            seen.append(mapped)
+    specific = [tag for tag in seen if not tag.lower().startswith("en")]
+    english = [tag for tag in seen if tag.lower().startswith("en")]
+    return ",".join([*specific, *english])
+
+
 def _winrt_ocr_engine() -> Callable[[bytes, int, float], str] | None:
     """Zero-dependency Windows 10/11 built-in WinRT PDF + OCR fallback inside the owned Job."""
     if sys.platform != "win32":
@@ -985,9 +1139,8 @@ def _winrt_ocr_engine() -> Callable[[bytes, int, float], str] | None:
     ps_exe = sysroot / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     if not ps_exe.is_file():
         return None
-    raw_lang = env_str("NERVA_WORKSPACE_OCR_LANG").strip()
-    primary = raw_lang.split("+", 1)[0].strip().lower() if raw_lang else "eng"
-    bcp47 = _TESS_TO_BCP47.get(primary, primary if "-" in primary else "")
+    raw_lang = env_str("NERVA_WORKSPACE_OCR_LANG") or "eng+ron"
+    bcp47 = _winrt_bcp47_candidates(raw_lang)
     # One engine serves the document. Limit optional work across pages as well as per page.
     retry_seconds = 10.0
 

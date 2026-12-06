@@ -595,6 +595,19 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 - depinde: F45
 - nota: elimină avertismentul global `PytestDeprecationWarning` (`asyncio_default_fixture_loop_scope = function` în `pytest.ini`) și închide cele trei cauze ale flake-ului `131/136` din `BACKLOG.md` `L8177`: adaugă backoff asincron mărginit (`0.05s * retries`, până la 4 reîncercări) între remăsurările de latență din `ambient_reality._scale_report` fără a slăbi pragurile `p95 <= 100 ms` / `>= 10 ev/s`, rezolvă `canvas.json` și `action_approvals.json` din `Orchestrator` prin `data_path(...)` sub `JARVIS_HOME` (eliminând partajarea `memory_logs/` relativ la CWD între workeri xdist sau instalări relocate) și izolează `JARVIS_HOME` / `JARVIS_KEY_DIR` per test în `test_reality_evidence.py` și `test_reality_harness.py`.
 
+## F47 · upgrade acuratețe OCR Workspace: reparare SKU-uri confuzabile, celule multi-cuvânt/diacritice, separatori zecimali, subsol `Subtotal + TVA` și selecție `ro-RO` în WinRT
+- item: 7
+- stare: gata
+- ramura: feat/f47-workspace-ocr-accuracy-upgrade
+- cai: agents/core/workspace/extract.py, tests/test_workspace_windows_ocr_job.py, docs/FINISH_LINE_STATUS.md, docs/finish/QUEUE.md, docs/ai_graph.json, project-status.json
+- dovada: `python3 -m pytest tests/test_workspace_windows_ocr_job.py tests/test_workspace_ocr.py tests/test_workspace_documents_extract.py tests/test_workspace_extraction_process.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `in-sync` și `SAST (bandit — blocking gate)` pe PR #1527
+- rollback: revert la #1527
+- depinde: F46
+- nota: extinde reconcilierea multi-scală din `agents/core/workspace/extract.py` fără a inventa text neimprimat: repară codurile SKU corupte prin caractere confuzabile OCR (`O`/`0`, `I`/`l`/`1`, `S`/`5`, `B`/`8`, `Z`/`2`, ex. `SKU-O1` / `5KU-02`) când ambele scale auxiliare coincid, recuperează celulele text multi-cuvânt (`Dosare plic`) și diacriticele românești pierdute (`Hartie A4` → `Hârtie A4`) pe consens dublu, repară separatorii zecimali inversați (`.` vs `,`) sau citiți ca `1`/`7` (`3100` → `3,00`) doar când aritmetica `cant * preț == valoare` îi demonstrează, confirmă totalul facturilor cu subsol `Subtotal + TVA/VAT == Total` nenul și prioritizează pachetul `ro-RO` înainte de `en-US` în motorul Windows WinRT OCR pentru `eng+ron`.
+
 ## Verificat și lăsat în afara cozii
 
 - `agents/core/routers/webhooks.py` și `frontend/src/panels/webhooks.tsx` sunt declanșatoarele
