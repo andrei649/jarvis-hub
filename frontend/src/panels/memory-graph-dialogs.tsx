@@ -99,7 +99,7 @@ export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: 
         <span style={{ minWidth: 70, overflowWrap: 'anywhere' }}>{row.key}</span>
         <input aria-label={`Value of ${row.key}`} value={row.value} maxLength={2000} style={{ ...inpS, flex: 1, minWidth: 0 }}
           onChange={event => setRows(list => list.map(r => (r.key === row.key ? { ...r, value: event.target.value } : r)))} />
-        <button className="tool-btn" aria-label={`Remove ${row.key}`} onClick={() => setRows(list => list.filter(r => r.key !== row.key))}>×</button>
+        <button className="tool-btn" aria-label={`Remove ${row.key}`} onClick={() => setRows(list => list.filter(r => r.key !== row.key))}><span aria-hidden="true">×</span></button>
       </div>)}
       {kept.length > 0 && <p style={{ color: 'var(--ink-2)', margin: '4px 0' }}>Kept unchanged (structured): {kept.map(([k]) => k).join(', ')}</p>}
       {adding

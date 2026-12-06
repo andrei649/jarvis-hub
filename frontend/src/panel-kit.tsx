@@ -112,7 +112,7 @@ export function Card({ title, sub, live, onReload, children }: { title?: any; su
         <span className="ttl n-card__title">{title}</span>
         <PanelChip live={live} />
         {sub != null && <span className="st n-card__sub">{sub}</span>}
-        {onReload && <button className="tool-btn n-btn n-btn--quiet n-btn--sm n-card__reload" onClick={onReload} title="reload" aria-label="Reload">↻</button>}
+        {onReload && <button className="tool-btn n-btn n-btn--quiet n-btn--sm n-card__reload" onClick={onReload} title="reload" aria-label="Reload"><span aria-hidden="true">↻</span></button>}
       </div>
       <div className="panel-body tight n-card__body" tabIndex={0}>{children}</div>
     </div>

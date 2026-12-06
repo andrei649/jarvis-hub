@@ -565,43 +565,24 @@ question is open is refused while the reply that opened the question is still be
 refuses every voice turn while any reply is in flight, so nothing is sent), and it goes to the current
 recipient only after that reply has ended, leaving the question open (PHASE_B_PLAN.md §12 item 12, the
 default until the owner decides); with busy readings the running foot can take a second line at some widths
-(not re-measured since the third round). Left by the last round and its repair: Work's 2×2 registers
-(`frontend/src/pages/WorkOverview.tsx`) do not share a head height (the repair gave Trust `useHeadRow`, not
-Work); `sec-heads` measures their two rows of heads at 1920 and 2560px in every matrix shot of Work (Ledger
-dark and light, Classic · Obsidian, live and demo) and they are level, but a Work head that wraps where its
-neighbour does not would put them apart, and the gate would fail; the
-kit's stylesheet names a day-band class (`.n-dayband__panel`, below 340px) whose better place is
-`frontend/src/home/day/day.css` or `contain` on the day band's disclosures; the docket's large figure now
-takes the title's line height at every width, a visible change where the docket stands alone too (its
-title on the strut's line, the figure's ink 5–9px under the register's top rule); the cost of `useHeadRow`'s
-observers on Trust was not measured; `frontend/src/frame/kit/index.ts` re-exports none of `useCutTitles`,
-`CUT_TITLE_ATTRIBUTE`, `useHeadRow` and `HEAD_ROW_PROPERTY` (`TrustOverview.tsx` imports `useHeadRow` from
-`frame/kit/Register`, as other modules import the kit's marks and strings directly), while
-`frontend/src/theme/CONTRACT.md` §8b lists Phase A's primitives only and Phase B's register classes and hooks
-(`.n-register__main` and those four among them) are recorded in `docs/design/hud-next/PHASE_B_INTERFACES.md`
-§7; the floating window's drag
-handle is named "Move floating chat" ("Mută conversația plutitoare"), which does not contain its visible
-words (WCAG 2.5.3), and it is mouse-only; the native decision notification's title and the tray menu are
-English only, and `desktop/README.md` names only the English labels. The register-inset round's two open items (the docket's sign line
-at first paint in Classic; the area page's own frame) are closed by its repair and the final round (*Fixed*, above).
-Left by the final round (2026-11-25): Projects' Kanban section (`frontend/src/panels/kanban/kanban.css`) fills
-itself with `--n-bg`, which is now the page ground under the transparent area column, so its inset well no longer
-shows (it still reads); Trust's emergency-stop consequence keeps the fixed 74px term column (it does not opt in to
-`--n-term-max`), so in Classic its terms still take two lines ("WOULD / HALT"); in Classic in English at 1280×800 the
-open entry's signature fits by about 1px with no scroll (with other fonts the docket's scroll would take it); at
-1100px (one column) in Romanian in Atlas and Classic part of the signature lies below the docket body's view at
-first paint (62px in Classic · Obsidian)
-(the plan promises it whole at 1280×800 and from 1340px; the docket no longer scrolls there, since that hid the
-entry's tier word); the final round's survey of the 159 area pages ran English live and Romanian demo only, not all
-four language × sample pairs. **Smaller:** "More in Home · 10 pages", under the day's sheet and outside it, starts at
-the sheet's outer edge, not at its margin; the floating window, which draws no register, starts its docket line and
-the compositor's status line 2–10px from its left edge (the register-inset round's writer's measure, not
-re-measured here). The `a11y-modes` lane
-still surfaces, without failing on them, axe's "needs review" findings: the EN | RO radios and a
-few icon buttons (label in name), and an `aria-label` on an element with no role in the Jobs
-blueprint gallery (the final gate's run listed only these; a main-lane run on the morning of 2026-11-24
-also listed one in a Decision Inbox row, which the fixture-hub runs since have not listed). The main and `gap` chunks of the built bundle are each above
-Vite's 500 kB warning (on the final build `index-lG61P7Tc.js` is 929,774 bytes and `gap-DJPyrv3U.js` 955,795; the workspace's `workspace-CsQlVwPq.js` 551,521).
+(not re-measured since the third round). **Closed in `F42` (`#1522`) and `F45` (2026-12-06):** `WorkOverview`
+now shares register head heights via `useHeadRow`; `frontend/src/frame/kit/index.ts` re-exports `useCutTitles`,
+`CUT_TITLE_ATTRIBUTE`, `useHeadRow`, and `HEAD_ROW_PROPERTY` and `frontend/src/theme/CONTRACT.md` §8b documents
+Phase B's register classes and hooks; Projects' Kanban surface (`frontend/src/panels/kanban/kanban.css`) draws its
+`--n-panel-top` top rule and `--n-field-bg` field fill against `--n-bg`, ships a complete Romanian bundle
+(`KANBAN_LOCALES.ro`), and re-renders live from `AppearanceContext`; `TrustOverview`'s `.n-stopsheet` opts in to
+`--n-term-max`; `Home`'s `.n-home__more` aligns to `--n-register-pad`; the floating window's drag handle satisfies
+WCAG 2.5.3 (`NERVA · CHAT — Move floating chat` / `NERVA · CONVERSAȚIE — Mută conversația plutitoare`) and its
+controls, header, and input bar align to the `12px` `.convo` column; the desktop shell's tray menu, listening
+indicator, and decision notification fallback/action copy localize between English and Romanian (documented in
+`desktop/README.md`) while `check_launch_containment` enforces checkout symlink/junction containment on Windows as
+well as Unix; and all HUD v2 literal text buttons, icon glyph buttons (`<span aria-hidden="true">`), and `aria-label`
+containers carry WCAG 2.5.3 accessible names and explicit ARIA 1.2 roles (`0` unroled `<div|span aria-label>` elements).
+**Still open (non-blocking polish / frozen looks):** the kit's stylesheet names `.n-dayband__panel` (below 340px);
+the docket's large figure takes the title's line height at every width; the cost of `useHeadRow`'s observers on
+Trust/Work was not profiled; at 1100px (one column) in Romanian in frozen Atlas and Classic · Obsidian part of the
+signature lies below the docket body's view at first paint; the floating window drag handle remains pointer-driven;
+and the main and `gap` chunks of the built bundle remain above Vite's 500 kB advisory warning.
 
 ## Search chat history
 

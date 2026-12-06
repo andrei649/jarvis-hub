@@ -6,6 +6,7 @@
  */
 
 import { useMemo } from 'react'
+import { useAppearanceContext } from '../../theme/appearance-context'
 type PluginTranslate = (key: string, ...args: unknown[]) => string
 type PluginLocaleBundles = Record<string, KanbanMessages>
 
@@ -409,7 +410,7 @@ export const en: KanbanMessages = {
   noProject: 'No project (scratch sandboxes)',
   projectHintPre:
     'New tasks run in the project’s repo (a worktree per task); each task can still override its workspace at creation. Manage projects with ',
-  projectHintCmd: 'hermes project',
+  projectHintCmd: 'nerva project',
   createBoard: 'Create board',
   orchestratorProfile: 'Orchestrator profile',
   defaultAssignee: 'Default assignee',
@@ -425,11 +426,226 @@ export const en: KanbanMessages = {
     blockedTitle: 'Task blocked — needs your input',
     blockLoopTitle: 'Task routed to triage — needs a decision',
     gaveUpTitle: 'Task stopped',
-    gaveUpBody: 'Hermes couldn’t finish this task. Open Kanban to see why and reassign it.',
-    crashedTitle: 'Task hit a problem — Hermes will retry it automatically',
-    timedOutTitle: 'Task took too long — Hermes will retry it automatically',
+    gaveUpBody: 'Nerva couldn’t finish this task. Open Kanban to see why and reassign it.',
+    crashedTitle: 'Task hit a problem — Nerva will retry it automatically',
+    timedOutTitle: 'Task took too long — Nerva will retry it automatically',
     openKanban: 'Open Kanban',
     artifacts: (n: number) => `${n} artifacts`
+  }
+}
+
+export const ro: KanbanMessages = {
+  nav: 'Kanban',
+  openBoard: 'Kanban: Deschide panoul',
+  newTaskCommand: 'Kanban: Sarcină nouă',
+  countTip: (running, ready) => `Kanban — ${running} în execuție, ${ready} pregătite`,
+  col: {
+    triage: { label: 'Triaj', help: 'Idei brute — un agent de specificare redactează specificația.' },
+    todo: { label: 'De făcut', help: 'Așteaptă dependențe sau încă nealocată.' },
+    scheduled: { label: 'Programate', help: 'Așteaptă ora programată de pornire.' },
+    ready: { label: 'Pregătite', help: 'Dependențe îndeplinite — alocă un profil și dispecerul o pornește.' },
+    running: { label: 'În execuție', help: 'Preluată de un worker — un agent lucrează acum. Setată de dispecer.' },
+    blocked: { label: 'Blocate', help: 'Workerul așteaptă răspunsul tău.' },
+    review: { label: 'Verificare', help: 'Un agent de revizuire verifică rezultatul. Setată de dispecer.' },
+    done: { label: 'Finalizate', help: 'Încheiată; sarcinile dependente devin pregătite.' },
+    archived: { label: 'Arhivate', help: 'Ascunse din vederea implicită a panoului.' }
+  },
+  locked: {
+    review: 'Starea Verificare este setată de dispecer când un agent de revizuire preia cardul.',
+    running: 'Starea În execuție este setată de dispecer când un worker preia cardul.',
+    scheduled: 'Starea Programate necesită o oră de trezire — agenții o setează; nu poate fi trasă manual.'
+  },
+  arcRunning: 'Un agent lucrează la această sarcină acum.',
+  arcStale: 'Preluată, dar fără semnal de viață de peste 2 minute — dispecerul o va recupera.',
+  title: 'Kanban',
+  orchestrationSettings: 'Setări de orchestrare',
+  newTask: 'Sarcină nouă',
+  filterCards: 'Filtrează cardurile…',
+  noMatch: 'Nicio sarcină nu corespunde filtrelor',
+  noTasks: 'Nicio sarcină pe acest panou',
+  open: 'Deschide',
+  select: modifier => `Selectează (${modifier}-clic)`,
+  deselect: 'Deselectează',
+  moveTo: label => `Mută în ${label}`,
+  delete: 'Șterge',
+  reviewChecking: 'Un agent de revizuire verifică lucrarea finalizată.',
+  attachedTip: name => `${name} este alocat — dispecerul predă sarcina la următorul tic (≤1m).`,
+  orchestratorTip: name => `${name} (orchestratorul) preia cardul la următorul tic și scrie specificația.`,
+  autoAssignTip: name => `Se alocă automat către „${name}” (kanban.default_assignee) la următorul tic de dispecerizare.`,
+  wontRun: 'nu va porni',
+  wontRunTip:
+    'Cardurile Pregătite pornesc doar după alocarea unui profil. Deschide cardul și alege un responsabil sau configurează un responsabil implicit în setările de orchestrare.',
+  noHeartbeat: 'fără semnal de viață',
+  expand: label => `Extinde ${label}`,
+  collapse: label => `Restrânge ${label}`,
+  newTaskIn: label => `Sarcină nouă în ${label}`,
+  empty: 'Gol',
+  unassigned: 'nealocat',
+  filters: 'Filtre',
+  allProfiles: 'Toate profilurile',
+  allTenants: 'Toți chiriașii',
+  showArchived: 'Arată arhivatele',
+  groupRunning: 'Grupează În execuție după profil',
+  nSelected: n => `${n} selectate`,
+  moveToShort: 'Mută în',
+  assign: 'Alocă',
+  unassignAction: 'Dezaloacă',
+  archive: 'Arhivează',
+  clearSelection: 'Golește selecția (Esc)',
+  refused: 'refuzat',
+  bulkFailed: (failed, total, err) => `${failed} din ${total} au eșuat — ${err}. Cardurile eșuate rămân selectate.`,
+  titlePlaceholderTriage: 'Idee brută — un agent de specificare o va detalia',
+  titlePlaceholder: 'Titlu',
+  descPlaceholder: 'Descriere (opțional)',
+  priority: 'Prioritate',
+  workspace: 'Spațiu de lucru',
+  boardDefaultSuffix: ' · implicitul panoului',
+  workspaceOverride: 'Cale spațiu de lucru (suprascriere opțională)',
+  model: 'Model',
+  modelInherit: 'Implicitul profilului',
+  modelClear: 'Șterge suprascrierea modelului',
+  modelHint: 'Rulează această sarcină pe un anumit model și nivel de gândire. Nesetat folosește modelul profilului alocat.',
+  workspaceInherit: 'Moștenește directorul proiectului asociat panoului',
+  workspaceInheritDir: dir => `Lasă gol pentru a moșteni ${dir}`,
+  workspaceInheritGeneric: 'Lasă gol pentru a moșteni directorul proiectului asociat panoului.',
+  assignee: 'Responsabil',
+  defaultOption: name => `${name} (implicit)`,
+  parkedOption: 'nealocat (parcat — nu va porni)',
+  skills: 'Abilități (separate prin virgulă)',
+  skillsPlaceholder: 'translation, github',
+  parent: 'Părinte (blochează până la finalizare)',
+  noParent: '— fără părinte —',
+  goalMode: 'Mod obiectiv (workerul continuă până când un arbitru confirmă finalizarea)',
+  creating: 'Se creează…',
+  createTask: 'Creează sarcina',
+  cancel: 'Anulează',
+  save: 'Salvează',
+  estimate: 'Estimează',
+  estimateEffort: 'Estimează efortul',
+  estimating: 'Se estimează…',
+  reEstimate: 'Reestimează',
+  makesModelCall: 'apelează un model',
+  estimateTip: 'Estimare orientativă de tokeni și complexitate prin modelul auxiliar — apelează un model.',
+  estimateTipLong: 'Rulează un apel scurt către modelul auxiliar pentru a estima tokenii și complexitatea. Ghid orientativ, nu factură.',
+  roughEstimate: 'Estimare orientativă',
+  tokUnit: 'tok',
+  couldNotEstimate: 'Nu s-a putut estima',
+  complexity: { S: 'Mică', M: 'Medie', L: 'Mare' },
+  introBody:
+    'Nu tu rulezi cardurile — agenții o fac. Pune un card în Pregătite cu un responsabil și un agent îl preia în cel mult un minut. Fără responsabil, nu pornește. Triaj: un agent rescrie mai întâi ideea într-o sarcină clară. De făcut: așteaptă alte carduri. Programate: așteaptă un cronometru. În execuție și Verificare: benzile agenților, fără intervenție manuală. Blocate: așteaptă decizia ta. Rezultatele revin pe card.',
+  introGotIt: 'Am înțeles',
+  evtCreated: (where, assignee) =>
+    `creată${where ? ` în ${where}` : ''}${assignee ? ` · alocată către ${assignee}` : ''}`,
+  evtMovedTo: col => `mutată în ${col}`,
+  evtParentReopened: parent => `părintele ${parent} a fost redeschis`,
+  evtAssignedTo: assignee => `alocată către ${assignee}`,
+  evtUnassigned: 'dezalocată',
+  evtCommentBy: author => `comentariu de la ${author}`,
+  evtClaimedReview: 'preluată de un agent de revizuire',
+  evtClaimedWorker: 'preluată de un worker',
+  evtWorkerStarted: 'worker pornit',
+  evtCompleted: 'finalizată',
+  evtBlocked: 'blocată — necesită intervenție umană',
+  evtUnblocked: col => `deblocată${col ? ` → ${col}` : ' → Pregătite'}`,
+  evtReclaimed: 'recuperată — readusă în coadă',
+  evtSpecified: 'specificație scrisă de agentul de triaj',
+  evtPromoted: 'dependențe finalizate — promovată în Pregătite',
+  evtScheduled: 'programată pentru mai târziu',
+  evtArchived: 'arhivată',
+  evtReprioritized: priority => `prioritate setată la ${priority}`,
+  someone: 'cineva',
+  metaPriority: 'Prioritate',
+  metaTenant: 'Chiriaș',
+  metaCreatedBy: 'Creată de',
+  metaCreated: 'Creată',
+  metaWorkerPid: 'PID worker',
+  readyUnassignedTitle: 'Pregătită, dar nealocată — acest card nu va porni.',
+  readyUnassignedBody:
+    'Dispecerul preia doar cardurile Pregătite care au un responsabil. Alege un profil în câmpul Responsabil de mai sus (sau setează un responsabil implicit în setările de orchestrare) și va porni într-un minut.',
+  diagnosticsN: n => `Diagnostice · ${n}`,
+  commandCopied: 'Comandă copiată',
+  description: 'Descriere',
+  editDescription: 'Editează descrierea',
+  cancelEdit: 'Anulează editarea',
+  noDescription: 'Nicio descriere încă.',
+  result: 'Rezultat',
+  latestSummary: 'Ultimul rezumat',
+  noRecordedResult: 'Niciun rezultat înregistrat',
+  dependencies: 'Dependențe',
+  blockedBy: 'Blocată de',
+  blocks: 'Blochează',
+  comments: n => `Comentarii · ${n}`,
+  commentsHelpRunning:
+    'Această sarcină este în execuție. Nota ta este inclusă în tura curentă a workerului în câteva secunde — fără blocare/deblocare. „Repune în coadă cu notă” repornește sarcina de la zero cu nota ta în context.',
+  commentsHelp:
+    'Comentariile sunt adăugate în firul sarcinii. Când un worker preia sarcina, le citește ca parte din context.',
+  send: 'Trimite',
+  comment: 'Comentează',
+  messageWorker: 'Trimite mesaj workerului în execuție…',
+  addComment: 'Adaugă un comentariu…',
+  deliveredLive: 'Livrat workerului în execuție în câteva secunde.',
+  requeueWithNote: 'Repune în coadă cu notă',
+  notePosted: 'Notă adăugată — worker repus în coadă',
+  activity: n => `Activitate · ${n}`,
+  runs: n => `Rulări · ${n}`,
+  workerLog: 'Jurnal worker',
+  workerLogTail: 'Jurnal worker · final',
+  attachments: n => `Atașamente · ${n}`,
+  noAttachments: 'Niciun atașament încă.',
+  uploadAttachment: 'Încarcă atașament',
+  taskActions: 'Acțiuni sarcină',
+  copyTaskId: 'Copiază ID-ul sarcinii',
+  copyTitle: 'Copiază titlul',
+  copiedId: id => `Copiat ${id}`,
+  copiedTitle: 'Titlu copiat',
+  close: 'Închide',
+  working: 'lucrează',
+  board: 'Panou',
+  newBoard: 'Panou nou',
+  switchBoard: 'Schimbă panoul',
+  newBoardDots: 'Panou nou…',
+  exportDots: 'Exportă…',
+  importDots: 'Importă…',
+  renameDots: 'Redenumește…',
+  settingsDots: 'Setări…',
+  exportBoardTitle: 'Exportă panoul…',
+  importBoardTitle: 'Importă panoul…',
+  boardExported: path => `Panou exportat în ${path}`,
+  boardImported: name => `Importat ${name}`,
+  boardImportedAs: slug => `Numele era deja folosit — importat ca ${slug}`,
+  renameBoardTitle: 'Redenumește panoul',
+  deleteBoardTitle: name => `Ștergi „${name}”?`,
+  deleteBoardConfirm: 'Panoul este arhivat, nu șters — sarcinile și atașamentele rămân pe disc și pot fi restaurate.',
+  boardArchived: path => `Panou arhivat în ${path}`,
+  boardSettingsFor: name => `Setări panou — ${name}`,
+  name: 'Nume',
+  boardNamePlaceholder: 'Numele panoului',
+  slug: slug => `slug: ${slug}`,
+  project: 'Proiect',
+  noProject: 'Fără proiect (sandbox-uri temporare)',
+  projectHintPre:
+    'Sarcinile noi rulează în depozitul proiectului (un worktree pe sarcină); fiecare sarcină își poate suprascrie spațiul de lucru la creare. Gestionează proiectele cu ',
+  projectHintCmd: 'nerva project',
+  createBoard: 'Creează panoul',
+  orchestratorProfile: 'Profil orchestrator',
+  defaultAssignee: 'Responsabil implicit',
+  defaultParen: '(implicit)',
+  autoDecompose: 'Descompune automat sarcinile din triaj',
+  profileDescriptions: 'Descrieri profiluri',
+  profileDescriptionsHint:
+    'Descrierile ghidează rutarea descompunătorului. Generează-le automat cu modelul auxiliar sau scrie-le manual.',
+  profileGoodAt: 'La ce se pricepe acest profil?',
+  auto: 'Auto',
+  notify: {
+    completedTitle: 'Sarcină finalizată',
+    blockedTitle: 'Sarcină blocată — necesită răspunsul tău',
+    blockLoopTitle: 'Sarcină trimisă în triaj — necesită o decizie',
+    gaveUpTitle: 'Sarcină oprită',
+    gaveUpBody: 'Nerva nu a putut finaliza această sarcină. Deschide Kanban pentru detalii și realocare.',
+    crashedTitle: 'Sarcina a întâmpinat o eroare — Nerva va reîncerca automat',
+    timedOutTitle: 'Sarcina a durat prea mult — Nerva va reîncerca automat',
+    openKanban: 'Deschide Kanban',
+    artifacts: (n: number) => `${n} artefacte`
   }
 }
 
@@ -623,7 +839,7 @@ const ja: KanbanMessages = {
   noProject: 'プロジェクトなし（スクラッチのサンドボックス）',
   projectHintPre:
     '新しいタスクはプロジェクトのリポジトリで実行されます（タスクごとに worktree）。各タスクは作成時にワークスペースを上書きできます。プロジェクトの管理は ',
-  projectHintCmd: 'hermes project',
+  projectHintCmd: 'nerva project',
   createBoard: 'ボードを作成',
   orchestratorProfile: 'オーケストレータープロフィール',
   defaultAssignee: 'デフォルトの担当',
@@ -639,9 +855,9 @@ const ja: KanbanMessages = {
     blockedTitle: 'タスクがブロック中 — 入力が必要です',
     blockLoopTitle: 'タスクをトリアージへ移動 — 判断が必要です',
     gaveUpTitle: 'タスクが停止しました',
-    gaveUpBody: 'Hermes はこのタスクを完了できませんでした。かんばんを開いて原因を確認し、再割り当てしてください。',
-    crashedTitle: 'タスクで問題が発生 — Hermes が自動で再試行します',
-    timedOutTitle: 'タスクに時間がかかりすぎました — Hermes が自動で再試行します',
+    gaveUpBody: 'Nerva はこのタスクを完了できませんでした。かんばんを開いて原因を確認し、再割り当てしてください。',
+    crashedTitle: 'タスクで問題が発生 — Nerva が自動で再試行します',
+    timedOutTitle: 'タスクに時間がかかりすぎました — Nerva が自動で再試行します',
     openKanban: 'かんばんを開く',
     artifacts: (n: number) => `成果物 ${n} 件`
   }
@@ -835,7 +1051,7 @@ const zh: KanbanMessages = {
   noProject: '无项目（临时沙箱）',
   projectHintPre:
     '新任务将在项目的仓库中运行（每个任务一个 worktree）；每个任务在创建时仍可覆盖其工作区。管理项目请使用 ',
-  projectHintCmd: 'hermes project',
+  projectHintCmd: 'nerva project',
   createBoard: '创建面板',
   orchestratorProfile: '编排者配置档',
   defaultAssignee: '默认负责人',
@@ -850,9 +1066,9 @@ const zh: KanbanMessages = {
     blockedTitle: '任务受阻 — 需要你的输入',
     blockLoopTitle: '任务已转入分类 — 需要人工决定',
     gaveUpTitle: '任务已停止',
-    gaveUpBody: 'Hermes 无法完成这个任务。打开看板查看原因并重新分配。',
-    crashedTitle: '任务遇到问题 — Hermes 将自动重试',
-    timedOutTitle: '任务耗时过长 — Hermes 将自动重试',
+    gaveUpBody: 'Nerva 无法完成这个任务。打开看板查看原因并重新分配。',
+    crashedTitle: '任务遇到问题 — Nerva 将自动重试',
+    timedOutTitle: '任务耗时过长 — Nerva 将自动重试',
     openKanban: '打开看板',
     artifacts: (n: number) => `${n} 个产物`
   }
@@ -1046,7 +1262,7 @@ const zhHant: KanbanMessages = {
   noProject: '無專案（暫存沙箱）',
   projectHintPre:
     '新任務將在專案的儲存庫中執行（每個任務一個 worktree）；每個任務在建立時仍可覆寫其工作區。管理專案請使用 ',
-  projectHintCmd: 'hermes project',
+  projectHintCmd: 'nerva project',
   createBoard: '建立面板',
   orchestratorProfile: '編排者設定檔',
   defaultAssignee: '預設負責人',
@@ -1061,16 +1277,16 @@ const zhHant: KanbanMessages = {
     blockedTitle: '任務受阻 — 需要你的輸入',
     blockLoopTitle: '任務已轉入分類 — 需要人工決定',
     gaveUpTitle: '任務已停止',
-    gaveUpBody: 'Hermes 無法完成這個任務。開啟看板查看原因並重新指派。',
-    crashedTitle: '任務遇到問題 — Hermes 將自動重試',
-    timedOutTitle: '任務耗時過長 — Hermes 將自動重試',
+    gaveUpBody: 'Nerva 無法完成這個任務。開啟看板查看原因並重新指派。',
+    crashedTitle: '任務遇到問題 — Nerva 將自動重試',
+    timedOutTitle: '任務耗時過長 — Nerva 將自動重試',
     openKanban: '開啟看板',
     artifacts: (n: number) => `${n} 個產物`
   }
 }
 
 /** Registered via `ctx.i18n.register` at plugin load (disposer tracked). */
-export const KANBAN_LOCALES: PluginLocaleBundles = { en, ja, zh, 'zh-hant': zhHant }
+export const KANBAN_LOCALES: PluginLocaleBundles = { en, ro, ja, zh, 'zh-hant': zhHant }
 
 // Bind the message SHAPE to a plugin translator: string leaves resolve now,
 // function leaves forward their args through t(path, …). One tiny generic
@@ -1103,8 +1319,18 @@ export type KanbanText = Bound<KanbanMessages>
 
 /** The kanban strings for the active locale — one hook every component reads. */
 export function useKanban(): KanbanText {
-  const locale = typeof document === 'undefined' ? 'en' : document.documentElement.lang.toLowerCase()
-  const messages = locale.startsWith('ja') ? ja : locale.startsWith('zh-hant') || locale.startsWith('zh-tw') ? zhHant : locale.startsWith('zh') ? zh : en
+  const appearance = useAppearanceContext()
+  const rawLocale = appearance?.preferences.lang || (typeof document === 'undefined' ? 'en' : document.documentElement.lang) || 'en'
+  const locale = rawLocale.toLowerCase()
+  const messages = locale.startsWith('ro')
+    ? ro
+    : locale.startsWith('ja')
+      ? ja
+      : locale.startsWith('zh-hant') || locale.startsWith('zh-tw')
+        ? zhHant
+        : locale.startsWith('zh')
+          ? zh
+          : en
   const t: PluginTranslate = (key, ...args) => {
     const value = key.split('.').reduce<unknown>((current, part) => current && typeof current === 'object' ? (current as Record<string, unknown>)[part] : undefined, messages)
     return typeof value === 'function' ? (value as (...a: unknown[]) => string)(...args) : typeof value === 'string' ? value : key

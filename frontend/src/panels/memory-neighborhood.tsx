@@ -56,7 +56,7 @@ export function MemoryNeighborhood() {
     {selected && <div role="status" style={{ fontSize: 'var(--n-fs-label)' }}>{detailLoading ? `Loading connections for ${selected}…` : detailError}</div>}
     {detail && <>
       <h4 style={{ fontSize: 'var(--n-fs-ui)', color: 'var(--accent-light)', overflowWrap: 'anywhere' }}>{detail.entity.name} <span style={{ color: 'var(--ink-2)', fontWeight: 400 }}>· {detail.entity.type}</span></h4>
-      {neighbors.length > 0 && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }} aria-label="Connected entities">
+      {neighbors.length > 0 && <div role="group" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }} aria-label="Connected entities">
         {neighbors.map(name => <button key={name} className="tool-btn" onClick={() => select(name)} style={{ maxWidth: '100%', overflowWrap: 'anywhere' }} aria-label={'Explore ' + name}>{name}</button>)}
       </div>}
       <ul aria-label="Stored relationships" tabIndex={0} style={{ paddingLeft: 18, fontSize: 'var(--n-fs-label)', maxHeight: 240, overflowY: 'auto', overflowWrap: 'anywhere' }}>

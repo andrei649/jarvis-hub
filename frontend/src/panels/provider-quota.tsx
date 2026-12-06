@@ -14,7 +14,7 @@ function Bar({ left }: { left: number | null }) {
   const pct = Math.round(left * 100);
   const color = pct <= 10 ? 'var(--red)' : pct <= 30 ? 'var(--amber)' : 'var(--green)';
   return (
-    <span aria-label={`${pct}% left`} style={{ display: 'inline-block', width: 80, height: 5, borderRadius: 3, background: 'var(--panel-line)', overflow: 'hidden' }}>
+    <span role="img" aria-label={`${pct}% left`} style={{ display: 'inline-block', width: 80, height: 5, borderRadius: 3, background: 'var(--panel-line)', overflow: 'hidden' }}>
       <span style={{ display: 'block', height: '100%', width: `${pct}%`, background: color }} />
     </span>
   );

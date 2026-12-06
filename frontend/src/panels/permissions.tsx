@@ -114,7 +114,7 @@ export function PermissionsPanel() {
             {g.granted_by || '—'}
           </span>
           {g.immutable ? (
-            <span title="never entries are immutable" aria-label="immutable" style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>locked</span>
+            <span role="note" title="never entries are immutable" aria-label="immutable" style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>locked</span>
           ) : g.status === 'active' ? (
             <button className="tool-btn" onClick={() => revoke(g)}>revoke</button>
           ) : null}

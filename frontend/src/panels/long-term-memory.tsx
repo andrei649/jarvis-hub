@@ -100,7 +100,7 @@ function Usage({ ring, store }: { ring: string; store: any }) {
     <div style={{ marginBottom: 6 }}>
       <div style={{ ...mono, fontSize: 'var(--n-fs-meta)', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         <span style={{ ...LABEL, color: 'var(--ink-2)' }}>{RING_TITLES[ring]}</span>
-        <span aria-label={`${RING_LABELS[ring]} size`}>
+        <span role="note" aria-label={`${RING_LABELS[ring]} size`}>
           {n(chars)}/{n(budget)} chars · {n(store?.entries)}/{n(store?.cap)} entries · {n(store?.bytes)} bytes on disk
         </span>
       </div>
@@ -260,7 +260,7 @@ export function LongTermMemoryPanel() {
             HELD MEMORY WRITES · {pending.length}
           </div>
           {heldStats(h.stats) && (
-            <div aria-label="held writes status" style={{ fontSize: 'var(--n-fs-meta)', color: num(h.stats?.dropped_at_cap) > 0 ? 'var(--amber)' : 'var(--ink-2)' }}>
+            <div role="status" aria-label="held writes status" style={{ fontSize: 'var(--n-fs-meta)', color: num(h.stats?.dropped_at_cap) > 0 ? 'var(--amber)' : 'var(--ink-2)' }}>
               {heldStats(h.stats)}
             </div>
           )}

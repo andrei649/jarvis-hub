@@ -147,7 +147,7 @@ function ExtensionCard({ row }: { row: ExtensionRow }) {
       <Tag>{row.version}</Tag>
       <Tag>{rowStatus(row.reason)}</Tag>
     </Row>
-    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 6 }} aria-label={`${row.id} trust facts`}>
+    <div role="group" style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 6 }} aria-label={`${row.id} trust facts`}>
       <Tag>signature {row.signature_verified ? 'verified' : 'not verified'}</Tag>
       <Tag>owner approval {row.approval_verified ? 'verified' : 'not verified'}</Tag>
       <Tag>Quarantine not checked</Tag>

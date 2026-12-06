@@ -12,14 +12,18 @@ type Capabilities = { compositor: string; positioning: boolean; alwaysOnTop: boo
 function bridge() { return (window as any).__TAURI__?.core; }
 export function isFloatingDesktop() { return !!bridge() && new URLSearchParams(window.location.search).get('desktop') === 'floating'; }
 export function hasDesktopBridge() { return !!bridge(); }
-// H222: tell the shell's tray whether this window has Nerva listening. Only a change is
-// sent; a refused call is sent again with the next change.
+// H222: tell the shell's tray whether this window has Nerva listening (and active HUD
+// language when known). Only a change is sent; a refused call is sent again next time.
 let lastListening = '';
-export function setDesktopListening(state: string) {
+let lastListeningLang = '';
+export function setDesktopListening(state: string, lang?: string) {
   const core = bridge();
-  if (!core || state === lastListening) return;
+  const normalizedLang = typeof lang === 'string' ? lang.trim() : '';
+  if (!core || (state === lastListening && normalizedLang === lastListeningLang)) return;
   lastListening = state;
-  Promise.resolve(core.invoke('desktop_listening', { state })).catch(() => { lastListening = ''; });
+  lastListeningLang = normalizedLang;
+  const payload = normalizedLang ? { state, lang: normalizedLang } : { state };
+  Promise.resolve(core.invoke('desktop_listening', payload)).catch(() => { lastListening = ''; lastListeningLang = ''; });
 }
 export function notifyDesktopConversation() {
   if (!bridge() || typeof BroadcastChannel === 'undefined') return;
@@ -137,7 +141,7 @@ export function DesktopControls({ floating = false }: { floating?: boolean }) {
       <button onClick={() => act('reset')}>{s.reset}</button>
       <button onClick={() => act('hide')}>{s.hide}</button>
       {caps && (!caps.positioning || !caps.alwaysOnTop) && <span role="status">{compositor ? fmt(s.compositor, { compositor }) : s.compositorFallback}</span>}
-      <button className="desktop-resize" aria-label={s.resize} onMouseDown={(e) => { if (e.button === 0) act('resize'); }}>◢</button>
+      <button className="desktop-resize" aria-label={s.resize} onMouseDown={(e) => { if (e.button === 0) act('resize'); }}><span aria-hidden="true">◢</span></button>
     </> : <button onClick={() => act('show')}>{s.floatChat}</button>}
     {error && <span role="alert">{error}</span>}
   </div>;

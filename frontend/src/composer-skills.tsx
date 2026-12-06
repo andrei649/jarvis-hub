@@ -270,7 +270,7 @@ export function ComposerSkills({ agent, draft, lang, onInsert }: {
         {catalog.truncated && <p role="status">{ro ? 'Lista este limitată. Este posibil să mai existe abilități.' : 'The skill list is limited; more may be available.'}</p>}
         {catalog.unavailable && <p role="status">{ro ? 'Unele comenzi rapide sunt indisponibile.' : 'Some shortcuts are unavailable right now.'}</p>}
         {revisionBusy && !revision && <p role="status">{ro ? 'Se încarcă pașii…' : 'Loading steps…'}</p>}
-        {revision && <div className="composer-skills-revision" aria-label={ro ? 'Revizuirea procedurii' : 'Procedure revision'}>
+        {revision && <div role="region" className="composer-skills-revision" aria-label={ro ? 'Revizuirea procedurii' : 'Procedure revision'}>
           <div className="composer-skills-revision-head">
             <strong>{ro ? `Editează pașii: ${procedureTitle(revision.command)}` : `Edit steps: ${procedureTitle(revision.command)}`}</strong>
             <code>{'/' + revision.command}</code>

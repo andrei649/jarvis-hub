@@ -323,7 +323,7 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
       <button type="button" onClick={() => setShowOps(v => !v)}>Stats & diagnostics{boardDiagnostics?.count ? ` · ⚠ ${boardDiagnostics.count}` : ''}</button>
       <button type="button" onClick={() => setAddStatus('triage')}>New task</button>
     </div>
-    {error && <div className="kb-alert" role="alert">{error}<button type="button" aria-label="Dismiss error" onClick={() => setError('')}>×</button></div>}
+    {error && <div className="kb-alert" role="alert">{error}<button type="button" aria-label="Dismiss error" onClick={() => setError('')}><span aria-hidden="true">×</span></button></div>}
     {notice && <div className="kb-notice" role="status">{notice}</div>}
     <section className="kb-active-workers" aria-label="Active workers" aria-live="polite">
       <h3>Active workers{workersState === 'ready' && activeWorkers?.workers.length ? ` (${activeWorkers.workers.length})` : ''}</h3>
@@ -333,7 +333,7 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
           <strong>{w.profile || w.task_assignee || 'worker'}</strong><button type="button" onClick={() => setOpenId(w.task_id)}>{w.task_title || w.task_id}</button>
         </li>)}</ul> : <span className="kb-muted">No active running workers</span>}
     </section>
-    {showOps && <div className="kb-ops-panel" aria-label="Stats and diagnostics">
+    {showOps && <div role="region" className="kb-ops-panel" aria-label="Stats and diagnostics">
       <div className="kb-ops-col">
         <h4>Board stats</h4>
         {stats ? <>

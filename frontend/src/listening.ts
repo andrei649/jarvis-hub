@@ -7,6 +7,7 @@
 import { useEffect, useState } from 'react';
 import { apiFetchOnce, apiGet } from './api/client';
 import { hasDesktopBridge, setDesktopListening } from './desktop';
+import { useAppearanceContext } from './theme/appearance-context';
 
 export const LISTENING_STATES = ['off', 'armed', 'listening', 'thinking', 'speaking'] as const;
 export type Listening = typeof LISTENING_STATES[number];
@@ -68,13 +69,15 @@ export function followListening(onState: (s: Listening) => void): () => void {
 /** The state this window shows the tray: the hub's, or listening while its own mic is on. */
 export function useListeningIndicator(demo: boolean, ownMic: boolean): Listening {
   const [hub, setHub] = useState<Listening>('off');
+  const appearance = useAppearanceContext();
+  const lang = appearance?.preferences.lang;
   const desktop = hasDesktopBridge();
   useEffect(() => {
     if (demo || !desktop) { setHub('off'); return undefined; }
     return followListening(setHub);
   }, [demo, desktop]);
   const shown = demo ? 'off' : loudest(hub, ownMic ? 'listening' : 'off');
-  useEffect(() => { if (desktop) setDesktopListening(shown); }, [shown, desktop]);
+  useEffect(() => { if (desktop) setDesktopListening(shown, lang); }, [shown, desktop, lang]);
   useEffect(() => () => { if (desktop) setDesktopListening('off'); }, [desktop]);
   return shown;
 }

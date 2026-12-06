@@ -9,13 +9,13 @@
    Its own ground (--void, the bridge's --n-bg) is the page ground, and it leaned on the area column's old
    fill for its well; with the column transparent (frame.css) it floated with no container. A card in the
    card looks; in the rule looks the panel values are no fill and a 0 border, so nothing moves there. */
-.n-areapage__main .nerva-kanban { background: var(--n-panel-bg); border: var(--n-panel-border); border-radius: var(--n-panel-radius); box-shadow: var(--n-panel-shadow); }
+.n-areapage__main .nerva-kanban { background: var(--n-panel-bg); border: var(--n-panel-border); border-top: var(--n-panel-top); border-radius: var(--n-panel-radius); box-shadow: var(--n-panel-shadow); }
 .nerva-kanban * { box-sizing: border-box; }
 .nerva-kanban button, .nerva-kanban input, .nerva-kanban select, .nerva-kanban textarea { font: inherit; }
 .nerva-kanban button { border: 1px solid var(--kb-border); border-radius: var(--n-r-control); color: var(--kb-text); background: var(--kb-panel); padding: .35rem .65rem; cursor: pointer; }
 .nerva-kanban button:hover:not(:disabled) { border-color: var(--kb-accent); background: color-mix(in srgb, var(--kb-panel) 87%, var(--kb-accent)); }
 .nerva-kanban button:disabled { cursor: not-allowed; opacity: .55; }
-.nerva-kanban input, .nerva-kanban select, .nerva-kanban textarea { color: var(--kb-text); background: var(--kb-bg); border: 1px solid var(--kb-border); border-radius: var(--n-r-1); padding: .4rem .55rem; min-width: 0; }
+.nerva-kanban input, .nerva-kanban select, .nerva-kanban textarea { color: var(--kb-text); background: var(--n-field-bg, var(--kb-bg)); border: 1px solid var(--kb-border); border-radius: var(--n-r-1); padding: .4rem .55rem; min-width: 0; }
 .nerva-kanban input:focus, .nerva-kanban select:focus, .nerva-kanban textarea:focus, .nerva-kanban button:focus-visible { outline: 2px solid var(--n-focus); outline-offset: 1px; }
 .nerva-kanban label { display: flex; flex-direction: column; gap: .3rem; color: var(--kb-muted); font-size: var(--n-fs-label); }
 .nerva-kanban label:has(input[type=checkbox]) { flex-direction: row; align-items: center; }

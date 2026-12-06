@@ -333,7 +333,7 @@ function TaskDetails({
   };
   const links = new Map((detail?.link_tasks || []).map(t => [t.id, t.title]));
   return <div className="kb-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><div className="kb-dialog kb-drawer" role="dialog" aria-modal="true" aria-label="Task details">
-    <header><div><span className="kb-eyebrow">{task ? columnLabel(k, task.status) : shortId(id)} · {shortId(id)}</span><h3>{task?.title || id}</h3></div><button type="button" aria-label="Close task" onClick={onClose}>×</button></header>
+    <header><div><span className="kb-eyebrow">{task ? columnLabel(k, task.status) : shortId(id)} · {shortId(id)}</span><h3>{task?.title || id}</h3></div><button type="button" aria-label="Close task" onClick={onClose}><span aria-hidden="true">×</span></button></header>
     {error && <div className="kb-alert" role="alert">{error}</div>}
     {notice && <div className="kb-notice" role="status">{notice}</div>}
     {loading && !detail && <div className="kb-loading">Loading task…</div>}
@@ -411,13 +411,13 @@ function TaskDetails({
                   <button type="button" disabled={busy} onClick={() => stopRun(r.id)}>Terminate run</button>
                 )}
               </div>
-              {selectedRun && String(selectedRun.id) === String(r.id) && <div className="kb-run-detail" aria-label={`Run ${r.id} details`}>
+              {selectedRun && String(selectedRun.id) === String(r.id) && <div role="group" className="kb-run-detail" aria-label={`Run ${r.id} details`}>
                 <span>Run #{selectedRun.id}</span>
                 {selectedRun.worker_pid != null && <span> · pid {selectedRun.worker_pid}</span>}
                 {selectedRun.started_at != null && <span> · started {ago(selectedRun.started_at)}</span>}
                 {selectedRun.last_heartbeat_at != null && <span> · heartbeat {ago(selectedRun.last_heartbeat_at)}</span>}
               </div>}
-              {inspectedRun && String(inspectedRun.run_id) === String(r.id) && <div className="kb-run-detail" aria-label={`Run ${r.id} inspection`}>
+              {inspectedRun && String(inspectedRun.run_id) === String(r.id) && <div role="group" className="kb-run-detail" aria-label={`Run ${r.id} inspection`}>
                 <span>{inspectedRun.alive ? 'Alive' : 'Stopped'}</span>
                 {inspectedRun.state && <span> · {inspectedRun.state}</span>}
                 {inspectedRun.detail && <span> · {inspectedRun.detail}</span>}
@@ -456,7 +456,7 @@ function TaskDetails({
             <strong>{side === 'parents' ? 'Blocked by' : 'Blocks'}</strong>
             <div className="kb-inline-actions">{detail.links[side].map(link => <span key={link} className="kb-chip">
               <button type="button" onClick={() => onOpen(link)}>{links.get(link) || shortId(link)}</button>
-              <button type="button" aria-label={`Unlink ${link}`} disabled={busy} onClick={() => void mutate(() => api.removeLink(slug, side === 'parents' ? link : id, side === 'parents' ? id : link))}>×</button>
+              <button type="button" aria-label={`Unlink ${link}`} disabled={busy} onClick={() => void mutate(() => api.removeLink(slug, side === 'parents' ? link : id, side === 'parents' ? id : link))}><span aria-hidden="true">×</span></button>
             </span>)}</div>
           </div> : null)}
           <form className="kb-link-form" onSubmit={submitLink}>

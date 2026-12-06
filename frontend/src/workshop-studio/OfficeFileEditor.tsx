@@ -225,7 +225,7 @@ export function OfficeFileEditor({ boardId, lang }: { boardId: string; lang: str
         <textarea value={replacement} maxLength={8192} disabled={busy} onChange={event => { setReplacement(event.target.value); setCandidate(null); }} />
       </label>
       <button type="button" disabled={busy} onClick={() => void review()}>{ro ? 'Examinează editarea' : 'Review edit'}</button>
-      {candidate && <div aria-label={ro ? 'Examinare înainte de aplicare' : 'Review before apply'}>
+      {candidate && <div role="region" aria-label={ro ? 'Examinare înainte de aplicare' : 'Review before apply'}>
         <p>{ro ? 'Țintă' : 'Target'}: {target} → {replacement}</p>
         <pre aria-label={ro ? 'Previzualizare copie editată' : 'Edited preview'}>{candidate.preview.segments[segment]?.text || candidate.preview.segments[0]?.text}</pre>
         <button type="button" disabled={busy} onClick={() => void apply()}>{ro ? 'Aplică la copie' : 'Apply to copy'}</button>{' '}

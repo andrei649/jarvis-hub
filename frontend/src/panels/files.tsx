@@ -160,7 +160,7 @@ export function FilesPanel() {
         </div>
       )}
       {listing && (
-        <div aria-label="drop files here to upload"
+        <div role="region" aria-label="drop files here to upload"
           onDragOver={(ev) => { ev.preventDefault(); setDragging(true); }}
           onDragLeave={() => setDragging(false)}
           onDrop={(ev) => { ev.preventDefault(); setDragging(false); void upload(ev.dataTransfer?.files || null); }}
@@ -199,7 +199,7 @@ export function FilesPanel() {
         </div>
       )}
       {preview && (
-        <div style={{ marginTop: 8 }} aria-label="preview">
+        <div role="region" style={{ marginTop: 8 }} aria-label="preview">
           <div style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{preview.path} · {humanSize(preview.size)}{preview.truncated ? ' · first 256 KiB' : ''}</div>
           {preview.binary
             ? <div style={{ fontSize: 'var(--n-fs-meta)' }}>binary file · download it to open</div>

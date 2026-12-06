@@ -346,6 +346,11 @@ Kit rules settled in the integration round (2026-11-23), so Phase B draws the sa
 - Figures in columns use `lining-nums tabular-nums` (a `font-variant-numeric` replaces the
   inherited `--n-numerals` rather than adding to it).
 - `n-kbd` keeps the case it is written in, at `--n-fs-meta`.
+- Phase B register surfaces (`src/frame/kit/Register.tsx`, re-exported from `src/frame/kit`) add
+  `n-register`, `n-register__head`, `n-register__main` and `n-register__foot` (`--n-register-pad`
+  inset), plus `useCutTitles` (`CUT_TITLE_ATTRIBUTE`) for truncated single-line heads and
+  `useHeadRow` (`HEAD_ROW_PROPERTY`) for aligning paired register head heights across multi-column
+  area overviews (`TrustOverview`, `WorkOverview`); see `docs/design/hud-next/PHASE_B_INTERFACES.md` §7.
 - `src/test/kit-classes.test.ts` pins these names and rules.
 
 ## 9. Gates
