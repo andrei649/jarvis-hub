@@ -10,13 +10,16 @@ Commands (see get_commands):
   set_status <id>|<status>         — update a task's status
 """
 
+import contextlib
 import logging
+import os
 import sqlite3
 from pathlib import Path
 
 logger = logging.getLogger("jarvis.skills.pm")
 
-DB_PATH = Path("memory_logs") / "pm.db"
+_DEFAULT_DB_SENTINEL = Path("memory_logs") / "pm.db"
+DB_PATH = _DEFAULT_DB_SENTINEL
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -30,9 +33,25 @@ CREATE TABLE IF NOT EXISTS tasks (
 _VALID_STATUS = {"todo", "doing", "blocked", "done", "backlog"}
 
 
+def _resolve_db_path() -> Path:
+    if DB_PATH != _DEFAULT_DB_SENTINEL:
+        return Path(DB_PATH)
+    try:
+        from agents.core.paths import data_path
+
+        return data_path("pm.db")
+    except Exception:
+        return DB_PATH
+
+
 def _conn() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH))
+    db_path = _resolve_db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt" and not db_path.exists():
+        with contextlib.suppress(FileExistsError):
+            fd = os.open(db_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+            os.close(fd)
+    conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     conn.executescript(_SCHEMA)
     return conn
@@ -45,37 +64,33 @@ def get_commands() -> list[str]:
 # ── Programmatic API (used by tests / other modules) ────────────────
 
 def create_task(project: str, title: str, status: str = "todo") -> dict:
-    conn = _conn()
-    cur = conn.execute(
-        "INSERT INTO tasks (project, title, status) VALUES (?, ?, ?)",
-        (project.lower(), title, status),
-    )
-    conn.commit()
-    tid = cur.lastrowid
-    conn.close()
+    with contextlib.closing(_conn()) as conn:
+        cur = conn.execute(
+            "INSERT INTO tasks (project, title, status) VALUES (?, ?, ?)",
+            (project.lower(), title, status),
+        )
+        conn.commit()
+        tid = cur.lastrowid
     return {"status": "success", "id": tid}
 
 
 def get_tasks(project: str = "") -> list[dict]:
-    conn = _conn()
-    if project:
-        rows = conn.execute(
-            "SELECT id, title, status FROM tasks WHERE project=? ORDER BY id",
-            (project.lower(),),
-        ).fetchall()
-    else:
-        rows = conn.execute("SELECT id, title, status FROM tasks ORDER BY id").fetchall()
-    conn.close()
+    with contextlib.closing(_conn()) as conn:
+        if project:
+            rows = conn.execute(
+                "SELECT id, title, status FROM tasks WHERE project=? ORDER BY id",
+                (project.lower(),),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT id, title, status FROM tasks ORDER BY id").fetchall()
     return [dict(r) for r in rows]
 
 
 def update_status(task_id: int, status: str) -> bool:
-    conn = _conn()
-    cur = conn.execute("UPDATE tasks SET status=? WHERE id=?", (status, task_id))
-    conn.commit()
-    changed = cur.rowcount > 0
-    conn.close()
-    return changed
+    with contextlib.closing(_conn()) as conn:
+        cur = conn.execute("UPDATE tasks SET status=? WHERE id=?", (status, task_id))
+        conn.commit()
+        return cur.rowcount > 0
 
 
 # ── Skill commands (text in / text out) ─────────────────────────────

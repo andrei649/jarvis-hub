@@ -2,8 +2,233 @@ import { apiGet, apiPost } from "./api.js";
 import { createScene, folderColor } from "./local-map-scene.js";
 import { obsidianOpenUri } from "./obsidian-source.js";
 
+const I18N = {
+  ro: {
+    pageTitle: "Nerva Galaxy · Galaxia memoriei",
+    backAria: "Înapoi la Nerva",
+    heading: "Galaxia memoriei",
+    badge: "Doar local",
+    settings: "Conectare Obsidian",
+    spaceAria: "Harta notițelor. Folosește căutarea pentru navigare din tastatură.",
+    libraryAria: "Vault Obsidian",
+    noVault: "Niciun vault conectat",
+    notesWord: " notițe ",
+    linksWord: " legături",
+    checking: "Verific conexiunea…",
+    allEdges: " Arată toate legăturile",
+    searchPlaceholder: "Caută o notiță sau un folder",
+    foldersUpper: "FOLDERE",
+    folders: "Foldere",
+    showAll: "Arată tot",
+    showMore: "Mai multe",
+    vaultRoot: "Rădăcina vaultului",
+    rootShort: "Rădăcină",
+    results: "Rezultate",
+    legendSummary: "Ce apare pe hartă?",
+    legendBody: "Fiecare punct este un fișier Markdown. Culorile indică folderele. Numărăm o singură trimitere în fiecare sens între două notițe. Debifează „Arată toate legăturile” pentru o vedere simplificată a hărților dense.",
+    assistantLink: "Deschide Galaxia pentru AI ↗",
+    inspectorAria: "Notița selectată",
+    closeAria: "Închide detaliile",
+    noteEyebrow: "NOTIȚĂ",
+    openObsidian: "Deschide în Obsidian ↗",
+    nativeError: "Deschide această cale direct în Obsidian.",
+    outgoing: "Trimite către",
+    incoming: "Menționată în",
+    libraryBtn: "Bibliotecă",
+    fitBtn: "Recentrează",
+    refreshBtn: "Actualizează",
+    hint: "Trage pentru rotire · Shift + trage pentru deplasare · Rotița pentru zoom · Selectează un punct pentru detalii",
+    setupEyebrow: "NERVA / CONEXIUNI LOCALE",
+    setupTitle: "Conectează Obsidian",
+    setupIntroPrefix: "Alege folderul principal al vaultului, cel care conține directorul ",
+    setupIntroSuffix: ". Nerva reține alegerea în profilul local și reconstruiește harta la pornire.",
+    folderLabel: "Calea completă a folderului",
+    folderPlaceholder: "Lipește calea din Explorer",
+    consentLabel: " Include și notițele private și arhivele în această hartă locală.",
+    setupPrivacy: "Nerva citește fișierele pentru a identifica legăturile. Harta arată numele, căile relative și legăturile. Nu modifică fișierele și nu extinde accesul AI. Textul se deschide în Obsidian.",
+    disconnectBtn: "Deconectează",
+    cancelBtn: "Închide",
+    saveBtn: "Conectează",
+    mapUnavailable: "Hartă indisponibilă",
+    limits: (u, r) => `Am omis ${u} trimiteri fără o destinație clară. Numărul de fișiere al căror text nu a putut fi citit este ${r}. Folderele ascunse și legăturile de sistem sunt omise.`,
+    errOwner: "Deschide Nerva ca proprietar pe acest calculator, apoi revino aici.",
+    errVault: "Vault indisponibil. Verifică folderul în Conectare Obsidian.",
+    connectPromptTitle: "Conectează un vault",
+    connectPromptStatus: "Alege folderul Obsidian pentru a construi harta.",
+    autoSync: "Sincronizare automată · ",
+    loadFailed: "Nu pot încărca harta.",
+    errConnectOwner: "Conectarea cere sesiunea locală a proprietarului.",
+    errConnectPath: "Verifică dacă ai ales calea completă a unui folder local care conține .obsidian.",
+    readingNotes: "Citesc notițele…",
+    disconnected: "Deconectat.",
+    firstLoadSlow: "Prima încărcare poate dura un minut pentru un vault mare.",
+    connLost: "Conexiunea cu Nerva a fost întreruptă.",
+  },
+  en: {
+    pageTitle: "Nerva Galaxy · Memory Galaxy",
+    backAria: "Back to Nerva",
+    heading: "Memory Galaxy",
+    badge: "Local only",
+    settings: "Connect Obsidian",
+    spaceAria: "Notes map. Use search for keyboard navigation.",
+    libraryAria: "Obsidian vault",
+    noVault: "No vault connected",
+    notesWord: " notes ",
+    linksWord: " links",
+    checking: "Checking connection…",
+    allEdges: " Show all links",
+    searchPlaceholder: "Search a note or folder",
+    foldersUpper: "FOLDERS",
+    folders: "Folders",
+    showAll: "Show all",
+    showMore: "Show more",
+    vaultRoot: "Vault root",
+    rootShort: "Root",
+    results: "Results",
+    legendSummary: "What appears on the map?",
+    legendBody: "Each dot is a Markdown file. Colors indicate folders. One link is counted in each direction between two notes. Uncheck “Show all links” for a cleaner view on dense maps.",
+    assistantLink: "Open AI Galaxy ↗",
+    inspectorAria: "Selected note",
+    closeAria: "Close details",
+    noteEyebrow: "NOTE",
+    openObsidian: "Open in Obsidian ↗",
+    nativeError: "Open this path directly in Obsidian.",
+    outgoing: "Links to",
+    incoming: "Backlinks",
+    libraryBtn: "Library",
+    fitBtn: "Recenter",
+    refreshBtn: "Refresh",
+    hint: "Drag to orbit · Shift + drag to pan · Wheel to zoom · Select a dot for details",
+    setupEyebrow: "NERVA / LOCAL CONNECTIONS",
+    setupTitle: "Connect Obsidian",
+    setupIntroPrefix: "Choose the main vault folder containing the ",
+    setupIntroSuffix: " directory. Nerva remembers this choice in your local profile and rebuilds the map at startup.",
+    folderLabel: "Full folder path",
+    folderPlaceholder: "Paste the full folder path",
+    consentLabel: " Also include private notes and archives in this local map.",
+    setupPrivacy: "Nerva reads files to discover links. The map shows names, relative paths and links. It never modifies files or widens AI access. Note text opens in Obsidian.",
+    disconnectBtn: "Disconnect",
+    cancelBtn: "Close",
+    saveBtn: "Connect",
+    mapUnavailable: "Map unavailable",
+    limits: (u, r) => `Omitted ${u} unresolved links. Unreadable files skipped: ${r}. Hidden folders and system links are omitted.`,
+    errOwner: "Open Nerva as the owner on this computer, then return here.",
+    errVault: "Vault unavailable. Check the folder in Connect Obsidian.",
+    connectPromptTitle: "Connect a vault",
+    connectPromptStatus: "Choose your Obsidian folder to build the map.",
+    autoSync: "Auto-sync · ",
+    loadFailed: "Unable to load map.",
+    errConnectOwner: "Connecting requires the local owner session.",
+    errConnectPath: "Check that you entered the full path to a local folder containing .obsidian.",
+    readingNotes: "Reading notes…",
+    disconnected: "Disconnected.",
+    firstLoadSlow: "Initial load can take up to a minute for a large vault.",
+    connLost: "Connection to Nerva was interrupted.",
+  },
+};
+
+function detectLang() {
+  try {
+    const q = new URLSearchParams(location.search).get("lang");
+    if (q === "en" || q === "ro") return q;
+  } catch { /* ignore */ }
+  try {
+    const direct = localStorage.getItem("hud.lang");
+    if (direct === "en" || direct === "ro") return direct;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("hud.appearance.v")) {
+        const parsed = JSON.parse(localStorage.getItem(k) || "{}");
+        const pref = parsed?.preferences?.lang;
+        if (pref === "en" || pref === "ro") return pref;
+      }
+    }
+  } catch { /* ignore */ }
+  return document.documentElement.lang === "en" ? "en" : "ro";
+}
+
 const $ = id => document.getElementById(id);
-const fmt = n => n.toLocaleString("ro-RO");
+const LANG = detectLang();
+const LOCALE = LANG === "en" ? "en-US" : "ro-RO";
+const T = I18N[LANG];
+
+function setTrailingText(el, text) {
+  if (!el) return;
+  for (let i = el.childNodes.length - 1; i >= 0; i--) {
+    if (el.childNodes[i].nodeType === 3) { el.childNodes[i].nodeValue = text; return; }
+  }
+  el.append(document.createTextNode(text));
+}
+
+function applyLocale() {
+  document.documentElement.lang = LANG;
+  if (!location.pathname.startsWith("/os/")) {
+    const homeLink = document.querySelector("header .home");
+    if (homeLink) homeLink.setAttribute("href", "./");
+  }
+  if (LANG === "ro") return;
+  document.title = T.pageTitle;
+  const home = document.querySelector("header .home");
+  if (home) home.setAttribute("aria-label", T.backAria);
+  const h1 = document.querySelector("header h1");
+  if (h1) h1.textContent = T.heading;
+  const badge = document.querySelector("header .badge");
+  if (badge) badge.textContent = T.badge;
+  if ($("settings")) $("settings").textContent = T.settings;
+  if ($("space")) $("space").setAttribute("aria-label", T.spaceAria);
+  if ($("library")) $("library").setAttribute("aria-label", T.libraryAria);
+  if ($("vault")) $("vault").textContent = T.noVault;
+  const stats = document.querySelector("#library .stats");
+  if (stats) {
+    const countEl = $("count"), linksEl = $("links");
+    if (countEl?.nextSibling?.nodeType === 3) countEl.nextSibling.nodeValue = T.notesWord;
+    if (linksEl?.nextSibling?.nodeType === 3) linksEl.nextSibling.nodeValue = T.linksWord;
+  }
+  if ($("state")) $("state").textContent = T.checking;
+  setTrailingText(document.querySelector("label.edge-choice"), T.allEdges);
+  if ($("search")) {
+    $("search").setAttribute("placeholder", T.searchPlaceholder);
+    $("search").setAttribute("aria-label", T.searchPlaceholder);
+  }
+  if ($("list-title")) $("list-title").textContent = T.foldersUpper;
+  if ($("reset")) $("reset").textContent = T.showAll;
+  const summary = document.querySelector("#explore details > summary");
+  if (summary) summary.textContent = T.legendSummary;
+  const legendP = document.querySelector("#explore details > p");
+  if (legendP && legendP.id !== "limits") legendP.textContent = T.legendBody;
+  const asst = document.querySelector("a.assistant");
+  if (asst) asst.textContent = T.assistantLink;
+  if ($("inspector")) $("inspector").setAttribute("aria-label", T.inspectorAria);
+  if ($("close-note")) $("close-note").setAttribute("aria-label", T.closeAria);
+  const inspEyebrow = document.querySelector("#inspector .eyebrow");
+  if (inspEyebrow) inspEyebrow.textContent = T.noteEyebrow;
+  if ($("open")) $("open").textContent = T.openObsidian;
+  if ($("native-error")) $("native-error").textContent = T.nativeError;
+  if ($("library-toggle")) $("library-toggle").textContent = T.libraryBtn;
+  if ($("fit")) $("fit").textContent = T.fitBtn;
+  if ($("refresh")) $("refresh").textContent = T.refreshBtn;
+  if ($("hint")) $("hint").textContent = T.hint;
+  const setupEyebrow = document.querySelector("#connect .eyebrow");
+  if (setupEyebrow) setupEyebrow.textContent = T.setupEyebrow;
+  if ($("setup-title")) $("setup-title").textContent = T.setupTitle;
+  const connectPs = document.querySelectorAll("#connect > p:not(#problem)");
+  if (connectPs[0]) {
+    const code = connectPs[0].querySelector("code");
+    if (code) connectPs[0].replaceChildren(document.createTextNode(T.setupIntroPrefix), code, document.createTextNode(T.setupIntroSuffix));
+  }
+  if (connectPs[1]) connectPs[1].textContent = T.setupPrivacy;
+  const folderLabel = document.querySelector('label[for="folder"]');
+  if (folderLabel) folderLabel.textContent = T.folderLabel;
+  if ($("folder")) $("folder").setAttribute("placeholder", T.folderPlaceholder);
+  setTrailingText(document.querySelector("label.consent"), T.consentLabel);
+  if ($("disconnect")) $("disconnect").textContent = T.disconnectBtn;
+  if ($("cancel")) $("cancel").textContent = T.cancelBtn;
+  if ($("save")) $("save").textContent = T.saveBtn;
+}
+
+applyLocale();
+
+const fmt = n => n.toLocaleString(LOCALE);
 const title = path => path.split("/").pop().replace(/\.md$/i, "");
 const folder = path => path.includes("/") ? path.split("/")[0] : "";
 const fold = text => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
@@ -60,7 +285,7 @@ function noteList(parent, indices) {
     if (offset < indices.length) {
       const next = document.createElement("button");
       next.className = "text";
-      next.textContent = "Mai multe";
+      next.textContent = T.showMore;
       next.onclick = () => { next.remove(); more(); };
       parent.append(next);
     }
@@ -76,9 +301,9 @@ function showList() {
   const all = !query && filter === null;
   $("reset").hidden = all;
   if (all) {
-    $("list-title").textContent = "Foldere";
-    for (const [name, indices] of [...groups].sort(([a], [b]) => a.localeCompare(b, "ro"))) {
-      list.append(item(name || "Rădăcina vaultului", notes[indices[0]], () => {
+    $("list-title").textContent = T.folders;
+    for (const [name, indices] of [...groups].sort(([a], [b]) => a.localeCompare(b, LANG))) {
+      list.append(item(name || T.vaultRoot, notes[indices[0]], () => {
         filter = name;
         choose(-1);
         showList();
@@ -90,7 +315,7 @@ function showList() {
   }
   const indices = (filter === null ? notes.keys() : groups.get(filter) || []);
   const matches = Array.from(indices).filter(i => searchable[i].includes(query));
-  $("list-title").textContent = (filter === null ? "Rezultate" : filter || "Rădăcină") + " · " + fmt(matches.length);
+  $("list-title").textContent = (filter === null ? T.results : filter || T.rootShort) + " · " + fmt(matches.length);
   noteList(list, matches);
   scene.filter(matches);
 }
@@ -111,7 +336,7 @@ function choose(index, focus = false) {
   $("open").hidden = !uri;
   $("native-error").hidden = Boolean(uri);
   if (uri) $("open").href = uri;
-  for (const [label, indices] of [["Trimite către", outgoing[selected]], ["Menționată în", incoming[selected]]]) {
+  for (const [label, indices] of [[T.outgoing, outgoing[selected]], [T.incoming, incoming[selected]]]) {
     const heading = document.createElement("div");
     heading.className = "eyebrow";
     heading.textContent = label + " · " + fmt(indices.length);
@@ -129,7 +354,7 @@ function clearMap() {
   $("results").replaceChildren();
   $("limits").textContent = "";
   $("explore").hidden = true;
-  $("vault").textContent = "Hartă indisponibilă";
+  $("vault").textContent = T.mapUnavailable;
   $("count").textContent = $("links").textContent = "—";
   scene.setData([], []);
   choose(-1);
@@ -159,9 +384,7 @@ function display(data) {
   $("vault").textContent = vault;
   $("count").textContent = fmt(notes.length);
   $("links").textContent = fmt(data.edges.length);
-  $("limits").textContent = "Am omis " + fmt(data.unresolved) +
-    " trimiteri fără o destinație clară. Numărul de fișiere al căror text nu a putut fi citit este " +
-    fmt(data.unreadable) + ". Folderele ascunse și legăturile de sistem sunt omise.";
+  $("limits").textContent = T.limits(fmt(data.unresolved), fmt(data.unreadable));
   $("explore").hidden = false;
   scene.setData(notes, data.edges);
   showList();
@@ -187,27 +410,25 @@ async function refresh(force = false) {
     if (current !== generation) return;
     if (!response.ok) {
       $("disconnect").hidden = response.status !== 409;
-      throw new Error([401, 403].includes(response.status) ?
-        "Deschide Nerva ca proprietar pe acest calculator, apoi revino aici." :
-        "Vault indisponibil. Verifică folderul în Conectare Obsidian.");
+      throw new Error([401, 403].includes(response.status) ? T.errOwner : T.errVault);
     }
     const data = await response.json();
     if (current !== generation) return;
     $("disconnect").hidden = !data.connected;
     if (!data.connected) {
       clearMap();
-      $("vault").textContent = "Conectează un vault";
-      status("Alege folderul Obsidian pentru a construi harta.");
+      $("vault").textContent = T.connectPromptTitle;
+      status(T.connectPromptStatus);
       if (first) setup();
     } else {
       if (!data.unchanged) display(data);
-      status("Sincronizare automată · " + new Date().toLocaleTimeString("ro-RO"));
+      status(T.autoSync + new Date().toLocaleTimeString(LOCALE));
     }
     first = false;
   } catch (error) {
     if (current !== generation) return;
     clearMap();
-    status(error.message || "Nu pot încărca harta.", true);
+    status(error.message || T.loadFailed, true);
   } finally {
     if (current === generation) {
       running = false;
@@ -228,20 +449,18 @@ async function configure(disconnect) {
     const response = await apiPost("/local-map", disconnect ? {disconnect: true} :
       {folder, includePrivate: $("consent").checked});
     if (!response.ok) {
-      $("problem").textContent = [401, 403].includes(response.status) ?
-        "Conectarea cere sesiunea locală a proprietarului." :
-        "Verifică dacă ai ales calea completă a unui folder local care conține .obsidian.";
+      $("problem").textContent = [401, 403].includes(response.status) ? T.errConnectOwner : T.errConnectPath;
       return;
     }
     clearMap();
     first = false;
     $("connect").reset();
     $("setup").close();
-    if (!disconnect) $("vault").textContent = "Citesc notițele…";
-    status(disconnect ? "Deconectat." : "Prima încărcare poate dura un minut pentru un vault mare.");
+    if (!disconnect) $("vault").textContent = T.readingNotes;
+    status(disconnect ? T.disconnected : T.firstLoadSlow);
     history.replaceState(null, "", disconnect ? "?view=local" : location.pathname);
   } catch {
-    $("problem").textContent = "Conexiunea cu Nerva a fost întreruptă.";
+    $("problem").textContent = T.connLost;
   } finally {
     saving = false;
     $("save").disabled = $("disconnect").disabled = false;

@@ -1,5 +1,13 @@
 # Mobile ⇄ Browser parity ledger
 
+**Standalone Nerva Galaxy `/api/local-map`, EN/RO Memory Galaxy localization & portable bundle hardening (2026-12-06, mobile: frozen, 2026-11-25).**
+Standalone Nerva Galaxy (`apps/jarvis-os/server.py`) serves `GET/POST /api/local-map` and
+`/?view=local` alongside private atomic `.config.json` writes, bounded JSON bodies, and
+`_NoRedirect` provider calls; `apps/jarvis-os/public/js/local-map.js` renders full English or
+Romanian copy from `?lang=en|ro` or read-only HUD appearance preferences without writing to
+`localStorage`; `apps/jarvis-os/export_for_windows.py` bundles all required sibling modules over
+`VaultFs` link-free containment. Mobile: frozen, 2026-11-25.
+
 **Visual Workshop Mermaid/diff polish & HUD v2 Ledger accessibility alignment (2026-12-06, mobile: frozen, 2026-11-25).**
 Desktop Visual Workshop (`/v2/workshop`) adds chained Mermaid edges, `subgraph` containers,
 dotted/thick arrows, `<polygon>` diamonds, sanitized `style`/`classDef` node colors,

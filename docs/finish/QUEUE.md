@@ -540,6 +540,20 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 - depinde: F41
 - nota: extinde `SvgDiagramRenderer` pentru muchii Mermaid înlănțuite (`A --> B -.->|retry| C ==> D`), etichete între ghilimele cu paranteze, containere `subgraph … end`, săgeți punctate/îngroșate, romburi `<polygon>` și culori sanitizate `style`/`classDef`/`:::<class>` cu `aria-label` localizat; afișează ținta nedistructivă de rollback în `VersionDiffView` (`Restoring v1 creates v3` / `Restaurarea v1 creează v3`), adaugă `tabIndex={0}` și etichete ARIA românești pe regiunea diff și pe câmpurile comentariilor și elimină literalii hex de rezervă din `WorkshopPage.css`; re-exportă `useCutTitles`, `CUT_TITLE_ATTRIBUTE`, `useHeadRow` și `HEAD_ROW_PROPERTY` din `frame/kit`, aliniază capetele registrelor din `WorkOverview` prin `useHeadRow` și coloana termenilor `.n-stopsheet` din `TrustOverview` la `--n-term-max`, aliniază `.n-home__more` la `--n-register-pad` și localizează bannerul `Galaxia Nerva` în `Home`, adaugă roluri `region`/`group` pe containerele etichetate din `JobsPanel`, aliniază etichetele radio `EN | RO` din `Masthead` și mânerul de mutare din `desktop.tsx` la WCAG 2.5.3 (label-in-name), elimină prefixul gol `": "` pentru compozitoare nedenumite și localizează titlul notificării native de decizie.
 
+## F43 · avize lockfile rădăcină/Cargo, întărire securitate + `/api/local-map` EN/RO + export în Nerva Galaxy și izolare skill-uri incluse
+- item: igiena
+- stare: gata
+- ramura: feat/f43-lockfiles-galaxy-hardening-and-skills
+- cai: package.json, package-lock.json, desktop/src-tauri/Cargo.lock, agents/core/skills/loader.py, apps/jarvis-os/server.py, apps/jarvis-os/export_for_windows.py, apps/jarvis-os/public/js/local-map.js, skills/pm/main.py, skills/system_monitor/main.py, tests/frontend/jarvis-os-local-map.test.js, tests/test_f43_galaxy_hardening_export_and_skills.py, docs/OWNER_TASKS.md, mobile/PARITY.md, docs/FINISH_LINE_STATUS.md, docs/finish/QUEUE.md, docs/ai_graph.json, project-status.json
+- dovada: `npm audit`
+- dovada: `python3 -m pytest tests/test_f43_galaxy_hardening_export_and_skills.py tests/test_archive_safe.py tests/test_jarvis_os_consent.py tests/test_jarvis_os_ollama_privacy.py tests/test_jarvis_os_router.py tests/test_jarvis_os_local_view.py tests/test_jarvis_os_vault_privacy.py tests/test_jarvis_os_workshop_projects.py tests/test_pm.py tests/test_system_monitor.py tests/test_g22_desktop_shell.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `in-sync` și `SAST (bandit — blocking gate)` pe PR #1523
+- rollback: revert la #1523
+- depinde: F42
+- nota: elimină cele două vulnerabilități din `package-lock.json` rădăcină (`cross-spawn` `^7.1.1` critical + `minimatch` `^11.0.10` low -> `npm audit` cu `0` vulnerabilități) și actualizează `cookie` `0.18.2 -> 0.18.3` (`GHSA-8wcq-xq25-7fhm`) în `desktop/src-tauri/Cargo.lock`; întărește serverul standalone `apps/jarvis-os/server.py` (scriere atomică privată `0o600`/SDDL pentru `CONFIG_PATH` prin `vault_index._private_file`, validare prealabilă `openrouterUrl` și `elevenlabsVoiceId`, apeluri externe fără redirect prin `_model_opener()`, limitare `Content-Length` în `_read_json` cu HTTP 413/400 și rute standalone `GET/POST /api/local-map` + `/?view=local`), adaugă localizare completă EN/RO read-only în `apps/jarvis-os/public/js/local-map.js` fără scrieri în `localStorage`, repară `apps/jarvis-os/export_for_windows.py` (includere `local_map.py` și `vault_index.py` + parcurgere `VaultFs` fără symlink-uri/`*.local.md`/`config.json`) și izolează `skills/pm/main.py` sub `JARVIS_HOME` (`0o600`) și `skills/system_monitor/main.py` pe `shlex.split` cu `shell=False`.
+
 ## Verificat și lăsat în afara cozii
 
 - `agents/core/routers/webhooks.py` și `frontend/src/panels/webhooks.tsx` sunt declanșatoarele

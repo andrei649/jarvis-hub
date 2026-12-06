@@ -159,7 +159,7 @@ _BUNDLED_SKILL_MANIFEST: dict[str, dict[str, str]] = {
     },
     "pm": {
         "SKILL.md": "b67bd2a0927713436f358baa12bce75c73ec224251c28e2931a51391e2e767a8",
-        "main.py": "6bbfea103e7cfb1d43c1224e7c62febfb81fb569d77661cd370724e28d2e1dd9",
+        "main.py": "4771e54fc7203fd636fff85e445b09bd54327f808677031267cff7c766307129",
     },
     "security_monitor": {
         "SKILL.md": "959542c712e3ed1aa260870871156b692a3c9a4693decd5c95ba35665fc6dd5d",
@@ -167,7 +167,7 @@ _BUNDLED_SKILL_MANIFEST: dict[str, dict[str, str]] = {
     },
     "system_monitor": {
         "SKILL.md": "42b9c0a86723a8e6eb8d867951b2732d87047706ff850286216ab91ca2e70c6c",
-        "main.py": "a7b483539973c9f1ea739615b89a70242d8ff7944687f25f50b92de80f289c41",
+        "main.py": "adf5e45f82bfc8452892cd9771a4bdcb4451af8481e8c5f1e08ef0ff466cc16f",
     },
     "weather": {
         "SKILL.md": "b4fc491c3c113ae3652cf81e95ef87e80d12b20be98253ad5239e0705e8774ff",

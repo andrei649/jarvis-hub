@@ -323,6 +323,33 @@ def load_config() -> dict:
     return _normalize_routing(cfg)
 
 
+_VOICE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _validate_http_url(url: str, *, field_name: str = "url") -> str:
+    if not isinstance(url, str):
+        raise ValueError(f"{field_name} must be an http(s) URL")
+    parsed = urllib.parse.urlsplit(url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError(f"{field_name} must be an http(s) URL without embedded credentials")
+    return url.strip()
+
+
+def _atomic_private_json_write(target: Path, payload: dict) -> None:
+    if target.is_symlink():
+        raise ValueError("Refusing to write configuration through a symbolic link")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stage = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        stage.unlink(missing_ok=True)
+        vault_index._private_file(stage)
+        stage.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(stage, target)
+        vault_index._private_file(target)
+    finally:
+        stage.unlink(missing_ok=True)
+
+
 def save_config(updates: dict) -> dict:
     if not isinstance(updates, dict):
         raise ValueError("Settings must be a JSON object")
@@ -346,8 +373,12 @@ def save_config(updates: dict) -> dict:
             # requires editing the private config; ordinary settings saves retain it.
             if key in SECRET_KEYS and val in {"", "***"}:
                 continue
+            if key == "openrouterUrl" and val:
+                val = _validate_http_url(val, field_name="openrouterUrl")
+            elif key == "elevenlabsVoiceId" and val and not _VOICE_ID_RE.fullmatch(val):
+                raise ValueError("Invalid elevenlabsVoiceId")
             current[key] = val
-    CONFIG_PATH.write_text(json.dumps(current, indent=2), encoding="utf-8")
+    _atomic_private_json_write(CONFIG_PATH, current)
     invalidate_brain_cache()
     return current
 
@@ -2252,7 +2283,7 @@ def _call_anthropic_api(user_payload: str, brain: str, api_key: str) -> dict:
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=22) as resp:
+    with _model_opener().open(req, timeout=22) as resp:
         data = json.loads(resp.read().decode("utf-8"))
         res = _extract_json(data["content"][0]["text"].strip())
         res["provider"] = "anthropic_api"
@@ -2267,7 +2298,7 @@ def _call_gemini_api(user_payload: str, api_key: str) -> dict:
         "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 550},
     }).encode("utf-8")
     req = urllib.request.Request(url, data=req_body, headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=22) as resp:
+    with _model_opener().open(req, timeout=22) as resp:
         data = json.loads(resp.read().decode("utf-8"))
         text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
         res = _extract_json(text)
@@ -2276,6 +2307,7 @@ def _call_gemini_api(user_payload: str, api_key: str) -> dict:
 
 
 def _call_openai_compatible(user_payload: str, url: str, api_key: str, model: str, label: str) -> dict:
+    url = _validate_http_url(url, field_name="openrouterUrl")
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -2289,7 +2321,7 @@ def _call_openai_compatible(user_payload: str, url: str, api_key: str, model: st
         "max_tokens": 550,
     }).encode("utf-8")
     req = urllib.request.Request(url, data=req_body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=22) as resp:
+    with _model_opener().open(req, timeout=22) as resp:
         data = json.loads(resp.read().decode("utf-8"))
         text = data["choices"][0]["message"]["content"].strip()
         res = _extract_json(text)
@@ -2446,6 +2478,32 @@ def call_llm(prompt: str, brain: str, context: dict, cfg: dict) -> dict:
 # ==============================================================================
 # HTTP REQUEST HANDLER
 # ==============================================================================
+class PayloadTooLarge(ValueError):
+    """Raised when a JSON request body exceeds the route's byte cap."""
+
+
+_STANDALONE_MAP_LOCK = threading.Lock()
+
+
+def _standalone_map_config() -> Path:
+    base = os.environ.get("LOCALAPPDATA" if os.name == "nt" else "XDG_CONFIG_HOME", "").strip()
+    home = Path(base) if base else Path.home() / ".config"
+    identity = os.path.normcase(str(CONFIG_PATH.resolve()))
+    name = hashlib.sha256(identity.encode()).hexdigest() + ".json"
+    return home / "Nerva" / "local-maps" / name
+
+
+def _standalone_map_root(folder: str) -> Path:
+    root = Path(folder)
+    if (not root.is_absolute() or ".." in root.parts or root.drive.startswith("\\\\")
+            or str(root).startswith("//") or root == Path(root.anchor)):
+        raise ValueError("local vault required")
+    for part in (*root.parents, root, root / ".obsidian"):
+        if part.is_symlink() or getattr(part, "is_junction", lambda: False)() or not part.is_dir():
+            raise ValueError("local Obsidian folder required")
+    return root
+
+
 class JarvisRequestHandler(SimpleHTTPRequestHandler):
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map, **STATIC_TYPES}
 
@@ -2512,12 +2570,25 @@ class JarvisRequestHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _read_json(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0"))
-        if length <= 0:
+    MAX_JSON_BYTES = 262_144
+
+    def _read_json(self, max_bytes: int = MAX_JSON_BYTES) -> dict:
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_len)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid Content-Length") from exc
+        if length < 0:
+            raise ValueError("Invalid Content-Length")
+        if length > max_bytes:
+            raise PayloadTooLarge("Request body too large")
+        if length == 0:
             return {}
         raw = self.rfile.read(length)
-        return json.loads(raw.decode("utf-8"))
+        parsed = json.loads(raw.decode("utf-8"))
+        if type(parsed) is not dict:
+            raise ValueError("JSON body must be an object")
+        return parsed
 
     def _build_status_payload(self, force_checks: bool = False) -> dict:
         cfg = _normalize_routing(load_config())
@@ -2583,6 +2654,23 @@ class JarvisRequestHandler(SimpleHTTPRequestHandler):
             self._send_json(self._build_status_payload(force_checks=force))
             return
 
+        if path == "/api/local-map":
+            since = qs.get("since", [""])[0][:128]
+            with _STANDALONE_MAP_LOCK:
+                cfg_file = _standalone_map_config()
+                try:
+                    if not cfg_file.is_file():
+                        local_map.clear()
+                        self._send_json({"ok": True, "connected": False})
+                        return
+                    root = _standalone_map_root(json.loads(cfg_file.read_text(encoding="utf-8"))["folder"])
+                    graph = local_map.snapshot(root, since)
+                    self._send_json({"ok": True, "connected": True, "vault": root.name, **graph})
+                except (OSError, ValueError, KeyError, TypeError):
+                    local_map.clear()
+                    self._send_json({"ok": False, "error": "local_vault_unavailable"}, status=409)
+            return
+
         if path == "/api/brain":
             cfg = load_config()
             if qs.get("reindex", ["0"])[0] == "1":
@@ -2619,22 +2707,65 @@ class JarvisRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "workshop project unavailable or corrupt"}, status=422)
             return
 
+        if path in ("/", "/index.html") and qs.get("view", [None])[0] == "local":
+            self.path = "/local-map.html" + (f"?{parsed.query}" if parsed.query else "")
+
         super().do_GET()
 
     def do_POST(self):
         if self._refuse_cross_origin():
             return
+        path = urllib.parse.urlparse(self.path).path
 
-        if self.path == "/api/config":
+        if path == "/api/config":
             try:
                 body = self._read_json()
                 save_config(body)
                 self._send_json(self._build_status_payload(force_checks=True))
+            except PayloadTooLarge:
+                self._send_json({"ok": False, "error": "request body too large"}, status=413)
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=400)
             return
 
-        if self.path == "/api/claude/login":
+        if path == "/api/local-map":
+            try:
+                body = self._read_json(max_bytes=16_384)
+            except PayloadTooLarge:
+                self._send_json({"ok": False, "error": "request body too large"}, status=413)
+                return
+            except Exception:
+                self._send_json({"ok": False, "error": "invalid_request"}, status=400)
+                return
+            if set(body) - {"folder", "includePrivate", "disconnect"}:
+                self._send_json({"ok": False, "error": "invalid_request"}, status=400)
+                return
+            folder = body.get("folder", "")
+            include_private = body.get("includePrivate", False)
+            disconnect = body.get("disconnect", False)
+            if (not isinstance(folder, str) or len(folder) > 4096
+                    or type(include_private) is not bool or type(disconnect) is not bool):
+                self._send_json({"ok": False, "error": "invalid_request"}, status=400)
+                return
+            with _STANDALONE_MAP_LOCK:
+                cfg_file = _standalone_map_config()
+                try:
+                    if disconnect and not folder and not include_private:
+                        cfg_file.unlink(missing_ok=True)
+                    elif include_private and not disconnect:
+                        root = _standalone_map_root(folder)
+                        _atomic_private_json_write(cfg_file, {"folder": str(root)})
+                    else:
+                        self._send_json({"ok": False, "error": "explicit_choice_required"}, status=400)
+                        return
+                except (OSError, ValueError):
+                    self._send_json({"ok": False, "error": "cannot_connect_vault"}, status=400)
+                    return
+                local_map.clear()
+                self._send_json({"ok": True, "connected": not disconnect})
+            return
+
+        if path == "/api/claude/login":
             claude_bin = find_claude_bin()
             if not claude_bin:
                 self._send_json({"ok": False, "error": "Claude CLI binary not found."}, status=404)
@@ -2659,7 +2790,7 @@ class JarvisRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(exc)}, status=500)
             return
 
-        if self.path == "/api/brain/capture":
+        if path == "/api/brain/capture":
             try:
                 body = self._read_json()
                 cfg = load_config()
@@ -2670,23 +2801,24 @@ class JarvisRequestHandler(SimpleHTTPRequestHandler):
                     links=body.get("links"),
                 )
                 self._send_json(res)
+            except PayloadTooLarge:
+                self._send_json({"ok": False, "error": "request body too large"}, status=413)
             except (vault_fs.UnsafePath, FileNotFoundError):
                 self._send_json({"ok": False, "error": "the vault inbox must be an existing allowed folder"}, status=409)
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=400)
             return
 
-        if self.path == "/api/workshop/projects":
+        if path == "/api/workshop/projects":
             try:
-                if int(self.headers.get("Content-Length", "0")) > 20_000:
-                    self._send_json({"ok": False, "error": "workshop project too large"}, status=413)
-                    return
-                body = self._read_json()
+                body = self._read_json(max_bytes=20_000)
                 if type(body) is not dict or set(body) != {"title", "project"}:
                     raise workshop_projects.InvalidProject("invalid project request")
                 result = workshop_projects.save_project(sys.modules[__name__], load_config(),
                                                        body["title"], body["project"])
                 self._send_json({"ok": True, **result})
+            except PayloadTooLarge:
+                self._send_json({"ok": False, "error": "workshop project too large"}, status=413)
             except workshop_projects.SavedProjectUnavailable as exc:
                 self._send_json({"ok": False, "error": "project saved but could not be reopened", "path": exc.path},
                                 status=500)
@@ -2694,7 +2826,7 @@ class JarvisRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "invalid or unavailable workshop project"}, status=422)
             return
 
-        if self.path == "/api/chat":
+        if path == "/api/chat":
             try:
                 body = self._read_json()
                 cfg = load_config()
@@ -2705,11 +2837,13 @@ class JarvisRequestHandler(SimpleHTTPRequestHandler):
                     cfg=cfg,
                 )
                 self._send_json(result)
+            except PayloadTooLarge:
+                self._send_json({"ok": False, "error": "request body too large"}, status=413)
             except Exception as exc:
                 self._send_json({"mode": "local", "fallbackReason": str(exc)})
             return
 
-        if self.path == "/api/tts":
+        if path == "/api/tts":
             cfg = load_config()
             if not cfg.get("elevenlabsKey"):
                 self._send_json({"mode": "browser_speech"}, status=200)
@@ -2717,7 +2851,9 @@ class JarvisRequestHandler(SimpleHTTPRequestHandler):
             try:
                 body = self._read_json()
                 text = body.get("text", "").strip()
-                voice_id = cfg.get("elevenlabsVoiceId") or "onwK4e9ZLuTAKqWW03F9"
+                voice_id = (cfg.get("elevenlabsVoiceId") or "onwK4e9ZLuTAKqWW03F9").strip()
+                if not _VOICE_ID_RE.fullmatch(voice_id):
+                    raise ValueError("Invalid ElevenLabs voice ID")
                 url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
                 payload = json.dumps({
                     "text": text,
@@ -2734,13 +2870,15 @@ class JarvisRequestHandler(SimpleHTTPRequestHandler):
                     },
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=15) as resp:
+                with _model_opener().open(req, timeout=15) as resp:
                     audio_bytes = resp.read()
                 self.send_response(200)
                 self.send_header("Content-Type", "audio/mpeg")
                 self.send_header("Content-Length", str(len(audio_bytes)))
                 self.end_headers()
                 self.wfile.write(audio_bytes)
+            except PayloadTooLarge:
+                self._send_json({"ok": False, "error": "request body too large"}, status=413)
             except Exception as exc:
                 self._send_json({"mode": "browser_speech", "error": str(exc)}, status=200)
             return
