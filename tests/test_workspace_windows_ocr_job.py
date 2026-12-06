@@ -1042,3 +1042,122 @@ async def test_native_windows_generated_pdf_ocr_all_pages(monkeypatch):
     assert result.page_count == 1 and 'SCANNEDWORD' in result.segments[0].text.upper()
     assert 'ocr' in result.limits and 'job_commit' in result.limits
     assert extract_process._WINDOWS_OCR_NATIVE_ACCEPTED is True
+
+
+def test_winrt_unicode_minus_returns_integer_discounts_and_romanian_cant_header():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    # 1) 4-column table with Unicode minus ("\u2212") return quantity and damaged negative amount
+    def return_page(scale, ret_amount='\u2212650'):
+        rows = [
+            ['Cod', 'Produs', 'Cant.', 'Valoare', 'Total'],
+            ['A-1', 'Caiete', '4', '5,00', '20,00'],
+            ['R-2', 'Retur', '\u22122', '3,25', ret_amount],
+            ['B-3', 'Pixuri', '2', '1,50', '3,00'],
+        ]
+        lines = [{'text': value, 'x': x * 120 * scale, 'right': (x * 120 + 60) * scale,
+                  'y': y * 42 * scale, 'h': 16 * scale}
+                 for y, row in enumerate(rows) for x, value in enumerate(row)]
+        return json.dumps({'text': ' '.join(c['text'] for c in lines),
+                           'lines': lines, 'width': 640 * scale})
+
+    recovered = _winrt_row_text(return_page(2), lambda s: return_page(s, '\u22126,50'))
+    assert 'R-2 Retur \u22122 3,25 \u22126,50' in recovered
+
+    # 2) 5-column discounted table with Romanian "Cant." / "Reducere" and integer discounts ("0", "4")
+    def disc_page(scale, disc=''):
+        rows = [
+            ['Produs', 'Cant.', 'Preț', 'Reducere', 'Valoare'],
+            ['Hârtie', '4', '12,50', '0', '50,00'],
+            ['Dosare', '8', '4,25', disc, '30,00'],
+            ['Retur', '\u22121', '7,00', '0', '\u22127,00'],
+        ]
+        lines = [{'text': value, 'x': x * 120 * scale, 'right': (x * 120 + 60) * scale,
+                  'y': y * 42 * scale, 'h': 16 * scale}
+                 for y, row in enumerate(rows) for x, value in enumerate(row) if value]
+        return json.dumps({'text': ' '.join(c['text'] for c in lines),
+                           'lines': lines, 'width': 640 * scale})
+
+    fixed_disc = _winrt_row_text(disc_page(2), lambda s: disc_page(s, '4'))
+    assert 'Dosare 8 4,25 4 30,00' in fixed_disc
+    assert 'Retur \u22121 7,00 0 \u22127,00' in fixed_disc
+
+
+def test_winrt_recovers_missing_leading_codes_when_two_anchor_rows_remain():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    def order_page(scale, *, drop_codes=False, mismatch=False):
+        rows = [
+            ['SKU', 'Item', 'Qty', 'Price', 'Total'],
+            ['SKU-01', 'Pens', '2', '2,25', '4,50'],
+            ['' if drop_codes else 'SKU-02', 'Pads', '1', '3,00', '3,00'],
+            ['SKU-03', 'Tape', '2', '4,00', '8,00'],
+            ['' if drop_codes else ('BAD-99' if mismatch else 'SKU-04'), 'Clips', '3', '1,50', '4,50'],
+        ]
+        lines = [{'text': value, 'x': x * 120 * scale, 'right': (x * 120 + 60) * scale,
+                  'y': y * 42 * scale, 'h': 16 * scale}
+                 for y, row in enumerate(rows) for x, value in enumerate(row) if value]
+        return json.dumps({'text': ' '.join(c['text'] for c in lines),
+                           'lines': lines, 'width': 640 * scale})
+
+    source = order_page(2, drop_codes=True)
+    # Without retry, 2 missing codes still align because 2 anchor rows remain.
+    aligned = _winrt_row_text(source)
+    assert '| | Pads | 1 | 3,00 | 3,00 |' in aligned
+    assert '| | Clips | 3 | 1,50 | 4,50 |' in aligned
+    # With agreeing auxiliary scales, both dropped codes are recovered.
+    recovered = _winrt_row_text(source, lambda s: order_page(s))
+    assert 'SKU-02 Pads 1 3,00 3,00' in recovered
+    assert 'SKU-04 Clips 3 1,50 4,50' in recovered
+    # Disagreeing auxiliary code is refused rather than guessed.
+    disagreed = iter([order_page(1.125), order_page(1.375, mismatch=True)])
+    partial = _winrt_row_text(source, lambda _: next(disagreed))
+    assert '| SKU-02 | Pads | 1 | 3,00 | 3,00 |' in partial
+    assert '| | Clips | 3 | 1,50 | 4,50 |' in partial
+
+
+def test_winrt_three_line_wrapped_descriptions_and_subtotal_tax_footer():
+    from agents.core.workspace.extract import _winrt_row_text
+
+    # 1) 3-line wrapped item descriptions across two rows
+    cells = [
+        ("Code", 10, 10), ("A1", 10, 80), ("B2", 10, 230),
+        ("Description", 160, 10),
+        ("Copy paper", 160, 80), ("for daily", 160, 110), ("office use", 160, 140),
+        ("Black clips", 160, 230), ("assorted sizes", 160, 260), ("heavy duty", 160, 290),
+        ("Qty", 430, 10), ("2", 430, 80), ("3", 430, 230),
+        ("Amount", 570, 10), ("5.00", 570, 80), ("7.50", 570, 230),
+        ("End", 10, 380),
+    ]
+    lines = [{"text": text, "x": x, "right": x + 8 * len(text), "y": y, "h": 18}
+             for text, x, y in cells]
+    wrapped_out = _winrt_row_text(json.dumps({"text": " ".join(c["text"] for c in lines), "lines": lines}))
+    assert wrapped_out == (
+        "Code Description Qty Amount\n"
+        "A1 Copy paper for daily office use 2 5.00\n"
+        "B2 Black clips assorted sizes heavy duty 3 7.50\n"
+        "End"
+    )
+
+    # 2) Multi-row invoice footer (Subtotal + TVA + Total) still confirms broken Total decimal
+    def footer_page(scale, broken=False):
+        rows = [
+            ['Code', 'Item', 'Qty', 'Price', 'Total'],
+            ['K-4', 'Pens', '2', '2,25', '450' if broken else '4,50'],
+            ['J-5', 'Pads', '1', '3,00', '3,00'],
+            ['T-6', 'Tape', '2', '4,00', '8,00'],
+            ['', '', '', 'Subtotal', '15,50'],
+            ['', '', '', 'TVA', '0,00'],
+            ['', '', '', 'Total', '1530' if broken else '15,50'],
+        ]
+        page_lines = [{'text': value, 'x': col * 120 * scale, 'right': (col * 120 + 60) * scale,
+                       'y': idx * 42 * scale, 'h': 16 * scale}
+                      for col in range(5) for idx, row in enumerate(rows) if (value := row[col])]
+        return json.dumps({'text': ' '.join(c['text'] for c in page_lines),
+                           'lines': page_lines, 'width': 640 * scale})
+
+    footer_out = _winrt_row_text(footer_page(2, broken=True), lambda s: footer_page(s, broken=False))
+    assert 'K-4 Pens 2 2,25 4,50' in footer_out
+    assert '1530' not in footer_out
+    assert footer_out.endswith('Subtotal\nTVA\nTotal\n15,50\n0,00\n15,50')
+

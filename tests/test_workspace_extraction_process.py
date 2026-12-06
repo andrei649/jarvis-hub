@@ -267,3 +267,19 @@ async def test_reap_reports_a_survivor_without_waiting_out_the_job(monkeypatch):
     assert time.monotonic() - started < 12
     if sys.platform != "win32":
         assert killed == [4242]
+
+
+@pytest.mark.parametrize("kind", ["xlsx", "pptx"])
+async def test_ooxml_xlsx_and_pptx_run_inside_contained_child(kind):
+    from agents.core.office_export import create_pptx
+
+    data = (
+        samples.build_xlsx()
+        if kind == "xlsx"
+        else create_pptx([{"title": "Venituri Trimestrul IV", "bullets": ["Creștere 18%"]}])
+    )
+    result = await extract.extract_document(data, kind)
+    expected = extract.extract_bytes(data, kind)
+    assert (result.segments, result.page_count) == (expected.segments, expected.page_count)
+    assert "wall_time" in result.limits
+

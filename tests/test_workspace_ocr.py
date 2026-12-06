@@ -1109,3 +1109,31 @@ def test_romanian_ocr_normalizes_legacy_cedillas_to_comma_below_while_preserving
         assert engine is not None
         assert engine(b"pdf", 0, 10.0) == raw_ocr
 
+
+def test_romanian_invoice_cant_header_unicode_minus_and_integer_discounts():
+    # Romanian invoice with abbreviated "Cant." header, integer discounts ("4", "0"),
+    # and Unicode minus ("\u2212") return row where initial pass detached quantities.
+    words = [
+        ("Produs", 0, 0), ("Dosare", 0, 60), ("Retur", 0, 120), ("Cant.", 180, 0),
+        ("Preț", 280, 0), ("4,25", 280, 60), ("7,00", 280, 120),
+        ("Reducere", 400, 0), ("4", 400, 60), ("0", 400, 120),
+        ("Total", 400, 220), ("Valoare", 520, 0), ("30,00", 520, 60),
+        ("\u22127,00", 520, 120), ("23,00", 520, 220),
+    ]
+    text = "\n".join(s for s, _, _ in words)
+
+    def boxes(_image, *, config, **_):
+        cells = words
+        if config:
+            cells = sorted([*words, ("8", 180, 60), ("\u22121", 180, 120)], key=lambda w: (w[2], w[1]))
+        return "\n".join(f"5\t1\t1\t1\t{y}\t1\t{x}\t{y}\t60\t16\t95\t{s}" for s, x, y in cells)
+
+    out = extract._retry_ocr_columns(text, None, object(), "ron", time.monotonic() + 10, boxes)
+    assert out == (
+        "Produs Cant. Preț Reducere Valoare\n"
+        "Dosare 8 4,25 4 30,00\n"
+        "Retur \u22121 7,00 0 \u22127,00\n"
+        "Total 23,00"
+    )
+
+
