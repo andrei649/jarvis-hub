@@ -544,7 +544,7 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 - item: igiena
 - stare: gata
 - ramura: feat/f43-lockfiles-galaxy-hardening-and-skills
-- cai: package.json, package-lock.json, desktop/src-tauri/Cargo.lock, apps/jarvis-os/server.py, apps/jarvis-os/export_for_windows.py, apps/jarvis-os/public/js/local-map.js, skills/pm/main.py, skills/system_monitor/main.py, tests/frontend/jarvis-os-local-map.test.js, tests/test_f43_galaxy_hardening_export_and_skills.py, docs/OWNER_TASKS.md, mobile/PARITY.md, docs/FINISH_LINE_STATUS.md, docs/finish/QUEUE.md, docs/ai_graph.json, project-status.json
+- cai: package.json, package-lock.json, desktop/src-tauri/Cargo.lock, agents/core/skills/loader.py, apps/jarvis-os/server.py, apps/jarvis-os/export_for_windows.py, apps/jarvis-os/public/js/local-map.js, skills/pm/main.py, skills/system_monitor/main.py, tests/frontend/jarvis-os-local-map.test.js, tests/test_f43_galaxy_hardening_export_and_skills.py, docs/OWNER_TASKS.md, mobile/PARITY.md, docs/FINISH_LINE_STATUS.md, docs/finish/QUEUE.md, docs/ai_graph.json, project-status.json
 - dovada: `npm audit`
 - dovada: `python3 -m pytest tests/test_f43_galaxy_hardening_export_and_skills.py tests/test_archive_safe.py tests/test_jarvis_os_consent.py tests/test_jarvis_os_ollama_privacy.py tests/test_jarvis_os_router.py tests/test_jarvis_os_local_view.py tests/test_jarvis_os_vault_privacy.py tests/test_jarvis_os_workshop_projects.py tests/test_pm.py tests/test_system_monitor.py tests/test_g22_desktop_shell.py tests/test_finish_script.py -q -p no:cacheprovider`
 - dovada: `python3 scripts/ai_graph.py verify-fast --strict`
