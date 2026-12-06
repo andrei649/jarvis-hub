@@ -2411,7 +2411,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (433 files, 96,378 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (433 files, 97,325 LOC)
 - frontend/src/LiveSourceChip.tsx (42L)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
@@ -2607,12 +2607,12 @@
 - frontend/src/panels/job-builder.tsx (104L)
 - frontend/src/panels/job-create-dialog.tsx (46L)
 - frontend/src/panels/jobs.tsx (425L) apis:/api/jobs,/api/jobs/blueprints,/api/jobs/doctor+2
-- frontend/src/panels/kanban/KanbanView.tsx (365L)
+- frontend/src/panels/kanban/KanbanView.tsx (367L)
 - frontend/src/panels/kanban/api.ts (155L) apis:/api/kanban
 - frontend/src/panels/kanban/board-switcher.tsx (161L)
 - frontend/src/panels/kanban/board.tsx (316L)
 - frontend/src/panels/kanban/drawer.tsx (508L)
-- frontend/src/panels/kanban/i18n.ts (1344L)
+- frontend/src/panels/kanban/i18n.ts (2058L)
 - frontend/src/panels/kanban/types.ts (360L)
 - frontend/src/panels/llm-routing.tsx (200L) apis:/api/llm/moe/route
 - frontend/src/panels/logs.tsx (264L)
@@ -2712,12 +2712,12 @@
 - frontend/src/workshop-studio/InteractivePreview.tsx (185L)
 - frontend/src/workshop-studio/MeetingReview.tsx (245L) apis:/api/workshop/transcript/preview
 - frontend/src/workshop-studio/MissionCheckpointStrip.tsx (158L)
-- frontend/src/workshop-studio/OfficeFileEditor.tsx (238L)
+- frontend/src/workshop-studio/OfficeFileEditor.tsx (250L)
 - frontend/src/workshop-studio/SaveCardToVault.tsx (68L)
-- frontend/src/workshop-studio/SvgDiagramRenderer.tsx (563L)
+- frontend/src/workshop-studio/SvgDiagramRenderer.tsx (608L)
 - frontend/src/workshop-studio/VersionDiffView.tsx (252L)
 - frontend/src/workshop-studio/WorkshopBoardTasks.tsx (118L)
-- frontend/src/workshop-studio/WorkshopCalculator.tsx (106L)
+- frontend/src/workshop-studio/WorkshopCalculator.tsx (135L)
 - frontend/src/workshop-studio/WorkshopHandoff.tsx (138L) apis:/api/workshop/handoff/inspect
 - frontend/src/workshop-studio/WorkshopPublication.tsx (155L) apis:/api/workspace/session,/api/workspace/workshop-publications,/api/workspace/workshop-publications/recipients
 - frontend/src/workshop-studio/WorkshopSearch.tsx (158L)
@@ -2726,7 +2726,7 @@
 - frontend/src/workshop-studio/calculatorMath.js (35L)
 - frontend/src/workshop-studio/strings.ts (224L)
 - frontend/src/workshop-studio/types.ts (131L)
-- frontend/src/workshop-studio/worksheet.ts (128L)
+- frontend/src/workshop-studio/worksheet.ts (180L)
 - frontend/src/workspace/App.tsx (50L)
 - frontend/src/workspace/api/account.ts (45L) apis:/api/workspace/departments,/api/workspace/invites/accept,/api/workspace/invites/lookup+11
 - frontend/src/workspace/api/admin.ts (85L) apis:/api/workspace/admin/audit/verify,/api/workspace/admin/departments,/api/workspace/admin/departments/{}+7
@@ -2753,14 +2753,14 @@
 - frontend/src/workspace/i18n/messages/approvals.ts (245L)
 - frontend/src/workspace/i18n/messages/assistant.ts (262L)
 - frontend/src/workspace/i18n/messages/auth.ts (81L)
-- frontend/src/workspace/i18n/messages/common.ts (359L)
+- frontend/src/workspace/i18n/messages/common.ts (393L)
 - frontend/src/workspace/i18n/messages/documents.ts (186L)
 - frontend/src/workspace/i18n/messages/errors.ts (207L)
 - frontend/src/workspace/i18n/messages/index.ts (22L)
 - frontend/src/workspace/i18n/messages/profile.ts (81L)
 - frontend/src/workspace/i18n/messages/reports.ts (362L)
 - frontend/src/workspace/main.tsx (21L)
-- frontend/src/workspace/pages/WorkshopPublications.tsx (60L) apis:/api/workspace/workshop-publications,/api/workspace/workshop-publications/{}/download
+- frontend/src/workspace/pages/WorkshopPublications.tsx (118L) apis:/api/workspace/workshop-publications,/api/workspace/workshop-publications/{}/download
 - frontend/src/workspace/pages/admin/AdminArea.tsx (47L)
 - frontend/src/workspace/pages/admin/AuditSection.tsx (354L)
 - frontend/src/workspace/pages/admin/DailyBarChart.tsx (154L)
@@ -2816,7 +2816,7 @@
 - frontend/src/workspace/shell/AppShell.tsx (105L)
 - frontend/src/workspace/shell/ModelChip.tsx (101L)
 - frontend/src/workspace/shell/NotificationsMenu.tsx (127L)
-- frontend/src/workspace/shell/Sidebar.tsx (79L)
+- frontend/src/workspace/shell/Sidebar.tsx (80L)
 - frontend/src/workspace/shell/UserMenu.tsx (101L)
 - frontend/src/workspace/shell/Wordmark.tsx (17L)
 - frontend/src/workspace/ui/Button.tsx (71L)

@@ -61,12 +61,18 @@ function download(file: File, name: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function refusal(error: unknown): string {
+function refusal(error: unknown, ro: boolean): string {
   const reason = (error as { body?: { reason?: string } })?.body?.reason;
-  if (reason === 'unsupported_formula') return 'This formula is outside the safe formula grammar.';
-  if (reason === 'unsupported_office_feature') return 'This file contains an unsupported Office part or structure. The original is unchanged.';
-  if (reason === 'invalid_office_target') return 'Choose unique paragraph text, a single editable cell, or text on the selected slide.';
-  return 'The Office file could not be reviewed. The original is unchanged.';
+  if (reason === 'unsupported_formula') {
+    return ro ? 'Această formulă nu face parte din gramatica sigură de formule.' : 'This formula is outside the safe formula grammar.';
+  }
+  if (reason === 'unsupported_office_feature') {
+    return ro ? 'Acest fișier conține o componentă sau structură Office neacceptată. Originalul rămâne neschimbat.' : 'This file contains an unsupported Office part or structure. The original is unchanged.';
+  }
+  if (reason === 'invalid_office_target') {
+    return ro ? 'Alege un text de paragraf unic, o singură celulă editabilă sau un text din slide-ul selectat.' : 'Choose unique paragraph text, a single editable cell, or text on the selected slide.';
+  }
+  return ro ? 'Fișierul Office nu a putut fi examinat. Originalul rămâne neschimbat.' : 'The Office file could not be reviewed. The original is unchanged.';
 }
 
 export function OfficeFileEditor({ boardId, lang }: { boardId: string; lang: string }) {
@@ -86,9 +92,13 @@ export function OfficeFileEditor({ boardId, lang }: { boardId: string; lang: str
 
   async function inspect(file: File, signal: AbortSignal): Promise<Preview> {
     const kind = kindOf(file);
-    if (!kind || !file.size || file.size > MAX_FILE) throw new Error('Choose a DOCX, XLSX, or PPTX file up to 8 MiB.');
+    if (!kind || !file.size || file.size > MAX_FILE) {
+      throw new Error(ro ? 'Alege un fișier DOCX, XLSX sau PPTX de cel mult 8 MiB.' : 'Choose a DOCX, XLSX, or PPTX file up to 8 MiB.');
+    }
     const response = await apiPostOfficePreview(file, kind, signal);
-    if (!response.ok) throw new Error('This Office file cannot be previewed safely.');
+    if (!response.ok) {
+      throw new Error(ro ? 'Acest fișier Office nu poate fi previzualizat în siguranță.' : 'This Office file cannot be previewed safely.');
+    }
     return previewOf(await response.json(), kind);
   }
 
@@ -104,7 +114,7 @@ export function OfficeFileEditor({ boardId, lang }: { boardId: string; lang: str
       setFiles(saved); setPreview(reviewed);
     }).catch(() => {
       if (!controller.signal.aborted && current === generation.current)
-        setMessage('Saved local Office file could not be reopened. Choose it again.');
+        setMessage(ro ? 'Fișierul Office local salvat nu a putut fi redeschis. Alege-l din nou.' : 'Saved local Office file could not be reopened. Choose it again.');
     });
     return () => { controller.abort(); ++generation.current; };
   }, [boardId]);
@@ -123,10 +133,10 @@ export function OfficeFileEditor({ boardId, lang }: { boardId: string; lang: str
       if (controller.signal.aborted || current !== generation.current) return;
       setFiles(next); setPreview(reviewed); setSegment(0); setTarget(''); setReplacement(''); setFormulaMode(false);
       try { await officeStore<void>('readwrite', store => store.put(next, boardId)); }
-      catch { setMessage('Browser storage is unavailable. Download your file; it will need to be chosen again after reload.'); }
+      catch { setMessage(ro ? 'Stocarea în browser este indisponibilă. Descarcă fișierul; va trebui ales din nou după reîncărcare.' : 'Browser storage is unavailable. Download your file; it will need to be chosen again after reload.'); }
     } catch (error) {
       if (!controller.signal.aborted && current === generation.current)
-        setMessage(error instanceof Error ? error.message : 'Office file unavailable.');
+        setMessage(error instanceof Error ? error.message : (ro ? 'Fișier Office indisponibil.' : 'Office file unavailable.'));
     } finally { if (current === generation.current) setBusy(false); }
   }
 
@@ -139,7 +149,9 @@ export function OfficeFileEditor({ boardId, lang }: { boardId: string; lang: str
         (kind !== 'xlsx' && !preview.segments[segment]?.text.includes(target)) ||
         (kind === 'xlsx' && (!/^[A-Z]{1,3}[1-9][0-9]{0,6}$/.test(selectedTarget) || !sheet ||
           (formulaMode && !FORMULA.test(replacement))))) {
-      setMessage('Review a valid target and replacement first. Safe formulas use SUM, AVERAGE, MIN, MAX, COUNT, COUNTA, or ROUND with cell references.');
+      setMessage(ro
+        ? 'Verifică mai întâi o țintă și o înlocuire valide. Formulele sigure folosesc SUM, AVERAGE, MIN, MAX, COUNT, COUNTA sau ROUND cu referințe de celule.'
+        : 'Review a valid target and replacement first. Safe formulas use SUM, AVERAGE, MIN, MAX, COUNT, COUNTA, or ROUND with cell references.');
       return;
     }
     const current = ++generation.current;
@@ -162,7 +174,7 @@ export function OfficeFileEditor({ boardId, lang }: { boardId: string; lang: str
       setCandidate({ file: candidateFile, preview: after,
         edit: { kind, target: selectedTarget, replacement, ...(sheet ? { sheet } : {}) } });
     } catch (error) {
-      if (!controller.signal.aborted && current === generation.current) setMessage(refusal(error));
+      if (!controller.signal.aborted && current === generation.current) setMessage(refusal(error, ro));
     } finally { if (current === generation.current) setBusy(false); }
   }
 
@@ -174,7 +186,7 @@ export function OfficeFileEditor({ boardId, lang }: { boardId: string; lang: str
       await officeStore<void>('readwrite', store => store.put(next, boardId));
       setFiles(next); setPreview(candidate.preview); setCandidate(null); setTarget(''); setReplacement('');
       setMessage(ro ? 'Copia editată este gata. Descarcă pentru o copie portabilă.' : 'Edited copy is ready. Download it for a portable copy.');
-    } catch { setMessage('Browser storage failed. The original is unchanged; review again or download the candidate now.'); }
+    } catch { setMessage(ro ? 'Stocarea în browser a eșuat. Originalul rămâne neschimbat; reexaminează sau descarcă acum copia examinată.' : 'Browser storage failed. The original is unchanged; review again or download the candidate now.'); }
     finally { setBusy(false); }
   }
 
@@ -185,7 +197,7 @@ export function OfficeFileEditor({ boardId, lang }: { boardId: string; lang: str
     try {
       await removeBoardOfficeFile(boardId);
       setFiles(null); setPreview(null); setCandidate(null); setMessage('');
-    } catch { setMessage('The local Office copy could not be removed from this browser.'); }
+    } catch { setMessage(ro ? 'Copia Office locală nu a putut fi eliminată din acest browser.' : 'The local Office copy could not be removed from this browser.'); }
     finally { setBusy(false); }
   }
 

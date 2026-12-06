@@ -66,6 +66,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 function AttachmentList({ slug, attachments, onUpload, pending, onError }: {
   slug: string; taskId: string; attachments: KanbanAttachment[]; onUpload: (file: File) => void; pending: boolean; onError: (v: string) => void;
 }) {
+  const k = useKanban();
   const fileRef = useRef<HTMLInputElement>(null);
   const download = async (attachment: KanbanAttachment) => {
     try {
@@ -76,8 +77,8 @@ function AttachmentList({ slug, attachments, onUpload, pending, onError }: {
       setTimeout(() => URL.revokeObjectURL(url), 0);
     } catch (e) { onError(errText(e)); }
   };
-  return <Section title="Attachments"><ul className="kb-attachments">{attachments.map(a => <li key={a.id}><button type="button" aria-label={`Download ${a.filename}`} onClick={() => void download(a)}>{a.filename}</button>{typeof a.size === 'number' && <small> · {a.size} B</small>}</li>)}</ul>
-    <label>Upload attachment<input ref={fileRef} aria-label="Upload attachment" type="file" disabled={pending} onChange={e => { const file = e.target.files?.[0]; if (file) onUpload(file); if (fileRef.current) fileRef.current.value = ''; }} /></label>
+  return <Section title={k.ui.attachmentsHeading}><ul className="kb-attachments">{attachments.map(a => <li key={a.id}><button type="button" aria-label={`Download ${a.filename}`} onClick={() => void download(a)}>{a.filename}</button>{typeof a.size === 'number' && <small> · {a.size} B</small>}</li>)}</ul>
+    <label>{k.uploadAttachment}<input ref={fileRef} aria-label={k.uploadAttachment} type="file" disabled={pending} onChange={e => { const file = e.target.files?.[0]; if (file) onUpload(file); if (fileRef.current) fileRef.current.value = ''; }} /></label>
   </Section>;
 }
 type DrawerProps = {
@@ -100,8 +101,7 @@ function TaskDetails({
   onRefreshModelOptions, onOpen, onClose, onChanged, onDiscussResult, comment, updateDraft,
 }: DrawerProps & { comment:string; updateDraft: (change: (previous: string) => string) => void }) {
   const k = useKanban();
-  const discussLabel = typeof document !== 'undefined' && document.documentElement.lang.toLowerCase().startsWith('ro')
-    ? 'Discută rezultatul în Chat' : 'Discuss result in Chat';
+  const discussLabel = k.ui.discussInChat;
   const [detail, setDetail] = useState<KanbanTaskDetail | null>(null);
   const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<Tab>('comments'); const [busy, setBusy] = useState(false);
@@ -332,25 +332,25 @@ function TaskDetails({
     finally { setBusy(false); }
   };
   const links = new Map((detail?.link_tasks || []).map(t => [t.id, t.title]));
-  return <div className="kb-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><div className="kb-dialog kb-drawer" role="dialog" aria-modal="true" aria-label="Task details">
-    <header><div><span className="kb-eyebrow">{task ? columnLabel(k, task.status) : shortId(id)} · {shortId(id)}</span><h3>{task?.title || id}</h3></div><button type="button" aria-label="Close task" onClick={onClose}><span aria-hidden="true">×</span></button></header>
+  return <div className="kb-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><div className="kb-dialog kb-drawer" role="dialog" aria-modal="true" aria-label={k.ui.taskDetails}>
+    <header><div><span className="kb-eyebrow">{task ? columnLabel(k, task.status) : shortId(id)} · {shortId(id)}</span><h3>{task?.title || id}</h3></div><button type="button" aria-label={k.ui.closeTask} onClick={onClose}><span aria-hidden="true">×</span></button></header>
     {error && <div className="kb-alert" role="alert">{error}</div>}
     {notice && <div className="kb-notice" role="status">{notice}</div>}
-    {loading && !detail && <div className="kb-loading">Loading task…</div>}
+    {loading && !detail && <div className="kb-loading">{k.ui.loadingTask}</div>}
     {detail && task && <div className="kb-drawer-body">
       <main className="kb-drawer-main">
-        {task.status === 'ready' && !task.assignee && <div className="kb-alert">Ready task is unassigned; it will wait for an available assignee.</div>}
-        {task.status === 'blocked' && task.block_kind === 'needs_input' && <div className="kb-notice" role="status">Decision needed · Unattended execution paused for owner input.</div>}
-        {!!task.diagnostics?.length && <Section title={`Diagnostics · ${task.diagnostics.length}`}>{task.diagnostics.map((d, i) => <article className="kb-diagnostic" key={`${d.kind}-${i}`} style={{borderLeft:`3px solid ${SEVERITY_TONE[d.severity]}`}}><strong>{d.title}</strong><p>{d.detail}</p><div className="kb-inline-actions">{d.actions.map((a, j) => {
+        {task.status === 'ready' && !task.assignee && <div className="kb-alert">{k.ui.readyUnassignedBanner}</div>}
+        {task.status === 'blocked' && task.block_kind === 'needs_input' && <div className="kb-notice" role="status">{k.ui.decisionNeededBanner}</div>}
+        {!!task.diagnostics?.length && <Section title={k.diagnosticsN(task.diagnostics.length)}>{task.diagnostics.map((d, i) => <article className="kb-diagnostic" key={`${d.kind}-${i}`} style={{borderLeft:`3px solid ${SEVERITY_TONE[d.severity]}`}}><strong>{d.title}</strong><p>{d.detail}</p><div className="kb-inline-actions">{d.actions.map((a, j) => {
           const supported = (a.kind === 'reclaim' && Boolean(activeRun)) || (a.kind === 'reassign' && !a.payload?.reclaim_first) || a.kind === 'unblock' || a.kind === 'cli_hint';
           return <button key={j} type="button" disabled={busy || !supported} onClick={() => handleDiagnosticAction(a)}>{supported ? a.label : `${a.label} · unavailable`}</button>;
         })}</div></article>)}</Section>}
-        <Section title="Description">{editBody ? <form onSubmit={e => { e.preventDefault(); void patch({body: bodyDraft}).then(ok => { if (ok) setEditBody(false); }); }}><textarea aria-label="Edit description" value={bodyDraft} onChange={e => setBodyDraft(e.target.value)} /><footer><button type="button" onClick={() => setEditBody(false)}>Cancel</button><button type="submit" disabled={busy}>Save description</button></footer></form> : <><div className="kb-markdown">{task.body ? <Markdown text={task.body} className="md" /> : <span className="kb-muted">No description</span>}</div><button type="button" onClick={() => setEditBody(true)}>Edit description</button></>}</Section>
-        {task.result && <Section title="Result"><Markdown text={task.result} className="md kb-markdown" /></Section>}
-        {task.latest_summary && <Section title="Latest summary"><Markdown text={task.latest_summary} className="md kb-markdown" /></Section>}
+        <Section title={k.description}>{editBody ? <form onSubmit={e => { e.preventDefault(); void patch({body: bodyDraft}).then(ok => { if (ok) setEditBody(false); }); }}><textarea aria-label={k.editDescription} value={bodyDraft} onChange={e => setBodyDraft(e.target.value)} /><footer><button type="button" onClick={() => setEditBody(false)}>{k.cancel}</button><button type="submit" disabled={busy}>{k.ui.saveDescription}</button></footer></form> : <><div className="kb-markdown">{task.body ? <Markdown text={task.body} className="md" /> : <span className="kb-muted">{k.ui.noDescriptionShort}</span>}</div><button type="button" onClick={() => setEditBody(true)}>{k.editDescription}</button></>}</Section>
+        {task.result && <Section title={k.result}><Markdown text={task.result} className="md kb-markdown" /></Section>}
+        {task.latest_summary && <Section title={k.latestSummary}><Markdown text={task.latest_summary} className="md kb-markdown" /></Section>}
         {onDiscussResult && task.status === 'done' && (task.result?.trim() || task.latest_summary?.trim()) &&
           <button type="button" onClick={() => onDiscussResult({ board: slug, taskId: id })}>{discussLabel}</button>}
-        {!!detail.child_results?.length && <Section title="Child results"><div className="kb-feed">
+        {!!detail.child_results?.length && <Section title={k.ui.childResults}><div className="kb-feed">
           {detail.child_results.map(child => {
             const output = child.result?.trim() ? child.result : child.latest_summary;
             return <article key={child.id} aria-label={child.title}>
@@ -358,38 +358,38 @@ function TaskDetails({
                 <button type="button" onClick={() => onOpen(child.id)}>{child.title}</button>
                 <span className="kb-muted">{columnLabel(k, child.status)}{child.assignee && ` · Assigned to ${child.assignee}`}</span>
               </div>
-              {output && <><small>{output === child.result ? 'Result' : 'Latest run summary'}</small>
+              {output && <><small>{output === child.result ? k.result : 'Latest run summary'}</small>
                 <Markdown text={output} className="md kb-markdown" /></>}
               {onDiscussResult && child.status === 'done' && output?.trim() &&
                 <button type="button" onClick={() => onDiscussResult({ board: slug, taskId: child.id })}>{discussLabel}</button>}
             </article>;
           })}
         </div></Section>}
-        <Section title="Activity"><div className="kb-tabs" role="tablist">{(['runs','activity','comments'] as const).map(x => <button type="button" role="tab" aria-selected={tab === x} key={x} onClick={() => setTab(x)}>{x === 'runs' ? 'Worker history' : x[0].toUpperCase() + x.slice(1)}</button>)}</div>
+        <Section title={k.ui.activitySection}><div className="kb-tabs" role="tablist">{(['runs','activity','comments'] as const).map(x => <button type="button" role="tab" aria-selected={tab === x} key={x} onClick={() => setTab(x)}>{x === 'runs' ? k.ui.workerHistoryTab : x === 'activity' ? k.ui.activityTab : k.ui.commentsTab}</button>)}</div>
           {tab === 'comments' && <><div className="kb-feed">{detail.comments.map(c => <article key={c.id}><strong>{c.author}</strong> <time>{ago(c.created_at)}</time><Markdown text={c.body} className="md kb-markdown" /></article>)}</div>
             <form onSubmit={postComment}>
-              <label>Comment<textarea value={comment} onChange={e => {
+              <label>{k.comment}<textarea value={comment} onChange={e => {
                 const value = e.target.value;
                 if (!value.trim()) setReviewedEventId(null);
                 else if (!comment.trim() && resumeContextReady) setReviewedEventId(latestEventId);
                 updateDraft(() => value);
               }} /></label>
               {task.status === 'blocked' && <div className="kb-warning" role="note">
-                <strong>Why this task waits:</strong> {waitReason || 'The current blocking reason is unavailable. Refresh and review the task.'}
+                <strong>{k.ui.whyTaskWaits}</strong> {waitReason || 'The current blocking reason is unavailable. Refresh and review the task.'}
                 <div><button type="button" disabled={busy || loading} onClick={() => void load().then(ok => {
                   if (ok) { setStaleResume(false); setReviewedEventId(null); }
-                })}>Refresh task</button>
+                })}>{k.ui.refreshTask}</button>
                   <button type="button" disabled={!resumeContextReady || busy || staleResume || eventChanged}
-                    onClick={() => setReviewedEventId(latestEventId)}>Review current wait</button></div>
+                    onClick={() => setReviewedEventId(latestEventId)}>{k.ui.reviewCurrentWait}</button></div>
               </div>}
               {task?.id === id && <WorkshopProjects heading="Link a saved 3D project" actionLabel="Add to comment"
                 onChoose={async (ref, signal) => {
                   const { summary } = await fetchWorkshopContext(ref.path, signal);
                   if (!signal.aborted) updateDraft(current => [current.trimEnd(), '[Open saved 3D project](' + projectLink(ref.path) + ')\n' + summary].filter(Boolean).join('\n\n'));
                 }}/>}
-              <footer><button type="submit" disabled={busy || !comment.trim() || task?.id !== id}>Post comment</button>
+              <footer><button type="submit" disabled={busy || !comment.trim() || task?.id !== id}>{k.ui.postComment}</button>
                 {task.status === 'blocked' && <button type="button" disabled={!canReplyAndResume} onClick={() => void replyAndResume()}>
-                  Reply and resume</button>}
+                  {k.ui.replyAndResume}</button>}
               </footer>
               {task.status === 'blocked' && resumeBytes > 2000 && <small role="alert">Reply and resume accepts at most 2,000 UTF-8 bytes.</small>}
               {task.status === 'blocked' && (eventChanged || staleResume || (!!comment.trim() && reviewedEventId === null)) &&
@@ -422,38 +422,38 @@ function TaskDetails({
                 {inspectedRun.state && <span> · {inspectedRun.state}</span>}
                 {inspectedRun.detail && <span> · {inspectedRun.detail}</span>}
               </div>}
-            </article>) : <span className="kb-muted">No runs recorded</span>}
+            </article>) : <span className="kb-muted">{k.ui.noRunsRecorded}</span>}
           </div>}
         </Section>
       </main>
       <aside className="kb-drawer-aside">
-        <Section title="Status"><label>Status<select aria-label="Status" value={task.status} disabled={busy} onChange={e => { if (isLockedTarget(e.target.value)) { setError('That lane is managed by the worker workflow.'); return; } void patch({status:e.target.value}); }}>{columns.map(c => <option key={c} value={c} disabled={isLockedTarget(c) && c !== task.status}>{columnLabel(k,c)}</option>)}</select></label></Section>
-        <Section title="Assignee">
-          <select aria-label="Assign profile" value={task.assignee || ''} disabled={busy} onChange={e => { setReassignTarget(e.target.value); submitReassign(e.target.value); }}>
-            <option value="">Unassigned</option>
+        <Section title={k.ui.statusLabel}><label>{k.ui.statusLabel}<select aria-label={k.ui.statusLabel} value={task.status} disabled={busy} onChange={e => { if (isLockedTarget(e.target.value)) { setError(k.ui.lockedLaneError); return; } void patch({status:e.target.value}); }}>{columns.map(c => <option key={c} value={c} disabled={isLockedTarget(c) && c !== task.status}>{columnLabel(k,c)}</option>)}</select></label></Section>
+        <Section title={k.assignee}>
+          <select aria-label={k.ui.assignProfile} value={task.assignee || ''} disabled={busy} onChange={e => { setReassignTarget(e.target.value); submitReassign(e.target.value); }}>
+            <option value="">{k.ui.unassignedCap}</option>
             {assigneeOptions.map(name => <option key={name} value={name}>{name}</option>)}
           </select>
         </Section>
-        <Section title="Priority"><label>Priority<input aria-label="Task priority" type="number" defaultValue={task.priority || 0} onBlur={e => { const n = Number(e.target.value); if (n !== task.priority) void patch({priority:n}); }} /></label></Section>
-        {task.tenant && <Section title="Tenant">{task.tenant}</Section>}
-        {task.workspace_path && <Section title="Workspace"><span className="kb-chip">{task.workspace_kind || 'dir'}</span><p className="kb-path">{task.workspace_path}</p><button type="button" onClick={() => void navigator.clipboard?.writeText(task.workspace_path || '')}>Copy path</button></Section>}
-        <Section title="Model">
-          <div>{task.model_override || 'Inherit profile'}</div>
+        <Section title={k.priority}><label>{k.priority}<input aria-label={k.ui.taskPriority} type="number" defaultValue={task.priority || 0} onBlur={e => { const n = Number(e.target.value); if (n !== task.priority) void patch({priority:n}); }} /></label></Section>
+        {task.tenant && <Section title={k.metaTenant}>{task.tenant}</Section>}
+        {task.workspace_path && <Section title={k.workspace}><span className="kb-chip">{task.workspace_kind || 'dir'}</span><p className="kb-path">{task.workspace_path}</p><button type="button" onClick={() => void navigator.clipboard?.writeText(task.workspace_path || '')}>{k.ui.copyPath}</button></Section>}
+        <Section title={k.model}>
+          <div>{task.model_override || k.ui.inheritProfile}</div>
           {task.provider_override && <div>Provider: {task.provider_override}</div>}
           {task.reasoning_effort && <div>Effort: {task.reasoning_effort}</div>}
           {modelOptionsError && <div className="kb-muted">{modelOptionsError}</div>}
           {modelOptions?.models?.length ? <select aria-label="Task model override" value={task.model_override || ''} disabled={busy} onChange={e => void patch(e.target.value ? { model_override: e.target.value } : { clear_model_override: true })}>
-            <option value="">Inherit profile</option>
+            <option value="">{k.ui.inheritProfile}</option>
             {modelOptions.models.map(m => <option key={m.id} value={m.id}>{m.label || m.id}</option>)}
           </select> : null}
           <div className="kb-inline-actions">
-            <button type="button" disabled={busy} onClick={() => void refreshModels()}>Load model options</button>
+            <button type="button" disabled={busy} onClick={() => void refreshModels()}>{k.ui.loadModelOptions}</button>
             {task.model_override && <button type="button" disabled={busy} onClick={() => void patch({ clear_model_override: true })}>{k.modelClear}</button>}
           </div>
         </Section>
-        <Section title="Dependencies">
+        <Section title={k.dependencies}>
           {(['parents','children'] as const).map(side => detail.links[side].length ? <div key={side}>
-            <strong>{side === 'parents' ? 'Blocked by' : 'Blocks'}</strong>
+            <strong>{side === 'parents' ? k.blockedBy : k.blocks}</strong>
             <div className="kb-inline-actions">{detail.links[side].map(link => <span key={link} className="kb-chip">
               <button type="button" onClick={() => onOpen(link)}>{links.get(link) || shortId(link)}</button>
               <button type="button" aria-label={`Unlink ${link}`} disabled={busy} onClick={() => void mutate(() => api.removeLink(slug, side === 'parents' ? link : id, side === 'parents' ? id : link))}><span aria-hidden="true">×</span></button>
@@ -461,47 +461,47 @@ function TaskDetails({
           </div> : null)}
           <form className="kb-link-form" onSubmit={submitLink}>
             <select aria-label="Dependency direction" value={linkDir} onChange={e => setLinkDir(e.target.value as 'parent' | 'child')}>
-              <option value="parent">Blocked by</option>
-              <option value="child">Blocks</option>
+              <option value="parent">{k.blockedBy}</option>
+              <option value="child">{k.blocks}</option>
             </select>
             <input aria-label="Linked task ID" list={`kb-links-${id}`} value={linkTarget} onChange={e => setLinkTarget(e.target.value)} placeholder="Task ID" />
             <datalist id={`kb-links-${id}`}>{allTasks.filter(t => t.id !== id).map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</datalist>
-            <button type="submit" disabled={busy || !linkTarget.trim()}>Add link</button>
+            <button type="submit" disabled={busy || !linkTarget.trim()}>{k.ui.addLink}</button>
           </form>
         </Section>
-        <Section title="Notifications">
+        <Section title={k.ui.notifications}>
           {channelsNote && <div className="kb-muted">{channelsNote}</div>}
           {!!homeChannels?.subscribed?.length && <div className="kb-muted">Subscribed: {homeChannels.subscribed.join(', ')}</div>}
-          <label>Channel
+          <label>{k.ui.channelLabel}
             <select aria-label="Notification channel" value={channelPlatform} onChange={e => setChannelPlatform(e.target.value)}>
               {channelOptions.map(ch => <option key={ch} value={ch}>{ch}</option>)}
             </select>
           </label>
           <div className="kb-inline-actions">
-            <button type="button" disabled={busy} onClick={() => void onSubscribeChannel()}>Subscribe channel</button>
-            <button type="button" disabled={busy} onClick={() => void onUnsubscribeChannel()}>Unsubscribe channel</button>
+            <button type="button" disabled={busy} onClick={() => void onSubscribeChannel()}>{k.ui.subscribeChannel}</button>
+            <button type="button" disabled={busy} onClick={() => void onUnsubscribeChannel()}>{k.ui.unsubscribeChannel}</button>
           </div>
         </Section>
-        <Section title="Task metadata"><div>Created by: {task.created_by || 'unknown'}</div><div>Created: {ago(task.created_at)}</div>{task.worker_pid && <div>Worker pid: {task.worker_pid}</div>}</Section>
-        <Section title="Worker controls">
-          <input aria-label="Worker action reason" value={workerReason} onChange={e => setWorkerReason(e.target.value)} placeholder="Reason (optional)" />
+        <Section title={k.ui.taskMetadata}><div>{k.metaCreatedBy}: {task.created_by || 'unknown'}</div><div>{k.metaCreated}: {ago(task.created_at)}</div>{task.worker_pid && <div>{k.metaWorkerPid}: {task.worker_pid}</div>}</Section>
+        <Section title={k.ui.workerControls}>
+          <input aria-label="Worker action reason" value={workerReason} onChange={e => setWorkerReason(e.target.value)} placeholder={k.ui.reasonOptional} />
           <div className="kb-inline-actions">
-            {activeRun && <button type="button" disabled={busy} onClick={recover}>Check and recover interrupted run</button>}
-            <button type="button" disabled={busy} onClick={() => submitReassign(reassignTarget)}>{reassignTarget === (task.assignee || '') ? 'Reassign' : reassignTarget ? `Retry assigning to ${reassignTarget}` : 'Retry unassigning'}</button>
-            <button type="button" disabled={busy} onClick={() => void runTaskEstimate()}>Estimate</button>
-            <button type="button" disabled={busy} onClick={() => void mutate(() => api.specifyTask(slug, id))}>Specify</button>
-            <button type="button" disabled={busy} onClick={() => void mutate(() => api.decomposeTask(slug, id))}>Decompose</button>
-            <button type="button" disabled={busy} onClick={() => void loadTaskLog()}>Task log</button>
+            {activeRun && <button type="button" disabled={busy} onClick={recover}>{k.ui.recoverInterruptedRun}</button>}
+            <button type="button" disabled={busy} onClick={() => submitReassign(reassignTarget)}>{reassignTarget === (task.assignee || '') ? k.ui.reassign : reassignTarget ? `Retry assigning to ${reassignTarget}` : 'Retry unassigning'}</button>
+            <button type="button" disabled={busy} onClick={() => void runTaskEstimate()}>{k.estimate}</button>
+            <button type="button" disabled={busy} onClick={() => void mutate(() => api.specifyTask(slug, id))}>{k.ui.specify}</button>
+            <button type="button" disabled={busy} onClick={() => void mutate(() => api.decomposeTask(slug, id))}>{k.ui.decompose}</button>
+            <button type="button" disabled={busy} onClick={() => void loadTaskLog()}>{k.ui.taskLog}</button>
           </div>
           {taskEstimate && <div role="status" className="kb-muted">{taskEstimate.complexity ? `${taskEstimate.complexity} · ` : ''}{typeof taskEstimate.est_tokens === 'number' ? `${taskEstimate.est_tokens} ${k.tokUnit}` : k.roughEstimate}{taskEstimate.rationale ? ` — ${taskEstimate.rationale}` : ''}</div>}
           {taskLog && (
-            <pre aria-label="Task log" className="kb-muted" style={{ whiteSpace: 'pre-wrap', maxHeight: 180, overflow: 'auto', marginTop: 6 }}>
-              {taskLog.exists && taskLog.content ? taskLog.content : 'No durable log entries yet.'}
+            <pre aria-label={k.ui.taskLog} className="kb-muted" style={{ whiteSpace: 'pre-wrap', maxHeight: 180, overflow: 'auto', marginTop: 6 }}>
+              {taskLog.exists && taskLog.content ? taskLog.content : k.ui.noDurableLog}
             </pre>
           )}
         </Section>
         {Array.isArray(detail.attachments) && <AttachmentList slug={slug} taskId={id} attachments={detail.attachments} onUpload={upload} pending={busy} onError={setError} />}
-        <Section title="Actions"><button type="button" onClick={() => setActions(v => !v)}>Task actions</button>{actions && <div><button type="button" onClick={() => void patch({status:'archived'})}>Archive</button><button type="button" onClick={() => { if (window.confirm('Delete this task?')) void mutate(() => api.deleteTask(slug,id), onClose); }}>Delete</button></div>}</Section>
+        <Section title={k.ui.actionsHeading}><button type="button" onClick={() => setActions(v => !v)}>{k.taskActions}</button>{actions && <div><button type="button" onClick={() => void patch({status:'archived'})}>{k.archive}</button><button type="button" onClick={() => { if (window.confirm(k.ui.confirmDeleteTask)) void mutate(() => api.deleteTask(slug,id), onClose); }}>{k.delete}</button></div>}</Section>
       </aside>
     </div>}
   </div></div>;

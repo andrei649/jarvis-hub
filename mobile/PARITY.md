@@ -1,5 +1,16 @@
 # Mobile ⇄ Browser parity ledger
 
+**Complete Kanban TSX localization, Visual Workshop formulas/Mermaid/Calculator Spark `S-004` & Workspace Publications UI (2026-12-06, mobile: frozen, 2026-11-25).**
+Desktop Work → Projects (`frontend/src/panels/kanban/`) wires `useKanban()` across all remaining
+header, active-workers, diagnostics, board-switcher, toolbar, orchestration, task-creation, and
+task-drawer strings across `en`/`ro`/`ja`/`zh`/`zh-hant`; Visual Workshop (`/v2/workshop`) adds
+`MIN`/`MAX`/`COUNT`/`COUNTA`/`ROUND` and multi-argument formulas in `worksheet.ts`, `&` multi-node
+edges and `BT`/`RL` / top-level `direction` layout in `SvgDiagramRenderer.tsx`, Romanian messages in
+`OfficeFileEditor.tsx`, and calculator `Reset values` + result clipboard copy (`S-004` in
+`WorkshopCalculator.tsx`); Nerva Workspace (`/workspace/workshop-publications`) adds sidebar
+navigation, Workspace UI kit layout, and EN/RO pluralized `workshopPublications.*` messages.
+Mobile: frozen, 2026-11-25.
+
 **Kanban Romanian HUD localization, Tauri desktop Windows containment/RO tray & HUD ARIA 1.2/WCAG 2.5.3 completion (2026-12-06, mobile: frozen, 2026-11-25).**
 Desktop Work → Projects (`frontend/src/panels/kanban/i18n.ts`, `kanban.css`) adds a complete
 Romanian locale bundle (`KANBAN_LOCALES.ro`), live `AppearanceContext` switching, Nerva project/
