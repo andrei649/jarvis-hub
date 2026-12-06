@@ -1091,15 +1091,13 @@ def model_options():
                 name = item.get("id") if isinstance(item, dict) else str(item)
                 if name and name not in models:
                     models.append(name)
-    try:
+    with suppress(ImportError, OSError, ValueError, TypeError):
         from agents.core.llm.provider_profiles import list_profiles
 
         for prof in list_profiles():
             pid = prof.get("id") if isinstance(prof, dict) else getattr(prof, "id", None)
             if isinstance(pid, str) and pid and pid not in providers:
                 providers.append(pid)
-    except Exception:
-        pass
     return {
         "models": models,
         "providers": providers,

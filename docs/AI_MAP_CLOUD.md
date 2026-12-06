@@ -64,28 +64,28 @@
 - GET /board :264 (get_board)
 - GET /boards :864 (list_boards)
 - POST /boards :877 (create_board)
-- POST /boards/import :1383 (import_board)
+- POST /boards/import :1381 (import_board)
 - DELETE /boards/{slug} :903 (delete_board)
 - PATCH /boards/{slug} :893 (rename_board)
-- POST /boards/{slug}/export :1340 (export_board)
-- POST /boards/{slug}/switch :1478 (switch_board)
+- POST /boards/{slug}/export :1338 (export_board)
+- POST /boards/{slug}/switch :1476 (switch_board)
 - GET /config :1022 (get_config)
 - GET /diagnostics :746 (list_diagnostics)
 - POST /dispatch :930 (dispatch)
-- POST /estimate :1309 (estimate)
-- GET /home-channels :1120 (home_channels)
+- POST /estimate :1307 (estimate)
+- GET /home-channels :1118 (home_channels)
 - DELETE /links :428 (delete_link)
 - POST /links :416 (add_link)
 - GET /model-options :1077 (model_options)
 - GET /orchestration :1043 (get_orchestration)
 - PUT /orchestration :1049 (set_orchestration)
-- GET /profiles :1486 (profiles)
-- PATCH /profiles/{profile_name} :1502 (update_profile)
-- POST /profiles/{profile_name}/describe-auto :1508 (describe_auto)
-- GET /projects :1111 (list_projects)
+- GET /profiles :1484 (profiles)
+- PATCH /profiles/{profile_name} :1500 (update_profile)
+- POST /profiles/{profile_name}/describe-auto :1506 (describe_auto)
+- GET /projects :1109 (list_projects)
 - GET /runs/{run_id} :681 (get_run)
-- GET /runs/{run_id}/inspect :1173 (inspect_run)
-- POST /runs/{run_id}/terminate :1235 (terminate_run)
+- GET /runs/{run_id}/inspect :1171 (inspect_run)
+- POST /runs/{run_id}/terminate :1233 (terminate_run)
 - GET /stats :765 (get_stats)
 - POST /tasks :357 (create_task)
 - POST /tasks/bulk :539 (bulk_update)
@@ -95,14 +95,14 @@
 - GET /tasks/{task_id}/attachments :594 (list_task_attachments)
 - POST /tasks/{task_id}/attachments :601 (upload_task_attachment)
 - POST /tasks/{task_id}/comments :377 (add_comment)
-- POST /tasks/{task_id}/decompose :1303 (decompose)
-- POST /tasks/{task_id}/estimate :1315 (estimate_task)
-- DELETE /tasks/{task_id}/home-subscribe/{platform} :1132 (unsubscribe_home)
-- POST /tasks/{task_id}/home-subscribe/{platform} :1126 (subscribe_home)
-- GET /tasks/{task_id}/log :1138 (task_log)
-- POST /tasks/{task_id}/reassign :1285 (reassign)
-- POST /tasks/{task_id}/reclaim :1261 (reclaim)
-- POST /tasks/{task_id}/specify :1297 (specify)
+- POST /tasks/{task_id}/decompose :1301 (decompose)
+- POST /tasks/{task_id}/estimate :1313 (estimate_task)
+- DELETE /tasks/{task_id}/home-subscribe/{platform} :1130 (unsubscribe_home)
+- POST /tasks/{task_id}/home-subscribe/{platform} :1124 (subscribe_home)
+- GET /tasks/{task_id}/log :1136 (task_log)
+- POST /tasks/{task_id}/reassign :1283 (reassign)
+- POST /tasks/{task_id}/reclaim :1259 (reclaim)
+- POST /tasks/{task_id}/specify :1295 (specify)
 - GET /workers/active :687 (list_active_workers)
 ### agents/core/routers/a2a.py (11) <- ui:gap.tsx,live.ts
 - GET /.well-known/agent-card :94 (a2a_agent_card)
@@ -1754,7 +1754,7 @@
 - apps/jarvis-os/vault_projects.py (128L) sym:settings:21,project_records:66 — Read-only project records from a compact vaul
 - apps/jarvis-os/vault_search.py (180L) sym:query_terms:23,score:32 — Whole-word ranking for the local Obsidian gra
 - apps/jarvis-os/workshop_projects.py (176L) sym:InvalidProject:18,SavedProjectUnavailable:22 — Versioned workshop scenes stored as ordinary,
-### Domain: kanban [agents/core/kanban/*] (48 modules, 22,314 LOC)
+### Domain: kanban [agents/core/kanban/*] (48 modules, 22,312 LOC)
 - __init__.py (12L) by:10 tst:test_agent_runtime_v2+17 — Scoped private port of the pinned Hermes Kanb
 - chat_sources.py (25L) by:3 sym:BoardSource:9,BoardReference:17 — Owner-reviewed references to completed work.
 - child_resume.py (142L) by:2 sym:initialize:14,descriptor:33 tst:test_hermes_kanban_resume_boundaries — A completed child can propose one fresh, inde
@@ -1771,7 +1771,7 @@
 - cli_upstream/projects_commands.py (418L) by:2 sym:build_parser:21,projects_command:236 tst:test_hermes_projects_cli — Pinned Hermes ``project`` command tree and lo
 - cli_upstream/sink.py (35L) by:7 sym:capture:14,emit:23 — Request-local output for the pinned CLI rende
 - context.py (71L) by:26 sym:KanbanContext:13,kanban_scope:34 tst:test_board_chat_reference_api+31 — Nerva-owned authority and storage scope for t
-- dashboard_api.py (1590L) by:1 sym:StrictBody:51,verify_chat_sources:123 tst:test_f41_writeback_mcp_and_kanban_adapters+4 — Nerva-scoped port of Hermes Kanban dashboard
+- dashboard_api.py (1588L) by:1 sym:StrictBody:51,verify_chat_sources:123 tst:test_f41_writeback_mcp_and_kanban_adapters+4 — Nerva-scoped port of Hermes Kanban dashboard
 - dashboard_upstream/__init__.py (1L) — MIT licensed dashboard helpers from Hermes 59
 - dispatch_store.py (220L) by:5 sym:digest:17,input_snapshot:25 tst:test_hermes_kanban_child_recovery+5 — Durable Nerva queue handoff over the pinned H
 - dispatcher.py (894L) by:3 sym:KanbanExecutionRefused:37,preview_board:137 tst:test_h288_kanban_budget+7 — Adapt pinned board scheduling to durable, ker

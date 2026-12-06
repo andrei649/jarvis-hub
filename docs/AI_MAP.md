@@ -31,7 +31,7 @@
 | autonomy | 79 | 37,717 | 0 | queue.py(28), __init__.py(21), policy.py(18) |
 | routers | 119 | 36,529 | 916 | _deps.py(105), _component.py(19), integrations_setup.py(7) |
 | llm | 103 | 32,191 | 0 | __init__.py(47), data_handling.py(36), __init__.py(35) |
-| kanban | 48 | 22,314 | 46 | kanban_db.py(27), __init__.py(27), context.py(26) |
+| kanban | 48 | 22,312 | 46 | kanban_db.py(27), __init__.py(27), context.py(26) |
 | scripts | 55 | 21,355 | 0 | doctor.py(2), query_output.py(2), nerva_import.py(1) |
 | skills | 29 | 18,627 | 0 | __init__.py(30), loader.py(19), switches.py(13) |
 | orchestration | 18 | 18,478 | 0 | env_config.py(187), app_state.py(97), orchestrator.py(28) |
