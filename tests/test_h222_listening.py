@@ -558,7 +558,7 @@ def test_the_shell_exposes_one_read_only_listening_command_to_its_own_windows():
     body = main.split("fn desktop_listening(", 1)[1].split("\nfn ", 1)[0]
     assert "verify(&window)?;" in body, "only the local HUD windows may report"
     assert "indicator::parse(&state)?" in body and "board.report(window.label()" in body
-    assert "set_tooltip(Some(shown.tooltip()))" in body and "set_title(shown.title())" in body
+    assert "set_tooltip(Some(shown.tooltip_for(ro)))" in body and "set_title(shown.title_for(ro))" in body
     assert ".manage(indicator::Board::default())" in main
     handlers = main.split("generate_handler![", 1)[1].split("]", 1)[0]
     assert "desktop_listening" in [h.strip() for h in handlers.split(",")]
