@@ -1314,7 +1314,7 @@ function ProvModal({ prov, onClose }) {
   return (
     <div className="pal-scrim" onClick={onClose} onKeyDown={(event) => { if (event.key === 'Escape') onClose(); }} style={{ alignItems: 'center', paddingTop: 0 }}>
       <div className="pal" role="dialog" aria-modal="true" aria-labelledby="model-calls-title" onClick={(e) => e.stopPropagation()} style={{ width: 'min(440px,92vw)' }}>
-        <div className="pal-input" style={{ borderBottom: '1px solid var(--panel-line)' }}><span className="pc"><Icon d={ICONS.shield} size={16} /></span><span id="model-calls-title" style={{ fontSize: 'var(--n-fs-ui)', letterSpacing: '.04em' }}>MODELS CALLED</span><button ref={closeRef} type="button" className="tool-btn" onClick={onClose} aria-label="Close model call details" style={{marginLeft:'auto'}}>×</button></div>
+        <div className="pal-input" style={{ borderBottom: '1px solid var(--panel-line)' }}><span className="pc"><Icon d={ICONS.shield} size={16} /></span><span id="model-calls-title" style={{ fontSize: 'var(--n-fs-ui)', letterSpacing: '.04em' }}>MODELS CALLED</span><button ref={closeRef} type="button" className="tool-btn" onClick={onClose} aria-label="Close model call details" style={{marginLeft:'auto'}}><span aria-hidden="true">×</span></button></div>
         <div style={{ padding: 18 }}>
           <p style={{margin:'0 0 12px',color:'var(--ink-2)',fontSize:'var(--n-fs-label)'}}>Measured provider and model for this reply. Physical execution location was not reported.</p>
           <ul style={{margin:0,paddingLeft:20,overflowWrap:'anywhere'}}>{prov.models.map(({provider,model}) => <li key={provider+'\0'+model}><b>{provider}</b> / {model}</li>)}</ul>

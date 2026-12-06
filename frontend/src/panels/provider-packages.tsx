@@ -577,6 +577,7 @@ export function ProviderPackagesPanel() {
 
         {selectedPkg && (
           <div
+            role="region"
             aria-label="Selected package detail"
             style={{
               marginTop: 10,

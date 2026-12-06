@@ -352,7 +352,7 @@ export function BoardResultReview({ draft }: { draft: ReturnType<typeof useBoard
   return createPortal(<dialog ref={dialog} aria-modal="true" aria-label={draft.labels.heading} className="board-result-review"
     onCancel={event => { event.preventDefault(); draft.cancel(); }}
     onKeyDown={event => event.stopPropagation()}>
-    <header><strong>{draft.labels.heading}</strong><button ref={closeButton} type="button" className="tool-btn" aria-label={draft.labels.close} onClick={draft.cancel}>×</button></header>
+    <header><strong>{draft.labels.heading}</strong><button ref={closeButton} type="button" className="tool-btn" aria-label={draft.labels.close} onClick={draft.cancel}><span aria-hidden="true">×</span></button></header>
     <p>{draft.labels.destination} {draft.agent}.</p>
     {draft.status && <p role="alert">{draft.status}</p>}
     {list}

@@ -82,16 +82,49 @@ fn desktop_capabilities(
 }
 
 /// What the shell holds beyond the windows: whether the HUD is open yet, a page asked
-/// for before it was (a link that launched the app), Quick Entry, and the notifications
-/// already shown.
+/// for before it was (a link that launched the app), Quick Entry, active language, and
+/// the notifications already shown.
 #[derive(Default)]
 struct Shell {
     windows_open: AtomicBool,
     pending: Mutex<Option<String>>,
     quick_entry: AtomicBool,
+    ro: AtomicBool,
     seen: Mutex<notify::Seen>,
     budget: Mutex<notify::Budget>,
     waiting: Arc<AtomicUsize>,
+}
+
+impl Shell {
+    fn from_env() -> Self {
+        let env_lang = std::env::var(indicator::ENV_LANG)
+            .ok()
+            .or_else(|| std::env::var("LC_ALL").ok())
+            .or_else(|| std::env::var("LANG").ok());
+        Self {
+            ro: AtomicBool::new(indicator::is_romanian(env_lang.as_deref())),
+            ..Self::default()
+        }
+    }
+}
+
+struct TrayMenu {
+    show: tauri::menu::MenuItem<tauri::Wry>,
+    hide: tauri::menu::MenuItem<tauri::Wry>,
+    handoff: tauri::menu::MenuItem<tauri::Wry>,
+    reset: tauri::menu::MenuItem<tauri::Wry>,
+    quit: tauri::menu::MenuItem<tauri::Wry>,
+}
+
+impl TrayMenu {
+    fn apply_language(&self, ro: bool) {
+        let labels = indicator::tray_labels(ro);
+        let _ = self.show.set_text(labels.show);
+        let _ = self.hide.set_text(labels.hide);
+        let _ = self.handoff.set_text(labels.handoff);
+        let _ = self.reset.set_text(labels.reset);
+        let _ = self.quit.set_text(labels.quit);
+    }
 }
 
 /// Bring the main window to a HUD page (`/v2/...`). The page must pass the same route
@@ -148,7 +181,8 @@ fn desktop_notify(
     if !notify::enabled(std::env::var(notify::ENV).ok().as_deref()) {
         return Ok(false);
     }
-    let request = notify::validate(&kind, &id, &title, &body)?;
+    let ro = shell.ro.load(Ordering::SeqCst);
+    let request = notify::validate_localized(&kind, &id, &title, &body, ro)?;
     if !shell.seen.lock().unwrap().first(&request) {
         return Ok(false);
     }
@@ -166,11 +200,21 @@ fn desktop_notify(
     {
         return Ok(false);
     }
-    show_notification(window.app_handle().clone(), request, shell.waiting.clone());
+    show_notification(
+        window.app_handle().clone(),
+        request,
+        shell.waiting.clone(),
+        notify::review_label(ro),
+    );
     Ok(true)
 }
 
-fn show_notification(app: tauri::AppHandle, request: notify::Request, waiting: Arc<AtomicUsize>) {
+fn show_notification(
+    app: tauri::AppHandle,
+    request: notify::Request,
+    waiting: Arc<AtomicUsize>,
+    review_label: &'static str,
+) {
     let mut note = notify_rust::Notification::new();
     note.appname("Nerva")
         .summary(&request.title)
@@ -179,10 +223,8 @@ fn show_notification(app: tauri::AppHandle, request: notify::Request, waiting: A
     {
         // freedesktop notifications carry actions and report the click; elsewhere the
         // notification is informational and the tray and HUD are the way in.
-        note.action("default", notify::ACTION_REVIEW_LABEL);
-        for (id, label) in notify::ACTIONS {
-            note.action(id, label);
-        }
+        note.action("default", review_label);
+        note.action(notify::ACTION_REVIEW, review_label);
         let path = request.kind.hud_path();
         if waiting.fetch_add(1, Ordering::SeqCst) >= notify::MAX_WAITING {
             waiting.fetch_sub(1, Ordering::SeqCst);
@@ -213,7 +255,7 @@ fn show_notification(app: tauri::AppHandle, request: notify::Request, waiting: A
     }
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     {
-        let _ = (app, waiting);
+        let _ = (app, waiting, review_label);
         std::thread::spawn(move || {
             if let Err(e) = note.show() {
                 eprintln!("Notification not shown: {e}");
@@ -380,17 +422,28 @@ const TRAY_ID: &str = "nerva";
 fn desktop_listening(
     window: WebviewWindow,
     board: tauri::State<'_, indicator::Board>,
+    shell: tauri::State<'_, Shell>,
     state: String,
+    lang: Option<String>,
 ) -> Result<(), String> {
     verify(&window)?;
+    if let Some(code) = lang.as_deref() {
+        let next_ro = indicator::is_romanian(Some(code));
+        if shell.ro.swap(next_ro, Ordering::SeqCst) != next_ro {
+            if let Some(menu) = window.app_handle().try_state::<TrayMenu>() {
+                menu.apply_language(next_ro);
+            }
+        }
+    }
+    let ro = shell.ro.load(Ordering::SeqCst);
     let shown = board.report(window.label(), indicator::parse(&state)?);
     let tray = window
         .app_handle()
         .tray_by_id(TRAY_ID)
         .ok_or_else(|| "tray icon unavailable".to_string())?;
-    tray.set_tooltip(Some(shown.tooltip()))
+    tray.set_tooltip(Some(shown.tooltip_for(ro)))
         .map_err(|e| e.to_string())?;
-    tray.set_title(shown.title()).map_err(|e| e.to_string())
+    tray.set_title(shown.title_for(ro)).map_err(|e| e.to_string())
 }
 fn action_impl(window: &WebviewWindow, requested: Action) -> Result<(), String> {
     if window.label() != "floating"
@@ -491,9 +544,14 @@ fn start_hub_then_hud(app: &tauri::AppHandle) {
             Ok(hub::Outcome::External) => eprintln!("Nerva hub ready (already running)"),
             Err(why) => {
                 eprintln!("Nerva hub not ready: {why}");
+                let summary = if handle.state::<Shell>().ro.load(Ordering::SeqCst) {
+                    "Nerva nu a putut contacta hubul"
+                } else {
+                    "Nerva could not reach its hub"
+                };
                 let _ = notify_rust::Notification::new()
                     .appname("Nerva")
-                    .summary("Nerva could not reach its hub")
+                    .summary(summary)
                     .body(&notify::clean(&why, 200))
                     .show();
             }
@@ -524,7 +582,7 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(Capabilities::detect())
         .manage(indicator::Board::default())
-        .manage(Shell::default())
+        .manage(Shell::from_env())
         .invoke_handler(tauri::generate_handler![
             desktop_action,
             desktop_capabilities,
@@ -554,16 +612,20 @@ fn main() {
                 }
             }
             use tauri::menu::{Menu, MenuItem};
-            let menu = Menu::with_items(
-                app,
-                &[
-                    &MenuItem::with_id(app, "show", "Float chat", true, None::<&str>)?,
-                    &MenuItem::with_id(app, "hide", "Hide floating chat", true, None::<&str>)?,
-                    &MenuItem::with_id(app, "handoff", "Open Nerva", true, None::<&str>)?,
-                    &MenuItem::with_id(app, "reset", "Reset floating layout", true, None::<&str>)?,
-                    &MenuItem::with_id(app, "quit", "Quit Nerva", true, None::<&str>)?,
-                ],
-            )?;
+            let labels = indicator::tray_labels(app.state::<Shell>().ro.load(Ordering::SeqCst));
+            let show = MenuItem::with_id(app, "show", labels.show, true, None::<&str>)?;
+            let hide = MenuItem::with_id(app, "hide", labels.hide, true, None::<&str>)?;
+            let handoff = MenuItem::with_id(app, "handoff", labels.handoff, true, None::<&str>)?;
+            let reset = MenuItem::with_id(app, "reset", labels.reset, true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", labels.quit, true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &hide, &handoff, &reset, &quit])?;
+            app.manage(TrayMenu {
+                show,
+                hide,
+                handoff,
+                reset,
+                quit,
+            });
             tauri::tray::TrayIconBuilder::with_id(TRAY_ID)
                 .icon(app.default_window_icon().unwrap().clone())
                 .tooltip("Nerva")

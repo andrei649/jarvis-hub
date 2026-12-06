@@ -986,7 +986,7 @@ ul.art-md { margin:4px 0; padding-left:18px; } ul.art-md li { margin:2px 0; }
 .art-save:disabled { cursor:wait; opacity:.7; }
 
 /* H178 native floating chat: keep the existing conversation, remove cockpit chrome. */
-.desktop-controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:6px 10px; }
+.desktop-controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:6px 12px; }
 .desktop-controls button { color:var(--ink-2); background:var(--surface); border:1px solid var(--panel-line); border-radius:var(--n-r-control); padding:7px; font-family:var(--n-font-label); font-size:var(--n-fs-meta); text-transform:var(--n-label-case); letter-spacing:var(--n-label-track); cursor:pointer; }
 .desktop-controls [role=alert] { color:var(--red); font-size:var(--n-fs-label); }
 .desktop-floating { display:flex; flex-direction:column; height:100dvh; min-width:0; overflow:hidden; padding:0 0 12px; }
@@ -994,14 +994,14 @@ ul.art-md { margin:4px 0; padding-left:18px; } ul.art-md li { margin:2px 0; }
 .desktop-floating .desktop-drag { flex:1; cursor:move; user-select:none; }
 .desktop-floating .chat-wrap { overflow:hidden; }
 .desktop-floating .chat-col { width:100%; border-radius:0; border:0; }
-.desktop-floating .chat-head { padding:10px; flex-wrap:wrap; }
+.desktop-floating .chat-head { padding:10px 12px; flex-wrap:wrap; }
 .desktop-floating .chat-title { font-size:var(--n-fs-meta); }
 .desktop-floating .chat-title select { max-width:42vw; }
 .desktop-floating .chat-head .chat-routing-policy { max-width:calc(100% - 32px); width:calc(100% - 32px); margin-left:32px; text-align:left; font-size:var(--n-fs-meta); }
 .desktop-floating .chat-sub { display:none; }
 .desktop-floating .chat-col .convo { padding:12px; }
 .desktop-floating .chat-col .msg { max-width:94%; }
-.desktop-floating .chat-col .inputbar { padding:10px; }
+.desktop-floating .chat-col .inputbar { padding:10px 12px; }
 .desktop-floating .desktop-resize { position:fixed; right:0; bottom:0; z-index:10; padding:0 3px; cursor:se-resize; }
 .desktop-controls [role=status] { flex-basis:100%; font-size:var(--n-fs-meta); color:var(--ink-2); }
 .desktop-floating .inputbar .chan, .desktop-floating .inputbar .pre { display:none; }

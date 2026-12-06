@@ -357,8 +357,8 @@ function SupportBundleCard() {
           <Row>
             <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>attachable artifact</span>
             <span style={RIGHT}>
-              <button className="tool-btn" onClick={doCopy} disabled={loading} aria-label="copy the bundle JSON">copy bundle JSON</button>
-              <button className="tool-btn" onClick={doDownload} disabled={loading} aria-label="download the bundle as a file">download .json</button>
+              <button className="tool-btn" onClick={doCopy} disabled={loading} aria-label="copy bundle JSON">copy bundle JSON</button>
+              <button className="tool-btn" onClick={doDownload} disabled={loading} aria-label="download .json bundle as a file">download .json</button>
             </span>
           </Row>
           {copy && (

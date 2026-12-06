@@ -235,6 +235,9 @@ impl Owner {
         #[cfg(unix)]
         hub_policy::check_launch(&launch, uid)
             .map_err(|why| format!("{} is not safe to run: {why}", launch.dir.display()))?;
+        #[cfg(not(unix))]
+        hub_policy::check_launch_containment(&launch, cfg!(windows))
+            .map_err(|why| format!("{} is not safe to run: {why}", launch.dir.display()))?;
         Ok(launch)
     }
 

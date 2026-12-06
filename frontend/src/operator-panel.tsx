@@ -322,7 +322,7 @@ function DesktopOutcomeRegion({ value }: { value: DesktopOutcomeView | null }) {
       <div style={{ ...note, color: outcome === 'executed' ? 'var(--green)' : outcome === 'unknown' ? 'var(--red)' : 'var(--amber)' }}>{headline}</div>
       {outcome === 'unknown' && (
         <>
-          <div aria-label="submission error detail" style={{ ...note, color: 'var(--ink-2)', marginTop: 4 }}>
+          <div role="note" aria-label="submission error detail" style={{ ...note, color: 'var(--ink-2)', marginTop: 4 }}>
             {value.error || 'request_failed'}
           </div>
           <div style={{ ...note, color: 'var(--amber)', marginTop: 4 }}>
@@ -891,7 +891,7 @@ export function OperatorPanel() {
                   type="button"
                   aria-label={`remove domain ${domain}`}
                   onClick={() => replaceAllowlist(allowlistRef.current.filter((_, itemIndex) => itemIndex !== index))}
-                >×</button>
+                ><span aria-hidden="true">×</span></button>
               </li>
             ))}
           </ol>
@@ -947,7 +947,7 @@ export function OperatorPanel() {
                   type="button"
                   aria-label={`remove browser step ${index + 1}`}
                   onClick={() => replaceBrowserPlan(browserPlanRef.current.filter((_, itemIndex) => itemIndex !== index))}
-                >×</button>
+                ><span aria-hidden="true">×</span></button>
               </li>
             ))}
           </ol>
@@ -1100,7 +1100,7 @@ export function OperatorPanel() {
                   aria-label={`remove desktop step ${index + 1}`}
                   disabled={desktopBusy === 'run'}
                   onClick={() => replaceDesktopSteps(desktopStepsRef.current.filter((_, itemIndex) => itemIndex !== index))}
-                >×</button>
+                ><span aria-hidden="true">×</span></button>
               </li>
             ))}
           </ol>

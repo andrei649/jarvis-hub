@@ -423,9 +423,9 @@ export function MemoryGraphExplorer() {
 
       {phase === 'ready' && <>
         <div style={{ position: 'absolute', top: 8, right: 8, display: 'flex', gap: 4 }}>
-          <button className="tool-btn" style={btn} aria-label="Zoom in" onClick={() => setCam(zoomBy(cam, 1.25))}>+</button>
-          <button className="tool-btn" style={btn} aria-label="Zoom out" onClick={() => setCam(zoomBy(cam, 0.8))}>−</button>
-          <button className="tool-btn" style={btn} aria-label="Reset view" onClick={reset}>⌂</button>
+          <button className="tool-btn" style={btn} aria-label="Zoom in" onClick={() => setCam(zoomBy(cam, 1.25))}><span aria-hidden="true">+</span></button>
+          <button className="tool-btn" style={btn} aria-label="Zoom out" onClick={() => setCam(zoomBy(cam, 0.8))}><span aria-hidden="true">−</span></button>
+          <button className="tool-btn" style={btn} aria-label="Reset view" onClick={reset}><span aria-hidden="true">⌂</span></button>
         </div>
         <ul aria-label="Legend" style={{ position: 'absolute', left: 8, bottom: 8, margin: 0, padding: '6px 8px', listStyle: 'none', fontSize: 'var(--n-fs-meta)', background: 'color-mix(in srgb, var(--n-bg) 60%, transparent)', borderRadius: 4, maxWidth: '55%', maxHeight: '60%', overflowY: 'auto', pointerEvents: 'none' }}>
           {types.map(([type, count]) => <li key={type} style={{ display: 'flex', gap: 5, alignItems: 'center' }}>

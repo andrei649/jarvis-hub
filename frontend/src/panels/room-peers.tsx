@@ -99,7 +99,7 @@ export function RoomPeersPanel() {
       {d.key_fingerprint && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 6 }}>This hub's key · <span style={mono}>{d.key_fingerprint}</span>. Compare it with the other owner before you accept a bundle.</div>}
       {note && <div role="status" style={{ color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', marginBottom: 4 }}>{note}</div>}
 
-      <div aria-label="invite" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
+      <div role="group" aria-label="invite" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
         <label htmlFor="rp-room" style={{ fontSize: 'var(--n-fs-meta)' }}>Room</label>
         <input id="rp-room" value={room} onChange={(ev) => setRoom(ev.target.value)} style={{ ...inpS, width: 110 }} />
         <label htmlFor="rp-member" style={{ fontSize: 'var(--n-fs-meta)' }}>Member</label>
@@ -137,7 +137,7 @@ export function RoomPeersPanel() {
         ))}
       </ul>
 
-      <div aria-label="join" style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 8 }}>
+      <div role="group" aria-label="join" style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 8 }}>
         <label htmlFor="rp-bundle" style={{ fontSize: 'var(--n-fs-meta)' }}>Bundle</label>
         <input id="rp-bundle" value={bundle} onChange={(ev) => setBundle(ev.target.value)} style={{ ...inpS, flex: 1 }} />
         <button className="tool-btn" onClick={join} disabled={!bundle.trim()}>join</button>

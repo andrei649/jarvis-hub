@@ -27,11 +27,14 @@ The app owns the hub it starts, and only that one. On launch it:
 
    The working directory is never used and nothing else above the app is searched (an
    AppImage runs from a mount under the shared temp folder, where anyone can plant a
-   `serve.py`). Before starting, on Linux and macOS, the checkout and every folder above
-   it must belong to you or root and be writable by nobody else (group or world; `/tmp`
-   is refused); `serve.py`, `agents/`, `.venv` and `.venv/bin` must stay inside the
-   checkout; and the interpreter `.venv/bin/python` points to (often the system or a
-   pyenv Python) must pass the same ownership check. Windows ACLs are not inspected.
+   `serve.py`). Before starting, on every OS (including Windows), `serve.py`, `agents/`,
+   `agents/web.py`, `.venv` and `.venv/bin` (Windows: `.venv\Scripts`) are canonicalized
+   and must stay inside the canonicalized checkout directory, refusing symlinks and NTFS
+   junctions that escape (`check_launch_containment`). On Linux and macOS, the checkout
+   and every folder above it must also belong to you or root and be writable by nobody
+   else (group or world; `/tmp` is refused), and the interpreter `.venv/bin/python`
+   points to (often the system or a pyenv Python) must pass the same ownership check;
+   Windows DACLs are not inspected beyond containment.
    If nothing qualifies, nothing is started: the app says why (stderr and a
    notification) and waits for a hub you start. Without a `.venv` it refuses to guess a
    system Python (run `install.sh` first). `JARVIS_HUD=v2` is set as `start.sh` does,
@@ -68,7 +71,8 @@ Requests are validated (one kind, a bounded id, one bounded line of text with no
 control or bidi characters and no `<`, `>` or `&`, which freedesktop servers read as
 markup) and shown once per approval, at most six a minute and at most eight waiting for
 a click; the rest stay in the inbox. The notification **only opens** the
-Decision Inbox: clicking it, or its single "Review in Nerva" action on Linux, brings the
+Decision Inbox: clicking it, or its single "Review in Nerva" (`Revizuiește în Nerva` in
+Romanian) action on Linux, brings the
 main window to `/v2/console/decision-inbox`, where you approve or deny on the normal
 card through the hub's normal decision route. There is no approve or deny button on a
 notification. macOS and Windows show the notification without a click route yet.
@@ -94,12 +98,14 @@ connects or starts anything, and the shell never logs a link's contents.
 
 ## Use
 
-Choose **Float chat** in the main HUD or tray menu. The floating window is frameless,
+Choose **Float chat** (`Conversație plutitoare`) in the main HUD or tray menu. The floating window is frameless,
 resizable and requests always-on-top where supported. Drag **NERVA · CHAT** to move it,
-drag the bottom-right corner to resize, or choose **Reset layout** to recover it.
-**Hide chat** and the native close action hide the window; the tray brings it back.
-**Open in app** focuses the normal Chat view. Main-window close also hides to tray;
-choose **Quit Nerva** in the tray or the normal application Quit command to exit.
+drag the bottom-right corner to resize, or choose **Reset layout** (`Resetează poziția și mărimea`) to recover it.
+**Hide chat** (`Ascunde conversația plutitoare`) and the native close action hide the window; the tray brings it back.
+**Open in app** / **Open Nerva** (`Deschide Nerva`) focuses the normal Chat view. Main-window close also hides to tray;
+choose **Quit Nerva** (`Închide Nerva`) in the tray or the normal application Quit command to exit. Tray menu items,
+listening indicator titles/tooltips, and notification fallback strings initialize from `NERVA_DESKTOP_LANG` / `LC_ALL` /
+`LANG` and update live whenever the HUD switches between English and Romanian.
 
 Both windows use the same origin, persistent webview data store, existing HUD token
 storage, `/memory` and `/chat/stream`. There is no second backend or session ID.
@@ -132,7 +138,7 @@ uses Tauri's local devUrl classification; release uses the explicitly scoped HTT
 origin capability. Both independently check the exact HUD URL and expected window.
 Only `desktop_action` (finite show/hide/reset/handoff/drag/resize),
 `desktop_capabilities`, `desktop_listening` (a HUD window reports one of five
-listening states for the tray; it cannot open or close a mic) and `desktop_notify`
+listening states — plus optional `lang` — for the tray; it cannot open or close a mic) and `desktop_notify`
 (main window only; see above) are exposed; no generic filesystem, shell, navigation,
 capture or accessibility commands are granted. The global-shortcut, deep-link and
 single-instance plugins are driven from Rust only: the webview gets none of their
@@ -143,9 +149,10 @@ only `/v2`, `/v2/`, `/v2/chat` and `/v2/chat/`. Assets and unknown `/v2/*` paths
 **Listening indicator (H222).** The tray icon says whether Nerva is listening while the
 HUD windows are hidden or unfocused: the loudest state any HUD window reports (the hub's
 voice pipeline and satellites, from `GET /api/voice/listening/stream`, or that window's
-own mic). An open mic shows a menu-bar title — `● listening` or `○ wake word` — on macOS
+own mic). An open mic shows a menu-bar title — `● listening` / `● ascultă` or
+`○ wake word` / `○ cuvânt de trezire` — on macOS
 (and next to the icon on Linux; Windows has no tray titles); the tooltip names the state
-on macOS and Windows (Linux trays have no tooltip).
+in English or Romanian on macOS and Windows (Linux trays have no tooltip).
 
 **Background throttling (H182).** Both windows run with webview background throttling
 off, so a hidden HUD keeps reading a streaming reply (macOS 14+ honours the policy).

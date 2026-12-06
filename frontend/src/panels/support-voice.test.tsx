@@ -158,7 +158,7 @@ describe('SUPPORT BUNDLE · the attachable artifact', () => {
   it('never claims a copy that did not happen', async () => {
     serve(bundle());
     render(<SupportVoicePanel />);
-    const btn = await screen.findByLabelText('copy the bundle JSON');
+    const btn = await screen.findByLabelText('copy bundle JSON');
 
     // jsdom has no navigator.clipboard
     fireEvent.click(btn);
@@ -171,7 +171,7 @@ describe('SUPPORT BUNDLE · the attachable artifact', () => {
     (navigator as any).clipboard = { writeText: () => Promise.reject(new Error('Write permission denied.')) };
     try {
       render(<SupportVoicePanel />);
-      fireEvent.click(await screen.findByLabelText('copy the bundle JSON'));
+      fireEvent.click(await screen.findByLabelText('copy bundle JSON'));
       await screen.findByText('copy failed · Write permission denied.');
       expect(screen.queryByText(/^copied ·/)).toBeNull();
     } finally {
@@ -238,8 +238,8 @@ describe('SUPPORT BUNDLE · H164 log tail, component health, file download', () 
     HTMLAnchorElement.prototype.click = function () { clicked.push(this.download); };
     try {
       render(<SupportVoicePanel />);
-      const copyBtn = await screen.findByLabelText('copy the bundle JSON');
-      const dlBtn = screen.getByLabelText('download the bundle as a file');
+      const copyBtn = await screen.findByLabelText('copy bundle JSON');
+      const dlBtn = screen.getByLabelText('download .json bundle as a file');
       expect(copyBtn.parentElement).toBe(dlBtn.parentElement);   // beside the copy
       fireEvent.click(dlBtn);
       await screen.findByText(/^download started · nerva-support-bundle-20260901T1000000000\.json · \d+ chars$/);
@@ -261,7 +261,7 @@ describe('SUPPORT BUNDLE · H164 log tail, component health, file download', () 
     (URL as any).createObjectURL = undefined;
     try {
       render(<SupportVoicePanel />);
-      fireEvent.click(await screen.findByLabelText('download the bundle as a file'));
+      fireEvent.click(await screen.findByLabelText('download .json bundle as a file'));
       await screen.findByText('file download unavailable in this browser — copy the JSON instead');
       expect(screen.queryByText(/^download started/)).toBeNull();
     } finally {

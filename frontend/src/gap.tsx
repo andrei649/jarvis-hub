@@ -3633,7 +3633,7 @@ export function SettingsPanel() {
               {!it.written_by && !it.managed && 'default' in it && JSON.stringify(valOf(cat, it)) !== JSON.stringify(it.default) && <>
                 <span title={`default: ${shownSetting(it.default)}`} style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--amber)' }}>changed</span>
                 <button className="tool-btn" style={{ padding: '0 5px', fontSize: 'var(--n-fs-meta)' }} title={`default: ${shownSetting(it.default)}`}
-                  aria-label={`put ${cat}.${it.key} back to its default`} onClick={() => setVal(cat, it.key, it.default)}>↺</button>
+                  aria-label={`put ${cat}.${it.key} back to its default`} onClick={() => setVal(cat, it.key, it.default)}><span aria-hidden="true">↺</span></button>
               </>}
               {/* review-H329 F1: a setting only its own route writes (the skill switches) is
                   shown, with where to change it; the hub refuses it in a settings save. */}
@@ -4375,7 +4375,7 @@ export function DecisionInboxPanel() {
             <span style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', maxWidth: '100%' }}>
               {typeof t.risk_tier === 'number' && <Tag c={tierColor(t.risk_tier)}>tier {t.risk_tier}</Tag>}
               {approvalModeNote(t.approval_mode, t.asked_under) &&
-                <span title={approvalModeNote(t.approval_mode, t.asked_under).why}
+                <span role="note" title={approvalModeNote(t.approval_mode, t.asked_under).why}
                   aria-label={`Approval mode for ${t.title || t.kind || ('task ' + t.id)}`}
                   style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>
                   {approvalModeNote(t.approval_mode, t.asked_under).label}</span>}
@@ -4395,7 +4395,7 @@ export function DecisionInboxPanel() {
             </span>
           </div>
           {typeof t.approval_deadline_at === 'string' && Number.isFinite(Date.parse(t.approval_deadline_at)) &&
-            <div aria-label={`Approval deadline for ${t.title || t.kind || ('task ' + t.id)}`}
+            <div role="note" aria-label={`Approval deadline for ${t.title || t.kind || ('task ' + t.id)}`}
               style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginBottom: 4 }}>
               Expires without a response: <time dateTime={t.approval_deadline_at}>
                 {new Date(t.approval_deadline_at).toLocaleString()}
@@ -4412,12 +4412,12 @@ export function DecisionInboxPanel() {
             <p>Accept approves this proposal and closes this review. The current prompt stays unchanged. Copy any text you want to keep before accepting. Save a new version separately in Prompt VC.</p>
             <details>
               <summary>Proposed prompt (read only)</summary>
-              <div aria-label="Full proposed prompt" style={{ marginTop: 8, maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+              <div role="region" aria-label="Full proposed prompt" style={{ marginTop: 8, maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                 {typeof t.payload?.proposed_prompt === 'string' ? t.payload.proposed_prompt : 'Proposed prompt unavailable.'}
               </div>
             </details>
           </div>}
-          {t.kind === 'agent_promotion' && <div aria-label="Promotion proposal review" style={{ margin: '6px 0 10px 12px', maxWidth: '100%', overflowWrap: 'anywhere' }}>
+          {t.kind === 'agent_promotion' && <div role="region" aria-label="Promotion proposal review" style={{ margin: '6px 0 10px 12px', maxWidth: '100%', overflowWrap: 'anywhere' }}>
             <p>Accept records your review and closes this proposal. Activate the agent separately in Learning.</p>
             {typeof t.payload?.source_agent === 'string' && t.payload.source_agent.trim() && <p>Source agent · {t.payload.source_agent}</p>}
             {Number.isSafeInteger(t.payload?.count) && t.payload.count >= 0 && <p>Interactions · {t.payload.count}
@@ -4425,7 +4425,7 @@ export function DecisionInboxPanel() {
             </p>}
             <p>Rationale · {typeof t.payload?.rationale === 'string' && t.payload.rationale.trim() ? t.payload.rationale : 'unavailable'}</p>
           </div>}
-          {consentOffer(t) && <div aria-label="Reusable terminal consent" style={{ margin: '6px 0 10px 12px', fontSize: 'var(--n-fs-meta)' }}>
+          {consentOffer(t) && <div role="group" aria-label="Reusable terminal consent" style={{ margin: '6px 0 10px 12px', fontSize: 'var(--n-fs-meta)' }}>
             {consentOffer(t).categories.map((category, index) => <div key={index}>
               {category.description}{!category.permanent && ' · session only'}
             </div>)}
@@ -4440,7 +4440,7 @@ export function DecisionInboxPanel() {
             {consentOffer(t).categories.some(category => !category.permanent)
               && <div>Session-only warnings stay limited to this session when you choose always.</div>}
           </div>}
-          {t.judge?.advisory === false && <div aria-label="Guardian terminal verdict" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' }}>
+          {t.judge?.advisory === false && <div role="note" aria-label="Guardian terminal verdict" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' }}>
             <div style={{ color: 'var(--amber)' }}>
               {t.judge.decision === 'deny' ? 'Guardian denied this command' : 'Guardian escalated this command'} · awaiting your decision
             </div>
@@ -4449,7 +4449,7 @@ export function DecisionInboxPanel() {
             </div>
             <div>Your approval applies once to this task.</div>
           </div>}
-          {t.judge && t.judge.advisory !== false && <div aria-label="Advisory model opinion" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' }}>
+          {t.judge && t.judge.advisory !== false && <div role="note" aria-label="Advisory model opinion" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere' }}>
             <div style={{ color: 'var(--ink-2)' }}>Model opinion · advisory only · you decide</div>
             <div style={{ color: Number(t.judge.score) >= 70 ? 'var(--amber)' : 'var(--ink-2)' }}>
               Risk score {t.judge.score}/100 · {t.judge.judge?.provider || 'unknown provider'} · {t.judge.judge?.model || 'unknown model'} · {t.judge.judge?.local ? 'local' : 'remote'}
@@ -4515,7 +4515,7 @@ export function DecisionInboxPanel() {
                     <div style={{ color: 'var(--ink-2)' }}>{preview.data.summary || preview.data.title || 'dry run'}</div>
                     {preview.data.prompt && (preview.data.prompt.available === true
                       ? <div style={{ maxHeight: 320, overflow: 'auto', marginTop: 6 }}>
-                        <div aria-label="Complete pending question" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                        <div role="note" aria-label="Complete pending question" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                           {preview.data.prompt.text}
                         </div>
                         <ol>{(preview.data.prompt.choices || []).map((choice, k) =>
@@ -5343,7 +5343,7 @@ export function AcquisitionPanel() {
         ))}
         <section aria-label="admin acquisition lifecycle" style={{ marginTop: 10 }}>
           <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
-            <button className="tool-btn" type="button" onClick={exportLedger} aria-label="Export acquisition ledger">export ledger</button>
+            <button className="tool-btn" type="button" onClick={exportLedger} aria-label="Export ledger · export acquisition ledger">export ledger</button>
           </div>
           <div style={{ ...LABEL, color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', margin: '10px 0 4px' }}>OPEN CAPABILITY GAPS</div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 6, marginBottom: 6 }}>

@@ -22,7 +22,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 TAURI = ROOT / "desktop" / "src-tauri"
 SRC = TAURI / "src"
-STD_ONLY = ("hub_policy", "hotkey", "notify", "deeplink")
+STD_ONLY = ("hub_policy", "hotkey", "notify", "deeplink", "indicator")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="rustc test harness on POSIX CI hosts")
@@ -92,7 +92,7 @@ def test_links_and_notifications_only_open_a_hud_page_through_the_route_policy()
 
 
 def test_the_shell_never_handles_the_hubs_credentials():
-    for name in ("hub.rs", "hub_policy.rs", "main.rs", "notify.rs", "deeplink.rs", "hotkey.rs"):
+    for name in ("hub.rs", "hub_policy.rs", "main.rs", "notify.rs", "deeplink.rs", "hotkey.rs", "indicator.rs"):
         text = (SRC / name).read_text(encoding="utf-8").lower()
         for word in ("x-admin-token", "x-user-token", "admin_token", "user_token", "jarvis_admin"):
             assert word not in text, (name, word)

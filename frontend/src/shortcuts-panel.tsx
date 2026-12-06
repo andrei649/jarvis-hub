@@ -46,7 +46,7 @@ export function ShortcutsPanel({ overrides, onChange, onClose }: {
           <input aria-label="Search shortcuts" placeholder="search" value={query} onChange={(e) => setQuery(e.target.value)}
             style={{ flex: 1, background: 'transparent', border: '1px solid var(--panel-line)', borderRadius: 6, padding: '4px 8px', color: 'var(--ink)' }}/>
           <button type="button" disabled={!custom} onClick={() => onChange({})}>Reset all</button>
-          <button type="button" aria-label="Close" onClick={onClose}>✕</button>
+          <button type="button" aria-label="Close" onClick={onClose}><span aria-hidden="true">✕</span></button>
         </div>
         {CATEGORIES.map((category) => {
           const rows = shown.filter((b) => b.category === category);
@@ -67,7 +67,7 @@ export function ShortcutsPanel({ overrides, onChange, onClose }: {
                       {recording === b.id ? (b.inInputs ? 'Press Ctrl/⌘ or Alt + a key…' : 'Press a key…') : displayChord(b.current)}
                     </button>
                     <button type="button" aria-label={`Reset ${b.label}`} disabled={!b.custom}
-                      onClick={() => onChange(resetBinding(overrides, b.id))}>↺</button>
+                      onClick={() => onChange(resetBinding(overrides, b.id))}><span aria-hidden="true">↺</span></button>
                   </div>
                 );
               })}

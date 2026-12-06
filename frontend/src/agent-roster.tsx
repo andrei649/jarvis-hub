@@ -176,7 +176,7 @@ export function RetiredAgents({ refresh = 0, onRestored }: { refresh?: number; o
   }
   if (!error && (!rows || rows.length === 0)) return null;
   return (
-    <div className="tier-group" aria-label="Retired agents">
+    <div role="region" className="tier-group" aria-label="Retired agents">
       <div className="tier-head"><span className="tier-tag">RET</span><span className="tier-lab">Retired · nothing deleted</span></div>
       {error && <div role="alert" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>{error}</div>}
       {(rows || []).map((a) => (

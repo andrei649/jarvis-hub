@@ -185,7 +185,7 @@ export function SystemUpdatePanel({ pollMs = 1000 }: { pollMs?: number }) {
         <button className="tool-btn" style={{ marginTop: 6 }} disabled={busy} onClick={() => queueCard('/api/admin/ops/update/rollback', {}, `roll back to ${short(last.from)}`)}>request rollback</button>
       )}
       {plan && (
-        <div aria-label="update plan" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}>
+        <div role="region" aria-label="update plan" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}>
           <div>{short(plan.from)} ({plan.from_version || '?'}) → {short(plan.to)} ({plan.to_version || '?'}) · {plan.commit_count} commit(s), {plan.file_count} file(s)</div>
           <div>signature: {plan.verdict?.trusted ? `verified (${plan.verdict.how}${plan.verdict.signer ? ` · ${plan.verdict.signer}` : ''})` : `unverified${plan.verdict?.reason ? ` (${plan.verdict.reason})` : ''}`}</div>
           <div>dependencies: {plan.dependencies.refused ? `lock refused: ${plan.dependencies.refused}` : plan.dependencies.command || 'lock unchanged'} · data: {plan.migrations_uncertain
@@ -203,7 +203,7 @@ export function SystemUpdatePanel({ pollMs = 1000 }: { pollMs?: number }) {
         <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6 }}>{receiptsErr}</div>
       )}
       {receiptsOpen && !receiptsErr && receiptRows && (
-        <div aria-label="update receipt history" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}>
+        <div role="region" aria-label="update receipt history" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}>
           {receiptRows.length === 0 ? (
             <div style={{ color: 'var(--ink-2)' }}>no recorded update receipts</div>
           ) : (

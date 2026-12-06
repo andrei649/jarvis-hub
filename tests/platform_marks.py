@@ -18,26 +18,26 @@ from agents.core.image_generation_runtime import DIR_FSYNC_SUPPORTED
 from agents.core.session_kernels import OWNER_LOCK_SUPPORTED
 from scripts.venv_ownership import OWNERSHIP_SUPPORTED as VENV_OWNERSHIP_SUPPORTED
 
-#: File checkpoint history locks through O_DIRECTORY directory descriptors. Where
-#: the platform has none (Windows) the product refuses with
-#: ``history_unsupported_platform`` / ``unsupported_platform`` by design; that
-#: refusal is covered on every platform by tests that force the flag off.
+#: File checkpoint history runs on POSIX (O_DIRECTORY descriptors) and Windows 11 NTFS
+#: (reparse-safe Win32 handles, #1496). Only where ``HISTORY_SUPPORTED`` is false does
+#: the product refuse with ``history_unsupported_platform`` / ``unsupported_platform``;
+#: that refusal is covered on every platform by tests that force the flag off.
 checkpoint_history_posix = pytest.mark.skipif(
     not HISTORY_SUPPORTED,
     reason="windows-lane checkpoint-posix: file checkpoint history needs O_DIRECTORY (POSIX only)",
 )
 
-#: Scheduled Python scripts are read through no-follow directory descriptors and run on
-#: the POSIX terminal rail; elsewhere the product refuses with "currently require a POSIX
-#: local target". Tests that prove the refusal are not marked.
+#: Scheduled Python scripts run on POSIX (no-follow directory descriptors) and Windows 11
+#: NTFS (reparse-safe handle verification + Job Object containment, #1492). Only where
+#: ``SCRIPTS_SUPPORTED`` is false does the product refuse; refusal tests are unmarked.
 scheduled_scripts_posix = pytest.mark.skipif(
     not SCRIPTS_SUPPORTED,
     reason="windows-lane scheduled-scripts-posix: scheduled Python scripts need a POSIX local target",
 )
 
-#: The file browser walks an approved folder with ``openat`` and ``O_NOFOLLOW``. Where the
-#: platform has neither (Windows) it approves no folder and every route answers as if
-#: nothing were configured. A test that forces the flag off proves that on every platform.
+#: The file browser runs on POSIX (``openat`` + ``O_NOFOLLOW``) and Windows 11 NTFS
+#: (``FILE_FLAG_OPEN_REPARSE_POINT`` + final-path containment, #1493). Only where
+#: ``FILE_BROWSER_SUPPORTED`` is false does it approve no folder; refusal tests run everywhere.
 file_browser_posix = pytest.mark.skipif(
     not FILE_BROWSER_SUPPORTED,
     reason="windows-lane file-browser-roots: the file browser needs openat and O_NOFOLLOW (POSIX only)",
