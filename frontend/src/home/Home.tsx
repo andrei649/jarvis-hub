@@ -52,8 +52,8 @@ export interface HomeProps {
 }
 
 const GALAXY_STRINGS = defineStrings({
-  en: { description: 'Explore your Obsidian notes and open the 3D workshop.', open: 'Open Galaxy' },
-  ro: { description: 'Explorează notele din Obsidian și deschide atelierul 3D.', open: 'Deschide Galaxia' },
+  en: { title: 'Nerva Galaxy', description: 'Explore your Obsidian notes and open the 3D workshop.', open: 'Open Galaxy' },
+  ro: { title: 'Galaxia Nerva', description: 'Explorează notele din Obsidian și deschide atelierul 3D.', open: 'Deschide Galaxia' },
 });
 
 /** "Monday, 23 November" / "luni, 23 noiembrie": the page's heading. Built from the locale's own
@@ -136,8 +136,8 @@ export function Home({ hub, clock, lang, demo, navigate, talk, turns, awaitingAn
   return (
     <div className="n-home" data-home="">
       <h1 data-visually-hidden="">{fmt(s.todayHeading, { date: dayTitle(clock, lang) })}</h1>
-      <section className="n-home__galaxy" aria-label="Nerva Galaxy">
-        <div className="n-home__galaxy-copy"><strong>Nerva Galaxy</strong><span>{galaxy.description}</span></div>
+      <section className="n-home__galaxy" aria-label={galaxy.title}>
+        <div className="n-home__galaxy-copy"><strong>{galaxy.title}</strong><span>{galaxy.description}</span></div>
         <a className="n-btn n-btn--sm n-btn--primary" href={appUrl('/os/')}>{galaxy.open}</a>
       </section>
       <div className="n-home__bandrow" data-show-upto="m">

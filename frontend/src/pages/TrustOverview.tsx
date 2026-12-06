@@ -10,8 +10,7 @@
    drawn as 0 or "intact"; demo disables every decision control. Money waits for the owner: a
    payment is approved by typing its amount, rejected in one click, settled in two steps. */
 import React, { useMemo, useRef, useState } from 'react';
-import { Consequence, Mark, Register, SecHead, SourceLabel, Total, basisWords, clockTime } from '../frame/kit';
-import { useHeadRow } from '../frame/kit/Register';
+import { Consequence, Mark, Register, SecHead, SourceLabel, Total, basisWords, clockTime, useHeadRow } from '../frame/kit';
 import { hubReading } from '../frame/types';
 import { defineStrings, fmt, pick, plural, type Lang } from '../frame/strings';
 import { useApprovalMode, useAuditVerify } from '../signals/hooks';

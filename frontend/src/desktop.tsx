@@ -100,6 +100,8 @@ export const DESKTOP_STRINGS = defineStrings({
     hide: 'Hide chat',
     resize: 'Resize floating chat',
     compositor: '{compositor}: placement and topmost are controlled by your compositor.',
+    compositorFallback: 'Placement and topmost are controlled by your compositor.',
+    decisionTitle: 'Nerva needs a decision',
   },
   ro: {
     floatChat: 'Deschide conversația plutitoare',
@@ -110,6 +112,8 @@ export const DESKTOP_STRINGS = defineStrings({
     hide: 'Ascunde conversația',
     resize: 'Redimensionează conversația plutitoare',
     compositor: '{compositor}: poziția și afișarea deasupra celorlalte ferestre sunt controlate de compozitorul tău.',
+    compositorFallback: 'Poziția și afișarea deasupra celorlalte ferestre sunt controlate de compozitorul tău.',
+    decisionTitle: 'Nerva așteaptă o decizie',
   },
 });
 
@@ -125,14 +129,14 @@ export function DesktopControls({ floating = false }: { floating?: boolean }) {
   // The shell always names its compositor (Cocoa, Win32, Wayland or X11) and says placement and
   // topmost are out of its hands only under Wayland (desktop/src-tauri/src/main.rs Capabilities);
   // only a mock bridge that answers {} (the e2e specs' test bridge) leaves the name empty.
-  const compositor = typeof caps?.compositor === 'string' ? caps.compositor : '';
+  const compositor = typeof caps?.compositor === 'string' ? caps.compositor.trim() : '';
   return <div className={floating ? 'desktop-controls floating-controls' : 'desktop-controls'}>
     {floating ? <>
-      <button className="desktop-drag" aria-label={s.move} onMouseDown={(e) => { if (e.button === 0) act('drag'); }}>{s.handle}</button>
+      <button className="desktop-drag" aria-label={`${s.handle} — ${s.move}`} onMouseDown={(e) => { if (e.button === 0) act('drag'); }}>{s.handle}</button>
       <button onClick={() => act('handoff')}>{s.openInApp}</button>
       <button onClick={() => act('reset')}>{s.reset}</button>
       <button onClick={() => act('hide')}>{s.hide}</button>
-      {caps && (!caps.positioning || !caps.alwaysOnTop) && <span role="status">{fmt(s.compositor, { compositor })}</span>}
+      {caps && (!caps.positioning || !caps.alwaysOnTop) && <span role="status">{compositor ? fmt(s.compositor, { compositor }) : s.compositorFallback}</span>}
       <button className="desktop-resize" aria-label={s.resize} onMouseDown={(e) => { if (e.button === 0) act('resize'); }}>◢</button>
     </> : <button onClick={() => act('show')}>{s.floatChat}</button>}
     {error && <span role="alert">{error}</span>}
@@ -154,6 +158,9 @@ export function useQuickEntryFocus() {
 // an admin session (401/403) the watch stops: no credential, no notifications.
 export const DECISION_POLL_MS = 20000;
 export function useDesktopDecisionNotifications(enabled: boolean) {
+  const appearance = useAppearanceContext();
+  const titleRef = useRef(pick(DESKTOP_STRINGS, appearance?.preferences.lang).decisionTitle);
+  titleRef.current = pick(DESKTOP_STRINGS, appearance?.preferences.lang).decisionTitle;
   useEffect(() => {
     if (!enabled || !bridge() || isFloatingDesktop()) return;
     let stopped = false;
@@ -173,7 +180,7 @@ export function useDesktopDecisionNotifications(enabled: boolean) {
             if (!id || seen.has(id)) continue;
             seen.add(id);
             Promise.resolve(bridge()?.invoke('desktop_notify', {
-              kind: 'approval', id, title: 'Nerva needs a decision', body: String(task?.title || task?.kind || ''),
+              kind: 'approval', id, title: titleRef.current, body: String(task?.title || task?.kind || ''),
             })).catch(() => {});
           }
         }

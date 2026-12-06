@@ -6,7 +6,10 @@
 import '../frame.css';
 export { Mark, TierGlyph, type MarkProps, type TierGlyphProps } from './Mark';
 export { SourceLabel, type SourceLabelProps } from './SourceLabel';
-export { Register, SecHead, Total, type RegisterProps, type SecHeadProps, type TotalProps } from './Register';
+export {
+  Register, SecHead, Total, useCutTitles, CUT_TITLE_ATTRIBUTE, useHeadRow, HEAD_ROW_PROPERTY,
+  type RegisterProps, type SecHeadProps, type TotalProps,
+} from './Register';
 export { Consequence, type ConsequenceRow } from './Consequence';
 export { Disclosure, placeInside, unplace, type DisclosureProps } from './Disclosure';
 export { MarksKey, KEY_MARKS, type MarksKeyProps } from './MarksKey';

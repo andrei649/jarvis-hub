@@ -103,7 +103,7 @@ describe('Masthead', () => {
     expect([en.textContent, ro.textContent]).toEqual(['EN', 'RO']);
     expect(en.tabIndex).toBe(0);
     expect(ro.tabIndex).toBe(-1);
-    fireEvent.click(within(group).getByRole('radio', { name: 'Romanian' }));
+    fireEvent.click(within(group).getByRole('radio', { name: 'RO — Romanian' }));
     expect(props.setLang).toHaveBeenCalledWith('ro');
     (props.setLang as any).mockClear();
     fireEvent.keyDown(en, { key: 'ArrowRight' });
@@ -116,7 +116,7 @@ describe('Masthead', () => {
     expect(within(nav).getAllByRole('link').map((a) => a.textContent)).toEqual(
       ['Acasă', 'Lucru', 'Agenți', 'Memorie', 'Încredere', 'Construire', 'Conexiuni', 'Observare', 'Setări']);
     const group = screen.getByRole('radiogroup', { name: 'Limbă' });
-    expect(within(group).getByRole('radio', { name: 'Română' }).getAttribute('aria-checked')).toBe('true');
+    expect(within(group).getByRole('radio', { name: 'RO — Română' }).getAttribute('aria-checked')).toBe('true');
     expect(screen.getByRole('button', { name: 'Oprește toți agenții' })).toBeTruthy();
   });
 

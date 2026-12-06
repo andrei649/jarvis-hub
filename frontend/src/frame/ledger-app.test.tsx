@@ -335,7 +335,7 @@ describe('App under the Ledger frame', () => {
     start('/v2/trust');
     render(<App />);
     await waitFor(() => expect(document.title).toBe('Trust · Nerva'));
-    fireEvent.click(screen.getByRole('radio', { name: 'Romanian' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'RO — Romanian' }));
     await waitFor(() => expect(document.title).toBe('Încredere · Nerva'));
     expect(document.documentElement.lang).toBe('ro');
   });
@@ -344,7 +344,7 @@ describe('App under the Ledger frame', () => {
     start('/v2/trust');
     render(<App />);
     await waitFor(() => expect(document.title).toBe('Trust · Nerva'));
-    fireEvent.click(screen.getByRole('radio', { name: 'Romanian' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'RO — Romanian' }));
     await waitFor(() => expect(document.title).toBe('Încredere · Nerva'));
     const settled = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
     act(() => navigateHud('/v2/build'));

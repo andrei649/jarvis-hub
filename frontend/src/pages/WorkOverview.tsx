@@ -8,8 +8,8 @@
    surface and age, never an agent (the hub does not record one); an agent is named only where a
    named source proves it (a running task, a sub-agent, this tab's own turn). Titles are plain
    text. In demo no live list is drawn; the sections say so. */
-import React from 'react';
-import { Mark, Register, SourceLabel, TierGlyph, Total, clockTime } from '../frame/kit';
+import React, { useRef } from 'react';
+import { Mark, Register, SourceLabel, TierGlyph, Total, clockTime, useHeadRow } from '../frame/kit';
 import { defineStrings, fmt, pick, plural, type Lang } from '../frame/strings';
 import { docketHref, openDocketEntry, useDocketSummary } from '../docket/links';
 import type { HubSnapshot, Reading, TabTurn } from '../signals/types';
@@ -188,6 +188,8 @@ export interface WorkOverviewProps {
 
 export function WorkOverview({ hub, lang, demo, navigate, turns, question }: WorkOverviewProps) {
   const s: T = pick(WORK_STRINGS, lang);
+  const grid = useRef<HTMLDivElement>(null);
+  useHeadRow(grid);
   const now = Date.now();
   const live = !demo;
   const docket = useDocketSummary();
@@ -216,7 +218,7 @@ export function WorkOverview({ hub, lang, demo, navigate, turns, question }: Wor
   const demoNote = <p className="n-pgnote" data-demo-note="">{s.demoNote}</p>;
 
   return (
-    <div className="n-work" data-page="work" data-demo={demo ? 'true' : undefined}>
+    <div ref={grid} className="n-work" data-page="work" data-demo={demo ? 'true' : undefined}>
       <Register title={s.needsTitle} register="work-needs"
         meta={demo ? <SourceLabel reading={{ state: 'demo', lastGoodAt: null }} lang={lang} /> : <SourceLabel reading={docket} lang={lang} />}>
         {demo ? demoNote : (
