@@ -1274,7 +1274,7 @@
 - blender_preview.py (246L) by:2 sym:BlenderUnavailable:30,BlenderPreviewError:34 env:NERVA_BLENDER_EXECUTABLE,PROGRAMFILES,SYSTEMROOT caps:MAX_BYTES=67108864,_MAX_RESULT_BYTES=262144 tst:test_blender_export+3 — Bounded, native .blend library inventory from
 - document_formats.py (1160L) by:3 sym:extract_structured_document:1133 caps:MAX_NOTEBOOK_CELLS=5000,MAX_XML_CHARS=25000000 tst:test_modern_harness_upgrades+2 — H444 — Bounded zero-dependency personal-assis
 - local_docs.py (648L) by:5 sym:extract_pdf_pages:54,DocumentExtraction:72 caps:MAX_EXTRACTED_TEXT_BYTES=32000000,MAX_EXTRACTION_SECONDS=60.0 tst:test_file_document_input_limit+10 — local_docs.py — H12.2 Onboarding "drop folder
-- office_export.py (1196L) by:2 sym:create_docx:97,create_xlsx_workbook:313 tst:test_canvas_office_edit+5 — Local, data-only Word and spreadsheet exports
+- office_export.py (1196L) by:2 sym:create_docx:97,create_xlsx_workbook:313 tst:test_canvas_office_edit+6 — Local, data-only Word and spreadsheet exports
 ### Domain: browser (11 modules, 6,849 LOC)
 - browser_agent.py (307L) by:6 sym:classify_step:43,BrowserPolicy:52 tst:test_browser_kernel_gate+12 — browser_agent.py — H15.1 Governed local brows
 - browser_broker.py (805L) by:2 sym:BrowserBrokerError:66,BrokerTransport:132 env:NERVA_BROWSER_BROKER_ALLOW_LOOPBACK_HTTP caps:MAX_ARTIFACT_BYTES=5242880 tst:test_h040_env_aliases+1 — browser_broker.py — H086 Identity-Scoped Brow
@@ -2382,7 +2382,7 @@
 - storage.py (97L) by:1 sym:WorkflowStore:18 tst:test_workflow_builder+1 — WorkflowStore — persist user-defined Pipeline
 - structured.py (89L) by:2 sym:extract_json:39,build_model:56 tst:test_h10_10_structured_outputs — structured.py — H10.10 Structured Agent Outpu
 - transforms.py (127L) by:1 sym:apply_transform:118 tst:test_h10_3_transform_nodes+1 — transforms.py — H10.3 Workflow Transform Node
-### Domain: workspace [agents/core/workspace/*] (24 modules, 12,901 LOC)
+### Domain: workspace [agents/core/workspace/*] (24 modules, 13,015 LOC)
 - __init__.py (13L) by:28 tst:test_h070_telegram_documents+68 — Nerva Workspace — the B2B pilot web applicati
 - __main__.py (5L) — ``nerva-run -m agents.core.workspace`` (``pyt
 - approvals.py (653L) by:4 sym:Hooks:124,register_hooks:134 tst:test_workspace_approvals_engine+5 — The approvals engine of Nerva Workspace: four
@@ -2395,7 +2395,7 @@
 - documents.py (1199L) by:5 sym:files_dir:179,file_path:186 tst:test_workspace_documents_api+11 — Company documents: upload, indexing, access r
 - effects_api.py (94L) by:4 sym:ValidatedRequest:29,EffectSpec:38 tst:test_workspace_approvals_api+7 — The approval effect registry (spec §5 "effect
 - errors.py (109L) by:18 sym:WorkspaceError:26,error_response:37 tst:test_workspace_approvals_engine+19 — The one error type of Nerva Workspace and its
-- extract.py (2038L) by:4 sym:ExtractionError:153,Segment:168 env:NERVA_WORKSPACE_KILLABLE_EXTRACTION,NERVA_WORKSPACE_OCR,NERVA_WORKSPACE_OCR_LANG caps:MAX_OCR_PAGES=50,MAX_PDF_PAGES=500 tst:test_h070_telegram_documents+14 — Text extraction from uploaded workspace docum
+- extract.py (2152L) by:4 sym:ExtractionError:153,Segment:168 env:NERVA_WORKSPACE_KILLABLE_EXTRACTION,NERVA_WORKSPACE_OCR,NERVA_WORKSPACE_OCR_LANG caps:MAX_OCR_PAGES=50,MAX_PDF_PAGES=500 tst:test_h070_telegram_documents+14 — Text extraction from uploaded workspace docum
 - extract_process.py (786L) by:2 sym:extract_in_child:694 env:NERVA_WORKSPACE_OCR caps:_MAX_FRAME_BYTES=134217728 tst:test_workspace_extraction_process+2 — Opt-in PDF/DOCX process containment; no shell
 - http.py (390L) by:13 sym:drain_on_cancel:32,offload:56 tst:test_workspace_approvals_engine+3 — Request/response helpers shared by every work
 - identity.py (306L) by:12 sym:hash_password:81,verify_password:132 tst:test_workspace_approvals_engine+10 — Who a workspace user is and what they may tou

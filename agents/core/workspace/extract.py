@@ -499,6 +499,26 @@ _TESS_TO_BCP47 = {
 
 
 _OCR_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_MINUS_PREFIXES = ("-", "\u2212", "\u2013")
+_QTY_HEADERS = {"qty", "quantity", "cantitate", "cant", "buc"}
+_DISCOUNT_HEADERS = {"discount", "reducere", "disc"}
+_TOTAL_HEADERS = {"total", "grand total", "total general", "total de plata", "total de plată"}
+
+
+def _strip_sign(value: str) -> tuple[int, str]:
+    for prefix in _MINUS_PREFIXES:
+        if value.startswith(prefix):
+            return -1, value[len(prefix):]
+    return 1, value
+
+
+def _is_signed_ocr_number(value: str) -> bool:
+    _, unsigned = _strip_sign(value.strip())
+    return bool(_OCR_NUMBER.fullmatch(unsigned))
+
+
+def _header_key(text: str) -> str:
+    return text.strip().rstrip(".:").casefold()
 
 
 def _aligned_numeric_table(rows: list[list[dict]], tolerance: float) -> list[list[dict]] | None:
@@ -513,7 +533,7 @@ def _aligned_numeric_table(rows: list[list[dict]], tolerance: float) -> list[lis
 
     width = len(rows[0])
     cells = [rows[0]]
-    missing_lead = False
+    missing_leads = 0
     numeric_rows = 0
     for row in rows[1:]:
         if len(row) == 1:
@@ -538,17 +558,18 @@ def _aligned_numeric_table(rows: list[list[dict]], tolerance: float) -> list[lis
                 return None
             values[column] = cell
             previous = column
-            if column and _OCR_NUMBER.fullmatch(cell["text"].strip()):
+            if column and _is_signed_ocr_number(cell["text"]):
                 numbers += 1
         if not values[0]["text"]:
-            # One lost identifier need not detach an otherwise aligned numeric row.
-            if missing_lead or width < 4 or not values[1]["text"] or numbers < 2:
+            # Lost leading identifiers need not detach otherwise aligned numeric rows
+            # when at least two complete rows still anchor the table.
+            if width < 4 or not values[1]["text"] or numbers < 2:
                 return None
-            missing_lead = True
+            missing_leads += 1
         elif numbers >= 2:
             numeric_rows += 1
         cells.append(values)
-    if numeric_rows < 2:
+    if numeric_rows < 2 or missing_leads > numeric_rows:
         return None
     return cells
 
@@ -592,24 +613,42 @@ def _same_grid(grid: list[list[dict]], other: list[list[dict]], ratio: float) ->
 
 
 def _cents(value: str) -> int:
-    return int(value[:-3] + value[-2:])
+    sign, unsigned = _strip_sign(value)
+    return sign * int(unsigned[:-3] + unsigned[-2:])
+
+
+def _discount_cents(discount: str, separator: str) -> int | None:
+    if _MONEY.fullmatch(discount):
+        return _cents(discount) if discount[-3] == separator else None
+    if re.fullmatch(r"[0-9]{1,8}", discount):
+        return int(discount) * 100
+    return None
+
+
+def _valid_qty(value: str) -> bool:
+    sign, digits = _strip_sign(value)
+    return bool(re.fullmatch(r"[0-9]{1,8}", digits)) and not (sign < 0 and int(digits) == 0)
 
 
 def _matches_line_amount(qty: str, price: str, amount: str, discount: str | None = None) -> bool:
-    if not (re.fullmatch(r"-?[0-9]{1,8}", qty) and _MONEY.fullmatch(price)
-            and _MONEY.fullmatch(amount.removeprefix("-")) and price[-3] == amount[-3]):
+    qty_sign, qty_digits = _strip_sign(qty)
+    amt_sign, amt_unsigned = _strip_sign(amount)
+    if (not _valid_qty(qty) or not _MONEY.fullmatch(price)
+            or not _MONEY.fullmatch(amt_unsigned) or price[-3] != amt_unsigned[-3]
+            or (amt_sign < 0 and int(amt_unsigned[:-3] + amt_unsigned[-2:]) == 0)):
         return False
-    expected = int(qty) * _cents(price)
+    expected = qty_sign * int(qty_digits) * _cents(price)
     if discount is not None:
-        if not _MONEY.fullmatch(discount) or discount[-3] != price[-3]:
+        disc_cents = _discount_cents(discount, price[-3])
+        if disc_cents is None:
             return False
-        expected -= _cents(discount)
+        expected -= disc_cents
     return expected == _cents(amount)
 
 
 def _discount_column(header: list[dict]) -> bool:
-    return (len(header) >= 5 and header[-4]["text"].casefold() in {"qty", "quantity", "cantitate"}
-            and header[-2]["text"].casefold() in {"discount", "reducere"})
+    return (len(header) >= 5 and _header_key(header[-4]["text"]) in _QTY_HEADERS
+            and _header_key(header[-2]["text"]) in _DISCOUNT_HEADERS)
 
 
 def _confirm_amounts(row: list[dict], first: list[dict], second: list[dict]) -> bool:
@@ -622,8 +661,11 @@ def _confirm_amounts(row: list[dict], first: list[dict], second: list[dict]) -> 
         old = cell["text"]
         if old == value:
             continue
-        if (not re.fullmatch(r"[0-9]{1,10}[a-zA-Z ]?[0-9]{2}", old)
-                or re.sub("[^0-9]", "", old) != value[:-3] + value[-2:]):
+        old_sign, old_unsigned = _strip_sign(old)
+        val_sign, val_unsigned = _strip_sign(value)
+        if (old_sign != val_sign
+                or not re.fullmatch(r"[0-9]{1,10}[a-zA-Z ]?[0-9]{2}", old_unsigned)
+                or re.sub("[^0-9]", "", old_unsigned) != val_unsigned[:-3] + val_unsigned[-2:]):
             return False
     row[-2]["text"], row[-1]["text"] = price, amount
     return True
@@ -634,28 +676,46 @@ def _printed_total(page: dict, grid: list[list[dict]]) -> dict | None:
     last = grid[-1][-1]
     if "y" not in last:
         return None
-    tail = [c for c in page["lines"] if c["y"] > last["y"] + last["h"]]
-    if len(tail) != 2:
+    tail = sorted(
+        (c for c in page["lines"] if c["y"] > last["y"] + last["h"]),
+        key=lambda c: (c["y"], c["x"]),
+    )
+    if not tail or len(tail) > 8:
         return None
-    label, amount = sorted(tail, key=lambda c: c["x"])
-    if (label["text"].casefold() == grid[0][-1]["text"].casefold()
-            and abs(label["y"] - amount["y"]) <= last["h"]
-            and abs(last["x"] - amount["x"]) <= last["h"]):
-        return amount
-    return None
+    footer_bands: list[list[dict]] = []
+    for cell in tail:
+        if not footer_bands or cell["y"] - footer_bands[-1][0]["y"] > last["h"] * 0.75:
+            footer_bands.append([])
+        footer_bands[-1].append(cell)
+    if len(footer_bands) > 4 or any(len(band) != 2 for band in footer_bands):
+        return None
+    heading = _header_key(grid[0][-1]["text"])
+    matched: dict | None = None
+    for band in footer_bands:
+        label, amount = sorted(band, key=lambda c: c["x"])
+        if abs(label["y"] - amount["y"]) > last["h"] or abs(last["x"] - amount["x"]) > last["h"]:
+            return None
+        key = _header_key(label["text"])
+        if key == heading or key in _TOTAL_HEADERS:
+            matched = amount
+    return matched
 
 
 def _confirm_total(total: dict | None, first: dict | None, second: dict | None, rows: list[list[dict]]) -> None:
     if not total or not first or not second:
         return
     old, value = total["text"], first["text"]
-    if not re.fullmatch("[0-9]+", old) or not _MONEY.fullmatch(value) or value != second["text"]:
+    old_sign, old_digits = _strip_sign(old)
+    val_sign, val_unsigned = _strip_sign(value)
+    if (old_sign != val_sign or not re.fullmatch("[0-9]+", old_digits)
+            or not _MONEY.fullmatch(val_unsigned) or value != second["text"]):
         return
-    digits = value[:-3] + value[-2:]
-    if len(old) != len(digits) or sum(x != y for x, y in zip(old, digits, strict=True)) > 1:
+    digits = val_unsigned[:-3] + val_unsigned[-2:]
+    if len(old_digits) != len(digits) or sum(x != y for x, y in zip(old_digits, digits, strict=True)) > 1:
         return
     amounts = [row[-1]["text"] for row in rows]
-    if all(v[-3] == value[-3] for v in amounts) and sum(map(_cents, amounts)) == _cents(value):
+    if (all(_strip_sign(v)[1][-3] == val_unsigned[-3] for v in amounts)
+            and sum(map(_cents, amounts)) == _cents(value)):
         total["text"] = value
 
 
@@ -667,18 +727,31 @@ def _winrt_row_text(output: str, retry: Callable[[float], str] | None = None) ->
     data = [row for row in grid[1:] if len(row) > 1]
     discounted = _discount_column(grid[0])
     amounts = [c["text"] for row in data for c in row[-2:]]
-    separators = [v[-3] for v in amounts if _MONEY.fullmatch(v)]
+    separators = [u[-3] for v in amounts if _MONEY.fullmatch(u := _strip_sign(v)[1])]
     if len(separators) < 2 or len(set(separators)) != 1:
         return text
+
+    def valid_discount(val: str) -> bool:
+        return _discount_cents(val, separators[0]) is not None
+
+    def valid_discount_row(row: list[dict]) -> bool:
+        disc = row[-2]["text"]
+        if _MONEY.fullmatch(disc) and disc[-3] == separators[0]:
+            return True
+        return bool(
+            re.fullmatch(r"[0-9]{1,8}", disc)
+            and _matches_line_amount(row[-4]["text"], row[-3]["text"], row[-1]["text"], disc)
+        )
+
     if discounted:
-        if all(_MONEY.fullmatch(row[-2]["text"]) for row in data):
+        if all(valid_discount_row(row) for row in data):
             return text
         broken = True
     else:
-        if not all(re.fullmatch(r"[0-9]{1,8}", row[-3]["text"]) for row in data):
+        if not all(_valid_qty(row[-3]["text"]) for row in data):
             return text
-        broken = any(not _MONEY.fullmatch(v) for v in amounts)
-        if not broken and all(c["text"] for row in data for c in row[1:-3]):
+        broken = any(not _MONEY.fullmatch(_strip_sign(v)[1]) for v in amounts)
+        if not broken and all(c["text"] for row in data for c in row[:-3]):
             return text
     try:
         # Smaller renderings can separate punctuation. Keep more detail for missing words.
@@ -706,13 +779,13 @@ def _winrt_row_text(output: str, retry: Callable[[float], str] | None = None) ->
         if not headers[0] == headers[1] == headers[2]:
             return text
         for row, left, right in zip(grid[1:], first[1:], second[1:], strict=True):
-            if len(row) == 1 or not row[0]["text"] or _MONEY.fullmatch(row[-2]["text"]):
+            if len(row) == 1 or not row[0]["text"] or valid_discount_row(row):
                 continue
             discount = left[-2]["text"]
             expected = [c["text"] for c in row]
             expected[-2] = discount
             if (expected == [c["text"] for c in left] == [c["text"] for c in right]
-                    and discount[-3:-2] == separators[0]
+                    and valid_discount(discount)
                     and _matches_line_amount(expected[-4], expected[-3], expected[-1], discount)):
                 if row[-2]["text"]:
                     row[-2]["text"] = discount
@@ -724,9 +797,19 @@ def _winrt_row_text(output: str, retry: Callable[[float], str] | None = None) ->
     for row, left, right in zip(grid[1:], first[1:], second[1:], strict=True):
         if len(row) == 1:
             continue
-        if left[-1]["text"][-3:-2] != separators[0] or not _confirm_amounts(row, left, right):
+        if _strip_sign(left[-1]["text"])[1][-3:-2] != separators[0] or not _confirm_amounts(row, left, right):
             confirmed = False
-        if not row[0]["text"] or not (row[0]["text"] == left[0]["text"] == right[0]["text"]):
+        if not row[0]["text"]:
+            code = left[0]["text"]
+            if (code and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,23}", code)
+                    and any(ch.isalnum() for ch in code)
+                    and code == right[0]["text"]
+                    and grid[0][0]["text"].casefold() == first[0][0]["text"].casefold()
+                    == second[0][0]["text"].casefold()):
+                anchor_h = next(c["h"] for c in row if "h" in c)
+                add_cell(left[0], right[0], anchor_h)
+            continue
+        if not (row[0]["text"] == left[0]["text"] == right[0]["text"]):
             continue
         for i in range(1, len(row) - 3):
             word = left[i]["text"]
@@ -764,27 +847,54 @@ def _layout_rows(original: str, lines: list[dict], tables: list[list[list[dict]]
     for band in bands:
         band.sort(key=lambda cell: cell["x"])
 
-    # A second line must fit beneath an interior text cell and be closer to
-    # that row than the next. Only consume it after the whole table aligns.
-    wraps = {}
-    for i, band in enumerate(bands):
-        if not i or len(band) != 1:
+    # Wrapped continuation lines must fit beneath an interior text cell and stay closer
+    # to their chain than to the following band. Only consume them once aligned.
+    wraps: dict[int, list[dict]] = {}
+    idx = 0
+    while idx < len(bands):
+        row = bands[idx]
+        if len(row) < 4 or sum(_is_signed_ocr_number(c["text"]) for c in row) < 2:
+            idx += 1
             continue
-        tail = band[0]
-        row = bands[i - 1]
-        if (len(row) < 4 or "right" not in tail or tail.get("recovered")
-                or not any(c.isalpha() for c in tail["text"])
-                or sum(bool(_OCR_NUMBER.fullmatch(c["text"])) for c in row) < 2):
-            continue
-        for cell, following in pairwise(row[1:]):
-            gap = tail["y"] - cell["y"]
-            if (height < gap <= height * 2.25
-                    and (i + 1 == len(bands) or bands[i + 1][0]["y"] - tail["y"] > gap)
-                    and abs(cell["x"] - tail["x"]) <= height / 2 and tail["right"] < following["x"]
-                    and any(c.isalpha() for c in cell["text"])):
-                wraps[cell["index"]] = tail
-                break
-    tails = {cell["index"] for cell in wraps.values()}
+        nxt_idx = idx + 1
+        if nxt_idx < len(bands) and len(bands[nxt_idx]) == 1:
+            first_tail = bands[nxt_idx][0]
+            if ("right" in first_tail and not first_tail.get("recovered")
+                    and any(c.isalpha() for c in first_tail["text"])):
+                matched_chain = False
+                for cell, following in pairwise(row[1:]):
+                    first_gap = first_tail["y"] - cell["y"]
+                    if not (height < first_gap <= height * 2.25
+                            and abs(cell["x"] - first_tail["x"]) <= height / 2
+                            and first_tail["right"] < following["x"]
+                            and any(c.isalpha() for c in cell["text"])):
+                        continue
+                    chain = [first_tail]
+                    scan = nxt_idx + 1
+                    while scan < len(bands) and len(bands[scan]) == 1 and len(chain) < 4:
+                        cand = bands[scan][0]
+                        step = cand["y"] - chain[-1]["y"]
+                        if ("right" not in cand or cand.get("recovered")
+                                or not any(c.isalpha() for c in cand["text"])
+                                or not (height < step <= height * 2.25)
+                                or abs(cell["x"] - cand["x"]) > height / 2
+                                or cand["right"] >= following["x"]):
+                            break
+                        chain.append(cand)
+                        scan += 1
+                    max_step = max([
+                        chain[0]["y"] - cell["y"],
+                        *(b["y"] - a["y"] for a, b in pairwise(chain)),
+                    ])
+                    if scan == len(bands) or bands[scan][0]["y"] - chain[-1]["y"] > max_step:
+                        wraps[cell["index"]] = chain
+                        idx = scan
+                        matched_chain = True
+                        break
+                if matched_chain:
+                    continue
+        idx += 1
+    tails = {tail["index"] for seq in wraps.values() for tail in seq}
 
     def table_band(index: int) -> bool:
         band = bands[index]
@@ -818,17 +928,17 @@ def _layout_rows(original: str, lines: list[dict], tables: list[list[list[dict]]
             # A lone annotation or a continuation in a different column is ambiguous.
             joined = [(row, col, wraps[cell["index"]]) for row in table
                       for col, cell in enumerate(row) if cell.get("index") in wraps]
-            if (len(joined) < 2 or {tail["index"] for _, _, tail in joined} != pending
+            if (len(joined) < 2 or {t["index"] for _, _, seq in joined for t in seq} != pending
                     or len({col for _, col, _ in joined}) != 1 or joined[0][0] is table[0]):
                 return False
-            for row, col, tail in joined:
-                row[col] = {**row[col], "text": row[col]["text"] + " " + tail["text"]}
-                positions.append(tail["index"])
+            for row, col, seq in joined:
+                row[col] = {**row[col], "text": " ".join([row[col]["text"], *(t["text"] for t in seq)])}
+                positions.extend(t["index"] for t in seq)
         # Both Tesseract retries can recover a lost quantity heading together
         # with its integer column. Other new headings remain untrusted.
         qty = -4 if _discount_column(table[0]) else -3
         if (recovered and len(table[0]) >= 4
-                and table[0][qty]["text"].casefold() in {"qty", "quantity", "cantitate"}):
+                and _header_key(table[0][qty]["text"]) in _QTY_HEADERS):
             heading = table[0][qty]
             for row in table[1:]:
                 if len(row) == 1 or not (heading.get("recovered") or any(c.get("recovered") for c in row[qty:])):
@@ -1094,12 +1204,13 @@ def _retry_ocr_columns(text: str, recognize: Callable[..., str], image: object,
 
     def counts(signed: bool) -> list[int]:
         def numeric(line: str) -> bool:
-            return bool(_OCR_NUMBER.fullmatch(line.removeprefix("-") if signed else line))
+            candidate = _strip_sign(line)[1] if signed else line
+            return bool(_OCR_NUMBER.fullmatch(candidate))
         return [sum(1 for _ in group) for number, group in groupby(lines, key=numeric) if number]
 
     columns = counts(False)
     invoice = _invoice_column_counts(columns)
-    if not invoice and boxes is not None and any(line.startswith("-") for line in lines):
+    if not invoice and boxes is not None and any(line.startswith(_MINUS_PREFIXES) for line in lines):
         # A return can split the amount column. Only the two agreeing box reads may recover it.
         invoice = _invoice_column_counts(counts(True))
     if not invoice and (len(columns) < 2 or columns[0] < 2 or len(set(columns)) != 1):
@@ -2018,15 +2129,18 @@ def _extract_bytes_in_child(data: bytes, kind: str, *, timeout: float,
     return _extract_bytes_impl(data, kind, timeout=timeout, allow_ocr=True, progress=progress)
 
 
+_CONTAINED_KINDS = frozenset({"pdf", "docx", "xlsx", "pptx"})
+
+
 async def extract_document(data: bytes, kind: str, *,
                            timeout: float = EXTRACT_TIMEOUT_SECONDS) -> Extracted:
     """:func:`extract_bytes` off-loop, bounded at *timeout* → ``timeout``.
 
     The bound counts from submission, so under a burst a queued file times out rather
-    than waiting without limit. Opt-in PDF/DOCX children are killed and reaped before
+    than waiting without limit. Opt-in PDF/OOXML children are killed and reaped before
     returning; legacy pool workers stop only at their cooperative checkpoints.
     """
-    if kind in {"pdf", "docx"} and env_flag("NERVA_WORKSPACE_KILLABLE_EXTRACTION", False):
+    if kind in _CONTAINED_KINDS and env_flag("NERVA_WORKSPACE_KILLABLE_EXTRACTION", False):
         from agents.core.workspace.extract_process import extract_in_child
 
         return await extract_in_child(data, kind, timeout=timeout)
