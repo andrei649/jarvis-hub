@@ -15,7 +15,7 @@ from .cli_upstream.sink import capture, emit
 from .context import KanbanContext, current_context, kanban_scope, scope_is_bound
 from .runtime import _DELEGATED
 from .upstream import kanban_db as kb
-from .upstream.compat import require_scoped_path
+from .upstream.compat import require_scoped_path, resolve_board_workdir
 
 
 class _Usage(Exception):
@@ -63,7 +63,7 @@ _UNBOUND = frozenset({
     "tail", "daemon", "watch", "gc", "specify", "decompose",
     "notify-subscribe", "notify-unsubscribe", "heartbeat",
 })
-_UNBOUND_BOARD = frozenset({"set-default-workdir", "delete"})
+_UNBOUND_BOARD = frozenset({"delete"})
 
 
 def _parse(argv):
@@ -90,7 +90,9 @@ def _preflight(args, context):
         if sub in {"rm", "remove"} and args.delete:
             return "kanban boards rm --delete: permanent deletion adapter is not bound"
         if sub in {"create", "new"} and args.default_workdir:
-            return "kanban boards create: default-workdir adapter is not bound"
+            args.default_workdir = resolve_board_workdir(args.default_workdir)
+        if sub == "set-default-workdir" and args.path and str(args.path).strip():
+            args.path = resolve_board_workdir(args.path)
     if action == "create":
         if args.body_file is not None:
             if args.body_file == "-":

@@ -608,6 +608,19 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 - depinde: F46
 - nota: extinde reconcilierea multi-scală din `agents/core/workspace/extract.py` fără a inventa text neimprimat: repară codurile SKU corupte prin caractere confuzabile OCR (`O`/`0`, `I`/`l`/`1`, `S`/`5`, `B`/`8`, `Z`/`2`, ex. `SKU-O1` / `5KU-02`) când ambele scale auxiliare coincid, recuperează celulele text multi-cuvânt (`Dosare plic`) și diacriticele românești pierdute (`Hartie A4` → `Hârtie A4`) pe consens dublu, repară separatorii zecimali inversați (`.` vs `,`) sau citiți ca `1`/`7` (`3100` → `3,00`) doar când aritmetica `cant * preț == valoare` îi demonstrează, confirmă totalul facturilor cu subsol `Subtotal + TVA/VAT == Total` nenul și prioritizează pachetul `ro-RO` înainte de `en-US` în motorul Windows WinRT OCR pentru `eng+ron`.
 
+## F48 · legare `FileScope` pentru `nerva kanban boards default-workdir` (`show --json`), diagnostice `ocr` / `ai_graph` în `nerva doctor` și de-flake SSE stream timeout
+- item: 8
+- stare: gata
+- ramura: feat/f48-kanban-cli-workdir-and-doctor-readiness
+- cai: agents/core/kanban/upstream/compat.py, agents/core/kanban/cli.py, agents/core/kanban/cli_parser.py, agents/core/kanban/cli_upstream/boards.py, scripts/doctor.py, docs/TROUBLESHOOTING.md, tests/test_pending_input_web.py, tests/test_f48_kanban_cli_workdir_and_doctor.py, docs/finish/QUEUE.md, docs/ai_graph.json, project-status.json
+- dovada: `python3 -m pytest tests/test_f48_kanban_cli_workdir_and_doctor.py tests/test_hermes_kanban_cli.py tests/test_cli_shell_completion.py tests/test_doctor.py tests/test_troubleshooting_docs.py tests/test_pending_input_web.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `in-sync` și `SAST (bandit — blocking gate)` pe PR #1528
+- rollback: revert la #1528
+- depinde: F47
+- nota: leagă `nerva kanban boards create --default-workdir` și `boards set-default-workdir <slug> [path]` prin `FileScope` (`resolve_board_workdir`, acceptând exclusiv directoare existente și absolute în rădăcinile permise și reparând golirea `default_workdir` când `path` este omis, în timp ce `boards rm --delete` rămâne nelegat), adaugă `--json` și afișarea `default_workdir` / `project_id` în `boards show`; extinde `scripts/doctor.py` și `docs/TROUBLESHOOTING.md` cu verificările consultative `ocr` (`tesseract` + `pdftoppm` pe POSIX / WinRT PowerShell pe Windows) și `ai_graph` (`verify_fast`) care nu blochează niciodată codul de ieșire `0`; mărește timeout-ul implicit al helperului SSE `event()` din `tests/test_pending_input_web.py` de la `2s` la `10s` pentru a elimina `TimeoutError`-urile tranzitorii la inițializarea `checkpoints.db` sub `pytest-xdist`.
+
 ## Verificat și lăsat în afara cozii
 
 - `agents/core/routers/webhooks.py` și `frontend/src/panels/webhooks.tsx` sunt declanșatoarele

@@ -81,6 +81,17 @@ def require_workspace_path(path: Path | str) -> Path:
     return FileScope.from_env().resolve(str(path))
 
 
+def resolve_board_workdir(raw: Path | str) -> str:
+    """Validate a board default_workdir through Nerva's FileScope (absolute existing dir)."""
+    candidate = Path(str(raw).strip()).expanduser()
+    if not candidate.is_absolute():
+        raise ValueError("board workdir requires an absolute directory")
+    path = require_workspace_path(candidate)
+    if not path.is_dir():
+        raise ValueError("board workdir must be an existing directory")
+    return str(path)
+
+
 def preflight_db_writability(path: Path, *, db_label: str = "kanban.db") -> None:
     """Refuse unwritable DBs or WAL sidecars within the scoped Nerva home."""
     path = require_scoped_path(path)

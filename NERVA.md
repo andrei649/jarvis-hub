@@ -203,8 +203,8 @@ curl.exe http://127.0.0.1:8080/status
 <!-- project-status:jarvis-stats:start -->
 - 16 active agents; registry-derived
 - 980 HTTP routes; parity-snapshot-derived
-- Tests: backend **37,762** · frontend **5,208** · mobile **534**
-- Version: **v1.0.0** · source commit `f27badd3426e`
+- Tests: backend **37,768** · frontend **5,208** · mobile **534**
+- Version: **v1.0.0** · source commit `a046d23fec45`
 - Backlog ledger: 308 done · 6 open or blocked of 314 horizon rows — proof status: [`docs/OWNER_TASKS.md`](docs/OWNER_TASKS.md) → Production-verification checklist
 - H23 roll-up: 28/30 done, 1 blocked, 1 open; release gates: A1, A3, A4, A6
 <!-- project-status:jarvis-stats:end -->

@@ -12,6 +12,7 @@ import contextlib
 from .. import transfer as kanban_transfer
 from ..upstream import kanban_db as kb
 from ..upstream import kanban_db_connect as kbc
+from ..upstream.compat import resolve_board_workdir
 from .board_selection import select_board
 from .output import _err, _fmt_counts, _json_out
 from .sink import emit as print
@@ -79,14 +80,22 @@ def _cmd_boards_create(args: argparse.Namespace) -> int:
     normed, rc = _board_slug_arg(args, "create", must_exist=False)
     if rc:
         return rc
+    workdir: str | None = None
+    if getattr(args, "default_workdir", None):
+        try:
+            workdir = resolve_board_workdir(args.default_workdir)
+        except (ValueError, PermissionError) as exc:
+            return _err(f"kanban boards create: {exc}")
     already = kb.board_exists(normed) and normed != kb.DEFAULT_BOARD
     meta = kb.create_board(
         normed, name=args.name, description=args.description, icon=args.icon, color=args.color,
-        default_workdir=args.default_workdir,
+        default_workdir=workdir,
     )
     print(f"Board {meta['slug']!r} {'already exists' if already else 'created'}.\n"
           f"  Display name: {meta.get('name', '')}\n"
           f"  DB path:      {meta['db_path']}")
+    if meta.get("default_workdir"):
+        print(f"  Workdir:      {meta['default_workdir']}")
     if getattr(args, "switch", False):
         select_board(meta["slug"])
         print(f"  Switched to {meta['slug']!r}.")
@@ -136,11 +145,28 @@ def _cmd_boards_show(args: argparse.Namespace) -> int:
     current = kb.get_current_board()
     meta = kb.read_board_metadata(current)
     counts = _board_task_counts(current)
+    total = sum(counts.values())
+    payload = {
+        "slug": current,
+        "name": meta.get("name", ""),
+        "description": meta.get("description") or None,
+        "db_path": meta["db_path"],
+        "default_workdir": meta.get("default_workdir"),
+        "project_id": meta.get("project_id"),
+        "counts": counts,
+        "total": total,
+    }
+    if _json_out(args, payload):
+        return 0
     print(f"Current board: {current}\n  Display name: {meta.get('name', '')}")
     if meta.get("description"):
         print(f"  Description:  {meta['description']}")
+    if meta.get("default_workdir"):
+        print(f"  Workdir:      {meta['default_workdir']}")
+    if meta.get("project_id"):
+        print(f"  Project:      {meta['project_id']}")
     print(f"  DB path:      {meta['db_path']}\n"
-          f"  Tasks:        {sum(counts.values())} total" + (f" ({_fmt_counts(counts)})" if counts else ""))
+          f"  Tasks:        {total} total" + (f" ({_fmt_counts(counts)})" if counts else ""))
     return 0
 
 
@@ -157,7 +183,17 @@ def _cmd_boards_set_default_workdir(args: argparse.Namespace) -> int:
     normed, rc = _board_slug_arg(args, "set-default-workdir", must_exist=True)
     if rc:
         return rc
-    new_val = kb.write_board_metadata(normed, default_workdir=args.path).get("default_workdir")
+    raw = getattr(args, "path", None)
+    if raw is not None and str(raw).strip():
+        try:
+            workdir = resolve_board_workdir(raw)
+        except (ValueError, PermissionError) as exc:
+            return _err(f"kanban boards set-default-workdir: {exc}")
+    else:
+        workdir = ""
+    new_val = kb.write_board_metadata(normed, default_workdir=workdir).get("default_workdir")
+    if _json_out(args, {"slug": normed, "default_workdir": new_val}):
+        return 0
     if new_val:
         print(f"Board {normed!r} default workdir set to {new_val!r}.")
     else:
