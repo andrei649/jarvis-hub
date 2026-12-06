@@ -7,6 +7,7 @@ from pathlib import Path
 
 from agents.core.paths import data_path
 
+from . import dispatcher
 from .cli_parser import build_parser
 from .cli_upstream import boards, handlers, ops
 from .cli_upstream.board_selection import selected_board
@@ -62,7 +63,7 @@ _UNBOUND = frozenset({
     "tail", "daemon", "watch", "gc", "specify", "decompose",
     "notify-subscribe", "notify-unsubscribe", "heartbeat",
 })
-_UNBOUND_BOARD = frozenset({"set-default-workdir", "export", "import", "delete"})
+_UNBOUND_BOARD = frozenset({"set-default-workdir", "delete"})
 
 
 def _parse(argv):
@@ -80,8 +81,8 @@ def _preflight(args, context):
     action = args.kanban_action
     if action in _UNBOUND:
         return f"kanban {action}: Nerva effect adapter is not bound"
-    if action == "dispatch" and (args.dry_run or args.failure_limit != kb.DEFAULT_FAILURE_LIMIT):
-        return "kanban dispatch: dry-run/failure-limit adapter is not bound"
+    if action == "dispatch" and args.failure_limit != kb.DEFAULT_FAILURE_LIMIT:
+        return "kanban dispatch: failure-limit adapter is not bound"
     if action == "boards":
         sub = args.boards_action or "list"
         if sub in _UNBOUND_BOARD:
@@ -223,11 +224,31 @@ async def execute_command(orch, argv, principal, session_id=None, profile="owner
                     if isinstance(name, str) and name
                 )
                 if action == "dispatch":
+                    limit = 4 if args.max is None else args.max
+                    if args.dry_run:
+                        kb.init_db()
+                        with kb.connect_closing() as conn:
+                            preview = dispatcher.preview_board(conn, board=board, limit=limit, orch=orch)
+                        if args.json:
+                            emit(__import__("json").dumps(preview, ensure_ascii=False, indent=2))
+                        else:
+                            would = preview.get("would_queue") or []
+                            skipped = preview.get("skipped") or []
+                            emit(
+                                f"Dispatch dry-run on board {board!r}: "
+                                f"{len(would)} would queue, {len(skipped)} skipped "
+                                f"(max_workers={preview.get('max_workers')}, "
+                                f"per_agent={preview.get('max_workers_per_agent')})"
+                            )
+                            for item in would:
+                                emit(f"  would queue {item.get('id')}: @{item.get('assignee')} ({item.get('title')})")
+                            for item in skipped:
+                                emit(f"  skip {item.get('id')}: {item.get('reason')} ({item.get('title')})")
+                        return _result(0, out.getvalue(), err.getvalue())
                     autonomy = getattr(orch, "_autonomy", None)
                     controller = autonomy.kanban_dispatcher() if autonomy else None
                     if controller is None:
                         return _refused("governed_worker_unavailable")
-                    limit = 4 if args.max is None else args.max
                     if owner_command is not None:
                         if owner_command.orch is not orch or owner_command.principal is not principal:
                             return _refused("owner_required")

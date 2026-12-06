@@ -10,9 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import shutil
 import sqlite3
-import tempfile
 import time
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -1315,160 +1313,59 @@ def estimate_task(task_id: str, board: str | None = None):
     _unavailable("auxiliary estimator")
 
 
-def _scoped_transfer_path(raw: str, *, default: Path | None = None) -> Path:
-    home = _scope().home.expanduser().resolve()
-    cleaned = (raw or "").strip()
-    if not cleaned:
-        if default is None:
-            raise _error(400, "path is required")
-        candidate = default
-    else:
-        candidate = Path(cleaned).expanduser()
-        if not candidate.is_absolute():
-            candidate = home / candidate
+@router.post("/boards/{slug}/export")
+def export_board(slug: str, payload: ExportBoardBody):
+    _scope(mutate=True)
+    slug = _board(slug)
+    from . import transfer as kanban_transfer
+
     try:
-        return require_scoped_path(candidate)
+        res = kanban_transfer.export_board_archive(
+            slug,
+            payload.output,
+            include_attachments=payload.attachments,
+            include_logs=payload.logs,
+        )
+    except kanban_transfer.BoardNotFoundError as exc:
+        raise _error(404, str(exc)) from exc
     except PermissionError as exc:
         raise _error(403, str(exc)) from exc
     except ValueError as exc:
         raise _error(400, str(exc)) from exc
-
-
-@router.post("/boards/{slug}/export")
-def export_board(slug: str, payload: ExportBoardBody):
-    context = _scope(mutate=True)
-    slug = _board(slug)
-    default_out = context.home.expanduser().resolve() / "kanban" / "exports" / f"{slug}.tar.gz"
-    out_path = _scoped_transfer_path(payload.output, default=default_out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-
-    meta = kb.read_board_metadata(slug)
-    meta.pop("db_path", None)
-    meta_bytes = (json.dumps(meta, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        snap_db = Path(tmpdir) / "kanban.db"
-        with _conn(slug) as (_slug, src_conn), closing(sqlite3.connect(snap_db)) as dst_conn:
-            src_conn.backup(dst_conn)
-        archive_files: list[tuple[Path, str]] = [(snap_db, "kanban.db")]
-        if payload.attachments:
-            att_root = kb.attachments_root(slug)
-            if att_root.is_dir():
-                files, _ = archive_safe.collect_regular_files(att_root)
-                for fp in files:
-                    archive_files.append((fp, f"attachments/{fp.relative_to(att_root).as_posix()}"))
-        if payload.logs:
-            log_root = kb.worker_logs_dir(slug)
-            if log_root.is_dir():
-                files, _ = archive_safe.collect_regular_files(log_root)
-                for fp in files:
-                    archive_files.append((fp, f"logs/{fp.relative_to(log_root).as_posix()}"))
-        size_bytes = archive_safe.write_tar_gz(
-            out_path,
-            files=archive_files,
-            blobs=[("board.json", meta_bytes)],
-        )
-
     return {
         "ok": True,
-        "slug": slug,
-        "output": str(out_path),
-        "size_bytes": size_bytes,
+        "slug": res["slug"],
+        "output": res["output"],
+        "size_bytes": res["size_bytes"],
+        "counts": res["counts"],
     }
 
 
 @router.post("/boards/import")
 def import_board(payload: ImportBoardBody):
     _scope(mutate=True)
-    src_path = _scoped_transfer_path(payload.archive)
-    if not src_path.is_file():
-        raise _error(404, "archive not found")
+    from . import transfer as kanban_transfer
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        stage = Path(tmpdir) / "extracted"
-        try:
-            archive_safe.extract_tar_path(src_path, stage)
-        except archive_safe.ArchiveRejected as exc:
-            raise _error(400, str(exc)) from exc
-
-        staged_db = stage / "kanban.db"
-        if not staged_db.is_file():
-            raise _error(400, "archive does not contain kanban.db")
-
-        meta: dict = {}
-        meta_file = stage / "board.json"
-        if meta_file.is_file():
-            with suppress(OSError, ValueError):
-                parsed = json.loads(meta_file.read_text(encoding="utf-8-sig"))
-                if isinstance(parsed, dict):
-                    meta = parsed
-
-        raw_slug = (payload.slug or "").strip() or str(meta.get("slug") or "imported")
-        target_slug = _managed_board(raw_slug)
-        if kb.board_exists(target_slug):
-            raise _error(409, f"board {target_slug!r} already exists")
-
-        kb.write_board_metadata(
-            target_slug,
-            name=meta.get("name") if isinstance(meta.get("name"), str) else None,
-            description=meta.get("description") if isinstance(meta.get("description"), str) else None,
-            icon=meta.get("icon") if isinstance(meta.get("icon"), str) else None,
-            color=meta.get("color") if isinstance(meta.get("color"), str) else None,
+    try:
+        res = kanban_transfer.import_board_archive(
+            payload.archive,
+            payload.slug,
+            activate=payload.switch,
+            allow_rename=False,
         )
-        dest_db = require_scoped_path(kb.kanban_db_path(target_slug))
-        dest_db.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(staged_db)) as src_conn, closing(sqlite3.connect(dest_db)) as dst_conn:
-            src_conn.backup(dst_conn)
-
-        for folder, dest_root in (
-            ("attachments", require_scoped_path(kb.attachments_root(target_slug))),
-            ("logs", require_scoped_path(kb.worker_logs_dir(target_slug))),
-        ):
-            src_sub = stage / folder
-            if src_sub.is_dir():
-                files, _ = archive_safe.collect_regular_files(src_sub)
-                for fp in files:
-                    rel = fp.relative_to(src_sub)
-                    dst_fp = require_scoped_path(dest_root / rel)
-                    dst_fp.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(fp, dst_fp)
-
-    now = int(time.time())
-    with _conn(target_slug, mutate=True) as (_s, conn):
-        running_rows = conn.execute("SELECT id FROM tasks WHERE status = 'running'").fetchall()
-        parked = 0
-        for r in running_rows:
-            if kb.block_task(
-                conn,
-                r["id"],
-                kind="needs_input",
-                reason="imported while running; review before resuming",
-            ):
-                parked += 1
-        with kb.write_txn(conn):
-            conn.execute(
-                "UPDATE task_runs SET status = 'blocked', outcome = 'interrupted', ended_at = ? "
-                "WHERE ended_at IS NULL",
-                (now,),
-            )
-            with suppress(sqlite3.OperationalError):
-                rows = conn.execute("SELECT id, task_id, filename FROM task_attachments").fetchall()
-                for row in rows:
-                    fname = Path(str(row["filename"])).name
-                    repointed = str(kb.task_attachments_dir(row["task_id"], board=target_slug) / fname)
-                    conn.execute(
-                        "UPDATE task_attachments SET stored_path = ? WHERE id = ?",
-                        (repointed, row["id"]),
-                    )
-        kb.recompute_ready(conn)
-
-    if payload.switch:
-        select_board(target_slug)
+    except kanban_transfer.BoardNotFoundError as exc:
+        raise _error(404, str(exc)) from exc
+    except kanban_transfer.BoardAlreadyExistsError as exc:
+        raise _error(409, str(exc)) from exc
+    except PermissionError as exc:
+        raise _error(403, str(exc)) from exc
+    except (ValueError, archive_safe.ArchiveRejected) as exc:
+        raise _error(400, str(exc)) from exc
     return {
         "ok": True,
-        "slug": target_slug,
-        "current": target_slug if payload.switch else _board(None),
-        "parked_running": parked,
+        "slug": res["slug"],
+        "current": res["current"],
+        "parked_running": res["parked_running"],
     }
 
 

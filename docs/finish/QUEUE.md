@@ -554,6 +554,19 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 - depinde: F42
 - nota: elimină cele două vulnerabilități din `package-lock.json` rădăcină (`cross-spawn` `^7.1.1` critical + `minimatch` `^11.0.10` low -> `npm audit` cu `0` vulnerabilități) și actualizează `cookie` `0.18.2 -> 0.18.3` (`GHSA-8wcq-xq25-7fhm`) în `desktop/src-tauri/Cargo.lock`; întărește serverul standalone `apps/jarvis-os/server.py` (scriere atomică privată `0o600`/SDDL pentru `CONFIG_PATH` prin `vault_index._private_file`, validare prealabilă `openrouterUrl` și `elevenlabsVoiceId`, apeluri externe fără redirect prin `_model_opener()`, limitare `Content-Length` în `_read_json` cu HTTP 413/400 și rute standalone `GET/POST /api/local-map` + `/?view=local`), adaugă localizare completă EN/RO read-only în `apps/jarvis-os/public/js/local-map.js` fără scrieri în `localStorage`, repară `apps/jarvis-os/export_for_windows.py` (includere `local_map.py` și `vault_index.py` + parcurgere `VaultFs` fără symlink-uri/`*.local.md`/`config.json`) și izolează `skills/pm/main.py` sub `JARVIS_HOME` (`0o600`) și `skills/system_monitor/main.py` pe `shlex.split` cu `shell=False`.
 
+## F44 · paritate CLI `nerva kanban` pentru `boards export`/`import` și `dispatch --dry-run` + rebranding indicii CLI Nerva
+- item: 8
+- stare: gata
+- ramura: feat/f44-kanban-cli-transfer-and-rebrand
+- cai: agents/core/kanban/transfer.py, agents/core/kanban/dashboard_api.py, agents/core/kanban/cli.py, agents/core/kanban/cli_parser.py, agents/core/kanban/cli_upstream/boards.py, agents/core/kanban/cli_upstream/handlers.py, agents/core/kanban/tools.py, agents/core/kanban/upstream/kanban_db.py, agents/core/kanban/upstream/kanban_diagnostics.py, tests/test_f44_kanban_cli_transfer_and_rebrand.py, mobile/PARITY.md, docs/FINISH_LINE_STATUS.md, docs/finish/QUEUE.md, docs/ai_graph.json, project-status.json
+- dovada: `python3 -m pytest tests/test_f44_kanban_cli_transfer_and_rebrand.py tests/test_f41_writeback_mcp_and_kanban_adapters.py tests/test_hermes_kanban_cli.py tests/test_hermes_kanban_dashboard.py tests/test_hermes_kanban_surfaces_wiring.py tests/test_hermes_kanban_tools_port.py tests/test_archive_safe.py tests/test_route_inhandler_guards.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `in-sync` și `SAST (bandit — blocking gate)` pe PR #1524
+- rollback: revert la #1524
+- depinde: F43
+- nota: extrage modulul partajat `agents/core/kanban/transfer.py` izolat pe `require_scoped_path` + `archive_safe` (fără `import tarfile` în afara `archive_safe.py`) pentru export/import de board Kanban atât prin HTTP (`dashboard_api.py`, cu `409` pe coliziune de slug), cât și prin CLI (`nerva kanban boards export` și `nerva kanban boards import`, cu redenumire automată `<slug>-<n>` la coliziune, parcarea taskurilor `running` în `blocked`/`needs_input`, închiderea rulărilor deschise și repoziționarea `task_attachments.stored_path`), activează `nerva kanban dispatch --dry-run` (text și `--json`) prin `dispatcher.preview_board()` fără mutații în DB sau coadă, și aliniază toate indiciile CLI și diagnosticele Kanban la comenzile `nerva kanban` / `nerva project`.
+
 ## Verificat și lăsat în afara cozii
 
 - `agents/core/routers/webhooks.py` și `frontend/src/panels/webhooks.tsx` sunt declanșatoarele
