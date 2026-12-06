@@ -52,3 +52,40 @@ it('refreshes real note links, preserves the selected path and clears private da
     w.close();
   }
 });
+
+it('renders full English copy when ?lang=en is passed without writing to localStorage', async () => {
+  const dom = new JSDOM(fs.readFileSync(path.join(root, 'local-map.html'), 'utf8'), {
+    runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost:4719/?view=local&lang=en',
+  });
+  const w = dom.window;
+  const el = id => w.document.getElementById(id);
+  let pick;
+  w.createScene = (_canvas, select) => { pick = select; return {setData: vi.fn(), select: vi.fn(), filter: vi.fn(), fit: vi.fn(), showAllEdges: vi.fn()}; };
+  w.folderColor = () => 'blue';
+  w.obsidianOpenUri = obsidianOpenUri;
+  w.matchMedia = () => ({matches: false});
+  w.apiGet = vi.fn(async () => ({ok: true, json: async () => ({
+    ok: true, connected: true, vault: 'Personal', revision: 'r1',
+    notes: ['RootNote.md', 'Work/Plan.md'], edges: [[0, 1]], unresolved: 2, unreadable: 1,
+  })}));
+  w.setInterval = () => {};
+  try {
+    const code = fs.readFileSync(path.join(root, 'js/local-map.js'), 'utf8').replace(/^import .*;\r?\n/gm, '');
+    w.eval(code);
+    await vi.waitFor(() => expect(el('count').textContent).toBe('2'));
+    expect(w.document.documentElement.lang).toBe('en');
+    expect(w.document.querySelector('header h1').textContent).toBe('Memory Galaxy');
+    expect(w.document.querySelector('header .badge').textContent).toBe('Local only');
+    expect(w.document.querySelector('header .home').getAttribute('href')).toBe('./');
+    expect(el('settings').textContent).toBe('Connect Obsidian');
+    expect(el('list-title').textContent).toBe('Folders');
+    expect(el('results').textContent).toContain('Vault root');
+    expect(el('limits').textContent).toContain('Omitted 2 unresolved links');
+    pick(0);
+    expect(el('neighbors').textContent).toContain('Links to');
+    expect(el('neighbors').textContent).toContain('Backlinks');
+    expect(w.localStorage.length).toBe(0);
+  } finally {
+    w.close();
+  }
+});

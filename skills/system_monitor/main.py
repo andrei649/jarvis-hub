@@ -18,6 +18,7 @@ Commands (see get_commands):
 
 import asyncio
 import logging
+import shlex
 import subprocess
 from dataclasses import dataclass, field
 from typing import Optional
@@ -263,9 +264,14 @@ def _try_recover(name: str, cfg: dict) -> dict:
     if not cmd:
         return {"name": name, "recovered": False, "reason": "no recovery command"}
     try:
-        subprocess.Popen(
-            cmd, shell=True,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        argv = shlex.split(cmd) if isinstance(cmd, str) else [str(part) for part in cmd]
+        if not argv:
+            return {"name": name, "recovered": False, "reason": "no recovery command"}
+        subprocess.Popen(  # nosec B603
+            argv,
+            shell=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP") else 0,
         )
         return {"name": name, "recovered": True, "cmd": cmd}

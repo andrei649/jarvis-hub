@@ -139,9 +139,9 @@ Updated 2026-11-27 on integrated `main`. Use a disposable Nerva profile (`JARVIS
   frontend 5→0 (vite 7/vitest 4), worldview 13→2 (fastify 5, next 16.2.9 + react 19,
   vitest 4, tsx), mcp 2→0; all suites green (HUD 19, WV frontend 101, backend 218).
   - [ ] **Remaining, needs you (re-measured 2026-11-28 via `gh api .../dependabot/alerts?state=open` and `npm audit`):**
-    `npm audit` today: **frontend 0** · **root `package-lock.json` 0** *(fixed 2026-11-28 via `glob`/`minimatch` overrides closing Dependabot alert #274)*
+    `npm audit` today: **frontend 0** · **root `package-lock.json` 0** *(refreshed 2026-12-06 via `cross-spawn` `^7.1.1` + `glob` `^14.0.2` + `minimatch` `^11.0.10` overrides)*
     · *(worldview and worldview/mcp trees removed 2026-11-25)* · **mobile 21–22 (frozen 2026-11-25)**; Python
-    `requirements.lock` clean (`pip-audit`). GitHub's live open Dependabot alert count on `main` (measured 2026-11-28) is **3 moderate, 0 critical, 0 high**: `#274` (`package-lock.json` `minimatch`, closed once the root lockfile PR merges), `#273` (`mobile/package-lock.json` `minimatch`, frozen), and `#202` (`desktop/src-tauri/Cargo.lock` `glib`, frozen Tauri shell). Still yours: (a) **mobile/** — the Expo SDK chain (frozen until after desktop finish line per `docs/decisions/2026-11-25-nerva-finish-line.md`); (b) dismiss any stale UI alerts once the root lockfile fix merges.
+    `requirements.lock` clean (`pip-audit`); `desktop/src-tauri/Cargo.lock` `cookie` bumped `0.18.2 → 0.18.3` (`GHSA-8wcq-xq25-7fhm` closed). Remaining open advisories are only in frozen/upstream-locked surfaces: `#273` (`mobile/package-lock.json`, frozen) and `#202` (`desktop/src-tauri/Cargo.lock` `glib` `0.18`, GTK3 binding in Tauri v2). Still yours: (a) **mobile/** — the Expo SDK chain (frozen until after desktop finish line per `docs/decisions/2026-11-25-nerva-finish-line.md`); (b) dismiss any stale UI alerts once the lockfile refresh merges.
 - [x] **Relicense MIT → Apache-2.0** — ✅ done 2026-09-02 (#1012). — decided 2026-06-04, deferred to pre-1.0
   ([`docs/LICENSE_DECISION.md`](LICENSE_DECISION.md)). **Fully prepared in #634 (2026-07-07):**
   `TRADEMARKS.md` is live, `CONTRIBUTING.md` carries the relicense grant (in place BEFORE any
