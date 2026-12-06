@@ -170,3 +170,48 @@ def test_settings_round_trip(admin_client):
     items = resp.json().get("general", [])
     keys = [i.get("key") for i in items if isinstance(i, dict)]
     assert "wake_words" in keys
+
+
+def test_settings_mutations_refresh_live_orchestrator_immediately_before_watcher_tick(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    from agents.core import settings_db
+
+    db_file = tmp_path / "settings.db"
+    monkeypatch.setattr(settings_db, "DB_PATH", db_file)
+    monkeypatch.setattr(settings_db, "_initialized", False)
+    monkeypatch.setattr(settings_db, "_initialized_for_path", None)
+    monkeypatch.setattr(web, "ADMIN_TOKEN", _TOKEN)
+
+    order: list[str] = []
+    policy = SimpleNamespace(mode="ask", agent_modes={})
+    orch = SimpleNamespace(
+        _runtime_settings={},
+        autonomy_coordinator=SimpleNamespace(policy=policy),
+    )
+
+    def load_runtime_settings() -> None:
+        order.append("load_runtime_settings")
+        all_s = settings_db.interpolated(settings_db.get_all())
+        orch._runtime_settings = {
+            f"{cat}.{item['key']}": item["value"]
+            for cat, items in all_s.items()
+            for item in items
+        }
+
+    orch.load_runtime_settings = load_runtime_settings
+    monkeypatch.setattr("agents.core.routers.admin.get_orch", lambda: orch)
+
+    client = TestClient(web.app)
+    resp = client.put(
+        "/api/admin/settings/general",
+        json={"values": {"wake_words": ["nerva", "atlas"]}},
+        headers=_HDR,
+    )
+    assert resp.status_code == 200
+    assert orch._runtime_settings.get("general.wake_words") == ["nerva", "atlas"]
+    assert order == ["load_runtime_settings"]
+    assert orch._runtime_settings.get("autonomy.mode") in {"off", "ask", "auto"}
+

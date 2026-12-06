@@ -256,9 +256,15 @@ ALTER TABLE reports ADD COLUMN origin_conversation_id INTEGER REFERENCES convers
 CREATE INDEX idx_reports_origin ON reports(origin_conversation_id) WHERE origin_conversation_id IS NOT NULL;
 """
 
+# v8: specific model/policy failure reason on stored chat messages (e.g. ``thinking_exhausted``,
+# ``model_unreachable``, ``empty_answer``), matching ``report_runs.error_reason`` from v2.
+_SCHEMA_V8 = """
+ALTER TABLE messages ADD COLUMN error_reason TEXT;
+"""
+
 MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3),
                                      (4, _SCHEMA_V4), (5, _SCHEMA_V5), (6, _SCHEMA_V6),
-                                     (7, _SCHEMA_V7)]
+                                     (7, _SCHEMA_V7), (8, _SCHEMA_V8)]
 
 _migrate_lock = threading.Lock()
 

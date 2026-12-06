@@ -27,9 +27,9 @@
 ## 3. Domain Clusters & Primary Entry Hubs
 | Domain | Mods | LOC | Routes | Top Hub Modules (used_by) |
 |---|---:|---:|---:|---|
-| core | 244 | 99,393 | 0 | __init__.py(205), paths.py(204), web_helpers.py(104) |
-| autonomy | 79 | 37,708 | 0 | queue.py(28), __init__.py(21), policy.py(18) |
-| routers | 119 | 36,416 | 914 | _deps.py(105), _component.py(19), integrations_setup.py(7) |
+| core | 244 | 99,527 | 0 | __init__.py(205), paths.py(204), web_helpers.py(104) |
+| autonomy | 79 | 37,717 | 0 | queue.py(28), __init__.py(21), policy.py(18) |
+| routers | 119 | 36,445 | 914 | _deps.py(105), _component.py(19), integrations_setup.py(7) |
 | llm | 103 | 32,191 | 0 | __init__.py(47), data_handling.py(36), __init__.py(35) |
 | kanban | 48 | 21,984 | 46 | kanban_db.py(27), __init__.py(27), context.py(26) |
 | scripts | 55 | 21,355 | 0 | doctor.py(2), query_output.py(2), nerva_import.py(1) |
@@ -38,11 +38,11 @@
 | cli | 26 | 15,806 | 0 | nerva.py(9), client.py(7), chat_prompts.py(3) |
 | channels | 48 | 14,638 | 0 | outbound_safety.py(19), outbound.py(9), __init__.py(9) |
 | observability | 29 | 13,551 | 0 | capability_registry.py(8), egress_monitor.py(6), tool_events.py(6) |
-| workspace | 24 | 13,015 | 0 | __init__.py(28), errors.py(18), db.py(17) |
-| memory | 40 | 12,932 | 0 | __init__.py(18), persistence.py(12), manager.py(8) |
+| workspace | 24 | 13,021 | 0 | __init__.py(28), errors.py(18), db.py(17) |
+| memory | 40 | 12,932 | 0 | __init__.py(19), persistence.py(13), manager.py(8) |
 | mcp | 18 | 10,833 | 0 | client.py(6), http_transport.py(6), catalog.py(5) |
 | vendor | 81 | 8,660 | 0 | __init__.py(24), base.py(20), providers.py(20) |
-| checkpoints | 12 | 7,664 | 0 | file_checkpoint_history.py(10), checkpoint_windows_write.py(10), checkpoint_windows_fs.py(7) |
+| checkpoints | 12 | 7,664 | 0 | file_checkpoint_history.py(10), checkpoint_windows_write.py(10), checkpoint_windows_fs.py(8) |
 | security | 29 | 7,220 | 0 | quarantine.py(53), taint.py(39), types.py(37) |
 | browser | 11 | 6,849 | 0 | browser_agent.py(6), browser_kernel.py(4), browser_runtime.py(3) |
 | acquisition | 16 | 5,860 | 0 | models.py(10), promotion.py(9), sandbox_profile.py(9) |
@@ -71,7 +71,7 @@
 | hermes_runtime | 9 | 1,703 | 0 | distribution.py(4), policy.py(4), bridge.py(3) |
 | hooks | 3 | 1,433 | 0 | store.py(4), runner.py(4), __init__.py(2) |
 | openai_api | 7 | 1,061 | 0 | store.py(3), policy.py(2), __init__.py(2) |
-| persistence | 4 | 393 | 0 | __init__.py(39), private_file.py(24), json_store.py(6) |
+| persistence | 4 | 393 | 0 | __init__.py(39), private_file.py(25), json_store.py(6) |
 | security_skills | 2 | 298 | 0 | pack.py(1), __init__.py(1) |
 | market | 3 | 296 | 0 | analyze.py(1), watchlist_store.py(1), __init__.py(1) |
 | coach | 2 | 179 | 0 | pack.py(1), __init__.py(1) |

@@ -170,9 +170,9 @@ def message_json(row: sqlite3.Row, openable: set[int] | None = None,
     With *openable* (:func:`openable_documents` for the reader) every citation carries
     ``can_open``: whether the reader may open its document now.
     """
-    status, error_code = row["status"], row["error_code"]
+    status, error_code, error_reason = row["status"], row["error_code"], row["error_reason"]
     if status == "pending" and not _is_live(row):
-        status, error_code = "error", "interrupted"
+        status, error_code, error_reason = "error", "interrupted", None
     citations = _citations(row["citations_json"])
     if openable is not None:
         shown = []
@@ -193,7 +193,8 @@ def message_json(row: sqlite3.Row, openable: set[int] | None = None,
         "role": row["role"],
         "content": final_text(row["content"]) if row["role"] == "assistant" else row["content"],
         "citations": citations, "status": status,
-        "error_code": error_code, "model": row["model"], "locality": row["locality"],
+        "error_code": error_code, "error_reason": error_reason,
+        "model": row["model"], "locality": row["locality"],
         "latency_ms": row["latency_ms"], "feedback": row["feedback"],
         "feedback_note": row["feedback_note"], "created_at": row["created_at"],
     }
@@ -429,10 +430,12 @@ def _refuse_if_busy(conn: sqlite3.Connection, conversation_id: int) -> None:
     if any(_is_live(row) for row in pending):
         raise WorkspaceError("conversation_busy", "an answer is still being written", 409)
     if pending:
-        conn.execute("UPDATE messages SET status = 'error', error_code = 'interrupted' "
-                     "WHERE id IN (SELECT value FROM json_each(?)) AND conversation_id = ? "
-                     "AND status = 'pending'",
-                     (json.dumps([int(row["id"]) for row in pending]), conversation_id))
+        conn.execute(
+            "UPDATE messages SET status = 'error', error_code = 'interrupted', error_reason = NULL "
+            "WHERE id IN (SELECT value FROM json_each(?)) AND conversation_id = ? "
+            "AND status = 'pending'",
+            (json.dumps([int(row["id"]) for row in pending]), conversation_id),
+        )
 
 
 def _check_rate(conn: sqlite3.Connection, user_id: int) -> None:
@@ -515,19 +518,21 @@ def open_turn(conn: sqlite3.Connection, user: WorkspaceUser, conversation: sqlit
 
 def _transient_message(turn: Turn, *, status: str, content: str = "",
                        citations: list | None = None, error_code: str | None = None,
-                       meta: dict | None = None) -> dict:
+                       error_reason: str | None = None, meta: dict | None = None) -> dict:
     """The outcome in the message shape when there is no stored row to show for it."""
     content = final_text(content)
     meta = meta or {}
     return {"id": turn.assistant_id, "conversation_id": turn.conversation_id,
             "role": "assistant", "content": content, "citations": citations or [],
-            "status": status, "error_code": error_code, "model": meta.get("model"),
-            "locality": meta.get("locality"), "latency_ms": meta.get("latency_ms"),
+            "status": status, "error_code": error_code, "error_reason": error_reason,
+            "model": meta.get("model"), "locality": meta.get("locality"),
+            "latency_ms": meta.get("latency_ms"),
             "feedback": None, "feedback_note": None, "created_at": turn.stamp}
 
 
 def _store_outcome(turn: Turn, *, status: str, content: str = "", citations: list | None = None,
-                   error_code: str | None = None, meta: dict | None = None) -> dict:
+                   error_code: str | None = None, error_reason: str | None = None,
+                   meta: dict | None = None) -> dict:
     """Write the final assistant row through a fresh connection; returns its JSON.
 
     The row is matched on its whole identity and only while still ``pending``: a
@@ -543,10 +548,10 @@ def _store_outcome(turn: Turn, *, status: str, content: str = "", citations: lis
         with tx(conn):
             updated = conn.execute(
                 "UPDATE messages SET status = ?, content = ?, citations_json = ?, error_code = ?, "
-                "model = ?, route = ?, locality = ?, latency_ms = ? "
+                "error_reason = ?, model = ?, route = ?, locality = ?, latency_ms = ? "
                 "WHERE id = ? AND conversation_id = ? AND created_at = ? AND status = 'pending'",
                 (status, content, json.dumps(citations or [], ensure_ascii=False), error_code,
-                 meta.get("model"), meta.get("route"), meta.get("locality"),
+                 error_reason, meta.get("model"), meta.get("route"), meta.get("locality"),
                  meta.get("latency_ms"), *identity),
             ).rowcount
             if updated:
@@ -564,7 +569,7 @@ def _store_outcome(turn: Turn, *, status: str, content: str = "", citations: lis
         logger.info("conversation %s was deleted before its answer was stored",
                     turn.conversation_id)
         return _transient_message(turn, status=status, content=content, citations=citations,
-                                  error_code=error_code, meta=meta)
+                                  error_code=error_code, error_reason=error_reason, meta=meta)
     return stored
 
 
@@ -586,6 +591,11 @@ def _stored(turn: Turn, error: WorkspaceError | None,
 
 def _failure_meta(error: WorkspaceError) -> dict:
     return {key: error.extra.get(key) for key in ("model", "route", "locality", "latency_ms")}
+
+
+def _failure_reason(error: WorkspaceError) -> str | None:
+    reason = error.extra.get("reason")
+    return reason if isinstance(reason, str) and reason else None
 
 
 async def produce_answer(turn: Turn, plan: AnswerPlan, policy: str,
@@ -613,7 +623,7 @@ async def produce_answer(turn: Turn, plan: AnswerPlan, policy: str,
         except WorkspaceError as error:
             logger.info("workspace answer failed: %s", error.code)
             return await offload(_stored, turn, error, status="error", error_code=error.code,
-                                 meta=_failure_meta(error))
+                                 error_reason=_failure_reason(error), meta=_failure_meta(error))
         except Exception:
             logger.exception("workspace answer failed unexpectedly (conversation %s)",
                              turn.conversation_id)
@@ -745,7 +755,9 @@ def _plan(conn: sqlite3.Connection, turn: Turn, question: str, report_run_id: in
                                      user_message_id=int(turn.user_message["id"]),
                                      locale=turn.user.locale, report_run_id=report_run_id)
     except WorkspaceError as error:
-        message, failure = _stored(turn, error, status="error", error_code=error.code)
+        message, failure = _stored(
+            turn, error, status="error", error_code=error.code, error_reason=_failure_reason(error)
+        )
         raise WorkspaceError(failure.code, failure.message, failure.status,
                              user_message=turn.user_message,
                              assistant_message=message) from error

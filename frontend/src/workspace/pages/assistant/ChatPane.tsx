@@ -57,7 +57,7 @@ type LoadState = 'idle' | 'loading' | 'ready' | 'error';
 
 function draft(key: string, role: ChatMessage['role'], content: string, id: number): LocalMessage {
   return {
-    key, id, role, content, citations: [], status: 'complete', error_code: null, model: null, locality: null,
+    key, id, role, content, citations: [], status: 'complete', error_code: null, error_reason: null, model: null, locality: null,
     latency_ms: null, feedback: null, created_at: Date.now() / 1000,
   };
 }
@@ -311,7 +311,7 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
           void refreshPosture();
         } else if (event.event === 'error') {
           const failure = eventJson<ChatStreamEvents['error']>(event);
-          fail(failure.error, failure.reason);
+          fail(failure.error, failure.reason ?? failure.assistant_message?.error_reason ?? undefined);
         }
       }
       if (!settled) fail(controller.signal.aborted ? 'cancelled' : 'network_error');

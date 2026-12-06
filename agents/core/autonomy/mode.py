@@ -343,12 +343,21 @@ def sync_policy(orch: Any) -> str:
 def locked_settings_write(orch: Any, write: Any, *args: Any, **kwargs: Any) -> Any:
     """Run a settings write that may change the mode or the overrides — a category PUT,
     an import, a reset, a reseed, an undo — under the same lock as the dedicated
-    writers, and bring the live policy to what the store then holds before the lock is
-    released. Returns what *write* returns; a failed sync is logged, never raised (the
-    write stands, and the coordinator's next tick syncs)."""
+    writers, refresh live runtime settings, and bring the live policy to what the store
+    then holds before the lock is released. Returns what *write* returns; a failed sync
+    is logged, never raised (the write stands, and the coordinator's next tick syncs)."""
     with _write_lock:
         result = write(*args, **kwargs)
         if orch is not None:
+            reload_settings = getattr(orch, "load_runtime_settings", None)
+            if callable(reload_settings):
+                try:
+                    reload_settings()
+                except Exception:  # noqa: BLE001
+                    logger.warning(
+                        "runtime settings: live cache was not refreshed after a settings write",
+                        exc_info=True,
+                    )
             try:
                 sync_policy(orch)
             except Exception:  # noqa: BLE001
