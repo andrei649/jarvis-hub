@@ -30,6 +30,7 @@ export interface ParsedDiagramSubgraph {
 
 export interface ParsedDiagram {
   direction: 'TD' | 'LR';
+  reverse?: boolean;
   nodes: ParsedDiagramNode[];
   edges: ParsedDiagramEdge[];
   subgraphs: ParsedDiagramSubgraph[];
@@ -188,12 +189,43 @@ function splitChainedEdges(line: string): { firstRaw: string; hops: EdgeHop[] } 
   return { firstRaw: parts[0], hops };
 }
 
+function splitAmpersands(segment: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let quote: '"' | "'" | null = null;
+  let depth = 0;
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i];
+    if (quote) {
+      if (ch === quote && segment[i - 1] !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '[' || ch === '(' || ch === '{') {
+      depth += 1;
+    } else if (ch === ']' || ch === ')' || ch === '}') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === '&' && depth === 0) {
+      const part = segment.slice(start, i).trim();
+      if (part) out.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = segment.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
 export function parseFlowchart(source: string): ParsedDiagram {
   const lines = (source || '')
     .split(/\r?\n/)
     .map((l) => l.trim().replace(/;+\s*$/, '').trim())
     .filter((l) => l && !l.startsWith('%%'));
   let direction: 'TD' | 'LR' = 'TD';
+  let reverseMain = false;
   const nodeMap = new Map<string, ParsedDiagramNode>();
   const nodeClasses = new Map<string, string>();
   const classDefs = new Map<string, DiagramNodeStyle>();
@@ -222,6 +254,7 @@ export function parseFlowchart(source: string): ParsedDiagram {
     if (header) {
       const dir = header[1].toUpperCase();
       direction = dir === 'LR' || dir === 'RL' ? 'LR' : 'TD';
+      reverseMain = dir === 'BT' || dir === 'RL';
       continue;
     }
     const subgraphMatch = line.match(/^subgraph\s+(.+)$/i);
@@ -239,7 +272,13 @@ export function parseFlowchart(source: string): ParsedDiagram {
       subgraphStack.pop();
       continue;
     }
-    if (/^direction\s+(?:TD|TB|BT|LR|RL)\b/i.test(line)) {
+    const dirMatch = line.match(/^direction\s+(TD|TB|BT|LR|RL)\b/i);
+    if (dirMatch) {
+      if (subgraphStack.length === 0) {
+        const dir = dirMatch[1].toUpperCase();
+        direction = dir === 'LR' || dir === 'RL' ? 'LR' : 'TD';
+        reverseMain = dir === 'BT' || dir === 'RL';
+      }
       continue;
     }
     const classDefMatch = line.match(/^classDef\s+([A-Za-z0-9_-]+)\s+(.+)$/i);
@@ -267,13 +306,17 @@ export function parseFlowchart(source: string): ParsedDiagram {
 
     const chain = splitChainedEdges(line);
     if (chain) {
-      let prevNode = parseNodeToken(chain.firstRaw);
-      upsertNode(prevNode);
+      let prevGroup = splitAmpersands(chain.firstRaw).map(parseNodeToken);
+      prevGroup.forEach(upsertNode);
       for (const hop of chain.hops) {
-        const nextNode = parseNodeToken(hop.targetRaw);
-        upsertNode(nextNode);
-        edges.push({ from: prevNode.id, to: nextNode.id, label: hop.label, style: hop.style });
-        prevNode = nextNode;
+        const nextGroup = splitAmpersands(hop.targetRaw).map(parseNodeToken);
+        nextGroup.forEach(upsertNode);
+        for (const fromNode of prevGroup) {
+          for (const toNode of nextGroup) {
+            edges.push({ from: fromNode.id, to: toNode.id, label: hop.label, style: hop.style });
+          }
+        }
+        prevGroup = nextGroup;
       }
       continue;
     }
@@ -291,7 +334,9 @@ export function parseFlowchart(source: string): ParsedDiagram {
     return Object.keys(merged).length > 0 ? { ...node, style: merged } : node;
   });
 
-  return { direction, nodes, edges, subgraphs };
+  return reverseMain
+    ? { direction, reverse: true, nodes, edges, subgraphs }
+    : { direction, nodes, edges, subgraphs };
 }
 
 export interface SvgDiagramRendererProps {
@@ -315,7 +360,7 @@ export function SvgDiagramRenderer({
   parsed.nodes.forEach((node) => labelCounts.set(node.label, (labelCounts.get(node.label) || 0) + 1));
 
   const layout = useMemo(() => {
-    const { nodes, edges, direction, subgraphs } = parsed;
+    const { nodes, edges, direction, reverse, subgraphs } = parsed;
     if (nodes.length === 0) return null;
     const rank = new Map<string, number>();
     nodes.forEach((n) => rank.set(n.id, 0));
@@ -336,7 +381,7 @@ export function SvgDiagramRenderer({
       list.push(n);
       layers.set(r, list);
     }
-    const sortedRanks = Array.from(layers.keys()).sort((a, b) => a - b);
+    const sortedRanks = Array.from(layers.keys()).sort((a, b) => (reverse ? b - a : a - b));
     const nodeW = 184;
     const nodeH = 46;
     const gapMain = direction === 'LR' ? 236 : 96;
@@ -447,10 +492,10 @@ export function SvgDiagramRenderer({
           const b = layout.coords.get(edge.to);
           if (!a || !b) return null;
           const isLR = layout.direction === 'LR';
-          const x1 = isLR ? a.x + a.w : a.x + a.w / 2;
-          const y1 = isLR ? a.y + a.h / 2 : a.y + a.h;
-          const x2 = isLR ? b.x : b.x + b.w / 2;
-          const y2 = isLR ? b.y + b.h / 2 : b.y;
+          const x1 = isLR ? (a.x > b.x ? a.x : a.x + a.w) : a.x + a.w / 2;
+          const y1 = isLR ? a.y + a.h / 2 : (a.y > b.y ? a.y : a.y + a.h);
+          const x2 = isLR ? (a.x > b.x ? b.x + b.w : b.x) : b.x + b.w / 2;
+          const y2 = isLR ? b.y + b.h / 2 : (a.y > b.y ? b.y + b.h : b.y);
           const cx1 = isLR ? (x1 + x2) / 2 : x1;
           const cy1 = isLR ? y1 : (y1 + y2) / 2;
           const cx2 = isLR ? (x1 + x2) / 2 : x2;

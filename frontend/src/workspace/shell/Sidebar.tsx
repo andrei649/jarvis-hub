@@ -18,6 +18,7 @@ const NAV: NavItem[] = [
   { to: '/documents', label: 'nav.documents', icon: 'file', matches: ['/documents'] },
   { to: '/reports', label: 'nav.reports', icon: 'chart', matches: ['/reports', '/report-runs'] },
   { to: '/shared-reports', label: 'nav.sharedReports', icon: 'share', matches: ['/shared-reports'] },
+  { to: '/workshop-publications', label: 'nav.workshopPublications', icon: 'layers', matches: ['/workshop-publications'] },
   { to: '/approvals', label: 'nav.approvals', icon: 'approvals', matches: ['/approvals'] },
 ];
 const ADMIN: NavItem = { to: '/admin', label: 'nav.admin', icon: 'settings', matches: ['/admin'] };

@@ -81,7 +81,7 @@ describe('Kanban task drawer', () => {
       const onDiscussResult = vi.fn();
       vi.mocked(api.fetchTask).mockResolvedValue({ ...detail, task: { ...detail.task, status: 'done', latest_summary: '  ' } });
       const view = render(<TaskDrawer {...props} onDiscussResult={onDiscussResult} />);
-      await screen.findByRole('dialog', { name: 'Task details' });
+      await screen.findByRole('dialog', { name: 'Detalii sarcină' });
       expect(screen.queryByRole('button', { name: 'Discută rezultatul în Chat' })).toBeNull();
       vi.mocked(api.fetchTask).mockResolvedValue({ ...detail, task: { ...detail.task, status: 'done', latest_summary: 'Final' } });
       view.rerender(<TaskDrawer {...props} id="t_2" onDiscussResult={onDiscussResult} />);

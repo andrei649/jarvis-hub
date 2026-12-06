@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BoardCanvas, NewTaskDialog } from './board';
 import { BoardSwitcher } from './board-switcher';
 import { TaskDrawer } from './drawer';
+import { useKanban } from './i18n';
 import * as api from './api';
 import type {
   ActiveWorkersResponse,
@@ -50,6 +51,7 @@ function moveCard(board: KanbanBoard, id: string, status: string): KanbanBoard {
 }
 
 export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { board: string; taskId: string }) => void } = {}) {
+  const k = useKanban();
   const [slug, setSlugState] = useState(initialSlug);
   const [boards, setBoards] = useState<BoardsResponse | null>(null);
   const [board, setBoard] = useState<KanbanBoard | null>(null);
@@ -258,14 +260,14 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
     }
   };
   const onMove = async (id: string, status: string) => {
-    if (!boardRef.current || isLockedTarget(status)) { setError('That lane is managed by the worker workflow.'); return; }
+    if (!boardRef.current || isLockedTarget(status)) { setError(k.ui.lockedLaneError); return; }
     const operationGeneration = generation.current;
     const previous = boardRef.current; setBoard(moveCard(previous, id, status));
     try { await api.patchTask(activeSlug, id, {status}); if (sameScope(activeSlug, operationGeneration)) await loadBoard(activeSlug); }
     catch (e) { if (sameScope(activeSlug, operationGeneration)) { setBoard(previous); setError(errText(e)); } }
   };
   const onDelete = async (id: string) => {
-    if (!window.confirm('Delete this task?')) return;
+    if (!window.confirm(k.ui.confirmDeleteTask)) return;
     const operationGeneration = generation.current;
     try { await api.deleteTask(activeSlug, id); if (sameScope(activeSlug, operationGeneration)) { setOpenId(current => current === id ? null : current); await loadBoard(activeSlug); } }
     catch (e) { if (sameScope(activeSlug, operationGeneration)) setError(errText(e)); }
@@ -285,7 +287,7 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
   };
   const onBulkDelete = async () => {
     const ids = [...selected];
-    if (!ids.length || !window.confirm(`Delete ${ids.length} selected tasks?`)) return;
+    if (!ids.length || !window.confirm(k.ui.confirmDeleteSelected(ids.length))) return;
     const operationGeneration = generation.current;
     const outcomes = await Promise.allSettled(ids.map(id => api.deleteTask(activeSlug, id)));
     if (!sameScope(activeSlug, operationGeneration)) return;
@@ -303,9 +305,9 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
       if (!result.ok || result.status === 'refused') {
         setNotice(''); setError(`Dispatch refused: ${result.reason || 'the server did not accept the request'}`);
       } else if (result.status === 'busy') {
-        setError(''); setNotice('Dispatch is busy; no new request was queued.');
+        setError(''); setNotice(k.ui.dispatchBusy);
       } else if (result.status === 'queued' && Array.isArray(result.queued) && result.queued.length === 0) {
-        setError(''); setNotice('No queue items returned.');
+        setError(''); setNotice(k.ui.dispatchNoItems);
       } else if (result.status === 'queued' && Array.isArray(result.queued) && result.queued.length > 0) {
         const requests = result.queued.map(item => `card ${item.task_id} · queue ${item.queue_id} (${item.status})`).join(', ');
         setError(''); setNotice(`${result.queued.length} signed queue item${result.queued.length === 1 ? '' : 's'} returned · ${requests}. Approved or running items may have advanced earlier.`);
@@ -316,45 +318,45 @@ export function KanbanView({ onDiscussResult }: { onDiscussResult?: (ref: { boar
     catch (e) { if (sameScope(activeSlug, operationGeneration)) setError(errText(e)); }
   };
   const viewGeneration = generation.current;
-  return <section className="nerva-kanban" aria-label="Kanban">
+  return <section className="nerva-kanban" aria-label={k.title}>
     <div className="kb-header">
-      <div><span className="kb-eyebrow">NERVA · KANBAN</span><h2>Kanban</h2></div>
+      <div><span className="kb-eyebrow">NERVA · KANBAN</span><h2>{k.title}</h2></div>
       <BoardSwitcher boards={boards?.boards || []} current={activeSlug} projects={projects} onSwitch={setSlug} onRefresh={refresh} onError={setError} onNotice={setNotice} />
-      <button type="button" onClick={() => setShowOps(v => !v)}>Stats & diagnostics{boardDiagnostics?.count ? ` · ⚠ ${boardDiagnostics.count}` : ''}</button>
-      <button type="button" onClick={() => setAddStatus('triage')}>New task</button>
+      <button type="button" onClick={() => setShowOps(v => !v)}>{k.ui.statsAndDiagnostics}{boardDiagnostics?.count ? ` · ⚠ ${boardDiagnostics.count}` : ''}</button>
+      <button type="button" onClick={() => setAddStatus('triage')}>{k.newTask}</button>
     </div>
-    {error && <div className="kb-alert" role="alert">{error}<button type="button" aria-label="Dismiss error" onClick={() => setError('')}><span aria-hidden="true">×</span></button></div>}
+    {error && <div className="kb-alert" role="alert">{error}<button type="button" aria-label={k.ui.dismissError} onClick={() => setError('')}><span aria-hidden="true">×</span></button></div>}
     {notice && <div className="kb-notice" role="status">{notice}</div>}
-    <section className="kb-active-workers" aria-label="Active workers" aria-live="polite">
-      <h3>Active workers{workersState === 'ready' && activeWorkers?.workers.length ? ` (${activeWorkers.workers.length})` : ''}</h3>
-      {workersState === 'loading' ? <span className="kb-muted">Loading active workers…</span>
-        : workersState === 'error' ? <span className="kb-muted">Active workers unavailable.</span>
+    <section className="kb-active-workers" aria-label={k.ui.activeWorkers} aria-live="polite">
+      <h3>{k.ui.activeWorkers}{workersState === 'ready' && activeWorkers?.workers.length ? ` (${activeWorkers.workers.length})` : ''}</h3>
+      {workersState === 'loading' ? <span className="kb-muted">{k.ui.loadingActiveWorkers}</span>
+        : workersState === 'error' ? <span className="kb-muted">{k.ui.activeWorkersUnavailable}</span>
         : activeWorkers?.workers.length ? <ul>{activeWorkers.workers.map(w => <li key={w.run_id}>
           <strong>{w.profile || w.task_assignee || 'worker'}</strong><button type="button" onClick={() => setOpenId(w.task_id)}>{w.task_title || w.task_id}</button>
-        </li>)}</ul> : <span className="kb-muted">No active running workers</span>}
+        </li>)}</ul> : <span className="kb-muted">{k.ui.noActiveWorkers}</span>}
     </section>
-    {showOps && <div role="region" className="kb-ops-panel" aria-label="Stats and diagnostics">
+    {showOps && <div role="region" className="kb-ops-panel" aria-label={k.ui.statsAndDiagnosticsRegion}>
       <div className="kb-ops-col">
-        <h4>Board stats</h4>
+        <h4>{k.ui.boardStats}</h4>
         {stats ? <>
           <div className="kb-inline-actions">{Object.entries(stats.by_status).map(([st, count]) => <span key={st} className="kb-chip">{st}: {count}</span>)}</div>
-          <p className="kb-muted">Oldest ready wait: {stats.oldest_ready_age_seconds != null ? `${stats.oldest_ready_age_seconds}s` : 'none'}</p>
-        </> : <span className="kb-muted">No stats loaded</span>}
+          <p className="kb-muted">{k.ui.oldestReadyWait(stats.oldest_ready_age_seconds != null ? `${stats.oldest_ready_age_seconds}s` : k.ui.none)}</p>
+        </> : <span className="kb-muted">{k.ui.noStatsLoaded}</span>}
       </div>
       <div className="kb-ops-col">
         <div className="kb-inline-actions">
-          <h4>Diagnostics ({boardDiagnostics?.count ?? 0})</h4>
-          <select aria-label="Diagnostic severity" value={diagSeverity} onChange={e => void onSeverityChange(e.target.value)}>
-            <option value="">All severities</option>
-            <option value="warning">Warning+</option>
-            <option value="error">Error+</option>
-            <option value="critical">Critical</option>
+          <h4>{k.ui.diagnosticsCount(boardDiagnostics?.count ?? 0)}</h4>
+          <select aria-label={k.ui.diagnosticSeverity} value={diagSeverity} onChange={e => void onSeverityChange(e.target.value)}>
+            <option value="">{k.ui.allSeverities}</option>
+            <option value="warning">{k.ui.severityWarningPlus}</option>
+            <option value="error">{k.ui.severityErrorPlus}</option>
+            <option value="critical">{k.ui.severityCritical}</option>
           </select>
         </div>
         {boardDiagnostics?.diagnostics.length ? <ul className="kb-ops-list">{boardDiagnostics.diagnostics.map(row => <li key={row.task_id}>
           <button type="button" onClick={() => setOpenId(row.task_id)}>{row.task_title || row.task_id}</button>
           <span> · {row.diagnostics.map(d => `${d.severity}: ${d.title}`).join('; ')}</span>
-        </li>)}</ul> : <span className="kb-muted">No active diagnostics</span>}
+        </li>)}</ul> : <span className="kb-muted">{k.ui.noActiveDiagnostics}</span>}
       </div>
     </div>}
     <BoardCanvas board={board} meta={activeMeta} profiles={profiles} profilesEditable={profilesEditable} profilesError={profilesError} knownAssignees={knownAssignees} orchestration={orchestration} config={config} configError={configError} auxiliaryError={auxiliaryError} selected={selected} onSelect={setSelected} onOpen={setOpenId} onAdd={setAddStatus} onMove={onMove} onDelete={onDelete} onBulk={onBulk} onBulkDelete={onBulkDelete} onDispatch={onDispatch} archived={archived} onArchived={setArchived} onRefreshProfiles={reloadProfiles} />

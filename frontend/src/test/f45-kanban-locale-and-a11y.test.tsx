@@ -85,6 +85,7 @@ describe('F45 Kanban Romanian locale, live switching, and Nerva rebrand', () => 
     expect(Object.keys(ro).sort()).toEqual(Object.keys(en).sort());
     expect(Object.keys(ro.col).sort()).toEqual(Object.keys(en.col).sort());
     expect(Object.keys(ro.notify).sort()).toEqual(Object.keys(en.notify).sort());
+    expect(Object.keys(ro.ui).sort()).toEqual(Object.keys(en.ui).sort());
     for (const bundle of Object.values(KANBAN_LOCALES)) {
       expect(bundle.projectHintCmd).toBe('nerva project');
       expect(bundle.notify.gaveUpBody).not.toContain('Hermes');
@@ -102,6 +103,7 @@ describe('F45 Kanban Romanian locale, live switching, and Nerva rebrand', () => 
     expect(await screen.findByText('Alpha card')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Collapse Triage/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'New board' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Kanban board' })).toBeTruthy();
 
     rerender(
       <AppearanceProvider value={makeAppearance('ro')}>
@@ -111,6 +113,9 @@ describe('F45 Kanban Romanian locale, live switching, and Nerva rebrand', () => 
     expect(screen.getByRole('button', { name: /Restrânge Triaj/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Sarcină nouă în Triaj' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Panou nou' })).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'Kanban board' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Sarcină nouă' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Statistici și diagnostice' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Cere dispecerizare' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Panou Kanban' })).toBeTruthy();
   });
 });

@@ -47,7 +47,7 @@ export function BoardSwitcher({ boards, current, projects, onSwitch, onRefresh, 
     try {
       const res = await api.switchBoard(current);
       await onRefresh();
-      onNotice?.(`Active server board set to ${res.current || current}.`);
+      onNotice?.(k.ui.activeServerBoardSet(res.current || current));
     } catch (err) {
       onError(errText(err));
     }
@@ -100,56 +100,56 @@ export function BoardSwitcher({ boards, current, projects, onSwitch, onRefresh, 
       }
     }
   };
-  const dialogTitle = dialog === 'new' ? 'New board'
-    : dialog === 'settings' ? 'Board settings'
-    : dialog === 'rename' ? 'Rename board'
-    : dialog === 'archive' ? 'Archive board'
-    : dialog === 'export' ? 'Export board'
-    : 'Import board';
+  const dialogTitle = dialog === 'new' ? k.newBoard
+    : dialog === 'settings' ? k.ui.boardSettings
+    : dialog === 'rename' ? k.renameBoardTitle
+    : dialog === 'archive' ? k.ui.archiveBoard
+    : dialog === 'export' ? k.ui.exportBoard
+    : k.ui.importBoard;
   const submitLabel = dialog === 'new' ? k.createBoard
-    : dialog === 'settings' ? 'Save board'
-    : dialog === 'rename' ? 'Save name'
-    : dialog === 'archive' ? 'Archive board'
-    : dialog === 'export' ? 'Export archive'
-    : 'Import archive';
+    : dialog === 'settings' ? k.ui.saveBoard
+    : dialog === 'rename' ? k.ui.saveName
+    : dialog === 'archive' ? k.ui.archiveBoard
+    : dialog === 'export' ? k.ui.exportArchive
+    : k.ui.importArchive;
   return <div className="kb-switcher">
-    <label>Board <select aria-label="Board" value={current} onChange={e => selectAndPersistBoard(e.target.value)}>
+    <label>{k.board} <select aria-label={k.board} value={current} onChange={e => selectAndPersistBoard(e.target.value)}>
       {boards.map(b => <option key={b.slug} value={b.slug}>{b.name || b.slug}{typeof b.total === 'number' ? ` · ${b.total}` : ''}</option>)}
     </select></label>
     <button type="button" onClick={() => setDialog('new')}>{k.newBoard}</button>
-    <button type="button" disabled={!currentBoard} onClick={() => setDialog('settings')}>Board settings</button>
-    <div className="kb-actions"><button type="button" aria-label="More board actions" onClick={() => setShowActions(v => !v)}><span aria-hidden="true">⋯</span></button>
+    <button type="button" disabled={!currentBoard} onClick={() => setDialog('settings')}>{k.ui.boardSettings}</button>
+    <div className="kb-actions"><button type="button" aria-label={k.ui.moreBoardActions} onClick={() => setShowActions(v => !v)}><span aria-hidden="true">⋯</span></button>
       {showActions && <div className="kb-actions-menu">
-        <button type="button" onClick={() => void pinServerBoard()}>Set active board</button>
-        <button type="button" onClick={() => { setDialog('rename'); setShowActions(false); }}>Rename board</button>
-        <button type="button" onClick={() => { setDialog('archive'); setShowActions(false); }} disabled={current === 'default'}>Archive board</button>
-        <button type="button" onClick={() => { setDialog('export'); setShowActions(false); }}>Export board</button>
-        <button type="button" onClick={() => { setDialog('import'); setShowActions(false); }}>Import board</button>
+        <button type="button" onClick={() => void pinServerBoard()}>{k.ui.setActiveBoard}</button>
+        <button type="button" onClick={() => { setDialog('rename'); setShowActions(false); }}>{k.renameBoardTitle}</button>
+        <button type="button" onClick={() => { setDialog('archive'); setShowActions(false); }} disabled={current === 'default'}>{k.ui.archiveBoard}</button>
+        <button type="button" onClick={() => { setDialog('export'); setShowActions(false); }}>{k.ui.exportBoard}</button>
+        <button type="button" onClick={() => { setDialog('import'); setShowActions(false); }}>{k.ui.importBoard}</button>
       </div>}
     </div>
     {dialog && <div className="kb-overlay" onMouseDown={e => { if (e.target === e.currentTarget) setDialog(null); }}><div role="dialog" aria-modal="true" aria-label={dialogTitle} className="kb-dialog">
-      <header><h3>{dialog === 'new' ? k.newBoard : dialogTitle}</h3><button type="button" aria-label="Close" onClick={() => setDialog(null)}><span aria-hidden="true">×</span></button></header>
+      <header><h3>{dialog === 'new' ? k.newBoard : dialogTitle}</h3><button type="button" aria-label={k.close} onClick={() => setDialog(null)}><span aria-hidden="true">×</span></button></header>
       <form onSubmit={submit}>
-        {dialog === 'archive' ? <p>Archive {currentBoard?.name || current}? This board can be recovered from archived board data.</p>
+        {dialog === 'archive' ? <p>{k.ui.archiveConfirm(currentBoard?.name || current)}</p>
           : dialog === 'export' ? <>
-            <label>Export output path<input value={exportOutput} onChange={e => setExportOutput(e.target.value)} placeholder="Default scoped archive path" /></label>
-            <label><input type="checkbox" checked={exportAttachments} onChange={e => setExportAttachments(e.target.checked)} />Include attachments</label>
-            <label><input type="checkbox" checked={exportLogs} onChange={e => setExportLogs(e.target.checked)} />Include worker logs</label>
+            <label>{k.ui.exportOutputPath}<input value={exportOutput} onChange={e => setExportOutput(e.target.value)} placeholder={k.ui.exportOutputPlaceholder} /></label>
+            <label><input type="checkbox" checked={exportAttachments} onChange={e => setExportAttachments(e.target.checked)} />{k.ui.includeAttachments}</label>
+            <label><input type="checkbox" checked={exportLogs} onChange={e => setExportLogs(e.target.checked)} />{k.ui.includeWorkerLogs}</label>
           </>
           : dialog === 'import' ? <>
-            <label>Archive path<input autoFocus required value={importArchive} onChange={e => setImportArchive(e.target.value)} placeholder="/path/to/board-export.tar.gz" /></label>
-            <label>Slug override<input value={importSlug} onChange={e => setImportSlug(e.target.value)} placeholder="Optional board slug" /></label>
-            <label><input type="checkbox" checked={importSwitch} onChange={e => setImportSwitch(e.target.checked)} />Switch after import</label>
+            <label>{k.ui.archivePath}<input autoFocus required value={importArchive} onChange={e => setImportArchive(e.target.value)} placeholder="/path/to/board-export.tar.gz" /></label>
+            <label>{k.ui.slugOverride}<input value={importSlug} onChange={e => setImportSlug(e.target.value)} placeholder={k.ui.slugOverridePlaceholder} /></label>
+            <label><input type="checkbox" checked={importSwitch} onChange={e => setImportSwitch(e.target.checked)} />{k.ui.switchAfterImport}</label>
           </>
           : <>
-            {dialog !== 'settings' && <label>Name<input autoFocus value={name} onChange={e => setName(e.target.value)} required /></label>}
+            {dialog !== 'settings' && <label>{k.name}<input autoFocus value={name} onChange={e => setName(e.target.value)} required /></label>}
             {dialog === 'new' && <span className="kb-muted">Slug: {newSlug || '—'}</span>}
-            {dialog === 'settings' && <><label>Description<textarea value={description} onChange={e => setDescription(e.target.value)} /></label>
-              <label>Default workdir<input value={workdir} onChange={e => setWorkdir(e.target.value)} placeholder="Inherit project primary path" /></label></>}
-            {(dialog === 'new' || dialog === 'settings') && <label>Project<select value={project} onChange={e => setProject(e.target.value)}>
-              <option value="">No project</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            {dialog === 'settings' && <><label>{k.description}<textarea value={description} onChange={e => setDescription(e.target.value)} /></label>
+              <label>{k.ui.defaultWorkdir}<input value={workdir} onChange={e => setWorkdir(e.target.value)} placeholder={k.ui.inheritProjectPath} /></label></>}
+            {(dialog === 'new' || dialog === 'settings') && <label>{k.project}<select value={project} onChange={e => setProject(e.target.value)}>
+              <option value="">{k.ui.noProjectShort}</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select></label>}
-            {dialog === 'settings' && <p className="kb-muted">The project and workdir become this board’s default workspace only after the server accepts the update.</p>}
+            {dialog === 'settings' && <p className="kb-muted">{k.ui.boardSettingsNote}</p>}
           </>}
         {error && <div role="alert" className="kb-alert">{error}</div>}
         <footer><button type="button" onClick={() => setDialog(null)}>{k.cancel}</button><button type="submit" disabled={busy || (dialog === 'new' && !newSlug) || (dialog === 'rename' && !name.trim()) || (dialog === 'import' && !importArchive.trim())}>

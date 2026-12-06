@@ -217,6 +217,125 @@ type KanbanMessages = {
     openKanban: string
     artifacts: (n: number) => string
   }
+  ui: {
+    lockedLaneError: string
+    confirmDeleteTask: string
+    confirmDeleteSelected: (n: number) => string
+    statsAndDiagnostics: string
+    statsAndDiagnosticsRegion: string
+    dismissError: string
+    activeWorkers: string
+    loadingActiveWorkers: string
+    activeWorkersUnavailable: string
+    noActiveWorkers: string
+    boardStats: string
+    oldestReadyWait: (val: string) => string
+    none: string
+    noStatsLoaded: string
+    diagnosticsCount: (n: number) => string
+    diagnosticSeverity: string
+    allSeverities: string
+    severityWarningPlus: string
+    severityErrorPlus: string
+    severityCritical: string
+    noActiveDiagnostics: string
+    dispatchBusy: string
+    dispatchNoItems: string
+    boardSettings: string
+    archiveBoard: string
+    exportBoard: string
+    importBoard: string
+    saveBoard: string
+    saveName: string
+    exportArchive: string
+    importArchive: string
+    moreBoardActions: string
+    setActiveBoard: string
+    activeServerBoardSet: (slug: string) => string
+    archiveConfirm: (name: string) => string
+    exportOutputPath: string
+    exportOutputPlaceholder: string
+    includeAttachments: string
+    includeWorkerLogs: string
+    archivePath: string
+    slugOverride: string
+    slugOverridePlaceholder: string
+    switchAfterImport: string
+    defaultWorkdir: string
+    inheritProjectPath: string
+    noProjectShort: string
+    boardSettingsNote: string
+    tasksCount: (n: number) => string
+    searchTasks: string
+    orchestration: string
+    requestDispatch: string
+    loadingBoard: string
+    kanbanBoardRegion: string
+    selectedTasksToolbar: string
+    moveSelected: string
+    assignSelected: string
+    deleteSelected: string
+    boardWorkspace: (dir: string) => string
+    defaultAssigneeFooter: (who: string) => string
+    autoDecomposeShort: string
+    registeredProfiles: string
+    registeredProfilesReadonly: string
+    unavailable: string
+    titleLabel: string
+    workspaceOverrideShort: string
+    unassignedCap: string
+    parkUnassigned: string
+    skillsShort: string
+    parentShort: string
+    modelOverrides: string
+    modelOverrideLabel: string
+    providerOverrideLabel: string
+    optionalProvider: string
+    reasoningEffort: string
+    inheritCap: string
+    goalModeUnavailable: string
+    taskDetails: string
+    closeTask: string
+    loadingTask: string
+    readyUnassignedBanner: string
+    decisionNeededBanner: string
+    saveDescription: string
+    noDescriptionShort: string
+    discussInChat: string
+    childResults: string
+    activitySection: string
+    workerHistoryTab: string
+    activityTab: string
+    commentsTab: string
+    postComment: string
+    replyAndResume: string
+    whyTaskWaits: string
+    refreshTask: string
+    reviewCurrentWait: string
+    noRunsRecorded: string
+    statusLabel: string
+    assignProfile: string
+    taskPriority: string
+    copyPath: string
+    inheritProfile: string
+    loadModelOptions: string
+    addLink: string
+    notifications: string
+    channelLabel: string
+    subscribeChannel: string
+    unsubscribeChannel: string
+    taskMetadata: string
+    workerControls: string
+    reasonOptional: string
+    recoverInterruptedRun: string
+    reassign: string
+    specify: string
+    decompose: string
+    taskLog: string
+    noDurableLog: string
+    attachmentsHeading: string
+    actionsHeading: string
+  }
 }
 
 export const en: KanbanMessages = {
@@ -431,6 +550,125 @@ export const en: KanbanMessages = {
     timedOutTitle: 'Task took too long — Nerva will retry it automatically',
     openKanban: 'Open Kanban',
     artifacts: (n: number) => `${n} artifacts`
+  },
+  ui: {
+    lockedLaneError: 'That lane is managed by the worker workflow.',
+    confirmDeleteTask: 'Delete this task?',
+    confirmDeleteSelected: n => `Delete ${n} selected tasks?`,
+    statsAndDiagnostics: 'Stats & diagnostics',
+    statsAndDiagnosticsRegion: 'Stats and diagnostics',
+    dismissError: 'Dismiss error',
+    activeWorkers: 'Active workers',
+    loadingActiveWorkers: 'Loading active workers…',
+    activeWorkersUnavailable: 'Active workers unavailable.',
+    noActiveWorkers: 'No active running workers',
+    boardStats: 'Board stats',
+    oldestReadyWait: val => `Oldest ready wait: ${val}`,
+    none: 'none',
+    noStatsLoaded: 'No stats loaded',
+    diagnosticsCount: n => `Diagnostics (${n})`,
+    diagnosticSeverity: 'Diagnostic severity',
+    allSeverities: 'All severities',
+    severityWarningPlus: 'Warning+',
+    severityErrorPlus: 'Error+',
+    severityCritical: 'Critical',
+    noActiveDiagnostics: 'No active diagnostics',
+    dispatchBusy: 'Dispatch is busy; no new request was queued.',
+    dispatchNoItems: 'No queue items returned.',
+    boardSettings: 'Board settings',
+    archiveBoard: 'Archive board',
+    exportBoard: 'Export board',
+    importBoard: 'Import board',
+    saveBoard: 'Save board',
+    saveName: 'Save name',
+    exportArchive: 'Export archive',
+    importArchive: 'Import archive',
+    moreBoardActions: 'More board actions',
+    setActiveBoard: 'Set active board',
+    activeServerBoardSet: slug => `Active server board set to ${slug}.`,
+    archiveConfirm: name => `Archive ${name}? This board can be recovered from archived board data.`,
+    exportOutputPath: 'Export output path',
+    exportOutputPlaceholder: 'Default scoped archive path',
+    includeAttachments: 'Include attachments',
+    includeWorkerLogs: 'Include worker logs',
+    archivePath: 'Archive path',
+    slugOverride: 'Slug override',
+    slugOverridePlaceholder: 'Optional board slug',
+    switchAfterImport: 'Switch after import',
+    defaultWorkdir: 'Default workdir',
+    inheritProjectPath: 'Inherit project primary path',
+    noProjectShort: 'No project',
+    boardSettingsNote: 'The project and workdir become this board’s default workspace only after the server accepts the update.',
+    tasksCount: n => `${n} tasks`,
+    searchTasks: 'Search tasks',
+    orchestration: 'Orchestration',
+    requestDispatch: 'Request dispatch',
+    loadingBoard: 'Loading Kanban board…',
+    kanbanBoardRegion: 'Kanban board',
+    selectedTasksToolbar: 'Selected tasks',
+    moveSelected: 'Move selected',
+    assignSelected: 'Assign selected',
+    deleteSelected: 'Delete selected',
+    boardWorkspace: dir => `Board workspace: ${dir}`,
+    defaultAssigneeFooter: who => `Default assignee: ${who}`,
+    autoDecomposeShort: 'Auto decompose',
+    registeredProfiles: 'Registered profiles',
+    registeredProfilesReadonly: 'Registered profiles are read-only here. You can assign them to tasks.',
+    unavailable: 'Unavailable',
+    titleLabel: 'Title',
+    workspaceOverrideShort: 'Workspace override',
+    unassignedCap: 'Unassigned',
+    parkUnassigned: 'Park unassigned',
+    skillsShort: 'Skills',
+    parentShort: 'Parent',
+    modelOverrides: 'Model overrides',
+    modelOverrideLabel: 'Model override',
+    providerOverrideLabel: 'Provider override',
+    optionalProvider: 'Optional provider',
+    reasoningEffort: 'Reasoning effort',
+    inheritCap: 'Inherit',
+    goalModeUnavailable: 'Goal mode — adapter unavailable',
+    taskDetails: 'Task details',
+    closeTask: 'Close task',
+    loadingTask: 'Loading task…',
+    readyUnassignedBanner: 'Ready task is unassigned; it will wait for an available assignee.',
+    decisionNeededBanner: 'Decision needed · Unattended execution paused for owner input.',
+    saveDescription: 'Save description',
+    noDescriptionShort: 'No description',
+    discussInChat: 'Discuss result in Chat',
+    childResults: 'Child results',
+    activitySection: 'Activity',
+    workerHistoryTab: 'Worker history',
+    activityTab: 'Activity',
+    commentsTab: 'Comments',
+    postComment: 'Post comment',
+    replyAndResume: 'Reply and resume',
+    whyTaskWaits: 'Why this task waits:',
+    refreshTask: 'Refresh task',
+    reviewCurrentWait: 'Review current wait',
+    noRunsRecorded: 'No runs recorded',
+    statusLabel: 'Status',
+    assignProfile: 'Assign profile',
+    taskPriority: 'Task priority',
+    copyPath: 'Copy path',
+    inheritProfile: 'Inherit profile',
+    loadModelOptions: 'Load model options',
+    addLink: 'Add link',
+    notifications: 'Notifications',
+    channelLabel: 'Channel',
+    subscribeChannel: 'Subscribe channel',
+    unsubscribeChannel: 'Unsubscribe channel',
+    taskMetadata: 'Task metadata',
+    workerControls: 'Worker controls',
+    reasonOptional: 'Reason (optional)',
+    recoverInterruptedRun: 'Check and recover interrupted run',
+    reassign: 'Reassign',
+    specify: 'Specify',
+    decompose: 'Decompose',
+    taskLog: 'Task log',
+    noDurableLog: 'No durable log entries yet.',
+    attachmentsHeading: 'Attachments',
+    actionsHeading: 'Actions'
   }
 }
 
@@ -646,6 +884,125 @@ export const ro: KanbanMessages = {
     timedOutTitle: 'Sarcina a durat prea mult — Nerva va reîncerca automat',
     openKanban: 'Deschide Kanban',
     artifacts: (n: number) => `${n} artefacte`
+  },
+  ui: {
+    lockedLaneError: 'Acea bandă este gestionată de fluxul workerului.',
+    confirmDeleteTask: 'Ștergi această sarcină?',
+    confirmDeleteSelected: n => `Ștergi ${n} sarcini selectate?`,
+    statsAndDiagnostics: 'Statistici și diagnostice',
+    statsAndDiagnosticsRegion: 'Statistici și diagnostice',
+    dismissError: 'Închide eroarea',
+    activeWorkers: 'Workeri activi',
+    loadingActiveWorkers: 'Se încarcă workerii activi…',
+    activeWorkersUnavailable: 'Workeri activi indisponibili.',
+    noActiveWorkers: 'Niciun worker activ în execuție',
+    boardStats: 'Statistici panou',
+    oldestReadyWait: val => `Cea mai veche așteptare în Pregătite: ${val}`,
+    none: 'niciuna',
+    noStatsLoaded: 'Nicio statistică încărcată',
+    diagnosticsCount: n => `Diagnostice (${n})`,
+    diagnosticSeverity: 'Severitate diagnostic',
+    allSeverities: 'Toate severitățile',
+    severityWarningPlus: 'Avertisment+',
+    severityErrorPlus: 'Eroare+',
+    severityCritical: 'Critică',
+    noActiveDiagnostics: 'Niciun diagnostic activ',
+    dispatchBusy: 'Dispecerul este ocupat; nu a fost pusă în coadă nicio cerere nouă.',
+    dispatchNoItems: 'Niciun element în coadă returnat.',
+    boardSettings: 'Setări panou',
+    archiveBoard: 'Arhivează panoul',
+    exportBoard: 'Exportă panoul',
+    importBoard: 'Importă panoul',
+    saveBoard: 'Salvează panoul',
+    saveName: 'Salvează numele',
+    exportArchive: 'Exportă arhiva',
+    importArchive: 'Importă arhiva',
+    moreBoardActions: 'Mai multe acțiuni pentru panou',
+    setActiveBoard: 'Setează panoul activ',
+    activeServerBoardSet: slug => `Panoul activ pe server a fost setat la ${slug}.`,
+    archiveConfirm: name => `Arhivezi ${name}? Acest panou poate fi recuperat din datele panourilor arhivate.`,
+    exportOutputPath: 'Cale fișier export',
+    exportOutputPlaceholder: 'Cale implicită a arhivei în spațiul izolat',
+    includeAttachments: 'Include atașamentele',
+    includeWorkerLogs: 'Include jurnalele workerilor',
+    archivePath: 'Cale arhivă',
+    slugOverride: 'Suprascriere slug',
+    slugOverridePlaceholder: 'Slug opțional pentru panou',
+    switchAfterImport: 'Comută după import',
+    defaultWorkdir: 'Director implicit de lucru',
+    inheritProjectPath: 'Moștenește calea principală a proiectului',
+    noProjectShort: 'Fără proiect',
+    boardSettingsNote: 'Proiectul și directorul de lucru devin spațiul implicit al acestui panou doar după ce serverul acceptă actualizarea.',
+    tasksCount: n => `${n} sarcini`,
+    searchTasks: 'Caută sarcini',
+    orchestration: 'Orchestrare',
+    requestDispatch: 'Cere dispecerizare',
+    loadingBoard: 'Se încarcă panoul Kanban…',
+    kanbanBoardRegion: 'Panou Kanban',
+    selectedTasksToolbar: 'Sarcini selectate',
+    moveSelected: 'Mută selecția',
+    assignSelected: 'Alocă selecția',
+    deleteSelected: 'Șterge selecția',
+    boardWorkspace: dir => `Spațiu de lucru panou: ${dir}`,
+    defaultAssigneeFooter: who => `Responsabil implicit: ${who}`,
+    autoDecomposeShort: 'Descompunere automată',
+    registeredProfiles: 'Profiluri înregistrate',
+    registeredProfilesReadonly: 'Profilurile înregistrate sunt doar în citire aici. Le poți aloca sarcinilor.',
+    unavailable: 'Indisponibil',
+    titleLabel: 'Titlu',
+    workspaceOverrideShort: 'Suprascriere spațiu de lucru',
+    unassignedCap: 'Nealocat',
+    parkUnassigned: 'Parchează nealocată',
+    skillsShort: 'Abilități',
+    parentShort: 'Părinte',
+    modelOverrides: 'Suprascrieri model',
+    modelOverrideLabel: 'Suprascriere model',
+    providerOverrideLabel: 'Suprascriere furnizor',
+    optionalProvider: 'Furnizor opțional',
+    reasoningEffort: 'Efort de raționament',
+    inheritCap: 'Moștenește',
+    goalModeUnavailable: 'Mod obiectiv — adaptor indisponibil',
+    taskDetails: 'Detalii sarcină',
+    closeTask: 'Închide sarcina',
+    loadingTask: 'Se încarcă sarcina…',
+    readyUnassignedBanner: 'Sarcina Pregătită este nealocată; va aștepta un responsabil disponibil.',
+    decisionNeededBanner: 'Decizie necesară · Execuția autonomă este oprită pentru răspunsul proprietarului.',
+    saveDescription: 'Salvează descrierea',
+    noDescriptionShort: 'Nicio descriere',
+    discussInChat: 'Discută rezultatul în Chat',
+    childResults: 'Rezultate sub-sarcini',
+    activitySection: 'Activitate',
+    workerHistoryTab: 'Istoric worker',
+    activityTab: 'Activitate',
+    commentsTab: 'Comentarii',
+    postComment: 'Publică comentariul',
+    replyAndResume: 'Răspunde și reia',
+    whyTaskWaits: 'De ce așteaptă această sarcină:',
+    refreshTask: 'Reîmprospătează sarcina',
+    reviewCurrentWait: 'Verifică așteptarea curentă',
+    noRunsRecorded: 'Nicio rulare înregistrată',
+    statusLabel: 'Stare',
+    assignProfile: 'Alocă profil',
+    taskPriority: 'Prioritate sarcină',
+    copyPath: 'Copiază calea',
+    inheritProfile: 'Moștenește profilul',
+    loadModelOptions: 'Încarcă opțiunile de model',
+    addLink: 'Adaugă legătură',
+    notifications: 'Notificări',
+    channelLabel: 'Canal',
+    subscribeChannel: 'Abonează canalul',
+    unsubscribeChannel: 'Dezabonează canalul',
+    taskMetadata: 'Metadate sarcină',
+    workerControls: 'Controale worker',
+    reasonOptional: 'Motiv (opțional)',
+    recoverInterruptedRun: 'Verifică și recuperează rularea întreruptă',
+    reassign: 'Realocă',
+    specify: 'Specifică',
+    decompose: 'Descompune',
+    taskLog: 'Jurnal sarcină',
+    noDurableLog: 'Nicio înregistrare durabilă în jurnal încă.',
+    attachmentsHeading: 'Atașamente',
+    actionsHeading: 'Acțiuni'
   }
 }
 
@@ -860,6 +1217,125 @@ const ja: KanbanMessages = {
     timedOutTitle: 'タスクに時間がかかりすぎました — Nerva が自動で再試行します',
     openKanban: 'かんばんを開く',
     artifacts: (n: number) => `成果物 ${n} 件`
+  },
+  ui: {
+    lockedLaneError: 'そのレーンはワーカーのワークフローで管理されています。',
+    confirmDeleteTask: 'このタスクを削除しますか？',
+    confirmDeleteSelected: n => `選択した ${n} 件のタスクを削除しますか？`,
+    statsAndDiagnostics: '統計と診断',
+    statsAndDiagnosticsRegion: '統計と診断',
+    dismissError: 'エラーを閉じる',
+    activeWorkers: '稼働中のワーカー',
+    loadingActiveWorkers: '稼働中のワーカーを読み込み中…',
+    activeWorkersUnavailable: '稼働中のワーカーを取得できません。',
+    noActiveWorkers: '実行中のワーカーはありません',
+    boardStats: 'ボード統計',
+    oldestReadyWait: val => `最長 Ready 待機: ${val}`,
+    none: 'なし',
+    noStatsLoaded: '統計は未読み込みです',
+    diagnosticsCount: n => `診断 (${n})`,
+    diagnosticSeverity: '診断の重大度',
+    allSeverities: 'すべての重大度',
+    severityWarningPlus: '警告以上',
+    severityErrorPlus: 'エラー以上',
+    severityCritical: '重大',
+    noActiveDiagnostics: 'アクティブな診断はありません',
+    dispatchBusy: 'ディスパッチャは処理中のため、新しい要求は追加されませんでした。',
+    dispatchNoItems: 'キュー項目はありません。',
+    boardSettings: 'ボード設定',
+    archiveBoard: 'ボードをアーカイブ',
+    exportBoard: 'ボードをエクスポート',
+    importBoard: 'ボードをインポート',
+    saveBoard: 'ボードを保存',
+    saveName: '名前を保存',
+    exportArchive: 'アーカイブを出力',
+    importArchive: 'アーカイブを取込',
+    moreBoardActions: 'その他のボード操作',
+    setActiveBoard: 'アクティブなボードに設定',
+    activeServerBoardSet: slug => `サーバーのアクティブボードを ${slug} に設定しました。`,
+    archiveConfirm: name => `${name} をアーカイブしますか？アーカイブ済みデータから復元できます。`,
+    exportOutputPath: 'エクスポート出力パス',
+    exportOutputPlaceholder: '既定のスコープ内アーカイブパス',
+    includeAttachments: '添付ファイルを含める',
+    includeWorkerLogs: 'ワーカーログを含める',
+    archivePath: 'アーカイブパス',
+    slugOverride: 'スラッグ上書き',
+    slugOverridePlaceholder: '任意のボードスラッグ',
+    switchAfterImport: 'インポート後に切り替え',
+    defaultWorkdir: '既定の作業ディレクトリ',
+    inheritProjectPath: 'プロジェクトのプライマリパスを継承',
+    noProjectShort: 'プロジェクトなし',
+    boardSettingsNote: 'プロジェクトと作業ディレクトリは、サーバーが更新を受理した後にこのボードの既定ワークスペースになります。',
+    tasksCount: n => `${n} 件のタスク`,
+    searchTasks: 'タスクを検索',
+    orchestration: 'オーケストレーション',
+    requestDispatch: 'ディスパッチ要求',
+    loadingBoard: 'かんばんボードを読み込み中…',
+    kanbanBoardRegion: 'かんばんボード',
+    selectedTasksToolbar: '選択中のタスク',
+    moveSelected: '選択項目を移動',
+    assignSelected: '選択項目を割り当て',
+    deleteSelected: '選択項目を削除',
+    boardWorkspace: dir => `ボードワークスペース: ${dir}`,
+    defaultAssigneeFooter: who => `既定の担当: ${who}`,
+    autoDecomposeShort: '自動分解',
+    registeredProfiles: '登録済みプロフィール',
+    registeredProfilesReadonly: '登録済みプロフィールはここでは読み取り専用です。タスクへの割り当ては可能です。',
+    unavailable: '利用不可',
+    titleLabel: 'タイトル',
+    workspaceOverrideShort: 'ワークスペース上書き',
+    unassignedCap: '未割り当て',
+    parkUnassigned: '未割り当てで保留',
+    skillsShort: 'スキル',
+    parentShort: '親タスク',
+    modelOverrides: 'モデル上書き',
+    modelOverrideLabel: 'モデル上書き',
+    providerOverrideLabel: 'プロバイダ上書き',
+    optionalProvider: '任意のプロバイダ',
+    reasoningEffort: '推論強度',
+    inheritCap: '継承',
+    goalModeUnavailable: 'ゴールモード — アダプタ未接続',
+    taskDetails: 'タスク詳細',
+    closeTask: 'タスクを閉じる',
+    loadingTask: 'タスクを読み込み中…',
+    readyUnassignedBanner: 'Ready タスクが未割り当てです。利用可能な担当者を待機します。',
+    decisionNeededBanner: '判断が必要 · オーナーの入力待ちのため自動実行を一時停止しています。',
+    saveDescription: '説明を保存',
+    noDescriptionShort: '説明なし',
+    discussInChat: '結果をチャットで相談',
+    childResults: '子タスクの結果',
+    activitySection: 'アクティビティ',
+    workerHistoryTab: 'ワーカー履歴',
+    activityTab: 'アクティビティ',
+    commentsTab: 'コメント',
+    postComment: 'コメントを投稿',
+    replyAndResume: '返信して再開',
+    whyTaskWaits: '待機理由:',
+    refreshTask: 'タスクを更新',
+    reviewCurrentWait: '現在の待機を確認',
+    noRunsRecorded: '実行記録はありません',
+    statusLabel: 'ステータス',
+    assignProfile: 'プロフィールを割り当て',
+    taskPriority: 'タスク優先度',
+    copyPath: 'パスをコピー',
+    inheritProfile: 'プロフィールを継承',
+    loadModelOptions: 'モデル候補を読み込む',
+    addLink: 'リンクを追加',
+    notifications: '通知',
+    channelLabel: 'チャネル',
+    subscribeChannel: 'チャネルを購読',
+    unsubscribeChannel: 'チャネル購読を解除',
+    taskMetadata: 'タスクメタデータ',
+    workerControls: 'ワーカー操作',
+    reasonOptional: '理由（任意）',
+    recoverInterruptedRun: '中断された実行を確認して回復',
+    reassign: '再割り当て',
+    specify: '仕様化',
+    decompose: '分解',
+    taskLog: 'タスクログ',
+    noDurableLog: '永続ログはまだありません。',
+    attachmentsHeading: '添付ファイル',
+    actionsHeading: '操作'
   }
 }
 
@@ -1071,6 +1547,125 @@ const zh: KanbanMessages = {
     timedOutTitle: '任务耗时过长 — Nerva 将自动重试',
     openKanban: '打开看板',
     artifacts: (n: number) => `${n} 个产物`
+  },
+  ui: {
+    lockedLaneError: '该通道由工作单元流程自动管理。',
+    confirmDeleteTask: '确定删除此任务？',
+    confirmDeleteSelected: n => `确定删除已选的 ${n} 个任务？`,
+    statsAndDiagnostics: '统计与诊断',
+    statsAndDiagnosticsRegion: '统计与诊断',
+    dismissError: '关闭错误',
+    activeWorkers: '活动工作单元',
+    loadingActiveWorkers: '正在加载活动工作单元…',
+    activeWorkersUnavailable: '活动工作单元不可用。',
+    noActiveWorkers: '当前无运行中的工作单元',
+    boardStats: '面板统计',
+    oldestReadyWait: val => `最早就绪等待: ${val}`,
+    none: '无',
+    noStatsLoaded: '未加载统计信息',
+    diagnosticsCount: n => `诊断 (${n})`,
+    diagnosticSeverity: '诊断严重级别',
+    allSeverities: '全部级别',
+    severityWarningPlus: '警告及以上',
+    severityErrorPlus: '错误及以上',
+    severityCritical: '严重',
+    noActiveDiagnostics: '当前无活动诊断',
+    dispatchBusy: '调度器正忙；未加入新请求。',
+    dispatchNoItems: '未返回队列项。',
+    boardSettings: '面板设置',
+    archiveBoard: '归档面板',
+    exportBoard: '导出面板',
+    importBoard: '导入面板',
+    saveBoard: '保存面板',
+    saveName: '保存名称',
+    exportArchive: '导出归档包',
+    importArchive: '导入归档包',
+    moreBoardActions: '更多面板操作',
+    setActiveBoard: '设为当前活动面板',
+    activeServerBoardSet: slug => `服务器活动面板已设为 ${slug}。`,
+    archiveConfirm: name => `归档 ${name}？可从已归档面板数据中恢复。`,
+    exportOutputPath: '导出输出路径',
+    exportOutputPlaceholder: '默认受限归档路径',
+    includeAttachments: '包含附件',
+    includeWorkerLogs: '包含工作单元日志',
+    archivePath: '归档包路径',
+    slugOverride: '覆盖标识 (slug)',
+    slugOverridePlaceholder: '可选面板标识',
+    switchAfterImport: '导入后切换',
+    defaultWorkdir: '默认工作目录',
+    inheritProjectPath: '继承项目主路径',
+    noProjectShort: '无项目',
+    boardSettingsNote: '仅在服务器接受更新后，项目和工作目录才会成为此面板的默认工作区。',
+    tasksCount: n => `${n} 个任务`,
+    searchTasks: '搜索任务',
+    orchestration: '编排',
+    requestDispatch: '请求调度',
+    loadingBoard: '正在加载看板面板…',
+    kanbanBoardRegion: '看板面板',
+    selectedTasksToolbar: '已选任务',
+    moveSelected: '移动所选',
+    assignSelected: '分配所选',
+    deleteSelected: '删除所选',
+    boardWorkspace: dir => `面板工作区: ${dir}`,
+    defaultAssigneeFooter: who => `默认负责人: ${who}`,
+    autoDecomposeShort: '自动分解',
+    registeredProfiles: '已注册配置档',
+    registeredProfilesReadonly: '已注册配置档在此为只读，但可分配给任务。',
+    unavailable: '不可用',
+    titleLabel: '标题',
+    workspaceOverrideShort: '工作区覆盖',
+    unassignedCap: '未分配',
+    parkUnassigned: '搁置未分配',
+    skillsShort: '技能',
+    parentShort: '父任务',
+    modelOverrides: '模型覆盖',
+    modelOverrideLabel: '模型覆盖',
+    providerOverrideLabel: '提供商覆盖',
+    optionalProvider: '可选提供商',
+    reasoningEffort: '推理强度',
+    inheritCap: '继承',
+    goalModeUnavailable: '目标模式 — 适配器不可用',
+    taskDetails: '任务详情',
+    closeTask: '关闭任务',
+    loadingTask: '正在加载任务…',
+    readyUnassignedBanner: '就绪任务尚未分配；将等待可用负责人。',
+    decisionNeededBanner: '需要决定 · 自动执行已暂停，等待所有者输入。',
+    saveDescription: '保存描述',
+    noDescriptionShort: '无描述',
+    discussInChat: '在聊天中讨论结果',
+    childResults: '子任务结果',
+    activitySection: '活动',
+    workerHistoryTab: '工作单元历史',
+    activityTab: '活动',
+    commentsTab: '评论',
+    postComment: '发表评论',
+    replyAndResume: '回复并恢复',
+    whyTaskWaits: '等待原因:',
+    refreshTask: '刷新任务',
+    reviewCurrentWait: '确认当前等待',
+    noRunsRecorded: '暂无运行记录',
+    statusLabel: '状态',
+    assignProfile: '分配配置档',
+    taskPriority: '任务优先级',
+    copyPath: '复制路径',
+    inheritProfile: '继承配置档',
+    loadModelOptions: '加载模型选项',
+    addLink: '添加关联',
+    notifications: '通知',
+    channelLabel: '渠道',
+    subscribeChannel: '订阅渠道',
+    unsubscribeChannel: '取消订阅渠道',
+    taskMetadata: '任务元数据',
+    workerControls: '工作单元控制',
+    reasonOptional: '原因（可选）',
+    recoverInterruptedRun: '检查并恢复中断的运行',
+    reassign: '重新分配',
+    specify: '细化规格',
+    decompose: '分解任务',
+    taskLog: '任务日志',
+    noDurableLog: '暂无持久化日志记录。',
+    attachmentsHeading: '附件',
+    actionsHeading: '操作'
   }
 }
 
@@ -1282,6 +1877,125 @@ const zhHant: KanbanMessages = {
     timedOutTitle: '任務耗時過長 — Nerva 將自動重試',
     openKanban: '開啟看板',
     artifacts: (n: number) => `${n} 個產物`
+  },
+  ui: {
+    lockedLaneError: '該通道由工作單元流程自動管理。',
+    confirmDeleteTask: '確定刪除此任務？',
+    confirmDeleteSelected: n => `確定刪除已選取的 ${n} 個任務？`,
+    statsAndDiagnostics: '統計與診斷',
+    statsAndDiagnosticsRegion: '統計與診斷',
+    dismissError: '關閉錯誤',
+    activeWorkers: '活動工作單元',
+    loadingActiveWorkers: '正在載入活動工作單元…',
+    activeWorkersUnavailable: '活動工作單元無法使用。',
+    noActiveWorkers: '目前無執行中的工作單元',
+    boardStats: '面板統計',
+    oldestReadyWait: val => `最早就緒等待: ${val}`,
+    none: '無',
+    noStatsLoaded: '未載入統計資訊',
+    diagnosticsCount: n => `診斷 (${n})`,
+    diagnosticSeverity: '診斷嚴重等級',
+    allSeverities: '全部等級',
+    severityWarningPlus: '警告以上',
+    severityErrorPlus: '錯誤以上',
+    severityCritical: '嚴重',
+    noActiveDiagnostics: '目前無活動診斷',
+    dispatchBusy: '排程器忙碌中；未加入新請求。',
+    dispatchNoItems: '未傳回佇列項目。',
+    boardSettings: '面板設定',
+    archiveBoard: '封存面板',
+    exportBoard: '匯出面板',
+    importBoard: '匯入面板',
+    saveBoard: '儲存面板',
+    saveName: '儲存名稱',
+    exportArchive: '匯出封存檔',
+    importArchive: '匯入封存檔',
+    moreBoardActions: '更多面板操作',
+    setActiveBoard: '設為目前活動面板',
+    activeServerBoardSet: slug => `伺服器活動面板已設為 ${slug}。`,
+    archiveConfirm: name => `封存 ${name}？可從已封存面板資料中還原。`,
+    exportOutputPath: '匯出輸出路徑',
+    exportOutputPlaceholder: '預設受限封存路徑',
+    includeAttachments: '包含附件',
+    includeWorkerLogs: '包含工作單元日誌',
+    archivePath: '封存檔路徑',
+    slugOverride: '覆寫代碼 (slug)',
+    slugOverridePlaceholder: '選填面板代碼',
+    switchAfterImport: '匯入後切換',
+    defaultWorkdir: '預設工作目錄',
+    inheritProjectPath: '繼承專案主路徑',
+    noProjectShort: '無專案',
+    boardSettingsNote: '僅在伺服器接受更新後，專案與工作目錄才會成為此面板的預設工作區。',
+    tasksCount: n => `${n} 個任務`,
+    searchTasks: '搜尋任務',
+    orchestration: '編排',
+    requestDispatch: '請求排程',
+    loadingBoard: '正在載入看板面板…',
+    kanbanBoardRegion: '看板面板',
+    selectedTasksToolbar: '已選取任務',
+    moveSelected: '移至所選',
+    assignSelected: '指派所選',
+    deleteSelected: '刪除所選',
+    boardWorkspace: dir => `面板工作區: ${dir}`,
+    defaultAssigneeFooter: who => `預設負責人: ${who}`,
+    autoDecomposeShort: '自動分解',
+    registeredProfiles: '已註冊設定檔',
+    registeredProfilesReadonly: '已註冊設定檔在此為唯讀，但可指派給任務。',
+    unavailable: '無法使用',
+    titleLabel: '標題',
+    workspaceOverrideShort: '工作區覆寫',
+    unassignedCap: '未指派',
+    parkUnassigned: '擱置未指派',
+    skillsShort: '技能',
+    parentShort: '父任務',
+    modelOverrides: '模型覆寫',
+    modelOverrideLabel: '模型覆寫',
+    providerOverrideLabel: '供應商覆寫',
+    optionalProvider: '選填供應商',
+    reasoningEffort: '推理強度',
+    inheritCap: '繼承',
+    goalModeUnavailable: '目標模式 — 轉接器無法使用',
+    taskDetails: '任務詳情',
+    closeTask: '關閉任務',
+    loadingTask: '正在載入任務…',
+    readyUnassignedBanner: '就緒任務尚未指派；將等待可用負責人。',
+    decisionNeededBanner: '需要決定 · 自動執行已暫停，等待擁有者輸入。',
+    saveDescription: '儲存描述',
+    noDescriptionShort: '無描述',
+    discussInChat: '在聊天中討論結果',
+    childResults: '子任務結果',
+    activitySection: '活動',
+    workerHistoryTab: '工作單元歷史',
+    activityTab: '活動',
+    commentsTab: '留言',
+    postComment: '發布留言',
+    replyAndResume: '回覆並繼續',
+    whyTaskWaits: '等待原因:',
+    refreshTask: '重新整理任務',
+    reviewCurrentWait: '確認目前等待',
+    noRunsRecorded: '尚無執行記錄',
+    statusLabel: '狀態',
+    assignProfile: '指派設定檔',
+    taskPriority: '任務優先順序',
+    copyPath: '複製路徑',
+    inheritProfile: '繼承設定檔',
+    loadModelOptions: '載入模型選項',
+    addLink: '新增關聯',
+    notifications: '通知',
+    channelLabel: '頻道',
+    subscribeChannel: '訂閱頻道',
+    unsubscribeChannel: '取消訂閱頻道',
+    taskMetadata: '任務中繼資料',
+    workerControls: '工作單元控制',
+    reasonOptional: '原因（選填）',
+    recoverInterruptedRun: '檢查並復原中斷的執行',
+    reassign: '重新指派',
+    specify: '細化規格',
+    decompose: '分解任務',
+    taskLog: '任務日誌',
+    noDurableLog: '尚無持久化日誌記錄。',
+    attachmentsHeading: '附件',
+    actionsHeading: '操作'
   }
 }
 

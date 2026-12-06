@@ -53,6 +53,20 @@ export function WorkshopCalculator({ title, source, calculator, lang, busy, onSa
     } finally { setSaving(false); }
   };
 
+  const resetValues = () => {
+    setValues(Object.fromEntries(calculator.fields.map((field) => [field.id, String(field.initial)])));
+    setMessage(ro ? 'Valorile au fost restabilite la cele salvate.' : 'Inputs reset to saved values.');
+  };
+
+  const copyResult = async (label: string, formatted: string) => {
+    try {
+      await navigator.clipboard?.writeText(formatted);
+      setMessage(ro ? `${label} copiat (${formatted}).` : `Copied ${label} (${formatted}).`);
+    } catch {
+      setMessage(ro ? 'Copierea în clipboard nu a reușit.' : 'Could not copy to clipboard.');
+    }
+  };
+
   return <div className="n-ws-calculator">
     <div className="n-ws-calculator__fields">
       {calculator.fields.map((field) => <label key={field.id} className="n-ws-calculator__field">
@@ -65,10 +79,25 @@ export function WorkshopCalculator({ title, source, calculator, lang, busy, onSa
         </small>}
       </label>)}
     </div>
+    {changed && <div className="n-ws-calculator__reset">
+      <button type="button" className="n-btn" disabled={busy || saving} onClick={resetValues}>
+        {ro ? 'Restabilește valorile' : 'Reset values'}
+      </button>
+    </div>}
     <div className="n-ws-calculator__results" aria-live="polite">
-      {calculator.results.map((result) => <div key={result.id} className="n-ws-calculator__result">
-        <span>{result.label}</span><output aria-label={`${result.label}: ${display(calculated[result.id], lang)}`}>{display(calculated[result.id], lang)}</output>
-      </div>)}
+      {calculator.results.map((result) => {
+        const formatted = display(calculated[result.id], lang);
+        const hasValue = calculated[result.id] !== undefined;
+        return <div key={result.id} className="n-ws-calculator__result">
+          <span>{result.label}</span>
+          <output aria-label={`${result.label}: ${formatted}`}>{formatted}</output>
+          {hasValue && <button type="button" className="n-btn n-ws-calculator__copy"
+            aria-label={ro ? `Copiază ${result.label}` : `Copy ${result.label}`}
+            onClick={() => void copyResult(result.label, formatted)}>
+            {ro ? 'Copiază' : 'Copy'}
+          </button>}
+        </div>;
+      })}
     </div>
     {calculator.results.some((result) => calculated[result.id] === undefined) && <p>
       {ro ? '— înseamnă rezultat indisponibil: valoare invalidă, împărțire la zero sau depășire numerică.'

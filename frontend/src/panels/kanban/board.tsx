@@ -186,27 +186,27 @@ export function BoardCanvas({
     return { totalTasks: total, runningTasksCount: running, readyTasksCount: ready };
   }, [board]);
   return <>
-    <div className="kb-toolbar"><span title={k.countTip(runningTasksCount, readyTasksCount)}>{totalTasks} tasks</span>
-      <input aria-label="Search tasks" placeholder={k.filterCards} value={search} onChange={e => setSearch(e.target.value)} />
+    <div className="kb-toolbar"><span title={k.countTip(runningTasksCount, readyTasksCount)}>{k.ui.tasksCount(totalTasks)}</span>
+      <input aria-label={k.ui.searchTasks} placeholder={k.filterCards} value={search} onChange={e => setSearch(e.target.value)} />
       <button type="button" onClick={() => setShowFilters(v => !v)}>{k.filters}</button>
-      <button type="button" onClick={() => setShowOrchestration(v => !v)}>Orchestration</button>
-      <button type="button" onClick={onDispatch}>Request dispatch</button>
+      <button type="button" onClick={() => setShowOrchestration(v => !v)}>{k.ui.orchestration}</button>
+      <button type="button" onClick={onDispatch}>{k.ui.requestDispatch}</button>
     </div>
     {showFilters && <div className="kb-filters">
-      <label>Assignee <select value={assignee} onChange={e => setAssignee(e.target.value)}><option value="">{k.allProfiles}</option>{assigneeChoices.map(a => <option key={a}>{a}</option>)}</select></label>
-      <label>Tenant <select value={tenant} onChange={e => setTenant(e.target.value)}><option value="">{k.allTenants}</option>{board?.tenants.map(t => <option key={t}>{t}</option>)}</select></label>
+      <label>{k.assignee} <select value={assignee} onChange={e => setAssignee(e.target.value)}><option value="">{k.allProfiles}</option>{assigneeChoices.map(a => <option key={a}>{a}</option>)}</select></label>
+      <label>{k.metaTenant} <select value={tenant} onChange={e => setTenant(e.target.value)}><option value="">{k.allTenants}</option>{board?.tenants.map(t => <option key={t}>{t}</option>)}</select></label>
       <label><input type="checkbox" checked={archived} onChange={e => onArchived(e.target.checked)} />{k.showArchived}</label>
       <label><input type="checkbox" checked={groupRunning} onChange={e => setGroupRunning(e.target.checked)} />{k.groupRunning}</label>
     </div>}
-    {showOrchestration && <div role="region" className="kb-orchestration" aria-label="Orchestration settings">
-      <h3>Orchestration settings</h3>
+    {showOrchestration && <div role="region" className="kb-orchestration" aria-label={k.orchestrationSettings}>
+      <h3>{k.orchestrationSettings}</h3>
       <p className="kb-muted">{auxiliaryError || 'Configuration changes require a Nerva adapter.'}</p>
       {config ? <p className="kb-muted">Runtime config loaded ({Object.keys(config).length} keys).</p> : configError ? <p className="kb-muted">Runtime config: {configError}</p> : null}
-      <label>Orchestrator profile<select disabled value={orchestration?.orchestrator_profile || ''} onChange={() => {}}><option value={orchestration?.orchestrator_profile || ''}>{orchestration?.resolved_orchestrator_profile || 'Unavailable'}</option></select></label>
-      <label>Default assignee<select disabled value={orchestration?.default_assignee || ''} onChange={() => {}}><option value={orchestration?.default_assignee || ''}>{orchestration?.resolved_default_assignee || 'Unavailable'}</option></select></label>
-      <label><input type="checkbox" aria-label="Auto decompose" checked={Boolean(orchestration?.auto_decompose)} disabled />Auto decompose</label>
-      <h4>{profilesEditable ? 'Profile descriptions' : 'Registered profiles'}</h4>
-      {!profilesEditable && <p className="kb-muted">Registered profiles are read-only here. You can assign them to tasks.</p>}
+      <label>{k.orchestratorProfile}<select disabled value={orchestration?.orchestrator_profile || ''} onChange={() => {}}><option value={orchestration?.orchestrator_profile || ''}>{orchestration?.resolved_orchestrator_profile || k.ui.unavailable}</option></select></label>
+      <label>{k.defaultAssignee}<select disabled value={orchestration?.default_assignee || ''} onChange={() => {}}><option value={orchestration?.default_assignee || ''}>{orchestration?.resolved_default_assignee || k.ui.unavailable}</option></select></label>
+      <label><input type="checkbox" aria-label={k.ui.autoDecomposeShort} checked={Boolean(orchestration?.auto_decompose)} disabled />{k.ui.autoDecomposeShort}</label>
+      <h4>{profilesEditable ? k.profileDescriptions : k.ui.registeredProfiles}</h4>
+      {!profilesEditable && <p className="kb-muted">{k.ui.registeredProfilesReadonly}</p>}
       {!profilesEditable && profiles.map(p => <div className="kb-profile-row" key={p.name}><strong>{p.name}</strong>{p.description && <span className="kb-muted">{p.description}</span>}</div>)}
       {profilesEditable && !profiles.length && !knownAssignees.length && <label>Target profile<input aria-label="Target profile" value={customProfile} onChange={e => setCustomProfile(e.target.value)} /></label>}
       {profilesEditable && editableProfiles.map(p => <div className="kb-profile-row" key={p.name}>
@@ -222,17 +222,17 @@ export function BoardCanvas({
     {profilesError && <div className="kb-muted" role="status">Agent profiles unavailable: {profilesError}. Existing task assignees remain selectable.</div>}
     {auxiliaryError && !showOrchestration && <div className="kb-muted" role="status">Additional Kanban options unavailable: {auxiliaryError}</div>}
     {board && !introDismissed && <div className="kb-intro"><p>{k.introBody}</p><button type="button" onClick={() => { setIntroDismissed(true); try { localStorage.setItem('nerva.kanban.intro', 'dismissed'); } catch { /* storage disabled */ } }}>{k.introGotIt}</button></div>}
-    {!board ? <div className="kb-loading" role="status">Loading Kanban board…</div> : <div role="region" className="kb-lanes" aria-label="Kanban board">
+    {!board ? <div className="kb-loading" role="status">{k.ui.loadingBoard}</div> : <div role="region" className="kb-lanes" aria-label={k.ui.kanbanBoardRegion}>
       {filtered.map(c => groupRunning && c.name === 'running' && c.tasks.length ? <div className="kb-running-groups" key={c.name}>{[...new Set(c.tasks.map(t => t.assignee || k.unassigned))].sort().map(name => <div key={name}><h4 className="kb-profile-heading">{name}</h4><Column name={c.name} tasks={c.tasks.filter(t => (t.assignee || k.unassigned) === name)} columns={names} selected={selected} collapsed={false} onToggle={() => setGroupRunning(false)} onAdd={onAdd} onOpen={onOpen} onSelect={select} onMove={onMove} onDelete={onDelete} fallbackAssignee={orchestration?.resolved_default_assignee || ''} /></div>)}</div> :
         <Column key={c.name} name={c.name} tasks={c.tasks} columns={names} selected={selected} collapsed={collapsed[c.name] ?? (board.columns.some(col => col.tasks.length > 0) && c.tasks.length === 0)} onToggle={() => toggleCollapse(c.name)} onAdd={onAdd} onOpen={onOpen} onSelect={select} onMove={onMove} onDelete={onDelete} fallbackAssignee={orchestration?.resolved_default_assignee || ''} />)}
     </div>}
-    {selected.size > 0 && <div className="kb-selection" role="toolbar" aria-label="Selected tasks"><strong>{k.nSelected(selected.size)}</strong>
-      <select aria-label="Move selected" defaultValue="" onChange={e => { if (e.target.value) onBulk({status: e.target.value}); }}><option value="">{k.moveToShort}</option>{names.filter(n => !isLockedTarget(n)).map(n => <option key={n} value={n}>{columnLabel(k, n)}</option>)}</select>
-      <select aria-label="Assign selected" defaultValue="" onChange={e => onBulk({assignee: e.target.value === '__unassign__' ? '' : e.target.value})}><option value="">{k.assign}</option>{assigneeChoices.map(p => <option key={p}>{p}</option>)}<option value="__unassign__">{k.unassignAction}</option></select>
-      <button type="button" onClick={() => onBulk({archive: true})}>{k.archive}</button><button type="button" aria-label="Delete selected" onClick={onBulkDelete}>{k.delete}</button><button type="button" aria-label={k.clearSelection} onClick={() => onSelect(new Set())}><span aria-hidden="true">×</span></button>
+    {selected.size > 0 && <div className="kb-selection" role="toolbar" aria-label={k.ui.selectedTasksToolbar}><strong>{k.nSelected(selected.size)}</strong>
+      <select aria-label={k.ui.moveSelected} defaultValue="" onChange={e => { if (e.target.value) onBulk({status: e.target.value}); }}><option value="">{k.moveToShort}</option>{names.filter(n => !isLockedTarget(n)).map(n => <option key={n} value={n}>{columnLabel(k, n)}</option>)}</select>
+      <select aria-label={k.ui.assignSelected} defaultValue="" onChange={e => onBulk({assignee: e.target.value === '__unassign__' ? '' : e.target.value})}><option value="">{k.assign}</option>{assigneeChoices.map(p => <option key={p}>{p}</option>)}<option value="__unassign__">{k.unassignAction}</option></select>
+      <button type="button" onClick={() => onBulk({archive: true})}>{k.archive}</button><button type="button" aria-label={k.ui.deleteSelected} onClick={onBulkDelete}>{k.delete}</button><button type="button" aria-label={k.clearSelection} onClick={() => onSelect(new Set())}><span aria-hidden="true">×</span></button>
     </div>}
-    {meta?.default_workdir && <div className="kb-board-workspace">Board workspace: {meta.default_workdir}</div>}
-    {orchestration && <div className="kb-board-workspace">Default assignee: {orchestration.resolved_default_assignee || 'none'}</div>}
+    {meta?.default_workdir && <div className="kb-board-workspace">{k.ui.boardWorkspace(meta.default_workdir)}</div>}
+    {orchestration && <div className="kb-board-workspace">{k.ui.defaultAssigneeFooter(orchestration.resolved_default_assignee || k.ui.none)}</div>}
   </>;
 }
 
@@ -282,33 +282,33 @@ export function NewTaskDialog({
       onCreated();
     } catch (e) { setError(errText(e)); setBusy(false); }
   };
-  return <div className="kb-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><div role="dialog" aria-modal="true" aria-label="New task" className="kb-dialog kb-task-create">
+  return <div className="kb-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><div role="dialog" aria-modal="true" aria-label={k.newTask} className="kb-dialog kb-task-create">
     <header><h3>{k.newTaskIn(columnLabel(k, target))}</h3><button type="button" aria-label={k.close} onClick={onClose}><span aria-hidden="true">×</span></button></header>
     <form onSubmit={submit}>
-      <label>Title<input autoFocus required value={title} onChange={e => setTitle(e.target.value)} placeholder={target === 'triage' ? k.titlePlaceholderTriage : k.titlePlaceholder} /></label>
-      <label>Description<textarea value={body} onChange={e => setBody(e.target.value)} placeholder={k.descPlaceholder} /></label>
-      <div className="kb-grid-two"><label>Priority<input type="number" value={priority} onChange={e => setPriority(e.target.value)} /></label>
-      <label>Workspace<select value={workspaceKind} onChange={e => setWorkspaceKind(e.target.value)}><option value="scratch">scratch</option><option value="dir">dir</option><option value="worktree">worktree</option></select></label></div>
-      {workspaceKind !== 'scratch' && <label>Workspace override<input value={workspacePath} onChange={e => setWorkspacePath(e.target.value)} placeholder={board?.default_workdir || k.workspaceInherit} /></label>}
-      <label>Assignee<select value={assignee} onChange={e => setAssignee(e.target.value)}><option value="">{orchestration?.resolved_default_assignee ? `Default: ${orchestration.resolved_default_assignee}` : 'Unassigned'}</option>
+      <label>{k.ui.titleLabel}<input autoFocus required value={title} onChange={e => setTitle(e.target.value)} placeholder={target === 'triage' ? k.titlePlaceholderTriage : k.titlePlaceholder} /></label>
+      <label>{k.description}<textarea value={body} onChange={e => setBody(e.target.value)} placeholder={k.descPlaceholder} /></label>
+      <div className="kb-grid-two"><label>{k.priority}<input type="number" value={priority} onChange={e => setPriority(e.target.value)} /></label>
+      <label>{k.workspace}<select value={workspaceKind} onChange={e => setWorkspaceKind(e.target.value)}><option value="scratch">scratch</option><option value="dir">dir</option><option value="worktree">worktree</option></select></label></div>
+      {workspaceKind !== 'scratch' && <label>{k.ui.workspaceOverrideShort}<input value={workspacePath} onChange={e => setWorkspacePath(e.target.value)} placeholder={board?.default_workdir || k.workspaceInherit} /></label>}
+      <label>{k.assignee}<select value={assignee} onChange={e => setAssignee(e.target.value)}><option value="">{orchestration?.resolved_default_assignee ? `Default: ${orchestration.resolved_default_assignee}` : k.ui.unassignedCap}</option>
         {assigneeOptions.map(name => <option key={name} value={name}>{name}</option>)}
-        {orchestration?.resolved_default_assignee && <option value="__parked__">Park unassigned</option>}</select></label>
-      <label>Skills<input value={skills} onChange={e => setSkills(e.target.value)} placeholder={k.skillsPlaceholder} /></label>
-      {parents.length > 0 && <label>Parent<select value={parent} onChange={e => setParent(e.target.value)}><option value="">{k.noParent}</option>{parents.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}</select></label>}
+        {orchestration?.resolved_default_assignee && <option value="__parked__">{k.ui.parkUnassigned}</option>}</select></label>
+      <label>{k.ui.skillsShort}<input value={skills} onChange={e => setSkills(e.target.value)} placeholder={k.skillsPlaceholder} /></label>
+      {parents.length > 0 && <label>{k.ui.parentShort}<select value={parent} onChange={e => setParent(e.target.value)}><option value="">{k.noParent}</option>{parents.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}</select></label>}
       <div className="kb-inline-actions">
         <button type="button" disabled={!title.trim() || busy || estimating} onClick={() => void runDraftEstimate()}>{estimating ? k.estimating : k.estimateEffort}</button>
         {draftEstimate && <span role="status" className="kb-muted">{draftEstimate.complexity ? `${draftEstimate.complexity} · ` : ''}{typeof draftEstimate.est_tokens === 'number' ? `${draftEstimate.est_tokens} ${k.tokUnit}` : k.roughEstimate}{draftEstimate.rationale ? ` — ${draftEstimate.rationale}` : ''}</span>}
       </div>
-      <details><summary>Model overrides</summary>
+      <details><summary>{k.ui.modelOverrides}</summary>
         {modelOptionsError && <p className="kb-muted">Option catalog: {modelOptionsError}</p>}
-        {modelOptions?.models?.length ? <label>Model<select aria-label="Model override" value={modelOverride} onChange={e => setModelOverride(e.target.value)}><option value="">{k.modelInherit}</option>{modelOptions.models.map(m => <option key={m.id} value={m.id}>{m.label || m.id}</option>)}</select></label>
-          : <label>Model override<input aria-label="Model override" value={modelOverride} onChange={e => setModelOverride(e.target.value)} placeholder={k.modelInherit} /></label>}
+        {modelOptions?.models?.length ? <label>{k.model}<select aria-label={k.ui.modelOverrideLabel} value={modelOverride} onChange={e => setModelOverride(e.target.value)}><option value="">{k.modelInherit}</option>{modelOptions.models.map(m => <option key={m.id} value={m.id}>{m.label || m.id}</option>)}</select></label>
+          : <label>{k.ui.modelOverrideLabel}<input aria-label={k.ui.modelOverrideLabel} value={modelOverride} onChange={e => setModelOverride(e.target.value)} placeholder={k.modelInherit} /></label>}
         <div className="kb-grid-two">
-          <label>Provider override<input aria-label="Provider override" value={providerOverride} onChange={e => setProviderOverride(e.target.value)} placeholder="Optional provider" /></label>
-          <label>Reasoning effort<select aria-label="Reasoning effort" value={reasoningEffort} onChange={e => setReasoningEffort(e.target.value)}><option value="">Inherit</option><option value="none">none</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></label>
+          <label>{k.ui.providerOverrideLabel}<input aria-label={k.ui.providerOverrideLabel} value={providerOverride} onChange={e => setProviderOverride(e.target.value)} placeholder={k.ui.optionalProvider} /></label>
+          <label>{k.ui.reasoningEffort}<select aria-label={k.ui.reasoningEffort} value={reasoningEffort} onChange={e => setReasoningEffort(e.target.value)}><option value="">{k.ui.inheritCap}</option><option value="none">none</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></label>
         </div>
       </details>
-      <label className="kb-disabled"><input type="checkbox" disabled />Goal mode — adapter unavailable</label>
+      <label className="kb-disabled"><input type="checkbox" disabled />{k.ui.goalModeUnavailable}</label>
       {error && <div role="alert" className="kb-alert">{error}</div>}
       <footer><button type="button" onClick={onClose}>{k.cancel}</button><button type="submit" disabled={!title.trim() || busy}>{busy ? k.creating : k.createTask}</button></footer>
     </form>

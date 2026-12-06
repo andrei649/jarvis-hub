@@ -23,7 +23,7 @@ function requireNumber(cell: Cell): number {
   throw new Error(cell.startsWith('#') ? cell : '#VALUE!');
 }
 
-// Deliberately limited to arithmetic, cell references and rectangular SUM/AVERAGE ranges.
+// Safe spreadsheet formulas: arithmetic, cell references, ROUND, and SUM/AVERAGE/MIN/MAX/COUNT/COUNTA over ranges or arguments.
 function calculate(source: string, valueAt: (r: number, c: number) => Cell): number {
   let rest = source.trimStart();
   function take(pattern: RegExp) {
@@ -39,25 +39,77 @@ function calculate(source: string, valueAt: (r: number, c: number) => Cell): num
       if (!take(/^\)/)) throw new Error('#FORMULA!');
       return result;
     }
-    const fn = take(/^(SUM|AVERAGE)\s*\(/i);
-    if (fn) {
-      const begin = take(refToken);
-      const end = begin && take(/^:/) && take(refToken);
-      if (!begin || !end || !take(/^\)/)) throw new Error('#FORMULA!');
-      const [r0, c0] = coordinate(begin), [r1, c1] = coordinate(end);
-      if (r1 < r0 || c1 < c0 || (r1-r0+1)*(c1-c0+1) > 16000) throw new Error('#REF!');
-      let sum = 0, count = 0;
-      for (let r = r0; r <= r1; r++) {
-        for (let c = c0; c <= c1; c++) {
-          const value = valueAt(r, c);
-          if (typeof value === 'string' && !value.startsWith('#')) continue;
-          sum += requireNumber(value);
-          count++;
-        }
+    const roundFn = take(/^ROUND\s*\(/i);
+    if (roundFn) {
+      const value = expression();
+      let digits = 0;
+      if (take(/^,/)) {
+        digits = expression();
       }
-      if (fn[1].toUpperCase() === 'SUM') return sum;
-      if (!count) throw new Error('#DIV/0!');
-      return sum/count;
+      if (!take(/^\)/)) throw new Error('#FORMULA!');
+      const places = Math.trunc(digits);
+      if (!Number.isFinite(places) || Math.abs(places) > 12) throw new Error('#NUM!');
+      const factor = 10 ** places;
+      return Math.round((value + Number.EPSILON * Math.sign(value || 1)) * factor) / factor;
+    }
+    const fn = take(/^(SUM|AVERAGE|MIN|MAX|COUNT|COUNTA)\s*\(/i);
+    if (fn) {
+      const kind = fn[1].toUpperCase();
+      const nums: number[] = [];
+      let counted = 0;
+      if (take(/^\)/)) throw new Error('#FORMULA!');
+      do {
+        const rangeMatch = rest.match(/^(\$?[A-Z]+\$?[1-9]\d*)\s*:\s*(\$?[A-Z]+\$?[1-9]\d*)/i);
+        if (rangeMatch) {
+          rest = rest.slice(rangeMatch[0].length).trimStart();
+          const begin = rangeMatch[1].match(refToken)!;
+          const end = rangeMatch[2].match(refToken)!;
+          const [r0, c0] = coordinate(begin), [r1, c1] = coordinate(end);
+          if (r1 < r0 || c1 < c0 || (r1 - r0 + 1) * (c1 - c0 + 1) > 16000) throw new Error('#REF!');
+          for (let r = r0; r <= r1; r++) {
+            for (let c = c0; c <= c1; c++) {
+              const value = valueAt(r, c);
+              if (typeof value === 'string' && value.startsWith('#')) throw new Error(value);
+              if (kind === 'COUNTA') {
+                if (typeof value === 'number' || value.trim() !== '') counted++;
+              } else if (kind === 'COUNT') {
+                if (typeof value === 'number') counted++;
+              } else {
+                if (typeof value === 'string') continue;
+                nums.push(requireNumber(value));
+              }
+            }
+          }
+          continue;
+        }
+        const bareCellMatch = (kind === 'COUNT' || kind === 'COUNTA')
+          ? rest.match(/^(\$?[A-Z]+\$?[1-9]\d*)(?=\s*[,)])/i)
+          : null;
+        if (bareCellMatch) {
+          rest = rest.slice(bareCellMatch[0].length).trimStart();
+          const value = valueAt(...coordinate(bareCellMatch[1].match(refToken)!));
+          if (typeof value === 'string' && value.startsWith('#')) throw new Error(value);
+          if (kind === 'COUNTA') {
+            if (typeof value === 'number' || value.trim() !== '') counted++;
+          } else if (typeof value === 'number') {
+            counted++;
+          }
+          continue;
+        }
+        const argVal = expression();
+        if (kind === 'COUNT' || kind === 'COUNTA') {
+          counted++;
+        } else {
+          nums.push(argVal);
+        }
+      } while (take(/^,/));
+      if (!take(/^\)/)) throw new Error('#FORMULA!');
+      if (kind === 'COUNT' || kind === 'COUNTA') return counted;
+      if (kind === 'SUM') return nums.reduce((acc, v) => acc + v, 0);
+      if (kind === 'MIN') return nums.length ? Math.min(...nums) : 0;
+      if (kind === 'MAX') return nums.length ? Math.max(...nums) : 0;
+      if (!nums.length) throw new Error('#DIV/0!');
+      return nums.reduce((acc, v) => acc + v, 0) / nums.length;
     }
     const cell = take(refToken);
     if (cell) return requireNumber(valueAt(...coordinate(cell)));
