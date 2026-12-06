@@ -288,6 +288,7 @@ export function McpPanel() {
   const [installing, setInstalling] = useState<Request | null>(() =>
     typeof window !== 'undefined' ? deepLinkRequest(window.location.search) : null);
   const [note, setNote] = useState<string | null>(null);
+  const [consentSessionIds, setConsentSessionIds] = useState<Record<string, string>>({});
   const rows: any[] = Array.isArray((servers.d as any)?.servers) ? (servers.d as any).servers : [];
   const entries: any[] = Array.isArray((catalog.d as any)?.entries) ? (catalog.d as any).entries : [];
   const elicitationCards: any[] = useMemo(() => {
@@ -316,7 +317,11 @@ export function McpPanel() {
       {installing && <InstallCard request={installing} onCancel={() => setInstalling(null)}
         onDone={(m) => { setInstalling(null); setNote(m); reloadAll(); }} />}
       <ul aria-label="your MCP servers" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-        {rows.map((s) => (
+        {rows.map((s) => {
+          const sid = (consentSessionIds[s.name] || '').trim();
+          const onceTotal = Number(s.consent_grants?.once_total || 0);
+          const sessionTotal = Number(s.consent_grants?.session_total || 0);
+          return (
           <li key={s.name} style={{ padding: '5px 0', borderBottom: '1px solid var(--panel-line)', fontSize: 'var(--n-fs-meta)' }}>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <b>{s.name}</b><Tag>{s.transport}</Tag>{s.auth && s.auth !== 'none' && <Tag>{s.auth}</Tag>}
@@ -338,6 +343,26 @@ export function McpPanel() {
                 <p>{s.conversation_only === true ? 'Only for the conversation that supplied this server.'
                   : s.conversation_only === false ? 'Configured for the hub.' : 'Connection scope unknown.'}
                   {' '}Individual actions may still need approval.</p>
+                {s.require_tool_consent === true && (
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', margin: '4px 0' }}>
+                    <span>Runtime consent required ({onceTotal} once · {sessionTotal} session)</span>
+                    <input
+                      aria-label={`Session ID for ${s.name}`}
+                      placeholder="session_id for session consent"
+                      value={consentSessionIds[s.name] || ''}
+                      onChange={(ev) => setConsentSessionIds((prev) => ({ ...prev, [s.name]: ev.target.value }))}
+                      style={{ ...inpS, maxWidth: 180 }}
+                    />
+                    {(onceTotal > 0 || sessionTotal > 0) && (
+                      <button
+                        className="tool-btn"
+                        onClick={() => void act(apiDelete(`/api/admin/mcp/${encodeURIComponent(s.name)}/consent`, { admin: true }), 'consent revoked')}
+                      >
+                        Revoke all consent
+                      </button>
+                    )}
+                  </div>
+                )}
                 {s.tools.length === 0 && <p>No tools listed. Check the connection and reload.</p>}
                 {s.tools.length > 0 && <>
                   {typeof s.options?.max_chat_spend_usd === 'number' && (
@@ -349,12 +374,39 @@ export function McpPanel() {
                       const priceInfo = s.tool_prices?.[t.name];
                       const costUsd = typeof t.cost_usd === 'number' ? t.cost_usd : (typeof priceInfo?.cost_usd === 'number' ? priceInfo.cost_usd : null);
                       const priceText = costUsd === null ? 'Price unknown' : (costUsd === 0 ? 'Free ($0.00 / call)' : `$${costUsd.toFixed(2)} / call`);
+                      const needsConsent = s.require_tool_consent === true && t.read_only !== true;
                       return (
                         <li key={t.name} style={{ marginBottom: 6 }}>
                           <bdi style={mono}>{t.name}</bdi>
                           <div>{t.read_only === true ? 'Server reports read-only'
                             : s.trust === 'read-only' ? 'Blocked by the read-only setting' : 'May make changes'} · {priceText}</div>
                           {t.description && <div dir="auto" style={{ color: 'var(--ink-2)' }}>{t.description}</div>}
+                          {needsConsent && (
+                            <div style={{ display: 'flex', gap: 4, marginTop: 4, flexWrap: 'wrap' }}>
+                              <button
+                                className="tool-btn"
+                                aria-label={`Allow ${t.name} once`}
+                                onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/consent`, { tool: t.name, duration: 'once', ...(sid ? { session_id: sid } : {}) }, { admin: true }), `allowed ${t.name} once`)}
+                              >
+                                Allow once
+                              </button>
+                              <button
+                                className="tool-btn"
+                                aria-label={`Allow ${t.name} for session`}
+                                disabled={!sid}
+                                onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/consent`, { tool: t.name, duration: 'session', session_id: sid }, { admin: true }), `allowed ${t.name} for session`)}
+                              >
+                                Allow session
+                              </button>
+                              <button
+                                className="tool-btn"
+                                aria-label={`Revoke consent for ${t.name}`}
+                                onClick={() => void act(apiDelete(`/api/admin/mcp/${encodeURIComponent(s.name)}/consent?tool=${encodeURIComponent(t.name)}`, { admin: true }), `revoked ${t.name}`)}
+                              >
+                                Revoke
+                              </button>
+                            </div>
+                          )}
                         </li>
                       );
                     })}
@@ -367,7 +419,8 @@ export function McpPanel() {
             )}
             {s.transport === 'streamable-http' && <SignIn name={s.name} oauth={s.oauth} onChanged={reloadAll} />}
           </li>
-        ))}
+          );
+        })}
         {servers.d && rows.length === 0 && <li style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>No MCP servers yet.</li>}
       </ul>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', margin: '10px 0 4px' }}>

@@ -263,8 +263,8 @@ def test_unbound_effects_and_scope(tmp_path):
     assert client.post("/api/kanban/tasks", json={"title": "goal", "goal_mode": True}).status_code == 503
     assert client.post(f"/api/kanban/tasks/{task_id}/specify", json={}).status_code == 503
     assert client.post(f"/api/kanban/tasks/{task_id}/reclaim", json={}).status_code == 422
-    assert client.post("/api/kanban/boards/import", json={"archive": "/tmp/archive.tar.gz"}).status_code == 503
-    assert client.get("/api/kanban/model-options").status_code == 503
+    assert client.post("/api/kanban/boards/import", json={"archive": "/tmp/archive.tar.gz"}).status_code == 403
+    assert client.get("/api/kanban/model-options").status_code == 200
     assert _client(tmp_path, mutate=False).post("/api/kanban/tasks", json={"title": "denied"}).status_code == 403
     app = FastAPI()
     app.include_router(dashboard_api.router, prefix="/api/kanban")
@@ -311,7 +311,10 @@ def test_links_review_runs_bulk_and_signed_dispatch(tmp_path, monkeypatch):
     response = client.post("/api/kanban/dispatch?max=2")
     assert response.status_code == 200, response.text
     assert calls == [("web", True, "default", 2)]
-    assert client.post("/api/kanban/dispatch?dry_run=true").status_code == 503
+    dry = client.post("/api/kanban/dispatch?dry_run=true")
+    assert dry.status_code == 200, dry.text
+    assert dry.json()["dry_run"] is True
+    assert calls == [("web", True, "default", 2)]
     assert client.post("/api/kanban/dispatch?max=17").status_code == 422
 
 

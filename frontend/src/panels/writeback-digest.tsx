@@ -104,6 +104,9 @@ export function WritebackDigestPanel() {
   const [choice, setChoice] = useState('');
   const [vals, setVals] = useState<Record<string, string>>({});
   const [agent, setAgent] = useState('pepper');
+  const [accountId, setAccountId] = useState('');
+  const [returnClientId, setReturnClientId] = useState('');
+  const [returnSessionId, setReturnSessionId] = useState('');
   const [wbOut, setWbOut] = useState<any>(null);
   const [wbErr, setWbErr] = useState<any>(null);
   const [sending, setSending] = useState(false);
@@ -131,16 +134,27 @@ export function WritebackDigestPanel() {
         ? raw.split(',').map((s) => s.trim()).filter(Boolean)
         : raw;
     }
+    const cleanAccount = accountId.trim();
+    const cleanClient = returnClientId.trim();
+    const cleanSession = returnSessionId.trim();
+    const payload: Record<string, any> = {
+      target: selected.target,
+      action: selected.action,
+      fields,
+      agent: agent.trim() || 'pepper',
+      source: 'hud.writeback_panel',
+    };
+    if (cleanAccount) payload.account_id = cleanAccount;
+    if (cleanClient || cleanSession) {
+      payload.return_to = {
+        ...(cleanClient ? { client_id: cleanClient } : {}),
+        ...(cleanSession ? { session_id: cleanSession } : {}),
+      };
+    }
     setSending(true);
     act(
       WRITEBACK_PATH,
-      {
-        target: selected.target,
-        action: selected.action,
-        fields,
-        agent: agent.trim() || 'pepper',
-        source: 'hud.writeback_panel',
-      },
+      payload,
       (r: any) => { setWbOut(r); setWbErr(null); setSending(false); if (r && r.queued === true) setVals({}); },
       (err: any) => { setWbOut(null); setWbErr(err); setSending(false); },
     );
@@ -245,6 +259,12 @@ export function WritebackDigestPanel() {
                 ? <textarea key={name} value={vals[name] || ''} onChange={(ev) => setVal(name, ev.target.value)} placeholder={hint} style={{ ...taS, minHeight: 52 }} />
                 : <input key={name} value={vals[name] || ''} onChange={(ev) => setVal(name, ev.target.value)} placeholder={hint} style={inpS} />;
             })}
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 6, marginTop: 6 }}>
+            <input aria-label="Account ID" value={accountId} onChange={(ev) => setAccountId(ev.target.value)} placeholder="account_id · optional" style={inpS} />
+            <input aria-label="Return client ID" value={returnClientId} onChange={(ev) => setReturnClientId(ev.target.value)} placeholder="return_to client_id · optional" style={inpS} />
+            <input aria-label="Return session ID" value={returnSessionId} onChange={(ev) => setReturnSessionId(ev.target.value)} placeholder="return_to session_id · optional" style={inpS} />
           </div>
 
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6, flexWrap: 'wrap' }}>

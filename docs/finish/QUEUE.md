@@ -512,6 +512,19 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 - depinde: F39
 - nota: apelează `orch.load_runtime_settings()` imediat în `locked_settings_write()` înainte de ticul watcherului de 15 s (eliminând fereastra de latență de pe mutațiile `/admin/settings`, `/admin/knobs` și `/admin/settings/defaults`), ridică comanda `/debug` (`H084`) la suport nativ Windows 11 NTFS cu verificarea punctelor de reparse, pining pe director fără `FILE_SHARE_DELETE`, DACL SDDL privat deținut de SID-ul curent și curățarea mânerelor la eșec de `os.fsync`, adaugă coloana `error_reason` (`_SCHEMA_V8`) pe mesajele din Nerva Workspace astfel încât reîncărcarea unei conversații păstrează explicația specifică a eșecului de model/politică (`thinking_exhausted`, `no_local_model`, `data_policy_unacknowledged`), și elimină trunchierea prematură `LIMIT` + duplicatele din `_seed_search_candidates()` pentru `POST /sessions/search` peste >200 de semințe SQLite nedeschise.
 
+## F41 · cablare HTTP/HUD pentru WriteBack multi-account/return_to, rute consimțământ runtime MCP și adaptoare Nerva pentru panoul Kanban
+- item: 8
+- stare: gata
+- ramura: feat/f41-writeback-mcp-consent-and-kanban-adapters
+- cai: agents/core/archive_safe.py, agents/core/kanban/dashboard_api.py, agents/core/kanban/dispatcher.py, agents/core/routers/integrations.py, agents/core/routers/mcp.py, frontend/src/api/schema.gen.ts, frontend/src/panels/mcp.tsx, frontend/src/panels/mcp.test.tsx, frontend/src/panels/writeback-digest.tsx, frontend/src/panels/writeback-digest.test.tsx, agents/web/v2, tests/_snapshots/openapi_surface.json, tests/_snapshots/route_auth.json, tests/_snapshots/route_surface.json, tests/test_f41_writeback_mcp_and_kanban_adapters.py, tests/test_hermes_kanban_dashboard.py, docs/test-manual/14-api-surface-sweep.md, mobile/PARITY.md, BACKLOG.md, docs/FINISH_LINE_STATUS.md, docs/finish/QUEUE.md, docs/ai_graph.json, project-status.json
+- dovada: `python3 -m pytest tests/test_f41_writeback_mcp_and_kanban_adapters.py tests/test_hermes_kanban_dashboard.py tests/test_archive_safe.py tests/test_route_parity_guard.py tests/test_openapi_parity_guard.py tests/test_hud_v2_parity.py tests/test_api_sweep_current.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- dovada-ci: `test (ubuntu-latest)`, `hud-v2-build`, `in-sync` și `SAST (bandit — blocking gate)` pe PR #1521
+- rollback: revert la #1521
+- depinde: F40
+- nota: finalizează cablarea HTTP/HUD pentru capabilitățile `WP-18` și elimină stub-urile HTTP 503 din `agents/core/kanban/dashboard_api.py`: propagă `account_id` și `return_to` (`client_id`, `session_id`) prin `POST /api/integrations/writeback` și `WritebackDigestPanel`, expune `require_tool_consent`, `max_chat_spend_usd`, `tool_costs` și rutele `POST/DELETE /api/admin/mcp/{name}/consent` cu butoane `Allow once` / `Allow session` / `Revoke` în `McpPanel`, și implementează adaptoarele Nerva izolate pe `require_scoped_path` + `archive_safe` pentru export/import de board Kanban (`POST /api/kanban/boards/{slug}/export`, `POST /api/kanban/boards/import` cu parcarea taskurilor `running` în `blocked`), invalidarea atomică a descendenților la redeschiderea unui părinte finalizat, previzualizarea read-only `POST /api/kanban/dispatch?dry_run=true` și rutele `/api/kanban/config`, `/api/kanban/orchestration` și `/api/kanban/model-options`.
+
 ## Verificat și lăsat în afara cozii
 
 - `agents/core/routers/webhooks.py` și `frontend/src/panels/webhooks.tsx` sunt declanșatoarele

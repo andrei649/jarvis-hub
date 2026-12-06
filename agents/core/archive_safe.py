@@ -1009,3 +1009,26 @@ def collect_regular_files(root: Path) -> tuple[list[Path], int]:
                 continue
     files.sort(key=lambda p: p.relative_to(root).as_posix())
     return files, skipped
+
+
+def write_tar_gz(
+    path: Path,
+    *,
+    files: Collection[tuple[Path, str]] = (),
+    blobs: Collection[tuple[str, bytes]] = (),
+    mode: int = 0o600,
+) -> int:
+    """Atomically write a ``.tar.gz`` archive at *path* from safe regular files and byte blobs."""
+    now = int(os.path.getmtime(files[0][0])) if files else 0
+    with atomic_write(path, mode=mode) as fh, tarfile.open(fileobj=fh, mode="w:gz") as tar:
+        for src_path, arcname in files:
+            safe_arc = "/".join(normalize_member(arcname))
+            tar.add(src_path, arcname=safe_arc, recursive=False)
+        for arcname, data in blobs:
+            safe_arc = "/".join(normalize_member(arcname))
+            info = tarfile.TarInfo(safe_arc)
+            info.size = len(data)
+            info.mtime = now
+            tar.addfile(info, io.BytesIO(data))
+    return Path(path).stat().st_size
+

@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shutil
 import sqlite3
+import tempfile
 import time
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +28,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, WebSocket
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from agents.core import archive_safe
 from agents.core.app_state import get_orch
 from agents.core.commands import Principal
 from agents.core.file_tools import FileScope, FileScopeError
@@ -34,10 +37,11 @@ from . import dispatch_store, projects
 from .chat_sources import BoardReference, recorded_source
 from .cli_upstream.board_selection import select_board
 from .context import kanban_scope, require_context, require_mutation
+from .dispatcher import preview_board
 from .task_creation import create_task as create_scoped_task
 from .upstream import kanban_db as kb
 from .upstream import kanban_diagnostics as kd
-from .upstream.compat import normalize_profile_name
+from .upstream.compat import normalize_profile_name, require_scoped_path
 from .workspaces import _git_root
 
 router = APIRouter()
@@ -229,9 +233,26 @@ def _active_guard(conn, task_id: str, *, destructive: bool = False):
             (run := kb.get_run(conn, task.current_run_id)) is not None and run.ended_at is None):
         raise _error(409, "live run changes require the bound worker controller")
     if destructive and task.status in {"done", "archived"}:
-        children = conn.execute("SELECT 1 FROM task_links WHERE parent_id = ? LIMIT 1", (task_id,)).fetchone()
-        if children:
-            raise _error(503, "descendant invalidation requires the worker controller")
+        live_descendant = conn.execute(
+            """
+            WITH RECURSIVE descendants(id) AS (
+                SELECT child_id FROM task_links WHERE parent_id = ?
+                UNION
+                SELECT l.child_id
+                FROM task_links l
+                JOIN descendants d ON d.id = l.parent_id
+            )
+            SELECT 1
+            FROM descendants d
+            JOIN tasks t ON t.id = d.id
+            LEFT JOIN task_runs r ON r.id = t.current_run_id
+            WHERE t.status = 'running' OR (t.current_run_id IS NOT NULL AND r.ended_at IS NULL)
+            LIMIT 1
+            """,
+            (task_id,),
+        ).fetchone()
+        if live_descendant is not None:
+            raise _error(409, "live descendant run changes require the bound worker controller")
     return task
 
 
@@ -437,8 +458,8 @@ def _apply_patch(conn, task_id: str, payload: UpdateTaskBody, board: str):
         _unavailable("workspace lifecycle")
     if payload.status in {"review", "done"} and payload.metadata and payload.metadata.get("artifacts"):
         _unavailable("workspace artifact preservation")
-    if payload.status and task.status in {"done", "archived"} and payload.status not in {"done", "archived"}:
-        _unavailable("descendant invalidation")
+    if payload.status and task.status in {"done", "archived"} and payload.status not in {"done", "archived", "triage", "todo", "ready"}:
+        raise _error(409, f"cannot transition a {task.status} task directly to {payload.status!r}")
     if payload.status == "review":
         if task.status != "ready":
             raise _error(409, "review requires a ready task")
@@ -461,13 +482,22 @@ def _apply_patch(conn, task_id: str, payload: UpdateTaskBody, board: str):
         elif payload.status == "ready" and task.status in {"blocked", "scheduled"}:
             ok = kb.unblock_task(conn, task_id)
         else:
+            author = _scope(mutate=True).profile
             with kb.write_txn(conn):
-                _active_guard(conn, task_id, destructive=True)
+                current = _active_guard(conn, task_id, destructive=True)
                 if payload.status == "ready" and kb.unsatisfied_parents(conn, task_id):
                     raise _error(409, "parent dependencies are not satisfied")
-                conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (payload.status, task_id))
-                conn.execute("INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?, 'status', ?, ?)",
-                             (task_id, json.dumps({"status": payload.status}), int(time.time())))
+                was_done = current.status in {"done", "archived"}
+                conn.execute(
+                    "UPDATE tasks SET status = ?, completed_at = CASE WHEN ? THEN NULL ELSE completed_at END WHERE id = ?",
+                    (payload.status, 1 if was_done else 0, task_id),
+                )
+                conn.execute(
+                    "INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?, 'status', ?, ?)",
+                    (task_id, json.dumps({"status": payload.status}), int(time.time())),
+                )
+                if was_done:
+                    kb.invalidate_descendants_for_parent_reopen(conn, task_id, author=author)
             ok = True
         kb.recompute_ready(conn)
     elif payload.status is not None:
@@ -901,7 +931,8 @@ async def dispatch(dry_run: bool = False, max_n: int = Query(8, alias="max", ge=
     _scope(mutate=True)
     slug = _board(board)
     if dry_run:
-        _unavailable("dispatch preview")
+        with _conn(slug) as (_slug, conn):
+            return preview_board(conn, board=slug, limit=max_n, orch=get_orch())
     return await _dispatch_adapter().request(Principal(channel="web", admin=True), board=slug, limit=max_n)
 
 
@@ -959,28 +990,119 @@ class DescribeAutoBody(StrictBody):
     overwrite: bool = False
 
 
+def _orchestration_path() -> Path:
+    context = _scope()
+    return require_scoped_path(context.home.expanduser().resolve() / "kanban" / "orchestration.json")
+
+
+def _read_orchestration_doc() -> dict:
+    defaults = {
+        "orchestrator_profile": None,
+        "default_assignee": None,
+        "auto_decompose": False,
+        "auto_promote_children": True,
+    }
+    try:
+        path = _orchestration_path()
+        if path.is_file():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k in ("orchestrator_profile", "default_assignee"):
+                    if k in raw and (raw[k] is None or isinstance(raw[k], str)):
+                        defaults[k] = raw[k].strip() or None if isinstance(raw[k], str) else None
+                for k in ("auto_decompose", "auto_promote_children"):
+                    if k in raw and isinstance(raw[k], bool):
+                        defaults[k] = raw[k]
+    except (OSError, ValueError, PermissionError):
+        pass
+    return defaults
+
+
 @router.get("/config")
 def get_config():
-    _scope()
-    _unavailable("scoped dashboard config")
+    context = _scope()
+    orch = get_orch()
+    get_setting = getattr(orch, "get_setting", None)
+    max_w = int(get_setting("llm.kanban_max_workers", 2)) if callable(get_setting) else 2
+    max_per = int(get_setting("llm.kanban_max_workers_per_agent", 1)) if callable(get_setting) else 1
+    enabled = bool(
+        callable(get_setting)
+        and all(get_setting(k, False) is True for k in ("llm.kanban", "llm.kanban_dispatch", "llm.tool_loop_enabled"))
+    )
+    return {
+        "board": _board(None),
+        "profile": context.profile,
+        "dispatch_enabled": enabled,
+        "max_workers": max(0, min(max_w, 16)),
+        "max_workers_per_agent": max(0, min(max_per, 16)),
+        "columns": list(COLUMNS),
+    }
 
 
 @router.get("/orchestration")
 def get_orchestration():
     _scope()
-    _unavailable("scoped orchestration config")
+    return _read_orchestration_doc()
 
 
 @router.put("/orchestration")
 def set_orchestration(payload: OrchestrationBody):
     _scope(mutate=True)
-    _unavailable("scoped orchestration config")
+    doc = _read_orchestration_doc()
+    orch = get_orch()
+    roster = set(getattr(orch, "agents", None) or {})
+    for key in ("orchestrator_profile", "default_assignee"):
+        if key in payload.model_fields_set:
+            val = getattr(payload, key)
+            clean = normalize_profile_name(val) if isinstance(val, str) and val.strip() else None
+            if val and not clean:
+                raise _error(400, f"invalid profile name for {key}")
+            if clean and roster and clean not in roster:
+                raise _error(400, f"unknown agent profile: {clean}")
+            doc[key] = clean
+    for key in ("auto_decompose", "auto_promote_children"):
+        if key in payload.model_fields_set and getattr(payload, key) is not None:
+            doc[key] = bool(getattr(payload, key))
+    try:
+        path = _orchestration_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with archive_safe.atomic_write(path) as fh:
+            fh.write((json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    except PermissionError as exc:
+        raise _error(403, str(exc)) from exc
+    return doc
 
 
 @router.get("/model-options")
 def model_options():
     _scope()
-    _unavailable("provider inventory")
+    orch = get_orch()
+    router_obj = getattr(orch, "llm_router", None)
+    models: list[str] = []
+    providers: list[str] = ["local"]
+    for attr in ("local_model", "cloud_model", "default_model"):
+        val = getattr(router_obj, attr, None)
+        if isinstance(val, str) and val.strip() and val.strip() not in models:
+            models.append(val.strip())
+    cat = getattr(router_obj, "available_models", None)
+    if callable(cat):
+        with suppress(Exception):
+            for item in cat() or []:
+                name = item.get("id") if isinstance(item, dict) else str(item)
+                if name and name not in models:
+                    models.append(name)
+    with suppress(ImportError, OSError, ValueError, TypeError):
+        from agents.core.llm.provider_profiles import list_profiles
+
+        for prof in list_profiles():
+            pid = prof.get("id") if isinstance(prof, dict) else getattr(prof, "id", None)
+            if isinstance(pid, str) and pid and pid not in providers:
+                providers.append(pid)
+    return {
+        "models": models,
+        "providers": providers,
+        "reasoning_efforts": ["low", "medium", "high"],
+    }
 
 
 @router.get("/projects")
@@ -1193,16 +1315,161 @@ def estimate_task(task_id: str, board: str | None = None):
     _unavailable("auxiliary estimator")
 
 
+def _scoped_transfer_path(raw: str, *, default: Path | None = None) -> Path:
+    home = _scope().home.expanduser().resolve()
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        if default is None:
+            raise _error(400, "path is required")
+        candidate = default
+    else:
+        candidate = Path(cleaned).expanduser()
+        if not candidate.is_absolute():
+            candidate = home / candidate
+    try:
+        return require_scoped_path(candidate)
+    except PermissionError as exc:
+        raise _error(403, str(exc)) from exc
+    except ValueError as exc:
+        raise _error(400, str(exc)) from exc
+
+
 @router.post("/boards/{slug}/export")
 def export_board(slug: str, payload: ExportBoardBody):
-    _scope(mutate=True)
-    _unavailable("board transfer")
+    context = _scope(mutate=True)
+    slug = _board(slug)
+    default_out = context.home.expanduser().resolve() / "kanban" / "exports" / f"{slug}.tar.gz"
+    out_path = _scoped_transfer_path(payload.output, default=default_out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    meta = kb.read_board_metadata(slug)
+    meta.pop("db_path", None)
+    meta_bytes = (json.dumps(meta, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        snap_db = Path(tmpdir) / "kanban.db"
+        with _conn(slug) as (_slug, src_conn), closing(sqlite3.connect(snap_db)) as dst_conn:
+            src_conn.backup(dst_conn)
+        archive_files: list[tuple[Path, str]] = [(snap_db, "kanban.db")]
+        if payload.attachments:
+            att_root = kb.attachments_root(slug)
+            if att_root.is_dir():
+                files, _ = archive_safe.collect_regular_files(att_root)
+                for fp in files:
+                    archive_files.append((fp, f"attachments/{fp.relative_to(att_root).as_posix()}"))
+        if payload.logs:
+            log_root = kb.worker_logs_dir(slug)
+            if log_root.is_dir():
+                files, _ = archive_safe.collect_regular_files(log_root)
+                for fp in files:
+                    archive_files.append((fp, f"logs/{fp.relative_to(log_root).as_posix()}"))
+        size_bytes = archive_safe.write_tar_gz(
+            out_path,
+            files=archive_files,
+            blobs=[("board.json", meta_bytes)],
+        )
+
+    return {
+        "ok": True,
+        "slug": slug,
+        "output": str(out_path),
+        "size_bytes": size_bytes,
+    }
 
 
 @router.post("/boards/import")
 def import_board(payload: ImportBoardBody):
     _scope(mutate=True)
-    _unavailable("board transfer")
+    src_path = _scoped_transfer_path(payload.archive)
+    if not src_path.is_file():
+        raise _error(404, "archive not found")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        stage = Path(tmpdir) / "extracted"
+        try:
+            archive_safe.extract_tar_path(src_path, stage)
+        except archive_safe.ArchiveRejected as exc:
+            raise _error(400, str(exc)) from exc
+
+        staged_db = stage / "kanban.db"
+        if not staged_db.is_file():
+            raise _error(400, "archive does not contain kanban.db")
+
+        meta: dict = {}
+        meta_file = stage / "board.json"
+        if meta_file.is_file():
+            with suppress(OSError, ValueError):
+                parsed = json.loads(meta_file.read_text(encoding="utf-8-sig"))
+                if isinstance(parsed, dict):
+                    meta = parsed
+
+        raw_slug = (payload.slug or "").strip() or str(meta.get("slug") or "imported")
+        target_slug = _managed_board(raw_slug)
+        if kb.board_exists(target_slug):
+            raise _error(409, f"board {target_slug!r} already exists")
+
+        kb.write_board_metadata(
+            target_slug,
+            name=meta.get("name") if isinstance(meta.get("name"), str) else None,
+            description=meta.get("description") if isinstance(meta.get("description"), str) else None,
+            icon=meta.get("icon") if isinstance(meta.get("icon"), str) else None,
+            color=meta.get("color") if isinstance(meta.get("color"), str) else None,
+        )
+        dest_db = require_scoped_path(kb.kanban_db_path(target_slug))
+        dest_db.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(staged_db)) as src_conn, closing(sqlite3.connect(dest_db)) as dst_conn:
+            src_conn.backup(dst_conn)
+
+        for folder, dest_root in (
+            ("attachments", require_scoped_path(kb.attachments_root(target_slug))),
+            ("logs", require_scoped_path(kb.worker_logs_dir(target_slug))),
+        ):
+            src_sub = stage / folder
+            if src_sub.is_dir():
+                files, _ = archive_safe.collect_regular_files(src_sub)
+                for fp in files:
+                    rel = fp.relative_to(src_sub)
+                    dst_fp = require_scoped_path(dest_root / rel)
+                    dst_fp.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(fp, dst_fp)
+
+    now = int(time.time())
+    with _conn(target_slug, mutate=True) as (_s, conn):
+        running_rows = conn.execute("SELECT id FROM tasks WHERE status = 'running'").fetchall()
+        parked = 0
+        for r in running_rows:
+            if kb.block_task(
+                conn,
+                r["id"],
+                kind="needs_input",
+                reason="imported while running; review before resuming",
+            ):
+                parked += 1
+        with kb.write_txn(conn):
+            conn.execute(
+                "UPDATE task_runs SET status = 'blocked', outcome = 'interrupted', ended_at = ? "
+                "WHERE ended_at IS NULL",
+                (now,),
+            )
+            with suppress(sqlite3.OperationalError):
+                rows = conn.execute("SELECT id, task_id, filename FROM task_attachments").fetchall()
+                for row in rows:
+                    fname = Path(str(row["filename"])).name
+                    repointed = str(kb.task_attachments_dir(row["task_id"], board=target_slug) / fname)
+                    conn.execute(
+                        "UPDATE task_attachments SET stored_path = ? WHERE id = ?",
+                        (repointed, row["id"]),
+                    )
+        kb.recompute_ready(conn)
+
+    if payload.switch:
+        select_board(target_slug)
+    return {
+        "ok": True,
+        "slug": target_slug,
+        "current": target_slug if payload.switch else _board(None),
+        "parked_running": parked,
+    }
 
 
 @router.post("/boards/{slug}/switch")
