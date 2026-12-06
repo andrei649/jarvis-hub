@@ -130,7 +130,7 @@ def _cli_hint(label: str, command: str, *, suggested: bool = False) -> Diagnosti
 
 
 def _log_hint_action(task_id: str) -> DiagnosticAction:
-    cmd = f"hermes kanban log {task_id}"
+    cmd = f"nerva kanban log {task_id}"
     return _cli_hint(f"Check logs: {cmd}", cmd, suggested=True)
 
 
@@ -285,7 +285,7 @@ _TRIAGE_SLOTS = {
     False: (
         "auxiliary.triage_specifier", "auxiliary.kanban_decomposer", "specifier",
         "Auto-decompose is off, so triage tasks need "
-        "`hermes kanban specify`, which uses auxiliary.triage_specifier.",
+        "`nerva kanban specify`, which uses auxiliary.triage_specifier.",
     ),
 }
 
@@ -317,14 +317,14 @@ def _rule_triage_aux_unavailable(task, events, runs, now, cfg) -> list[Diagnosti
 
     task_id = _task_field(task, "id") or "<task_id>"
     actions = [_cli_hint(
-        f"Configure {primary_slot}", f"hermes config set {primary_slot}.provider auto", suggested=True,
+        f"Configure {primary_slot}", f"nerva config set {primary_slot}.provider auto", suggested=True,
     )]
     if not fallback_explicit and not main_visible:
         actions.append(_cli_hint(
-            f"Or configure fallback {fallback_slot}", f"hermes config set {fallback_slot}.provider auto",
+            f"Or configure fallback {fallback_slot}", f"nerva config set {fallback_slot}.provider auto",
         ))
     if not auto_decompose:
-        cmd = f"hermes kanban specify {task_id}"
+        cmd = f"nerva kanban specify {task_id}"
         actions.append(_cli_hint(f"Specify manually: {cmd}", cmd))
 
     return [Diagnostic(
@@ -400,7 +400,7 @@ def _rule_repeated_failures(task, events, runs, now, cfg) -> list[Diagnostic]:
     actions: list[DiagnosticAction] = []
     if most_recent_outcome == "spawn_failed" and assignee and assignee != "default":
         # Spawn is failing specifically — profile setup issue.
-        doctor, auth = f"hermes -p {assignee} doctor", f"hermes -p {assignee} auth"
+        doctor, auth = f"nerva -p {assignee} doctor", f"nerva -p {assignee} auth"
         actions.append(_cli_hint(f"Verify profile: {doctor}", doctor, suggested=True))
         actions.append(_cli_hint(f"Fix profile auth: {auth}", auth))
     elif most_recent_outcome in {"timed_out", "crashed"}:
@@ -535,12 +535,12 @@ def _rule_review_dependency_deadlock(task, events, runs, now, cfg) -> list[Diagn
     actions: list[DiagnosticAction] = []
     if task_id:
         actions.append(_cli_hint(
-            "Complete the finished implementation phase", f"hermes kanban complete {task_id}",
+            "Complete the finished implementation phase", f"nerva kanban complete {task_id}",
             suggested=True,
         ))
     if task_id and child_ids:
         actions.append(_cli_hint(
-            "Or unlink the incorrectly gated reviewer", f"hermes kanban unlink {task_id} {child_ids[0]}",
+            "Or unlink the incorrectly gated reviewer", f"nerva kanban unlink {task_id} {child_ids[0]}",
         ))
 
     blocked_at = _event_ts(latest_block) or now
@@ -585,7 +585,7 @@ def _rule_running_with_open_parents(task, events, runs, now, cfg) -> list[Diagno
                "parent is done or archived. Finish the parent, or unlink the edge if it was never meant "
                "to gate this run.",
         actions=[_cli_hint("Unlink the parent that should not gate this run",
-                           f"hermes kanban unlink {parent_ids[0]} {task_id}")],
+                           f"nerva kanban unlink {parent_ids[0]} {task_id}")],
         first_seen_at=seen_at, last_seen_at=now, count=len(parent_ids),
         data={"open_parents": [{"id": p["id"], "status": p.get("status")} for p in open_parents]},
     )]
@@ -662,7 +662,7 @@ def _rule_block_unblock_cycling(task, events, runs, now, cfg) -> list[Diagnostic
     task_id = _task_field(task, "id")
     actions: list[DiagnosticAction] = []
     if task_id:
-        cmd = f"hermes kanban events {task_id}"
+        cmd = f"nerva kanban events {task_id}"
         actions.append(_cli_hint(f"Check block reasons: {cmd}", cmd, suggested=True))
     return [Diagnostic(
         kind="block_unblock_cycling", severity="warning",
@@ -720,7 +720,7 @@ def _rule_stranded_in_ready(task, events, runs, now, cfg) -> list[Diagnostic]:
     actions = [
         DiagnosticAction(kind="reassign", label="Reassign to a different worker",
                          payload={"current_assignee": assignee}),
-        _cli_hint("Check dispatcher status", "hermes kanban diagnostics"),
+        _cli_hint("Check dispatcher status", "nerva kanban diagnostics"),
     ]
     return [Diagnostic(
         kind="stranded_in_ready", severity=severity,

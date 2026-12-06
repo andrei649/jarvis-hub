@@ -1,5 +1,5 @@
 # Adapted from hermes_cli/kanban_boards.py at pinned MIT commit 59b2aeef6c7a.
-"""``hermes kanban boards …`` — board directories, the ``current`` pointer and ``board.json``.
+"""``nerva kanban boards …`` — board directories, the ``current`` pointer and ``board.json``.
 Filesystem-only, so every action works before ``kanban init`` and must ignore the shared
 ``--board`` task-routing override.
 """
@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 
+from .. import transfer as kanban_transfer
 from ..upstream import kanban_db as kb
 from ..upstream import kanban_db_connect as kbc
 from .board_selection import select_board
@@ -17,7 +18,7 @@ from .sink import emit as print
 
 
 def _dispatch_boards(args: argparse.Namespace) -> int:
-    """``hermes kanban boards <action>`` — filesystem-only, so it works before ``kanban init``."""
+    """``nerva kanban boards <action>`` — filesystem-only, so it works before ``kanban init``."""
     sub = getattr(args, "boards_action", None) or "list"
     handler = _BOARD_HANDLERS.get(sub)
     if handler is None:
@@ -61,7 +62,7 @@ def _cmd_boards_list(args: argparse.Namespace) -> int:
     if _json_out(args, boards):
         return 0
     if not boards:
-        print("(no boards — create one with `hermes kanban boards create <slug>`)")
+        print("(no boards — create one with `nerva kanban boards create <slug>`)")
         return 0
     print(f"{'':2s}  {'SLUG':24s}  {'NAME':28s}  COUNTS")
     for b in boards:
@@ -70,7 +71,7 @@ def _cmd_boards_list(args: argparse.Namespace) -> int:
         print(f"{marker:2s}  {b['slug']:24s}  {name:28s}  {_fmt_counts(b['counts'] or {}, '(empty)')}")
     print(f"\nCurrent board: {current}")
     if len(boards) > 1:
-        print("Switch boards with `hermes kanban boards switch <slug>`.")
+        print("Switch boards with `nerva kanban boards switch <slug>`.")
     return 0
 
 
@@ -90,7 +91,7 @@ def _cmd_boards_create(args: argparse.Namespace) -> int:
         select_board(meta["slug"])
         print(f"  Switched to {meta['slug']!r}.")
     else:
-        print(f"  Use `hermes kanban boards switch {meta['slug']}` to make it current.")
+        print(f"  Use `nerva kanban boards switch {meta['slug']}` to make it current.")
     return 0
 
 
@@ -124,7 +125,7 @@ def _cmd_boards_switch(args: argparse.Namespace) -> int:
     if not kb.board_exists(normed):
         return _err(
             f"kanban boards switch: board {normed!r} does not exist. "
-            f"Create it with `hermes kanban boards create {normed}`."
+            f"Create it with `nerva kanban boards create {normed}`."
         )
     select_board(normed)
     print(f"Active board is now {normed!r}.")
@@ -165,14 +166,13 @@ def _cmd_boards_set_default_workdir(args: argparse.Namespace) -> int:
 
 
 def _cmd_boards_export(args: argparse.Namespace) -> int:
-    from hermes_cli import kanban_transfer
-    from hermes_cli.sizefmt import format_bytes
-
     slug = args.slug or kb.get_current_board()
-    output = args.output or f"{slug}.tar.gz"
     try:
-        res = kanban_transfer.export_board(
-            slug, output, include_attachments=not args.no_attachments, include_logs=args.include_logs,
+        res = kanban_transfer.export_board_archive(
+            slug,
+            args.output,
+            include_attachments=not args.no_attachments,
+            include_logs=args.include_logs,
         )
     except (OSError, ValueError) as exc:
         return _err(f"kanban boards export: {exc}")
@@ -180,19 +180,22 @@ def _cmd_boards_export(args: argparse.Namespace) -> int:
         return 0
     counts = res["counts"]
     print(f"Exported board {res['board']!r} → {res['archive']}\n"
-          f"  Size:        {format_bytes(res['size'])}\n"
+          f"  Size:        {kanban_transfer.format_bytes(res['size'])}\n"
           f"  Tasks:       {counts['tasks']}\n"
           f"  Comments:    {counts['task_comments']}\n"
           f"  Attachments: {counts['attachment_files']}\n"
-          "Import it with `hermes kanban boards import <archive>`.")
+          "Import it with `nerva kanban boards import <archive>`.")
     return 0
 
 
 def _cmd_boards_import(args: argparse.Namespace) -> int:
-    from hermes_cli import kanban_transfer
-
     try:
-        res = kanban_transfer.import_board(args.archive, args.as_slug, activate=args.switch)
+        res = kanban_transfer.import_board_archive(
+            args.archive,
+            args.as_slug,
+            activate=args.switch,
+            allow_rename=True,
+        )
     except (OSError, ValueError) as exc:
         return _err(f"kanban boards import: {exc}")
     if _json_out(args, res):
@@ -206,7 +209,7 @@ def _cmd_boards_import(args: argparse.Namespace) -> int:
     if res["activated"]:
         print(f"  Active board is now {res['board']!r}.")
     else:
-        print(f"  Switch to it with `hermes kanban boards switch {res['board']}`.")
+        print(f"  Switch to it with `nerva kanban boards switch {res['board']}`.")
     return 0
 
 
