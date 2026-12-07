@@ -308,3 +308,16 @@ validation under a path prefix. The full hosted Ubuntu rerun is pending.
 - **Remaining work:** only owner-gated live walkthroughs (`WP-03`), external hosted client trials (`WP-18`), and frozen/owner-decision rows in `BACKLOG.md`.
 - **Rollback:** each wave `F38`–`F50` is a single squash-merged PR commit on `main` (`#1511`–`#1530`) revertible independently.
 
+## 2026-12-07 — Comparative capability parity unfreeze & master plan (`F51`–`F58`)
+
+- **Base SHA (`main`):** `25a3b79f42229b4f64baa479271752912ce890ca` (verified green across all 7 post-merge workflows on `main`, including `test (windows-latest)` in run `47723352071` and `HUD E2E` in run `47723352180`).
+- **Owner directive (`2026-12-07`):** Unfreeze and implement the 7 remaining local-first comparative capability packages across ChatGPT, Claude, Google Antigravity, OpenCode/OpenClaw, and Nous Hermes Agent (`v0.23.6`), persisting the master plan and queue on GitHub first so any session/tool can resume cleanly if token quota runs out.
+- **Canonical plan & queue:** [`docs/plans/2026-12-07-comparative-parity-unfreeze-plan.md`](../../plans/2026-12-07-comparative-parity-unfreeze-plan.md) and slices `F51`–`F58` (`item: decizie:2026-12-07`) in [`docs/finish/QUEUE.md`](../../finish/QUEUE.md):
+  - `F51`: Persist master plan, queue entries, and GitHub Tracking Issue.
+  - `F52` (`B01`): Durable local Chat image attachment retention across hub restarts + explicit delete & `retention.py` / `data_purge.py` integration.
+  - `F53` (`HX-13`): HUD `Jobs` Unread Results Inbox & `"Continue in Chat"` for scheduled `agent` runs.
+  - `F54` (`D01`): Editable multi-step execution plans in Visual Workshop Board Tasks before execution.
+  - `F55` (`C05`): Expanded deterministic local SVG diagrams (`sequenceDiagram`, `stateDiagram`, `erDiagram`, `mindmap`) & click-node `"Ask in Chat"` with `SourceRange` citations.
+  - `F56` (`E04`): First-class local Git Diff viewer, inline file/line code review comments & governed `WriteBack` PR draft handoff.
+  - `F57` (`A04`): Multi-step quote-verified Deep Research report builder & 1-click export to Visual Workshop card.
+  - `F58` (`HX-18`, `HX-22`): Visible human browser takeover lease (`Take over` / `Hand back`) & origin-bound password-blind credential vault fill.

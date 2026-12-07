@@ -647,6 +647,89 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 - depinde: F49
 - nota: elimină cele 9 cauze de instabilitate observate pe `test (windows-latest)` și sub `pytest-xdist` pe `main`: plafonează `remaining` la `wall_seconds` în `OllamaBackend._primary_wait` și la `MAX_SEARCH_SECONDS` în `file_tools._py_regex_scan` (eliminând depășirea IEEE-754 de 1 ULP `450.00000000000045 > 450` și `10.000000000000057 > 10.0` la traversarea granițelor de exponent `2**12` / `2**9` pe `QueryPerformanceCounter`); aliniază ceasul implicit al `MemoryProposalStore` la `datetime.now(UTC).timestamp()` și compară direct obiecte `datetime` UTC în `session_clean` (eliminând rata de eșec de `12.9%` din `math.floor(admitted * 1_000_000) / 1_000_000` pe același tick Windows); decuplează timeout-ul global al procesului (`5.0s`) de `OCR_PAGE_TIMEOUT_SECONDS` (`0.05s`) în `test_workspace_windows_ocr_job.py`, măsoară latența `/heartbeat` după finalizarea hash-ului de parolă în `test_workspace_sqlite_cancellation.py`, mărește ferestrele de barieră/livrare SQLite NTFS în `test_file_mutation_receipts.py` (`2s -> 10s`), `test_h487_owner_once_outcomes.py` (`20ms -> 250ms`), `test_os_incremental_vault.py` (minimul din până la 3 citiri calde `< 200 ms`) și `test_h310_web_parity.py` (margine de `520 ms` pentru 2 valuri PDF sub bugetul strict sub 3 valuri).
 
+## F51 · planul master și coada de paritate comparativă (ChatGPT, Claude, Antigravity, OpenCode, Hermes v0.23.6) salvate pe GitHub
+- item: decizie:2026-12-07
+- stare: gata
+- ramura: docs/f51-comparative-parity-plan
+- cai: docs/plans/2026-12-07-comparative-parity-unfreeze-plan.md, docs/finish/QUEUE.md, docs/WORKSHOP_ROADMAP.md, docs/handoff/antigravity-2026-11-14/CONTINUATION_LEDGER.md
+- dovada: `python3 -m pytest tests/test_finish_script.py tests/test_doc_reference_integrity.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- rollback: revert la PR-ul F51
+- depinde: F50
+- nota: persistă pe GitHub decizia ownerului din `2026-12-07` și specificațiile tehnice complete + protocolul de continuare multi-sesiune/multi-agent pentru cele 7 pachete comparative rămase (`F52`–`F58`: `B01`, `HX-13`, `D01`, `C05`, `E04`, `A04`, `HX-18`/`HX-22`), păstrând neschimbate toate limitele dure din `AGENTS.md`.
+
+## F52 · retenție locală durabilă a atașamentelor imagine din Chat peste repornirea hub-ului + ștergere explicită și integrare cu `retention.py` / `data_purge.py` (`B01`)
+- item: decizie:2026-12-07
+- stare: urmeaza
+- cai: agents/core/routers/composer_vision.py, agents/core/retention.py, agents/core/data_purge.py, frontend/src/composer-images.tsx, frontend/src/vision-turn.ts, tests/test_f52_durable_composer_vision.py, frontend/src/test/f52-composer-images-retention.test.tsx
+- dovada: `python3 -m pytest tests/test_composer_vision.py tests/test_f52_durable_composer_vision.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- rollback: revert la PR-ul F52
+- depinde: F51
+
+## F53 · cutie de rezultate necitite în panoul HUD `Jobs` și continuare directă în Chat pentru rulările programate de tip `agent` (`HX-13`)
+- item: decizie:2026-12-07
+- stare: urmeaza
+- cai: agents/core/autonomy/jobs_outputs.py, agents/core/autonomy/jobs.py, agents/core/routers/jobs.py, frontend/src/panels/jobs.tsx, tests/test_f53_jobs_inbox_continue.py, frontend/src/test/f53-jobs-inbox.test.tsx
+- dovada: `python3 -m pytest tests/test_f53_jobs_inbox_continue.py tests/test_h453_complete_job_output.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- rollback: revert la PR-ul F53
+- depinde: F52
+
+## F54 · planuri de execuție multi-pas editabile înainte de rulare în taskurile din Visual Workshop (`D01`)
+- item: decizie:2026-12-07
+- stare: urmeaza
+- cai: agents/core/routers/workshop_tasks.py, frontend/src/workshop-studio/WorkshopBoardTasks.tsx, frontend/src/workshop-studio/api.ts, frontend/src/workshop-studio/strings.ts, tests/test_f54_workshop_editable_plans.py, frontend/src/test/f54-workshop-editable-plans.test.tsx
+- dovada: `python3 -m pytest tests/test_workshop_tasks.py tests/test_f54_workshop_editable_plans.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- rollback: revert la PR-ul F54
+- depinde: F53
+
+## F55 · diagrame SVG locale extinse (`sequenceDiagram`, `stateDiagram`, `erDiagram`, `mindmap`) și click pe nod „Ask in Chat” cu citări `SourceRange` în Visual Workshop (`C05`)
+- item: decizie:2026-12-07
+- stare: urmeaza
+- cai: frontend/src/workshop-studio/SvgDiagramRenderer.tsx, frontend/src/pages/WorkshopPage.tsx, frontend/src/workshop-studio/strings.ts, frontend/src/test/svg-diagram-renderer.test.tsx, frontend/src/test/f55-diagrams-and-node-chat.test.tsx
+- dovada: `npm --prefix frontend run typecheck`
+- dovada: `python3 -m pytest tests/test_hud_v2_parity.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- rollback: revert la PR-ul F55
+- depinde: F54
+
+## F56 · vizualizator local Git Diff, comentarii inline pe fișier/linie și pregătire guvernată de ciornă PR prin `WriteBack` (`E04`)
+- item: decizie:2026-12-07
+- stare: urmeaza
+- cai: agents/core/routers/code_review.py, agents/web.py, frontend/src/panels/code-review.tsx, tests/test_f56_code_review_router.py, frontend/src/test/f56-code-review-panel.test.tsx
+- dovada: `python3 -m pytest tests/test_f56_code_review_router.py tests/test_route_parity_guard.py tests/test_hud_v2_parity.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- rollback: revert la PR-ul F56
+- depinde: F55
+
+## F57 · constructor Deep Research multi-pas cu verificare deterministă a citatelor și export direct în card Visual Workshop cu `SourceRange` (`A04`)
+- item: decizie:2026-12-07
+- stare: urmeaza
+- cai: agents/core/acquisition/research.py, agents/core/routers/research_reports.py, agents/web.py, frontend/src/pages/WorkshopPage.tsx, tests/test_f57_deep_research_reports.py, frontend/src/test/f57-deep-research-workshop.test.tsx
+- dovada: `python3 -m pytest tests/test_f57_deep_research_reports.py tests/test_route_parity_guard.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- rollback: revert la PR-ul F57
+- depinde: F56
+
+## F58 · leasing vizibil de preluare umană a browserului (`Take over` / `Hand back`) și completare oarbă de credențiale din seif legată la origine HTTPS (`HX-18`, `HX-22`)
+- item: decizie:2026-12-07
+- stare: urmeaza
+- cai: agents/core/browser_broker.py, agents/core/routers/browser_broker.py, frontend/src/panels/browser-broker.tsx, tests/test_f58_browser_takeover_and_blind_vault.py, frontend/src/test/f58-browser-broker-takeover.test.tsx
+- dovada: `python3 -m pytest tests/test_h086_browser_broker.py tests/test_f58_browser_takeover_and_blind_vault.py tests/test_route_parity_guard.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 scripts/ai_graph.py verify-fast --strict`
+- dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
+- rollback: revert la PR-ul F58
+- depinde: F57
+
 ## Verificat și lăsat în afara cozii
 
 - `agents/core/routers/webhooks.py` și `frontend/src/panels/webhooks.tsx` sunt declanșatoarele
