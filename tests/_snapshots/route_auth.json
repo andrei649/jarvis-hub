@@ -52,6 +52,8 @@
   "DELETE /api/skills/taps/{tap_id}": "admin",
   "DELETE /api/sync/peers/{peer_id}": "admin",
   "DELETE /api/vault/{vault_id}": "user",
+  "DELETE /api/vlm/composer/active-images": "admin",
+  "DELETE /api/vlm/composer/active-images/{handle}": "admin",
   "DELETE /api/webhooks/{hook_id}": "admin",
   "DELETE /api/workflows/{pipeline_id}": "admin",
   "DELETE /api/workshop/boards/{board_id}": "user",

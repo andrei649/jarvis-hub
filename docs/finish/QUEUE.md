@@ -661,13 +661,15 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 
 ## F52 · retenție locală durabilă a atașamentelor imagine din Chat peste repornirea hub-ului + ștergere explicită și integrare cu `retention.py` / `data_purge.py` (`B01`)
 - item: decizie:2026-12-07
-- stare: urmeaza
-- cai: agents/core/routers/composer_vision.py, agents/core/retention.py, agents/core/data_purge.py, frontend/src/composer-images.tsx, frontend/src/vision-turn.ts, tests/test_f52_durable_composer_vision.py, frontend/src/test/f52-composer-images-retention.test.tsx
-- dovada: `python3 -m pytest tests/test_composer_vision.py tests/test_f52_durable_composer_vision.py tests/test_finish_script.py -q -p no:cacheprovider`
+- stare: gata
+- ramura: feat/f52-durable-chat-image-retention
+- cai: agents/core/llm/vision_history.py, agents/core/memory/conversation.py, agents/core/routers/composer_vision.py, agents/core/retention.py, agents/core/data_purge.py, frontend/src/composer-images.tsx, frontend/src/api/schema.gen.ts, frontend/src/test/composer-selected-ollama.test.tsx, frontend/src/test/f52-composer-images-retention.test.tsx, agents/web/v2/, agents/web/workspace/, tests/_snapshots/openapi_surface.json, tests/_snapshots/route_auth.json, tests/_snapshots/route_surface.json, tests/test_f52_durable_composer_vision.py, docs/test-manual/14-api-surface-sweep.md, docs/design/HUD_V2_REMAINING.md, mobile/PARITY.md, docs/finish/QUEUE.md, docs/ai_graph.json, docs/AI_MAP.md, docs/AI_MAP_CLOUD.md, project-status.json, README.md, GO_LIVE_PLAN.md, NERVA.md, STATUS.md
+- dovada: `python3 -m pytest tests/test_composer_vision.py tests/test_f52_durable_composer_vision.py tests/test_h277_active_image_history.py tests/test_h277_active_image_followup.py tests/test_h277_selected_ollama.py tests/test_route_parity_guard.py tests/test_openapi_parity_guard.py tests/test_hud_v2_parity.py tests/test_finish_script.py -q -p no:cacheprovider`
 - dovada: `python3 scripts/ai_graph.py verify-fast --strict`
 - dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
 - rollback: revert la PR-ul F52
 - depinde: F51
+- nota: închide diferența comparativă `B01` (`WP-18` screenshot follow-up față de OpenCode/OpenClaw/ChatGPT/Claude): persistă local sub `data_root()/composer_vision` (`0o700` director / `0o600` fișiere atomice, verificare SHA-256 la rehidratare, plafon `64 MiB` / `32` mânere / TTL `7` zile) atașamentele imagine revizuite ale conversației peste repornirea hub-ului și `resume_session`, fără a scrie niciodată octeți de imagine în snapshot-urile de conversație și rotind instanța la `clear`/rewind/istoric extern; integrează curățarea expirărilor în `retention.run_retention` și ștergerea completă în `data_purge.purge_data`; adaugă rutele owner-only `DELETE /api/vlm/composer/active-images/{handle}` și `DELETE /api/vlm/composer/active-images` conectate EN/RO în `ComposerImages` (`Saved locally` / `Salvat local`, `Delete` / `Șterge` și `Clear saved images` / `Șterge imaginile salvate`).
 
 ## F53 · cutie de rezultate necitite în panoul HUD `Jobs` și continuare directă în Chat pentru rulările programate de tip `agent` (`HX-13`)
 - item: decizie:2026-12-07

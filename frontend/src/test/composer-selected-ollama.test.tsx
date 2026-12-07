@@ -51,7 +51,7 @@ it('reviews the selected agent, session, question and exact image digest before 
   await waitFor(()=>expect(requests.some(row=>row.path.endsWith('/selected-prepare'))).toBe(true));
   const review=requests.find(row=>row.path.endsWith('/selected-prepare'))!;
   expectOwner('selected-prepare');
-  expect(screen.getByText(/up to 30 minutes/)).toBeTruthy();
+  expect(screen.getByText(/Retained locally across restarts for up to 7 days/)).toBeTruthy();
   expect(JSON.parse(review.body!)).toMatchObject({prompt:'What is shown?',agent:'jarvis',session_id:'selected_s',image_digests:['00'.repeat(32)]});
   await waitFor(()=>expect(screen.getByRole('button',{name:'Send'}).hasAttribute('disabled')).toBe(false));
   fireEvent.click(screen.getByRole('button',{name:'Send'}));

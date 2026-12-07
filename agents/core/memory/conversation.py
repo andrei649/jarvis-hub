@@ -221,7 +221,9 @@ class ConversationMemory:
         self.rewound_sessions: set[str] = set()
         self.pending_rewinds: set[str] = set()
         self._rewind_checkpoint_mgr = None
-        self.active_images = ActiveImageHistory()
+        self.active_images = ActiveImageHistory(
+            storage_dir=(lambda: _memory_dir() / "composer_vision") if persist else None
+        )
         self._active_image_instances: dict[str, str] = {}
         self.max_turns = max_turns
         self.persist = persist
@@ -287,10 +289,12 @@ class ConversationMemory:
             return sid
 
     def active_image_instance(self, session_id: str) -> str | None:
-        """Separate process-local image history from any durable session ID reuse."""
+        """Separate active image history from session ID resets while surviving normal hub restarts."""
         if session_id not in self.sessions:
             return None
-        return self._active_image_instances.setdefault(session_id, secrets.token_urlsafe(24))
+        if not self.persist:
+            return self._active_image_instances.setdefault(session_id, secrets.token_urlsafe(24))
+        return self.active_images.session_instance(session_id)
 
     def invalidate_active_images(self, session_id: str) -> None:
         self.active_images.clear(session_id)
@@ -306,17 +310,19 @@ class ConversationMemory:
             if session_id in self.pending_rewinds:
                 raise UnverifiedRewind("conversation rewind head unverified")
             if session_id not in self.sessions:
-                self.invalidate_active_images(session_id)
                 snapshot = load_memory_snapshot(session_id)
                 turns_data = snapshot.get("turns")
                 if snapshot.get("session_id") != session_id or not isinstance(turns_data, list):
+                    self.invalidate_active_images(session_id)
                     return False
                 if isinstance(snapshot.get("foreign_history"), dict):
+                    self.invalidate_active_images(session_id)
                     from ..foreign_history import Origin
                     self.foreign_origins[session_id] = Origin(**snapshot["foreign_history"])
                 if snapshot.get("instance_id"):
                     self.instances[session_id] = snapshot["instance_id"]
                 if snapshot.get("rewound") is True:
+                    self.invalidate_active_images(session_id)
                     self.pending_rewinds.add(session_id)
                     raise UnverifiedRewind("conversation rewind head unverified")
                 self.sessions[session_id] = []

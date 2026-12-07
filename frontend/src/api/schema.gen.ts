@@ -729,7 +729,25 @@ export interface paths {
         get: operations["composer_active_images_api_vlm_composer_active_images_get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /** Composer Clear Active Images */
+        delete: operations["composer_clear_active_images_api_vlm_composer_active_images_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vlm/composer/active-images/{handle}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Composer Delete Active Image */
+        delete: operations["composer_delete_active_image_api_vlm_composer_active_images__handle__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -23465,6 +23483,72 @@ export interface operations {
             };
             header?: never;
             path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    composer_clear_active_images_api_vlm_composer_active_images_delete: {
+        parameters: {
+            query?: {
+                session_id?: string | null;
+                agent?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    composer_delete_active_image_api_vlm_composer_active_images__handle__delete: {
+        parameters: {
+            query?: {
+                session_id?: string | null;
+                agent?: string;
+            };
+            header?: never;
+            path: {
+                handle: string;
+            };
             cookie?: never;
         };
         requestBody?: never;

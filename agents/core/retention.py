@@ -201,14 +201,19 @@ def run_retention(get_setting: Callable, audit_logger=None, root: Optional[Path]
                 "ingestion": _days(get_setting("retention.ingestion_ttl_days", 0)),
                 "artifacts": _days(get_setting("retention.artifact_ttl_days", 0))}
     from .artifact_store import BinaryArtifactStore
-    artifacts = BinaryArtifactStore(root).retain(int(ttls.get("artifacts") or 0), now=now)
+    from .llm.vision_history import purge_expired_composer_vision
+
+    artifact_ttl = int(ttls.get("artifacts") or 0)
+    artifacts = BinaryArtifactStore(root).retain(artifact_ttl, now=now)
+    composer_vision = purge_expired_composer_vision(artifact_ttl, root=root, now=now)
     audit = purge_old_audit(int(ttls.get("audit") or 0), audit_logger, now=now)
     ingestion = purge_old_private_ingestion(
         int(ttls.get("ingestion") or 0), root=root, now=now, live_pipeline=ingestion_pipeline
     )
-    logger.info("retention sweep: %d audit row(s), %d ingestion root(s), %d attachment(s) pruned",
-                audit["deleted"], len(ingestion["deleted"]), len(artifacts["deleted"]))
-    return {"enabled": True, "audit": audit, "private_ingestion": ingestion, "artifacts": artifacts}
+    logger.info("retention sweep: %d audit row(s), %d ingestion root(s), %d attachment(s), %d vision handle(s) pruned",
+                audit["deleted"], len(ingestion["deleted"]), len(artifacts["deleted"]), len(composer_vision["deleted"]))
+    return {"enabled": True, "audit": audit, "private_ingestion": ingestion, "artifacts": artifacts,
+            "composer_vision": composer_vision}
 
 
 # ── H262 — the horizon a human approved ───────────────────────────────────────
