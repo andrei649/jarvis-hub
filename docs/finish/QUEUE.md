@@ -710,13 +710,15 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 
 ## F56 · vizualizator local Git Diff, comentarii inline pe fișier/linie și pregătire guvernată de ciornă PR prin `WriteBack` (`E04`)
 - item: decizie:2026-12-07
-- stare: urmeaza
-- cai: agents/core/routers/code_review.py, agents/web.py, frontend/src/panels/code-review.tsx, tests/test_f56_code_review_router.py, frontend/src/test/f56-code-review-panel.test.tsx
-- dovada: `python3 -m pytest tests/test_f56_code_review_router.py tests/test_route_parity_guard.py tests/test_hud_v2_parity.py tests/test_finish_script.py -q -p no:cacheprovider`
+- stare: gata
+- ramura: feat/f56-local-git-diff-code-review
+- cai: agents/core/routers/code_review.py, agents/core/writeback_connectors.py, agents/web.py, frontend/src/panels/code-review.tsx, frontend/src/console-routes.ts, frontend/src/gap.tsx, frontend/src/nav/areas.ts, frontend/src/nav/areas.test.ts, frontend/src/api/schema.gen.ts, frontend/src/test/f56-code-review-panel.test.tsx, desktop/src-tauri/hud-routes.json, agents/web/v2/, agents/web/workspace/, tests/_snapshots/openapi_surface.json, tests/_snapshots/route_auth.json, tests/_snapshots/route_surface.json, tests/test_hud_v2_parity.py, tests/test_f56_code_review_router.py, docs/test-manual/14-api-surface-sweep.md, docs/design/HUD_V2_REMAINING.md, mobile/PARITY.md, docs/finish/QUEUE.md, docs/ai_graph.json, docs/AI_MAP.md, docs/AI_MAP_CLOUD.md, project-status.json, README.md, GO_LIVE_PLAN.md, NERVA.md, STATUS.md
+- dovada: `python3 -m pytest tests/test_f56_code_review_router.py tests/test_writeback_connectors.py tests/test_live_rails_flags.py tests/test_route_parity_guard.py tests/test_openapi_parity_guard.py tests/test_hud_v2_parity.py tests/test_finish_script.py -q -p no:cacheprovider`
 - dovada: `python3 scripts/ai_graph.py verify-fast --strict`
 - dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
 - rollback: revert la PR-ul F56
 - depinde: F55
+- nota: închide diferența comparativă `E04` (Google Antigravity / OpenCode / Cursor Local Diff & Review): adaugă routerul `admin_guard` `agents/core/routers/code_review.py` izolat prin `FileScope` și `worktrees.require_plain` / `worktrees.run_git` (`--no-color`, `--no-ext-diff`, `--no-textconv`, refuz pe referințe cu `-` la început), sesiuni locale durabile de code review (`0o700`/`0o600` sub `data_path("code_review")`) cu comentarii inline `(file_path, side, line_number, severity, resolved)`, compilare Markdown de ciornă PR și predare guvernată `ask`-tier prin `writeback_connectors` (`github_pr.create_draft_pr`, `draft=True`), plus panoul EN/RO `CodeReviewPanel` (`/v2/console/code-review` sub `Build`).
 
 ## F57 · constructor Deep Research multi-pas cu verificare deterministă a citatelor și export direct în card Visual Workshop cu `SourceRange` (`A04`)
 - item: decizie:2026-12-07

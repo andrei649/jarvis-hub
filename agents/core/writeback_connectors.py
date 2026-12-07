@@ -27,7 +27,7 @@ from .security.secret_broker import SecretBroker
 
 CONNECTOR_HOSTS = frozenset({
     "api.linear.app", "app.asana.com", "api.trello.com", "api.todoist.com",
-    "api.clickup.com", "sheets.googleapis.com", "graph.microsoft.com",
+    "api.clickup.com", "sheets.googleapis.com", "graph.microsoft.com", "api.github.com",
 })
 
 _STR_CAP = 2_000
@@ -107,6 +107,7 @@ _reg("todoist", "create_task", ("content",), ("project_id", "due_string"), "Todo
 _reg("clickup", "create_task", ("list_id", "name"), ("description",), "ClickUp: create task")
 _reg("gsheets", "append_row", ("spreadsheet_id", "range", "values"), (), "Sheets: append row")
 _reg("m365", "create_draft", ("subject", "body", "to"), (), "Outlook: create mail draft")
+_reg("github_pr", "create_draft_pr", ("repo", "title", "head", "base"), ("body",), "GitHub: create draft pull request")
 
 
 # ── credentials (SecretBroker handles; values only at execute time) ──────────
@@ -342,6 +343,33 @@ def build_connector_request(target: str, action: str, fields: dict, credentials:
                 "json": {"subject": _s(f.get("subject")),
                          "body": {"contentType": "text", "content": _s(f.get("body"), _LONG_CAP)},
                          "toRecipients": [{"emailAddress": {"address": a}} for a in addrs]}}
+
+    if target == "github_pr":
+        repo_raw = _s(f.get("repo"), 200)
+        parts = repo_raw.split("/")
+        if len(parts) != 2 or not all(parts) or any(".." in p for p in parts):
+            raise ValueError("repo must be owner/name")
+        owner_enc = quote(parts[0], safe="-_.")
+        name_enc = quote(parts[1], safe="-_.")
+        payload: dict = {
+            "title": _s(f.get("title")),
+            "head": _s(f.get("head"), 256),
+            "base": _s(f.get("base"), 256),
+            "draft": True,
+        }
+        if f.get("body"):
+            payload["body"] = _s(f.get("body"), _LONG_CAP)
+        return {
+            "method": "POST",
+            "url": _assert_allowed_host(f"https://api.github.com/repos/{owner_enc}/{name_enc}/pulls"),
+            "headers": {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "Content-Type": "application/json",
+            },
+            "json": payload,
+        }
 
     raise ValueError(f"unreachable target: {target}")   # catalog and builders kept in lockstep
 

@@ -234,6 +234,8 @@
     "/v2/console/operator/",
     "/v2/console/browser-broker",
     "/v2/console/browser-broker/",
+    "/v2/console/code-review",
+    "/v2/console/code-review/",
     "/v2/console/screen-reflex",
     "/v2/console/screen-reflex/",
     "/v2/console/company-room",

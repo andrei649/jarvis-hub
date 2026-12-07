@@ -16625,6 +16625,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code-review/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Code Review Diff */
+        get: operations["code_review_diff_api_code_review_diff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code-review/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Code Review List Sessions */
+        get: operations["code_review_list_sessions_api_code_review_sessions_get"];
+        put?: never;
+        /** Code Review Create Session */
+        post: operations["code_review_create_session_api_code_review_sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code-review/sessions/{review_id}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Code Review Add Comment */
+        post: operations["code_review_add_comment_api_code_review_sessions__review_id__comments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code-review/sessions/{review_id}/comments/{comment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Code Review Patch Comment */
+        patch: operations["code_review_patch_comment_api_code_review_sessions__review_id__comments__comment_id__patch"];
+        trace?: never;
+    };
+    "/api/code-review/sessions/{review_id}/pr-draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Code Review Prepare Pr Draft */
+        post: operations["code_review_prepare_pr_draft_api_code_review_sessions__review_id__pr_draft_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/session": {
         parameters: {
             query?: never;
@@ -18035,6 +18121,27 @@ export interface components {
              */
             grant_destination: boolean;
         };
+        /** AddReviewCommentBody */
+        AddReviewCommentBody: {
+            /** File Path */
+            file_path: string;
+            /**
+             * Side
+             * @default RIGHT
+             * @enum {string}
+             */
+            side: "LEFT" | "RIGHT";
+            /** Line Number */
+            line_number: number;
+            /** Body */
+            body: string;
+            /**
+             * Severity
+             * @default suggestion
+             * @enum {string}
+             */
+            severity: "nit" | "suggestion" | "warning" | "blocker";
+        };
         /** AdminPutBody */
         AdminPutBody: {
             /** Values */
@@ -19027,6 +19134,29 @@ export interface components {
             currency: string;
             /** Ttl Seconds */
             ttl_seconds?: number | null;
+        };
+        /** CreateReviewSessionBody */
+        CreateReviewSessionBody: {
+            /**
+             * Title
+             * @default Local code review
+             */
+            title: string;
+            /**
+             * Repo Path
+             * @default
+             */
+            repo_path: string;
+            /**
+             * Base Ref
+             * @default HEAD
+             */
+            base_ref: string;
+            /**
+             * Staged
+             * @default false
+             */
+            staged: boolean;
         };
         /** CreateTaskBody */
         CreateTaskBody: {
@@ -20515,6 +20645,15 @@ export interface components {
              */
             name: string;
         };
+        /** PatchReviewCommentBody */
+        PatchReviewCommentBody: {
+            /** Resolved */
+            resolved?: boolean | null;
+            /** Body */
+            body?: string | null;
+            /** Severity */
+            severity?: ("nit" | "suggestion" | "warning" | "blocker") | null;
+        };
         /** PendingAnswer */
         PendingAnswer: {
             /**
@@ -20643,6 +20782,39 @@ export interface components {
             operator: "eq" | "ne" | "lt" | "lte" | "gt" | "gte" | "in" | "changed" | "age";
             /** Expected */
             expected?: unknown;
+        };
+        /** PreparePrDraftBody */
+        PreparePrDraftBody: {
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Repo Slug
+             * @default
+             */
+            repo_slug: string;
+            /**
+             * Head Branch
+             * @default
+             */
+            head_branch: string;
+            /**
+             * Base Branch
+             * @default main
+             */
+            base_branch: string;
+            /**
+             * Enqueue Writeback
+             * @default false
+             */
+            enqueue_writeback: boolean;
         };
         /** PreparedComposerVisionBody */
         PreparedComposerVisionBody: {
@@ -48379,6 +48551,198 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    code_review_diff_api_code_review_diff_get: {
+        parameters: {
+            query?: {
+                repo_path?: string;
+                base_ref?: string;
+                staged?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    code_review_list_sessions_api_code_review_sessions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    code_review_create_session_api_code_review_sessions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateReviewSessionBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    code_review_add_comment_api_code_review_sessions__review_id__comments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                review_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddReviewCommentBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    code_review_patch_comment_api_code_review_sessions__review_id__comments__comment_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                review_id: string;
+                comment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchReviewCommentBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    code_review_prepare_pr_draft_api_code_review_sessions__review_id__pr_draft_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                review_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreparePrDraftBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

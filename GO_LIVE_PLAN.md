@@ -5,7 +5,7 @@
 > Source of truth for backlog: [BACKLOG.md](BACKLOG.md)
 >
 <!-- project-status:go-live-header:start -->
-> Generated project status: **v1.0.0** · backend **37,779** · frontend **5,222** · mobile **534** · **987** routes · **16** active agents · open owner gates: **A1, A3, A4, A6** · backlog: **308 done · 6 open or blocked of 314 horizon rows** (proof status: [`docs/OWNER_TASKS.md`](docs/OWNER_TASKS.md) → Production-verification checklist) · commit `859d325fbf36`.
+> Generated project status: **v1.0.0** · backend **37,782** · frontend **5,224** · mobile **534** · **993** routes · **16** active agents · open owner gates: **A1, A3, A4, A6** · backlog: **308 done · 6 open or blocked of 314 horizon rows** (proof status: [`docs/OWNER_TASKS.md`](docs/OWNER_TASKS.md) → Production-verification checklist) · commit `24f923452215`.
 <!-- project-status:go-live-header:end -->
 >
 > **2026-07-11 — the 1.0 gate expanded (owner decision) — superseded 2026-08-28:** the July framing

@@ -176,6 +176,7 @@ RULES = [
     ("/api/browser", "build"),
     ("/api/toolrpc", "build"),  # governed Tool-RPC for sandboxed pipelines (H20.1)
     ("/api/codeintel/", "build"),  # 0.31 Code Intelligence — AST symbol index over the source
+    ("/api/code-review/", "build"),  # F56 (E04) Local Git Diff & Inline Code Review (CodeReviewPanel)
     ("/api/vlm", "build"),  # vision-language model adapter (H13.1)
     ("/api/screen/", "build"),  # T-0.25 ScreenReflex — Build/OperatorPanel neighbour, loopback-VLM only
     ("/api/desktop", "build"),  # governed desktop operator (H15.3)

@@ -286,6 +286,7 @@ const SPEC: readonly AreaSpec[] = [
         panel('desktop-allowlist', 'Desktop allowlist', 'Lista permisă pe desktop', MORE),
         panel('extensions', 'Extensions', 'Extensii', MORE),
         panel('acquisition', 'Acquisition', 'Achiziție', MORE),
+        panel('code-review', 'Code review', 'Revizuire cod', MORE),
       ] },
     ],
   },
