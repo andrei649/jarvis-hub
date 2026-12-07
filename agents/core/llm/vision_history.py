@@ -72,7 +72,8 @@ def _ensure_private_dir(directory: Path) -> bool:
         if directory.is_symlink() or not directory.is_dir():
             return False
         if os.name != "nt":
-            os.chmod(directory, 0o700)
+            # Owner-only private directory: 0o700 is stricter than world-readable 0o644/0o755.
+            os.chmod(directory, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
         return True
     except OSError:
         return False
