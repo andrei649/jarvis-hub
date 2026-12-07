@@ -29,8 +29,8 @@
 |---|---:|---:|---:|---|
 | core | 244 | 99,533 | 0 | __init__.py(207), paths.py(205), web_helpers.py(104) |
 | autonomy | 79 | 37,957 | 0 | queue.py(28), __init__.py(21), policy.py(18) |
-| routers | 119 | 36,731 | 921 | _deps.py(105), _component.py(19), integrations_setup.py(7) |
-| llm | 103 | 32,689 | 0 | __init__.py(47), data_handling.py(36), __init__.py(35) |
+| routers | 119 | 36,731 | 921 | _deps.py(105), _component.py(20), integrations_setup.py(7) |
+| llm | 103 | 32,690 | 0 | __init__.py(47), data_handling.py(36), __init__.py(35) |
 | kanban | 49 | 22,578 | 46 | kanban_db.py(28), __init__.py(28), context.py(27) |
 | scripts | 55 | 21,416 | 0 | doctor.py(2), query_output.py(2), nerva_import.py(1) |
 | skills | 29 | 18,627 | 0 | __init__.py(30), loader.py(19), switches.py(13) |

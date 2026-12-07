@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from agents.core.app_state import get_orch
 from agents.core.autonomy.jobs_dispatch import IdempotencyKeyReused
+from agents.core.routers._component import require_component
 from agents.core.routers._deps import admin_guard
 from agents.core.web_helpers import nocache_json
 
@@ -258,10 +259,9 @@ async def jobs_inbox_continue(run_id: int, request: Request):
             },
             status_code=409,
         )
-    orch = get_orch()
-    memory = getattr(orch, "memory", None) if orch is not None else None
-    if orch is None or memory is None:
-        return JSONResponse({"error": "conversation memory is not available"}, status_code=503)
+    orch, memory, err = require_component("memory", "conversation memory is not available")
+    if err is not None:
+        return err
 
     existing_sid = item.get("continued_session_id")
     if isinstance(existing_sid, str) and existing_sid:

@@ -482,16 +482,16 @@
 - GET /os :137 (os_redirect)
 - GET /os/{path:path} :143 (os_asset)
 ### agents/core/routers/jobs.py (23) <- ui:jobs.tsx,sources.ts
-- GET /api/jobs :107 (jobs_list) [admin_guard]
-- POST /api/jobs :125 (jobs_create) [admin_guard]
-- GET /api/jobs/blueprints :118 (jobs_blueprints) [admin_guard]
-- GET /api/jobs/doctor :154 (jobs_doctor) [admin_guard]
-- GET /api/jobs/inbox :196 (jobs_inbox_list) [admin_guard]
-- POST /api/jobs/inbox/{run_id}/continue :232 (jobs_inbox_continue) [admin_guard]
-- POST /api/jobs/inbox/{run_id}/read :216 (jobs_inbox_mark_read) [admin_guard]
-- GET /api/jobs/incidents :160 (jobs_incidents) [admin_guard]
-- POST /api/jobs/incidents/{incident_id}/ack :171 (jobs_incident_ack) [admin_guard]
-- GET /api/jobs/runs :182 (jobs_runs_recent) [admin_guard]
+- GET /api/jobs :108 (jobs_list) [admin_guard]
+- POST /api/jobs :126 (jobs_create) [admin_guard]
+- GET /api/jobs/blueprints :119 (jobs_blueprints) [admin_guard]
+- GET /api/jobs/doctor :155 (jobs_doctor) [admin_guard]
+- GET /api/jobs/inbox :197 (jobs_inbox_list) [admin_guard]
+- POST /api/jobs/inbox/{run_id}/continue :233 (jobs_inbox_continue) [admin_guard]
+- POST /api/jobs/inbox/{run_id}/read :217 (jobs_inbox_mark_read) [admin_guard]
+- GET /api/jobs/incidents :161 (jobs_incidents) [admin_guard]
+- POST /api/jobs/incidents/{incident_id}/ack :172 (jobs_incident_ack) [admin_guard]
+- GET /api/jobs/runs :183 (jobs_runs_recent) [admin_guard]
 - POST /api/jobs/tick :325 (jobs_tick) [admin_guard]
 - DELETE /api/jobs/{job_id} :524 (jobs_delete) [admin_guard]
 - GET /api/jobs/{job_id} :407 (jobs_get) [admin_guard]
@@ -1828,7 +1828,7 @@
 - memory_proposals.py (1234L) by:7 sym:write_approval_required:114,set_write_approval:132 tst:test_background_review_lifecycle+6 — memory_proposals.py — H443: memory writes the
 - review_policy.py (363L) by:3 sym:ReviewScope:92,memory_disposition:122 caps:MAX_REPLAY_CHARS=400000,MIN_REPLAY_CHARS=2000 tst:test_h422_core_memory_status_reset+2 — review_policy.py — H443: what a post-turn rev
 - scheduler.py (73L) by:1 sym:propose_promotions:21 tst:test_h7_11_learning_loop_schedule — scheduler.py — H7.11 Learning-loop activation
-### Domain: llm [agents/core/llm/*] (103 modules, 32,689 LOC)
+### Domain: llm [agents/core/llm/*] (103 modules, 32,690 LOC)
 - __init__.py (6L) by:35 tst:test_action_auth_matrix+122
 - anthropic.py (540L) by:7 sym:ClaudeBackend:137 tst:test_claude_model_truth+28 — anthropic.py — Anthropic Claude API backend w
 - auth_rotation.py (194L) by:7 sym:is_rotatable_status:34,AuthLease:45 tst:test_claude_text_cache+15 — auth_rotation.py — H12.20 Auth-profile rotati
@@ -1918,7 +1918,7 @@
 - vision_catalog.py (210L) by:1 sym:entry_vision_verdict:36,parse_catalog:48 caps:MAX_BYTES=8388608 tst:test_h277_claude_vision+1 — Public model-catalog vision evidence for a se
 - vision_deepinfra.py (273L) by:6 sym:clear_cache:55,model_source:102 tst:test_h277_deepinfra_vision_catalog+4 — Explicit DeepInfra vision role with scoped, b
 - vision_gemini_wire.py (96L) by:1 sym:generate_content_payload:15,generate_content_answer:80 caps:MAX_INLINE_REQUEST_BYTES=20000000 tst:test_h277_gemini_image+1 — Bounded Gemini generateContent image codec fo
-- vision_history.py (652L) by:4 sym:ActiveImageUnavailable:34,ActiveImageTurn:53 tst:test_f52_durable_composer_vision+2 — Bounded active image parts for explicitly rev
+- vision_history.py (653L) by:4 sym:ActiveImageUnavailable:34,ActiveImageTurn:53 tst:test_f52_durable_composer_vision+2 — Bounded active image parts for explicitly rev
 - vision_main.py (191L) by:2 sym:selected_main_config:44 tst:test_h277_claude_vision+5 — Convert a selected conversation backend to it
 - vision_nous.py (250L) by:4 sym:resolve_config:145,model_source:156 tst:test_h277_nous_vision_config+1 — Explicit Nous vision role with account-bound,
 - vision_nous_wire.py (96L) by:1 sym:messages_payload:10,messages_answer:82 tst:test_h277_native_image_history_wire — Nous native Messages image encoding and typed
@@ -2109,7 +2109,7 @@
 - websearch.py (717L) by:3 sym:PageRead:127,SearchOutcome:158 caps:MAX_RESULT_URL_CHARS=2048 tst:test_first_run_command_center+10 — websearch.py — Web search plugin for Vision (
 ### Domain: routers [agents/core/routers/*] (119 modules, 36,731 LOC)
 - __init__.py (7L) by:7 tst:test_action_auth_matrix+275 — Per-domain FastAPI routers extracted from the
-- _component.py (81L) by:19 sym:ResolvedComponent:44,component_unavailable:52 tst:test_comfyui_history_outcome+17 — Shared `orch.<component>` → 503 guard for the
+- _component.py (81L) by:20 sym:ResolvedComponent:44,component_unavailable:52 tst:test_comfyui_history_outcome+17 — Shared `orch.<component>` → 503 guard for the
 - _deps.py (57L) by:105 sym:user_guard:26,admin_guard:30 tst:test_agent_opinions+79 — Lazy auth-guard dependencies for extracted ro
 - a2a.py (240L) by:3 sym:A2APeerBody:38,A2ACardBody:43 tst:test_a2a_hf16_2+5 — Agent-to-Agent (A2A) endpoints (H16.2) — extr
 - acp.py (405L) by:1 sym:AcpSessionBody:69,AcpMcpBody:78 env:NERVA_ACP_MCP_TRUST tst:test_g11_acp+1 — G11 — the hub routes behind ``nerva acp`` (an
@@ -2154,7 +2154,7 @@
 - integrations.py (304L) by:1 sym:TranscriptIngestBody:16,transcript_ingest:23 tst:test_f41_writeback_mcp_and_kanban_adapters+1 — Integrations endpoints (transcripts / write-b
 - integrations_setup.py (666L) by:7 sym:same_origin_write:72,KeyBody:88 env:ANTHROPIC_API_KEY,GEMINI_API_KEY,TAVILY_API_KEY tst:test_hermes_video_generation+1 — The HUD's Integrations panel: one list, keys
 - jarvis_os.py (605L) by:3 sym:os_redirect:137,os_asset:143 env:NERVA_OS_INBOX_SUBDIR,NERVA_OS_INDEX_DB,NERVA_OS_MASK_VAULT_PATH tst:test_jarvis_os_chat_note+10 — ANDREI OS interface on the hub: the `/os` pag
-- jobs.py (530L) by:1 sym:JobCreateBody:24,JobEditBody:41 tst:test_h275_safe_mode+4 — Owner-scheduled jobs — the HTTP surface (Herm
+- jobs.py (530L) by:1 sym:JobCreateBody:25,JobEditBody:42 tst:test_h275_safe_mode+4 — Owner-scheduled jobs — the HTTP surface (Herm
 - kanban.py (179L) by:1 sym:owner_scope:42,reviewed_chat_sources:47 env:NERVA_HOST tst:test_board_chat_reference_api+3 — Authenticated Nerva host for the adapted Herm
 - learning.py (141L) by:1 sym:learning_propose:32,learning_evolve:42 — Learning-loop endpoints — extracted from web.
 - market.py (160L) by:1 sym:Watch:32,Position:39 — Market Intel + Finance pack (P3, Track P) — o
