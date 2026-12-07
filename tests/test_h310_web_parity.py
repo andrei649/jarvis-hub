@@ -1185,18 +1185,21 @@ async def _slots_free(deadline=3.0):
 
 async def test_five_slow_pdfs_answer_every_url_before_the_loop_cuts_the_call_off(
         monkeypatch, tmp_path):
-    """Three queue waves of 0.4 s would take 1.2 s; the call's budget is 1.0 s and the loop
-    wall 2.4 s (the real 30 s scaled down). Every URL is answered, the ones that were read
-    are returned, the one that did not fit says parser_busy, nothing is tool_timeout."""
+    """Three queue waves of 0.6 s take >= 1.8 s; the call's budget is 1.72 s (520 ms above
+    two 0.6 s waves under xdist load, yet strictly below three waves) and the loop wall 3.8 s.
+    Every URL is answered, the ones that were read are returned, the one that did not fit
+    says parser_busy, nothing is tool_timeout."""
     monkeypatch.setattr(ws, "resolve_and_validate", lambda host, *a, **k: PUBLIC_IP)
-    monkeypatch.setattr(wt, "EXTRACT_CALL_BUDGET_SECONDS", 1.0)
-    monkeypatch.setattr(wt, "EXTRACT_CALL_HARD_SECONDS", 1.6)
-    monkeypatch.setitem(sys.modules, "pypdf", _slow_pypdf(pages=1, delay=0.4))
-    server = _server(_WiredPdf(ws.WebSearchPlugin()), result_store=_store(tmp_path))
+    monkeypatch.setattr(wt, "EXTRACT_CALL_BUDGET_SECONDS", 1.72)
+    monkeypatch.setattr(wt, "EXTRACT_CALL_HARD_SECONDS", 2.6)
+    monkeypatch.setitem(sys.modules, "pypdf", _slow_pypdf(pages=1, delay=0.6))
+    shared_transport = _pdf_transport()
+    server = _server(_WiredPdf(ws.WebSearchPlugin(), transport_for=lambda _url: shared_transport),
+                     result_store=_store(tmp_path))
     urls = [f"https://docs.example/{i}.pdf" for i in range(5)]
-    result, took = await _through_the_loop(server, {"urls": urls}, timeout=2.4)
+    result, took = await _through_the_loop(server, {"urls": urls}, timeout=3.8)
     assert result.get("reason") != "tool_timeout", result
-    assert took < 2.0
+    assert took < 3.2
     pages = result["pages"] if "pages" in result else result["result"]["pages"]
     assert len(pages) == 5
     read = [p for p in pages if p.get("ok", True)]

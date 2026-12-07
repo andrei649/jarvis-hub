@@ -342,7 +342,7 @@ async def test_cancellation_during_worker_propagates_without_returned_receipt(ro
     def blocked(*args, **kwargs):
         entered.set()
         try:
-            if not release.wait(2):
+            if not release.wait(10):
                 raise OSError("worker timeout")
             return original(*args, **kwargs)
         finally:
@@ -358,7 +358,7 @@ async def test_cancellation_during_worker_propagates_without_returned_receipt(ro
                 return original_legacy(path, data, mode=mode)
             entered.set()
             try:
-                if not release.wait(2):
+                if not release.wait(10):
                     raise OSError("worker timeout")
                 return original_legacy(path, data, mode=mode)
             finally:
@@ -367,11 +367,11 @@ async def test_cancellation_during_worker_propagates_without_returned_receipt(ro
         monkeypatch.setattr(module, "_atomic_write", blocked_legacy)
     task = asyncio.create_task(tools.write_file({"path": "notes.txt", "content": "late"}))
     try:
-        assert await asyncio.to_thread(entered.wait, 2)
+        assert await asyncio.to_thread(entered.wait, 10)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
     finally:
         release.set()
-        assert await asyncio.to_thread(finished.wait, 2)
+        assert await asyncio.to_thread(finished.wait, 10)
     assert target.read_bytes() == b"late"

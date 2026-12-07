@@ -59,9 +59,7 @@ automatic memory writes, never the actions.
 from __future__ import annotations
 
 import logging
-import math
 import threading
-import time
 import uuid
 from collections.abc import Callable
 from contextvars import ContextVar, Token
@@ -286,8 +284,13 @@ def turn_read_unproven() -> bool:
     return bool(_UNPROVEN_READS.get())
 
 
-def _turn_time(value: Any) -> float | None:
-    """A stored turn's ISO timestamp as epoch seconds, or None when it cannot be read."""
+def _default_now() -> float:
+    """Microsecond-truncated UTC epoch seconds, matching ConversationMemory turn stamps."""
+    return datetime.now(UTC).timestamp()
+
+
+def _turn_datetime(value: Any) -> datetime | None:
+    """A stored turn's ISO timestamp as a UTC-aware datetime, or None when it cannot be read."""
     if not isinstance(value, str) or not value:
         return None
     try:
@@ -295,8 +298,14 @@ def _turn_time(value: Any) -> float | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.timestamp()
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _turn_time(value: Any) -> float | None:
+    """A stored turn's ISO timestamp as epoch seconds, or None when it cannot be read."""
+    parsed = _turn_datetime(value)
+    return parsed.timestamp() if parsed is not None else None
 
 
 class MemoryProposalStore(JsonStore):
@@ -310,7 +319,7 @@ class MemoryProposalStore(JsonStore):
     Every in-memory copy-and-swap of the clean list or the reasons happens under
     ``_swap_lock``, which is never held across a disk write."""
 
-    def __init__(self, path: str | Path | None = None, *, now: Callable[[], float] = time.time) -> None:
+    def __init__(self, path: str | Path | None = None, *, now: Callable[[], float] = _default_now) -> None:
         self._now = now
         self._apply_lock = threading.Lock()
         self._card_lock = threading.Lock()
@@ -781,12 +790,13 @@ class MemoryProposalStore(JsonStore):
         admitted = self._clean.get(str(session_id or ""))
         if admitted is None:
             return False
-        # Turn timestamps are serialized through datetime.isoformat() (microsecond precision),
-        # whereas time.time() on Windows carries 100ns ticks; compare at microsecond floor.
-        admitted_us = math.floor(admitted * 1_000_000) / 1_000_000
+        try:
+            admitted_dt = datetime.fromtimestamp(admitted, UTC)
+        except (OSError, OverflowError, ValueError):
+            return False
         for turn in turns or []:
-            stamp = _turn_time(turn.get("timestamp") if isinstance(turn, dict) else None)
-            if stamp is None or stamp < admitted_us:
+            stamp = _turn_datetime(turn.get("timestamp") if isinstance(turn, dict) else None)
+            if stamp is None or stamp < admitted_dt:
                 return False
         return True
 

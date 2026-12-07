@@ -1094,12 +1094,15 @@ class OllamaBackend(LLMBackend):
             payload["think"] = False
 
     def _primary_wait(self, model: str) -> dict:
-        from .request_context import primary_ollama_deadline
+        from .request_context import primary_ollama_deadline, primary_ollama_wall_seconds
 
         deadline = primary_ollama_deadline(self, model)
         if deadline is None:
             return {}
         remaining = deadline - asyncio.get_running_loop().time()
+        wall_cap = primary_ollama_wall_seconds(self, model)
+        if wall_cap is not None:
+            remaining = min(remaining, float(wall_cap))
         timeout = httpx.Timeout(self.client.timeout)
         if timeout.read is None or remaining <= timeout.read:
             return {}
@@ -1117,12 +1120,13 @@ class OllamaBackend(LLMBackend):
                 and self.supports_no_think(metadata)
                 and (not recovery or not (metadata.get("remote_model") or metadata.get("remote_host"))))
 
-    async def recover_primary_text(self, wire_model, send, check, deadline):
+    async def recover_primary_text(self, wire_model, send, check, deadline, *, wall_seconds=None):
         from .data_handling import DataHandlingRefused
         from .direct_transport import require_direct_async_transport
         from .request_context import primary_ollama_bound, primary_ollama_request
 
-        with primary_ollama_request(self, wire_model, no_think=False, deadline=deadline):
+        with primary_ollama_request(self, wire_model, no_think=False, deadline=deadline,
+                                    wall_seconds=wall_seconds):
             try:
                 return await send()
             except _OllamaReasoningExhausted:
@@ -1147,7 +1151,8 @@ class OllamaBackend(LLMBackend):
                     if body.get("model") != wire_model or body.get("think") is not False:
                         raise DataHandlingRefused("Ollama recovery request changed")
 
-                with primary_ollama_request(self, wire_model, no_think=True, deadline=deadline):
+                with primary_ollama_request(self, wire_model, no_think=True, deadline=deadline,
+                                            wall_seconds=wall_seconds):
                     return await send(request_check=same_request)
 
     def __init__(self, base_url: str = "http://localhost:11434", num_ctx: int = 0, *,

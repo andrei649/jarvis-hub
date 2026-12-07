@@ -24,7 +24,7 @@ from tests.test_h485_owner_once_queue import _denied, queue  # noqa: F401
 
 async def test_delivered_hard_expiry_returns_observational_timeout(queue):
     async with _runtime(queue) as (prompts, channel, task_id, digest, sent, cards, _acks, _auth):
-        result = await prompts.request(task_id, digest, check=lambda: True, timeout=0.02)
+        result = await prompts.request(task_id, digest, check=lambda: True, timeout=0.25)
         assert sent.is_set()
         assert type(result) is owner_once.OwnerOnceWaitOutcome
         assert result.state == 'timeout'
