@@ -1480,7 +1480,7 @@ class FileTools:
                     return
                 answer = _py_regex_scan([file for file, _ in pending], regex_source,
                                         ignore_case=not case_sensitive, deadline=deadline,
-                                        max_bytes=max_bytes)
+                                        max_bytes=max_bytes, ceiling=MAX_SEARCH_SECONDS)
                 if answer is None:
                     unavailable = True
                     return
@@ -3142,7 +3142,7 @@ for number, path in enumerate(req["files"]):
 
 
 def _py_regex_scan(files: Sequence[Path], source: str, *, ignore_case: bool, deadline: float,
-                   max_bytes: int,
+                   max_bytes: int, ceiling: float | None = None,
                    ) -> tuple[dict[Path, tuple[list[dict], bool]], bool] | None:
     """The Python regex engine over *files* (H303): ``({file: (rows, capped)}, timed_out)``
     for the files whose scan finished, or ``None`` when it cannot run (a frozen
@@ -3155,6 +3155,8 @@ def _py_regex_scan(files: Sequence[Path], source: str, *, ignore_case: bool, dea
     if getattr(sys, "frozen", False) or not sys.executable:
         return None
     remaining = deadline - time.monotonic()
+    if ceiling is not None:
+        remaining = min(remaining, float(ceiling))
     if remaining <= 0:
         return {}, True
     request = json.dumps({

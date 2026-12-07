@@ -55,6 +55,7 @@ class _PrimaryOllama:
     client_base_url: object
     no_think: bool
     deadline: float | None
+    wall_seconds: float | None = None
 
 
 _primary_ollama: ContextVar[_PrimaryOllama | None] = ContextVar(
@@ -75,11 +76,12 @@ def selected_reasoning(default):
 
 
 @contextmanager
-def primary_ollama_request(backend: object, model: str, *, no_think: bool, deadline: float | None = None):
+def primary_ollama_request(backend: object, model: str, *, no_think: bool,
+                           deadline: float | None = None, wall_seconds: float | None = None):
     lifetime = _ReasoningLifetime()
     token = _primary_ollama.set(_PrimaryOllama(
         backend, model, lifetime, asyncio.current_task(), backend.client,
-        backend.base_url, str(backend.client.base_url), no_think, deadline))
+        backend.base_url, str(backend.client.base_url), no_think, deadline, wall_seconds))
     try:
         yield
     finally:
@@ -87,8 +89,10 @@ def primary_ollama_request(backend: object, model: str, *, no_think: bool, deadl
         _primary_ollama.reset(token)
 
 
-def primary_ollama_no_think(backend: object, model: str, *, deadline: float | None = None):
-    return primary_ollama_request(backend, model, no_think=True, deadline=deadline)
+def primary_ollama_no_think(backend: object, model: str, *, deadline: float | None = None,
+                            wall_seconds: float | None = None):
+    return primary_ollama_request(backend, model, no_think=True, deadline=deadline,
+                                  wall_seconds=wall_seconds)
 
 
 def primary_ollama_bound(backend: object, model: str, *, no_think: bool) -> bool:
@@ -103,6 +107,13 @@ def primary_ollama_deadline(backend: object, model: str) -> float | None:
     frame = _primary_ollama.get()
     if frame and primary_ollama_bound(backend, model, no_think=frame.no_think):
         return frame.deadline
+    return None
+
+
+def primary_ollama_wall_seconds(backend: object, model: str) -> float | None:
+    frame = _primary_ollama.get()
+    if frame and primary_ollama_bound(backend, model, no_think=frame.no_think):
+        return frame.wall_seconds
     return None
 
 

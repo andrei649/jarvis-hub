@@ -1061,10 +1061,11 @@ class Agent:
                 effort = selected_reasoning(None)
                 wire_model = ollama_local_selector(model) if physical_local_required() else model
                 if effort == "none" and await native.verified_no_think(wire_model, lambda: check(backend, model)):
-                    no_think_scope = primary_ollama_no_think(native, wire_model, deadline=deadline)
+                    no_think_scope = primary_ollama_no_think(
+                        native, wire_model, deadline=deadline, wall_seconds=wall_seconds)
                 elif (effort is None and public_local_origin(native.base_url)
                       and getattr(native.client, "base_url", None)):
-                    recoverable_ollama = (native, wire_model, deadline)
+                    recoverable_ollama = (native, wire_model, deadline, wall_seconds)
         sink = usage_sink if usage_sink is not None else current_observer()
         reported_prompt_usage = []
         if compaction is not None and compaction.session_id == sid and compaction.enabled:
@@ -1295,8 +1296,10 @@ class Agent:
 
         with text_usage_scope(usage_sink):
             if recoverable_ollama:
-                native, wire_model, deadline = recoverable_ollama
-                response = await native.recover_primary_text(wire_model, send, guard, deadline)
+                native, wire_model, deadline = recoverable_ollama[:3]
+                turn_wall = recoverable_ollama[3] if len(recoverable_ollama) > 3 else wall_seconds
+                response = await native.recover_primary_text(
+                    wire_model, send, guard, deadline, wall_seconds=turn_wall)
             else:
                 response = await send()
         steering.acknowledge()

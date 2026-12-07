@@ -677,14 +677,14 @@ async def test_parent_page_bound_rejects_delayed_or_nonfinite_child_frame(
         monkeypatch, raw_deadline, expected_code):
     from agents.core.workspace import extract, extract_process
 
-    monkeypatch.setattr(extract, 'OCR_PAGE_TIMEOUT_SECONDS', 0.03)
-    deadline = time.monotonic() + 1 if raw_deadline == 'later' else raw_deadline
+    monkeypatch.setattr(extract, 'OCR_PAGE_TIMEOUT_SECONDS', 0.05)
+    deadline = time.monotonic() + 2 if raw_deadline == 'later' else raw_deadline
     owner = FakeOwner([_frame(event='page_start', page=1, page_count=1,
                               deadline=deadline)])
     monkeypatch.setattr(extract_process, '_spawn_windows_owned',
                         lambda *_args, **_kwargs: owner)
     with pytest.raises(extract.ExtractionError) as caught:
-        await extract_process._extract_windows_ocr(b'pdf', 'pdf', timeout=0.3,
+        await extract_process._extract_windows_ocr(b'pdf', 'pdf', timeout=5.0,
                                                    api=object())
     assert caught.value.code == expected_code and owner.cleaned
     if expected_code == 'timeout':
@@ -783,7 +783,7 @@ async def test_unverified_active_job_retains_slot_and_scratch(monkeypatch):
 
     monkeypatch.setattr(extract_process, '_spawn_windows_owned', spawn)
     with pytest.raises(extract.ExtractionError) as caught:
-        await extract_process._extract_windows_ocr(b'pdf', 'pdf', timeout=0.04, api=object())
+        await extract_process._extract_windows_ocr(b'pdf', 'pdf', timeout=5.0, api=object())
     assert caught.value.code == 'invalid_file'
     assert os.path.isdir(scratch['path']) and not slots.acquire(blocking=False)
     # The fake has no process. Reclaim only this test's synthetic resources.

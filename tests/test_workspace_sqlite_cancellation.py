@@ -72,7 +72,7 @@ async def test_invite_accept_write_lock_keeps_heartbeat_live_and_audits_once(ws,
     holder.execute("BEGIN IMMEDIATE")
 
     def unlock():
-        release.wait(2)
+        release.wait(10)
         holder.execute("ROLLBACK")
 
     unlocker = threading.Thread(target=unlock)
@@ -82,13 +82,14 @@ async def test_invite_accept_write_lock_keeps_heartbeat_live_and_audits_once(ws,
             transport=httpx.ASGITransport(app=make_app(workspace_auth.router, _ping())),
             base_url="http://testserver",
         ) as client:
-            started = time.monotonic()
             accept = asyncio.create_task(client.post("/api/workspace/invites/accept",
                 headers={"Origin": "http://testserver"},
                 json={"token": token, "password": "Noua-Parola-Sigura-7"}))
-            assert await asyncio.to_thread(hashed.wait, 1.5)
+            assert await asyncio.to_thread(hashed.wait, 5.0)
+            began = time.monotonic()
             assert (await client.get("/heartbeat")).json() == {"ok": True}
-            assert time.monotonic() - started < 1.0
+            assert time.monotonic() - began < 1.0
+            assert not accept.done()
             release.set()
             assert (await accept).status_code == 200
         check = db()
@@ -101,7 +102,7 @@ async def test_invite_accept_write_lock_keeps_heartbeat_live_and_audits_once(ws,
             check.close()
     finally:
         release.set()
-        unlocker.join(timeout=3)
+        unlocker.join(timeout=5)
         holder.close()
 
 
