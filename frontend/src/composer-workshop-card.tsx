@@ -42,7 +42,17 @@ export function useWorkshopCard(source: WorkshopCardRef | null | undefined, agen
     if (!source) return;
     void readCard(source).then(value => {
       if (generation.current !== id || owner !== historyOwnerKey()) return;
-      setCard(value); setExcerpt(value.text);
+      setCard(value);
+      if (source.focusNode) {
+        const header = `[Diagram node: ${source.focusNode.label} (${source.focusNode.nodeId})]`;
+        const citeLines = (source.citations || []).map(
+          c => `[Source ${c.label} L${c.start_line}–L${c.end_line}]: ${c.quote.trim()}`,
+        );
+        const focused = [header, ...citeLines, '', value.text].join('\n').slice(0, 60000);
+        setExcerpt(focused);
+      } else {
+        setExcerpt(value.text);
+      }
     }).catch(() => { if (generation.current === id) setFailed(true); });
     return () => { generation.current++; };
   }, [source, agent, session, owner]);

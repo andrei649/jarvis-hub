@@ -1,6 +1,25 @@
 import { appUrl } from './base-path';
 
-export type WorkshopCardRef = { boardId: string; cardId: string; version: number };
+export interface WorkshopNodeCitation {
+  source_id: string;
+  sha256: string;
+  label: string;
+  start_line: number;
+  end_line: number;
+  quote: string;
+}
+
+export type WorkshopCardRef = {
+  boardId: string;
+  cardId: string;
+  version: number;
+  focusNode?: {
+    nodeId: string;
+    label: string;
+    diagramKind?: string;
+  };
+  citations?: WorkshopNodeCitation[];
+};
 
 export function savedWorkshopCard(value: unknown): WorkshopCardRef | undefined {
   if (!value || typeof value !== 'object') return;

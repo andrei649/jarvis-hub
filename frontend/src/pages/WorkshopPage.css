@@ -384,6 +384,35 @@ textarea.n-ws__composerinput { height: auto; min-width: 0; resize: vertical; }
   color: var(--n-text-3);
 }
 
+.n-ws-node-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--n-s-2);
+  margin-top: var(--n-s-2);
+  padding: var(--n-s-2) var(--n-s-3);
+  background: var(--n-bg-2);
+  border: var(--n-hair) solid var(--n-rule-field);
+  border-radius: var(--n-r-1);
+}
+
+.n-ws-node-bar__head,
+.n-ws-node-bar__cite {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--n-s-2);
+}
+
+.n-ws-node-bar__cites {
+  display: grid;
+  gap: var(--n-s-1);
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--n-fs-meta);
+  color: var(--n-text-2);
+}
+
 .n-ws-datalens {
   display: flex;
   flex-direction: column;

@@ -870,7 +870,10 @@ class WorkshopStudioStore:
                 parts.append("Unresolved Margin Review Comments to address:\n" + "\n".join(cmt_lines))
 
         format_hint = {
-            "diagram": "Return ONLY valid flowchart syntax starting with `graph TD` or `graph LR`.",
+            "diagram": (
+                "Return ONLY valid Mermaid diagram syntax starting with `graph TD`, `graph LR`, "
+                "`sequenceDiagram`, `stateDiagram-v2`, `erDiagram`, or `mindmap`."
+            ),
             "data": "Return ONLY a valid JSON array of objects with numeric metrics or a clean CSV table.",
             "checklist": "Return ONLY a Markdown task list using `- [ ]` and `- [x]` items.",
             "code": "Return ONLY clean source code without surrounding prose.",
