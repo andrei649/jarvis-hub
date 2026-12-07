@@ -889,6 +889,7 @@
   "POST /api/workshop/boards/{board_id}/tasks",
   "POST /api/workshop/boards/{board_id}/tasks/{task_id}/approve",
   "POST /api/workshop/boards/{board_id}/tasks/{task_id}/cancel",
+  "POST /api/workshop/boards/{board_id}/tasks/{task_id}/execute",
   "POST /api/workshop/handoff/import",
   "POST /api/workshop/handoff/inspect",
   "POST /api/workshop/transcript/preview",
@@ -982,6 +983,7 @@
   "PUT /api/workflows/{pipeline_id}",
   "PUT /api/workshop/boards/{board_id}",
   "PUT /api/workshop/boards/{board_id}/cards/{card_id}",
+  "PUT /api/workshop/boards/{board_id}/tasks/{task_id}/plan",
   "PUT /api/workspace/admin/smtp",
   "PUT /plugins/{plugin_id}/toggle"
 ]

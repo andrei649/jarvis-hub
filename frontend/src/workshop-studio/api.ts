@@ -198,3 +198,101 @@ export function fetchLiveSessionTodos(): Promise<any> {
 export function fetchLiveSubagents(): Promise<any> {
   return apiGet('/api/subagents', { timeoutMs: 8000 });
 }
+
+export interface BoardTaskPlanStep {
+  step_id: string;
+  title: string;
+  description: string;
+  enabled: boolean;
+  note: string;
+  status: 'pending' | 'running' | 'completed' | 'skipped' | 'failed';
+}
+
+export interface BoardTaskPlanStepInput {
+  step_id?: string;
+  title: string;
+  description?: string;
+  enabled: boolean;
+  note?: string;
+}
+
+export interface BoardTask {
+  id: number;
+  board_id: string;
+  card_id: string;
+  instruction: string;
+  mode?: 'immediate' | 'plan_first';
+  status: string;
+  plan_revision?: number;
+  approved_plan_revision?: number | null;
+  steps?: BoardTaskPlanStep[];
+  plan: { title: string; status: string }[];
+  context: {
+    base_version: number;
+    base_content: string;
+    source_receipt: {
+      sources: { label: string; quote: string; start_line: number; end_line: number }[];
+      comment_ids: string[];
+      prompt_sha256: string;
+    };
+  };
+  result: { content: string; author: string; source_receipt: { models?: unknown[] } } | null;
+  created_at?: string;
+}
+
+export function listWorkshopBoardTasks(boardId: string): Promise<{ ok: boolean; tasks: BoardTask[]; truncated?: boolean }> {
+  return apiGet(`/api/workshop/boards/${encodeURIComponent(boardId)}/tasks`, { timeoutMs: 12000 });
+}
+
+export function launchWorkshopBoardTask(
+  boardId: string,
+  body: { card_id: string; instruction: string; mode?: 'immediate' | 'plan_first' },
+): Promise<{ ok: boolean; task: BoardTask }> {
+  return apiPost(`/api/workshop/boards/${encodeURIComponent(boardId)}/tasks`, body, { timeoutMs: 12000 });
+}
+
+export function updateWorkshopBoardTaskPlan(
+  boardId: string,
+  taskId: number,
+  body: { expected_revision: number; steps: BoardTaskPlanStepInput[] },
+): Promise<{ ok: boolean; task: BoardTask }> {
+  return apiPut(
+    `/api/workshop/boards/${encodeURIComponent(boardId)}/tasks/${taskId}/plan`,
+    body,
+    { timeoutMs: 12000 },
+  );
+}
+
+export function executeWorkshopBoardTaskPlan(
+  boardId: string,
+  taskId: number,
+  body: { expected_revision?: number } = {},
+): Promise<{ ok: boolean; task: BoardTask }> {
+  return apiPost(
+    `/api/workshop/boards/${encodeURIComponent(boardId)}/tasks/${taskId}/execute`,
+    body,
+    { timeoutMs: 12000 },
+  );
+}
+
+export function cancelWorkshopBoardTask(
+  boardId: string,
+  taskId: number,
+): Promise<{ ok: boolean; task: BoardTask }> {
+  return apiPost(
+    `/api/workshop/boards/${encodeURIComponent(boardId)}/tasks/${taskId}/cancel`,
+    {},
+    { timeoutMs: 12000 },
+  );
+}
+
+export function approveWorkshopBoardTask(
+  boardId: string,
+  taskId: number,
+): Promise<{ ok: boolean; card: WorkshopCard }> {
+  return apiPost(
+    `/api/workshop/boards/${encodeURIComponent(boardId)}/tasks/${taskId}/approve`,
+    {},
+    { timeoutMs: 12000 },
+  );
+}

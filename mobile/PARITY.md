@@ -1,5 +1,8 @@
 # Mobile ⇄ Browser parity ledger
 
+**Editable Multi-Step Execution Plans in Visual Workshop Board Tasks (`F54` · `D01`, 2026-12-07, mobile: frozen, 2026-11-25).**
+Desktop Build → Visual Workshop (`frontend/src/workshop-studio/WorkshopBoardTasks.tsx`, `/api/workshop/boards/{board_id}/tasks*`) adds `mode: "plan_first"` task creation (`awaiting_plan_approval`), optimistic-CAS plan editing/reordering/step-toggle/steering-notes (`PUT .../plan`), and plan-locked execution (`POST .../execute`) preserving `WP-10` draft-approval gates in English and Romanian. Mobile: frozen, 2026-11-25.
+
 **Complete Kanban TSX localization, Visual Workshop formulas/Mermaid/Calculator Spark `S-004` & Workspace Publications UI (2026-12-06, mobile: frozen, 2026-11-25).**
 Desktop Work → Projects (`frontend/src/panels/kanban/`) wires `useKanban()` across all remaining
 header, active-workers, diagnostics, board-switcher, toolbar, orchestration, task-creation, and

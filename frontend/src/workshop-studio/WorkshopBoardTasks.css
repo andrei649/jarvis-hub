@@ -1,6 +1,14 @@
 .n-ws-tasks { margin: 18px 0; padding: 16px; border: 1px solid var(--n-border, #777); border-radius: 10px; }
 .n-ws-tasks__form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
 .n-ws-tasks__form label { display: grid; flex: 1 1 220px; gap: 5px; }
+.n-ws-tasks__form .n-ws-tasks__toggle { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 6px; padding-bottom: 6px; }
 .n-ws-tasks__list { display: grid; gap: 12px; padding-left: 22px; }
 .n-ws-tasks__list > li { padding: 12px; border: 1px solid var(--n-border, #777); border-radius: 8px; overflow-wrap: anywhere; }
 .n-ws-tasks pre { max-height: 340px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.n-ws-plan-editor { margin: 10px 0; padding: 12px; border: 1px dashed var(--n-border, #777); border-radius: 8px; display: grid; gap: 10px; }
+.n-ws-plan-editor__steps { display: grid; gap: 10px; padding-left: 20px; margin: 0; }
+.n-ws-plan-editor__step { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--n-rule, #555); border-radius: 6px; }
+.n-ws-plan-editor__step.is-disabled { opacity: 0.68; }
+.n-ws-plan-editor__fields { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.n-ws-plan-editor__fields label { display: grid; gap: 4px; }
+.n-ws-plan-editor__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

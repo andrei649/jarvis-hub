@@ -893,6 +893,7 @@
   "POST /api/workshop/boards/{board_id}/tasks": "user",
   "POST /api/workshop/boards/{board_id}/tasks/{task_id}/approve": "user",
   "POST /api/workshop/boards/{board_id}/tasks/{task_id}/cancel": "user",
+  "POST /api/workshop/boards/{board_id}/tasks/{task_id}/execute": "user",
   "POST /api/workshop/handoff/import": "admin",
   "POST /api/workshop/handoff/inspect": "admin",
   "POST /api/workshop/transcript/preview": "user",
@@ -986,6 +987,7 @@
   "PUT /api/workflows/{pipeline_id}": "admin",
   "PUT /api/workshop/boards/{board_id}": "user",
   "PUT /api/workshop/boards/{board_id}/cards/{card_id}": "user",
+  "PUT /api/workshop/boards/{board_id}/tasks/{task_id}/plan": "user",
   "PUT /api/workspace/admin/smtp": "ws_admin",
   "PUT /plugins/{plugin_id}/toggle": "admin"
 }
