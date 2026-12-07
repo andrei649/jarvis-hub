@@ -673,13 +673,15 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 
 ## F53 · cutie de rezultate necitite în panoul HUD `Jobs` și continuare directă în Chat pentru rulările programate de tip `agent` (`HX-13`)
 - item: decizie:2026-12-07
-- stare: urmeaza
-- cai: agents/core/autonomy/jobs_outputs.py, agents/core/autonomy/jobs.py, agents/core/routers/jobs.py, frontend/src/panels/jobs.tsx, tests/test_f53_jobs_inbox_continue.py, frontend/src/test/f53-jobs-inbox.test.tsx
-- dovada: `python3 -m pytest tests/test_f53_jobs_inbox_continue.py tests/test_h453_complete_job_output.py tests/test_finish_script.py -q -p no:cacheprovider`
+- stare: gata
+- ramura: feat/f53-jobs-unread-inbox-and-continue
+- cai: agents/core/autonomy/jobs_outputs.py, agents/core/autonomy/jobs.py, agents/core/routers/jobs.py, frontend/src/panels/jobs.tsx, frontend/src/api/schema.gen.ts, frontend/src/test/f53-jobs-inbox.test.tsx, agents/web/v2/, agents/web/workspace/, tests/_snapshots/openapi_surface.json, tests/_snapshots/route_auth.json, tests/_snapshots/route_surface.json, tests/test_f53_jobs_inbox_continue.py, docs/test-manual/14-api-surface-sweep.md, docs/design/HUD_V2_REMAINING.md, mobile/PARITY.md, docs/finish/QUEUE.md, docs/ai_graph.json, docs/AI_MAP.md, docs/AI_MAP_CLOUD.md, project-status.json, README.md, GO_LIVE_PLAN.md, NERVA.md, STATUS.md
+- dovada: `python3 -m pytest tests/test_f53_jobs_inbox_continue.py tests/test_h453_complete_job_output.py tests/test_h454_job_context.py tests/test_route_parity_guard.py tests/test_openapi_parity_guard.py tests/test_hud_v2_parity.py tests/test_finish_script.py -q -p no:cacheprovider`
 - dovada: `python3 scripts/ai_graph.py verify-fast --strict`
 - dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
 - rollback: revert la PR-ul F53
 - depinde: F52
+- nota: închide diferența comparativă `HX-13` (Hermes `v0.23.6` / ChatGPT Tasks): extinde `JobOutputs` cu tabela mărginită `job_run_inbox` (`read_at`, `continued_session_id`, clasificare `agent`/`script`/`reminder`), expune `unread_inbox_count` pe `GET /api/jobs` și rutele admin `GET /api/jobs/inbox`, `POST /api/jobs/inbox/{run_id}/read` și `POST /api/jobs/inbox/{run_id}/continue` (care inițializează sau reutilizează idempotent pe doi clienți o conversație privată cu citarea rulării pentru joburile `agent`, refuză determinist cu `409` joburile `script`/non-agent și lasă neschimbate joburile aflate în pauză), plus regiune accesibilă EN/RO în `JobsPanel` cu navigare în `/v2/cockpit`.
 
 ## F54 · planuri de execuție multi-pas editabile înainte de rulare în taskurile din Visual Workshop (`D01`)
 - item: decizie:2026-12-07

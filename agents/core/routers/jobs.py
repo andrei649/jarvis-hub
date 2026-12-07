@@ -111,7 +111,7 @@ async def jobs_list():
     requests = [receipt for row in runner.store.dispatch.outstanding()
                 if (receipt := runner.store.dispatch.get(row["id"])) is not None]
     return nocache_json({"jobs": [_job_view(runner, job) for job in runner.store.list()], "scheduler": runner.snapshot(),
-                         "requests": requests})
+                         "requests": requests, "unread_inbox_count": runner.store.outputs.unread_count()})
 
 
 @router.get("/api/jobs/blueprints", dependencies=[Depends(admin_guard)])
@@ -185,6 +185,140 @@ async def jobs_runs_recent(job_id: str | None = None, limit: int = Query(default
         return _unavailable()
     return nocache_json({"runs": [run.as_dict() for run in runner.store.runs_recent(limit=limit,
                                                                                        job_id=job_id)]})
+
+
+class JobInboxReadBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    read: bool = True
+
+
+@router.get("/api/jobs/inbox", dependencies=[Depends(admin_guard)])
+async def jobs_inbox_list(
+    unread_only: bool = False,
+    job_id: str | None = None,
+    limit: int = Query(default=50, ge=1, le=100),
+):
+    runner = _runner()
+    if runner is None:
+        return _unavailable()
+    items = runner.store.outputs.list_inbox(
+        unread_only=unread_only,
+        job_id=job_id,
+        limit=limit,
+    )
+    return nocache_json({
+        "unread_count": runner.store.outputs.unread_count(),
+        "items": items,
+    })
+
+
+@router.post("/api/jobs/inbox/{run_id}/read", dependencies=[Depends(admin_guard)])
+async def jobs_inbox_mark_read(run_id: int, body: JobInboxReadBody | None = None):
+    runner = _runner()
+    if runner is None:
+        return _unavailable()
+    read_flag = True if body is None else bool(body.read)
+    updated = runner.store.outputs.mark_read(run_id, read=read_flag)
+    if updated is None:
+        return JSONResponse({"error": "no such inbox run"}, status_code=404)
+    return nocache_json({
+        "ok": True,
+        "item": updated,
+        "unread_count": runner.store.outputs.unread_count(),
+    })
+
+
+@router.post("/api/jobs/inbox/{run_id}/continue", dependencies=[Depends(admin_guard)])
+async def jobs_inbox_continue(run_id: int, request: Request):
+    import secrets
+    from contextlib import suppress
+
+    from agents.core.commands import Principal
+    from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
+
+    runner = _runner()
+    if runner is None:
+        return _unavailable()
+    item = runner.store.outputs.get_inbox_item(run_id)
+    if item is None:
+        return JSONResponse({"error": "no such inbox run"}, status_code=404)
+    if item["job_kind"] == "script":
+        return JSONResponse(
+            {
+                "error": "Script-only scheduled runs cannot continue in Chat",
+                "detail": "script_run_cannot_continue_in_chat",
+            },
+            status_code=409,
+        )
+    if item["job_kind"] != "agent" or not item["can_continue_in_chat"]:
+        return JSONResponse(
+            {
+                "error": "Non-agent scheduled runs cannot continue in Chat",
+                "detail": "non_agent_run_cannot_continue_in_chat",
+            },
+            status_code=409,
+        )
+    orch = get_orch()
+    memory = getattr(orch, "memory", None) if orch is not None else None
+    if orch is None or memory is None:
+        return JSONResponse({"error": "conversation memory is not available"}, status_code=503)
+
+    existing_sid = item.get("continued_session_id")
+    if isinstance(existing_sid, str) and existing_sid:
+        resumed = False
+        with suppress(Exception):
+            resumed = bool(await memory.resume_session(existing_sid))
+        if resumed:
+            orch.session_id = existing_sid
+            updated = runner.store.outputs.record_continuation(run_id, existing_sid) or item
+            return nocache_json({
+                "ok": True,
+                "reused": True,
+                "session_id": existing_sid,
+                "job_id": str(item["job_id"]),
+                "run_id": int(run_id),
+                "agent_id": str(item["agent_id"]),
+                "item": updated,
+                "unread_count": runner.store.outputs.unread_count(),
+            })
+
+    sid = f"job_run_{int(run_id)}_{secrets.token_hex(6)}"
+    token = bind_turn_principal(Principal(channel="web", sender="owner", admin=True, chat="web"))
+    try:
+        await memory.new_session(sid)
+        checkpoints = getattr(orch, "checkpoints", None)
+        if checkpoints is not None and hasattr(checkpoints, "set_title"):
+            with suppress(Exception):
+                checkpoints.set_title(sid, f"{item['job_name']} · #{run_id}")
+        prompt_line = str(item.get("prompt") or "").strip()
+        citation_header = (
+            f"[Scheduled job '{item['job_name']}' ({item['job_id']}) · "
+            f"run #{run_id} · {item['recorded_at']}]"
+        )
+        seed_question = f"{citation_header}\n{prompt_line}" if prompt_line else citation_header
+        await memory.add_turn(sid, "user", seed_question, channel="web")
+        await memory.add_turn(
+            sid,
+            "assistant",
+            str(item["content"]),
+            agent_id=str(item["agent_id"]),
+            channel="web",
+        )
+        orch.session_id = sid
+    finally:
+        reset_turn_principal(token)
+
+    updated = runner.store.outputs.record_continuation(run_id, sid) or item
+    return nocache_json({
+        "ok": True,
+        "reused": False,
+        "session_id": sid,
+        "job_id": str(item["job_id"]),
+        "run_id": int(run_id),
+        "agent_id": str(item["agent_id"]),
+        "item": updated,
+        "unread_count": runner.store.outputs.unread_count(),
+    })
 
 
 @router.post("/api/jobs/tick", dependencies=[Depends(admin_guard)])

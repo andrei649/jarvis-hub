@@ -1229,6 +1229,7 @@ class JobStore:
                 # A historical run and incident remain inspectable after configuration removal.
                 cursor = self._conn.execute("DELETE FROM jobs WHERE id = ?", (str(job_id),))
                 self._conn.execute("DELETE FROM job_latest_outputs WHERE job_id = ?", (str(job_id),))
+                self._conn.execute("DELETE FROM job_run_inbox WHERE job_id = ?", (str(job_id),))
                 self._conn.execute("DELETE FROM job_notepad_kv WHERE job_id = ?", (str(job_id),))
                 self._conn.execute("DELETE FROM job_held WHERE job_id = ?", (str(job_id),))
                 self._conn.execute("DELETE FROM job_ticks WHERE job_id = ?", (str(job_id),))
