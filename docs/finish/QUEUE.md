@@ -734,13 +734,16 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 
 ## F58 · leasing vizibil de preluare umană a browserului (`Take over` / `Hand back`) și completare oarbă de credențiale din seif legată la origine HTTPS (`HX-18`, `HX-22`)
 - item: decizie:2026-12-07
-- stare: urmeaza
-- cai: agents/core/browser_broker.py, agents/core/routers/browser_broker.py, frontend/src/panels/browser-broker.tsx, tests/test_f58_browser_takeover_and_blind_vault.py, frontend/src/test/f58-browser-broker-takeover.test.tsx
-- dovada: `python3 -m pytest tests/test_h086_browser_broker.py tests/test_f58_browser_takeover_and_blind_vault.py tests/test_route_parity_guard.py tests/test_finish_script.py -q -p no:cacheprovider`
+- stare: gata
+- ramura: feat/f58-browser-takeover-and-blind-vault
+- cai: agents/core/browser_broker.py, agents/core/routers/browser_broker.py, frontend/src/panels/browser-broker.tsx, frontend/src/api/schema.gen.ts, frontend/src/test/f58-browser-broker-takeover.test.tsx, agents/web/v2/, agents/web/workspace/, tests/_snapshots/openapi_surface.json, tests/_snapshots/route_auth.json, tests/_snapshots/route_surface.json, tests/test_f58_browser_takeover_and_blind_vault.py, docs/test-manual/14-api-surface-sweep.md, docs/design/HUD_V2_REMAINING.md, docs/WORKSHOP_ROADMAP.md, docs/handoff/antigravity-2026-11-14/CONTINUATION_LEDGER.md, mobile/PARITY.md, docs/finish/QUEUE.md, docs/ai_graph.json, docs/AI_MAP.md, docs/AI_MAP_CLOUD.md, project-status.json, README.md, GO_LIVE_PLAN.md, NERVA.md, STATUS.md
+- dovada: `python3 -m pytest tests/test_h086_browser_broker.py tests/test_f58_browser_takeover_and_blind_vault.py tests/test_route_parity_guard.py tests/test_openapi_parity_guard.py tests/test_hud_v2_parity.py tests/test_finish_script.py -q -p no:cacheprovider`
 - dovada: `python3 scripts/ai_graph.py verify-fast --strict`
 - dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
 - rollback: revert la PR-ul F58
 - depinde: F57
+- nota: închide diferențele comparative `HX-18`, `HX-22` și `E03` (Hermes `v0.23.6` / Google Antigravity): extinde `BrowserControlBroker` și `routers/browser_broker.py` cu leasing vizibil de preluare umană (`POST /api/browser/broker/sessions/{session_id}/takeover` care blochează pașii agenților cu `409 human_takeover_active` și `POST .../handback` cu notă operator), plus completare oarbă de credențiale din `SecretStore`/`SecretBroker` (`POST .../vault-fill`) validată strict pe origine HTTPS exactă (`scheme == "https"`, `host`, `port`, guard SSRF, zero octeți secreți în răspunsuri, jurnale, transcripturi sau excepții) și interfață EN/RO în `BrowserBrokerPanel`.
+
 
 ## Verificat și lăsat în afara cozii
 

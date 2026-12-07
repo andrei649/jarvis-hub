@@ -8460,6 +8460,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/broker/sessions/{session_id}/takeover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Broker Takeover Session
+         * @description F58 (HX-18 / E03) — acquire visible human takeover lease, fencing agent dispatches with 409.
+         */
+        post: operations["broker_takeover_session_api_browser_broker_sessions__session_id__takeover_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/broker/sessions/{session_id}/handback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Broker Handback Session
+         * @description F58 (HX-18 / E03) — hand browser session back to governed agent control with optional note.
+         */
+        post: operations["broker_handback_session_api_browser_broker_sessions__session_id__handback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/broker/sessions/{session_id}/vault-fill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Broker Vault Fill
+         * @description F58 (HX-22) — origin-bound HTTPS password-blind credential fill from local SecretStore.
+         */
+        post: operations["broker_vault_fill_api_browser_broker_sessions__session_id__vault_fill_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/broker/commands/{command_id}": {
         parameters: {
             query?: never;
@@ -19770,6 +19830,19 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HandbackLeaseBody */
+        HandbackLeaseBody: {
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /**
+             * Current Url
+             * @default
+             */
+            current_url: string;
+        };
         /** HatchAdoptBody */
         HatchAdoptBody: {
             /** Draft Id */
@@ -21246,6 +21319,11 @@ export interface components {
              * @default 120
              */
             lease_ttl_s: number;
+            /**
+             * Initial Url
+             * @default
+             */
+            initial_url: string;
         };
         /** RenameBoardBody */
         RenameBoardBody: {
@@ -22033,6 +22111,19 @@ export interface components {
             /** Voice */
             voice?: string | null;
         };
+        /** TakeoverLeaseBody */
+        TakeoverLeaseBody: {
+            /**
+             * Ttl S
+             * @default 600
+             */
+            ttl_s: number;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+        };
         /** TapAddBody */
         TapAddBody: {
             /** Repo */
@@ -22517,6 +22608,15 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** VaultFillBody */
+        VaultFillBody: {
+            /** Vault Key */
+            vault_key: string;
+            /** Expected Origin */
+            expected_origin: string;
+            /** Selector */
+            selector: string;
         };
         /** VaultPutBody */
         VaultPutBody: {
@@ -36839,6 +36939,111 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["DispatchStepBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    broker_takeover_session_api_browser_broker_sessions__session_id__takeover_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TakeoverLeaseBody"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    broker_handback_session_api_browser_broker_sessions__session_id__handback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["HandbackLeaseBody"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    broker_vault_fill_api_browser_broker_sessions__session_id__vault_fill_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VaultFillBody"];
             };
         };
         responses: {

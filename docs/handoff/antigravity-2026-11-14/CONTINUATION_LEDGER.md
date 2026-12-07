@@ -308,16 +308,19 @@ validation under a path prefix. The full hosted Ubuntu rerun is pending.
 - **Remaining work:** only owner-gated live walkthroughs (`WP-03`), external hosted client trials (`WP-18`), and frozen/owner-decision rows in `BACKLOG.md`.
 - **Rollback:** each wave `F38`–`F50` is a single squash-merged PR commit on `main` (`#1511`–`#1530`) revertible independently.
 
-## 2026-12-07 — Comparative capability parity unfreeze & master plan (`F51`–`F58`)
+## 2026-12-07 — Comparative capability parity unfreeze & complete delivery (`F51`–`F58`, Issue `#1531`)
 
 - **Base SHA (`main`):** `25a3b79f42229b4f64baa479271752912ce890ca` (verified green across all 7 post-merge workflows on `main`, including `test (windows-latest)` in run `47723352071` and `HUD E2E` in run `47723352180`).
-- **Owner directive (`2026-12-07`):** Unfreeze and implement the 7 remaining local-first comparative capability packages across ChatGPT, Claude, Google Antigravity, OpenCode/OpenClaw, and Nous Hermes Agent (`v0.23.6`), persisting the master plan and queue on GitHub first so any session/tool can resume cleanly if token quota runs out.
-- **Canonical plan & queue:** [`docs/plans/2026-12-07-comparative-parity-unfreeze-plan.md`](../../plans/2026-12-07-comparative-parity-unfreeze-plan.md) and slices `F51`–`F58` (`item: decizie:2026-12-07`) in [`docs/finish/QUEUE.md`](../../finish/QUEUE.md):
-  - `F51`: Persist master plan, queue entries, and GitHub Tracking Issue.
-  - `F52` (`B01`): Durable local Chat image attachment retention across hub restarts + explicit delete & `retention.py` / `data_purge.py` integration.
-  - `F53` (`HX-13`): HUD `Jobs` Unread Results Inbox & `"Continue in Chat"` for scheduled `agent` runs.
-  - `F54` (`D01`): Editable multi-step execution plans in Visual Workshop Board Tasks before execution.
-  - `F55` (`C05`): Expanded deterministic local SVG diagrams (`sequenceDiagram`, `stateDiagram`, `erDiagram`, `mindmap`) & click-node `"Ask in Chat"` with `SourceRange` citations.
-  - `F56` (`E04`): First-class local Git Diff viewer, inline file/line code review comments & governed `WriteBack` PR draft handoff.
-  - `F57` (`A04`): Multi-step quote-verified Deep Research report builder & 1-click export to Visual Workshop card.
-  - `F58` (`HX-18`, `HX-22`): Visible human browser takeover lease (`Take over` / `Hand back`) & origin-bound password-blind credential vault fill.
+- **Owner directive (`2026-12-07`):** Unfreeze and implement all 7 remaining local-first comparative capability packages across ChatGPT, Claude, Google Antigravity, OpenCode/OpenClaw, and Nous Hermes Agent (`v0.23.6`), persisting the master plan and queue on GitHub ([Issue `#1531`](https://github.com/andrei649/jarvis-hub/issues/1531)).
+- **Delivered & proved slices ([`docs/plans/2026-12-07-comparative-parity-unfreeze-plan.md`](../../plans/2026-12-07-comparative-parity-unfreeze-plan.md), [`docs/finish/QUEUE.md`](../../finish/QUEUE.md)):**
+  1. **`F51` (`PR #1532`, `859d325f`)**: Persisted master plan, `QUEUE.md` slices `F51`–`F58`, and GitHub Tracking Issue `#1531`.
+  2. **`F52` (`B01` · `PR #1533`, `24f92345`)**: Durable local Chat image attachment retention across hub restarts (`data_root()/composer_vision`, `0o700`/`0o600`, 7d / 64 MiB quotas, `DELETE /api/vlm/composer/active-images*`, `retention.py` + `data_purge.py` integration, EN/RO `ComposerImages` controls).
+  3. **`F53` (`HX-13` · `PR #1534`)**: HUD `Jobs` Unread Results Inbox (`GET /api/jobs/inbox`, `POST /api/jobs/inbox/{run_id}/read`) and `"Continue in Chat"` (`POST /api/jobs/inbox/{run_id}/continue`, private cited conversation for `agent` runs, `409` refusal for `script`/reminder runs, paused schedules untouched).
+  4. **`F54` (`D01`)**: Editable multi-step execution plans in Visual Workshop Board Tasks (`mode: "plan_first"` on `POST /api/workshop/boards/{board_id}/tasks`, `board_task_results.plan_state` SQLite persistence, optimistic-CAS `PUT .../plan`, plan-locked `POST .../execute`, EN/RO `WorkshopBoardTasks` editor).
+  5. **`F55` (`C05`)**: Expanded deterministic local XSS-safe SVG diagrams (`sequenceDiagram`, `stateDiagram`/`stateDiagram-v2`, `erDiagram`, `mindmap`) in `SvgDiagramRenderer.tsx` plus keyboard-accessible node selection and `"Ask in Chat"` with `SourceRange` citations in `WorkshopPage.tsx`.
+  6. **`F56` (`E04`)**: `FileScope`-contained local Git Diff viewer (`worktrees.require_plain` + `worktrees.run_git`), persisted inline file/side/line code review sessions (`0o700`/`0o600`), and governed `ask`-tier `WriteBack` (`github_pr.create_draft_pr`, `draft=True`) PR draft handoff (`CodeReviewPanel` at `/v2/console/code-review`).
+  7. **`F57` (`A04`)**: Multi-step local-first Deep Research report builder (`DeepResearchBuilder` + deterministic `QuoteGroundingVerifier` classifying `exact_match`, `normalized_match`, and `unverified_quote` with character offsets and 1-indexed line spans, `live_network_llm_calls = 0`) and one-click Workshop card export with `SourceRange` citations (`WorkshopDeepResearch.tsx`).
+  8. **`F58` (`HX-18`, `HX-22` / `E03`)**: Visible human browser takeover lease (`POST /api/browser/broker/sessions/{session_id}/takeover` fencing agent dispatches with `409 human_takeover_active`, `/handback` with operator notes) and HTTPS exact-origin-matched password-blind `SecretStore`/`SecretBroker` credential fill (`/vault-fill`, zero secret bytes in responses, logs, transcripts, or DOM) in `BrowserBrokerPanel`.
+- **Synchronized project counters (`project-status.json`):** `backend: 37788`, `frontend: 5228`, `mobile: 534`, `routes: 1000`, `agents: 16`.
+- **Remaining work:** zero open software engineering slices in `docs/finish/QUEUE.md`; only owner-hands-on live account/app walkthroughs (`WP-03`), external hosted commercial peer client runs (`WP-18`), and explicit product freezes (`mobile/` frozen `2026-11-25`, non-Telegram messaging channels excluded) remain for the owner's unified final candidate test.
+

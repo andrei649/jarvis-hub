@@ -1,5 +1,8 @@
 # Mobile ⇄ Browser parity ledger
 
+**Visible Human Browser Takeover Lease & Origin-Bound Password-Blind Credential Vault Fill (`F58` · `HX-18`, `HX-22` / `E03`, 2026-12-07, mobile: frozen, 2026-11-25).**
+Desktop Console → Build → Browser Broker (`frontend/src/panels/browser-broker.tsx`, `/api/browser/broker/sessions/{session_id}/{takeover,handback,vault-fill}`) adds visible human takeover leases (`HTTP 409 human_takeover_active` fencing agent dispatches and remote polls until `handback` with optional operator note) and HTTPS exact-origin-matched password-blind `SecretStore`/`SecretBroker` credential filling with zero secret bytes in responses, transcripts, DOM, or logs in English and Romanian. Mobile: frozen, 2026-11-25.
+
 **Multi-Step Quote-Verified Deep Research Report Builder (`F57` · `A04`, 2026-12-07, mobile: frozen, 2026-11-25).**
 Desktop Build → Visual Workshop (`frontend/src/workshop-studio/WorkshopDeepResearch.tsx`, `WorkshopPage.tsx`, `/api/research/reports*`) adds multi-step local-first Deep Research sub-query decomposition, deterministic `QuoteGroundingVerifier` verification (`exact_match`, `normalized_match`, `unverified_quote` with character offsets and 1-indexed line spans), private `0o700`/`0o600` local persistence, and one-click Workshop board card export with `SourceRange` citations in English and Romanian. Mobile: frozen, 2026-11-25.
 

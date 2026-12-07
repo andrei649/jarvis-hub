@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { apiDelete, apiGet, apiPost } from '../api/client';
+import { defineStrings, pick } from '../frame/strings';
 import { Card } from '../panel-kit';
 import { LABEL } from '../theme/type';
 
@@ -12,6 +13,12 @@ type BrokerSession = {
   transport: string;
   live: boolean;
   expires_at: number;
+  current_url?: string;
+  takeover_active?: boolean;
+  takeover_owner?: string | null;
+  takeover_started_at?: number | null;
+  takeover_expires_at?: number | null;
+  handback_note?: string;
 };
 
 type BrokerArtifact = {
@@ -38,7 +45,74 @@ type BrokerSnapshot = {
   recent_commands: BrokerCommand[];
 };
 
+const BROKER_STRINGS = defineStrings({
+  en: {
+    cardTitle: 'BROWSER BROKER · remote sessions & one-shot artifacts',
+    controllerLabel: 'Controller label',
+    registerBtn: 'Register controller',
+    detachBtn: 'detach',
+    stepActionAria: 'Browser step action',
+    targetUrlAria: 'Target URL',
+    dispatchBtn: 'dispatch step',
+    artifactNameAria: 'Artifact filename',
+    artifactMimeAria: 'Artifact MIME type',
+    mintUploadBtn: 'mint upload ticket',
+    mintDownloadBtn: 'mint download ticket',
+    takeoverBanner: 'Human takeover active — agent dispatches are fenced (HTTP 409).',
+    takeoverRegion: 'Human takeover lease',
+    takeoverBtn: 'Take over browser',
+    handbackNoteLabel: 'Handback note (optional)',
+    handbackNotePlaceholder: 'Completed 2FA challenge; ready for Nerva…',
+    handbackBtn: 'Hand back to Nerva',
+    vaultRegion: 'Password-blind vault fill',
+    vaultKeyLabel: 'Vault secret key',
+    vaultOriginLabel: 'Expected HTTPS origin',
+    vaultSelectorLabel: 'CSS selector',
+    vaultFillBtn: 'Fill from vault',
+    vaultFilledMsg: 'Password-blind vault fill dispatched (0 secret bytes exposed).',
+    recentCommands: 'RECENT COMMANDS',
+    artifactsHeading: 'ARTIFACTS',
+    inspectBtn: 'inspect',
+  },
+  ro: {
+    cardTitle: 'BROKER BROWSER · sesiuni la distanță și artefacte cu o singură utilizare',
+    controllerLabel: 'Etichetă controler',
+    registerBtn: 'Înregistrează controler',
+    detachBtn: 'detașează',
+    stepActionAria: 'Acțiune pas browser',
+    targetUrlAria: 'URL țintă',
+    dispatchBtn: 'trimite pasul',
+    artifactNameAria: 'Nume fișier artefact',
+    artifactMimeAria: 'Tip MIME artefact',
+    mintUploadBtn: 'emite tichet încărcare',
+    mintDownloadBtn: 'emite tichet descărcare',
+    takeoverBanner: 'Preluare umană activă — comenzile agentului sunt blocate (HTTP 409).',
+    takeoverRegion: 'Leasing preluare umană',
+    takeoverBtn: 'Preia browserul',
+    handbackNoteLabel: 'Notă predare (opțional)',
+    handbackNotePlaceholder: 'Autentificarea 2FA a fost finalizată; gata pentru Nerva…',
+    handbackBtn: 'Redă controlul către Nerva',
+    vaultRegion: 'Completare oarbă din seif',
+    vaultKeyLabel: 'Cheie secret din seif',
+    vaultOriginLabel: 'Origine HTTPS așteptată',
+    vaultSelectorLabel: 'Selector CSS',
+    vaultFillBtn: 'Completează din seif',
+    vaultFilledMsg: 'Completarea oarbă din seif a fost trimisă (0 octeți secreți expuși).',
+    recentCommands: 'COMENZI RECENTE',
+    artifactsHeading: 'ARTEFACTE',
+    inspectBtn: 'inspectează',
+  },
+});
+
+function currentLang(): 'en' | 'ro' {
+  if (typeof document !== 'undefined' && document.documentElement.lang?.toLowerCase().startsWith('ro')) {
+    return 'ro';
+  }
+  return 'en';
+}
+
 export function BrowserBrokerPanel() {
+  const s = pick(BROKER_STRINGS, currentLang());
   const [snap, setSnap] = useState<BrokerSnapshot | null>(null);
   const [label, setLabel] = useState('remote-chromium');
   const [selectedSession, setSelectedSession] = useState('');
@@ -46,6 +120,10 @@ export function BrowserBrokerPanel() {
   const [stepUrl, setStepUrl] = useState('https://example.com');
   const [artifactName, setArtifactName] = useState('screenshot.png');
   const [artifactMime, setArtifactMime] = useState('image/png');
+  const [handbackNote, setHandbackNote] = useState('');
+  const [vaultKey, setVaultKey] = useState('');
+  const [vaultOrigin, setVaultOrigin] = useState('https://example.com');
+  const [vaultSelector, setVaultSelector] = useState('input[type="password"]');
   const [issuedSecret, setIssuedSecret] = useState('');
   const [commandDetail, setCommandDetail] = useState('');
   const [statusNote, setStatusNote] = useState('');
@@ -64,6 +142,11 @@ export function BrowserBrokerPanel() {
   useEffect(() => {
     refresh();
   }, []);
+
+  const sessions = snap?.sessions || [];
+  const artifacts = snap?.artifacts || [];
+  const commands = snap?.recent_commands || [];
+  const activeSession = sessions.find((item) => item.session_id === selectedSession) || null;
 
   const registerSession = async () => {
     try {
@@ -108,6 +191,56 @@ export function BrowserBrokerPanel() {
     }
   };
 
+  const takeOverBrowser = async () => {
+    if (!selectedSession) return;
+    try {
+      await apiPost(
+        `/api/browser/broker/sessions/${encodeURIComponent(selectedSession)}/takeover`,
+        { ttl_s: 600 },
+        { admin: true },
+      );
+      setStatusNote(s.takeoverBanner);
+      refresh();
+    } catch (err: any) {
+      setStatusNote(String(err?.message || 'takeover refused'));
+    }
+  };
+
+  const handBackBrowser = async () => {
+    if (!selectedSession) return;
+    try {
+      await apiPost(
+        `/api/browser/broker/sessions/${encodeURIComponent(selectedSession)}/handback`,
+        { note: handbackNote.trim() },
+        { admin: true },
+      );
+      setHandbackNote('');
+      setStatusNote('handback_completed');
+      refresh();
+    } catch (err: any) {
+      setStatusNote(String(err?.message || 'handback refused'));
+    }
+  };
+
+  const submitVaultFill = async () => {
+    if (!selectedSession || !vaultKey.trim() || !vaultOrigin.trim() || !vaultSelector.trim()) return;
+    try {
+      await apiPost(
+        `/api/browser/broker/sessions/${encodeURIComponent(selectedSession)}/vault-fill`,
+        {
+          vault_key: vaultKey.trim(),
+          expected_origin: vaultOrigin.trim(),
+          selector: vaultSelector.trim(),
+        },
+        { admin: true },
+      );
+      setStatusNote(s.vaultFilledMsg);
+      refresh();
+    } catch (err: any) {
+      setStatusNote(String(err?.message || 'vault fill refused'));
+    }
+  };
+
   const inspectCommand = async (cmdId: string) => {
     try {
       const res: any = await apiGet(`/api/browser/broker/commands/${encodeURIComponent(cmdId)}`);
@@ -146,13 +279,9 @@ export function BrowserBrokerPanel() {
     }
   };
 
-  const sessions = snap?.sessions || [];
-  const artifacts = snap?.artifacts || [];
-  const commands = snap?.recent_commands || [];
-
   return (
     <Card
-      title="BROWSER BROKER · remote sessions & one-shot artifacts"
+      title={s.cardTitle}
       sub={sessions.length}
       onReload={refresh}
     >
@@ -162,20 +291,21 @@ export function BrowserBrokerPanel() {
 
       <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
         <input
-          aria-label="Controller label"
+          aria-label={s.controllerLabel}
           value={label}
           onChange={(ev) => setLabel(ev.target.value)}
           placeholder="controller label"
           style={{ flex: 1, padding: '4px 6px' }}
         />
-        <button className="tool-btn" onClick={registerSession}>
-          + register controller
+        <button type="button" className="tool-btn" onClick={registerSession}>
+          <span aria-hidden="true">+ </span>
+          {s.registerBtn}
         </button>
       </div>
 
-      {sessions.map((s) => (
+      {sessions.map((sess) => (
         <div
-          key={s.session_id}
+          key={sess.session_id}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -186,28 +316,134 @@ export function BrowserBrokerPanel() {
           }}
         >
           <button
+            type="button"
             className="tool-btn"
-            onClick={() => setSelectedSession(s.session_id)}
-            style={{ fontWeight: selectedSession === s.session_id ? 700 : 400 }}
+            onClick={() => setSelectedSession(sess.session_id)}
+            style={{ fontWeight: selectedSession === sess.session_id ? 700 : 400 }}
           >
-            {s.label} ({s.session_id.slice(0, 10)})
+            {sess.label} ({sess.session_id.slice(0, 10)})
           </button>
-          <span>{s.live ? 'live' : 'offline'} · {s.transport}</span>
+          <span>
+            {sess.live ? 'live' : 'offline'} · {sess.transport}
+            {sess.current_url ? ` · ${sess.current_url}` : ''}
+          </span>
           <button
+            type="button"
             className="tool-btn"
             style={{ marginLeft: 'auto' }}
-            onClick={() => detachSession(s.session_id)}
+            onClick={() => detachSession(sess.session_id)}
           >
-            detach
+            {s.detachBtn}
           </button>
         </div>
       ))}
 
+      {activeSession?.takeover_active && (
+        <div
+          role="status"
+          style={{
+            marginTop: 8,
+            padding: '6px 8px',
+            border: '1px solid var(--accent-light)',
+            borderRadius: 4,
+            fontSize: 'var(--n-fs-meta)',
+            fontWeight: 600,
+          }}
+        >
+          {s.takeoverBanner}
+        </div>
+      )}
+
       {selectedSession && (
         <div style={{ marginTop: 10, display: 'grid', gap: 8 }}>
+          <div
+            role="region"
+            aria-label={s.takeoverRegion}
+            style={{
+              display: 'flex',
+              gap: 6,
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              padding: '6px 8px',
+              border: '1px solid var(--panel-line)',
+              borderRadius: 4,
+            }}
+          >
+            {!activeSession?.takeover_active ? (
+              <button type="button" className="tool-btn" onClick={() => void takeOverBrowser()}>
+                {s.takeoverBtn}
+              </button>
+            ) : (
+              <>
+                <input
+                  aria-label={s.handbackNoteLabel}
+                  value={handbackNote}
+                  onChange={(ev) => setHandbackNote(ev.target.value)}
+                  placeholder={s.handbackNotePlaceholder}
+                  style={{ flex: 1, padding: '4px 6px' }}
+                />
+                <button type="button" className="tool-btn" onClick={() => void handBackBrowser()}>
+                  {s.handbackBtn}
+                </button>
+              </>
+            )}
+            {activeSession?.handback_note && !activeSession.takeover_active && (
+              <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
+                {activeSession.handback_note}
+              </span>
+            )}
+          </div>
+
+          <div
+            role="region"
+            aria-label={s.vaultRegion}
+            style={{
+              display: 'grid',
+              gap: 6,
+              padding: '6px 8px',
+              border: '1px solid var(--panel-line)',
+              borderRadius: 4,
+            }}
+          >
+            <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
+              {s.vaultRegion}
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <input
+                aria-label={s.vaultKeyLabel}
+                value={vaultKey}
+                onChange={(ev) => setVaultKey(ev.target.value)}
+                placeholder="portal_login_password"
+                style={{ flex: '1 1 150px', padding: '4px 6px' }}
+              />
+              <input
+                aria-label={s.vaultOriginLabel}
+                value={vaultOrigin}
+                onChange={(ev) => setVaultOrigin(ev.target.value)}
+                placeholder="https://portal.example.com"
+                style={{ flex: '1 1 180px', padding: '4px 6px' }}
+              />
+              <input
+                aria-label={s.vaultSelectorLabel}
+                value={vaultSelector}
+                onChange={(ev) => setVaultSelector(ev.target.value)}
+                placeholder='input[type="password"]'
+                style={{ flex: '1 1 150px', padding: '4px 6px' }}
+              />
+              <button
+                type="button"
+                className="tool-btn"
+                disabled={!vaultKey.trim() || !vaultOrigin.trim() || !vaultSelector.trim()}
+                onClick={() => void submitVaultFill()}
+              >
+                {s.vaultFillBtn}
+              </button>
+            </div>
+          </div>
+
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <select
-              aria-label="Browser step action"
+              aria-label={s.stepActionAria}
               value={stepAction}
               onChange={(ev) => setStepAction(ev.target.value)}
             >
@@ -217,27 +453,27 @@ export function BrowserBrokerPanel() {
               <option value="click">click</option>
             </select>
             <input
-              aria-label="Target URL"
+              aria-label={s.targetUrlAria}
               value={stepUrl}
               onChange={(ev) => setStepUrl(ev.target.value)}
               placeholder="https://..."
               style={{ flex: 1, padding: '4px 6px' }}
             />
-            <button className="tool-btn" onClick={dispatchStep}>
-              dispatch step
+            <button type="button" className="tool-btn" onClick={dispatchStep}>
+              {s.dispatchBtn}
             </button>
           </div>
 
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <input
-              aria-label="Artifact filename"
+              aria-label={s.artifactNameAria}
               value={artifactName}
               onChange={(ev) => setArtifactName(ev.target.value)}
               placeholder="screenshot.png"
               style={{ flex: 1, padding: '4px 6px' }}
             />
             <select
-              aria-label="Artifact MIME type"
+              aria-label={s.artifactMimeAria}
               value={artifactMime}
               onChange={(ev) => setArtifactMime(ev.target.value)}
             >
@@ -245,8 +481,8 @@ export function BrowserBrokerPanel() {
               <option value="application/json">application/json</option>
               <option value="application/pdf">application/pdf</option>
             </select>
-            <button className="tool-btn" onClick={mintUploadTicket}>
-              mint upload ticket
+            <button type="button" className="tool-btn" onClick={mintUploadTicket}>
+              {s.mintUploadBtn}
             </button>
           </div>
         </div>
@@ -254,13 +490,15 @@ export function BrowserBrokerPanel() {
 
       {commands.length > 0 && (
         <div style={{ marginTop: 10 }}>
-          <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 4 }}>RECENT COMMANDS</div>
+          <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 4 }}>
+            {s.recentCommands}
+          </div>
           {commands.map((c) => (
             <div key={c.command_id} style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 'var(--n-fs-meta)', marginBottom: 3 }}>
               <code>{c.command_id}</code>
               <span>{c.action} · {c.status}</span>
-              <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => inspectCommand(c.command_id)}>
-                inspect
+              <button type="button" className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => inspectCommand(c.command_id)}>
+                {s.inspectBtn}
               </button>
             </div>
           ))}
@@ -269,14 +507,16 @@ export function BrowserBrokerPanel() {
 
       {artifacts.length > 0 && (
         <div style={{ marginTop: 10 }}>
-          <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 4 }}>ARTIFACTS</div>
+          <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 4 }}>
+            {s.artifactsHeading}
+          </div>
           {artifacts.map((a) => (
             <div key={a.artifact_id} style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 'var(--n-fs-meta)', marginBottom: 3 }}>
               <code>{a.filename}</code>
               <span>{a.uploaded ? `${a.size_bytes} B` : 'awaiting upload'}</span>
               {a.uploaded && (
-                <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => mintDownloadTicket(a.artifact_id)}>
-                  mint download ticket
+                <button type="button" className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => mintDownloadTicket(a.artifact_id)}>
+                  {s.mintDownloadBtn}
                 </button>
               )}
             </div>
