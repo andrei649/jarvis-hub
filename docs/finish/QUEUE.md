@@ -722,13 +722,15 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 
 ## F57 · constructor Deep Research multi-pas cu verificare deterministă a citatelor și export direct în card Visual Workshop cu `SourceRange` (`A04`)
 - item: decizie:2026-12-07
-- stare: urmeaza
-- cai: agents/core/acquisition/research.py, agents/core/routers/research_reports.py, agents/web.py, frontend/src/pages/WorkshopPage.tsx, tests/test_f57_deep_research_reports.py, frontend/src/test/f57-deep-research-workshop.test.tsx
-- dovada: `python3 -m pytest tests/test_f57_deep_research_reports.py tests/test_route_parity_guard.py tests/test_finish_script.py -q -p no:cacheprovider`
+- stare: gata
+- ramura: feat/f57-quote-verified-deep-research
+- cai: agents/core/acquisition/research.py, agents/core/routers/research_reports.py, agents/web.py, frontend/src/workshop-studio/WorkshopDeepResearch.tsx, frontend/src/workshop-studio/api.ts, frontend/src/workshop-studio/strings.ts, frontend/src/pages/WorkshopPage.tsx, frontend/src/api/schema.gen.ts, frontend/src/test/f57-deep-research-workshop.test.tsx, agents/web/v2/, agents/web/workspace/, tests/_snapshots/openapi_surface.json, tests/_snapshots/route_auth.json, tests/_snapshots/route_surface.json, tests/test_hud_v2_parity.py, tests/test_f57_deep_research_reports.py, docs/test-manual/14-api-surface-sweep.md, docs/design/HUD_V2_REMAINING.md, mobile/PARITY.md, docs/finish/QUEUE.md, docs/ai_graph.json, docs/AI_MAP.md, docs/AI_MAP_CLOUD.md, project-status.json, README.md, GO_LIVE_PLAN.md, NERVA.md, STATUS.md
+- dovada: `python3 -m pytest tests/test_f57_deep_research_reports.py tests/test_h32_governed_research.py tests/test_route_parity_guard.py tests/test_openapi_parity_guard.py tests/test_hud_v2_parity.py tests/test_finish_script.py -q -p no:cacheprovider`
 - dovada: `python3 scripts/ai_graph.py verify-fast --strict`
 - dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
 - rollback: revert la PR-ul F57
 - depinde: F56
+- nota: închide diferența comparativă `A04` (ChatGPT Deep Research / Claude Research / Hermes `grounded-citations`): adaugă `QuoteGroundingVerifier`, `DeepResearchReportStore` (`0o700`/`0o600` sub `data_path("research_reports")`) și `DeepResearchBuilder` în `agents/core/acquisition/research.py` (descompunere deterministă în sub-întrebări mărginite `1..5`, verificare pe fiecare citat ca `exact_match` / `normalized_match` / `unverified_quote` cu offset-uri de caractere și linii 1-indexate, `live_network_llm_calls = 0`), routerul `agents/core/routers/research_reports.py` (`POST/GET /api/research/reports`, `GET /api/research/reports/{report_id}`, `POST .../to-workshop` care creează card Workshop cu citări `SourceRange` în `source_receipt`), plus lansatorul EN/RO `WorkshopDeepResearch` în `WorkshopPage.tsx`.
 
 ## F58 · leasing vizibil de preluare umană a browserului (`Take over` / `Hand back`) și completare oarbă de credențiale din seif legată la origine HTTPS (`HX-18`, `HX-22`)
 - item: decizie:2026-12-07

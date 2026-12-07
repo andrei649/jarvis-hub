@@ -23,6 +23,10 @@ vi.mock('../workshop-studio/api', () => ({
   proposeWorkshopCard: vi.fn(), applyWorkshopProposal: vi.fn(),
   fetchLiveSessionTodos: vi.fn(), fetchLiveSubagents: vi.fn(), listOwnerCheckpoints: vi.fn(),
   fetchOwnerCheckpointDiff: vi.fn(),
+  listDeepResearchReports: vi.fn(() => Promise.resolve({ ok: true, reports: [] })),
+  createDeepResearchReport: vi.fn(),
+  getDeepResearchReport: vi.fn(),
+  exportDeepResearchToWorkshop: vi.fn(),
 }));
 
 const board = {
@@ -52,6 +56,7 @@ function mockLiveBoard(initial = board) {
   ] }] });
   vi.mocked(workshopApi.fetchLiveSubagents).mockResolvedValue({ spawns: [{ id: 'sub1', role: 'Verifier', status: 'running' }] });
   vi.mocked(workshopApi.listOwnerCheckpoints).mockResolvedValue({ ok: true, items: [] });
+  vi.mocked(workshopApi.listDeepResearchReports).mockResolvedValue({ ok: true, reports: [] } as any);
   vi.mocked(workshopApi.fetchWorkshopCardDiff).mockResolvedValue({ ok: true, diff: {
     card_id: 'card-a', from_version: 1, to_version: 1, from_label: 'v1', to_label: 'v1',
     unified: '', rows: [], stats: { added: 0, removed: 0, unchanged: 1 },

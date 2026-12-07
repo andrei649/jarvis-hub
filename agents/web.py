@@ -2709,6 +2709,8 @@ from agents.core.routers.workshop_handoff import router as _workshop_handoff_rou
 app.include_router(_workshop_handoff_router)
 from agents.core.routers.code_review import router as _code_review_router  # noqa: E402
 app.include_router(_code_review_router)
+from agents.core.routers.research_reports import router as _research_reports_router  # noqa: E402
+app.include_router(_research_reports_router)
 
 # Nerva Workspace — the B2B pilot app (docs/business/WORKSPACE_PILOT_SPEC.md). Every
 # /api/workspace route answers 404 workspace_disabled while NERVA_WORKSPACE is off and

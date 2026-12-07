@@ -26,6 +26,7 @@ import { GalaxySource } from '../workshop-studio/GalaxySource';
 import { MeetingReview } from '../workshop-studio/MeetingReview';
 import { WorkshopHandoff } from '../workshop-studio/WorkshopHandoff';
 import { WorkshopBoardTasks } from '../workshop-studio/WorkshopBoardTasks';
+import { WorkshopDeepResearch } from '../workshop-studio/WorkshopDeepResearch';
 import { WorkshopSearch } from '../workshop-studio/WorkshopSearch';
 import { CardConversation } from '../workshop-studio/CardConversation';
 import { InteractivePreview, parseInteractivePreview } from '../workshop-studio/InteractivePreview';
@@ -666,6 +667,9 @@ export function WorkshopPage({ lang, demo = false, onDiscussCard }: WorkshopPage
         {board && <details><summary>{isRo ? 'Sarcini pe planșă' : 'Board tasks'}</summary>
           <WorkshopBoardTasks key={board.id} boardId={board.id} cards={board.cards} lang={lang}
             onApplied={() => void loadBoardById(board.id)} /></details>}
+        <details><summary>{s.deepResearchSummary}</summary>
+          <WorkshopDeepResearch board={board} lang={lang}
+            onImported={(id) => void loadBoardById(id)} /></details>
         <details><summary>{isRo ? 'Importă sau exportă o planșă' : 'Import or export a board'}</summary>
           <WorkshopHandoff boardId={board?.id} lang={lang} onImported={(id) => void refreshAll(id)} /></details>
       </div>

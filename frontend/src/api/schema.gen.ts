@@ -16711,6 +16711,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/research/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Research Reports */
+        get: operations["list_research_reports_api_research_reports_get"];
+        put?: never;
+        /** Create Research Report */
+        post: operations["create_research_report_api_research_reports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/research/reports/{report_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Research Report */
+        get: operations["get_research_report_api_research_reports__report_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/research/reports/{report_id}/to-workshop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Export Research Report To Workshop */
+        post: operations["export_research_report_to_workshop_api_research_reports__report_id__to_workshop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace/session": {
         parameters: {
             query?: never;
@@ -19119,6 +19171,22 @@ export interface components {
             /** Expected Board Updated At */
             expected_board_updated_at?: number | null;
         };
+        /** CreateDeepResearchReportBody */
+        CreateDeepResearchReportBody: {
+            /** Question */
+            question: string;
+            /** Board Id */
+            board_id?: string | null;
+            /** Sources */
+            sources?: components["schemas"]["ResearchInputSourceModel"][];
+            /** Claims */
+            claims?: components["schemas"]["ResearchClaimInputModel"][] | null;
+            /**
+             * Max Subqueries
+             * @default 3
+             */
+            max_subqueries: number;
+        };
         /** CreateMandateBody */
         CreateMandateBody: {
             /** Payees */
@@ -19558,6 +19626,27 @@ export interface components {
             title: string;
             /** Targets */
             targets?: string[];
+        };
+        /** ExportResearchToWorkshopBody */
+        ExportResearchToWorkshopBody: {
+            /** Board Id */
+            board_id: string;
+            /**
+             * Card Title
+             * @default
+             */
+            card_title: string;
+            /**
+             * Col Span
+             * @default 2
+             * @enum {integer}
+             */
+            col_span: 1 | 2;
+            /**
+             * Pinned
+             * @default false
+             */
+            pinned: boolean;
         };
         /** ExtensionActivateBody */
         ExtensionActivateBody: {
@@ -21214,6 +21303,40 @@ export interface components {
              * @default
              */
             memo: string;
+        };
+        /** ResearchClaimInputModel */
+        ResearchClaimInputModel: {
+            /**
+             * Section
+             * @default
+             */
+            section: string;
+            /** Statement */
+            statement: string;
+            /** Source Id */
+            source_id: string;
+            /** Quote */
+            quote: string;
+        };
+        /** ResearchInputSourceModel */
+        ResearchInputSourceModel: {
+            /** Source Id */
+            source_id?: string | null;
+            /** Label */
+            label: string;
+            /** Text */
+            text: string;
+            /**
+             * Kind
+             * @default vault
+             * @enum {string}
+             */
+            kind: "vault" | "file" | "skill" | "session";
+            /**
+             * Ref
+             * @default
+             */
+            ref: string;
         };
         /** ResolveSessionRequest */
         ResolveSessionRequest: {
@@ -48741,6 +48864,136 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PreparePrDraftBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_research_reports_api_research_reports_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_research_report_api_research_reports_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateDeepResearchReportBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_report_api_research_reports__report_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                report_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_research_report_to_workshop_api_research_reports__report_id__to_workshop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                report_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportResearchToWorkshopBody"];
             };
         };
         responses: {
