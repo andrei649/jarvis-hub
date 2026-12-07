@@ -27,6 +27,8 @@ import { apiDelete, apiGet, apiPatch, apiPut } from '../api/client';
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, actA, refusalReason, inpS } from '../panel-kit';
 import { useSelectionGuard, type GuardFlags } from '../selection-guard';
 import { usePageHeader } from '../page-header';
+import { navigateHud } from '../hud-routing';
+import { useAppearanceContext } from '../theme/appearance-context';
 import { LABEL } from '../theme/type';
 
 /** H450 — a one-shot's time, in the viewer's clock: "once at 2026-10-01 09:00". */
@@ -92,6 +94,8 @@ function RunHistoryRow({ run, showJob = false }: { run: RecordedRun; showJob?: b
 }
 
 export function JobsPanel() {
+  const appearance = useAppearanceContext();
+  const ro = (appearance?.preferences?.language || (typeof document !== 'undefined' ? document.documentElement.lang : '')) === 'ro';
   const { d, e, loading, reload } = useApi(JOBS_PATH, true, true);
   const bp = useApi(BLUEPRINTS_PATH, true, true);
   const toolCatalog = useApi('/api/jobs/doctor', true, true);
@@ -106,6 +110,11 @@ export function JobsPanel() {
   const setDiagnostic = (text: string, json = false) => { setDiagnosticText(text); setDiagnosticJson(json); };
   const [incidentRows, setIncidentRows] = useState<any[] | null>(null);
   const [recentRuns, setRecentRuns] = useState<any[] | null>(null);
+  const [inboxRows, setInboxRows] = useState<any[] | null>(null);
+  const [inboxUnreadCount, setInboxUnreadCount] = useState<number | null>(null);
+  const unreadCount = inboxUnreadCount !== null
+    ? inboxUnreadCount
+    : (typeof (d as any)?.unread_inbox_count === 'number' ? Number((d as any).unread_inbox_count) : 0);
   const [notes,setNotes] = useState<Record<string,string>>({});
   const [kvEntries, setKvEntries] = useState<Record<string, { key: string; value: string }[] | null>>({});
   const [kvDraft, setKvDraft] = useState<Record<string, { key: string; value: string }>>({});
@@ -264,10 +273,80 @@ export function JobsPanel() {
         <button className="tool-btn" onClick={()=>apiGet('/api/jobs/doctor',{admin:true}).then(r=>{setIncidentRows(null);setDiagnostic(JSON.stringify(r,null,2),true);}).catch(e=>setDiagnostic(refusalReason(e)))}>doctor</button>
         <button className="tool-btn" onClick={()=>apiGet('/api/jobs/incidents',{admin:true}).then((r:any)=>{const rows=arr(r,'incidents');setIncidentRows(rows);setDiagnostic(rows.length?'':'no open or recorded incidents');}).catch(e=>setDiagnostic(refusalReason(e)))}>incidents</button>
         <button className="tool-btn" onClick={()=>recentRuns?setRecentRuns(null):apiGet('/api/jobs/runs?limit=20',{admin:true}).then((r:any)=>setRecentRuns(arr(r,'runs'))).catch(e=>setDiagnostic(refusalReason(e)))}>recent runs</button>
+        <button type="button" className="tool-btn" onClick={()=>inboxRows?setInboxRows(null):apiGet('/api/jobs/inbox?limit=50',{admin:true}).then((r:any)=>{const rows=arr(r,'items');setInboxRows(rows);if(typeof r?.unread_count==='number')setInboxUnreadCount(r.unread_count);setDiagnostic(rows.length?'':(ro?'niciun rezultat programat înregistrat':'no scheduled results recorded yet'));}).catch(err=>setDiagnostic(refusalReason(err)))}>
+          {ro?'rezultate necitite':'unread results'}{unreadCount>0?` (${unreadCount})`:''}
+        </button>
         {alive===false && <button className="tool-btn" onClick={()=>actA('/api/jobs/tick',{},r=>{setDiagnostic(JSON.stringify(r,null,2),true);reload();},e=>setDiagnostic(refusalReason(e)))}>tick due jobs ({scheduler?.timezone || 'hub time'})</button>}
       </div>
       {/* A <pre> defaults to the browser's monospace: JSON takes the theme's mono, a sentence inherits the interface face. */}
       {diagnostic && <pre style={{...(diagnosticJson ? mono : { ...noteS, fontFamily: 'inherit' }),fontSize:'var(--n-fs-meta)',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{diagnostic}</pre>}
+      {inboxRows && inboxRows.length > 0 && (
+        <div role="region" aria-label={ro ? 'Rezultate programate necitite' : 'Unread scheduled results'} style={{ padding: '4px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {inboxRows.map((item: any) => {
+            const runId = Number(item.run_id);
+            const isUnread = Boolean(item.unread);
+            const markLabel = ro
+              ? (isUnread ? 'Marchează citit' : 'Marchează necitit')
+              : (isUnread ? 'Mark read' : 'Mark unread');
+            const contLabel = ro ? 'Continuă în Chat' : 'Continue in Chat';
+            return (
+              <div key={String(runId)} style={{ border: '1px solid var(--panel-line)', borderRadius: 4, padding: '4px 6px' }}>
+                <Row>
+                  <span style={mono}>#{runId}</span>
+                  <span style={noteS}>{item.job_name || item.job_id}</span>
+                  <Tag c={isUnread ? 'var(--amber)' : 'var(--ink-2)'}>
+                    {isUnread ? (ro ? 'necitit' : 'unread') : (ro ? 'citit' : 'read')}
+                  </Tag>
+                  <Tag c="var(--ink-2)">{String(item.job_kind || 'agent')}</Tag>
+                  <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{item.recorded_at}</span>
+                  <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="tool-btn"
+                      aria-label={`${markLabel} #${runId}`}
+                      onClick={() => actA(
+                        `/api/jobs/inbox/${encodeURIComponent(String(runId))}/read`,
+                        { read: isUnread },
+                        (r: any) => {
+                          if (typeof r?.unread_count === 'number') setInboxUnreadCount(r.unread_count);
+                          if (r?.item) setInboxRows((prev) => (prev || []).map((x) => (Number(x.run_id) === runId ? r.item : x)));
+                        },
+                        (err: any) => setDiagnostic(`refused · ${refusalReason(err)}`),
+                      )}
+                    >
+                      {markLabel}
+                    </button>
+                    {item.can_continue_in_chat ? (
+                      <button
+                        type="button"
+                        className="tool-btn"
+                        aria-label={`${contLabel} #${runId}`}
+                        onClick={() => actA(
+                          `/api/jobs/inbox/${encodeURIComponent(String(runId))}/continue`,
+                          {},
+                          (r: any) => {
+                            if (typeof r?.unread_count === 'number') setInboxUnreadCount(r.unread_count);
+                            if (r?.item) setInboxRows((prev) => (prev || []).map((x) => (Number(x.run_id) === runId ? r.item : x)));
+                            if (r?.session_id) navigateHud('/v2/cockpit');
+                          },
+                          (err: any) => setDiagnostic(`refused · ${refusalReason(err)}`),
+                        )}
+                      >
+                        {contLabel}
+                      </button>
+                    ) : (
+                      <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
+                        {ro ? 'doar script (fără Chat)' : 'script-only (no Chat)'}
+                      </span>
+                    )}
+                  </span>
+                </Row>
+                <Note>{String(item.summary || item.content || '')}</Note>
+              </div>
+            );
+          })}
+        </div>
+      )}
       {incidentRows && incidentRows.length > 0 && (
         <div role="region" aria-label="job incidents" style={{ padding: '4px 0' }}>
           {incidentRows.map((inc: any) => (
