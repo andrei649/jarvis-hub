@@ -5,7 +5,7 @@ const TYPES=['image/png','image/jpeg','image/gif','image/webp'];
 const MAX_BYTES=4*1024*1024, MAX_IMAGES=8;
 type SelectionNeed='acknowledge_training'|'confirm_expensive';
 type SelectionRequirement={needs:SelectionNeed;message:string};
-type ActiveImage={handle:string;count:number;question:string};
+type ActiveImage={handle:string;count:number;question:string;persisted?:boolean;byte_size?:number;retained_until?:string};
 export type VisionDraft={images:string[];names:string[];active_image_handles?:string[];expected_destination:string;expected_binding:string;review_token:string;agent:string;session_id:string;selected_turn?:true;selected_main?:true;selected_ollama?:true;remote_ack:boolean;acknowledge_training?:true;confirm_expensive?:true};
 type Draft={id:number;name:string;identity:string;url:string;reader:FileReader;data?:string;error?:string};
 type Destination={configured:boolean;ownerRequired?:boolean;destination?:string;binding?:string;review_token?:string;model?:string;backend?:string;local?:boolean;warning?:string;data_policy_note?:string;empty_retries?:number;retry_notice?:string;selection_source?:string;selection_requirements?:SelectionRequirement[];session_id?:string;selected_turn?:boolean;selected_ollama?:boolean;active_image_count?:number};
@@ -99,19 +99,47 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
         return;
       }
       if(!response.ok)throw new Error('active images unavailable');
-      const text=await response.text();if(text.length>8192)throw new Error('invalid active images');
+      const text=await response.text();if(text.length>32768)throw new Error('invalid active images');
       const data=JSON.parse(text) as {session_id?:unknown;images?:unknown};
       if(typeof data.session_id!=='string'||data.session_id.length>128||!/^[-_A-Za-z0-9]+$/.test(data.session_id)||
         !Array.isArray(data.images)||data.images.length>32)throw new Error('invalid active images');
       const rows=data.images as ActiveImage[];
       if(rows.some(row=>!row||typeof row.handle!=='string'||!/^[-_A-Za-z0-9]{20,128}$/.test(row.handle)||
         !Number.isInteger(row.count)||row.count<1||row.count>8||typeof row.question!=='string'||
-        row.question.length>120||/[\x00-\x1f\x7f]/.test(row.question))||
+        row.question.length>120||/[\x00-\x1f\x7f]/.test(row.question)||
+        (row.persisted!==undefined&&typeof row.persisted!=='boolean')||
+        (row.byte_size!==undefined&&(!Number.isInteger(row.byte_size)||row.byte_size<1))||
+        (row.retained_until!==undefined&&(typeof row.retained_until!=='string'||row.retained_until.length>64||/[\x00-\x1f\x7f]/.test(row.retained_until))))||
         new Set(rows.map(row=>row.handle)).size!==rows.length)throw new Error('invalid active images');
       if(sessionId&&data.session_id!==sessionId)throw new Error('active image session changed');
       if(!controller.signal.aborted){setActiveImages(rows);setActiveSession(data.session_id);setActiveState(rows.length?'ready':'unavailable');}
     } catch {if(!controller.signal.aborted){setActiveImages([]);setActiveSession('');setActiveState('unavailable');}}
     finally {if(activeRequest.current===controller)activeRequest.current=null;}
+  };
+  const deleteActiveImage=async(handle:string)=>{
+    if(!/^[-_A-Za-z0-9]{20,128}$/.test(handle))return;
+    const targetSession=activeSession||sessionId;
+    try {
+      const response=await apiFetchOnce(`/api/vlm/composer/active-images/${encodeURIComponent(handle)}?agent=${encodeURIComponent(agent)}${targetSession?`&session_id=${encodeURIComponent(targetSession)}`:''}`,{admin:true,method:'DELETE'});
+      if(response.status===401||response.status===403){setActiveState('owner');return;}
+      if(!response.ok&&response.status!==404)return;
+      setSelectedHandles(current=>current.filter(item=>item!==handle));
+      setActiveImages(current=>{
+        const next=current.filter(item=>item.handle!==handle);
+        if(!next.length){setActiveSession('');setActiveState('unavailable');}
+        return next;
+      });
+      setNote('');invalidateReview();
+    } catch { /* ignore transient delete failure */ }
+  };
+  const clearActiveImages=async()=>{
+    const targetSession=activeSession||sessionId;
+    try {
+      const response=await apiFetchOnce(`/api/vlm/composer/active-images?agent=${encodeURIComponent(agent)}${targetSession?`&session_id=${encodeURIComponent(targetSession)}`:''}`,{admin:true,method:'DELETE'});
+      if(response.status===401||response.status===403){setActiveState('owner');return;}
+      if(!response.ok)return;
+      setSelectedHandles([]);setActiveImages([]);setActiveSession('');setActiveState('unavailable');setNote('');invalidateReview();
+    } catch { /* ignore transient clear failure */ }
   };
   const toggleActive=(handle:string)=>{
     const row=activeImageMap.get(handle);if(!row)return;
@@ -226,7 +254,7 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
     ...(requirements.some(item=>item.needs==='confirm_expensive')?{confirm_expensive:true as const}:{}),
   }:null;
   return {images,note,destination,ack,consents,ready,xaiUnsupported,addFiles,onPaste,onDrop,clear,remove,submission,
-    activeImages,selectedHandles,activeState,activeCount,enabled,loadActiveImages,toggleActive,sessionId,selectedTurn,
+    activeImages,selectedHandles,activeState,activeCount,enabled,loadActiveImages,deleteActiveImage,clearActiveImages,toggleActive,sessionId,selectedTurn,
     acknowledge:(checked:boolean)=>setAck(checked?destination?.binding||'':''),
     confirm:(need:SelectionNeed,checked:boolean)=>setConsents(current=>({...current,[need]:checked?destination?.binding||'':''})),
     refresh:()=>{refreshCatalog.current=true;setConsents({});setRefreshId(id=>id+1);}};
@@ -248,21 +276,28 @@ export function ComposerImages({draft,disabled=false,ro=false}:{draft:ReturnType
     return `${automatic}${d.model} · ${d.destination} · ${location} · ${ro?'conexiune neverificată':'reachability not probed'}`;
   }
   return <div style={{padding:'6px 8px',fontSize:'var(--n-fs-meta)'}}>
-    <button type="button" className="tool-btn" disabled={disabled} onClick={draft.loadActiveImages}>{previous}</button>
+    <div style={{display:'flex',gap:6,alignItems:'center',flexWrap:'wrap'}}>
+      <button type="button" className="tool-btn" disabled={disabled} onClick={draft.loadActiveImages}>{previous}</button>
+      {draft.activeState==='ready'&&draft.activeImages.length>0&&<button type="button" className="tool-btn" disabled={disabled} onClick={draft.clearActiveImages}>{ro?'Șterge imaginile salvate':'Clear saved images'}</button>}
+    </div>
     {draft.activeState==='loading'&&<span role="status">{ro?' Verific imaginile anterioare…':' Checking earlier images…'}</span>}
     {draft.activeState==='owner'&&!d?.ownerRequired&&<span role="status">{ownerRequired}</span>}
     {draft.activeState==='unavailable'&&<span role="status">{ro?' Imaginile anterioare nu mai sunt disponibile aici. Atașează din nou imaginea dorită.':' Earlier images are unavailable in this session. Attach them again if needed.'}</span>}
     {draft.activeState==='ready'&&<div style={{display:'flex',gap:8,overflowX:'auto',marginTop:5}}>
-      {draft.activeImages.map(image=><label key={image.handle} style={{flex:'0 0 150px',border:'1px solid var(--panel-line)',borderRadius:6,padding:5}}>
-        <input type="checkbox" disabled={disabled} checked={draft.selectedHandles.includes(image.handle)} onChange={()=>draft.toggleActive(image.handle)}/>
-        {`${previous} · ${image.question} (${image.count})`}
-        {draft.selectedHandles.includes(image.handle)&&<span>{` · #${draft.selectedHandles.indexOf(image.handle)+1}`}</span>}
-      </label>)}
+      {draft.activeImages.map((image,idx)=><div key={image.handle} style={{flex:'0 0 176px',border:'1px solid var(--panel-line)',borderRadius:6,padding:5,display:'flex',flexDirection:'column',gap:4}}>
+        <label>
+          <input type="checkbox" disabled={disabled} checked={draft.selectedHandles.includes(image.handle)} onChange={()=>draft.toggleActive(image.handle)}/>
+          {`${previous} · ${image.question} (${image.count})`}
+          {draft.selectedHandles.includes(image.handle)&&<span>{` · #${draft.selectedHandles.indexOf(image.handle)+1}`}</span>}
+        </label>
+        {image.persisted&&<span>{ro?'Salvat local':'Saved locally'}</span>}
+        <button type="button" className="tool-btn" disabled={disabled} onClick={()=>draft.deleteActiveImage(image.handle)} aria-label={`${ro?'Șterge imaginea salvată':'Delete saved image'} #${idx+1}`}>{ro?'Șterge':'Delete'}</button>
+      </div>)}
     </div>}
     <div style={{display:'flex',gap:8,overflowX:'auto'}}>{draft.images.map(image=><div key={image.id} style={{flex:'0 0 92px'}}>
       <img src={image.url} alt={image.name} style={{width:88,height:64,objectFit:'contain'}}/>
       <div style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{image.name}</div>
-      <button className="tool-btn" onClick={()=>draft.remove(image.id)} aria-label={`${ro?'Elimină':'Remove'} ${image.name}`}>{ro?'Elimină':'Remove'}</button>
+      <button type="button" className="tool-btn" onClick={()=>draft.remove(image.id)} aria-label={`${ro?'Elimină':'Remove'} ${image.name}`}>{ro?'Elimină':'Remove'}</button>
       {!image.data&&!image.error&&<span>{ro?' Se citește…':' Reading…'}</span>}{image.error&&<span>{image.error}</span>}
     </div>)}</div>
     {(draft.enabled||draft.note)&&<div role="status">{draft.note || destinationLabel()}</div>}
@@ -270,7 +305,7 @@ export function ComposerImages({draft,disabled=false,ro=false}:{draft:ReturnType
     {d?.configured&&d.warning&&<div style={{color:'var(--amber)'}}>{d.warning}</div>}
     {d?.configured&&d.backend==='openai-responses'&&d.data_policy_note&&<div>{d.data_policy_note}</div>}
     {d?.configured&&d.retry_notice&&<div role="status" style={{color:'var(--amber)'}}>{d.retry_notice}</div>}
-    {draft.enabled&&<button className="tool-btn" onClick={draft.refresh}>{ro?'Verifică din nou destinația imaginii':'Refresh vision destination'}</button>}
+    {draft.enabled&&<button type="button" className="tool-btn" onClick={draft.refresh}>{ro?'Verifică din nou destinația imaginii':'Refresh vision destination'}</button>}
     {d?.configured&&d.local!==true&&<label style={{display:'block'}}>
       <input type="checkbox" checked={draft.ack===d.binding} onChange={event=>draft.acknowledge(event.target.checked)}/>
       {ro?`Trimit imaginile și contextul conversației către ${d.destination}. Contextul poate include mesaje anterioare, informații despre agent și un punct de restaurare. Sunt de acord ca aceste date să părăsească dispozitivul.`:
@@ -284,8 +319,8 @@ export function ComposerImages({draft,disabled=false,ro=false}:{draft:ReturnType
       {ro?`Imagini selectate · ${draft.activeCount} anterioare + ${draft.images.length} noi · maximum 8 imagini statice, 4 MiB fiecare. `:
         `Selected ${draft.activeCount} previous + ${draft.images.length} new images · up to eight static images total · 4 MiB each. `}
       {savedTurn
-        ? (ro?'Întrebarea și răspunsul se salvează în conversație. Poți selecta din nou imaginea timp de cel mult 30 de minute. După repornirea serverului, atașeaz-o din nou.':
-          'The question and answer are saved in this conversation. You can select the image again for up to 30 minutes. Attach it again if the server restarts.')
+        ? (ro?'Întrebarea și răspunsul se salvează în conversație. Imaginea este păstrată local peste reporniri timp de cel mult 7 zile sau până când o ștergi.':
+          'The question and answer are saved in this conversation. Retained locally across restarts for up to 7 days or until you delete it.')
         : (ro?'Imaginile sunt temporare și nu intră în memoria agentului.':'Images are temporary and are not added to agent memory.')}
     </div>}
   </div>;

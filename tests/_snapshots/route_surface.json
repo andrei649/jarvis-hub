@@ -52,6 +52,8 @@
   "DELETE /api/skills/taps/{tap_id}",
   "DELETE /api/sync/peers/{peer_id}",
   "DELETE /api/vault/{vault_id}",
+  "DELETE /api/vlm/composer/active-images",
+  "DELETE /api/vlm/composer/active-images/{handle}",
   "DELETE /api/webhooks/{hook_id}",
   "DELETE /api/workflows/{pipeline_id}",
   "DELETE /api/workshop/boards/{board_id}",

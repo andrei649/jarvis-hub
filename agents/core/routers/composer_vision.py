@@ -928,8 +928,76 @@ async def composer_active_images(principal: Annotated[Principal, Depends(owner_w
         return nocache_json({"error": "Image session unavailable", "reason": "vlm_session_changed"}, status_code=409)
     conversation = orch.memory.conversation
     instance = conversation.active_image_instance(session_id)
-    rows = conversation.active_images.list(session_id, instance, agent) if instance else []
+    rows = (
+        conversation.active_images.list(session_id, instance, agent, include_metadata=True)
+        if instance
+        else []
+    )
     return nocache_json({"session_id": session_id, "images": rows})
+
+
+@router.delete("/api/vlm/composer/active-images/{handle}")
+async def composer_delete_active_image(
+    handle: str,
+    principal: Annotated[Principal, Depends(owner_web_principal)],
+    session_id: str | None = None,
+    agent: str = "jarvis",
+):
+    from agents.core.app_state import get_orch
+    from agents.core.validation import is_valid_session_id
+
+    _owner_profile(principal)
+    orch = get_orch()
+    session_id = session_id or (orch.session_id if orch is not None else None)
+    if orch is None or not is_valid_session_id(session_id) or agent not in orch.agents:
+        return nocache_json(
+            {"error": "Image session unavailable", "reason": "vlm_session_changed"},
+            status_code=409,
+        )
+    conversation = orch.memory.conversation
+    instance = conversation.active_image_instance(session_id)
+    deleted = (
+        conversation.active_images.delete(session_id, instance, agent, handle)
+        if instance
+        else False
+    )
+    if not deleted:
+        return nocache_json(
+            {"error": "Active image not found", "reason": "vlm_active_image_unavailable"},
+            status_code=404,
+        )
+    return nocache_json(
+        {"ok": True, "deleted": True, "handle": handle, "session_id": session_id}
+    )
+
+
+@router.delete("/api/vlm/composer/active-images")
+async def composer_clear_active_images(
+    principal: Annotated[Principal, Depends(owner_web_principal)],
+    session_id: str | None = None,
+    agent: str = "jarvis",
+):
+    from agents.core.app_state import get_orch
+    from agents.core.validation import is_valid_session_id
+
+    _owner_profile(principal)
+    orch = get_orch()
+    session_id = session_id or (orch.session_id if orch is not None else None)
+    if orch is None or not is_valid_session_id(session_id) or agent not in orch.agents:
+        return nocache_json(
+            {"error": "Image session unavailable", "reason": "vlm_session_changed"},
+            status_code=409,
+        )
+    conversation = orch.memory.conversation
+    instance = conversation.active_image_instance(session_id)
+    deleted_count = (
+        conversation.active_images.delete_for_agent(session_id, instance, agent)
+        if instance
+        else 0
+    )
+    return nocache_json(
+        {"ok": True, "session_id": session_id, "deleted_count": deleted_count}
+    )
 
 
 @router.post("/api/vlm/composer/selected-prepare")
