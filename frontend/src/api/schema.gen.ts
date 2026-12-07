@@ -16472,6 +16472,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workshop/boards/{board_id}/tasks/{task_id}/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Board Task Plan */
+        put: operations["update_board_task_plan_api_workshop_boards__board_id__tasks__task_id__plan_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workshop/boards/{board_id}/tasks/{task_id}/execute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Execute Board Task Plan */
+        post: operations["execute_board_task_plan_api_workshop_boards__board_id__tasks__task_id__execute_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workshop/boards/{board_id}/tasks/{task_id}": {
         parameters: {
             query?: never;
@@ -19362,6 +19396,11 @@ export interface components {
             /** Body */
             body?: string | null;
         };
+        /** ExecuteTaskPlanBody */
+        ExecuteTaskPlanBody: {
+            /** Expected Revision */
+            expected_revision?: number | null;
+        };
         /** ExportBoardBody */
         ExportBoardBody: {
             /**
@@ -19886,6 +19925,12 @@ export interface components {
             card_id: string;
             /** Instruction */
             instruction: string;
+            /**
+             * Mode
+             * @default immediate
+             * @enum {string}
+             */
+            mode: "immediate" | "plan_first";
         };
         /** LinkBody */
         LinkBody: {
@@ -20522,6 +20567,31 @@ export interface components {
             values: {
                 [key: string]: string | number | boolean | null;
             };
+        };
+        /** PlanStepInput */
+        PlanStepInput: {
+            /**
+             * Step Id
+             * @default
+             */
+            step_id: string;
+            /** Title */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
         };
         /** PlaybookBody */
         PlaybookBody: {
@@ -22064,6 +22134,13 @@ export interface components {
              * @default false
              */
             clear_reasoning_effort: boolean;
+        };
+        /** UpdateTaskPlanBody */
+        UpdateTaskPlanBody: {
+            /** Expected Revision */
+            expected_revision: number;
+            /** Steps */
+            steps: components["schemas"]["PlanStepInput"][];
         };
         /** UpdateTrustBody */
         UpdateTrustBody: {
@@ -48019,6 +48096,78 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["LaunchBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_board_task_plan_api_workshop_boards__board_id__tasks__task_id__plan_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateTaskPlanBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    execute_board_task_plan_api_workshop_boards__board_id__tasks__task_id__execute_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ExecuteTaskPlanBody"] | null;
             };
         };
         responses: {

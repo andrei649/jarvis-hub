@@ -915,10 +915,6 @@ def test_provider_packages_routes_have_a_live_admin_surface():
 # send a future reader to build controls that already exist.
 COMPUTED_URL_CALLERS: dict[str, str] = {
     **dict.fromkeys((
-        "/api/workshop/boards/{board_id}/tasks/{task_id}/approve",
-        "/api/workshop/boards/{board_id}/tasks/{task_id}/cancel",
-    ), "frontend/src/workshop-studio/WorkshopBoardTasks.tsx"),
-    **dict.fromkeys((
         "/api/workspace/workshop-publications/{publication_id}/activate",
         "/api/workspace/workshop-publications/{publication_id}/recipients/{recipient_id}/revoke",
         "/api/workspace/workshop-publications/{publication_id}/revisions",

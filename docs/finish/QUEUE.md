@@ -685,13 +685,15 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 
 ## F54 · planuri de execuție multi-pas editabile înainte de rulare în taskurile din Visual Workshop (`D01`)
 - item: decizie:2026-12-07
-- stare: urmeaza
-- cai: agents/core/routers/workshop_tasks.py, frontend/src/workshop-studio/WorkshopBoardTasks.tsx, frontend/src/workshop-studio/api.ts, frontend/src/workshop-studio/strings.ts, tests/test_f54_workshop_editable_plans.py, frontend/src/test/f54-workshop-editable-plans.test.tsx
-- dovada: `python3 -m pytest tests/test_workshop_tasks.py tests/test_f54_workshop_editable_plans.py tests/test_finish_script.py -q -p no:cacheprovider`
+- stare: gata
+- ramura: feat/f54-workshop-editable-task-plans
+- cai: agents/core/routers/workshop_tasks.py, frontend/src/workshop-studio/WorkshopBoardTasks.tsx, frontend/src/workshop-studio/WorkshopBoardTasks.css, frontend/src/workshop-studio/api.ts, frontend/src/workshop-studio/strings.ts, frontend/src/api/schema.gen.ts, frontend/src/test/f54-workshop-editable-plans.test.tsx, agents/web/v2/, agents/web/workspace/, tests/_snapshots/openapi_surface.json, tests/_snapshots/route_auth.json, tests/_snapshots/route_surface.json, tests/test_hud_v2_parity.py, tests/test_f54_workshop_editable_plans.py, docs/test-manual/14-api-surface-sweep.md, docs/design/HUD_V2_REMAINING.md, mobile/PARITY.md, docs/finish/QUEUE.md, docs/ai_graph.json, docs/AI_MAP.md, docs/AI_MAP_CLOUD.md, project-status.json, README.md, GO_LIVE_PLAN.md, NERVA.md, STATUS.md
+- dovada: `python3 -m pytest tests/test_workshop_tasks.py tests/test_f54_workshop_editable_plans.py tests/test_route_parity_guard.py tests/test_openapi_parity_guard.py tests/test_hud_v2_parity.py tests/test_finish_script.py -q -p no:cacheprovider`
 - dovada: `python3 scripts/ai_graph.py verify-fast --strict`
 - dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
 - rollback: revert la PR-ul F54
 - depinde: F53
+- nota: închide diferența comparativă `D01` (Google Antigravity / Claude Cowork / OpenCode Plan Mode): extinde `POST /api/workshop/boards/{board_id}/tasks` cu `mode: "immediate" | "plan_first"` (implicit `"immediate"`), descompunere deterministă locală în pași editabili persistați în `board_task_results.plan_state` peste repornirea hub-ului (`status: "awaiting_plan_approval"`), `PUT /api/workshop/boards/{board_id}/tasks/{task_id}/plan` cu CAS pe `expected_revision` (`409` la conflict, `400` fără pași activi) și `POST /api/workshop/boards/{board_id}/tasks/{task_id}/execute` care blochează revizia aprobată, transmite ordinea, excluderile și notele de ghidare în promptul mărginit și păstrează poarta `WP-10` de aprobare pe card, plus editor interactiv EN/RO în `WorkshopBoardTasks`.
 
 ## F55 · diagrame SVG locale extinse (`sequenceDiagram`, `stateDiagram`, `erDiagram`, `mindmap`) și click pe nod „Ask in Chat” cu citări `SourceRange` în Visual Workshop (`C05`)
 - item: decizie:2026-12-07

@@ -885,6 +885,7 @@
   "POST /api/workshop/boards/{board_id}/tasks": "launch_board_task_api_workshop_boards__board_id__tasks_post",
   "POST /api/workshop/boards/{board_id}/tasks/{task_id}/approve": "approve_board_task_api_workshop_boards__board_id__tasks__task_id__approve_post",
   "POST /api/workshop/boards/{board_id}/tasks/{task_id}/cancel": "cancel_board_task_api_workshop_boards__board_id__tasks__task_id__cancel_post",
+  "POST /api/workshop/boards/{board_id}/tasks/{task_id}/execute": "execute_board_task_plan_api_workshop_boards__board_id__tasks__task_id__execute_post",
   "POST /api/workshop/handoff/import": "import_workshop_handoff_api_workshop_handoff_import_post",
   "POST /api/workshop/handoff/inspect": "inspect_workshop_handoff_api_workshop_handoff_inspect_post",
   "POST /api/workshop/transcript/preview": "workshop_transcript_preview_api_workshop_transcript_preview_post",
@@ -978,6 +979,7 @@
   "PUT /api/workflows/{pipeline_id}": "update_workflow_api_workflows__pipeline_id__put",
   "PUT /api/workshop/boards/{board_id}": "workshop_update_board_api_workshop_boards__board_id__put",
   "PUT /api/workshop/boards/{board_id}/cards/{card_id}": "workshop_update_card_api_workshop_boards__board_id__cards__card_id__put",
+  "PUT /api/workshop/boards/{board_id}/tasks/{task_id}/plan": "update_board_task_plan_api_workshop_boards__board_id__tasks__task_id__plan_put",
   "PUT /api/workspace/admin/smtp": "put_smtp_api_workspace_admin_smtp_put",
   "PUT /plugins/{plugin_id}/toggle": "toggle_plugin_plugins__plugin_id__toggle_put"
 }
