@@ -9,6 +9,7 @@ The comparison covers ChatGPT, Claude, Google Antigravity, OpenCode, Nous Hermes
 - [Peer trials by product, client and workflow](research/2026-12-03-peer-trials.csv) · 44 pairs exercised in product clients, 17 through related interfaces, 179 without a mapped local trial
 - [Six-product capability matrix and evidence](research/2026-12-02-ai-app-capabilities.md)
 - [Hermes release changes and 27 capability families](research/2026-12-02-hermes-capability-refresh.md) · [tag-pinned feature index](research/2026-12-02-hermes-feature-index.csv)
+- [Comparative capability parity unfreeze & delivery plan (`F51`–`F58`, 2026-12-07 owner decision)](plans/2026-12-07-comparative-parity-unfreeze-plan.md)
 - [Local Workshop acceptance run](benchmarks/2026-12-02-workshop-comparison.md) · [finish-line acceptance](FINISH_LINE_STATUS.md)
 - [Canonical backlog](../BACKLOG.md) · [previous release sequence](NERVA_2_ROADMAP.md)
 
