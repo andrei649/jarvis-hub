@@ -176,11 +176,38 @@ def _validate_generated_content(text: str, kind: str) -> None:
         raise WorkshopStudioError("model_output_empty_or_too_large", 502)
     if kind == "diagram":
         lines = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("%%")]
-        has_header = lines and re.fullmatch(r"(?:graph|flowchart)\s+(?:TD|TB|LR);?", lines[0], re.I)
-        has_shape = any(re.search(r".+--+>.+", line) or re.fullmatch(
-            r"[\w-]+(?:\[[^\]]+\]|\([^)]+\)|\{[^}]+\});?", line
-        ) for line in lines[1:])
-        if not has_header or not has_shape:
+        if not lines:
+            raise WorkshopStudioError("invalid_diagram_output", 502)
+        head = lines[0]
+        body = lines[1:]
+        if re.fullmatch(r"(?:graph|flowchart)\s+(?:TD|TB|BT|LR|RL);?", head, re.I):
+            valid_diagram = any(
+                re.search(r".+(?:--+>|-\.+-*>|==+>).+", line)
+                or re.fullmatch(r"[\w-]+(?:\[[^\]]+\]|\([^)]+\)|\{[^}]+\});?", line)
+                for line in body
+            )
+        elif re.fullmatch(r"sequenceDiagram;?", head, re.I):
+            valid_diagram = any(
+                re.match(r"^(?:participant|actor|Note)\b", line, re.I)
+                or re.search(r"--?>>?[+-]?|--?>", line)
+                for line in body
+            )
+        elif re.fullmatch(r"stateDiagram(?:-v2)?;?", head, re.I):
+            valid_diagram = any(
+                "-->" in line or re.match(r"^state\s+", line, re.I)
+                for line in body
+            )
+        elif re.fullmatch(r"erDiagram;?", head, re.I):
+            valid_diagram = any(
+                re.search(r"[|o}{]{1,2}(?:--|\.\.)[|o}{]{1,2}", line)
+                or re.match(r"^[A-Za-z0-9_-]+\s*\{", line)
+                for line in body
+            )
+        elif re.fullmatch(r"mindmap;?", head, re.I):
+            valid_diagram = bool(body)
+        else:
+            valid_diagram = False
+        if not valid_diagram:
             raise WorkshopStudioError("invalid_diagram_output", 502)
     elif kind == "data":
         try:

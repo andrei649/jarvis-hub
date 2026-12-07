@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Markdown } from '../markdown';
 import { clearWorkshopImport, editWorkshopImport, readWorkshopImport } from '../workshop-import';
 import { onOwnerSession } from '../api/owner-session';
-import type { WorkshopCardRef } from '../workshop-card-ref';
+import type { WorkshopCardRef, WorkshopNodeCitation } from '../workshop-card-ref';
 import { fmt, pick, type Lang } from '../frame/strings';
 import {
   createWorkshopBoard,
@@ -31,7 +31,7 @@ import { CardConversation } from '../workshop-studio/CardConversation';
 import { InteractivePreview, parseInteractivePreview } from '../workshop-studio/InteractivePreview';
 import { OfficeFileEditor, removeBoardOfficeFile } from '../workshop-studio/OfficeFileEditor';
 import { WORKSHOP_STRINGS } from '../workshop-studio/strings';
-import { parseFlowchart, SvgDiagramRenderer } from '../workshop-studio/SvgDiagramRenderer';
+import { detectDiagramKind, parseFlowchart, SvgDiagramRenderer } from '../workshop-studio/SvgDiagramRenderer';
 import type {
   CardKind,
   ContextRefKind,
@@ -139,7 +139,7 @@ export function WorkshopPage({ lang, demo = false, onDiscussCard }: WorkshopPage
   const [reviewCardId, setReviewCardId] = useState<string | null>(null);
   const [editingCardId, setEditingCardId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<string>('');
-  const [selectedNodeAnchor, setSelectedNodeAnchor] = useState<{ cardId: string; nodeId: string } | null>(null);
+  const [selectedNodeAnchor, setSelectedNodeAnchor] = useState<{ cardId: string; nodeId: string; label?: string } | null>(null);
   const [selectionMode, setSelectionMode] = useState<'whole' | 'lines' | 'data_row' | 'diagram_node'>('lines');
   const [selectionStart, setSelectionStart] = useState(1);
   const [selectionEnd, setSelectionEnd] = useState(1);
@@ -1154,18 +1154,168 @@ export function WorkshopPage({ lang, demo = false, onDiscussCard }: WorkshopPage
                         </div>
                       </div>
                     ) : card.kind === 'diagram' ? (
-                      <SvgDiagramRenderer
-                        source={latest.content}
-                        lang={lang}
-                        selectedNodeId={isSelected ? activeNodeAnchor : undefined}
-                        commentedAnchors={commentedAnchors}
-                        onSelectNode={(nodeId) => {
-                          setSelectedNodeAnchor({ cardId: card.id, nodeId });
-                          setSelectedCardId(card.id);
-                          setSelectionMode('diagram_node');
-                          setReviewCardId(card.id);
-                        }}
-                      />
+                      <>
+                        <SvgDiagramRenderer
+                          source={latest.content}
+                          lang={lang}
+                          selectedNodeId={isSelected ? activeNodeAnchor : undefined}
+                          commentedAnchors={commentedAnchors}
+                          onSelectNode={(nodeId, nodeLabel) => {
+                            setSelectedNodeAnchor({ cardId: card.id, nodeId, label: nodeLabel });
+                            setSelectedCardId(card.id);
+                            setSelectionMode('diagram_node');
+                            setReviewCardId(card.id);
+                          }}
+                        />
+                        {isSelected && activeNodeAnchor && (() => {
+                          const nodeLabel = selectedNodeAnchor?.cardId === card.id && selectedNodeAnchor.label
+                            ? selectedNodeAnchor.label
+                            : parseFlowchart(latest.content).nodes.find((n) => n.id === activeNodeAnchor)?.label || activeNodeAnchor;
+                          const needles = [nodeLabel, activeNodeAnchor]
+                            .map((x) => x.trim().toLowerCase())
+                            .filter((x) => x.length >= 2);
+                          const seenRanges = new Set<string>();
+                          const matchedCitations: WorkshopNodeCitation[] = [];
+
+                          const receiptSources = 'source_receipt' in latest ? latest.source_receipt?.sources : undefined;
+                          for (const src of receiptSources || []) {
+                            if (!src.source_id || !src.sha256) continue;
+                            const hay = `${src.label || ''} ${src.quote || ''}`.toLowerCase();
+                            if (needles.length === 0 || needles.some((needle) => hay.includes(needle))) {
+                              const key = `${src.source_id}:${src.start_line}:${src.end_line}`;
+                              if (!seenRanges.has(key)) {
+                                seenRanges.add(key);
+                                matchedCitations.push({
+                                  source_id: src.source_id,
+                                  sha256: src.sha256,
+                                  label: src.label || src.ref || src.source_id,
+                                  start_line: src.start_line,
+                                  end_line: src.end_line,
+                                  quote: src.quote,
+                                });
+                              }
+                            }
+                          }
+
+                          for (const ref of board.context_refs || []) {
+                            if (!ref.excerpt || !ref.source_id || !ref.sha256) continue;
+                            const lines = sourceLines(ref.excerpt);
+                            if (!lines.length) continue;
+                            const hitIdx = lines.findIndex((line) =>
+                              needles.some((needle) => line.toLowerCase().includes(needle)),
+                            );
+                            if (hitIdx >= 0) {
+                              const start = Math.max(1, hitIdx);
+                              const end = Math.min(lines.length, hitIdx + 2);
+                              const key = `${ref.source_id}:${start}:${end}`;
+                              if (!seenRanges.has(key)) {
+                                seenRanges.add(key);
+                                matchedCitations.push({
+                                  source_id: ref.source_id,
+                                  sha256: ref.sha256,
+                                  label: ref.label || ref.ref,
+                                  start_line: start,
+                                  end_line: end,
+                                  quote: lines.slice(start - 1, end).join(''),
+                                });
+                              }
+                            } else if (matchedCitations.length === 0) {
+                              const end = Math.min(lines.length, 6);
+                              const key = `${ref.source_id}:1:${end}`;
+                              if (!seenRanges.has(key)) {
+                                seenRanges.add(key);
+                                matchedCitations.push({
+                                  source_id: ref.source_id,
+                                  sha256: ref.sha256,
+                                  label: ref.label || ref.ref,
+                                  start_line: 1,
+                                  end_line: end,
+                                  quote: lines.slice(0, end).join(''),
+                                });
+                              }
+                            }
+                          }
+
+                          return (
+                            <div
+                              className="n-ws-node-bar"
+                              role="region"
+                              aria-label={`${s.nodeInspectorRegion}: ${nodeLabel}`}
+                            >
+                              <div className="n-ws-node-bar__head">
+                                <span>
+                                  <strong>{nodeLabel}</strong> ({activeNodeAnchor})
+                                </span>
+                                <button
+                                  type="button"
+                                  className="n-btn n-btn--primary"
+                                  disabled={busy || demo}
+                                  onClick={() => {
+                                    const firstCite = matchedCitations[0];
+                                    if (firstCite) {
+                                      setSourceRange({
+                                        source_id: firstCite.source_id,
+                                        sha256: firstCite.sha256,
+                                        start_line: firstCite.start_line,
+                                        end_line: firstCite.end_line,
+                                      });
+                                    }
+                                    if (onDiscussCard) {
+                                      onDiscussCard({
+                                        boardId: board.id,
+                                        cardId: card.id,
+                                        version: latest.version,
+                                        focusNode: {
+                                          nodeId: activeNodeAnchor,
+                                          label: nodeLabel,
+                                          diagramKind: detectDiagramKind(latest.content),
+                                        },
+                                        citations: matchedCitations,
+                                      });
+                                    } else {
+                                      setInstruction(
+                                        isRo
+                                          ? `Explică și dezvoltă nodul „${nodeLabel}” (${activeNodeAnchor}) pe baza surselor atașate.`
+                                          : `Explain and expand node "${nodeLabel}" (${activeNodeAnchor}) using the attached sources.`,
+                                      );
+                                    }
+                                  }}
+                                >
+                                  {s.nodeAskInChatBtn}
+                                </button>
+                              </div>
+                              {matchedCitations.length > 0 ? (
+                                <ul className="n-ws-node-bar__cites">
+                                  {matchedCitations.map((cite) => (
+                                    <li key={`${cite.source_id}-${cite.start_line}-${cite.end_line}`} className="n-ws-node-bar__cite">
+                                      <span>
+                                        {cite.label} · L{cite.start_line}–L{cite.end_line}: {cite.quote.trim().slice(0, 120)}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        className="n-btn"
+                                        aria-label={`${s.nodeUseSourceBtn} ${cite.label}`}
+                                        onClick={() =>
+                                          setSourceRange({
+                                            source_id: cite.source_id,
+                                            sha256: cite.sha256,
+                                            start_line: cite.start_line,
+                                            end_line: cite.end_line,
+                                          })
+                                        }
+                                      >
+                                        {s.nodeUseSourceBtn}
+                                      </button>
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <small>{s.nodeNoMatchedSources}</small>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </>
                     ) : card.kind === 'data' ? (
                       <DataChartLens source={latest.content} lang={lang} />
                     ) : card.kind === 'checklist' ? (

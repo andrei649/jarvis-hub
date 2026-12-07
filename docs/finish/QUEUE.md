@@ -697,14 +697,16 @@ Dovezile de produs provin din verificările de la 2026-12-02–2026-12-05. Stare
 
 ## F55 · diagrame SVG locale extinse (`sequenceDiagram`, `stateDiagram`, `erDiagram`, `mindmap`) și click pe nod „Ask in Chat” cu citări `SourceRange` în Visual Workshop (`C05`)
 - item: decizie:2026-12-07
-- stare: urmeaza
-- cai: frontend/src/workshop-studio/SvgDiagramRenderer.tsx, frontend/src/pages/WorkshopPage.tsx, frontend/src/workshop-studio/strings.ts, frontend/src/test/svg-diagram-renderer.test.tsx, frontend/src/test/f55-diagrams-and-node-chat.test.tsx
+- stare: gata
+- ramura: feat/f55-workshop-diagrams-and-node-chat
+- cai: agents/core/routers/workshop_studio.py, agents/core/workshop_studio.py, frontend/src/workshop-studio/SvgDiagramRenderer.tsx, frontend/src/pages/WorkshopPage.tsx, frontend/src/pages/WorkshopPage.css, frontend/src/workshop-studio/strings.ts, frontend/src/workshop-card-ref.ts, frontend/src/composer-workshop-card.tsx, frontend/src/test/f55-diagrams-and-node-chat.test.tsx, agents/web/v2/, agents/web/workspace/, tests/test_f55_workshop_diagram_families.py, docs/design/HUD_V2_REMAINING.md, mobile/PARITY.md, docs/finish/QUEUE.md, docs/ai_graph.json, docs/AI_MAP.md, docs/AI_MAP_CLOUD.md, project-status.json, README.md, GO_LIVE_PLAN.md, NERVA.md, STATUS.md
 - dovada: `npm --prefix frontend run typecheck`
-- dovada: `python3 -m pytest tests/test_hud_v2_parity.py tests/test_finish_script.py -q -p no:cacheprovider`
+- dovada: `python3 -m pytest tests/test_f55_workshop_diagram_families.py tests/test_workshop_studio.py tests/test_hud_v2_parity.py tests/test_finish_script.py -q -p no:cacheprovider`
 - dovada: `python3 scripts/ai_graph.py verify-fast --strict`
 - dovada: `python3 scripts/status_sync.py --check --reuse-test-counts`
 - rollback: revert la PR-ul F55
 - depinde: F54
+- nota: închide diferența comparativă `C05` (Claude Artifacts / Gemini Notebook Mind Maps / Miro Flows): extinde `SvgDiagramRenderer.tsx` (și validarea din `workshop_studio.py`) cu randare SVG locală deterministă fără dependențe externe și fără riscuri XSS pentru `sequenceDiagram`, `stateDiagram`/`stateDiagram-v2`, `erDiagram` și `mindmap`, cu selecție accesibilă din tastatură (`Enter` / `Space`) pe fiecare nod/participant/entitate/temă, plus bară inspectoare EN/RO în `WorkshopPage.tsx` care extrage citările `SourceRange` asociate și trimite nodul + pasajele sursă direct în Chat (`Ask in Chat` / `Întreabă în Chat`).
 
 ## F56 · vizualizator local Git Diff, comentarii inline pe fișier/linie și pregătire guvernată de ciornă PR prin `WriteBack` (`E04`)
 - item: decizie:2026-12-07

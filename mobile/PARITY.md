@@ -1,5 +1,8 @@
 # Mobile ⇄ Browser parity ledger
 
+**Expanded Deterministic Local SVG Diagrams & Click-Node `"Ask in Chat"` (`F55` · `C05`, 2026-12-07, mobile: frozen, 2026-11-25).**
+Desktop Build → Visual Workshop (`frontend/src/workshop-studio/SvgDiagramRenderer.tsx`, `WorkshopPage.tsx`, `composer-workshop-card.tsx`) renders deterministic XSS-safe local SVG layouts for `sequenceDiagram`, `stateDiagram`/`stateDiagram-v2`, `erDiagram`, and `mindmap` alongside `flowchart`/`graph`, and adds an EN/RO Selected Diagram Node inspector surfacing matching `SourceRange` citations with one-click **Ask in Chat / Întreabă în Chat** handoff. Mobile: frozen, 2026-11-25.
+
 **Editable Multi-Step Execution Plans in Visual Workshop Board Tasks (`F54` · `D01`, 2026-12-07, mobile: frozen, 2026-11-25).**
 Desktop Build → Visual Workshop (`frontend/src/workshop-studio/WorkshopBoardTasks.tsx`, `/api/workshop/boards/{board_id}/tasks*`) adds `mode: "plan_first"` task creation (`awaiting_plan_approval`), optimistic-CAS plan editing/reordering/step-toggle/steering-notes (`PUT .../plan`), and plan-locked execution (`POST .../execute`) preserving `WP-10` draft-approval gates in English and Romanian. Mobile: frozen, 2026-11-25.
 
