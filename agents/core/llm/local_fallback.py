@@ -1,8 +1,9 @@
-"""Ordered retries for plain text on the already selected local server."""
+"""Ordered retries for text and tool rounds on the already selected local server."""
 
 import asyncio
 import inspect
 import json
+from asyncio import current_task
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -72,24 +73,112 @@ def _choices(agent, native, provider, origin, primary):
         return []
 
 
-async def plain_text(agent, backend, model, prompt, system, max_tokens, temperature,
-                     primary, on_token, compaction, deadline):
+class LocalOrder:
+    """One generation's original route and remaining alternatives, never shared by agents."""
+
+    def __init__(self, agent, backend, native, provider, origin, primary, choices):
+        self.agent = agent
+        self.backend = backend
+        self.native = native
+        self.client = native.client
+        self.provider = provider
+        self.origin = origin
+        self.primary = primary
+        self.choices = choices
+        self.index = 0
+        self.reason = ""
+        self.active = True
+
+    @property
+    def model(self):
+        return self.choices[self.index - 1] if self.index else self.primary
+
+    def current(self):
+        return (self.active and not current_task().cancelling()
+                and self.native.client is self.client
+                and _choices(self.agent, self.native, self.provider, self.origin, self.primary) == self.choices)
+
+    def advance(self, reply, failures, usage_sink):
+        if (self.index == len(self.choices) or not is_backend_failure_reply(reply)
+                or len(failures) != 1):
+            return False
+        failure = failures[0]
+        if (failure.provider != self.provider or failure.model != self.model
+                or not failure.retryable_local or not self.current()):
+            return False
+        self.reason = f"HTTP {failure.status}" if failure.status else "connection failed"
+        self.index += 1
+        # A later answer supplies a lower bound, never the missing first call's counts.
+        if usage_sink is not None:
+            usage_sink(TokenUsage(counts_complete=False, prompt_counts_complete=False))
+        return True
+
+    def guard(self):
+        if not self.current():
+            raise DataHandlingRefused("local fallback choice changed")
+        self.agent.llm_router.check_data_handling(self.backend, self.model)
+
+    @contextmanager
+    def dispatch(self, status_window, *, check_tool_payload=None):
+        target = self.model
+        actual = wire_model(self.provider, target)
+        path = "/api/chat" if check_tool_payload is not None else "/api/generate"
+        if self.provider == "lm-studio":
+            path = "/v1/chat/completions"
+
+        def verify(request):
+            payload = json.loads(request.content)
+            if (self.model != target or str(request.url) != self.origin + path
+                    or payload.get("model") != actual or not self.current()):
+                raise DataHandlingRefused("local fallback choice changed")
+            if check_tool_payload is not None:
+                check_tool_payload(payload)
+            recorder = trajectory.active_recorder()
+            if recorder is not None:
+                recorder.model = actual
+            models = _answered.get()
+            if models is not None:
+                models[self.agent.id] = actual
+            record_turn_notice(
+                f"local_model_fallback_{self.agent.id}_{self.index}",
+                f"{self.agent.id} tried {actual} on {self.provider} after the previous model failed ({self.reason}).",
+            )
+
+        with (physical_local_scope(), physical_request_scope(self.guard, request_check=verify),
+              model_usage_scope(model=target, route="local", agent_id=self.agent.id,
+                                context_window=status_window)):
+            self.guard()
+            yield
+
+
+def forward_failures(failures):
+    for failure in failures:
+        note_provider_failure(failure.provider, failure.model, kind=failure.kind, status=failure.status)
+
+
+def local_order(agent, backend, model):
     native = backend._backend if type(backend) is GuardrailsEngine else backend
     provider = {LMStudioBackend: "lm-studio", OllamaBackend: "ollama"}.get(type(native))
     if (not provider or not getattr(agent, "id", None) or agent.id in ("howard", "athena")
             or physical_request_guard_active() or not getattr(agent, "llm_router", None)):
-        return await primary(on_token)
+        return None
     origin = public_local_origin(native.base_url)
     order = _choices(agent, native, provider, origin, model) if origin else []
     if (not order or current_selection() is not None or job_reasoning_active()
             or selected_reasoning(None) is not None):
-        return await primary(on_token)
+        return None
 
+    return LocalOrder(agent, backend, native, provider, origin, model, order)
+
+
+async def plain_text(agent, backend, model, prompt, system, max_tokens, temperature,
+                     primary, on_token, compaction, deadline):
+    order = local_order(agent, backend, model)
+    if order is None:
+        return await primary(on_token)
     loop = asyncio.get_running_loop()
-    client = native.client
     emitted = False
     held = []
-    reason = ""
 
     async def emit(piece):
         nonlocal emitted
@@ -103,26 +192,10 @@ async def plain_text(agent, backend, model, prompt, system, max_tokens, temperat
         if inspect.isawaitable(result):
             await result
 
-    def verify(request):
-        path = "/api/generate" if provider == "ollama" else "/v1/chat/completions"
-        if (native.client is not client or str(request.url) != origin + path
-                or json.loads(request.content).get("model") != wire_model(provider, target)
-                or _choices(agent, native, provider, origin, model) != order):
-            raise DataHandlingRefused("local fallback choice changed")
-        actual = wire_model(provider, target)
-        recorder = trajectory.active_recorder()
-        if recorder is not None:
-            recorder.model = actual
-        models = _answered.get()
-        if models is not None:
-            models[agent.id] = actual
-        record_turn_notice(f"local_model_fallback_{agent.id}_{index}",
-                           f"{agent.id} tried {actual} on {provider} after the previous model failed ({reason}).")
-
     async def alternate():
         from ..context_compressor import window_for
 
-        window = resolve_effective_window(native, target)
+        window = resolve_effective_window(order.native, target)
         if not window.valid:
             raise DataHandlingRefused("invalid local fallback window")
         instructions = agent.model_system_prompt(backend, target, system)
@@ -130,13 +203,7 @@ async def plain_text(agent, backend, model, prompt, system, max_tokens, temperat
         budget.guard_request(prompt=prompt, system=instructions, model=target,
                              window_tokens=window.tokens or window_for(target), max_tokens=max_tokens)
 
-        def guard():
-            agent.llm_router.check_data_handling(backend, target)
-
-        with (physical_local_scope(), physical_request_scope(guard, request_check=verify),
-              model_usage_scope(model=target, route="local", agent_id=agent.id,
-                                context_window=window.authoritative_tokens())):
-            guard()
+        with order.dispatch(window.authoritative_tokens()):
             trajectory.note_system(instructions)
             if on_token:
                 return await backend.generate_stream(model=target, prompt=prompt, system=instructions,
@@ -144,10 +211,11 @@ async def plain_text(agent, backend, model, prompt, system, max_tokens, temperat
             return await backend.generate(model=target, prompt=prompt, system=instructions,
                                           max_tokens=max_tokens, temperature=temperature)
 
-    for index, target in enumerate([model, *order]):
+    while True:
+        target = order.model
         held.clear()
         with provider_failure_scope() as failures:
-            if index:
+            if order.index:
                 timer = asyncio.timeout_at(deadline)
                 try:
                     async with timer:
@@ -155,28 +223,17 @@ async def plain_text(agent, backend, model, prompt, system, max_tokens, temperat
                 except TimeoutError as exc:
                     if not timer.expired():
                         raise
-                    name = "Ollama" if provider == "ollama" else "LM Studio"
+                    name = "Ollama" if order.provider == "ollama" else "LM Studio"
                     reply = local_backend_degraded_reply(name, name, exc, model=target)
                     if on_token:
                         await emit(reply)
             else:
                 reply = await primary(emit if on_token else None)
-        if emitted or index == len(order) or not is_backend_failure_reply(reply) or len(failures) != 1:
+        if (emitted or (deadline is not None and loop.time() >= deadline)
+                or not order.advance(reply, failures, current_observer())):
             break
-        failure = failures[0]
-        if (failure.provider != provider or failure.model != target
-                or not failure.retryable_local
-                or (deadline is not None and loop.time() >= deadline)
-                or _choices(agent, native, provider, origin, model) != order):
-            break
-        reason = f"HTTP {failure.status}" if failure.status else "connection failed"
-        # A later answer can supply a lower bound, never the missing first call's counts.
-        observer = current_observer()
-        if observer is not None:
-            observer(TokenUsage(counts_complete=False, prompt_counts_complete=False))
 
-    for failure in failures:
-        note_provider_failure(failure.provider, failure.model, kind=failure.kind, status=failure.status)
+    forward_failures(failures)
     for piece in held:
         result = on_token(piece)
         if inspect.isawaitable(result):

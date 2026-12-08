@@ -32,11 +32,17 @@ nerva config fallbacks remove 1
 nerva config fallbacks clear
 ```
 
-The last two commands remove one entry or disable the list. Use `list --json` for scripts. LM Studio uses the provider name `lm-studio`. Add up to four entries in preference order. The primary stays selected for the next turn. The list applies to eligible plain text requests in this profile. A second model can consume memory and sees the same conversation input.
+The last two commands remove one entry or disable the list. Use `list --json` for scripts. LM Studio uses the provider name `lm-studio`. Add up to four entries in preference order. The primary stays selected for the next turn. The list applies to eligible text requests and tool conversations in this profile. A second model can consume memory and receives the conversation, including earlier tool arguments and results. Enable this only for models you trust with that material.
 
 Nerva skips the active model, duplicates, disallowed models and entries for a different provider or origin. It checks the current order, policy, context budget and outgoing destination again before sending. Ollama alternatives use the local-only selector. A chat notice identifies each alternative and the reason for trying it. Total usage may be unknown if the failed request returned no counts.
 
-Only a connection failure before the request or HTTP 429, 500, 502, 503 or 504 can advance the list. Authentication failures, ambiguous read timeouts and interrupted successful streams stop it. An outage of the server itself can affect every model. No tool loop is replayed. Prepared routes, pinned jobs, explicit reasoning choices, active residency management, remote providers and cross-server failover are outside this path. The ordered list is managed from the CLI. Mobile remains frozen.
+Only a connection failure before the request or HTTP 429, 500, 502, 503 or 504 can advance the list. Authentication failures, ambiguous read timeouts and interrupted successful streams stop it. An outage of the server itself can affect every model.
+
+If the model fails after a tool finishes, Nerva can ask the next model to continue from that result. The replacement stays active for the rest of this reply unless it also fails. The original deadline and tool limits still apply. Attached images and provider-specific replay data cannot transfer. A smaller model may have too little space for the request.
+
+If a replacement requests a tool with the same name and parsed arguments as an earlier model, Nerva stops the whole proposed batch before it runs. Different arguments or tools can still cause the same effect. Check the original result before repeating any consequential action.
+
+Prepared routes, pinned jobs, explicit reasoning choices, active residency management, remote providers and cross-server failover are outside this path. The ordered list is managed from the CLI. Mobile remains frozen.
 
 ### Choose the local model for a side task
 

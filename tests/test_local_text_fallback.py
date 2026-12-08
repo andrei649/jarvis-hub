@@ -293,23 +293,36 @@ async def test_shorter_alternate_window_refuses_before_second_dispatch(configure
 
 
 @pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
-async def test_real_chat_and_loopback_server_report_actual_retry(configure, monkeypatch, tmp_path, path):
+@pytest.mark.parametrize("with_tool", [False, True])
+async def test_real_chat_and_loopback_server_report_actual_retry(configure, monkeypatch, tmp_path, path, with_tool):
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
     import agents.web as web
     from agents.core import cost_tracker
+    from agents.core.agent_runtime import AgentToolRuntime
     from agents.core.llm.providers import get_profile
+    from agents.core.tool_rpc import ToolRPCServer
     from tests.golden_harness import make_golden_orchestrator
     from tests.h441_native_fixture import bind_native
 
     requests, metered, interactions = [], [], []
+    effects = []
+
+    async def stamp(args):
+        effects.append("stamp")
+        return {"receipt": "one-local-stamp"}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            requests.append(body["model"])
-            response = httpx.Response(503) if len(requests) == 1 else success(body)
+            requests.append(body)
+            if with_tool and len(requests) == 1:
+                response = httpx.Response(200, json={"choices": [{"finish_reason": "tool_calls", "message": {
+                    "tool_calls": [{"id": "stamp-1", "type": "function",
+                                    "function": {"name": "stamp", "arguments": "{}"}}]}}]})
+            else:
+                response = httpx.Response(503) if len(requests) == 1 + int(with_tool) else success(body)
             self.send_response(response.status_code)
             self.end_headers()
             self.wfile.write(response.content)
@@ -323,7 +336,13 @@ async def test_real_chat_and_loopback_server_report_actual_retry(configure, monk
         configure(row("backup", origin=origin))
         backend = LMStudioBackend(origin, trust_env=False)
         backend.profile = get_profile("lm-studio")
-        backend.supports_tools = False
+        backend.supports_tools = with_tool
+        if with_tool:
+            rpc = ToolRPCServer()
+            rpc.register_tool("stamp", stamp, description="Make one test stamp.", input_schema={"type": "object"})
+            runtime = AgentToolRuntime(rpc, enabled=lambda: True)
+            for agent in orch.agents.values():
+                agent.tool_runtime = runtime
         orch.llm_router._backend = backend
         orch.llm_router._backend_name = "lm-studio"
         get_setting = orch.get_setting
@@ -344,14 +363,20 @@ async def test_real_chat_and_loopback_server_report_actual_retry(configure, monk
             assert response.status_code == 200
             payload = (json.loads(response.text.split("data: ")[-1]) if path.endswith("stream")
                        else response.json())
-            assert requests == [orch.llm_router._local_model, "backup"]
+            primary = orch.llm_router._local_model
+            assert [r["model"] for r in requests] == [primary] * (1 + int(with_tool)) + ["backup"]
+            if with_tool:
+                assert effects == ["stamp"]
+                assert requests[-1]["tools"] == requests[-2]["tools"]
+                assert requests[-1]["messages"][1:] == requests[-2]["messages"][1:]
+                assert "one-local-stamp" in requests[-1]["messages"][-1]["content"]
             assert payload.get("reply", payload.get("text")) == "done"
             if path.endswith("stream"):
                 events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
                 assert "".join(e["text"] for e in events if e["type"] == "token") == "done"
             assert any(n["code"].startswith("local_model_fallback_") and "backup" in n["text"]
                        and "HTTP 503" in n["text"] for n in payload["notices"])
-            assert payload["usage"]["api_calls"] == 2
+            assert payload["usage"]["api_calls"] == len(requests)
             assert payload["usage"]["input_tokens"] is None
             assert "backup" in metered
             assert interactions[-1]["usage_source"] == "estimate"

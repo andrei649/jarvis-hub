@@ -1253,18 +1253,27 @@ class Agent:
             check = getattr(getattr(self, "llm_router", None), "check_data_handling", None)
             if callable(check):
                 budget["before_model_call"] = lambda: check(backend, model)
-            with tool_turn(dispatch):
-                response = await runtime.run(
-                    agent_id=self.id,
-                    backend=backend,
-                    model=model,
-                    prompt=prompt,
-                    system=system,
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                    event_sink=self._tool_event_sink(),
-                    **budget,
-                )
+            from .llm.local_fallback import local_order
+
+            order = local_order(self, backend, model) if prepared_route is None and projection is None else None
+            if order is not None:
+                budget["local_order"] = order
+            try:
+                with tool_turn(dispatch):
+                    response = await runtime.run(
+                        agent_id=self.id,
+                        backend=backend,
+                        model=model,
+                        prompt=prompt,
+                        system=system,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        event_sink=self._tool_event_sink(),
+                        **budget,
+                    )
+            finally:
+                if order is not None:
+                    order.active = False
             if on_token is not None and (response or "").strip():
                 emitted = on_token(response)
                 if inspect.isawaitable(emitted):

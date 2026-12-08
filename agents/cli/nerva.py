@@ -2343,8 +2343,8 @@ def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> in
     from agents.core.settings_lock import SettingsLockBusy
 
     name = "llm.local_fallbacks"
-    limits = ("Plain text only on the active local provider and loopback origin. "
-              "The primary model is skipped. Tool loops and pinned requests keep their original route.")
+    limits = ("Text and eligible tool rounds on the active local provider and loopback origin. "
+              "Alternatives can see earlier tool results. Pinned requests keep their original route.")
     if ns.fallback_action == "list":
         try:
             rows = read_local_fallbacks()
