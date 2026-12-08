@@ -79,9 +79,11 @@ async def call(answer, *, stream=False, setup=None, ollama=False, deadline=None)
 
 
 def success(body):
+    usage = {"prompt_tokens": 777, "completion_tokens": 3, "total_tokens": 780}
     if body["stream"]:
-        return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"done"}}]}\n\ndata: [DONE]\n\n')
-    return httpx.Response(200, json={"choices": [{"message": {"content": "done"}}]})
+        frame = {"choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}], "usage": usage}
+        return httpx.Response(200, text="data: " + json.dumps(frame) + "\n\ndata: [DONE]\n\n")
+    return httpx.Response(200, json={"choices": [{"message": {"content": "done"}}], "usage": usage})
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -301,7 +303,7 @@ async def test_real_chat_and_loopback_server_report_actual_retry(configure, monk
     from tests.golden_harness import make_golden_orchestrator
     from tests.h441_native_fixture import bind_native
 
-    requests, metered = [], []
+    requests, metered, interactions = [], [], []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -332,6 +334,7 @@ async def test_real_chat_and_loopback_server_report_actual_retry(configure, monk
         await orch.memory.add_turn(sid, "user", "Previous question")
         monkeypatch.setattr(web, "orch", orch)
         monkeypatch.setattr(cost_tracker, "record", lambda *args, **kw: metered.append(kw.get("model")))
+        monkeypatch.setattr(orch.learning, "record", lambda **kw: interactions.append(kw["metadata"]))
         worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         worker.start()
         try:
@@ -351,6 +354,8 @@ async def test_real_chat_and_loopback_server_report_actual_retry(configure, monk
             assert payload["usage"]["api_calls"] == 2
             assert payload["usage"]["input_tokens"] is None
             assert "backup" in metered
+            assert interactions[-1]["usage_source"] == "estimate"
+            assert interactions[-1]["input_tokens"] >= 777
         finally:
             server.shutdown()
             worker.join()

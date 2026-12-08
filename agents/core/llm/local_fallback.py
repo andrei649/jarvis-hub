@@ -29,6 +29,8 @@ from .model_roles import public_local_origin
 from .physical_local import physical_local_scope
 from .provider_errors import note_provider_failure, provider_failure_scope
 from .request_context import job_reasoning_active, selected_reasoning
+from .tool_protocol import TokenUsage
+from .usage_context import current_observer
 
 _answered = ContextVar("local_fallback_models", default=None)
 
@@ -168,6 +170,10 @@ async def plain_text(agent, backend, model, prompt, system, max_tokens, temperat
                 or _choices(agent, native, provider, origin, model) != order):
             break
         reason = f"HTTP {failure.status}" if failure.status else "connection failed"
+        # A later answer can supply a lower bound, never the missing first call's counts.
+        observer = current_observer()
+        if observer is not None:
+            observer(TokenUsage(counts_complete=False, prompt_counts_complete=False))
 
     for failure in failures:
         note_provider_failure(failure.provider, failure.model, kind=failure.kind, status=failure.status)
