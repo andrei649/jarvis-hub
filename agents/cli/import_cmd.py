@@ -57,12 +57,12 @@ def register_parser(verbs):
     preview.add_argument("--destination-root", required=True, type=Path, help="absolute Nerva data directory")
     preview.add_argument("--json", action="store_true")
 
-    transfer = ops.add_parser("transfer-hermes", help="review, import or undo selected text conversations from an offline Hermes copy")
-    transfer.add_argument("action", choices=("review", "apply", "undo"))
+    transfer = ops.add_parser("transfer-hermes", help="review, import, recover receipts or undo selected text conversations from an offline Hermes copy")
+    transfer.add_argument("action", choices=("review", "apply", "receipts", "undo"))
     transfer.add_argument("--source-root", type=Path, help="absolute offline Hermes profile directory")
     transfer.add_argument("--destination-root", required=True, type=Path, help="absolute selected Nerva profile data directory")
     transfer.add_argument("--session", action="append", default=[], help="Hermes ID to review/apply, or imported Nerva ID to undo")
-    transfer.add_argument("--page", type=int, default=1, help="recent-first review page (50 chats per page; default 1)")
+    transfer.add_argument("--page", type=int, default=1, help="recent-first review or receipt page (50 chats per page; default 1)")
     transfer.add_argument("--confirm", help="review SHA-256 for apply; imported content SHA-256 for undo")
     transfer.add_argument("--json", action="store_true")
 
@@ -181,6 +181,10 @@ def run(ns: argparse.Namespace, ctx) -> int:
                     raise ValueError("review needs --source-root and --destination-root without --confirm")
                 report = hermes_transfer.review(ns.source_root, destination, page=ns.page,
                                                 external_ids=ns.session)
+            elif ns.action == "receipts":
+                if ns.source_root is not None or ns.session or ns.confirm:
+                    raise ValueError("receipts needs only the destination and an optional page")
+                report = hermes_transfer.receipts(destination, page=ns.page)
             elif ns.action == "apply":
                 if ns.source_root is None or not ns.session or not ns.confirm:
                     raise ValueError("apply needs --source-root, --session and the review --confirm value")
@@ -208,6 +212,12 @@ def run(ns: argparse.Namespace, ctx) -> int:
                         + (f"  reason={item['reason']}" if item.get('reason') else ""))
             if report["truncated"]:
                 ctx.say("Use --page N for older conversations, or --session ID to review exact choices.")
+        elif ns.action == "receipts":
+            ctx.say(f"Hermes receipts, page {report['page']}. Undo checks for edits separately.")
+            for item in report["sessions"]:
+                ctx.say(f"{item['external_id']}  {item['session_id']}  {item['content_sha256']}")
+            if report["truncated"]:
+                ctx.say("Use --page N for older receipts.")
         elif ns.action == "apply":
             for item in report["sessions"]:
                 ctx.say(f"Imported {item['external_id']} as {item['session_id']} "

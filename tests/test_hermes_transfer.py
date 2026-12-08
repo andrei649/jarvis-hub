@@ -146,9 +146,21 @@ def test_interrupted_batch_is_repeatable_and_changed_chat_survives_undo(tmp_path
     monkeypatch.setattr(hermes_transfer, "import_turns", interrupt)
     with pytest.raises(KeyboardInterrupt):
         hermes_transfer.apply(source, destination, ["chat_one", "chat_two"], token)
+    # Recover the committed prefix even if the source is no longer available.
+    offline = source.rename(tmp_path / "offline")
+    args = ["receipts", "--destination-root", str(destination), "--json"]
+    code, out, err = cli(destination, args)
+    assert code == 0, err
+    assert "synthetic hello" not in out
+    recovered, = json.loads(out)["sessions"]
+    assert recovered["external_id"] == "chat_one"
+    assert set(recovered) == {"external_id", "session_id", "content_sha256"}
+    offline.rename(source)
     monkeypatch.setattr(hermes_transfer, "import_turns", original)
     result = hermes_transfer.apply(source, destination, ["chat_one", "chat_two"], token)
     one, two = result["sessions"]
+    assert recovered == {key: one[key] for key in recovered}
+    assert result["source_sha256"] == hashlib.sha256((source / "state.db").read_bytes()).hexdigest()
     assert one["external_id"] == "chat_one" and two["external_id"] == "chat_two"
     cp = CheckpointManager(str(destination / "checkpoints" / "checkpoints.db"))
     cp.initialize()
@@ -314,3 +326,13 @@ def test_malformed_source_sql_error_is_generic(tmp_path):
                                       "--destination-root", str(destination)])
     assert code == 2 and not out
     assert "unsupported Hermes conversation database" in err and "secret_marker" not in err
+
+def test_receipts_do_not_create_an_empty_profile_or_cross_profiles(tmp_path):
+    source, destination = fixture(tmp_path)
+    args = ["receipts", "--destination-root", str(destination)]
+    code, out, err = cli(destination, [*args, "--json"])
+    assert code == 0, err
+    assert json.loads(out)["sessions"] == []
+    assert not (destination / "checkpoints").exists()
+    assert cli(source, args)[0] == 2
+    assert cli(destination, [*args, "--source-root", str(source)])[0] == 2

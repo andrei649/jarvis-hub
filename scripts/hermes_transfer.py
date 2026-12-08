@@ -85,13 +85,12 @@ def _page_ids(db: sqlite3.Connection, page: int) -> list[tuple]:
                   (_PAGE_SIZE, (page - 1) * _PAGE_SIZE))
 
 
-def _existing(destination: Path, external_id: str, turns: list[dict]) -> str | None:
-    from agents.core.session_import import _canonical
+def _import_rows(destination: Path, query: str, values: tuple = ()) -> list[tuple]:
     from scripts.nerva_import import _plain_kind
 
     path = destination / "checkpoints" / "checkpoints.db"
     if _plain_kind(destination / "checkpoints") == "missing":
-        return None
+        return []
     if (_plain_kind(destination / "checkpoints") != "dir" or
             _plain_kind(path) not in {"missing", "file"}):
         raise ValueError("destination checkpoint path is unsupported")
@@ -99,18 +98,49 @@ def _existing(destination: Path, external_id: str, turns: list[dict]) -> str | N
            for suffix in ("-wal", "-shm", "-journal")):
         raise ValueError("destination checkpoint journal path is unsupported")
     if not path.exists():
-        return None
-    digest = hashlib.sha256(_canonical("hermes", turns).encode()).hexdigest()
+        return []
     try:
         with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            rows = db.execute("SELECT content_sha256 FROM session_imports "
-                              "WHERE source='hermes' AND external_id=?", (external_id,)).fetchall()
+            db.execute("PRAGMA trusted_schema=OFF")
+            return db.execute(query, values).fetchall()
     except sqlite3.OperationalError as exc:
         if "no such table: session_imports" in str(exc):
-            return None
+            return []
         raise ValueError("destination import records unavailable") from exc
     except sqlite3.Error as exc:
         raise ValueError("destination import records unavailable") from exc
+
+
+def receipts(destination: Path, *, page: int = 1) -> dict:
+    """Recover committed imports without opening the source or reading chat text."""
+    from scripts.nerva_import import _preview_root
+
+    if type(page) is not int or not 1 <= page <= 100000:
+        raise ValueError("choose a valid receipt page")
+    rows = _import_rows(
+        _preview_root(destination),
+        "SELECT i.external_id,i.session_id,i.content_sha256 FROM session_imports i "
+        "JOIN sessions s ON s.id=i.session_id AND s.instance_id=i.instance_id "
+        "WHERE i.source='hermes' AND i.kind='imported' "
+        "ORDER BY i.created_at DESC,i.session_id LIMIT ? OFFSET ?",
+        (_PAGE_SIZE + 1, (page - 1) * _PAGE_SIZE),
+    )
+    items = []
+    for external, sid, digest in rows[:_PAGE_SIZE]:
+        if (not all(isinstance(v, str) for v in (external, sid, digest))
+                or not _ID.fullmatch(external) or not re.fullmatch(r"session_[0-9a-f]{32}", sid)
+                or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            raise ValueError("invalid stored Hermes receipt")
+        items.append({"external_id": external, "session_id": sid, "content_sha256": digest})
+    return {"mode": "receipts", "page": page, "sessions": items, "truncated": len(rows) > _PAGE_SIZE}
+
+
+def _existing(destination: Path, external_id: str, turns: list[dict]) -> str | None:
+    from agents.core.session_import import _canonical
+
+    digest = hashlib.sha256(_canonical("hermes", turns).encode()).hexdigest()
+    rows = _import_rows(destination, "SELECT content_sha256 FROM session_imports "
+                        "WHERE source='hermes' AND external_id=?", (external_id,))
     if not rows:
         return None
     return "already_imported" if any(row[0] == digest for row in rows) else "changed_source_conflict"
@@ -307,7 +337,7 @@ def apply(source: Path, destination: Path, external_ids: list[str], confirm_sha2
             except ForeignHistoryRefused as exc:
                 raise ValueError(f"import refused: {exc.reason}") from exc
             results.append({**receipt, **detail})
-    return {"mode": "applied", "sessions": results, "source_unchanged": True}
+    return {"mode": "applied", "sessions": results, "source_sha256": digest}
 
 
 def undo(destination: Path, session_id: str, content_sha256: str) -> dict:
