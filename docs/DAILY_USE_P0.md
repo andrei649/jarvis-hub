@@ -10,6 +10,20 @@ Try one local text conversation with disposable files. Check the version in the 
 
 For a migration rehearsal, [inventory a copy and select two short text chats](hermes-preview.md). Use a separate offline destination. Review omissions, apply, list receipts and repeat. Both destination IDs should stay the same. Undo both before resuming or editing either chat. Verify that neither receipt remains and the source hash is unchanged. Record unsupported data separately. Keep real schedules disabled in the destination.
 
+### Choose the local model for a side task
+
+Run `nerva config task-models` in the same profile and launch environment as the hub. It lists eight tasks and shows which model each would request. Add `--json` for scripts. When the choice follows the active model, the JSON model is null and the fallback names the default. This offline view cannot check which models are installed or inspect a running process.
+
+Use `nerva config task-models --edit` to choose a task by number and type a local model ID. Enter a dash to clear the saved choice or press Enter to cancel. For the equivalent commands below, replace `MODEL_ID` with an ID served by your local backend. Use the same `-p NAME` before `config` on each command if you use a named profile.
+
+```sh
+nerva config set llm.auxiliary_models.review MODEL_ID
+nerva config task-models
+nerva config unset llm.auxiliary_models.review
+```
+
+Check the source after saving. An administrator setting or an environment override can take precedence. Restart the hub after changing its launch environment. A saved task choice applies when the task next selects a model. It leaves the main chat selection and the local execution policy unchanged. Store model IDs only. They appear in configuration and diagnostic output.
+
 ## How to use this order
 
 The [December audit](research/2026-12-08-hermes-audit.csv) identifies 220 P0 contracts across nine backlog families. Each ID appears once below at its primary point of use. These numbered steps order the work across families. Keep the HM entries as the scope and the SW trials as the switch decision. The original 219 partial assessments and one verification request remain the baseline.

@@ -1,5 +1,7 @@
 # HUD v2 — Remaining work (next PR)
 
+The [local task model menu](../DAILY_USE_P0.md#choose-the-local-model-for-a-side-task) is available in the desktop CLI. The generic settings map stores task choices. A dedicated HUD picker and native mobile controls remain open. The chat model selector changes the conversation model and must stay separate.
+
 December 8 · SW-03 · If a text send fails because its conversation disappeared, choose **Open current chat** to read the current history. Review the recipient, then use **Restore message** in an empty composer. Send it yourself when ready. Save a newer draft before clearing the field. The recovery copy covers plain typed text in this tab only. Copy anything you need before reloading, changing accounts, choosing another conversation from history or discarding the copies. Review attachments separately.
 
 An interrupted stream can leave partial text on screen. Check history, approvals and activity before retrying an action. Opening another chat never replays a request. Startup and desktop recovery also identify a change of conversation. Durable recovery after restart remains open. This change covers the desktop browser. Mobile stays frozen.

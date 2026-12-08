@@ -72,6 +72,22 @@ async def test_each_producer_uses_its_own_model_without_changing_active(producer
     assert producer.calls[0][0] == ("stream" if task == "compression" else "generate")
 
 
+async def test_profile_choice_reaches_title_only_and_clear_restores_default(producer, monkeypatch, tmp_path):
+    from agents.core import settings_db
+
+    monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
+    monkeypatch.setattr(settings_db, "_initialized", False)
+    monkeypatch.setattr(settings_db, "_wal_set", False)
+    settings_db.init_db(force=True)
+    settings_db.put_category("llm", {"auxiliary_models": {"session_title": "small-local"}})
+    await producer.invoke("session_title")
+    await producer.invoke("query_rewrite")
+    settings_db.put_category("llm", {"auxiliary_models": {}})
+    await producer.invoke("session_title")
+    assert [args["model"] for _, args in producer.calls] == ["small-local", "active-local", DEFAULT_LOCAL_MODEL]
+    assert producer.router.active_model == "active-local"
+
+
 async def test_unset_title_model_never_inherits_a_large_active_chat_model(producer):
     producer.router.active_model = "large-chat-70b"
     assert await producer.invoke("session_title") == "local answer"

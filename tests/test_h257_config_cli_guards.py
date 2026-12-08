@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import io
+import json
 
 import pytest
 
@@ -42,10 +43,49 @@ def audit(monkeypatch):
     return log
 
 
-def _run(argv):
+def _run(argv, environ=None, answers=""):
     out, err = io.StringIO(), io.StringIO()
-    ctx = Context(environ={}, out=out, err=err, inp=io.StringIO(""), client_factory=lambda env: None)
+    ctx = Context(environ=environ or {}, out=out, err=err, inp=io.StringIO(answers), client_factory=lambda env: None)
     return main(argv, context=ctx), out.getvalue(), err.getvalue()
+
+
+def test_local_task_choices_follow_guarded_settings_and_environment(temp_settings, audit):
+    env = {"PYTHON_DOTENV_DISABLED": "1"}
+    key = "llm.auxiliary_models.review"
+    code, _, err = _run(["config", "set", key, "123"], env)
+    assert code == EXIT_OK, err
+    code, out, err = _run(["config", "task-models", "--json"], env)
+    assert code == EXIT_OK, err
+    tasks = {item["task"]: item for item in json.loads(out)}
+    assert tasks["review"]["model"] == "123"
+    assert tasks["review"]["source"] == "profile"
+    assert tasks["compression"]["model"] is None
+    code, out, err = _run(["config", "task-models"], dict(env, NERVA_AUX_REVIEW_MODEL="local-review"))
+    assert code == EXIT_OK, err
+    assert "local-review" in out and "environment" in out and "active model" in out
+    assert _run(["config", "unset", key], env)[0] == EXIT_OK
+    assert _run(["config", "set", "llm.auxiliary_models.unknown", "bad"], env)[0] == EXIT_FAILED
+    assert settings_db.get_value("llm", "auxiliary_models") == {}
+
+
+def test_invalid_task_environment_is_refused_without_echo(temp_settings):
+    env = {"PYTHON_DOTENV_DISABLED": "1", "JARVIS_AUX_REVIEW_MODEL": "private\nvalue"}
+    code, out, err = _run(["config", "task-models", "--json"], env)
+    assert code == EXIT_FAILED and not out and err
+    assert "private" not in err
+
+
+def test_task_menu_changes_only_the_chosen_task_and_cancel_does_nothing(temp_settings, audit):
+    env = {"PYTHON_DOTENV_DISABLED": "1"}
+    cmd = ["config", "task-models", "--edit"]
+    before = settings_db.get_value("llm", "default_model")
+    assert _run(cmd, env, "1\ntitle-local\n")[0] == EXIT_OK
+    assert _run(cmd, env, "1\n")[0] == EXIT_OK
+    assert _run(cmd, env, "0\nwrong\n")[0] == nerva.EXIT_USAGE
+    assert settings_db.get_value("llm", "auxiliary_models") == {"session_title": "title-local"}
+    assert _run(cmd, env, "1\n-\n")[0] == EXIT_OK
+    assert settings_db.get_value("llm", "auxiliary_models") == {}
+    assert settings_db.get_value("llm", "default_model") == before
 
 
 # ── --force: a section is not replaced by a scalar by accident ───────────────

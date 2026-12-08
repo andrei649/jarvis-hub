@@ -320,6 +320,11 @@ def build_parser() -> argparse.ArgumentParser:
     config_unset.add_argument("name", help=path_help)
     _selection_flags(config_unset)
     config_verbs.add_parser("check", help="validate every stored value against its declared schema")
+    task_models = config_verbs.add_parser(
+        "task-models", help="show local task model choices and overrides for this profile (offline)")
+    task_mode = task_models.add_mutually_exclusive_group()
+    task_mode.add_argument("--json", action="store_true")
+    task_mode.add_argument("--edit", action="store_true", help="choose a task and enter or clear its local model ID")
     # H006 — the rest of `hermes config`: an editor over the declared settings, the files,
     # and a migration an operator can read before a boot applies it.
     config_edit = config_verbs.add_parser(
@@ -2131,6 +2136,45 @@ def _coerce_inner(value: str) -> Any:
 
 def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
     settings = _settings()
+    if ns.action == "task-models":
+        from agents.core.env_provenance import hub_value
+        from agents.core.llm.auxiliary_text import AuxiliaryConfigError, auxiliary_choices
+
+        try:
+            choices = auxiliary_choices(lookup=lambda name: hub_value(name, ctx.environ) or "")
+        except (AuxiliaryConfigError, RuntimeError, OSError):
+            ctx.err.write("Cannot resolve local task models. Check this profile's settings and model overrides.\n")
+            return EXIT_FAILED
+        if ns.json:
+            ctx.dump(choices)
+        else:
+            ctx.say("Local task models for the next hub launch. Model availability is unchecked.")
+            for number, item in enumerate(choices, 1):
+                choice = (f"{item['model']} ({item['source']})" if item["model"] is not None
+                          else f"active model (fallback {item['fallback']})")
+                ctx.say(f"{number}. {item['task']:<24} {choice}  [{item['env_name']}]")
+            if ns.edit:
+                if ctx.inp is None:
+                    ctx.err.write("Task selection needs an input stream. Use config set instead.\n")
+                    return EXIT_USAGE
+                ctx.say("Enter a task number, or press Enter to cancel.")
+                answer = ctx.inp.readline().strip()
+                if not answer:
+                    return EXIT_OK
+                if answer not in {str(n) for n in range(1, len(choices) + 1)}:
+                    ctx.err.write("Choose a listed task number.\n")
+                    return EXIT_USAGE
+                task = choices[int(answer) - 1]["task"]
+                ctx.say(f"Enter a local model ID for {task}, - to clear, or press Enter to cancel.")
+                model = ctx.inp.readline().strip()
+                if not model:
+                    return EXIT_OK
+                return cmd_config(argparse.Namespace(action="unset" if model == "-" else "set",
+                                                     name=f"llm.auxiliary_models.{task}", value=model), ctx)
+            ctx.say("Open the menu with nerva config task-models --edit")
+            ctx.say("Choose with nerva config set llm.auxiliary_models.TASK MODEL")
+            ctx.say("Remove with nerva config unset llm.auxiliary_models.TASK")
+        return EXIT_OK
     if ns.action == "list":
         groups = settings.get_all()
         if ns.category:
@@ -2204,7 +2248,9 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
                 if ns.action == "unset":
                     value = settings_path.unset_in(current, path)
                 else:
-                    value = settings_path.set_in(current, path, _coerce_inner(ns.value))
+                    # A numeric model ID is still text.
+                    inner = ns.value if (category, key) == ("llm", "auxiliary_models") else _coerce_inner(ns.value)
+                    value = settings_path.set_in(current, path, inner)
             elif ns.action == "unset":
                 value = copy.deepcopy(spec.get("value"))
             else:
@@ -2779,6 +2825,8 @@ def _busy(exc: sqlite3.Error) -> str:
 
 
 def _when_applied(category: str, key: str, spec: Mapping[str, Any]) -> str:
+    if (category, key) == ("llm", "auxiliary_models"):
+        return "next local task unless overridden. Check nerva config task-models"
     if _applies_at_restart(category, key, str(spec.get("kind", ""))):
         return "restart the hub to apply it"
     if category == "autonomy" and key in ("mode", "agent_modes"):     # H484: synced per tick
