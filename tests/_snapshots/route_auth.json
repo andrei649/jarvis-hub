@@ -366,6 +366,7 @@
   "GET /api/skills/taps": "user",
   "GET /api/skills/taps/search": "user",
   "GET /api/status": "open",
+  "GET /api/status/runtime": "user",
   "GET /api/status/slots": "user",
   "GET /api/subagents": "user",
   "GET /api/subagents/history": "admin",

@@ -112,7 +112,7 @@ describe('RunningFoot', () => {
     expect(part('gateway')?.querySelector('[data-mark="unknown"]')).not.toBeNull();
     expect(part('gateway')?.textContent).toContain('Unknown');
     expect(part('sessions')?.textContent).toBe('sessions —');
-    expect(document.querySelector('.n-runfoot__ver')?.textContent).toBe('Nerva');
+    expect(document.querySelector('.n-runfoot__runtime-button')?.textContent).toBe('Nerva');
   });
 
   it('reads the machine from /status.sys: a reading without a total is unknown, never 0, and latency is not measured', () => {

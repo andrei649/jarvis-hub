@@ -90,21 +90,32 @@ def _shown_value(category: str, key: str, kind: str, opts, value) -> tuple[bool,
     return False, None
 
 
-def _build_sha() -> str | None:
-    """The checked-out commit, read from ``.git`` without running git (None if absent)."""
-    root = Path(__file__).resolve().parents[2] / ".git"
+def checkout_revision(root: Path) -> str | None:
+    """Read the checkout's HEAD, including linked worktrees. Only return a commit prefix."""
+    git = root / ".git"
     try:
-        head = (root / "HEAD").read_text(encoding="utf-8").strip()
-        if not head.startswith("ref: "):
-            return head[:12] or None
-        ref = head[5:]
-        loose = root / ref
-        if loose.is_file():
-            return loose.read_text(encoding="utf-8").strip()[:12] or None
-        for line in (root / "packed-refs").read_text(encoding="utf-8").splitlines():
-            if line.endswith(" " + ref):
-                return line.split(" ", 1)[0][:12]
-    except OSError:
+        if git.is_file():
+            marker = git.read_text(encoding="utf-8").strip()
+            if not marker.startswith("gitdir: "):
+                return None
+            git = root / marker[8:]
+        value = (git / "HEAD").read_text(encoding="utf-8").strip()
+        if value.startswith("ref: "):
+            ref = value[5:]
+            if not ref.startswith("refs/heads/") or ".." in ref or "\\" in ref or ":" in ref:
+                return None
+            shared = git / "commondir"
+            common = git / shared.read_text(encoding="utf-8").strip() if shared.is_file() else git
+            loose = common / ref
+            if loose.is_file():
+                value = loose.read_text(encoding="utf-8").strip()
+            else:
+                with (common / "packed-refs").open(encoding="utf-8") as refs:
+                    value = next((line.split(" ", 1)[0] for line in refs
+                                  if line.rstrip().endswith(" " + ref)), "")
+        if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", value):
+            return value[:12]
+    except (OSError, ValueError):
         return None
     return None
 
@@ -114,7 +125,7 @@ def _meta(now_iso: str) -> dict:
     with contextlib.suppress(Exception):
         from agents import __version__
         out["version"] = __version__
-    out["build"] = _build_sha()
+    out["build"] = checkout_revision(Path(__file__).resolve().parents[2])
     return out
 
 

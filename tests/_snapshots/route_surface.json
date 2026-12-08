@@ -366,6 +366,7 @@
   "GET /api/skills/taps",
   "GET /api/skills/taps/search",
   "GET /api/status",
+  "GET /api/status/runtime",
   "GET /api/status/slots",
   "GET /api/subagents",
   "GET /api/subagents/history",

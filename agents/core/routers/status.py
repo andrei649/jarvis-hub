@@ -29,12 +29,15 @@ prints its rows under `slots:` when the hub returns them.
 import asyncio
 import re
 import sys
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel
 
-from agents.core import service_status
+from agents.core import paths, service_status, support_bundle
 from agents.core.app_state import get_gateway, get_orch
 from agents.core.llm.local_model_inventory import project_llm_status
 from agents.core.routers._deps import admin_guard, user_guard
@@ -42,6 +45,42 @@ from agents.core.validation import is_valid_session_id
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["status"])
+
+# Capture once while importing the server. Reading HEAD only at request time
+# would make an old process look current immediately after a checkout changes.
+_ROOT = Path(__file__).resolve().parents[3]
+_STARTUP_REVISION = support_bundle.checkout_revision(_ROOT)
+
+
+class RuntimeIdentity(BaseModel):
+    startup_revision: str | None
+    checkout_revision: str | None
+    hud_entry: str | None
+    profile: str | None
+    scope: Literal["named", "custom", "default"] | None
+
+
+def profile_scope(env: Mapping[str, str]) -> tuple[str | None, str | None]:
+    """Describe the selected data root without exposing its path."""
+    if paths.profile_error(env):
+        return None, None
+    name = paths.profile_name(env)
+    if name:
+        return name, "named"
+    overrides = ("JARVIS_HOME", "JARVIS_MEMORY_DIR", "JARVIS_USER_HOME")
+    return "default", "custom" if any(env.get(k, "").strip() for k in overrides) else "default"
+
+
+def _hud_entry(hud: Path) -> str | None:
+    """Use the content-addressed Vite entry in the same index served by /v2."""
+    try:
+        html = (hud / "index.html").read_text(encoding="utf-8")
+        match = re.search(r'<script type="module"[^>]*\bsrc="\./assets/(index-[\w-]+\.js)"', html, re.ASCII)
+        if match and (hud / "assets" / match[1]).is_file():
+            return match[1]
+    except (OSError, UnicodeError):
+        return None
+    return None
 
 #: H133 — a session counts as active when its last turn (or keep) is this recent.
 ACTIVE_SESSION_WINDOW_S = 900
@@ -307,6 +346,19 @@ async def status():
         "slots": _slot_usage(orch),                   # H019: turns / lanes / sub-agents in use
         # H275: the HUD shows a banner while the hub runs in safe mode.
         "safe_mode": _safe_mode_status(),
+    })
+
+
+@router.get("/api/status/runtime", dependencies=[Depends(user_guard)], response_model=RuntimeIdentity)
+def runtime_identity(request: Request):
+    """Compare the running server and loaded tab with the installed checkout and HUD."""
+    profile, scope = getattr(request.app.state, "runtime_profile", (None, None))
+    return nocache_json({
+        "startup_revision": _STARTUP_REVISION,
+        "checkout_revision": support_bundle.checkout_revision(_ROOT),
+        "hud_entry": _hud_entry(_ROOT / "agents/web/v2"),
+        "profile": profile,
+        "scope": scope,
     })
 
 

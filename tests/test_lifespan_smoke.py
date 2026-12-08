@@ -53,5 +53,13 @@ def test_lifespan_starts_and_stops_clean(monkeypatch):
         assert r.status_code == 200
         assert set(r.json()) >= {"version", "agents", "status"}
 
+        # A later environment change cannot relabel the already running profile.
+        identity = c.get("/api/status/runtime")
+        assert identity.status_code == 200
+        assert identity.json()["profile"]
+        with monkeypatch.context() as changed:
+            changed.setenv("JARVIS_PROFILE", "different-profile")
+            assert c.get("/api/status/runtime").json()["profile"] == identity.json()["profile"]
+
     # stop_channels + aclose ran and released the singleton
     assert web.orch is None, "lifespan shutdown did not release the orchestrator"
