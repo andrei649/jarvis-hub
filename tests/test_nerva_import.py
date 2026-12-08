@@ -43,6 +43,148 @@ def _load_script():
 
 ni = _load_script()
 
+
+@pytest.mark.parametrize("journal_mode", ["delete", "wal"])
+def test_hermes_migration_preview_is_repeatable_and_private(tmp_path, capsys, journal_mode):
+    source, destination = tmp_path / "hermes", tmp_path / "nerva"
+    (source / "memories").mkdir(parents=True)
+    (source / "skills" / "existing").mkdir(parents=True)
+    (source / "skills" / "new").mkdir()
+    (source / "cron").mkdir()
+    (destination / "skills" / "existing").mkdir(parents=True)
+    secret = "SYNTHETIC_SECRET_DO_NOT_REPORT"
+    (source / "SOUL.md").write_text(f"Owner: {secret}", encoding="utf-8")
+    (source / "memories" / "MEMORY.md").write_text(f"Memory: {secret}", encoding="utf-8")
+    for name in ("existing", "new"):
+        (source / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n{secret}", encoding="utf-8")
+    (source / "config.yaml").write_text(
+        f"mcp_servers:\n  first:\n    command: '{secret}'\n  second:\n    env:\n      TOKEN: '{secret}'\n",
+        encoding="utf-8",
+    )
+    (source / "cron" / "jobs.json").write_text(json.dumps({"jobs": [{"prompt": secret}]}), encoding="utf-8")
+    with contextlib.closing(sqlite3.connect(tmp_path / "live.db")) as db:
+        if journal_mode == "wal":
+            assert db.execute("PRAGMA journal_mode=wal").fetchone()[0] == "wal"
+        db.execute("CREATE TABLE sessions (id TEXT)")
+        db.execute("INSERT INTO sessions VALUES (?)", (secret,))
+        db.commit()
+        with contextlib.closing(sqlite3.connect(source / "state.db")) as backup:
+            db.backup(backup)
+    before = {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    before_dirs = {str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_dir()}
+    arguments = ["--preview-hermes", "--from", "hermes", "--source-root", str(source),
+                 "--destination-root", str(destination), "--json"]
+    assert ni.main(arguments) == 0
+    first = capsys.readouterr().out
+    assert ni.main(arguments) == 0
+    assert capsys.readouterr().out == first
+    report = json.loads(first)
+    assert secret not in first
+    assert report["transferred"] == 0
+    assert report["session_count"] == 1
+    assert {key: value["found"] for key, value in report["categories"].items()} == {
+        "persona": 1, "memory": 1, "skills": 2, "conversations": 1, "mcp": 2, "schedules": 1,
+    }
+    assert report["categories"]["skills"]["conflicts"] == 1
+    assert before == {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    assert before_dirs == {str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_dir()}
+    (source / "state.db-wal").write_bytes(b"synthetic")
+    refused = ni.preview_hermes(source, destination)
+    assert refused["session_count"] is None
+    assert refused["categories"]["conversations"]["reasons"] == {"journal_present": 1}
+
+
+def test_preview_is_available_from_the_offline_nerva_cli(tmp_path, capsys):
+    from agents.cli import nerva
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    destination.mkdir()
+    (source / "state.db").write_bytes(b"fixture")
+    (source / "state.db-wal").touch()
+    args = ["import", "preview-hermes", "--source-root", str(source),
+            "--destination-root", str(destination)]
+    assert nerva.main(args + ["--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["session_count"] is None
+    assert result["categories"]["conversations"]["reasons"] == {"journal_present": 1}
+    assert nerva.main(args) == 0
+    output = capsys.readouterr().out
+    assert "journal_present" in output and "offline" in output
+    assert str(source) not in output and str(destination) not in output
+    assert not list(destination.iterdir())
+    assert ni.main(["--preview-hermes", "--from", "hermes", *args[2:], "--apply"]) == 2
+    assert not list(destination.iterdir())
+
+
+def test_hermes_migration_preview_reports_unreadable_formats_without_content(tmp_path, capsys):
+    source, destination = tmp_path / "hermes", tmp_path / "nerva"
+    (source / "cron").mkdir(parents=True)
+    destination.mkdir()
+    secret = "SYNTHETIC_SECRET_DO_NOT_REPORT"
+    (source / "config.yaml").write_text(f"mcp_servers: [\"{secret}\"]", encoding="utf-8")
+    (source / "cron" / "jobs.json").write_text(f"{{bad {secret}", encoding="utf-8")
+    (source / "state.db").write_text(secret, encoding="utf-8")
+    assert ni.main(["--preview-hermes", "--from", "hermes", "--source-root", str(source),
+                    "--destination-root", str(destination), "--json"]) == 0
+    output = capsys.readouterr().out
+    assert secret not in output
+    report = json.loads(output)["categories"]
+    assert report["conversations"]["unsupported"] == 1
+    assert report["mcp"]["unsupported"] == 1
+    assert report["schedules"]["unsupported"] == 1
+
+
+def test_hermes_migration_preview_rejects_traversal_and_counts_source_collisions(tmp_path):
+    source, destination = tmp_path / "hermes", tmp_path / "nerva"
+    destination.mkdir()
+    (source / "skills" / "a" / "same").mkdir(parents=True)
+    (source / "skills" / "b" / "same").mkdir(parents=True)
+    (source / "skills" / "deep" / "one" / "two" / "three").mkdir(parents=True)
+    (source / "memories").write_text("not a directory", encoding="utf-8")
+    for path in (source / "skills").glob("*/same"):
+        (path / "SKILL.md").write_text("# Synthetic", encoding="utf-8")
+    report = ni.preview_hermes(source, destination)["categories"]
+    assert report["memory"]["unsupported"] == 1
+    assert report["skills"]["found"] == 2
+    assert report["skills"]["conflicts"] == 1
+    assert report["skills"]["truncated"] is True
+    with pytest.raises(ValueError):
+        ni.preview_hermes(source / ".." / "hermes", destination)
+
+
+def test_hermes_migration_preview_refuses_journals_and_views(tmp_path):
+    source, destination = tmp_path / "hermes", tmp_path / "nerva"
+    source.mkdir()
+    destination.mkdir()
+    with sqlite3.connect(source / "state.db") as db:
+        db.execute("CREATE TABLE base (id TEXT)")
+        db.execute("CREATE VIEW sessions AS SELECT id FROM base")
+    report = ni.preview_hermes(source, destination)["categories"]
+    assert report["conversations"]["unsupported"] == 1
+    (source / "state.db-journal").write_bytes(b"synthetic")
+    report = ni.preview_hermes(source, destination)["categories"]
+    assert report["conversations"]["unsupported"] == 1
+
+
+def test_hermes_migration_preview_skips_links_and_rejects_apply(tmp_path, capsys):
+    source, destination, outside = tmp_path / "hermes", tmp_path / "nerva", tmp_path / "outside"
+    source.mkdir()
+    destination.mkdir()
+    outside.write_text("SYNTHETIC_SECRET_DO_NOT_REPORT", encoding="utf-8")
+    try:
+        (source / "SOUL.md").symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("filesystem does not permit symlinks")
+    args = ["--preview-hermes", "--from", "hermes", "--source-root", str(source),
+            "--destination-root", str(destination), "--json"]
+    assert ni.main(args) == 0
+    output = capsys.readouterr().out
+    assert "SYNTHETIC_SECRET_DO_NOT_REPORT" not in output
+    assert json.loads(output)["categories"]["persona"]["skipped"] == 1
+    assert ni.main(args + ["--apply"]) == 2
+    assert not list(destination.iterdir())
+
 SKILL_MD = """---
 name: github-issues
 description: "Triage GitHub issues."

@@ -52,6 +52,11 @@ def register_parser(verbs):
     sources_p.add_argument("--home", default=None, help="home directory holding the installs (default ~)")
     sources_p.add_argument("--json", action="store_true")
 
+    preview = ops.add_parser("preview-hermes", help="count items and skill conflicts in an offline Hermes copy")
+    preview.add_argument("--source-root", required=True, type=Path, help="absolute Hermes profile directory")
+    preview.add_argument("--destination-root", required=True, type=Path, help="absolute Nerva data directory")
+    preview.add_argument("--json", action="store_true")
+
     plan_p = ops.add_parser("plan", help="dry-run migration plan (writes nothing)")
     plan_p.add_argument("--from", dest="source", default="all", choices=(*MIGRATION_SOURCES, "all"))
     plan_p.add_argument("--home", default=None, help="home directory holding the installs (default ~)")
@@ -151,6 +156,19 @@ async def _run_migration(ns: argparse.Namespace, ctx, *, apply: bool) -> int:
 
 def run(ns: argparse.Namespace, ctx) -> int:
     op = ns.operation
+
+    if op == "preview-hermes":
+        ni = _load_import_module()
+        try:
+            report = ni.preview_hermes(ns.source_root, ns.destination_root)
+        except ValueError as exc:
+            ctx.err.write(f"preview refused: {exc}\n")
+            return 2
+        if ns.json:
+            ctx.dump(report)
+        else:
+            ctx.say(ni.format_hermes_preview(report))
+        return 0
 
     if op == "sources":
         home = Path(ns.home) if ns.home else None

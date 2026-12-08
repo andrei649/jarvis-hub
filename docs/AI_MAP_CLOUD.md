@@ -1310,7 +1310,7 @@
 - browser_session.py (628L) by:2 sym:SessionRefused:36,LiveRef:92 caps:MAX_FRAMES=16,MAX_IMAGE_BYTES=8000 tst:test_browser_chromium_runtime+4 — Process-local, fresh-profile browser ownershi
 - browser_transport.py (282L) by:2 sym:BrowserTransportRefused:40,PinnedTarget:51 env:NERVA_BROWSER_ALLOW_PRIVATE_URLS,NERVA_PLAYWRIGHT_HOST tst:test_browser_runtime+1 — IP-pinned browser transport for :mod:`agents.
 - browser_windows_journal.py (352L) by:2 sym:WindowsJournal:179 tst:test_browser_windows_journal — Private NTFS ownership records, with mutation
-- file_browser.py (934L) by:2 sym:FileBrowserError:112,denied_name:138 caps:DEFAULT_MAX_BYTES=104857600,MAX_BYTES_CEILING=1073741824 tst:test_g17_hooks+1 — file_browser.py — the owner's HUD file browse
+- file_browser.py (934L) by:3 sym:FileBrowserError:112,denied_name:138 caps:DEFAULT_MAX_BYTES=104857600,MAX_BYTES_CEILING=1073741824 tst:test_g17_hooks+1 — file_browser.py — the owner's HUD file browse
 - file_browser_windows.py (805L) by:1 sym:open_dir_win:367,close_dir_win:405 tst:test_g21_ops_surfaces — Handle-relative Windows NTFS implementation f
 ### Domain: channels [agents/core/channels/*] (48 modules, 14,638 LOC)
 - __init__.py (1L) by:9 tst:test_aud7_sse_hotpath+65
@@ -1374,8 +1374,8 @@
 - checkpoint_windows_fs.py (551L) by:8 sym:WindowsFsRefusal:24,WinFileId:33 tst:test_browser_windows_journal+1 — Isolated, read-only native Windows H011 files
 - checkpoint_windows_write.py (856L) by:10 sym:stored_file_ids:29,stat_file_ids:37 tst:test_h011_checkpoint_maintenance_executor+4 — Handle-relative Windows NTFS primitives for H
 - file_checkpoint_history.py (1675L) [posix_only] by:10 sym:CheckpointRefusal:65,CapturedPreimage:74 caps:MAX_CAPTURE_BYTES=16777216,MAX_SCAN_SECONDS=10 tst:test_file_mutation_receipt_execution+28 — Private checkpoint index over owned payloads
-### Domain: cli (26 modules, 15,806 LOC)
-- agents/cli/__init__.py (14L) by:3 tst:test_backup_h010_review6+52 — The `nerva` command — one discoverable comman
+### Domain: cli (26 modules, 15,824 LOC)
+- agents/cli/__init__.py (14L) by:3 tst:test_backup_h010_review6+53 — The `nerva` command — one discoverable comman
 - agents/cli/__main__.py (8L) — ``python -m agents.cli …`` — the `nerva` comm
 - agents/cli/acp_hub.py (293L) by:1 sym:HubBackend:48,serve_stdio:287 tst:test_g11_acp — `nerva acp` (G11): the ACP agent on stdio, ba
 - agents/cli/chat_prompts.py (461L) by:3 sym:card_safe:63,terminal_unsafe:78 tst:test_h226_cli_governance_prompts — Mid-turn prompts for `nerva chat` (H226): cla
@@ -1384,10 +1384,10 @@
 - agents/cli/custom_endpoints.py (132L) by:1 sym:register_parser:41,run:80 tst:test_h652_developer_docs — Owner CLI for named compatible endpoints; cre
 - agents/cli/env_spelling.py (58L) by:2 sym:main:43 tst:test_rb2_env_alias+1 — RB-2 — the ``nerva`` command's entry: one var
 - agents/cli/foreign_sessions.py (193L) by:1 sym:ForeignSourceError:18,read_file:83 caps:MAX_BYTES=2097152 tst:test_h441_foreign_import — Bounded, read-only Claude Code/Codex JSONL ex
-- agents/cli/import_cmd.py (224L) by:1 sym:register_parser:41,run:152 tst:test_cli_compatibility_repairs — `nerva import` — H012 CLI tree verb for gover
+- agents/cli/import_cmd.py (242L) by:1 sym:register_parser:41,run:157 tst:test_cli_compatibility_repairs — `nerva import` — H012 CLI tree verb for gover
 - agents/cli/mcp_catalog.py (268L) by:1 sym:register_parser:33,run:67 — ``nerva mcp`` — the MCP server catalog and si
 - agents/cli/moa.py (257L) by:1 sym:register_parser:12,run:175 — `nerva moa` — Mixture-of-Agents committee pre
-- agents/cli/nerva.py (8325L) by:9 sym:Context:64,build_parser:183 env:NERVA_ACP_PERMISSION_TIMEOUT tst:test_agent_roster_routes+124 — `nerva` — the command tree. See the package d
+- agents/cli/nerva.py (8325L) by:9 sym:Context:64,build_parser:183 env:NERVA_ACP_PERMISSION_TIMEOUT tst:test_agent_roster_routes+125 — `nerva` — the command tree. See the package d
 - agents/cli/nous_auth.py (107L) by:1 sym:configure_parser:19,run:52 — Owner-side Nous device login; access and refr
 - agents/cli/pets.py (241L) by:1 sym:register_parser:16,run:122 — `nerva pets` — H214 + H238 + H590 Petdex, Hat
 - agents/cli/repl.py (1514L) by:1 sym:ctrl_c_action:138,route_line:148 tst:test_h223_terminal_client+4 — H224 — `nerva chat -i`: the interactive termi
@@ -2247,7 +2247,7 @@
 - workspace_ui.py (232L) by:1 sym:bootstrap_script:87,bootstrap_hash:97 tst:test_workspace_integration — The Nerva Workspace web app shell: ``/workspa
 - workspace_workshop_publications.py (105L) by:1 sym:recipients:38,list_publications:48 tst:test_workspace_workshop_publications — Workspace-authenticated named publication of
 - wyoming.py (58L) by:1 sym:wyoming_status:30 — Wyoming protocol endpoints (H12.4) — extracte
-### Domain: scripts (55 modules, 21,416 LOC)
+### Domain: scripts (55 modules, 21,673 LOC)
 - scripts/ai_graph.py (1270L) by:1 sym:build_graph:281,cmd_build:816 — AI-first codebase graph builder and sub-50ms
 - scripts/backlog.py (642L) sym:TableWorkItem:95,TableDiagnostic:109 caps:DEFAULT_LIMIT=100,MAX_TABLE_LIMIT=500 tst:test_context_query_tools — Query ``BACKLOG.md`` without loading it into
 - scripts/bench_nerva_differentiators.py (1446L) sym:suite_spec_digest:107,bench_1_resilient_hybrid_committee:278 tst:test_bench_nerva_differentiators — Offline subsystem invariant fixtures with ill
@@ -2283,7 +2283,7 @@
 - scripts/mcp_blender_bridge.py (356L) sym:handle_rpc:289,main:334 caps:MAX_BLEND_BYTES=67108864,MAX_FILES=32 tst:test_local_pro_mcp_bridges — Zero-dependency read-only stdio MCP bridge fo
 - scripts/mcp_godot_bridge.py (398L) sym:parse_project_godot:118,parse_tscn:195 caps:MAX_PROJECT_BYTES=2097152,MAX_SCENE_BYTES=4194304 tst:test_local_pro_mcp_bridges — Zero-dependency read-only stdio MCP bridge fo
 - scripts/nerva.py (21L) — ``nerva`` — one command for the whole product
-- scripts/nerva_import.py (1326L) by:1 sym:skill_import_payload:205,MemoryFact:232 caps:_MAX_OBJECT_CHARS=500,_MAX_PERSONA_CHARS=65536 tst:test_lot4_hermes_equivalents — nerva_import.py — one-command migration from
+- scripts/nerva_import.py (1583L) by:1 sym:skill_import_payload:208,MemoryFact:235 caps:_MAX_OBJECT_CHARS=500,_MAX_PERSONA_CHARS=65536 tst:test_lot4_hermes_equivalents — nerva_import.py — one-command migration from
 - scripts/nerva_mcp_stdio.py (199L) sym:build_parser:67,rpc_url:95 tst:test_rb2_review_fixes — nerva_mcp_stdio.py — stdio bridge from a desk
 - scripts/nerva_trusted_verifier.py (364L) sym:StreamAssessment:36,AuthorityPosture:51 — Candidate-side Step-2 reporting for the Nerva
 - scripts/operator_bench.py (143L) sym:print_pack:57,check:107 — ``python scripts/operator_bench.py`` — run th

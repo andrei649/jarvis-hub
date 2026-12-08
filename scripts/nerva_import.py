@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """nerva_import.py — one-command migration from Hermes Agent / OpenClaw / Claude Code.
 
+    python -m agents.cli.nerva import preview-hermes --source-root SOURCE --destination-root TARGET
     python scripts/nerva_import.py --from hermes            # dry run: plan only
     python scripts/nerva_import.py --from all --apply       # write, still gated
     python scripts/nerva_import.py --from all --apply --update   # re-import changed skills
@@ -39,12 +40,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
 import re
 import shutil
 import sqlite3
+import stat
 import sys
 import tempfile
 import threading
@@ -1122,7 +1125,242 @@ def build_parser() -> argparse.ArgumentParser:
         help="explicitly confirm destructive source cleanup when combined with --cleanup --apply",
     )
     parser.add_argument("--json", action="store_true", help="machine-readable report")
+    parser.add_argument("--preview-hermes", action="store_true",
+                        help="read-only six-category inventory of an explicit Hermes root")
+    parser.add_argument("--source-root", help="existing Hermes profile directory for --preview-hermes")
+    parser.add_argument("--destination-root", help="existing Nerva root for --preview-hermes")
     return parser
+
+
+def _plain_kind(path: Path) -> str:
+    """Classify without following a link, junction, or reparse point."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "unreadable"
+    if stat.S_ISLNK(info.st_mode) or (os.name == "nt" and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        return "linked"
+    if stat.S_ISDIR(info.st_mode):
+        return "dir"
+    return "file" if stat.S_ISREG(info.st_mode) else "unsupported"
+
+
+def _plain_file(root: Path, relative: str, *, max_bytes: int = 1024 * 1024) -> str:
+    current = root
+    parts = Path(relative).parts
+    for part in parts[:-1]:
+        current = current / part
+        kind = _plain_kind(current)
+        if kind != "dir":
+            return "not_directory" if kind == "file" else kind
+    current = current / parts[-1]
+    kind = _plain_kind(current)
+    if kind != "file":
+        return kind
+    try:
+        return "file" if current.stat(follow_symlinks=False).st_size <= max_bytes else "oversized"
+    except OSError:
+        return "unreadable"
+
+
+def _preview_root(path: Path) -> Path:
+    raw = str(path)
+    if (not path.is_absolute() or raw.startswith(("\\\\", "//")) or
+            ".." in path.parts or (os.name == "nt" and any(
+                part.endswith((".", " ")) for part in path.parts[1:]))):
+        raise ValueError("choose an absolute local directory without parent traversal")
+    root = Path(os.path.abspath(path))
+    if any(_plain_kind(part) != "dir" for part in (*reversed(root.parents), root)):
+        raise ValueError("source and destination must be existing, plain directories")
+    return root
+
+
+def _preview_bytes(root: Path, relative: str, limit: int) -> bytearray:
+    """Use the file browser's root-relative no-follow opener, then bound one read."""
+    from agents.core.file_browser import FileBrowserError, Root, _open_file
+
+    try:
+        fd, opened = _open_file(Root("preview", root, "preview"), Path(relative).parts)
+    except FileBrowserError as exc:
+        raise ValueError("unreadable") from exc
+    try:
+        if opened.st_size > limit:
+            raise ValueError("oversized")
+        data = bytearray()
+        while len(data) <= limit:
+            block = os.read(fd, min(65536, limit + 1 - len(data)))
+            if not block:
+                break
+            data.extend(block)
+        after = os.fstat(fd)
+        if (len(data) != opened.st_size or len(data) > limit or
+                after.st_size != opened.st_size or abs(after.st_mtime - opened.st_mtime) > 0.000001):
+            raise ValueError("changed_or_oversized")
+        return data
+    finally:
+        os.close(fd)
+
+
+def preview_hermes(source: Path, destination: Path) -> dict:
+    """Inventory metadata only; use offline copies if another process may mutate them."""
+    source, destination = _preview_root(source), _preview_root(destination)
+    categories = {name: {"found": 0, "previewable": 0, "skipped": 0,
+                         "unsupported": 0, "conflicts": 0, "truncated": False, "reasons": {}}
+                  for name in ("persona", "memory", "skills", "conversations", "mcp", "schedules")}
+
+    def record(name: str, result: str, *, conflict: bool = False) -> None:
+        row = categories[name]
+        if result == "missing":
+            return
+        row["found"] += 1
+        row["previewable" if result == "ok" else
+            "skipped" if result in ("linked", "unreadable", "oversized") else "unsupported"] += 1
+        row["conflicts"] += int(result == "ok" and conflict)
+        if result != "ok":
+            row["reasons"][result] = row["reasons"].get(result, 0) + 1
+
+    for name, files in (("persona", ("SOUL.md", "memories/USER.md")),
+                        ("memory", ("memories/MEMORY.md",))):
+        for relative in files:
+            kind = _plain_file(source, relative)
+            record(name, "ok" if kind == "file" else kind)
+
+    skills_root = source / "skills"
+    destination_skills_kind = _plain_kind(destination / "skills")
+    if _plain_kind(skills_root) == "dir":
+        stack = [(skills_root, 0)]
+        scanned = 0
+        seen_names: set[str] = set()
+        while stack and categories["skills"]["found"] < 500 and scanned < 2000:
+            directory, depth = stack.pop()
+            try:
+                children = os.scandir(directory)
+            except OSError:
+                record("skills", "unreadable")
+                continue
+            with children:
+                for child in children:
+                    scanned += 1
+                    if scanned > 2000 or categories["skills"]["found"] >= 500:
+                        categories["skills"]["truncated"] = True
+                        break
+                    kind = _plain_kind(Path(child.path))
+                    if kind == "linked":
+                        record("skills", "linked")
+                    elif kind == "dir":
+                        manifest = _plain_file(Path(child.path), "SKILL.md", max_bytes=256 * 1024)
+                        if manifest != "missing":
+                            key = child.name.casefold()
+                            conflict = key in seen_names or destination_skills_kind not in ("missing", "dir")
+                            if destination_skills_kind == "dir":
+                                conflict |= _plain_kind(destination / "skills" / child.name) != "missing"
+                            seen_names.add(key)
+                            record("skills", "ok" if manifest == "file" else manifest, conflict=conflict)
+                        elif depth < 2:
+                            stack.append((Path(child.path), depth + 1))
+                        else:
+                            categories["skills"]["truncated"] = True
+        if stack:
+            categories["skills"]["truncated"] = True
+    elif _plain_kind(skills_root) != "missing":
+        record("skills", _plain_kind(skills_root))
+
+    db_kind = _plain_file(source, "state.db", max_bytes=128 * 1024 * 1024)
+    if db_kind == "file" and any(_plain_kind(source / f"state.db{suffix}") != "missing"
+                                 for suffix in ("-wal", "-journal")):
+        record("conversations", "journal_present")
+    elif db_kind == "file":
+        try:
+            raw = _preview_bytes(source, "state.db", 128 * 1024 * 1024)
+            # A complete backup can retain WAL mode without a journal. Only change
+            # the in-memory header as documented at sqlite.org/c3ref/deserialize.html.
+            if raw.startswith(b"SQLite format 3\0") and raw[18:20] == b"\x02\x02":
+                raw[18:20] = b"\x01\x01"
+            with contextlib.closing(sqlite3.connect(":memory:")) as db:
+                db.deserialize(raw)
+                db.execute("PRAGMA query_only=ON")
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.set_progress_handler(lambda: 1, 100000)
+                schema = db.execute("SELECT type, sql FROM sqlite_master WHERE name='sessions'").fetchone()
+                if schema is None or schema[0] != "table" or not schema[1].upper().startswith("CREATE TABLE"):
+                    raise sqlite3.DatabaseError("sessions table unavailable")
+                count = db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            categories["conversations"]["found"] = count
+            categories["conversations"]["previewable"] = count
+        except (sqlite3.Error, OSError, ValueError):
+            record("conversations", "unsupported")
+    else:
+        record("conversations", db_kind)
+
+    config_kind = _plain_file(source, "config.yaml")
+    if config_kind == "file":
+        try:
+            import yaml
+            config = yaml.safe_load(_preview_bytes(source, "config.yaml", 1024 * 1024).decode("utf-8"))
+            if config is not None and not isinstance(config, dict):
+                record("mcp", "unsupported")
+            servers = config.get("mcp_servers") if isinstance(config, dict) else None
+            if isinstance(servers, dict):
+                for index, value in enumerate(servers.values()):
+                    if index >= 5000:
+                        categories["mcp"]["truncated"] = True
+                        break
+                    record("mcp", "ok" if isinstance(value, dict) else "unsupported")
+            elif servers is not None:
+                record("mcp", "unsupported")
+        except (OSError, ValueError, UnicodeError, RecursionError, yaml.YAMLError):
+            record("mcp", "unsupported")
+    else:
+        record("mcp", config_kind)
+
+    jobs_kind = _plain_file(source, "cron/jobs.json")
+    if jobs_kind == "file":
+        try:
+            jobs = json.loads(_preview_bytes(source, "cron/jobs.json", 1024 * 1024).decode("utf-8"))
+            jobs = jobs.get("jobs") if isinstance(jobs, dict) else jobs
+            if isinstance(jobs, list):
+                for index, job in enumerate(jobs):
+                    if index >= 5000:
+                        categories["schedules"]["truncated"] = True
+                        break
+                    record("schedules", "ok" if isinstance(job, dict) else "unsupported")
+            else:
+                record("schedules", "unsupported")
+        except (OSError, ValueError, UnicodeError, RecursionError):
+            record("schedules", "unsupported")
+    else:
+        record("schedules", jobs_kind)
+    # A refused database is one unreadable input. Its session count is unknown.
+    conversations = categories["conversations"]
+    sessions = None if conversations["reasons"] else conversations["previewable"]
+    return {"mode": "read_only_preview", "source": "hermes", "categories": categories,
+            "session_count": sessions,
+            "limits": {"skills": 500, "skill_entries": 2000, "skill_depth": 3,
+                       "mcp": 5000, "schedules": 5000, "database_bytes": 128 * 1024 * 1024,
+                       "text_bytes": 1024 * 1024, "skill_file_bytes": 256 * 1024},
+            "conflict_check": "duplicate source skill names and existing destination skill directories only",
+            "transferred": 0, "credentials_transferred": 0, "grants_transferred": 0,
+            "active_jobs_transferred": 0}
+
+
+def format_hermes_preview(report: dict) -> str:
+    lines = ["Hermes inventory (read only). Nothing was transferred or activated."]
+    for name, row in report["categories"].items():
+        counts = " ".join(f"{key}={value}" for key, value in row.items() if key != "reasons")
+        lines.append(f"  {name:14s} {counts}")
+        if row["reasons"]:
+            lines.append("    " + ", ".join(f"{key}={count}" for key, count in sorted(row["reasons"].items())))
+    lines.append("Conflicts cover " + report["conflict_check"] + ".")
+    lines.append("Use a consistent offline copy. A count does not guarantee that an item can be imported.")
+    if report["session_count"] is None:
+        lines.append("The session count is unknown. The conversation row counts the unavailable database.")
+    if not any(row["found"] for row in report["categories"].values()):
+        lines.append("No recognized items found. Check that the source is the intended Hermes profile.")
+    if "journal_present" in report["categories"]["conversations"]["reasons"]:
+        lines.append("Use a complete database backup to count conversations. Keep the original journal intact.")
+    return "\n".join(lines)
 
 
 def _approval_revoker() -> Callable[[Path], bool]:
@@ -1319,6 +1557,25 @@ async def _main_async(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.preview_hermes:
+        if (not args.source_root or not args.destination_root or args.apply or args.cleanup or
+                args.confirm or args.update or args.overwrite_tokens or args.home or args.skills_dir or
+                args.only != ",".join(SECTIONS) or args.source != "hermes"):
+            print("Preview needs --from hermes, --source-root and --destination-root without write options.", file=sys.stderr)
+            return 2
+        try:
+            report = preview_hermes(Path(args.source_root), Path(args.destination_root))
+        except ValueError as exc:
+            print(f"preview refused: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(report, indent=2, sort_keys=True))
+        else:
+            print(format_hermes_preview(report))
+        return 0
+    if args.source_root or args.destination_root:
+        print("--source-root and --destination-root require --preview-hermes", file=sys.stderr)
+        return 2
     return asyncio.run(_main_async(args))
 
 

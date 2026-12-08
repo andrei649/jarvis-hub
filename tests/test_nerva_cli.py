@@ -105,7 +105,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     # H052 + H591: terminal colour skins & CLI chrome theming.
     assert tree["skin"] == ["list", "render", "reset", "set", "show", "use", "validate"]
     # H012: multi-source migration & post-migration cleanup CLI.
-    assert tree["import"] == ["apply", "cleanup", "plan", "sources"]
+    assert tree["import"] == ["apply", "cleanup", "plan", "preview-hermes", "sources"]
     # H032: Mixture-of-Agents committee presets and parallel quorum synthesis.
     assert tree["moa"] == ["activate", "delete", "list", "run", "set"]
     # H089: the hub as a per-user service (systemd user unit / launchd agent).

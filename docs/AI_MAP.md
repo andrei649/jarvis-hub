@@ -32,10 +32,10 @@
 | autonomy | 79 | 37,957 | 0 | queue.py(28), __init__.py(21), policy.py(18) |
 | llm | 103 | 32,690 | 0 | __init__.py(47), data_handling.py(36), __init__.py(35) |
 | kanban | 49 | 22,578 | 46 | kanban_db.py(28), __init__.py(28), context.py(27) |
-| scripts | 55 | 21,416 | 0 | doctor.py(2), query_output.py(2), nerva_import.py(1) |
+| scripts | 55 | 21,673 | 0 | doctor.py(2), query_output.py(2), nerva_import.py(1) |
 | skills | 29 | 18,627 | 0 | __init__.py(30), loader.py(19), switches.py(13) |
 | orchestration | 18 | 18,481 | 0 | env_config.py(187), app_state.py(98), orchestrator.py(29) |
-| cli | 26 | 15,806 | 0 | nerva.py(9), client.py(7), chat_prompts.py(3) |
+| cli | 26 | 15,824 | 0 | nerva.py(9), client.py(7), chat_prompts.py(3) |
 | channels | 48 | 14,638 | 0 | outbound_safety.py(19), outbound.py(9), __init__.py(9) |
 | observability | 29 | 13,554 | 0 | capability_registry.py(8), egress_monitor.py(6), tool_events.py(6) |
 | workspace | 24 | 13,174 | 0 | __init__.py(28), errors.py(18), db.py(17) |
