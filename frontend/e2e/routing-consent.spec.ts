@@ -167,6 +167,8 @@ test('a second window recovers a deleted chat and sends the restored text exactl
   await other.addInitScript(id => sessionStorage.setItem('nerva.chat.session_id', id!), old);
   await other.goto('/v2/chat');
   await expect(other.getByText('Disposable original conversation', { exact: true })).toBeVisible();
+  const prompt = 'Recover this synthetic question exactly once';
+  await field(other).fill(prompt);
   const current = (await ask(page, '/new')).end.session_id;
   expect(current).toBeTruthy();
   expect(current).not.toBe(old);
@@ -174,13 +176,16 @@ test('a second window recovers a deleted chat and sends the restored text exactl
   expect(removed.status(), await removed.text()).toBe(200);
 
   const initial = await routing(page);
-  const prompt = 'Recover this synthetic question exactly once';
+  await expect(other.getByText(/This chat is no longer available/)).toBeVisible();
+  await expect(field(other)).toHaveValue(prompt);
+  expect(await other.evaluate(() => sessionStorage.getItem('nerva.chat.session_id'))).toBe(old);
   const attempts: string[] = [];
   other.on('request', request => {
     if (new URL(request.url()).pathname === '/chat/stream') attempts.push(request.postDataJSON().session_id);
   });
-  await field(other).fill(prompt);
+  // Even if the user sends to the retired selection, the normal refusal is recoverable.
   await send(other).click();
+  await expect(other.getByText(/The message was refused/)).toBeVisible();
   await other.getByRole('button', {name:'Open current chat'}).click();
   await expect(other.getByText(/Current chat opened/)).toBeVisible();
   await other.getByRole('button', {name:'Restore message 1'}).click();

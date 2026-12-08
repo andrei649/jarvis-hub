@@ -92,6 +92,7 @@ export interface ConversationProps {
 export interface InputBarProps {
   readonly missingChat?: {
     readonly drafts: readonly string[];
+    readonly early: boolean;
     readonly open?: () => void;
     readonly failed: boolean;
     readonly dismiss: () => void;
