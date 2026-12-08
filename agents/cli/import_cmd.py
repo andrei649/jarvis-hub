@@ -57,6 +57,15 @@ def register_parser(verbs):
     preview.add_argument("--destination-root", required=True, type=Path, help="absolute Nerva data directory")
     preview.add_argument("--json", action="store_true")
 
+    transfer = ops.add_parser("transfer-hermes", help="review, import, recover receipts or undo selected text conversations from an offline Hermes copy")
+    transfer.add_argument("action", choices=("review", "apply", "receipts", "undo"))
+    transfer.add_argument("--source-root", type=Path, help="absolute offline Hermes profile directory")
+    transfer.add_argument("--destination-root", required=True, type=Path, help="absolute selected Nerva profile data directory")
+    transfer.add_argument("--session", action="append", default=[], help="Hermes ID to review/apply, or imported Nerva ID to undo")
+    transfer.add_argument("--page", type=int, default=1, help="recent-first review or receipt page (50 chats per page; default 1)")
+    transfer.add_argument("--confirm", help="review SHA-256 for apply; imported content SHA-256 for undo")
+    transfer.add_argument("--json", action="store_true")
+
     plan_p = ops.add_parser("plan", help="dry-run migration plan (writes nothing)")
     plan_p.add_argument("--from", dest="source", default="all", choices=(*MIGRATION_SOURCES, "all"))
     plan_p.add_argument("--home", default=None, help="home directory holding the installs (default ~)")
@@ -156,6 +165,66 @@ async def _run_migration(ns: argparse.Namespace, ctx, *, apply: bool) -> int:
 
 def run(ns: argparse.Namespace, ctx) -> int:
     op = ns.operation
+
+    if op == "transfer-hermes":
+        from agents.core.paths import data_root
+        from scripts import hermes_transfer
+
+        try:
+            from scripts.nerva_import import _preview_root
+
+            destination = _preview_root(ns.destination_root)
+            if destination != data_root(ctx.environ).absolute():
+                raise ValueError("destination must be the selected Nerva profile data root")
+            if ns.action == "review":
+                if ns.source_root is None or ns.confirm:
+                    raise ValueError("review needs --source-root and --destination-root without --confirm")
+                report = hermes_transfer.review(ns.source_root, destination, page=ns.page,
+                                                external_ids=ns.session)
+            elif ns.action == "receipts":
+                if ns.source_root is not None or ns.session or ns.confirm:
+                    raise ValueError("receipts needs only the destination and an optional page")
+                report = hermes_transfer.receipts(destination, page=ns.page)
+            elif ns.action == "apply":
+                if ns.source_root is None or not ns.session or not ns.confirm:
+                    raise ValueError("apply needs --source-root, --session and the review --confirm value")
+                report = hermes_transfer.apply(ns.source_root, destination, ns.session, ns.confirm,
+                                               page=ns.page)
+            else:
+                if ns.source_root is not None or len(ns.session) != 1 or not ns.confirm or ns.page != 1:
+                    raise ValueError("undo needs one imported --session and its content SHA-256 as --confirm")
+                report = hermes_transfer.undo(destination, ns.session[0], ns.confirm)
+        except (ValueError, OSError) as exc:
+            ctx.err.write(f"Hermes transfer refused: {exc}\n")
+            return 2
+        if ns.json:
+            ctx.dump(report)
+        elif ns.action == "review":
+            ctx.say(f"Showing {report['shown']} of {report['total_sessions']} conversations"
+                    + (f" (page {report['page']} of {report['total_pages']})" if report['page'] else " (selected IDs)"))
+            ctx.say("  " + "  ".join(f"{name}={count}" for name, count in report["counts"].items()))
+            ctx.say(f"Review SHA-256: {report['review_sha256']}")
+            for item in report["sessions"]:
+                ctx.say(f"{item.get('id', '?')}  {item['status']}  "
+                        f"text={item.get('text_turns', 0)}  omitted={item.get('omitted_rows', 0)}"
+                        f"  stripped_tool_rows={item.get('rows_with_tool_metadata_removed', 0)}"
+                        + (f"  title={item['title']}" if item.get('title') else "")
+                        + (f"  reason={item['reason']}" if item.get('reason') else ""))
+            if report["truncated"]:
+                ctx.say("Use --page N for older conversations, or --session ID to review exact choices.")
+        elif ns.action == "receipts":
+            ctx.say(f"Hermes receipts, page {report['page']}. Undo checks for edits separately.")
+            for item in report["sessions"]:
+                ctx.say(f"{item['external_id']}  {item['session_id']}  {item['content_sha256']}")
+            if report["truncated"]:
+                ctx.say("Use --page N for older receipts.")
+        elif ns.action == "apply":
+            for item in report["sessions"]:
+                ctx.say(f"Imported {item['external_id']} as {item['session_id']} "
+                        f"(content SHA-256 {item['content_sha256']})")
+        else:
+            ctx.say("Removed untouched import." if report["undone"] else "Import already absent.")
+        return 0
 
     if op == "preview-hermes":
         ni = _load_import_module()

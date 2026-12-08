@@ -6,7 +6,9 @@ December 8, 2026 · Starting point `a7717417c` · [Roadmap](WORKSHOP_ROADMAP.md)
 
 Try one local text conversation with disposable files. Check the version in the desktop footer, confirm the intended profile and model, and save the result. Keep the existing assistant available for recovery, unattended work and private material until those workflows pass their trials.
 
-The first three deliveries cover part of this path. [Runtime details](design/HUD_V2_REMAINING.md) identify stale tabs and servers. [The offline preview](hermes-preview.md) inventories six categories without transferring them. Stop targets a single pending or running text turn. Losing the connection and resuming safely still need work.
+[Runtime details](design/HUD_V2_REMAINING.md) identify stale tabs and servers. Stop targets a single pending or running text turn. Recovery after a lost connection still needs work.
+
+For a migration rehearsal, [inventory a copy and select two short text chats](hermes-preview.md). Use a separate offline destination. Review omissions, apply, list receipts and repeat. Both destination IDs should stay the same. Undo both before resuming or editing either chat. Verify that neither receipt remains and the source hash is unchanged. Record unsupported data separately. Keep real schedules disabled in the destination.
 
 ## How to use this order
 

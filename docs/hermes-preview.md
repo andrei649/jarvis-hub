@@ -27,3 +27,26 @@ Add `--json` for machine-readable counts. Keep private paths and reports local. 
 Use a complete database backup if a journal is present. Never remove the original journal to get a count. Linked roots are refused and linked inputs are skipped. The scan limits are 128 MiB for the database, 1 MiB for text, 256 KiB for a skill manifest, three skill directory levels, 2,000 scanned skill entries, 500 skill candidates and 5,000 definitions each for MCP and schedules.
 
 Keep the original installation intact. Before switching, follow the [daily trial and rollback checks](WORKSHOP_ROADMAP.md).
+
+## Transfer selected conversations
+
+Use the same complete, offline `state.db` copy. Select the destination Nerva profile with `JARVIS_HOME` and, for a named profile, `-p NAME`. `--destination-root` must equal that selected profile's actual data root (`<JARVIS_HOME>-profiles/NAME` for a named profile). Stop its hub and coordinator first. The commands below use the default profile as an example; replace the quoted paths and IDs with your own local values.
+
+```text
+python -m agents.cli.nerva import transfer-hermes review --source-root "HERMES_COPY" --destination-root "NERVA_DATA"
+python -m agents.cli.nerva import transfer-hermes review --source-root "HERMES_COPY" --destination-root "NERVA_DATA" --page 2
+python -m agents.cli.nerva import transfer-hermes review --source-root "HERMES_COPY" --destination-root "NERVA_DATA" --session "CHOSEN_HERMES_ID"
+python -m agents.cli.nerva import transfer-hermes apply --source-root "HERMES_COPY" --destination-root "NERVA_DATA" --session "REVIEWED_HERMES_ID" --confirm "REVIEW_SHA256"
+python -m agents.cli.nerva import transfer-hermes receipts --destination-root "NERVA_DATA"
+python -m agents.cli.nerva import transfer-hermes undo --destination-root "NERVA_DATA" --session "IMPORTED_NERVA_ID" --confirm "CONTENT_SHA256"
+```
+
+Review shows the 50 newest conversations on page 1, with total and page counts. Use `--page N` to inspect older chats, or repeat `--session ID` to review up to 50 exact choices. The report includes text turn counts, omitted row counts, counts of retained rows stripped of tool metadata, redaction counts and any existing import conflict. Add `--json` for machine-readable details. Apply accepts one or more repeated `--session` choices, requires the matching review SHA-256, and prints each imported Nerva ID and content SHA-256 for undo. A page review authorizes only IDs shown on that page; use the same `--page N` when applying from a later page. An exact-ID review authorizes exactly those IDs. The review hash binds the offline database bytes, destination path and reviewed selection: if any changes, review again. A repeated apply reuses an identical import; a changed conversation with the same Hermes ID is reported as a conflict. If a batch stops partway through, rerun it with the same choices and review hash. Completed chats are reused.
+
+If you lose the terminal output or a batch stops, use `receipts` to recover each committed Hermes ID, Nerva ID and content hash from the selected destination. It works without the source copy. Use `--page N` for older entries. Compare these IDs with the original plan before resuming or undoing. A receipt records an import. Undo checks the current state separately. The JSON apply result includes the hash of the source snapshot that was read. Keep the offline copy unchanged during migration.
+
+A Windows trial used synthetic rows in the upstream release and development database layouts from the [December audit](research/2026-12-08-hermes-audit.md). The importer process exited immediately after committing the first of two chats. A fresh process recovered its receipt with the source directory unavailable. After the copy returned, retry preserved the first ID and completed the second import. Both undos succeeded and the source database hash stayed unchanged. This covers process interruption. Power loss and live installations still need separate checks.
+
+The transfer brings only plain user and assistant text, at most 100 text turns per selected conversation. Tool calls, tool results, system prompts, reasoning, structured or media content, model settings, credentials, approvals, skills, grants and jobs are not transferred. The importer requires the visibility fields present in Hermes v0.23.6. Hidden sessions stay out of listings and transfers. It skips marked display events, model-only rows, recognized summary carriers and malformed display metadata. Counts cover active rows only. Review each selected chat before relying on its history. Nerva marks imported turns as foreign history and keeps them inert. The built-in secret scanner redacts recognized credentials in text; arbitrary secrets written in ordinary prose may remain, so review the selected source conversations and restrict access to the destination profile.
+
+Undo removes only the imported Nerva chat while it remains untouched. It refuses a renamed, archived, pinned, resumed, or otherwise edited chat, and leaves the Hermes copy intact. Undo uses local session deletion, including SQLite page clearing and a request to truncate the write-ahead log. Copies, backups and storage remnants can survive. Neither command starts a hub or contacts a network service. Keep the offline copy until you have opened and checked the transferred chats in Nerva.

@@ -351,7 +351,7 @@ def test_transfer_upgrade_rolls_back_unknown_extension(store):
     conn = store._conn
     with conn:
         conn.execute("DROP TABLE session_imports")
-        conn.execute(foreign_history._IMPORT_TABLE.replace(",'nerva'", ""))
+        conn.execute(foreign_history._IMPORT_TABLE.replace(",'hermes','nerva'", ""))
         conn.execute("ALTER TABLE session_imports ADD COLUMN extension TEXT")
     item = import_turns(store, source="claude", external_id="original", turns=turns(),
                         request_id=str(uuid.uuid4()))
