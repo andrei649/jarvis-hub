@@ -1,5 +1,13 @@
 # HUD v2 — Remaining work (next PR)
 
+December 8 · SW-03 · If a text send fails because its conversation disappeared, choose **Open current chat** to read the current history. Review the recipient, then use **Restore message** in an empty composer. Send it yourself when ready. Save a newer draft before clearing the field. The recovery copy covers plain typed text in this tab only. Copy anything you need before reloading, changing accounts, choosing another conversation from history or discarding the copies. Review attachments separately.
+
+An interrupted stream can leave partial text on screen. Check history, approvals and activity before retrying an action. Opening another chat never replays a request. Startup and desktop recovery also identify a change of conversation. Durable recovery after restart remains open. This change covers the desktop browser. Mobile stays frozen.
+
+The authenticated two-window case in `frontend/e2e/routing-consent.spec.ts` creates a disposable chat, opens it in both windows and deletes it from one. The second window receives the real refusal, opens the current conversation and restores the question. Only an explicit send reaches the loopback streaming model. The new history contains the question once. This exercises recovery on send. A proactive notification before the next request, other clients and device trials remain open.
+
+December 8 · Multi-window chat safety. If another window switches the shared session during a history read, `GET /memory` can return `409 session_changed`. Refresh the selection before reading again. A session clear refuses an absent selection or a switch during authorization. If a switch happens after clearing starts, a successful response with `selection_changed` true and `new_session` null means the original was cleared. Keep the newer selection and never repeat that clear automatically. These protections apply to the existing HTTP endpoints. Mobile remains frozen.
+
 December 8 · SW-03 · In desktop Chat, use **Stop this reply** beside the text response you want to interrupt. It works while the request waits for the conversation and while it runs. The other replies keep their own controls. The server checks the caller and the exact turn ID. A duplicate active ID for the same caller cannot start another turn.
 
 If a reply finishes during Stop, read its result and any pending approvals. If the server cannot confirm the stop, check activity before retrying. An action already underway can still finish. A reviewed attachment or cloud draft stays staged on refusal, interruption or unknown completion. Check the last result before sending it again. The controls apply to a live tab. Recovery after a restart remains open. Mobile stays frozen.

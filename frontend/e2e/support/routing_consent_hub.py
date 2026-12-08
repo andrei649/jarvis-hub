@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests" / "support"))
 
-from fake_openai_server import FakeOpenAIServer  # noqa: E402
+from fake_openai_server import FakeOpenAIServer, split_messages  # noqa: E402
 from workspace_hub import scrubbed  # noqa: E402
 
 LOCAL_MODEL = "nerva-routing-local"
@@ -210,8 +210,14 @@ def main() -> None:
                 with local._lock:
                     requests = list(local.requests)
                 completions = [r for r in requests if r["path"] == "/v1/chat/completions"]
+                # Background requests can also reach the model. Count the restored question separately.
+                recovered = sum(
+                    "Recover this synthetic question exactly once" in split_messages(r["body"].get("messages"))[1]
+                    for r in completions if r["body"].get("stream") is True
+                )
                 return {
-                    "local": {"count": len(completions), "model": LOCAL_MODEL if completions else ""},
+                    "local": {"count": len(completions), "model": LOCAL_MODEL if completions else "",
+                              "recovered": recovered},
                     "cloud": cloud.snapshot(request.query_params.get("expected_reply", "")),
                 }
 

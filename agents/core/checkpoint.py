@@ -1044,32 +1044,36 @@ class CheckpointManager:
         session row goes first, and only while it is still expired (``_DELETE_EXPIRED_SQL``), in
         the same transaction as the rest. A pin, an unarchive or a resume that landed since
         any earlier check matches nothing: everything is rolled back and None returned."""
+        with self._lock:
+            return self._delete_session_rows_locked(session_id, expired=expired)
+
+    def _delete_session_rows_locked(self, session_id: str, *, expired: tuple[str, str] | None = None) -> dict | None:
+        """Caller holds the checkpoint lock. Commit the deletion and clean the local database files."""
         counts = {table: 0 for table, _name, _key, _many in self._SESSION_TABLES}
         if not self._conn:
             return counts if expired is None else None
-        with self._lock:
-            secure = self._conn.execute("PRAGMA secure_delete").fetchone()[0]
-            self._conn.execute("PRAGMA secure_delete = ON")
+        secure = self._conn.execute("PRAGMA secure_delete").fetchone()[0]
+        self._conn.execute("PRAGMA secure_delete = ON")
+        try:
+            tables = self._SESSION_TABLES
+            if expired is not None:
+                before, archived_before = expired
+                counts["sessions"] = self._conn.execute(
+                    self._DELETE_EXPIRED_SQL, (session_id, archived_before, before, before, before)).rowcount
+                if counts["sessions"] != 1:
+                    self._conn.rollback()
+                    return None
+                tables = tuple(t for t in tables if t[0] != "sessions")
+            for table, _name, key, _many in tables:
+                counts[table] = self._conn.execute(f"DELETE FROM {table} WHERE {key}=?", (session_id,)).rowcount  # nosec B608 - fixed table names
+            self._conn.commit()
             try:
-                tables = self._SESSION_TABLES
-                if expired is not None:
-                    before, archived_before = expired
-                    counts["sessions"] = self._conn.execute(
-                        self._DELETE_EXPIRED_SQL, (session_id, archived_before, before, before, before)).rowcount
-                    if counts["sessions"] != 1:
-                        self._conn.rollback()
-                        return None
-                    tables = tuple(t for t in tables if t[0] != "sessions")
-                for table, _name, key, _many in tables:
-                    counts[table] = self._conn.execute(f"DELETE FROM {table} WHERE {key}=?", (session_id,)).rowcount  # nosec B608 - fixed table names
-                self._conn.commit()
-                try:
-                    self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                except sqlite3.Error:
-                    logger.warning("session rows deleted, but the write-ahead log could not be emptied", exc_info=True)
-            finally:
-                if not secure:
-                    self._conn.execute("PRAGMA secure_delete = OFF")
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                logger.warning("session rows deleted, but the write-ahead log could not be emptied", exc_info=True)
+        finally:
+            if not secure:
+                self._conn.execute("PRAGMA secure_delete = OFF")
         return counts
 
     def session_started_at(self, session_id: str) -> str | None:

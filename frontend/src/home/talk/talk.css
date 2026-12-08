@@ -638,6 +638,7 @@
 .n-composer-wrap--chat .n-composer__staged,
 .n-composer-wrap--floating .n-composer__staged { margin: 0 0 var(--n-s-2); }
 .n-composer__staged p { margin: 0 0 var(--n-s-1); }
+.n-composer__staged[data-staged="missing-chat"] { max-height: 32vh; overflow: auto; }
 .n-composer__staged pre {
   max-height: 170px;
   margin: var(--n-s-1) 0 0;
