@@ -647,6 +647,7 @@ function App({ floating = false }: {
     setSwitchDropped(null);
     const id=++nextTextTurn.current, epoch=turnEpoch.current;
     const requestedSession=sessionId.current, requestedGeneration=sessionGeneration.current, principal=recipientPrincipal();
+    const submission=source==='typed' ? lastTypedSubmit.current : null;
     const samePrincipal=()=>recipientPrincipal()===principal;
     latestTextTurn.current=id;
     setCurrentOutcome(null);
@@ -823,6 +824,9 @@ function App({ floating = false }: {
       if(!closed && epoch===turnEpoch.current && id===latestTextTurn.current)setCurrentOutcome(null);
       if (requestedSession && err?.status===404 && err?.body?.error==='session_not_found' &&
           sessionId.current===requestedSession && sessionGeneration.current===requestedGeneration && samePrincipal()) {
+        // A refused send cannot be duplicated. Allow immediate explicit recovery without
+        // clearing the double-click guard for a newer submission.
+        if (submission===lastTypedSubmit.current) lastTypedSubmit.current={text:'',at:0};
         const draft=source==='typed' && !onAdmitted && !history && !board && !excerpts?.length ? [text] : [];
         setMissingChat(previous=>({session:requestedSession,samePrincipal,
           drafts:[...(previous?.session===requestedSession && previous.samePrincipal() ? previous.drafts : []),...draft]}));

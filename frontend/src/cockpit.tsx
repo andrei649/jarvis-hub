@@ -837,7 +837,9 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
             if(val || !missingChat.canRestore())return;
             draftEdit.current++; setVal(text); composerInput.current?.focus();
           }}>{lang==='ro' ? 'Recuperează mesajul' : 'Restore message'} {index+1}</button></div>)}
-        {!!val && missingChat.drafts.length>0 && <span>{lang==='ro' ? 'Păstrează ciorna și golește câmpul înainte de recuperare.' : 'Save your draft and empty the field before restoring a message.'}</span>}
+        {!!val && missingChat.drafts.length>0 && <span>{missingChat.drafts.includes(val)
+          ? lang==='ro' ? 'Mesajul este în câmpul de scriere. Verifică-l înainte de trimitere.' : 'The message is in the composer. Review it before sending.'
+          : lang==='ro' ? 'Păstrează ciorna și golește câmpul înainte de recuperare.' : 'Save your draft and empty the field before restoring a message.'}</span>}
         <button type="button" className="tool-btn" onClick={missingChat.dismiss}>{missingChat.drafts.length
           ? lang==='ro' ? 'Șterge copiile de recuperare' : 'Discard recovery copies'
           : lang==='ro' ? 'Închide' : 'Dismiss'}</button>

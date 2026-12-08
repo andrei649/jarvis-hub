@@ -23,7 +23,7 @@ beforeEach(() => {
   history.replaceState(null, '', '/v2/chat');
   requests = [];
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 async function mount() {
   render(<App />);
@@ -31,11 +31,13 @@ async function mount() {
 }
 
 it('offers explicit recovery after a refused send, keeps newer typing and never replays the message', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now());
   sessionStorage.setItem('nerva.chat.session_id', 'old');
   let refuse!: (r: Response) => void;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: { body?: string }) => {
     requests.push({ path, body: init?.body ? JSON.parse(init.body) : undefined });
     if (path === '/sessions/resume') return json(200, { session: 'old', turns: [{role:'assistant', content:'Earlier answer'}] });
+    if (path === '/chat/stream' && refuse) return new Response(event({type:'end', text:'Accepted once', session_id:'current'}));
     if (path === '/chat/stream') return new Promise<Response>(resolve => { refuse = resolve; });
     if (path === '/memory') return json(200, {session:'current', turns:[{role:'assistant', content:'Current answer'}]});
     return json(200, {});
@@ -61,6 +63,9 @@ it('offers explicit recovery after a refused send, keeps newer typing and never 
   fireEvent.click(restore);
   expect(field.value).toBe('My original question');
   expect(requests.filter(r => r.path === '/chat/stream')).toHaveLength(1);
+  fireEvent.click(composerSend());
+  await screen.findByText('Accepted once');
+  expect(requests.filter(r => r.path === '/chat/stream').map(r => r.body?.session_id)).toEqual(['old','current']);
 });
 
 it('discards a delayed recovery read after another window selects a conversation', async () => {
