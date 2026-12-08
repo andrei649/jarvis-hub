@@ -165,7 +165,9 @@ class _Turn:
         if self.task is None:
             self.task = self.loop.create_task(self.produce(), name="chat-reconnect")
         while reader == self.reader and not self.revoked:
-            if _identity(request) != self.identity:
+            # A socket write can suspend between any two frames. The session
+            # may have been replaced under the same ID since admission.
+            if _identity(request) != self.identity or not self.still_bound():
                 self.close()
                 return
             if cursor < self.last:

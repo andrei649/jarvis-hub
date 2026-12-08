@@ -257,6 +257,30 @@ async def test_replaced_instance_cannot_replay_or_inherit_the_original_request(h
 
 
 @pytest.mark.asyncio
+async def test_replacement_during_replay_stops_before_next_frame(hub):
+    client, state = hub
+    state.finish.set()
+    original = await client.post("/chat/stream", headers=HEADERS, json={"message": "once"})
+    assert len(events(original.text)) > 1
+    req = request()
+    req.scope["headers"].append((b"last-event-id", b"0"))
+    response = await relay.reconnect(req)
+    seen = []
+
+    async def send(message):
+        if message.get("body"):
+            seen.extend(events(message["body"].decode()))
+            cp = web.orch.checkpoints
+            with cp._lock, cp._conn:
+                cp._conn.execute("UPDATE sessions SET instance_id = 'replacement' WHERE id = 'test_session'")
+
+    await response.stream_response(send)
+    assert seen == events(original.text)[:1]
+    assert (await resume(client)).status_code == 404
+    assert state.calls == 1
+
+
+@pytest.mark.asyncio
 async def test_lost_final_frame_recovers_without_repeating_a_committed_effect(hub, tmp_path):
     client, state = hub
     receipt = tmp_path / "effect"
