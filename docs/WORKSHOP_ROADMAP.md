@@ -1,5 +1,29 @@
 # Nerva product roadmap · December 2026
 
+## December 8 · Make Nerva the daily assistant
+
+Start with **SW-01** in the [active backlog](../BACKLOG.md#daily-use-after-hermes--2026-12-08). The [new audit](research/2026-12-08-hermes-audit.md) maps every original contract and the newer upstream work. The previous finish line covered nine selected outcomes. That decision and the December Workshop results remain valid within their original scope.
+
+**Proposed first use.** Start on Windows with a fresh local profile, one familiar model, one project and synthetic copies. Keep Hermes available. Use Nerva for a low-risk task as soon as the running build and the local route are clear. A browser tab can point at an older server. Check both versions before judging a feature. Adapt the five tasks to actual use and record any substitutions before the trial.
+
+| Order | What the person should be able to do | Evidence to advance |
+| --- | --- | --- |
+| SW-01 | Tell which app, profile, model and data are active | Identify an intentionally stale frontend. Record the baseline on the installed Hermes version. |
+| SW-02 and SW-03 in parallel | Preview what would transfer. Finish a conversation and editable artifact even after a failure | No source writes. Recover the exact draft, attachment, result and held queue. A clean start remains possible. |
+| SW-04 after SW-02 | Trust memory, Galaxy, a skill and an external tool | Inspect and remove a fact. Keep vault visualization separate from model context. Prove that denial survives restart. |
+| SW-05 after SW-03 and SW-04 | Trust a scheduled task and its deliveries | One execution, visible per-target outcomes, no automatic retry after an ambiguous effect. Keep real schedules untouched. |
+| SW-06 | Decide by daily results | Repeat the five chosen tasks over three days. Rehearse rollback and record any work that still needs Hermes. |
+
+**Suggested comparison tasks.** Resume a long chat after an outage, turn a file into a corrected Workshop export, retrieve and correct a remembered fact while keeping a vault note private, run a trusted procedure against a test tool, and recover a scheduled result after one destination fails. Substitute a real priority such as Telegram or coding when needed. Use synthetic equivalents until real access is explicitly authorized. Keep separate results for simulated and live runs. Record task, build, model, input class, result, minutes, retries, interventions and incident. Avoid copying personal prompts into this repository.
+
+**Switch rule.** Move a workflow only after it succeeds on all three days, requires no more manual recovery than the baseline, has acceptable time and cost for the user, and has a tested return path. Record any time or cost tradeoff explicitly. Any lost edit, incorrect profile, unauthorized disclosure, duplicate side effect or unexplained delivery blocks that workflow. Leave untested dependencies with Hermes. A skipped mandatory scenario keeps the switch open. Declare full replacement only after every daily dependency passes on the intended installation.
+
+**Rollback.** Keep the original installation and data intact. Export new Nerva work before reverting. Reconcile pending effects and confirm the outgoing scheduler has stopped before explicitly enabling the other one. Never run two copies of a live job. Real account use, history sharing and schedule changes each retain their own consent requirements.
+
+**After the trial.** Finish relevant P0 gaps first, then P1 workflows by frequency and P2 specialist features on demand. A family can contain work beyond the pilot. Track individual results by H or D identifier and consolidate overlapping checks. Preserve the mobile freeze and other exclusions. WP-03 still needs its live account and creative checks. WP-18 still needs external comparisons. Neither was closed by this audit.
+
+## December 2–7 Workshop baseline
+
 **Effective December 2, 2026 (updated December 7, 2026).** The next release should let a person make a real artifact, see what information the AI used, correct one part and safely reuse the result. Sixteen of the 18 December items have now passed their checks, including integrated hosted Windows and Linux CI (`WP-01`, closed on `main` at `ab59b204` in [run 47499117513](https://github.com/andrei649/jarvis-hub/actions/runs/47499117513) and re-verified across all six `ci.yml` jobs at `f1938db2` in [run 47565233525](https://github.com/andrei649/jarvis-hub/actions/runs/47565233525)). The two remaining open items are the owner’s live account and creative-app walkthroughs (`WP-03`) and the external hosted cross-product trials (`WP-18`, with all Nerva-side capability, OCR, Kanban, CLI, doctor, HTTP/HUD, Windows CI de-flaking, Workshop/Ledger/Workspace polish slices `#1512`–`#1530` / `F39`–`F50`, and the seven comparative parity packages `F51`–`F58` across ChatGPT, Claude, Antigravity, OpenCode/OpenClaw and Hermes `v0.23.6` shipped). The previous finish-line decision still governs its nine acceptance checks and the approved product exclusions.
 
 On December 6, `python scripts/backlog.py counts` found 298 completed checkboxes out of 320 across the repository. `python scripts/backlog.py open` lists the 22 remaining rows, including the two open WP items above, older delivery items and owner decisions. The generated README separately counts 314 rows in the horizon tables. Use the 18 WP items to track this release.
@@ -26,7 +50,9 @@ criteria below still apply. Browser trials used disposable profiles.
 | Workshop → Source passage | Compare a Galaxy passage and explicitly replace it. | Reattach legacy sources once. A private or changed note cannot silently replace a passage. |
 | Workshop → Review meeting notes | Paste or load text, review decisions and assignments, then save selected items. | Local rules recognize explicit English and Romanian phrases (including Markdown/timestamped speakers, two-word names, and diacritic-free or cedilla spellings). Add missed items manually. No recording or automatic dispatch. |
 
-## What can close the three open items
+<a id="what-can-close-the-three-open-items"></a>
+
+## Workshop checks and the two remaining items
 
 | Item | Next action | Evidence needed |
 |---|---|---|
