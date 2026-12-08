@@ -330,6 +330,17 @@ def build_parser() -> argparse.ArgumentParser:
     task_mode = task_models.add_mutually_exclusive_group()
     task_mode.add_argument("--json", action="store_true")
     task_mode.add_argument("--edit", action="store_true", help="choose a task and enter or clear its local model ID")
+    fallbacks = config_verbs.add_parser("fallbacks", help="ordered, opt-in local model fallbacks for this profile")
+    fallback_verbs = fallbacks.add_subparsers(dest="fallback_action", required=True, metavar="action")
+    fallback_list = fallback_verbs.add_parser("list", help="show fallback order and eligibility limits")
+    fallback_list.add_argument("--json", action="store_true")
+    fallback_add = fallback_verbs.add_parser("add", help="append one local fallback (maximum 4)")
+    fallback_add.add_argument("provider", choices=["lm-studio", "ollama"])
+    fallback_add.add_argument("origin", help="canonical loopback HTTP(S) origin")
+    fallback_add.add_argument("model", help="local model ID")
+    fallback_remove = fallback_verbs.add_parser("remove", help="remove a fallback by its 1-based position")
+    fallback_remove.add_argument("position", type=int)
+    fallback_verbs.add_parser("clear", help="disable all configured local fallbacks")
     # H006 — the rest of `hermes config`: an editor over the declared settings, the files,
     # and a migration an operator can read before a boot applies it.
     config_edit = config_verbs.add_parser(
@@ -2141,6 +2152,8 @@ def _coerce_inner(value: str) -> Any:
 
 def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
     settings = _settings()
+    if ns.action == "fallbacks":
+        return _config_fallbacks(ns, ctx, settings)
     if ns.action == "task-models":
         from agents.core.env_provenance import hub_value
         from agents.core.llm.auxiliary_text import AuxiliaryConfigError, auxiliary_choices
@@ -2322,6 +2335,57 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         _check_environment(ctx)
         return EXIT_FAILED if problems or refused else EXIT_OK
     return EXIT_USAGE
+
+
+def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
+    from agents.core.autonomy import mode
+    from agents.core.llm.fallback_settings import fallback_problem, read_local_fallbacks
+    from agents.core.settings_lock import SettingsLockBusy
+
+    name = "llm.local_fallbacks"
+    limits = ("Plain text only on the active local provider and loopback origin. "
+              "The primary model is skipped. Tool loops and pinned requests keep their original route.")
+    if ns.fallback_action == "list":
+        try:
+            rows = read_local_fallbacks()
+        except (OSError, ValueError, RuntimeError) as exc:
+            ctx.err.write(f"{name}: {exc}\n")
+            return EXIT_FAILED
+        if ns.json:
+            ctx.dump({"enabled": bool(rows), "fallbacks": rows, "max_entries": 4, "eligibility": limits})
+        else:
+            ctx.say(f"Local fallback {'enabled' if rows else 'disabled'} ({len(rows)}/4 entries)")
+            for number, item in enumerate(rows, 1):
+                ctx.say(f"{number}. {item['provider']} {item['origin']} {item['model']}")
+            ctx.say(limits)
+        return EXIT_OK
+    try:
+        with mode._write_lock:
+            refusal = _managed_refusal(name, "llm", "local_fallbacks")
+            if refusal:
+                ctx.err.write(refusal + "\n")
+                return EXIT_FAILED
+            rows = [] if ns.fallback_action == "clear" else read_local_fallbacks()
+            if ns.fallback_action == "add":
+                rows.append({"provider": ns.provider, "origin": ns.origin, "model": ns.model})
+            elif ns.fallback_action == "remove":
+                if not 1 <= ns.position <= len(rows):
+                    ctx.err.write(f"{name}: choose a position from 1 to {len(rows)}\n")
+                    return EXIT_FAILED
+                rows.pop(ns.position - 1)
+            problem = fallback_problem(rows)
+            if problem:
+                ctx.err.write(problem + "\n")
+                return EXIT_FAILED
+            refusal = _write_setting(settings, name, "llm", "local_fallbacks", rows, ns)
+            if refusal:
+                ctx.err.write("".join(line + "\n" for line in refusal))
+                return EXIT_FAILED
+    except (OSError, ValueError, RuntimeError, SettingsLockBusy) as exc:
+        ctx.err.write(f"{name}: not changed — {exc}\n")
+        return EXIT_FAILED
+    ctx.say(f"{name}: {'disabled' if not rows else f'{len(rows)} ordered entries saved'}")
+    return EXIT_OK
 
 
 def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:

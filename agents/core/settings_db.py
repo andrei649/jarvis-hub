@@ -264,6 +264,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="ollama_url",       value="http://localhost:11434", label="Ollama URL",       kind="text"),
     dict(category="llm",     key="default_model",    value="google/gemma-4-12b",  label="Default local model", kind="model-select"),
     dict(category="llm", key="auxiliary_models", value={}, label="Local auxiliary task models", kind="json"),
+    dict(category="llm", key="local_fallbacks", value=[], label="Ordered local model fallbacks (opt-in; at most 4)", kind="json"),
     dict(category="llm",     key="temperature",      value=0.7,                   label="Temperature",        kind="slider"),
     dict(category="llm",     key="max_tokens",       value=0,                     label="Max tokens (0 = auto: use the model's loaded context)", kind="number"),
     dict(category="llm",     key="deep_max_tokens",  value=0,                     label="Deep-slot max tokens (0 = auto)", kind="number"),
@@ -1518,6 +1519,7 @@ LITERAL: dict[tuple[str, str], str] = {
     ("autonomy", "owner_user_ids"): _OWNER_BINDING,
     ("llm", "default_model"): _MODEL_CHOICE,
     ("llm", "auxiliary_models"): _MODEL_CHOICE,
+    ("llm", "local_fallbacks"): _MODEL_CHOICE,
     ("llm", "claude_model"): _MODEL_CHOICE,
     ("llm", "gemini_model"): _MODEL_CHOICE,
     ("llm", "compatible_provider"): _MODEL_CHOICE,
@@ -1714,6 +1716,9 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) == ("llm", "auxiliary_models"):
             from .llm.auxiliary_text import auxiliary_models_problem
             err = auxiliary_models_problem(value)
+        if err is None and (cat, key) == ("llm", "local_fallbacks"):
+            from .llm.fallback_settings import fallback_problem
+            err = fallback_problem(value)
         if err is None and (cat, key) in _LIFECYCLE_INT_BOUNDS:
             low, high = _LIFECYCLE_INT_BOUNDS[(cat, key)]
             if type(value) is not int or not low <= value <= high:

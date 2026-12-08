@@ -4511,7 +4511,8 @@ class Orchestrator:
                     # The agent and its window, as Agent.process passes them: without them
                     # the default stream path showed no context or cache metric and poisoned
                     # the conversation's cache epoch (review of #1321).
-                    with model_usage_scope(
+                    from .llm.local_fallback import fallback_models
+                    with fallback_models() as alternatives, model_usage_scope(
                             model=model, route=route_name,
                             agent_id=getattr(agent, "id", None) or agent_id,
                             context_window=(effective_window.authoritative_tokens()
@@ -4541,7 +4542,7 @@ class Orchestrator:
                 # is the thing that ran — not the agent's configured model, which no
                 # agents.yaml entry sets and which therefore reads as a local id for
                 # every agent on every route.
-                self._last_models[agent_id] = model or ""
+                self._last_models[agent_id] = alternatives.get(agent_id, model or "")
                 self._last_latencies[agent_id] = (time.perf_counter() - t_s0) * 1000
                 # DRA-24: the real size of the request that just went out. With a cache
                 # bound, `prompt` was rebuilt from tail history only and the system
@@ -7080,6 +7081,7 @@ class Orchestrator:
         # that agent as unpriced instead of at some other turn's model.
         self._last_models = {}
 
+        from .llm.local_fallback import fallback_models
         from .llm.usage_context import observer_scope
 
         reported_usage = {}
@@ -7137,7 +7139,7 @@ class Orchestrator:
                         plan.routes[agent_id], list(plan.anchor_rows), plan.instance, usage)
 
             try:
-                with observer_scope(meter):
+                with fallback_models() as alternatives, observer_scope(meter):
                     from .restart_runtime import runtime_for
 
                     resp = await asyncio.wait_for(
@@ -7146,6 +7148,8 @@ class Orchestrator:
                             **({"prepared": prepared} if prepared is not None else {}))),
                         timeout=seconds,
                     )
+                if agent_id in alternatives:
+                    self._last_models[agent_id] = alternatives[agent_id]
                 if isinstance(resp, str) and resp.strip():
                     if (resp in (LOCAL_SELECTION_UNAVAILABLE_REPLY, CLOUD_SELECTION_UNAVAILABLE_REPLY)
                             or resp.startswith(f"[{agent_id} no LLM backend]")):

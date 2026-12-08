@@ -1078,8 +1078,9 @@ class Agent:
 
             sink = capture_h391_usage
         from . import trajectory  # H652: the whole turn, kept for training export (opt-in)
-
-        with (clock_scope(manager, snapshot), session_scope(sid), observer_scope(sink) as observer,
+        from .llm.local_fallback import fallback_models
+        with (fallback_models() as alternatives,
+              clock_scope(manager, snapshot), session_scope(sid), observer_scope(sink) as observer,
               text_usage_scope(None),
               trajectory.capture(agent_id=getattr(self, "id", ""), model=model, system=system,
                                  prompt=prompt) as recorded):
@@ -1093,6 +1094,7 @@ class Agent:
                     cached_input_tokens=cached_input_tokens,
                     compaction=compaction if compaction is not None and compaction.session_id == sid else None,
                     **({"recoverable_ollama": recoverable_ollama} if recoverable_ollama else {}),
+                    **({"deadline": deadline} if deadline is not None else {}),
                 )
             if egress_scrubber is not None and raw_on_token is not None:
                 flushed_tail = egress_scrubber.flush()
@@ -1107,7 +1109,7 @@ class Agent:
             )
             if isinstance(response, str) and response != THINKING_EXHAUSTED_REPLY:
                 response = strip_egress_memory_fences(response)
-            if (compaction is not None and len(reported_prompt_usage) == 1
+            if (compaction is not None and self.id not in alternatives and len(reported_prompt_usage) == 1
                     and response != THINKING_EXHAUSTED_REPLY):
                 compaction.observe_usage(
                     reported_prompt_usage[0],
@@ -1168,6 +1170,7 @@ class Agent:
         cached_input_tokens=0,
         compaction=None,
         recoverable_ollama=None,
+        deadline=None,
     ) -> str:
         """Generate through the optional tool loop or the legacy backend path.
 
@@ -1283,25 +1286,34 @@ class Agent:
         guard = (lambda: check(backend, model)) if callable(check) else None
         streaming = on_token and hasattr(backend, "generate_stream")
         generate = backend.generate_stream if streaming else backend.generate
-        options = {"on_token": on_token} if streaming else {}
 
-        async def send(*, request_check=None):
-            if request_check is not None:
-                check_final_request(prompt)
-            with cloud_dispatch(dispatch), physical_request_scope(guard, request_check=request_check):
-                if guard:
-                    guard()
-                return await generate(model=model, prompt=prompt, system=system, max_tokens=max_tokens,
-                                      temperature=temperature, **options)
+        async def primary(emit):
+            async def send(*, request_check=None):
+                if request_check is not None:
+                    check_final_request(prompt)
+                with cloud_dispatch(dispatch), physical_request_scope(guard, request_check=request_check):
+                    if guard:
+                        guard()
+                    return await generate(model=model, prompt=prompt, system=system, max_tokens=max_tokens,
+                                          temperature=temperature, **({"on_token": emit} if streaming else {}))
 
-        with text_usage_scope(usage_sink):
             if recoverable_ollama:
                 native, wire_model, deadline = recoverable_ollama[:3]
                 turn_wall = recoverable_ollama[3] if len(recoverable_ollama) > 3 else wall_seconds
-                response = await native.recover_primary_text(
+                return await native.recover_primary_text(
                     wire_model, send, guard, deadline, wall_seconds=turn_wall)
+            return await send()
+
+        with text_usage_scope(usage_sink):
+            if prepared_route is None and projection is None:
+                from .llm.local_fallback import plain_text
+
+                response = await plain_text(
+                    self, backend, model, prompt, system, max_tokens, temperature,
+                    primary, on_token if streaming else None, compaction, deadline,
+                )
             else:
-                response = await send()
+                response = await primary(on_token)
         steering.acknowledge()
         if on_token and not streaming:
             emitted = on_token(response)

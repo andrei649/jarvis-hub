@@ -19,7 +19,24 @@ Run `nerva model --pick` to review one numbered choice. Press Enter to cancel. A
 - Type `select` to switch the local LM Studio or Ollama model.
 - Type `accept` for a configured custom endpoint or an installed signed provider only after reviewing the destination, model, data policy and unknown price. This replaces the compatible choice. For a custom network endpoint it also grants activation for that destination. A signed listing describes installed models and does not check credentials.
 
-If confirmation fails, list again before retrying. A successful selection still leaves agent policy and history consent in force. Check the actual route on the next turn. Ordered retries remain open. This combined menu is CLI-only. Desktop retains its separate controls and mobile remains frozen.
+If confirmation fails, list again before retrying. A successful selection still leaves agent policy and history consent in force. Check the actual route on the next turn. This combined menu is CLI-only. Desktop retains its separate controls and mobile remains frozen.
+
+### Try another model on the same local server
+
+Automatic fallback is off by default. In the profile used by the hub, run `nerva model` to identify a second installed model. Replace `MODEL_ID` and the example origin below with your actual values. Match the hostname exactly, even on loopback. Put `-p NAME` before `config` on every command for a named profile.
+
+```sh
+nerva config fallbacks add ollama http://localhost:11434 MODEL_ID
+nerva config fallbacks list
+nerva config fallbacks remove 1
+nerva config fallbacks clear
+```
+
+The last two commands remove one entry or disable the list. Use `list --json` for scripts. LM Studio uses the provider name `lm-studio`. Add up to four entries in preference order. The primary stays selected for the next turn. The list applies to eligible plain text requests in this profile. A second model can consume memory and sees the same conversation input.
+
+Nerva skips the active model, duplicates, disallowed models and entries for a different provider or origin. It checks the current order, policy, context budget and outgoing destination again before sending. Ollama alternatives use the local-only selector. A chat notice identifies each alternative and the reason for trying it. Total usage may be unknown if the failed request returned no counts.
+
+Only a connection failure before the request or HTTP 429, 500, 502, 503 or 504 can advance the list. Authentication failures, ambiguous read timeouts and interrupted successful streams stop it. An outage of the server itself can affect every model. No tool loop is replayed. Prepared routes, pinned jobs, explicit reasoning choices, active residency management, remote providers and cross-server failover are outside this path. The ordered list is managed from the CLI. Mobile remains frozen.
 
 ### Choose the local model for a side task
 
