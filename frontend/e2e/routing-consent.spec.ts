@@ -366,6 +366,18 @@ test('Stop during a broken stream keeps both follow-ups until one is released', 
     await page.getByRole('button', {name, exact: true}).click();
     await page.keyboard.press('Escape');
   }
+  await page.getByRole('button', {name: 'Options', exact: true}).click();
+  await page.getByRole('button', {name: 'Recover unsent text', exact: true}).click();
+  const recovery = page.getByRole('dialog', {name: 'Recover unsent text'});
+  const passphrase = 'synthetic-recovery-passphrase-2026';
+  await expect(recovery).toBeVisible();
+  await expect(recovery.getByLabel('Local passphrase')).toHaveAttribute('type', 'password');
+  await recovery.getByLabel('Local passphrase').fill(passphrase);
+  await recovery.getByRole('button', {name: 'Start saving'}).click();
+  await expect(recovery.getByRole('button', {name: 'Stop saving and keep copy'})).toBeVisible();
+  await recovery.getByRole('button', {name: 'Close'}).click();
+  await expect(recovery).toBeHidden();
+  await expect(page.getByRole('button', {name:'Options', exact:true})).toBeFocused();
   // Cut the first response as Stop is pressed. Wait until the client tries
   // to reattach, then let the real hub acknowledge Stop before reattaching.
   await page.evaluate(() => {
@@ -400,6 +412,9 @@ test('Stop during a broken stream keeps both follow-ups until one is released', 
   const chosen = 'Recover this synthetic question exactly once';
   const other = 'Keep this synthetic follow-up unsent';
   const draft = 'Independent unfinished draft';
+  const encryptedCopies = () => page.evaluate(() => Object.keys(localStorage)
+    .filter(key => key.startsWith('nerva.chat.unsent'))
+    .map(key => `${key}=${localStorage.getItem(key)}`).join('\n'));
   await field(page).fill(first);
   await send(page).click();
   await expect.poll(async () => (await routing(page)).local.waiting).toBe(true);
@@ -408,6 +423,10 @@ test('Stop during a broken stream keeps both follow-ups until one is released', 
     await send(page).click();
   }
   await field(page).fill(draft);
+  await expect(page.getByText('Unsent text saved', {exact: true})).toBeVisible();
+  await expect.poll(encryptedCopies).not.toBe('');
+  const beforeRelease = await encryptedCopies();
+  for (const text of [first, chosen, other, draft]) expect(beforeRelease).not.toContain(text);
   const held = page.locator('[data-staged="held-followups"]');
   const reviews = held.locator('summary');
   await expect(reviews).toHaveCount(2);
@@ -442,4 +461,32 @@ test('Stop during a broken stream keeps both follow-ups until one is released', 
     expect(JSON.stringify(snapshot.turns)).not.toContain(other);
     return snapshot.turns.filter((turn: {content:string}) => turn.content === chosen).length;
   }).toBe(1);
+  await expect.poll(encryptedCopies).not.toBe(beforeRelease);
+  await expect(page.getByText('Unsent text saved', {exact: true})).toBeVisible();
+  const afterRelease = await encryptedCopies();
+  for (const text of [first, chosen, other, draft]) expect(afterRelease).not.toContain(text);
+  await page.reload();
+  await expect(to(page)).toBeVisible();
+  const newDraft = 'Fresh text stays in the composer';
+  await field(page).fill(newDraft);
+  await page.getByRole('button', {name: 'Options', exact: true}).click();
+  await page.getByRole('button', {name: 'Recover unsent text', exact: true}).click();
+  await expect(recovery).toBeVisible();
+  await recovery.getByLabel('Local passphrase').fill(passphrase);
+  await recovery.getByRole('button', {name: 'Unlock'}).click();
+  const savedDraft = recovery.getByRole('textbox', {name: 'Saved draft'});
+  const savedFollowup = recovery.getByRole('textbox', {name: 'Held follow-up 1'});
+  await expect(savedDraft).toHaveValue(draft);
+  await expect(savedFollowup).toHaveValue(other);
+  await expect(savedDraft).toHaveJSProperty('readOnly', true);
+  await expect(savedFollowup).toHaveJSProperty('readOnly', true);
+  await expect(recovery).not.toContainText(chosen);
+  await expect(recovery.getByRole('textbox', {name: /^Held follow-up/})).toHaveCount(1);
+  await recovery.getByRole('button', {name: 'Delete copy'}).click();
+  await recovery.getByRole('button', {name: 'Confirm deletion'}).click();
+  await expect(recovery.getByText('No saved copies.')).toBeVisible();
+  expect(await encryptedCopies()).toBe('');
+  await recovery.getByRole('button', {name: 'Close'}).click();
+  await expect(field(page)).toHaveValue(newDraft);
+  expect(attempts).toEqual([first, chosen]);
 });

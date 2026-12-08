@@ -44,8 +44,8 @@ API clients opt in per request with `X-Nerva-Save-Partial: 1` on
 `POST /chat/stream`. Older hubs ignore the header. Owner responses from
 `GET /memory` and `POST /sessions/resume` may include an `interrupted_reply`
 object on the corresponding user row. Render its `text` as plain text, indicate
-`truncated` when true and keep the fragment out of answer actions. Unsent drafts,
-held questions and the live stream itself still do not survive a reload.
+`truncated` when true and keep the fragment out of answer actions. The live stream ends on reload.
+Use the separate browser option below for unsent text.
 
 ### Keep follow-ups unsent
 
@@ -65,6 +65,43 @@ Copy anything you need before reloading, closing the tab or changing
 accounts. Those actions lose the held list. If the recipient or conversation
 changed, or the first turn never established a session, review and copy the
 text before discarding it. This option starts off in each new tab.
+
+### Recover unsent text
+
+In desktop Chat, open **Options → Recover unsent text**. Enter a separate
+passphrase of at least 12 characters, choose **Start saving** and wait for
+the stop button before closing the dialog. Saving starts off. It stops on
+reload or a change of recipient, conversation or conversation instance.
+If a first send assigns the chat an ID, enable saving again in that chat.
+Wait for **Unsent text saved** before leaving. Text typed during a pending
+or failed write may be missing. A stale copy can include a message already sent.
+
+After reopening, use the same browser profile and site address. Select the
+copy by its start time, enter the passphrase and choose **Unlock**. Check
+the displayed chat and recipient against history. Select and copy the text
+you need. Unlocking leaves your current typing untouched and sends nothing.
+Reattach files and review context separately. The live queue, permissions,
+attachment contents and reply settings are omitted. Start saving again if needed.
+
+Each activation writes a separate encrypted copy. Clearing all text while
+saving removes its copy. Stopping keeps the last saved copy. Use **Delete
+copy** and confirm to remove one, including after deleting a conversation
+or signing out. Deleting the active copy stops its writer. Deletion in another
+tab can take a moment to appear. Clear browser site data to remove all
+copies along with other site settings.
+
+Use a trusted browser on localhost or HTTPS with Web Crypto, Web Locks and
+persistent site storage. The recovery feature writes only to browser local
+storage. Nerva does not keep the passphrase. Anyone with browser access
+can see times, counts and approximate sizes, delete copies or try passwords
+offline. Use a long unique phrase and check browser password manager settings.
+Encryption cannot protect an unlocked page or compromised browser. A lost
+phrase, private browsing, quota limits or eviction can prevent recovery.
+
+The format uses PBKDF2-SHA256 with 600,000 iterations and a fresh salt per
+activation, then AES-GCM with a new random nonce per write. A copy holds
+at most 1,000 waiting texts and 1,000,000 bytes of serialized content.
+Keep separate backups of important work.
 
 ### When a conversation is replaced
 
@@ -123,6 +160,8 @@ cuts the first response and counts deliveries at a loopback model. These cover
 short interruptions for H140 and H177. A separate H060 and H395 trial holds
 two questions, cuts the reply during Stop, checks the interruption receipt
 and releases only the second question. Its model and history each see that
-question once. Durable recovery, other clients, already submitted queues,
+question once. The same trial reloads, unlocks the remaining question and
+draft, then deletes the copy with new typing intact. Attachment recovery,
+other clients, already submitted queues,
 uncertain tool effects and native mobile remain open. The follow-up controls
 can be reverted separately from reconnect. Neither needs a storage migration.

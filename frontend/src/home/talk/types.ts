@@ -105,6 +105,7 @@ export interface InputBarProps {
   readonly reconnectChat?: boolean;
   readonly reconnectingChat?: boolean;
   readonly onReconnectChatChange?: (enabled: boolean) => void;
+  readonly draftInstance?: string | null;
   readonly saveInterruptedText?: boolean;
   readonly onSaveInterruptedTextChange?: (enabled: boolean) => void;
   readonly missingChat?: {

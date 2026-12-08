@@ -1442,7 +1442,7 @@ function App({ floating = false }: {
     exportAllowed: !demo, messageActionsAllowed: !demo, messageScope: `${activeId}:${activeSessionId || ''}`, lang, t,
     onSubmit: submit, mic: voice.active, setMic: voice.toggle, voice, cfg: voiceCfg, onCfg: setVoice, micMuted: trust.mic === 'off',
     reconnectChat, reconnectingChat: reconnectingTurns.size > 0, onReconnectChatChange: setReconnectChat,
-    saveInterruptedText, onSaveInterruptedTextChange: setSaveInterruptedText,
+    draftInstance: sessionInstance.current, saveInterruptedText, onSaveInterruptedTextChange: setSaveInterruptedText,
     holdFollowups, heldFollowups: heldFollowups.filter(item => item.samePrincipal()),
     holdAfterStop: holdAfterStop.current,
     heldBusy: !!thinking || textTurns.current.size > 0 || turnBusy.current || reconnectingTurns.size > 0,

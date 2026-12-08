@@ -22,6 +22,12 @@ Move each workflow after the [three-day comparison](WORKSHOP_ROADMAP.md) succeed
 
 ## Try a local conversation and recover it
 
+For step 02, try [encrypted recovery](chat-reconnect.md#recover-unsent-text)
+with two held questions. Send one, leave a draft and wait for the saved
+indicator. Reopen, type something new and unlock. Check that the remaining
+question and old draft are readable, the new text stays put and nothing
+is sent. Check activity separately for effects of interrupted tools.
+
 | Order | Work | First proof | Audit IDs |
 | --- | --- | --- | --- |
 | 01 | Know which profile, model and machine answered | Start with two profiles and two endpoints sharing a model name. Show the effective route, history consent, missing setup and actual usage. Refuse an unavailable private route without sending elsewhere. | H036, H155, H250, H008, H031, H076, H158, H208, H261, H276, H360, H366, H377, H381, H633, H634, H269 |
