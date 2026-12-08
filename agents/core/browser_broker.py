@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import inspect
+import re
 import secrets
 import threading
 import time
@@ -46,9 +47,13 @@ MAX_ARTIFACT_BYTES = 5 * 1024 * 1024  # 5 MiB hard ceiling
 MAX_ARTIFACTS = 64
 MAX_SESSIONS = 64
 MAX_COMMANDS_PER_SESSION = 128
+MAX_AUDIT_EVENTS = 256
 DEFAULT_LEASE_TTL_S = 120.0
+DEFAULT_TAKEOVER_TTL_S = 600.0
 DEFAULT_TICKET_TTL_S = 300.0
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+_VAULT_KEY_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}$")
+_RESERVED_VAULT_PREFIXES = ("h034.", "integration.", "mcp.secret.", "mcp.oauth.")
 
 ALLOWED_ARTIFACT_MIMES = frozenset(
     {
@@ -129,6 +134,40 @@ def _validate_step_ssrf(normalized: Mapping[str, Any], *, allow_private_urls: bo
             raise BrowserBrokerError("ssrf_blocked", status=403, detail="private/non-global IP blocked")
 
 
+def _normalize_https_origin(raw_url: str, *, allow_private_urls: bool) -> str:
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        raise BrowserBrokerError("invalid_origin", status=400, detail="origin URL is required")
+    parsed = urlparse(cleaned)
+    if parsed.username or parsed.password:
+        raise BrowserBrokerError("invalid_origin", status=400, detail="origin URL must not contain credentials")
+    scheme = (parsed.scheme or "").lower()
+    if scheme != "https":
+        raise BrowserBrokerError(
+            "https_required",
+            status=403,
+            detail="password-blind vault fill requires an HTTPS origin",
+        )
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise BrowserBrokerError("invalid_origin", status=400, detail="HTTPS origin missing hostname")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise BrowserBrokerError("invalid_origin", status=400, detail="invalid origin port") from exc
+    if host in BLOCKED_HOSTS:
+        raise BrowserBrokerError("ssrf_blocked", status=403, detail=f"host {host} is blocked")
+    if not allow_private_urls:
+        if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+            raise BrowserBrokerError("ssrf_blocked", status=403, detail="loopback/local host blocked")
+        if is_private_ip(host):
+            raise BrowserBrokerError("ssrf_blocked", status=403, detail="private/non-global IP blocked")
+    formatted_host = f"[{host}]" if ":" in host else host
+    if port is None or port == 443:
+        return f"https://{formatted_host}"
+    return f"https://{formatted_host}:{port}"
+
+
 class BrokerTransport(Protocol):
     """Transport-agnostic interface between the broker and a remotely driven browser."""
 
@@ -200,6 +239,12 @@ class _ControllerSession:
     last_heartbeat_at: float
     expires_at: float
     detached: bool = False
+    current_url: str = ""
+    takeover_active: bool = False
+    takeover_owner: str | None = None
+    takeover_started_at: float | None = None
+    takeover_expires_at: float | None = None
+    handback_note: str = ""
 
 
 @dataclass
@@ -238,15 +283,59 @@ class _ArtifactEntry:
 class BrowserControlBroker:
     """Identity-scoped remote-browser broker + one-shot HTTPS bounded artifact store."""
 
-    def __init__(self, *, allow_loopback_http: bool | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        allow_loopback_http: bool | None = None,
+        secret_resolver: Callable[[str], str | None] | None = None,
+    ) -> None:
         self._lock = threading.Lock()
         self._default_queue = QueueBrokerTransport()
         self._sessions: dict[str, _ControllerSession] = {}
         self._commands: dict[str, _BrokerCommand] = {}
         self._artifacts: dict[str, _ArtifactEntry] = {}
+        self._audit_events: list[dict[str, Any]] = []
         self._allow_loopback_http = allow_loopback_http
+        self._secret_resolver = secret_resolver
 
     # ── housekeeping ─────────────────────────────────────────────────────────
+
+    def _record_audit_locked(
+        self,
+        event: str,
+        *,
+        session_id: str,
+        principal_id: str,
+        now: float,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        entry: dict[str, Any] = {
+            "event": event,
+            "session_id": session_id,
+            "principal_id": principal_id,
+            "timestamp": now,
+        }
+        if details:
+            entry["details"] = dict(details)
+        self._audit_events.append(entry)
+        if len(self._audit_events) > MAX_AUDIT_EVENTS:
+            self._audit_events = self._audit_events[-MAX_AUDIT_EVENTS:]
+
+    def _is_takeover_active_locked(self, sess: _ControllerSession, now: float) -> bool:
+        if not sess.takeover_active:
+            return False
+        if sess.takeover_expires_at is not None and now > sess.takeover_expires_at:
+            sess.takeover_active = False
+            sess.takeover_owner = None
+            sess.takeover_expires_at = None
+            self._record_audit_locked(
+                "takeover_expired",
+                session_id=sess.session_id,
+                principal_id=sess.principal_id,
+                now=now,
+            )
+            return False
+        return True
 
     def _evict_locked(self, now: float) -> None:
         expired_artifacts = [
@@ -296,9 +385,9 @@ class BrowserControlBroker:
             raise BrowserBrokerError("controller_detached", status=410, detail="controller detached")
         return sess
 
-    @staticmethod
-    def _public_session(sess: _ControllerSession, now: float | None = None) -> dict[str, Any]:
+    def _public_session(self, sess: _ControllerSession, now: float | None = None) -> dict[str, Any]:
         ts = now if now is not None else time.time()
+        takeover_live = self._is_takeover_active_locked(sess, ts)
         return {
             "session_id": sess.session_id,
             "principal_id": sess.principal_id,
@@ -311,6 +400,12 @@ class BrowserControlBroker:
             "expires_at": sess.expires_at,
             "detached": sess.detached,
             "live": (not sess.detached) and (ts <= sess.expires_at),
+            "current_url": sess.current_url,
+            "takeover_active": takeover_live,
+            "takeover_owner": sess.takeover_owner if takeover_live else None,
+            "takeover_started_at": sess.takeover_started_at if takeover_live else None,
+            "takeover_expires_at": sess.takeover_expires_at if takeover_live else None,
+            "handback_note": sess.handback_note,
         }
 
     # ── controller registration & lifecycle ──────────────────────────────────
@@ -324,6 +419,7 @@ class BrowserControlBroker:
         allow_private_urls: bool = False,
         lease_ttl_s: float = DEFAULT_LEASE_TTL_S,
         transport: BrokerTransport | None = None,
+        initial_url: str = "",
     ) -> dict[str, Any]:
         principal = _normalize_principal(principal_id)
         ttl = max(10.0, min(float(lease_ttl_s), 3600.0))
@@ -333,6 +429,12 @@ class BrowserControlBroker:
         )
         if not caps:
             caps = sorted(ALLOWED_ACTIONS)
+        clean_initial_url = (initial_url or "").strip()[:2000]
+        if clean_initial_url:
+            _validate_step_ssrf(
+                {"args": {"url": clean_initial_url}},
+                allow_private_urls=bool(allow_private_urls),
+            )
         chosen_transport = transport if transport is not None else self._default_queue
         raw_token = secrets.token_urlsafe(32)
         session_id = f"bctl_{uuid.uuid4().hex[:16]}"
@@ -351,6 +453,7 @@ class BrowserControlBroker:
             created_at=now,
             last_heartbeat_at=now,
             expires_at=now + ttl,
+            current_url=clean_initial_url,
         )
         with self._lock:
             if len(self._sessions) >= MAX_SESSIONS:
@@ -407,18 +510,82 @@ class BrowserControlBroker:
                 for c in list(self._commands.values())[-30:]
                 if c.principal_id == principal
             ]
+            audit_events = [
+                dict(ev)
+                for ev in self._audit_events[-50:]
+                if ev.get("principal_id") == principal
+            ]
         return {
             "ok": True,
             "principal_id": principal,
             "sessions": sessions,
             "artifacts": artifacts,
             "recent_commands": commands,
+            "audit_events": audit_events,
             "limits": {
                 "max_artifact_bytes": MAX_ARTIFACT_BYTES,
                 "max_artifacts": MAX_ARTIFACTS,
                 "default_ticket_ttl_s": DEFAULT_TICKET_TTL_S,
             },
         }
+
+    def start_takeover(
+        self,
+        session_id: str,
+        *,
+        principal_id: str,
+        ttl_s: float = DEFAULT_TAKEOVER_TTL_S,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        bounded_ttl = max(10.0, min(float(ttl_s), 3600.0))
+        clean_reason = (reason or "").strip()[:300]
+        now = time.time()
+        with self._lock:
+            sess = self._require_session_for_principal_locked(session_id, principal_id, require_live=True)
+            sess.takeover_active = True
+            sess.takeover_owner = sess.principal_id
+            sess.takeover_started_at = now
+            sess.takeover_expires_at = now + bounded_ttl
+            self._record_audit_locked(
+                "takeover_started",
+                session_id=session_id,
+                principal_id=sess.principal_id,
+                now=now,
+                details={"ttl_s": bounded_ttl, "reason": clean_reason},
+            )
+            return {"ok": True, "session": self._public_session(sess, now)}
+
+    def handback_takeover(
+        self,
+        session_id: str,
+        *,
+        principal_id: str,
+        note: str = "",
+        current_url: str = "",
+    ) -> dict[str, Any]:
+        clean_note = (note or "").strip()[:500]
+        clean_url = (current_url or "").strip()[:2000]
+        now = time.time()
+        with self._lock:
+            sess = self._require_session_for_principal_locked(session_id, principal_id, require_live=True)
+            if clean_url:
+                _validate_step_ssrf(
+                    {"args": {"url": clean_url}},
+                    allow_private_urls=sess.allow_private_urls,
+                )
+                sess.current_url = clean_url
+            sess.takeover_active = False
+            sess.takeover_owner = None
+            sess.takeover_expires_at = None
+            sess.handback_note = clean_note
+            self._record_audit_locked(
+                "handback_completed",
+                session_id=session_id,
+                principal_id=sess.principal_id,
+                now=now,
+                details={"note": clean_note},
+            )
+            return {"ok": True, "session": self._public_session(sess, now)}
 
     def heartbeat(self, session_id: str, *, controller_token: str) -> dict[str, Any]:
         now = time.time()
@@ -465,6 +632,20 @@ class BrowserControlBroker:
             )
         with self._lock:
             sess = self._require_session_for_principal_locked(session_id, principal_id, require_live=True)
+            now = time.time()
+            if self._is_takeover_active_locked(sess, now):
+                self._record_audit_locked(
+                    "blocked_during_takeover",
+                    session_id=session_id,
+                    principal_id=sess.principal_id,
+                    now=now,
+                    details={"action": action},
+                )
+                raise BrowserBrokerError(
+                    "human_takeover_active",
+                    status=409,
+                    detail="human_takeover_active",
+                )
             if action not in sess.capabilities:
                 raise BrowserBrokerError(
                     "capability_not_granted",
@@ -472,8 +653,10 @@ class BrowserControlBroker:
                     detail=f"controller session does not advertise capability {action!r}",
                 )
             _validate_step_ssrf(normalized, allow_private_urls=sess.allow_private_urls)
+            nav_url = str((normalized.get("args") or {}).get("url") or "").strip()
+            if action == "navigate" and nav_url:
+                sess.current_url = nav_url[:2000]
             cmd_id = f"bcmd_{uuid.uuid4().hex[:16]}"
-            now = time.time()
             if len(self._commands) >= MAX_SESSIONS * MAX_COMMANDS_PER_SESSION:
                 oldest_cmd = min(self._commands, key=lambda k: self._commands[k].created_at)
                 self._commands.pop(oldest_cmd, None)
@@ -504,7 +687,193 @@ class BrowserControlBroker:
                     stored.completed_at = time.time()
                     if immediate.get("error"):
                         stored.error = str(immediate["error"])[:500]
+                    reported_url = immediate.get("url")
+                    if stored.status == "completed" and isinstance(reported_url, str) and reported_url.strip():
+                        live_sess = self._sessions.get(session_id)
+                        if live_sess is not None:
+                            live_sess.current_url = reported_url.strip()[:2000]
         return self.get_command_status(cmd_id, principal_id=principal_id)
+
+    async def vault_fill_credential(
+        self,
+        session_id: str,
+        *,
+        principal_id: str,
+        vault_key: str,
+        expected_origin: str,
+        selector: str,
+        secret_resolver: Callable[[str], str | None] | None = None,
+    ) -> dict[str, Any]:
+        clean_key = (vault_key or "").strip()
+        if not _VAULT_KEY_RE.fullmatch(clean_key) or clean_key.startswith(_RESERVED_VAULT_PREFIXES):
+            raise BrowserBrokerError(
+                "invalid_vault_key",
+                status=400,
+                detail="vault_key must be a valid non-reserved secret identifier",
+            )
+        clean_selector = (selector or "").strip()
+        if not clean_selector or len(clean_selector) > 240 or any(ord(c) < 32 for c in clean_selector):
+            raise BrowserBrokerError(
+                "invalid_selector",
+                status=400,
+                detail="selector must be a bounded single-line CSS selector",
+            )
+
+        with self._lock:
+            sess = self._require_session_for_principal_locked(session_id, principal_id, require_live=True)
+            now = time.time()
+            if self._is_takeover_active_locked(sess, now):
+                self._record_audit_locked(
+                    "blocked_during_takeover",
+                    session_id=session_id,
+                    principal_id=sess.principal_id,
+                    now=now,
+                    details={"action": "vault_fill"},
+                )
+                raise BrowserBrokerError(
+                    "human_takeover_active",
+                    status=409,
+                    detail="human_takeover_active",
+                )
+            if "type" not in sess.capabilities:
+                raise BrowserBrokerError(
+                    "capability_not_granted",
+                    status=403,
+                    detail="controller session does not advertise capability 'type'",
+                )
+            norm_expected = _normalize_https_origin(
+                expected_origin,
+                allow_private_urls=sess.allow_private_urls,
+            )
+            if not sess.current_url:
+                raise BrowserBrokerError(
+                    "browser_origin_unknown",
+                    status=409,
+                    detail="browser session has no active URL to verify against expected_origin",
+                )
+            norm_current = _normalize_https_origin(
+                sess.current_url,
+                allow_private_urls=sess.allow_private_urls,
+            )
+            if not hmac.compare_digest(norm_current, norm_expected):
+                self._record_audit_locked(
+                    "vault_fill_origin_mismatch",
+                    session_id=session_id,
+                    principal_id=sess.principal_id,
+                    now=now,
+                    details={"expected_origin": norm_expected, "active_origin": norm_current},
+                )
+                raise BrowserBrokerError(
+                    "origin_mismatch",
+                    status=403,
+                    detail="active browser origin does not match expected HTTPS origin",
+                )
+            transport = sess.transport
+
+        resolver = secret_resolver or self._secret_resolver
+        resolved_value = resolver(clean_key) if resolver is not None else None
+        if not isinstance(resolved_value, str) or not resolved_value:
+            raise BrowserBrokerError(
+                "vault_secret_not_found",
+                status=404,
+                detail=f"vault key {clean_key!r} was not found in SecretStore",
+            )
+
+        def _scrub(raw: Any) -> str:
+            text = str(raw or "")
+            if resolved_value and resolved_value in text:
+                text = text.replace(resolved_value, "[REDACTED]")
+            return text[:500]
+
+        cmd_id = f"bcmd_{uuid.uuid4().hex[:16]}"
+        redacted_step = {
+            "action": "vault_fill",
+            "args": {
+                "selector": clean_selector,
+                "origin": norm_expected,
+                "vault_key": clean_key,
+                "redacted": True,
+            },
+            "risk_tier": 3,
+        }
+        with self._lock:
+            now = time.time()
+            if len(self._commands) >= MAX_SESSIONS * MAX_COMMANDS_PER_SESSION:
+                oldest_cmd = min(self._commands, key=lambda k: self._commands[k].created_at)
+                self._commands.pop(oldest_cmd, None)
+            self._commands[cmd_id] = _BrokerCommand(
+                command_id=cmd_id,
+                session_id=session_id,
+                principal_id=_normalize_principal(principal_id),
+                step=redacted_step,
+                status="queued",
+                created_at=now,
+            )
+
+        wire_payload = {
+            "command_id": cmd_id,
+            "session_id": session_id,
+            "step": {
+                "action": "type",
+                "args": {
+                    "selector": clean_selector,
+                    "text": resolved_value,
+                    "password_blind": True,  # nosec B105
+                    "expected_origin": norm_expected,
+                },
+                "risk_tier": 3,
+            },
+            "created_at": now,
+        }
+        try:
+            immediate = await transport.send_command(session_id, wire_payload)
+        except Exception as exc:
+            safe_detail = _scrub(exc) or "transport fill failed"
+            with self._lock:
+                stored = self._commands.get(cmd_id)
+                if stored is not None:
+                    stored.status = "failed"
+                    stored.completed_at = time.time()
+                    stored.error = safe_detail
+            raise BrowserBrokerError("vault_fill_failed", status=502, detail=safe_detail) from None
+
+        final_status = "queued"
+        with self._lock:
+            now_done = time.time()
+            stored = self._commands.get(cmd_id)
+            if immediate is not None and stored is not None:
+                stored.status = "failed" if immediate.get("ok") is False else "completed"
+                stored.completed_at = now_done
+                stored.output = {"filled": stored.status == "completed", "origin": norm_expected, "redacted": True}
+                if immediate.get("error"):
+                    stored.error = _scrub(immediate.get("error"))
+            if stored is not None:
+                final_status = stored.status
+            self._record_audit_locked(
+                "vault_fill_dispatched",
+                session_id=session_id,
+                principal_id=_normalize_principal(principal_id),
+                now=now_done,
+                details={
+                    "vault_key": clean_key,
+                    "origin": norm_expected,
+                    "selector": clean_selector,
+                    "filled": final_status == "completed",
+                    "status": final_status,
+                },
+            )
+
+        return {
+            "ok": True,
+            "command_id": cmd_id,
+            "session_id": session_id,
+            "vault_key": clean_key,
+            "origin": norm_expected,
+            "selector": clean_selector,
+            "status": final_status,
+            "filled": final_status == "completed",
+            "redacted": True,
+        }
 
     def poll_commands(
         self, session_id: str, *, controller_token: str, limit: int = 16
@@ -514,6 +883,8 @@ class BrowserControlBroker:
             sess = self._require_controller_auth_locked(session_id, controller_token)
             sess.last_heartbeat_at = now
             sess.expires_at = now + sess.lease_ttl_s
+            if self._is_takeover_active_locked(sess, now):
+                return {"ok": True, "session_id": session_id, "commands": [], "takeover_active": True}
         commands = self._default_queue.drain(session_id, limit=limit)
         return {"ok": True, "session_id": session_id, "commands": commands}
 
@@ -541,8 +912,13 @@ class BrowserControlBroker:
                 )
             cmd.status = "completed" if ok else "failed"
             cmd.completed_at = now
-            cmd.output = dict(output or {})
-            cmd.error = (error or "")[:500]
+            safe_output = dict(output or {})
+            if cmd.step.get("action") == "vault_fill":
+                safe_output = {"filled": bool(ok), "redacted": True}
+            elif ok and isinstance(safe_output.get("url"), str) and safe_output["url"].strip():
+                sess.current_url = safe_output["url"].strip()[:2000]
+            cmd.output = safe_output
+            cmd.error = (error or "")[:500] if cmd.step.get("action") != "vault_fill" else ("vault_fill_failed" if not ok else "")
             return {
                 "ok": True,
                 "command_id": cmd.command_id,

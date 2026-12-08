@@ -60,10 +60,27 @@ class RegisterControllerBody(BaseModel):
     capabilities: list[str] | None = None
     allow_private_urls: bool = False
     lease_ttl_s: float = Field(120.0, ge=10.0, le=3600.0)
+    initial_url: str = Field("", max_length=2000)
 
 
 class DispatchStepBody(BaseModel):
     step: dict[str, Any] = Field(default_factory=dict)
+
+
+class TakeoverLeaseBody(BaseModel):
+    ttl_s: float = Field(600.0, ge=10.0, le=3600.0)
+    reason: str = Field("", max_length=300)
+
+
+class HandbackLeaseBody(BaseModel):
+    note: str = Field("", max_length=500)
+    current_url: str = Field("", max_length=2000)
+
+
+class VaultFillBody(BaseModel):
+    vault_key: str = Field(..., min_length=1, max_length=128)
+    expected_origin: str = Field(..., min_length=8, max_length=2000)
+    selector: str = Field(..., min_length=1, max_length=240)
 
 
 class PollCommandsBody(BaseModel):
@@ -85,6 +102,25 @@ class UploadTicketBody(BaseModel):
 
 class DownloadTicketBody(BaseModel):
     ttl_s: float = Field(300.0, ge=5.0, le=900.0)
+
+
+def _resolve_vault_secret(orch: object | None, vault_key: str) -> str | None:
+    """Resolve a vault key inside the backend without ever exposing it to callers."""
+    from agents.core.secrets import SecretStore, SecretStoreError
+
+    sb = getattr(orch, "secret_broker", None) if orch is not None else None
+    safe_get = getattr(sb, "_safe_get", None)
+    if callable(safe_get):
+        val = safe_get(vault_key)
+        if isinstance(val, str) and val:
+            return val
+    vs = getattr(orch, "secret_store", None) if orch is not None else None
+    store = vs if vs is not None else SecretStore()
+    try:
+        val = store.get(vault_key)
+    except SecretStoreError:
+        return None
+    return val if isinstance(val, str) and val else None
 
 
 # ── Owner / Caller HUD & API surfaces ────────────────────────────────────────
@@ -115,6 +151,7 @@ async def broker_register_session(request: Request, body: RegisterControllerBody
             capabilities=body.capabilities,
             allow_private_urls=body.allow_private_urls,
             lease_ttl_s=body.lease_ttl_s,
+            initial_url=body.initial_url,
         )
         return nocache_json(res)
     except BrowserBrokerError as exc:
@@ -145,6 +182,81 @@ async def broker_dispatch_step(session_id: str, request: Request, body: Dispatch
             session_id,
             principal_id=_caller_principal(request),
             step=body.step,
+        )
+        return nocache_json(res)
+    except BrowserBrokerError as exc:
+        return _broker_err(exc)
+
+
+@router.post(
+    "/api/browser/broker/sessions/{session_id}/takeover",
+    dependencies=[Depends(admin_guard)],
+)
+async def broker_takeover_session(
+    session_id: str,
+    request: Request,
+    body: TakeoverLeaseBody | None = None,
+):
+    """F58 (HX-18 / E03) — acquire visible human takeover lease, fencing agent dispatches with 409."""
+    _, broker, err = require_component("browser_broker", "browser broker unavailable")
+    if err is not None:
+        return err
+    payload = body or TakeoverLeaseBody()
+    try:
+        res = broker.start_takeover(
+            session_id,
+            principal_id=_caller_principal(request),
+            ttl_s=payload.ttl_s,
+            reason=payload.reason,
+        )
+        return nocache_json(res)
+    except BrowserBrokerError as exc:
+        return _broker_err(exc)
+
+
+@router.post(
+    "/api/browser/broker/sessions/{session_id}/handback",
+    dependencies=[Depends(admin_guard)],
+)
+async def broker_handback_session(
+    session_id: str,
+    request: Request,
+    body: HandbackLeaseBody | None = None,
+):
+    """F58 (HX-18 / E03) — hand browser session back to governed agent control with optional note."""
+    _, broker, err = require_component("browser_broker", "browser broker unavailable")
+    if err is not None:
+        return err
+    payload = body or HandbackLeaseBody()
+    try:
+        res = broker.handback_takeover(
+            session_id,
+            principal_id=_caller_principal(request),
+            note=payload.note,
+            current_url=payload.current_url,
+        )
+        return nocache_json(res)
+    except BrowserBrokerError as exc:
+        return _broker_err(exc)
+
+
+@router.post(
+    "/api/browser/broker/sessions/{session_id}/vault-fill",
+    dependencies=[Depends(admin_guard)],
+)
+async def broker_vault_fill(session_id: str, request: Request, body: VaultFillBody):
+    """F58 (HX-22) — origin-bound HTTPS password-blind credential fill from local SecretStore."""
+    orch, broker, err = require_component("browser_broker", "browser broker unavailable")
+    if err is not None:
+        return err
+    try:
+        res = await broker.vault_fill_credential(
+            session_id,
+            principal_id=_caller_principal(request),
+            vault_key=body.vault_key,
+            expected_origin=body.expected_origin,
+            selector=body.selector,
+            secret_resolver=lambda key: _resolve_vault_secret(orch, key),
         )
         return nocache_json(res)
     except BrowserBrokerError as exc:
