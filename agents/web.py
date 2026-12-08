@@ -1926,8 +1926,6 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
         if expansion is not None:
             expansion = _attach_history_source(req, expansion, verified_history)
             expansion = _attach_board_sources(req, expansion, verified_boards)
-        if not side_question:   # H414: a side question must not interrupt the running work
-            code_interruptions.interrupt(str(req.session_id or getattr(orch, "session_id", None) or ""))
         # H10.21: inject the active session's notes as persistent context.
         message = req.message
         notes = getattr(orch, "notes", None)
@@ -1953,7 +1951,18 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
         measured_outcome = None
         from agents.core.lifecycle_budget import WARMUP
         warming = WARMUP.warming
+        from agents.core import turn_interrupts
+        from agents.core import turn_notices as turn_notices_mod
+        from agents.core.routers.chat_pending import http_actor
+        live = None
+        # Until the handler binds a session, the shared default can belong to another chat.
+        reply_session = req.session_id or getattr(orch, "session_id", None)
         try:
+            live = turn_interrupts.register(
+                http_actor(request), reply_session,
+                request.headers.get(turn_interrupts.TURN_ID_HEADER))
+            if not side_question:   # H414: a side question must not interrupt the running work
+                code_interruptions.interrupt(str(req.session_id or getattr(orch, "session_id", None) or ""))
             with reasoning_scope(req.reasoning), local_project_view(direct_local_owner(request)):
                 async with _turn_lease(orch, req.session_id, side_question=side_question) as acquired:
                     if not acquired:
@@ -1970,10 +1979,8 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                             str(req.session_id or getattr(orch, "session_id", None) or ""))
                         # H224: the caller (and only the caller's credential) can stop this
                         # turn with POST /chat/interrupt; it then ends with a reply.
-                        from agents.core import turn_interrupts, turn_steer
-                        from agents.core import turn_notices as turn_notices_mod
+                        from agents.core import turn_steer
                         from agents.core.commands import preappend_command_name
-                        from agents.core.routers.chat_pending import http_actor
                         actor_id = http_actor(request)
                         turn_hdr = request.headers.get(turn_interrupts.TURN_ID_HEADER)
                         steer_ctx = (nullcontext() if preappend_command_name(message) is not None
@@ -1984,9 +1991,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                                          owner=_web_principal(request).admin is True,
                                      ))
                         try:
-                            with turn_interrupts.track(actor_id,
-                                                       req.session_id or getattr(orch, "session_id", None),
-                                                       turn_hdr) as live, steer_ctx:
+                            with steer_ctx:
                                 try:
                                     reply = await orch.handle_input(message, channel="web", agent_override=req.agent if req.agent != "jarvis" else None,
                                                                    **({"session_id": req.session_id} if req.session_id is not None else {}))
@@ -1995,9 +2000,19 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                                         raise
                                     reply = turn_interrupts.INTERRUPTED_REPLY
                                     turn_notices_mod.record_turn_notice(turn_interrupts.NOTICE_CODE, turn_interrupts.NOTICE_TEXT)
+                                # A command may have changed sessions.
+                                reply_session = getattr(orch, "session_id", reply_session)
                         finally:
                             code_interruptions.reset_conversation(conversation_token)
+        except turn_interrupts.TurnIdInUse:
+            return JSONResponse({"error": "turn_id_in_use"}, status_code=409)
+        except asyncio.CancelledError:
+            if not turn_interrupts.absorb(live):
+                raise
+            reply = turn_interrupts.INTERRUPTED_REPLY
+            turn_notices_mod.record_turn_notice(turn_interrupts.NOTICE_CODE, turn_interrupts.NOTICE_TEXT)
         finally:
+            turn_interrupts.unregister(live)
             measured_outcome = outcome_sink.close(usage=collector.snapshot(), status=collector.status_snapshot())
             reset_turn_outcome(outcome_token)
             queued_approvals[:] = sink
@@ -2007,14 +2022,14 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
             reset_turn_principal(principal_token)
             context_refs.reset_attached(attached_token)
             session_titles.reset_own_words(words_token)
-        return ChatResponse(reply=reply, session_id=orch.session_id if isinstance(orch.session_id, str) else None,
+        return ChatResponse(reply=reply, session_id=reply_session if isinstance(reply_session, str) else None,
                             board_sources=_consumed_board_sources(verified_boards, expansion),
                             history_source_used=(expansion.history_source is None) if verified_history else None,
-                            model_calls=collector.reply_model_calls(orch.session_id),
-                            reply_usage=collector.reply_usage(orch.session_id),
+                            model_calls=collector.reply_model_calls(reply_session),
+                            reply_usage=collector.reply_usage(reply_session),
                             pending_approvals=queued_approvals, warming=warming, notices=turn_notices,
                             outcome=_selected_turn_outcome(orch, measured_outcome, usage=collector.snapshot(),
-                                                           session_id=orch.session_id), usage=collector.snapshot(),
+                                                           session_id=reply_session), usage=collector.snapshot(),
                             runtime_stops=stops.snapshot())
     except HTTPException:
         raise
@@ -2063,7 +2078,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
     turn_notices: list[dict] = []
     sourced = attached is not None and attached.history_source is not None
     live_usage = None
-    from agents.core.channels.outbound_stream import OutboundStream, safe_notices, safe_prompt
+    from agents.core.channels.outbound_stream import OutboundStream, final_text, safe_notices, safe_prompt
 
     outbound = OutboundStream()
 
@@ -2145,10 +2160,14 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
         attached_token = context_refs.bind_attached(attached)   # H579: bound in the task, as above
         words_token = session_titles.bind_own_words(message, message if own_words is None else own_words)  # H413
 
-        async def end(text: str) -> None:
+        # A queued stop or refusal can finish before the handler binds the requested chat.
+        session = session_id or getattr(orch, "session_id", None)
+
+        async def end(text: str, *, queued_stop: bool = False) -> None:
             from agents.core.turn_outcome import record_visible_output
 
-            tail, text = outbound.finish(text)
+            # A queued stop never started output. Running streams keep the CLI token contract.
+            tail, text = ("", final_text(text)) if queued_stop else outbound.finish(text)
             if tail:
                 record_visible_output(tail)
                 await queue.put(("token", tail))
@@ -2157,7 +2176,6 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                     usage=collector.snapshot())))
             queued_approvals[:] = sink
             turn_notices[:] = notices
-            session = orch.session_id
             measured = outcome_sink.close(usage=collector.snapshot(), status=collector.status_snapshot())
             await queue.put(("end", (text, session if isinstance(session, str) else None,
                                      _selected_turn_outcome(orch, measured, usage=collector.snapshot(),
@@ -2165,16 +2183,23 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                      stops.snapshot(), transition_sink.finish(session),
                                      collector.reply_model_calls(session), collector.reply_usage(session))))
 
+        from agents.core import turn_interrupts
+        from agents.core import turn_notices as turn_notices_mod
+        live = None
         try:
             if refused is not None:
                 # H058: the endpoint already refused this command on the busy path (and
                 # audited it); it ends here, without waiting for the running turn's lease.
                 await end(refused)
                 return
+            live = turn_interrupts.register(pending_actor, session, turn_id)
+            from agents.core import code_interruptions
+            from agents.core.commands import side_question_command_name
+            side_question = side_question_command_name(own_words or message) is not None
+            if not side_question:
+                code_interruptions.interrupt(str(session_id or getattr(orch, "session_id", None) or ""))
             with reasoning_scope(reasoning), local_project_view(local_projects):
-                from agents.core.commands import side_question_command_name
-                async with _turn_lease(orch, session_id,
-                                       side_question=side_question_command_name(own_words or message) is not None) as acquired:
+                async with _turn_lease(orch, session_id, side_question=side_question) as acquired:
                     if not acquired:
                         await end(TURN_BUSY_REPLY)
                         return
@@ -2194,11 +2219,9 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                         binding = runtime.bind_http(pending_actor, bound_session, on_clarify, pending_current)
                     with binding:
                         await _bind_status_scope(collector, orch, session_id or getattr(orch, "session_id", None))
-                        from agents.core import code_interruptions
                         conversation_token = code_interruptions.bind_conversation(
                             str(session_id or getattr(orch, "session_id", None) or ""))
-                        from agents.core import turn_interrupts, turn_steer
-                        from agents.core import turn_notices as turn_notices_mod
+                        from agents.core import turn_steer
                         from agents.core.commands import preappend_command_name
                         steer_ctx = (nullcontext() if preappend_command_name(own_words or message) is not None
                                      else turn_steer.track_turn_steer(
@@ -2210,7 +2233,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                         try:
                             # H223/H224: POST /chat/interrupt stops this streamed turn too,
                             # for the credential that started it and the turn it names.
-                            with turn_interrupts.track(pending_actor, bound_session, turn_id) as live, steer_ctx:
+                            with steer_ctx:
                                 try:
                                     full = await orch.handle_input_stream(
                                         message, channel="web", on_token=on_token, agent_override=agent_override,
@@ -2224,9 +2247,15 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                                                         turn_interrupts.NOTICE_TEXT)
                         finally:
                             code_interruptions.reset_conversation(conversation_token)
+            session = getattr(orch, "session_id", session)
             await end(full)
+        except turn_interrupts.TurnIdInUse:
+            await end("Turn ID already in use.")
         except asyncio.CancelledError:
-            raise  # client disconnected → propagate so the turn actually stops
+            if not turn_interrupts.absorb(live):
+                raise  # client disconnected → propagate so the turn actually stops
+            turn_notices_mod.record_turn_notice(turn_interrupts.NOTICE_CODE, turn_interrupts.NOTICE_TEXT)
+            await end(turn_interrupts.INTERRUPTED_REPLY, queued_stop=True)
         except Exception:
             logger.exception("chat stream runner error")
             # Constant marker — the SSE end event reaches the client verbatim,
@@ -2237,6 +2266,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             turn_notices[:] = notices
             await queue.put(("error", (collector.snapshot(), stops.snapshot())))
         finally:
+            turn_interrupts.unregister(live)
             reset_session_transition(transition_token)
             outcome_sink.close()
             reset_turn_outcome(outcome_token)
@@ -2327,9 +2357,6 @@ async def chat_stream(req: ChatRequest, request: Request):
         except ContinuationRefused as exc:
             return JSONResponse({"error": exc.reason}, status_code=exc.status)
     refused = await _busy_command_refusal(request, req.session_id, req.message)   # H058, see /chat
-    from agents.core import code_interruptions
-    from agents.core.commands import side_question_command_name
-    side_question = side_question_command_name(req.message) is not None   # H414, see /chat
     agent_override = req.agent if req.agent != "jarvis" else None
     # H579: @file:path references are attached for the turn here too, as on /chat.
     from agents.core import context_refs
@@ -2342,8 +2369,6 @@ async def chat_stream(req: ChatRequest, request: Request):
     if expansion is not None:
         expansion = _attach_history_source(req, expansion, verified_history)
         expansion = _attach_board_sources(req, expansion, verified_boards)
-    if not side_question and refused is None:
-        code_interruptions.interrupt(str(req.session_id or getattr(orch, "session_id", None) or ""))
     # H10.21 parity (Q2): the stream path injects the session's notes block the
     # same way /chat does — before this, persistent notes silently stopped
     # applying the moment the cockpit switched to streaming.

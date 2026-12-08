@@ -585,7 +585,7 @@ function App({ floating = false }: {
   const timers = useRef([]);
   const turnBusy=useRef(false), turnEpoch=useRef(0);
   const abortRef = useRef<AbortController|null>(null); // vision turn
-  const textTurns=useRef(new Map<number,{controller:AbortController;settle:(text:string)=>void;wireTurnId:string}>());
+  const textTurns=useRef(new Map<number,{controller:AbortController;settle:(text:string)=>void;wireTurnId:string;admin:boolean;stopping?:boolean;stopConfirmed?:boolean;stopTimeout?:number;markStop:(confirmed:boolean)=>void}>());
   // A state copy of the in-flight turns (textTurns is a ref), so the pages re-render; the agent
   // asked and the time are kept from the moment the reply bubble is reserved.
   const [inflight, setInflight] = useState<readonly { turnId: number; agent: string; askedAt: number }[]>([]);
@@ -649,16 +649,33 @@ function App({ floating = false }: {
     const settle=(reply:string)=>{
       if(closed)return;
       closed=true;
+      const current=textTurns.current.get(id);
+      if(current?.stopTimeout)clearTimeout(current.stopTimeout);
       if (board && !boardAccepted) setMessages(messages => messages.filter(message => message._turnId !== id && message._boardTurnId !== id));
       reportBoard(false);
-      if (onAdmitted && !admitted) setMessages(messages => messages.filter(message => message._draftTurnId !== id && message._turnId !== id));
+      if (onAdmitted && !admitted) setMessages(messages => messages.flatMap(message => {
+        if (message._draftTurnId === id) return []; // rejected private input stays only in the composer
+        if (message._turnId !== id) return [message];
+        return typeof message.text === 'string' && message.text.trim() ? [{ ...message, _complete: true }] : [];
+      }));
       textTurns.current.delete(id);
       setInflight(list => list.filter(turn => turn.turnId !== id));
       if(questionTurn.current===id){questionTurn.current=null;setQuestion(null);}
       if(textTurns.current.size===0 && !turnBusy.current)setThinking(null);
       resolve(reply);
     };
-    textTurns.current.set(id,{controller:ctl,settle,wireTurnId});
+    const streamAdmin=!!history || !!board || !!cloudHistory;
+    const markStop=(confirmed:boolean)=>{
+      const notice = lang === 'ro'
+        ? confirmed ? 'Cererea de oprire a fost confirmată de backend. Un pas deja început se poate totuși încheia.'
+          : 'Oprirea nu a putut fi confirmată. Un pas deja început se poate totuși încheia; verifică activitatea înainte să retrimiți.'
+        : confirmed ? 'Stop request confirmed by the backend. An already running step may still finish.'
+          : 'Stop could not be confirmed. An already running step may still finish; check activity before sending again.';
+      setMessages(messages => messages.some(message => message._turnId === id)
+        ? messages.map(message => message._turnId === id ? { ...message, _stopPending: false, _stopNotice: notice } : message)
+        : [...messages, { role: 'agent', who: 'system', text: notice, ts: fmtTimeShort(new Date()) }]);
+    };
+    textTurns.current.set(id,{controller:ctl,settle,wireTurnId,admin:streamAdmin,markStop});
     // Reserve the reply bubble now: a queued request may emit start after a newer one.
     // Phase B stamps (home/talk/types.ts ReplyStamps, epoch ms): _askedAt here, _startedAt on the
     // first `start` frame, _firstTokenAt on the first `token` frame.
@@ -681,7 +698,13 @@ function App({ floating = false }: {
       ...(cloudHistory ? { cloud_history: cloudHistory } : {}),
       ...(sessionId.current ? { session_id: sessionId.current } : {}) }, (evt) => {
       if(closed||epoch!==turnEpoch.current||ctl.signal.aborted)return;
-      if (onAdmitted && !admitted && ['start','token','end'].includes(evt.type)) {
+      // An authoritative end may win the race with a pending interrupt.
+      if(textTurns.current.get(id)?.stopping && evt.type !== 'end')return;
+      const interrupted = Array.isArray(evt.notices) && evt.notices.some((notice:any)=>notice?.code==='turn_interrupted');
+      // `start` is pre-lease, and a token may be a synthetic refusal. Reviewed input is
+      // accepted only when the server reports a successful terminal completion.
+      if (onAdmitted && !admitted && evt.type === 'end' &&
+          ['answered','command','pending_approval'].includes(evt.outcome?.completion?.kind) && !interrupted) {
         admitted = true;
         onAdmitted();
       }
@@ -730,7 +753,7 @@ function App({ floating = false }: {
               : '⚠ The chat source could not be used. Your draft and passage are preserved; review the source before sending again.' }]);
           settle(''); return;
         }
-        const finalText = typeof evt.text === 'string' ? evt.text : streamed;
+        const finalText = interrupted && streamed ? streamed : typeof evt.text === 'string' ? evt.text : streamed;
         const activity = text.trim().startsWith('/') || evt.agent === 'system' ? null : toolActivity(evt.outcome?.tools);
         const calls = modelCalls(evt.model_calls);
         const receipt = calls.length ? { prov: { models: calls }, replyUsage: replyUsage(evt.reply_usage) } : {};
@@ -753,18 +776,20 @@ function App({ floating = false }: {
             toolActivity: activity, ...receipt }]);
         } else {
           updateBubble(message=>({...message,text:finalText,who:evt.agent||activeId,approvals:approvalIds(evt.pending_approvals),
-            toolActivity:activity,_complete:true,...receipt}));
+            toolActivity:activity,_complete:true,_stopPending:false,...receipt}));
         }
         // H674: what the owner should know beside the reply (e.g. the summary was deferred).
         const notes = noticeMessages(evt, fmtTimeShort(new Date()));
         if (notes.length) setMessages((m) => [...m, ...notes]);
         settle(finalText);
       }
-    }, { signal: ctl.signal, admin: !!history || !!board || !!cloudHistory, headers: { 'X-Nerva-Turn-Id': wireTurnId } }).then(() => {
+    }, { signal: ctl.signal, admin: streamAdmin, headers: { 'X-Nerva-Turn-Id': wireTurnId } }).then(() => {
       // EOF without an end frame must still release the composer and voice promise.
+      if(textTurns.current.get(id)?.stopping)return;
       reportReference(false);
       settle(streamed);
     }).catch((err) => {
+      if(textTurns.current.get(id)?.stopping)return;
       reportReference(false);
       if(closed||epoch!==turnEpoch.current){settle(streamed);return;}
       if(!closed && epoch===turnEpoch.current && id===latestTextTurn.current)setCurrentOutcome(null);
@@ -838,6 +863,38 @@ function App({ floating = false }: {
     abortRef.current?.abort();abortRef.current=null;turnBusy.current=false;
     setCurrentOutcome(null);
     timers.current.forEach(clearTimeout);timers.current=[];setThinking(null);
+  },[]);
+  const stopTextTurn=useCallback((id:number)=>{
+    const turn=textTurns.current.get(id);
+    if(!turn || turn.stopping)return;
+    turn.stopping=true;
+    if(questionTurn.current===id){questionTurn.current=null;setQuestion(null);}
+    setMessages(messages=>messages.map(message=>message._turnId===id?{...message,_stopPending:true}:message));
+    const epoch=turnEpoch.current, interrupt=new AbortController();
+    const finish=(confirmed:boolean)=>{
+      if(turn.stopTimeout)clearTimeout(turn.stopTimeout);
+      if(epoch!==turnEpoch.current || textTurns.current.get(id)!==turn)return;
+      turn.controller.abort();
+      turn.settle('');
+      if(id===latestTextTurn.current){
+        latestTextTurn.current=Math.max(0,...textTurns.current.keys());
+        setCurrentOutcome(null);
+        if(textTurns.current.size)setThinking({label:'',route:null});
+      }
+      turn.markStop(confirmed);
+    };
+    turn.stopTimeout=window.setTimeout(()=>{interrupt.abort();finish(turn.stopConfirmed===true);},2500);
+    void apiFetchOnce('/chat/interrupt',{method:'POST',body:{turn_id:turn.wireTurnId},admin:turn.admin,signal:interrupt.signal})
+      .then(async response=>{
+        if(!response.ok)return false;
+        const answer=await response.json();
+        return answer?.ok===true && Number.isInteger(answer.interrupted) && answer.interrupted>0;
+      }).catch(()=>false).then(confirmed=>{
+        if(epoch!==turnEpoch.current || textTurns.current.get(id)!==turn)return;
+        if(confirmed){turn.stopConfirmed=true;return;} // wait for a queued terminal end
+        if(turn.stopTimeout)clearTimeout(turn.stopTimeout);
+        turn.stopTimeout=window.setTimeout(()=>finish(false),250);
+      });
   },[]);
   // Whom the owner may choose: the hub's roster offers them (selectableChatAgents); without that
   // roster, Jarvis alone — App's own default, which needs none (runTurn and submit take it so). The
@@ -1146,8 +1203,8 @@ function App({ floating = false }: {
   const steerTurn = useCallback(async (text: string): Promise<boolean> => {
     const trimmed = text.trim();
     if (demo || !trimmed || textTurns.current.size === 0) return false;
-    const entries = Array.from(textTurns.current.values());
-    const activeTurn = textTurns.current.get(latestTextTurn.current)
+    const entries = Array.from(textTurns.current.values()).filter(turn=>!turn.stopping);
+    const activeTurn = (textTurns.current.get(latestTextTurn.current)?.stopping ? null : textTurns.current.get(latestTextTurn.current))
       ?? entries[entries.length - 1];
     if (!activeTurn?.wireTurnId && !sessionId.current) return false;
     try {
@@ -1170,7 +1227,7 @@ function App({ floating = false }: {
 
   // What App owns for the conversation, handed to the pages as `talk` (home/talk/types.ts).
   const talkInput = (): TalkInput => ({
-    messages, thinking, onStop: stopTurn, onProv: setProvModal, onArtifactSaved: demo ? undefined : bumpArtifacts,
+    messages, thinking, onStop: (id?:number) => typeof id === 'number' ? stopTextTurn(id) : stopTurn(), onProv: setProvModal, onArtifactSaved: demo ? undefined : bumpArtifacts,
     exportAllowed: !demo, messageActionsAllowed: !demo, messageScope: `${activeId}:${activeSessionId || ''}`, lang, t,
     onSubmit: submit, mic: voice.active, setMic: voice.toggle, voice, cfg: voiceCfg, onCfg: setVoice, micMuted: trust.mic === 'off',
     motion, demo, agent: activeId, agents, recipientStatus, sessionId: activeSessionId || '', selectedTurn: !demo,

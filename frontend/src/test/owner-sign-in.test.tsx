@@ -86,6 +86,23 @@ describe('owner browser sign-in (H509)', () => {
     expect(second[1].headers['X-User-Token']).toBe('guest-token');
   });
 
+  it('uses the stream session for a one-attempt interrupt without retrying its POST', async () => {
+    setHost('nerva.lan');
+    const fetchMock = vi.fn().mockImplementation((url) => String(url).endsWith('/api/auth/session')
+      ? Promise.resolve(ok({ signed_in: true, csrf: 'csrf-stop' }))
+      : String(url).endsWith('/chat/stream') ? Promise.resolve(new Response(''))
+      : Promise.resolve(ok({ detail: 'csrf_stale' }, 403)));
+    global.fetch = fetchMock;
+    const { client } = await fresh();
+    await client.postStream('/chat/stream', { message: 'test' }, () => {});
+    const response = await client.apiFetchOnce('/chat/interrupt', { method: 'POST', body: { turn_id: 'exact-id' } });
+    expect(response.status).toBe(403);
+    const posts = fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/chat/interrupt'));
+    expect(posts).toHaveLength(1);
+    expect(posts[0][1].headers['X-CSRF-Token']).toBe('csrf-stop');
+    expect(JSON.parse(posts[0][1].body)).toEqual({ turn_id: 'exact-id' });
+  });
+
   it('a networked 401 opens the sign-in screen instead of a token prompt', async () => {
     setHost('nerva.lan');
     window.prompt = vi.fn();

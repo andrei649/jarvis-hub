@@ -163,13 +163,14 @@ describe('replies in flight', () => {
     expect(turns()[1].hasAttribute('data-newest')).toBe(true);
   });
 
-  it('carries one stop on the newest of several, reading "Stop the replies"', () => {
+  it('offers an independent stop on each reply in flight', () => {
     const second = { ...working, _turnId: 3, text: '' } as TalkMessage;
     draw([working, second], { turns: [
       { turnId: 2, agent: 'stark', askedAt: asked, startedAt: null, firstTokenAt: null },
       { turnId: 3, agent: 'stark', askedAt: asked, startedAt: null, firstTokenAt: null }] });
-    expect(screen.getAllByRole('button', { name: 'Stop the replies' })).toHaveLength(1);
-    expect(turns()[1].contains(screen.getByRole('button', { name: 'Stop the replies' }))).toBe(true);
+    expect(screen.getAllByRole('button', { name: 'Stop this reply' })).toHaveLength(2);
+    expect(turns()[0].querySelector('button')?.textContent).toBe('Stop this reply');
+    expect(turns()[1].querySelector('button')?.textContent).toBe('Stop this reply');
   });
 
   it('draws a stopped reply as far as it was written, and drops one stopped before any word', () => {

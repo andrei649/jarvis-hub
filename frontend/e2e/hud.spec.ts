@@ -164,10 +164,54 @@ test('stop button aborts an in-flight chat stream', async ({ page }) => {
   await page.locator('[data-composer]').first().fill('please stop');
   await page.locator('[data-composer-send]').first().click();
 
-  // the working reply's one control (§5.3): "Stop this reply", or "Stop the replies" with more in flight
-  const stop = page.getByRole('button', { name: /^Stop (this reply|the replies)$/ });
+  const stop = page.getByRole('button', { name: 'Stop this reply', exact: true });
   await expect(stop).toBeVisible();
   await stop.click();
+  await expect(stop).toHaveCount(0);
+});
+
+test('stopping one pending reply targets its wire ID and leaves the other reply and draft intact', async ({ page }) => {
+  const ids = new Map<string, string>();
+  const interrupted: unknown[] = [];
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/chat/stream', async route => {
+    const request = route.request();
+    const { message } = request.postDataJSON();
+    ids.set(message, request.headers()['x-nerva-turn-id']);
+    await held;
+    if (message === 'first') return route.abort().catch(() => undefined);
+    await route.fulfill({ contentType: 'text/event-stream', body: sse([
+      { type: 'start', agent: 'jarvis' },
+      { type: 'token', text: 'surviving reply' },
+      { type: 'end', agent: 'jarvis', text: 'surviving reply' },
+    ]) });
+  });
+  await page.route('**/chat/interrupt', async route => {
+    interrupted.push(route.request().postDataJSON());
+    await route.fulfill({ json: { ok: true, interrupted: 1 } });
+  });
+  await page.goto('/v2/chat', { waitUntil: 'domcontentloaded' });
+  const field = page.locator('[data-composer]').first();
+  const stop = page.getByRole('button', { name: 'Stop this reply', exact: true });
+  try {
+    for (const text of ['first', 'second']) {
+      await field.fill(text);
+      await page.locator('[data-composer-send]').first().click();
+      await expect.poll(() => ids.has(text)).toBe(true);
+    }
+    await field.fill('unsent note');
+    await expect(stop).toHaveCount(2);
+    await stop.first().press('Enter');
+    await expect(stop).toHaveCount(1);
+    expect(ids.get('first')).toMatch(/^[a-f0-9]{32}$/);
+    expect(ids.get('second')).not.toBe(ids.get('first'));
+    expect(interrupted).toEqual([{ turn_id: ids.get('first') }]);
+  } finally {
+    release();
+  }
+  await expect(page.getByText('surviving reply', { exact: true })).toBeVisible();
+  await expect(field).toHaveValue('unsent note');
   await expect(stop).toHaveCount(0);
 });
 

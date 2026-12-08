@@ -25,7 +25,7 @@ import type { WorkshopRef } from '../../workshop-projects';
 export interface ReplyStamps {
   /** The reply bubble was reserved: the owner's message is about to be sent ("asked 10:48"). */
   readonly _askedAt?: number;
-  /** The first `start` frame arrived: the hub took the turn and named the agent asked. */
+  /** The first `start` frame arrived: the stream opened and named the agent asked; it may still be queued. */
   readonly _startedAt?: number;
   /** The first `token` frame arrived: the reply began to be written. */
   readonly _firstTokenAt?: number;
@@ -45,6 +45,8 @@ export interface TalkMessage extends ReplyStamps {
   readonly _turnId?: number;
   /** The `end` frame arrived. */
   readonly _complete?: boolean;
+  readonly _stopPending?: boolean;
+  readonly _stopNotice?: string;
   readonly _unattributed?: boolean;
   /** Tool cards, one per call (turn-tools.tsx mergeToolEvent). */
   readonly tools?: readonly ToolCard[];
@@ -73,7 +75,7 @@ export type SubmitFn = (text: string, vision?: unknown, excerpts?: readonly unkn
 export interface ConversationProps {
   readonly messages: readonly TalkMessage[];
   readonly thinking: Thinking | null;
-  readonly onStop: () => void;
+  readonly onStop: (turnId?: number) => void;
   /** Opens the provenance modal with a reply's model pairs. */
   readonly onProv: (prov: TalkMessage['prov']) => void;
   readonly onArtifactSaved?: () => void;

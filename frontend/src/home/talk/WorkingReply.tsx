@@ -11,8 +11,8 @@
    Not drawn: Classify / Route / Gather / Synthesize and "asking Pepper and Stark" — the stream
    does not report routed agents (gap-2 §5.2). The current step has a dotted rule; nothing
    animates; the elapsed time is a local one-second clock while the reply is in flight. The one
-   control stops it ("Stop the replies" when this tab has more than one in flight, because the
-   stop ends them all). The block is `aria-live="off"`: its words change on every token, and the
+   control stops that turn alone, even when this tab has more than one in flight. The block is
+   `aria-live="off"`: its words change on every token, and the
    finished reply is what the transcript's log announces. */
 import React, { useEffect, useState } from 'react';
 import { Mark } from '../../frame/kit';
@@ -77,11 +77,8 @@ export interface WorkingReplyProps {
   turn?: TabTurn | null;
   /** The agent asked, as a name. */
   agentName: string;
-  /** How many replies this tab has in flight. */
-  inFlight: number;
-  /** Draw the one stop control here (the newest reply in flight carries it). */
-  showStop: boolean;
-  onStop?: () => void;
+  /** Stops the reply identified by its local turn id. */
+  onStop?: (turnId?: number) => void;
   /** The live outcome of the latest turn (outcome_progress); only read when `latest`. */
   outcome?: TurnOutcome | null;
   latest: boolean;
@@ -94,7 +91,7 @@ export interface WorkingReplyProps {
   children?: React.ReactNode;
 }
 
-export function WorkingReply({ message, turn, agentName, inFlight, showStop, onStop, outcome, latest, awaitingAnswer = false, lang, now: fixedNow, children }: WorkingReplyProps) {
+export function WorkingReply({ message, turn, agentName, onStop, outcome, latest, awaitingAnswer = false, lang, now: fixedNow, children }: WorkingReplyProps) {
   const s = talkStrings(lang);
   const now = useSecondClock(true, fixedNow);
   const askedAt = typeof message._askedAt === 'number' ? message._askedAt : turn?.askedAt ?? null;
@@ -148,10 +145,11 @@ export function WorkingReply({ message, turn, agentName, inFlight, showStop, onS
       )}
       <p className="n-working__line">
         <span className="n-working__status" data-working-status="">{status}</span>
-        {showStop && onStop && (
-          <button type="button" className="n-btn n-btn--sm n-btn--quiet n-working__stop" onClick={onStop}>
+        {onStop && typeof message._turnId === 'number' && (
+          <button type="button" className="n-btn n-btn--sm n-btn--quiet n-working__stop"
+            disabled={message._stopPending === true} onClick={() => onStop(message._turnId)}>
             <svg className="n-working__stop-ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="3" y="3" width="10" height="10" /></svg>
-            {inFlight > 1 ? s.stopMany : s.stopOne}
+            {message._stopPending === true ? (lang === 'ro' ? 'Se oprește…' : 'Stopping…') : s.stopOne}
           </button>
         )}
       </p>

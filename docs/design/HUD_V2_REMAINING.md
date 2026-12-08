@@ -1,5 +1,9 @@
 # HUD v2 — Remaining work (next PR)
 
+December 8 · SW-03 · In desktop Chat, use **Stop this reply** beside the text response you want to interrupt. It works while the request waits for the conversation and while it runs. The other replies keep their own controls. The server checks the caller and the exact turn ID. A duplicate active ID for the same caller cannot start another turn.
+
+If a reply finishes during Stop, read its result and any pending approvals. If the server cannot confirm the stop, check activity before retrying. An action already underway can still finish. A reviewed attachment or cloud draft stays staged on refusal, interruption or unknown completion. Check the last result before sending it again. The controls apply to a live tab. Recovery after a restart remains open. Mobile stays frozen.
+
 December 8 · SW-01 · Open the version at the bottom of the main HUD to inspect the running installation. The panel compares the script in this tab with the installed HUD entry and the server's startup commit with the checkout now on disk. Save drafts before reloading a stale tab. A changed server revision needs a restart when work is safe to interrupt. No restart or reload happens automatically.
 
 The authenticated `GET /api/status/runtime` returns the profile name and kind without paths. A custom root can still use the default profile name. The model readings describe the hub. Check the destination and history selection for each message. Missing Git metadata, a development server or an older backend can leave values unknown. Matching revisions cannot detect uncommitted Python edits. The comparison is desktop-only while mobile is frozen.

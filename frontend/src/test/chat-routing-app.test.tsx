@@ -10,7 +10,10 @@ const sent = vi.hoisted(() => [] as Array<{ message: string; agent: string; boar
 const refusal = vi.hoisted(() => ({ enabled: false, attachmentLimit: false }));
 /* A held stream keeps a reply being written: it starts, then waits until released (it ends) or
    aborted (the reply was stopped). `signals` are the turns' abort signals, in order. */
-const stream = vi.hoisted(() => ({ hold: false, signals: [] as AbortSignal[], release: [] as Array<() => void> }));
+const stream = vi.hoisted(() => ({ hold: false, signals: [] as AbortSignal[], release: [] as Array<() => void>,
+  events: [] as Array<(frame: any) => void>, headers: [] as Array<Record<string, string>> }));
+const interrupts = vi.hoisted(() => ({ calls: [] as Array<{ body: any; admin?: boolean }>, result: 1, hang: false,
+  resolve: null as null | ((response: Response) => void) }));
 const historyTurns = vi.hoisted(() => [] as Array<{ role: string; content: string; agent_id?: string }>);
 const roster = [
   { id: 'jarvis', name: 'Jarvis', rosterSource: 'api', chat_routing: 'orchestrated', enabled: true },
@@ -45,20 +48,27 @@ vi.mock('../api/loaders', () => ({
 }));
 vi.mock('../api/client', async importOriginal => {
   const actual = await importOriginal<typeof import('../api/client')>();
-  return { ...actual, apiGet: async (path: string, options: any) => path === '/memory' ? { turns: historyTurns } : path.startsWith('/api/kanban') ? actual.apiGet(path, options) : {}, postStream: async (_url: string, body: any, event: (frame: any) => void, options: any) => {
+  return { ...actual, apiGet: async (path: string, options: any) => path === '/memory' ? { turns: historyTurns } : path.startsWith('/api/kanban') ? actual.apiGet(path, options) : {},
+    apiFetchOnce: (path: string, options: any) => {
+      if (path === '/chat/interrupt') { interrupts.calls.push({ body: options.body, admin: options.admin });
+        return interrupts.hang ? new Promise<Response>(resolve=>{interrupts.resolve=resolve;}) : Promise.resolve(Response.json({ ok: true, interrupted: interrupts.result })); }
+      return actual.apiFetchOnce(path, options);
+    }, postStream: async (_url: string, body: any, event: (frame: any) => void, options: any) => {
     sent.push({ ...body, _admin: options?.admin });
     if (refusal.attachmentLimit) throw { body: { detail: 'attachment_limit' }, status: 413 };
     if (refusal.enabled) throw { body: { detail: 'chat_agent_unavailable' }, status: 409 };
     if (stream.hold) {
       const signal: AbortSignal | undefined = options?.signal;
       if (signal) stream.signals.push(signal);
+      stream.events.push(event);
+      stream.headers.push(options?.headers || {});
       event({ type: 'start', agent: body.agent });
       await new Promise<void>((resolve, reject) => {
         stream.release.push(resolve);
         signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
       });
     }
-    event({ type: 'end', text: 'Done', agent: body.agent,
+    event({ type: 'end', text: 'Done', agent: body.agent, outcome: { latency_ms: 0, completion: { kind: 'answered' } },
       ...(body.board_references ? { board_sources: body.board_references.map(({ board, task_id, source, sha256 }: any) => ({ board, task_id, source, sha256 })) } : {}) });
   } };
 });
@@ -77,6 +87,12 @@ beforeEach(() => {
   stream.hold = false;
   stream.signals.length = 0;
   stream.release.length = 0;
+  stream.events.length = 0;
+  stream.headers.length = 0;
+  interrupts.calls.length = 0;
+  interrupts.result = 1;
+  interrupts.hang = false;
+  interrupts.resolve = null;
   voiceLoop.onTurn = null;
 });
 
@@ -429,6 +445,135 @@ async function replyInFlight(text: string) {
 const switchQuestion = () => document.querySelector('[data-recipient-switch]') as HTMLElement | null;
 const picker = () => screen.getByRole('combobox', { name: 'To' }) as HTMLSelectElement;
 const reply = () => document.querySelector('[data-turn="reply"] [data-turn-body]')?.textContent ?? null;
+
+it('stops only the selected text reply using its exact wire turn id, preserving the sibling and draft', async () => {
+  render(<App />);
+  await screen.findByRole('combobox', { name: 'To' });
+  await replyInFlight('First task');
+  fireEvent.change(composerField(), { target: { value: 'Second task' } });
+  fireEvent.keyDown(composerField(), { key: 'Enter' });
+  await waitFor(() => expect(stream.signals).toHaveLength(2));
+  stream.events[0]({ type: 'token', text: 'Partial result' });
+  fireEvent.change(composerField(), { target: { value: 'My next draft' } });
+  const first = document.querySelectorAll('[data-turn="reply"][data-working]')[0] as HTMLElement;
+  fireEvent.click(within(first).getByRole('button', { name: 'Stop this reply' }));
+  await waitFor(() => expect(stream.signals[0].aborted).toBe(true), { timeout: 3500 });
+  expect(stream.signals[1].aborted).toBe(false);
+  expect(interrupts.calls).toEqual([{ body: { turn_id: stream.headers[0]['X-Nerva-Turn-Id'] }, admin: false }]);
+  expect(composerField().value).toBe('My next draft');
+  expect(document.querySelectorAll('[data-turn="reply"][data-working]')).toHaveLength(1);
+  expect(document.querySelector('[data-turn="reply"] [data-turn-body]')?.textContent).toContain('Partial result');
+  expect(screen.getByText(/Stop request confirmed.*already running step may still finish/i)).toBeTruthy();
+  stream.events[0]({ type: 'token', text: 'late' });
+  expect(document.querySelector('[data-turn="reply"]')?.textContent).not.toContain('late');
+  await act(async () => { stream.release[1](); });
+  await waitFor(() => expect(document.querySelectorAll('[data-turn="reply"][data-working]')).toHaveLength(0));
+});
+
+it('reports an unconfirmed stop without implying server work was undone', async () => {
+  interrupts.result = 0;
+  render(<App />);
+  await screen.findByRole('combobox', { name: 'To' });
+  await replyInFlight('Wait for a slot');
+  fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
+  await waitFor(() => expect(stream.signals[0].aborted).toBe(true));
+  expect(screen.getByText(/Stop could not be confirmed.*already running step may still finish/i)).toBeTruthy();
+});
+
+it('falls back to a local stop if the interrupt acknowledgement never arrives', async () => {
+  interrupts.hang = true;
+  render(<App />);
+  await screen.findByRole('combobox', { name: 'To' });
+  await replyInFlight('Wait for a slot');
+  fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
+  await waitFor(() => expect(stream.signals[0].aborted).toBe(true), { timeout: 3500 });
+  expect(interrupts.calls).toHaveLength(1);
+  expect(screen.getByText(/Stop could not be confirmed.*check activity before sending again/i)).toBeTruthy();
+});
+
+it('keeps an authoritative end that races Stop, including interrupted partial output and approvals', async () => {
+  interrupts.hang = true;
+  render(<App />);
+  await screen.findByRole('combobox', { name: 'To' });
+  await replyInFlight('First task');
+  fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
+  await act(async () => { stream.events[0]({ type: 'end', text: 'Completed in time', agent: 'jarvis',
+    outcome: { completion: { kind: 'answered' } }, pending_approvals: [31], session_id: 'session-from-end' }); });
+  await waitFor(() => expect(reply()).toContain('Completed in time'));
+  await act(async () => { interrupts.resolve?.(Response.json({ ok: true, interrupted: 0 })); });
+  expect(stream.signals[0].aborted).toBe(false);
+  expect(screen.queryByText(/Stop could not be confirmed/)).toBeNull();
+  expect(document.querySelector('[data-turn="reply"]')?.textContent).toContain('31');
+  interrupts.resolve = null;
+  interrupts.hang = false; // confirmation arrives before the interrupted terminal frame
+  fireEvent.change(composerField(), { target: { value: 'Second task' } });
+  fireEvent.keyDown(composerField(), { key: 'Enter' });
+  await waitFor(() => expect(stream.signals).toHaveLength(2));
+  await act(async () => { stream.events[1]({ type: 'token', text: 'Useful partial' }); });
+  fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
+  await act(async () => { await Promise.resolve(); });
+  expect(stream.signals[1].aborted).toBe(false);
+  await act(async () => { stream.events[1]({ type: 'end', text: 'Interrupted. Nothing more was done for this message.', agent: 'jarvis',
+    notices: [{ code: 'turn_interrupted', text: 'Stopped.' }], pending_approvals: [32] }); });
+  await waitFor(() => expect(document.querySelectorAll('[data-turn="reply"][data-working]')).toHaveLength(0));
+  expect(document.querySelectorAll('[data-turn="reply"]')[1]?.textContent).toContain('Useful partial');
+  expect(document.querySelectorAll('[data-turn="reply"]')[1]?.textContent).toContain('32');
+  expect(screen.queryByText(/Stop request confirmed by the backend/)).toBeNull();
+});
+
+it('keeps a reviewed Office draft when a queued reply is stopped before output, then clears it on a successful terminal result', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => String(url).includes('/office-preview')
+    ? Response.json({ kind: 'docx', total_segments: 1, segments: [{ label: 'Document', text: 'Approved cost: 93.', truncated: false }] })
+    : Response.json({})));
+  render(<App />);
+  await screen.findByRole('combobox', { name: 'To' });
+  const field = composerField();
+  fireEvent.change(field, { target: { value: 'What did we approve?' } });
+  fireEvent.change(document.querySelector('input.office-file-input')!, {
+    target: { files: [new File(['sample'], 'Approval.docx')] },
+  });
+  const area = await screen.findByRole('textbox', { name: 'Select a passage' }) as HTMLTextAreaElement;
+  area.setSelectionRange(area.value.indexOf('Approved'), area.value.length);
+  fireEvent.click(screen.getByRole('button', { name: 'Attach selected text' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Done reviewing' }));
+  stream.hold = true;
+  fireEvent.keyDown(field, { key: 'Enter' });
+  await waitFor(() => expect(stream.events).toHaveLength(1)); // only the pre-lease start arrived
+  expect(field.value).toBe('What did we approve?');
+  interrupts.result = 0;
+  fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
+  await waitFor(() => expect(stream.signals[0].aborted).toBe(true));
+  expect(field.value).toBe('What did we approve?');
+  fireEvent.keyDown(field, { key: 'Enter' });
+  await waitFor(() => expect(stream.events).toHaveLength(2));
+  // Token wording is not an admission signal, even when the stream is interrupted.
+  await act(async () => {
+    stream.events[1]({ type: 'token', text: 'Arbitrary unfinished output' });
+    stream.events[1]({ type: 'end', text: 'Interrupted. Nothing more was done for this message.', agent: 'jarvis',
+      outcome: { latency_ms: 10 }, notices: [{ code: 'turn_interrupted', text: 'Stopped.' }] });
+  });
+  expect(field.value).toBe('What did we approve?');
+  expect(document.querySelectorAll('[data-turn="user"]')).toHaveLength(0);
+  expect(Array.from(document.querySelectorAll('[data-turn="reply"]')).some(turn=>turn.textContent?.includes('Arbitrary unfinished output'))).toBe(true);
+  fireEvent.keyDown(field, { key: 'Enter' });
+  await waitFor(() => expect(stream.events).toHaveLength(3));
+  await act(async () => {
+    stream.events[2]({ type: 'token', text: 'An arbitrary failure token' });
+    stream.events[2]({ type: 'end', text: 'An arbitrary failure token',
+      agent: 'jarvis', outcome: { completion: { kind: 'failed' } } });
+  });
+  expect(field.value).toBe('What did we approve?');
+  expect(Array.from(document.querySelectorAll('[data-turn="reply"]')).some(turn=>turn.textContent?.includes('An arbitrary failure token'))).toBe(true);
+  fireEvent.keyDown(field, { key: 'Enter' });
+  await waitFor(() => expect(stream.events).toHaveLength(4));
+  fireEvent.change(field, { target: { value: 'A newer draft' } });
+  await act(async () => { stream.events[3]({ type: 'end', text: '[Reviewed]', agent: 'jarvis', outcome: { completion: { kind: 'answered' } } }); });
+  expect(field.value).toBe('A newer draft');
+  fireEvent.keyDown(field, { key: 'Enter' });
+  await waitFor(() => expect(stream.events).toHaveLength(5));
+  await act(async () => { stream.events[4]({ type: 'end', text: '[Reviewed again]', agent: 'jarvis', outcome: { completion: { kind: 'answered' } } }); });
+  await waitFor(() => expect(field.value).toBe(''));
+});
 
 it.each([
   ['the search sheet', sheetWriteTo],
