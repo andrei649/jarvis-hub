@@ -142,6 +142,8 @@ def test_linked_selected_profile_refuses_config_reads_and_writes(tmp_path, link_
         for args, profile in (((), selected_name), (("-p", selected_name), None)):
             selected = (*args, "profile", "status")
             assert run_cli(tmp_path, *selected, profile=profile).returncode != 0
+            keys = run_cli(tmp_path, *args, "config", "env", "--credentials", "--json", profile=profile)
+            assert keys.returncode != 0 and not keys.stdout
             read = run_cli(tmp_path, *args, "config", "get",
                            "llm.tool_loop_max_iterations", profile=profile)
             write = run_cli(tmp_path, *args, "config", "set",
