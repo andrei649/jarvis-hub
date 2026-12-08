@@ -639,8 +639,8 @@
   padding: 1.25rem;
   line-height: 1.45;
 }
-.n-unsent::backdrop { background: rgb(0 0 0 / 55%); }
-.n-unsent h2 { margin: 0; font-size: 1.2rem; }
+.n-unsent::backdrop { background: var(--n-scrim); }
+.n-unsent h2 { margin: 0; font-size: var(--n-fs-title); }
 .n-unsent label { display: block; margin-top: .75rem; }
 .n-unsent :is(input, select, textarea, button) {
   padding: .6rem;
