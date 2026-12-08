@@ -630,6 +630,10 @@ class MCPTool:
         return mcp_provider_name(self.server, self.name)
 
 
+class _ToolAuthorizationChanged(Exception):
+    """A queued call lost its admission before dispatch."""
+
+
 class MCPServer:
     def __init__(
         self,
@@ -739,6 +743,7 @@ class MCPServer:
         self.auditor: Any = None
         self.audit_events: list[dict[str, Any]] = []
         self._consent_lock = threading.Lock()
+        self._revocation_epoch = 0
         self._once_grants: dict[tuple[str, str, str], int] = {}
         self._session_grants: set[tuple[str, str, str]] = set()
         self._spend_lock = threading.Lock()
@@ -858,7 +863,7 @@ class MCPServer:
             # A reconnect re-lists from scratch (the HTTP path does the same): the old
             # list would otherwise be duplicated, and every duplicated pair is withheld
             # from the model as ambiguous (H557).
-            self.tools = []
+            self._replace_tools([])
             self.utility_tools = []
             group = process_guard.spawn_kwargs()
             self._proc = await asyncio.create_subprocess_exec(
@@ -919,7 +924,7 @@ class MCPServer:
             logger.warning("MCP server %s refused at connect: %s", self.name, ", ".join(refused))
             self.last_error = f"config_refused:{refused[0]}"
             return False
-        self.tools = []
+        self._replace_tools([])
         self.utility_tools = []
         from agents.core.mcp.oauth_client import connect_headers
 
@@ -1170,6 +1175,16 @@ class MCPServer:
         """One JSON-RPC round trip on whichever transport this server speaks."""
         return await self._send({"jsonrpc": "2.0", "method": method, "params": params or {}, "id": 0})
 
+    def _replace_tools(self, listed: list[MCPTool]) -> None:
+        # A grant belongs to the reviewed definition. Removal must invalidate it
+        # even if a later refresh restores the original name and schema.
+        with self._consent_lock:
+            old = {t.name: t.definition_digest for t in self.tools}
+            keep = {t.name for t in listed if old.get(t.name) == t.definition_digest}
+            self._once_grants = {k: v for k, v in self._once_grants.items() if k[2] in keep}
+            self._session_grants = {k for k in self._session_grants if k[2] in keep}
+            self.tools = listed
+
     async def _list_tools(self):
         resp = await self._send({"jsonrpc": "2.0", "method": "tools/list", "params": {}, "id": 2})
         if resp and "result" in resp:
@@ -1194,7 +1209,7 @@ class MCPServer:
                 listed.append(tool)
             # A listing replaces the previous one (H557): appending made every reconnect
             # (or a tools/list refresh) duplicate each tool.
-            self.tools = listed
+            self._replace_tools(listed)
             self._refresh_utilities()
             if hidden:
                 logger.info("MCP server %s: %d tool(s) hidden by the owner's filter", self.name, hidden)
@@ -1274,6 +1289,8 @@ class MCPServer:
         inst = str(session_instance or "")
         key = (sid, inst, tool_name)
         with self._consent_lock:
+            if not any(t.name == tool_name for t in self.tools):
+                raise ValueError("unlisted_tool")
             if duration == "once":
                 self._once_grants[key] = self._once_grants.get(key, 0) + 1
             else:
@@ -1285,6 +1302,8 @@ class MCPServer:
         """Clear matching in-memory consent grants (never affects spend tallies or audit rows)."""
         removed = 0
         with self._consent_lock:
+            # A queued one-use grant may already have left the table.
+            self._revocation_epoch += 1
             for key in list(self._once_grants):
                 if (tool_name is None or key[2] == tool_name) and (session_id is None or key[0] == session_id):
                     self._once_grants.pop(key, None)
@@ -1382,6 +1401,7 @@ class MCPServer:
         *,
         session_id: str | None = None,
         session_instance: str | None = None,
+        expected_definition_digest: str | None = None,
     ) -> Any:
         from agents.core.llm.request_context import current_session
 
@@ -1396,6 +1416,8 @@ class MCPServer:
             # an unlisted name cannot go around the quarantine (review nit).
             return {"error": "trust_denied", "tool": name, "server": self.name,
                     "trust": self.trust, "reason": "unlisted_tool", **DO_NOT_RETRY}
+        if expected_definition_digest is not None and listed.definition_digest != expected_definition_digest:
+            return {"error": "definition_changed", "tool": name, "server": self.name, **DO_NOT_RETRY}
         if self.quarantined(listed):
             return {"error": "tool_quarantined", "tool": name, "server": self.name,
                     "findings": self.quarantine_reasons(listed), **DO_NOT_RETRY}
@@ -1415,12 +1437,17 @@ class MCPServer:
             return spend_denied
         if self.utility(name) is not None and not any(t.name == name for t in self.tools):
             return await self._call_utility(name, arguments)
-        resp = await self._send({
-            "jsonrpc": "2.0",
-            "method": "tools/call",
-            "params": {"name": name, "arguments": arguments},
-            "id": 3,
-        })
+        try:
+            resp = await self._send({
+                "jsonrpc": "2.0",
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+                "id": 3,
+            })
+        except _ToolAuthorizationChanged:
+            self._refund_chat_spend(spend_bucket, reserved_units)
+            self.record_audit_event(name, "consent_denied", "reason=tool_authorization_changed")
+            return {"error": "tool_authorization_changed", "server": self.name, "tool": name, **DO_NOT_RETRY}
         if not resp:
             self._refund_chat_spend(spend_bucket, reserved_units)
             return resp
@@ -1484,21 +1511,36 @@ class MCPServer:
         return None
 
     async def _send(self, msg: dict) -> dict:
+        # The transport may queue behind another request. Check again under its
+        # write lock, including the HTTP retry after credential renewal.
+        catalog, epoch, http = self.tools, self._revocation_epoch, self._http
+
+        def check_admission() -> None:
+            if self.tools is not catalog or self._revocation_epoch != epoch or self._http is not http:
+                raise _ToolAuthorizationChanged
+
+        guard = check_admission if msg.get("method") == "tools/call" else None
         if self.transport == TRANSPORT_STREAMABLE_HTTP:
-            if self._http is None:
+            if http is None:
                 logger.warning(f"MCP server {self.name} not connected")
                 return {}
             try:
                 method = msg.get("method", "")
                 cap = MAX_CONTENT_REPLY_BYTES if method in _CONTENT_METHODS else None
+                extra = {"before_send": guard} if guard else {}
                 try:
-                    return await self._http.request(method, msg.get("params") or {}, max_bytes=cap)
+                    return await http.request(method, msg.get("params") or {}, max_bytes=cap, **extra)
                 except MCPUnauthorized as exc:
                     # G9: the token expired mid-session. A 401 means the server did not act,
                     # so the one retry with the refreshed token cannot run anything twice.
-                    if not await self._renew_bearer(exc.sent):
+                    if guard:
+                        guard()
+                    renewed = self._http is http and await self._renew_bearer(exc.sent)
+                    if guard:
+                        guard()
+                    if not renewed:
                         raise
-                    return await self._http.request(method, msg.get("params") or {}, max_bytes=cap)
+                    return await http.request(method, msg.get("params") or {}, max_bytes=cap, **extra)
             except MCPTransportError as exc:
                 logger.warning("MCP HTTP call refused (%s): %s", self.name, exc.reason)
                 return {"error": {"code": -32000, "message": exc.reason}}
@@ -1508,27 +1550,31 @@ class MCPServer:
         if msg.get("method") in _CONTENT_METHODS:
             async with _content_gate():
                 return await self._send_stdio(msg, STDIO_LINE_LIMIT)
-        return await self._send_stdio(msg, STDIO_CALL_LINE_LIMIT)
+        return await self._send_stdio(msg, STDIO_CALL_LINE_LIMIT, guard)
 
     async def _renew_bearer(self, sent: str) -> bool:
         """G9 — refresh this server's OAuth token after a 401 (one refresh per server at a
         time, shared with every other caller) and put it on the live transport."""
         from agents.core.mcp import oauth_client
 
-        if self._http is None or (self.auth != "oauth" and not oauth_client.has_tokens(self.name)):
+        http = self._http
+        if http is None or (self.auth != "oauth" and not oauth_client.has_tokens(self.name)):
             return False
         refused = sent[7:] if sent.startswith("Bearer ") else ""
         token, _reason = await oauth_client.access_token(self.name, self.url, rejected=refused,
                                                          pins=self.oauth)
-        if not token or self._http is None or token == refused:
+        if not token or self._http is not http or token == refused:
             return False
-        for key in [k for k in self._http.headers if k.lower() == "authorization"]:
-            self._http.headers.pop(key)
-        self._http.headers["Authorization"] = f"Bearer {token}"
+        for key in [k for k in http.headers if k.lower() == "authorization"]:
+            http.headers.pop(key)
+        http.headers["Authorization"] = f"Bearer {token}"
         return True
 
-    async def _send_stdio(self, msg: dict, line_limit: int) -> dict:
+    async def _send_stdio(self, msg: dict, line_limit: int,
+                          before_send: Callable[[], None] | None = None) -> dict:
         async with self._io_lock:
+            if before_send:
+                before_send()
             if self._proc is None:
                 return {}
             reader = self._proc.stdout
@@ -1708,7 +1754,7 @@ class MCPServer:
         self.revoke_consent()
         self.health.stopped()
         await self._teardown()
-        self.tools = []
+        self._replace_tools([])
         self.utility_tools = []
         self.server_capabilities = {}
 
@@ -1871,6 +1917,7 @@ class MCPManager:
                 "server": srv.name,
                 "tool": tool.name,
                 "qualified_name": tool.qualified_name,
+                "definition_digest": tool.definition_digest,
                 **({"utility": True} if tool.utility else {}),
                 # G11 (H545): only for a server an editor handed over for one conversation.
                 **({"session_scope": srv.session_scope} if srv.session_scope else {}),
@@ -2415,6 +2462,7 @@ class MCPManager:
         server: str | None = None,
         session_id: str | None = None,
         session_instance: str | None = None,
+        expected_definition_digest: str | None = None,
     ) -> Any:
         srv, bare, error = self._resolve(name, server)
         if error is not None or srv is None:
@@ -2432,6 +2480,8 @@ class MCPManager:
         if srv.wanted and not srv.is_connected():
             return {"error": "server_not_connected", "tool": bare, "server": srv.name}
         extra_kwargs: dict[str, Any] = {}
+        if expected_definition_digest is not None:
+            extra_kwargs["expected_definition_digest"] = expected_definition_digest
         if session_id is not None:
             extra_kwargs["session_id"] = session_id
         if session_instance is not None:

@@ -455,10 +455,12 @@ class StreamableHttpTransport:
         return result
 
     async def request(self, method: str, params: dict | None = None, *,
-                      max_bytes: int | None = None) -> dict:
+                      max_bytes: int | None = None, before_send: Callable[[], None] | None = None) -> dict:
         """Send one request; return the matching JSON-RPC response (``{}`` on any failure).
         *max_bytes* raises the reply cap for this request only (content reads)."""
         async with self._lock:
+            if before_send:
+                before_send()
             self._next_id += 1
             req_id = self._next_id
             body = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
