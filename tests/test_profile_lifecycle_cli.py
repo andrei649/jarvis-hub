@@ -13,7 +13,11 @@ import pytest
 def run_cli(tmp_path, *args, profile=None):
     env = os.environ.copy()
     env.pop("JARVIS_PROFILE", None)
-    env.update(JARVIS_HOME=str(tmp_path / "install"), JARVIS_TESTING="1", PYTHONUTF8="1")
+    env.pop("JARVIS_ENV", None)
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    env.update(HOME=str(home), USERPROFILE=str(home), JARVIS_USER_HOME=str(home),
+               JARVIS_HOME=str(tmp_path / "install"), JARVIS_TESTING="1", PYTHONUTF8="1")
     if profile:
         env["JARVIS_PROFILE"] = profile
     return subprocess.run([sys.executable, "-m", "agents.cli.nerva", *args],
@@ -90,3 +94,72 @@ def test_archive_is_not_offered_without_runtime_safe_locking(tmp_path):
     result = run_cli(tmp_path, "profile", "archive", "demo")
     assert result.returncode != 0
     assert not (tmp_path / "install-profiles").exists()
+
+
+def _directory_link(link, target):
+    try:
+        if os.name == "nt":
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory links are unavailable")
+
+
+@pytest.mark.parametrize("link_parent", [False, True])
+def test_linked_selected_profile_refuses_config_reads_and_writes(tmp_path, link_parent):
+    from agents.core.paths import data_root
+
+    base = tmp_path / "install-profiles"
+    target = tmp_path / "other-profile"
+    target.mkdir()
+    # A real settings write in a separate process proves the target is otherwise usable.
+    assert run_cli(tmp_path, "profile", "create", "house").returncode == 0
+    assert run_cli(tmp_path, "-p", "house", "config", "set",
+                   "llm.tool_loop_max_iterations", "14").returncode == 0
+    if link_parent:
+        # Move the synthetic profile parent aside, then link it to another directory.
+        base.rename(tmp_path / "original-profiles")
+        target = tmp_path / "original-profiles"
+        link = base
+        selected_name = "house"
+    else:
+        link = base / "linked"
+        selected_name = "linked"
+    try:
+        _directory_link(link, target)
+    except BaseException:
+        if link_parent:
+            target.rename(base)
+        raise
+    try:
+        selected_env = {"JARVIS_HOME": str(tmp_path / "install"), "JARVIS_PROFILE": selected_name}
+        with pytest.raises(RuntimeError, match="linked"):
+            data_root(selected_env)
+        assert data_root({**selected_env, "JARVIS_PROFILE": "default"}) == tmp_path / "install"
+        for args, profile in (((), selected_name), (("-p", selected_name), None)):
+            selected = (*args, "profile", "status")
+            assert run_cli(tmp_path, *selected, profile=profile).returncode != 0
+            read = run_cli(tmp_path, *args, "config", "get",
+                           "llm.tool_loop_max_iterations", profile=profile)
+            write = run_cli(tmp_path, *args, "config", "set",
+                            "llm.tool_loop_max_iterations", "99", profile=profile)
+            assert read.returncode != 0, read.stdout
+            assert write.returncode != 0, write.stdout
+            assert "linked" in read.stderr.lower() and "linked" in write.stderr.lower()
+        assert run_cli(tmp_path, "config", "path").returncode == 0
+        if not link_parent:
+            assert list(target.iterdir()) == []
+    finally:
+        if os.name == "nt":
+            link.rmdir()
+        else:
+            link.unlink()
+        if link_parent:
+            target.rename(base)
+    assert run_cli(tmp_path, "-p", "house", "config", "get",
+                   "llm.tool_loop_max_iterations").stdout.strip() == "14"
+    if not link_parent:
+        assert target.is_dir()

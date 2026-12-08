@@ -223,7 +223,13 @@ def data_root(environ: "Mapping[str, str] | None" = None) -> Path:
     base = install_root(environ)
     profile = profile_name(environ)
     if profile:
-        return profiles_root(base) / profile
+        parent = profiles_root(base)
+        root = parent / profile
+        if any(path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+               for path in (parent, root)):
+            raise RuntimeError("selected profile path is linked. Remove the link or choose "
+                               "an ordinary profile directory")
+        return root
     return base
 
 
