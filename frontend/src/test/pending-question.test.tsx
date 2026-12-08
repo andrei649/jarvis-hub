@@ -81,7 +81,8 @@ it('Stop aborts the stream and removes the pending question without posting an a
   expect(working.querySelector('[data-working-status]')?.textContent).toBe('Waiting for your answer');
   fireEvent.click(screen.getByRole('button',{name:'Stop this reply'}));
   await waitFor(()=>expect(screen.queryByRole('dialog',{name:question})).toBeNull());
-  expect(requests.find(r=>r.path==='/chat/stream').signal.aborted).toBe(true);
+  await waitFor(()=>expect(requests.find(r=>r.path==='/chat/stream').signal.aborted).toBe(true));
+  expect(requests.filter(r=>r.path==='/chat/interrupt')).toHaveLength(1);
   expect(requests.filter(r=>r.path.includes('/answer'))).toHaveLength(0);
 });
 it('retains the next batch question when the previous answer response arrives later',async()=>{

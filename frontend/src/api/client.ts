@@ -44,13 +44,12 @@ function needsOwnerSession(method: string): boolean {
 /** Explicit one-attempt transport for proposals whose response can be lost.
  * It shares the HUD's header credentials, but never prompts, follows redirects,
  * or retries a mutation. Callers bound and validate the response body. */
-export async function apiFetchOnce(path: string, opts: {
+export function apiFetchOnce(path: string, opts: {
   method?: 'GET' | 'POST' | 'DELETE'; body?: unknown; admin?: boolean; signal?: AbortSignal; accept?: string;
 } = {}): Promise<Response> {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || /[\u0000-\u0020\u007f]/.test(path)) {
-    throw new Error('same-origin path required');
+    return Promise.reject(new Error('same-origin path required'));
   }
-  if (needsOwnerSession(opts.method || 'GET')) await loadOwnerSession();
   const headers = buildHeaders(opts.admin, opts.method || 'GET');
   headers.Accept = opts.accept || 'application/json';
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';

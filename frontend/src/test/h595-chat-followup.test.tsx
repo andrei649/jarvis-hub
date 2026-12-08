@@ -33,8 +33,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 /* The Ledger conversation (PHASE_B_PLAN.md §5.3): turns carry data-turn, a finished reply's
-   footnote says where it was sent, and the working reply's one control stops the turn ("Stop the
-   replies" when more than one is in flight, because the stop ends them all). */
+   footnote says where it was sent, and each working text reply has its own stop control. */
 const STOP = /^Stop (this reply|the replies)$/;
 const reply = (text: string) => screen.getByText(text).closest('[data-turn="reply"]') as HTMLElement;
 const footnote = (text: string) => reply(text).querySelector('[data-footnote]') as HTMLElement | null;
@@ -143,7 +142,8 @@ it('does not render the legacy demo provenance as measured model calls', async (
   expect(within(note).queryByRole('button')).toBeNull();
 });
 
-it('Stop aborts every pending stream and settles the voice turn', async () => {
+it('Stop settles the voice turn independently of a typed follow-up', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true, interrupted: 0 })));
   render(<App />);
   await waitFor(() => expect(voiceTurn).toBeTruthy());
   let voiceReply!: Promise<string>;
@@ -151,10 +151,13 @@ it('Stop aborts every pending stream and settles the voice turn', async () => {
   await send('Typed follow-up');
   await waitFor(() => expect(streams).toHaveLength(2));
   expect(await voiceTurn!('Unexpected voice overlap')).toBe('');
-  // two replies in flight: the one control says it stops them all
-  expect(screen.getAllByRole('button', { name: STOP })).toHaveLength(1);
-  fireEvent.click(screen.getByRole('button', { name: 'Stop the replies' }));
-  expect(streams.every(stream => stream.signal.aborted)).toBe(true);
+  const stops = screen.getAllByRole('button', { name: STOP });
+  expect(stops).toHaveLength(2);
+  fireEvent.click(stops[0]);
+  await waitFor(() => expect(streams[0].signal.aborted).toBe(true));
+  expect(streams[1].signal.aborted).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: STOP }));
+  await waitFor(() => expect(streams[1].signal.aborted).toBe(true));
   expect(screen.queryByRole('button', { name: STOP })).toBeNull();
   await expect(voiceReply).resolves.toBe('');
   act(() => {
