@@ -89,9 +89,9 @@ async def clear_memory(req: Request):
     forget_skill_loads(session_id)
     # The clear already happened. Report success without replacing a newer selection.
     if orch.session_id == session_id:
-        fresh = await orch.memory.new_session()
-        orch.checkpoints.create_session_record(fresh)
-        if orch.session_id == session_id:
+        fresh = await orch.memory.new_session(still_selected=lambda: orch.session_id == session_id)
+        if fresh is not None and orch.session_id == session_id:
+            orch.checkpoints.create_session_record(fresh)
             orch.session_id = fresh
             return nocache_json({"ok": True, "new_session": fresh})
     return nocache_json({"ok": True, "new_session": None, "selection_changed": True})

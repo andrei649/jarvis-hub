@@ -135,9 +135,9 @@ def test_memory_clear_stays_with_the_authorized_session(monkeypatch, switch_at):
         if switch_at == "clear":
             orch.session_id = "another"
 
-    async def create():
+    async def create(*, still_selected):
         orch.session_id = "another"
-        return "fresh"
+        return "fresh" if still_selected() else None
 
     monkeypatch.setattr("agents.core.foreign_history.http_owner_guard", guard)
     orch.memory.clear.side_effect = clear
@@ -155,6 +155,40 @@ def test_memory_clear_stays_with_the_authorized_session(monkeypatch, switch_at):
         orch.memory.clear.assert_awaited_once_with(session_id=original)
     if switch_at != "create":
         orch.memory.new_session.assert_not_awaited()
+
+
+def test_clear_waiting_behind_resume_keeps_both_selections(monkeypatch):
+    import asyncio
+
+    from agents.core.memory.conversation import ConversationMemory
+    from agents.core.memory.manager import MemoryManager
+
+    orch = _mock_orch(monkeypatch)
+    monkeypatch.setattr(web, "orch", orch)
+    monkeypatch.setattr("agents.core.session_archive.forget_skill_loads", lambda sid: None)
+    memory = orch.memory = MemoryManager.__new__(MemoryManager)
+    memory._lock = asyncio.Lock()
+    memory.conversation = ConversationMemory(persist=False)
+    clear = memory.clear
+    resumed = []
+
+    async def resume():
+        async with memory._lock:
+            await memory.conversation.new_session("chosen")
+            orch.session_id = "chosen"
+
+    async def clear_then_queue_resume(session_id):
+        await clear(session_id)
+        async with memory._lock:
+            resumed.append(asyncio.create_task(resume()))
+            await asyncio.sleep(0)  # Queue the selection before the route requests a fresh session.
+
+    memory.clear = clear_then_queue_resume
+    response = TestClient(web.app).post("/memory/clear", headers={"X-Confirm": "true"})
+    assert response.status_code == 200 and response.json()["selection_changed"]
+    assert resumed[0].done() and resumed[0].exception() is None
+    assert orch.session_id == memory.conversation.current_session_id == "chosen"
+    assert set(memory.conversation.sessions) == {"chosen"}
 
 
 def test_memory_clear_requires_confirm_header_in_prod_mode(monkeypatch):
