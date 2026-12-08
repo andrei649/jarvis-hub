@@ -534,25 +534,25 @@
 - POST /api/market/watchlist/saved :39 (market_watchlist_save) [user_guard]
 - DELETE /api/market/watchlist/saved/{symbol} :57 (market_watchlist_remove) [user_guard]
 ### agents/core/routers/mcp.py (19) <- ui:live.ts,mcp.tsx
-- GET /.well-known/oauth-protected-resource :1036 (mcp_protected_resource_metadata)
+- GET /.well-known/oauth-protected-resource :1042 (mcp_protected_resource_metadata)
 - GET /api/admin/mcp :71 (admin_mcp_list) [admin_guard]
-- POST /api/admin/mcp :335 (admin_mcp_add) [admin_guard]
-- GET /api/admin/mcp/catalog :742 (admin_mcp_catalog) [admin_guard]
-- POST /api/admin/mcp/catalog/install :795 (admin_mcp_catalog_install)
-- POST /api/admin/mcp/catalog/preview :775 (admin_mcp_catalog_preview)
-- POST /api/admin/mcp/elicitations/{card_id}/answer :552 (admin_mcp_elicitation_answer) [admin_guard]
-- DELETE /api/admin/mcp/{name} :474 (admin_mcp_remove) [admin_guard]
-- POST /api/admin/mcp/{name}/connect :500 (admin_mcp_connect) [admin_guard]
-- DELETE /api/admin/mcp/{name}/consent :619 (admin_mcp_revoke_consent)
-- POST /api/admin/mcp/{name}/consent :599 (admin_mcp_grant_consent)
-- POST /api/admin/mcp/{name}/disconnect :535 (admin_mcp_disconnect) [admin_guard]
-- DELETE /api/admin/mcp/{name}/oauth :994 (admin_mcp_oauth_sign_out)
-- GET /api/admin/mcp/{name}/oauth :919 (admin_mcp_oauth_status) [admin_guard]
-- POST /api/admin/mcp/{name}/oauth/callback :962 (admin_mcp_oauth_relay)
-- POST /api/admin/mcp/{name}/oauth/start :934 (admin_mcp_oauth_start)
-- GET /api/mcp/server :1024 (mcp_server_status)
-- POST /api/mcp/server/rpc :1111 (mcp_server_rpc)
-- POST /api/mcp/token :1058 (mcp_issue_token) [admin_guard]
+- POST /api/admin/mcp :338 (admin_mcp_add) [admin_guard]
+- GET /api/admin/mcp/catalog :748 (admin_mcp_catalog) [admin_guard]
+- POST /api/admin/mcp/catalog/install :801 (admin_mcp_catalog_install)
+- POST /api/admin/mcp/catalog/preview :781 (admin_mcp_catalog_preview)
+- POST /api/admin/mcp/elicitations/{card_id}/answer :555 (admin_mcp_elicitation_answer) [admin_guard]
+- DELETE /api/admin/mcp/{name} :477 (admin_mcp_remove) [admin_guard]
+- POST /api/admin/mcp/{name}/connect :503 (admin_mcp_connect) [admin_guard]
+- DELETE /api/admin/mcp/{name}/consent :625 (admin_mcp_revoke_consent)
+- POST /api/admin/mcp/{name}/consent :603 (admin_mcp_grant_consent)
+- POST /api/admin/mcp/{name}/disconnect :538 (admin_mcp_disconnect) [admin_guard]
+- DELETE /api/admin/mcp/{name}/oauth :1000 (admin_mcp_oauth_sign_out)
+- GET /api/admin/mcp/{name}/oauth :925 (admin_mcp_oauth_status) [admin_guard]
+- POST /api/admin/mcp/{name}/oauth/callback :968 (admin_mcp_oauth_relay)
+- POST /api/admin/mcp/{name}/oauth/start :940 (admin_mcp_oauth_start)
+- GET /api/mcp/server :1030 (mcp_server_status)
+- POST /api/mcp/server/rpc :1117 (mcp_server_rpc)
+- POST /api/mcp/token :1064 (mcp_issue_token) [admin_guard]
 ### agents/core/routers/media_director.py (6) <- ui:gap.tsx
 - GET /api/media/devices :192 (media_devices) [user_guard]
 - POST /api/media/devices :199 (media_register_device) [admin_guard]
@@ -1954,10 +1954,10 @@
 - __init__.py (15L) by:1 tst:test_market_intel — market — P3 Market Intel + Finance pack (ORIZ
 - analyze.py (147L) by:1 sym:evaluate_watchlist:55,portfolio_snapshot:91 — market/analyze.py — P3 Market Intel + Finance
 - watchlist_store.py (134L) by:1 sym:WatchlistStore:34 tst:test_watchlist_store — watchlist_store.py — 0.39: a persistent, cura
-### Domain: mcp [agents/core/mcp/*] (18 modules, 10,954 LOC)
+### Domain: mcp [agents/core/mcp/*] (18 modules, 10,958 LOC)
 - __init__.py (0L) by:3 tst:test_cdx12_hardened_profile+14
 - catalog.py (647L) by:5 sym:CatalogError:81,SecretSpec:91 tst:test_h555_mcp_guard+1 — catalog.py — the MCP server catalog (G9 / H54
-- client.py (2592L) by:6 sym:normalize_trust:158,operational_options:202 caps:MAX_TOOL_PATTERN_CHARS=128,_MAX_PATH_CHARS=4096 tst:test_f41_writeback_mcp_and_kanban_adapters+34 — client.py — Model Context Protocol (MCP) clie
+- client.py (2596L) by:6 sym:normalize_trust:158,operational_options:202 caps:MAX_TOOL_PATTERN_CHARS=128,_MAX_PATH_CHARS=4096 tst:test_f41_writeback_mcp_and_kanban_adapters+34 — client.py — Model Context Protocol (MCP) clie
 - guard.py (609L) by:1 sym:config_findings:355,scan_text:486 caps:MAX_SCAN_CHARS=64000 tst:test_h555_mcp_guard — guard.py — refuse a malicious MCP server conf
 - host_requests.py (837L) by:3 sym:normalize_sampling_mode:105,SamplingConfig:124 caps:MAX_FIELD_CHARS=4000,MAX_PROMPT_CHARS=32000 tst:test_h553_mcp_http_host_requests+4 — host_requests.py — what Nerva answers when an
 - http_transport.py (679L) by:6 sym:negotiated_version:73,http_client_enabled:103 caps:MAX_CONTENT_REPLY_BYTES=75497472,MAX_PAUSED_SECONDS=600.0 tst:test_h084_reload_mcp+7 — http_transport.py — MCP *Streamable HTTP* cli
@@ -2125,7 +2125,7 @@
 - weather.py (48L) sym:WeatherPlugin:9 tst:test_plugin_honesty+1
 - web_providers.py (725L) by:5 sym:PolicyBlock:98,ProviderFailure:104 env:SEARXNG_URL,TAVILY_API_KEY tst:test_h310_web_parity+5 — web_providers.py — the search backends behind
 - websearch.py (717L) by:3 sym:PageRead:127,SearchOutcome:158 caps:MAX_RESULT_URL_CHARS=2048 tst:test_first_run_command_center+10 — websearch.py — Web search plugin for Vision (
-### Domain: routers [agents/core/routers/*] (121 modules, 38,217 LOC)
+### Domain: routers [agents/core/routers/*] (121 modules, 38,223 LOC)
 - __init__.py (7L) by:7 tst:test_action_auth_matrix+281 — Per-domain FastAPI routers extracted from the
 - _component.py (81L) by:20 sym:ResolvedComponent:44,component_unavailable:52 tst:test_comfyui_history_outcome+17 — Shared `orch.<component>` → 503 guard for the
 - _deps.py (57L) by:107 sym:user_guard:26,admin_guard:30 tst:test_agent_opinions+80 — Lazy auth-guard dependencies for extracted ro
@@ -2178,7 +2178,7 @@
 - learning.py (141L) by:1 sym:learning_propose:32,learning_evolve:42 — Learning-loop endpoints — extracted from web.
 - market.py (160L) by:1 sym:Watch:32,Position:39 — Market Intel + Finance pack (P3, Track P) — o
 - market_watchlist.py (60L) by:1 sym:SaveWatchBody:23,market_watchlist_saved:31 — Persistent curated market watchlist (0.39) —
-- mcp.py (1199L) by:3 sym:admin_mcp_list:71,MCPServerConfig:239 tst:test_f41_writeback_mcp_and_kanban_adapters+9 — MCP (Model Context Protocol) endpoints — extr
+- mcp.py (1205L) by:3 sym:admin_mcp_list:71,MCPServerConfig:242 tst:test_f41_writeback_mcp_and_kanban_adapters+9 — MCP (Model Context Protocol) endpoints — extr
 - media_director.py (276L) by:2 sym:DeviceBody:139,PresentBody:147 env:NERVA_MEDIA_DRIVERS,NERVA_MEDIA_ROOTS,NERVA_MEDIA_URL_ALLOWLIST tst:test_action_auth_matrix+2 — Media Director endpoints (ORIZONT 29 wave 1)
 - memory_hud.py (182L) by:1 sym:memory:42,clear_memory:70 tst:test_h326_skill_discovery+1 — Memory HUD endpoints — extracted from web.py
 - memory_kg.py (1382L) by:2 sym:memory_consolidate:257,memory_consolidate_preview:290 tst:test_action_auth_matrix+14 — Memory + Knowledge-Graph endpoints — extracte
@@ -2437,7 +2437,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (436 files, 100,570 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (436 files, 100,582 LOC)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
 - frontend/src/api/actions.ts (237L) apis:/api/agents,/api/channels/inbox,/api/ops/estop+8
@@ -2646,7 +2646,7 @@
 - frontend/src/panels/long-term-memory.tsx (316L) apis:/api/memory,/api/memory/approval,/api/memory/core+4
 - frontend/src/panels/lsp.tsx (174L) apis:/api/codeintel/lsp/install,/api/codeintel/lsp/start,/api/codeintel/lsp/status+2
 - frontend/src/panels/marketplace-admin.tsx (378L) apis:/api/skills/marketplace/install-zip,/api/skills/marketplace/publish,/api/skills/marketplace/uninstall
-- frontend/src/panels/mcp.tsx (445L) apis:/api/admin/mcp,/api/admin/mcp/catalog,/api/admin/mcp/catalog/install+1
+- frontend/src/panels/mcp.tsx (457L) apis:/api/admin/mcp,/api/admin/mcp/catalog,/api/admin/mcp/catalog/install+1
 - frontend/src/panels/memory-consolidate.tsx (179L) apis:/api/memory/consolidate,/api/memory/consolidate/apply
 - frontend/src/panels/memory-graph-dialogs.tsx (148L)
 - frontend/src/panels/memory-graph-layout.ts (91L)

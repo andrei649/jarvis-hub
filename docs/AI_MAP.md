@@ -28,7 +28,7 @@
 | Domain | Mods | LOC | Routes | Top Hub Modules (used_by) |
 |---|---:|---:|---:|---|
 | core | 244 | 99,644 | 0 | __init__.py(209), paths.py(207), web_helpers.py(106) |
-| routers | 121 | 38,217 | 937 | _deps.py(107), _component.py(20), integrations_setup.py(7) |
+| routers | 121 | 38,223 | 937 | _deps.py(107), _component.py(20), integrations_setup.py(7) |
 | autonomy | 79 | 37,957 | 0 | queue.py(28), __init__.py(21), policy.py(18) |
 | llm | 103 | 32,690 | 0 | __init__.py(47), data_handling.py(36), __init__.py(35) |
 | kanban | 49 | 22,578 | 46 | kanban_db.py(28), __init__.py(28), context.py(27) |
@@ -40,7 +40,7 @@
 | observability | 29 | 13,554 | 0 | capability_registry.py(8), egress_monitor.py(6), tool_events.py(6) |
 | workspace | 24 | 13,174 | 0 | __init__.py(28), errors.py(18), db.py(17) |
 | memory | 40 | 12,950 | 0 | __init__.py(19), persistence.py(13), manager.py(8) |
-| mcp | 18 | 10,954 | 0 | client.py(6), http_transport.py(6), catalog.py(5) |
+| mcp | 18 | 10,958 | 0 | client.py(6), http_transport.py(6), catalog.py(5) |
 | vendor | 81 | 8,660 | 0 | __init__.py(24), base.py(20), providers.py(20) |
 | checkpoints | 12 | 7,668 | 0 | file_checkpoint_history.py(10), checkpoint_windows_write.py(10), checkpoint_windows_fs.py(8) |
 | browser | 11 | 7,225 | 0 | browser_agent.py(6), browser_kernel.py(4), browser_runtime.py(3) |
