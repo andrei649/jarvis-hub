@@ -1,5 +1,7 @@
 # Sprint: echivalarea funcțiilor Hermes
 
+> **8 decembrie 2026.** [Auditul actual](research/2026-12-08-hermes-audit.md) păstrează cele 697 de identificatoare și separă schimbările recente din Hermes. Pentru utilizarea zilnică, începe cu SW-01 din [backlog](../BACKLOG.md#daily-use-after-hermes--2026-12-08) și urmează [planul de trecere](WORKSHOP_ROADMAP.md). Instrucțiunile din noiembrie descriu campania inițială.
+
 > **Current workflow (2026-11-04):**
 > [`autonomous-development-objective.md`](hermes/autonomous-development-objective.md)
 > governs the local 697-contract campaign. Start with the cumulative
