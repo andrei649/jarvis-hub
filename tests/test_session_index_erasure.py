@@ -21,6 +21,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -478,17 +479,19 @@ def test_the_first_search_over_a_large_history_is_bounded(root, monkeypatch):
             turns.append(_turn("user", f"the oldest one says {TOKEN}"))
         _write(root, f"session_{i:03d}", turns, age=1000 - i)
     real = cjk_fts.index_text
+    clock = [0.0]
 
     def slow(text):
-        time.sleep(0.02)                    # 300+ turns: ~6 s to index them all
+        clock[0] += 0.02                  # 300+ turns exceed the index budget
         return real(text)
 
     monkeypatch.setattr(cjk_fts, "index_text", slow)
+    fake_time = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(session_index, "time", fake_time)
+    monkeypatch.setattr(session_search, "time", fake_time)
     monkeypatch.setattr(session_search, "MAX_INDEX_SECONDS", 0.3)
-    started = time.monotonic()
     out = search_sessions(TOKEN, directory=root)
-    elapsed = time.monotonic() - started
-    assert elapsed < 2.0, elapsed
+    assert clock[0] < 2.0
     assert out["engine"] == "fts5" and out["stopped_by"] is None
     assert [h["session_id"] for h in out["hits"]] == ["session_000"]   # reached by the scan
     assert out["sessions_scanned"] == 60
