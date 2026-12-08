@@ -100,7 +100,7 @@ it('sends the separate interrupted-text choice only on ordinary typed chat, with
   openComposerMenu('options');
   const choice = screen.getByRole('button', { name: 'Save interrupted text to this hub' });
   expect(choice.getAttribute('aria-pressed')).toBe('false');
-  expect(screen.getByText(/minimal tool labels and outcomes/)).toBeTruthy();
+  expect(screen.getByText(/short record of tool attempts.*Only the owner/)).toBeTruthy();
   fireEvent.click(choice);
   expect(choice.getAttribute('aria-pressed')).toBe('true');
   fireEvent.change(document.querySelector('[data-composer]')!, { target: { value: 'Question' } });
@@ -209,6 +209,6 @@ it('explains the opt-in and its active state in Romanian', () => {
   view.rerender(<InputBar t={V2.I18N.ro} lang="ro" selectedTurn reconnectChat
     onReconnectChatChange={change} onSubmit={vi.fn()} />);
   expect(screen.getByText(/Reconectare activă/)).toBeTruthy();
-  expect(TALK_STRINGS.ro.savePartialHelp).toMatch(/etichete și rezultate minimale/);
-  expect(TALK_STRINGS.ro.savePartialHelp).toMatch(/Nimic nu se reexecută automat/);
+  expect(TALK_STRINGS.ro.savePartialHelp).toMatch(/evidență a acțiunilor încercate.*Doar proprietarul/);
+  expect(TALK_STRINGS.ro.toolOutcomesHelp).toMatch(/Nerva nu repetă automat acțiunile/);
 });
