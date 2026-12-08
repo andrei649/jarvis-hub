@@ -51,6 +51,53 @@ def import_turns(checkpoints, *, source: str, external_id: str, turns: list[dict
                    source_sha256=source_sha256, value=_canonical(source, turns), count=len(turns))
 
 
+def undo_untouched_import(checkpoints, session_id: str, source: str, content_sha256: str,
+                          destination_root) -> bool:
+    """Remove only an unchanged seed; a resumed or edited conversation stays intact."""
+    from pathlib import Path
+
+    from .foreign_history import status_locked
+
+    if source != "hermes" or (Path(destination_root) / f"{session_id}.json").exists():
+        raise ForeignHistoryRefused("import_changed", 409)
+    conn = getattr(checkpoints, "_conn", None)
+    if conn is None:
+        raise ForeignHistoryRefused()
+    try:
+        with checkpoints._lock, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT s.metadata,s.turn_count,s.ended_at,i.instance_id,i.content_sha256,i.seed_json,"
+                "c.revision,c.compaction_sha256,c.birth_at,c.rebuilt_at "
+                "FROM session_imports i JOIN sessions s ON s.id=i.session_id AND s.instance_id=i.instance_id "
+                "JOIN session_clock c ON c.session_id=s.id AND c.instance_id=s.instance_id "
+                "WHERE i.session_id=? AND i.source=?", (session_id, source),
+            ).fetchone()
+            if row is None:
+                return False
+            meta, count, ended, instance, digest, seed, revision, compacted, birth, rebuilt = row
+            expected_meta = {MARKER: {"kind": "imported", "source": source, "instance_id": instance}}
+            if (digest != content_sha256 or json.loads(meta) != expected_meta
+                    or count != len(json.loads(seed)) or ended is not None
+                    or revision != 0 or compacted or rebuilt != birth
+                    or status_locked(conn, session_id).source != source
+                    or any(conn.execute(query, (session_id,)).fetchone() for query in (
+                        "SELECT 1 FROM checkpoints WHERE session_id=?",
+                        "SELECT 1 FROM session_continuations WHERE session_id=?",
+                        "SELECT 1 FROM session_continuations WHERE parent_id=?",
+                        "SELECT 1 FROM session_continuations WHERE root_id=?",
+                        "SELECT 1 FROM session_history_rewinds WHERE session_id=?",
+                        "SELECT 1 FROM session_micro_views WHERE session_id=?",
+                    ))):
+                raise ForeignHistoryRefused("import_changed", 409)
+            # Keep validation and deletion in the same write transaction. The native
+            # delete commits it, zeros freed pages and requests WAL truncation.
+            checkpoints._delete_session_rows_locked(session_id)
+        return True
+    except (sqlite3.Error, ValueError, TypeError) as exc:
+        raise ForeignHistoryRefused("import_changed", 409) from exc
+
+
 def _commit(checkpoints, *, source, external_id, request_id, source_sha256, value, count, placement=None):
     """Commit record, identity, clock and immutable seed together. Replay after lost replies."""
     try:

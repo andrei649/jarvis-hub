@@ -11,7 +11,7 @@ from fastapi import HTTPException, Request
 
 from .validation import is_valid_session_id
 
-SOURCES = frozenset({"claude", "codex", "nerva"})
+SOURCES = frozenset({"claude", "codex", "hermes", "nerva"})
 MARKER = "foreign_history_v1"
 
 
@@ -35,7 +35,7 @@ class Origin:
 _IMPORT_TABLE = """CREATE TABLE IF NOT EXISTS session_imports (
         session_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL,
         kind TEXT NOT NULL CHECK(kind IN ('imported','derived')),
-        source TEXT NOT NULL CHECK(source IN ('claude','codex','nerva')),
+        source TEXT NOT NULL CHECK(source IN ('claude','codex','hermes','nerva')),
         external_id TEXT NOT NULL, content_sha256 TEXT NOT NULL,
         source_sha256 TEXT NOT NULL,
         request_id TEXT NOT NULL UNIQUE, seed_json TEXT NOT NULL,
@@ -54,7 +54,7 @@ def initialize(conn: sqlite3.Connection) -> None:
         if "snapshot_required" not in columns:
             conn.execute("ALTER TABLE session_imports ADD COLUMN snapshot_required INTEGER NOT NULL DEFAULT 0")
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='session_imports'").fetchone()[0]
-        if "'nerva'" not in sql:
+        if "'hermes'" not in sql:
             # Refuse an unfamiliar extension instead of dropping its data or indexes.
             extra = conn.execute("""SELECT 1 FROM sqlite_master WHERE tbl_name='session_imports'
                 AND type IN ('index','trigger') AND sql IS NOT NULL AND name!='idx_session_import_lookup'""").fetchone()
