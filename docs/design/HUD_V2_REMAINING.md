@@ -1,5 +1,9 @@
 # HUD v2 — Remaining work (next PR)
 
+December 8 · SW-03 · If a text send fails because its conversation disappeared, choose **Open current chat** to read the current history. Review the recipient, then use **Restore message** in an empty composer. Send it yourself when ready. Save a newer draft before clearing the field. The recovery copy covers plain typed text in this tab only. Copy anything you need before reloading, changing accounts, choosing another conversation from history or discarding the copies. Review attachments separately.
+
+An interrupted stream can leave partial text on screen. Check history, approvals and activity before retrying an action. Opening another chat never replays a request. Startup and desktop recovery also identify a change of conversation. Durable recovery after restart remains open. This change covers the desktop browser. Mobile stays frozen.
+
 December 8 · SW-03 · In desktop Chat, use **Stop this reply** beside the text response you want to interrupt. It works while the request waits for the conversation and while it runs. The other replies keep their own controls. The server checks the caller and the exact turn ID. A duplicate active ID for the same caller cannot start another turn.
 
 If a reply finishes during Stop, read its result and any pending approvals. If the server cannot confirm the stop, check activity before retrying. An action already underway can still finish. A reviewed attachment or cloud draft stays staged on refusal, interruption or unknown completion. Check the last result before sending it again. The controls apply to a live tab. Recovery after a restart remains open. Mobile stays frozen.
