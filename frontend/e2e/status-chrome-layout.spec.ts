@@ -48,6 +48,28 @@ test.beforeEach(async ({ page }) => {
   }));
 });
 
+test('a stale tab warns without reloading or discarding a draft', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route('**/api/status/runtime', route => route.fulfill({ json: {
+    startup_revision: 'aaaaaaaaaaaa', checkout_revision: 'bbbbbbbbbbbb',
+    hud_entry: 'index-replaced.js', profile: 'studio', scope: 'named',
+  } }));
+  await page.goto('/v2/chat');
+  const draft = page.locator('[data-composer]');
+  await draft.fill('Keep this unsent draft');
+  const button = page.getByRole('button', { name: /runtime details/i });
+  await expect(button).toContainText('Versions differ');
+  await button.click();
+  const panel = page.locator('.n-runfoot__runtime-panel');
+  await expect(panel).toBeInViewport({ ratio: 0.99 });
+  await expect(panel).toContainText('studio');
+  await expect(panel).toContainText('Restart the backend');
+  await expect(panel).toContainText('copy your draft');
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+  await expect(draft).toHaveValue('Keep this unsent draft');
+});
+
 /* 1)–3) The running head and the running foot (PHASE_B_PLAN.md §8.2 row 27). This half boots on
    the stubbed /status having landed: the foot's version is the hub's own. */
 async function bootChrome(page: Page, width: number, height: number) {

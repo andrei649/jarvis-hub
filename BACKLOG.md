@@ -1,5 +1,7 @@
 # Nerva — Backlog Multi-Agent
 
+> **SW-01 progress · December 8.** Open the version in the main HUD footer to check the running server, loaded tab, profile and model settings. The [runtime check](docs/design/HUD_V2_REMAINING.md) warns about mismatches without discarding a draft. The five-task baseline, per-message routing comparison and restart trial remain open.
+
 > Owner: Andrei · Planificat: 2026-05-30 · Echipă: agenți Claude + opencode
 > HUD: http://127.0.0.1:8080/ · Admin: /admin
 

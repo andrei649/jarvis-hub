@@ -26,6 +26,7 @@ import { machineLabel, machineReadings, machineValue } from '../signals/machine'
 import type { HubSnapshot, MachineReading, TabTurn } from '../signals/types';
 import { Mark, SourceLabel } from './kit';
 import { RUNFOOT_STRINGS } from './frame-strings';
+import { RuntimeDetails } from './RuntimeDetails';
 import { useStaleNow } from './stale-now';
 import { fmt, pick, plural, type Lang } from './strings';
 import { hubReading } from './types';
@@ -156,9 +157,7 @@ export const RunningFoot = memo(function RunningFoot({ hub, lang, demo, turns, s
         <KeyHint lang={lang} chord={chord} />
       </div>
       {aside}
-      <span className="n-runfoot__ver">
-        {hub.chrome.version ? <span data-chrome="version">{fmt(s.version, { version: hub.chrome.version })}</span> : s.product}
-      </span>
+      <span className="n-runfoot__ver"><RuntimeDetails hub={hub} lang={lang} demo={demo} /></span>
     </footer>
   );
 });

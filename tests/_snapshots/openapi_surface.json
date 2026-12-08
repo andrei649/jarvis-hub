@@ -365,6 +365,7 @@
   "GET /api/skills/taps": "taps_list_api_skills_taps_get",
   "GET /api/skills/taps/search": "taps_search_api_skills_taps_search_get",
   "GET /api/status": "api_status_api_status_get",
+  "GET /api/status/runtime": "runtime_identity_api_status_runtime_get",
   "GET /api/status/slots": "status_slots_api_status_slots_get",
   "GET /api/subagents": "subagents_list_api_subagents_get",
   "GET /api/subagents/history": "subagents_history_api_subagents_history_get",

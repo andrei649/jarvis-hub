@@ -5231,6 +5231,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/status/runtime": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Runtime Identity
+         * @description Compare the running server and loaded tab with the installed checkout and HUD.
+         */
+        get: operations["runtime_identity_api_status_runtime_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/status/slots": {
         parameters: {
             query?: never;
@@ -21534,6 +21554,19 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** RuntimeIdentity */
+        RuntimeIdentity: {
+            /** Startup Revision */
+            startup_revision: string | null;
+            /** Checkout Revision */
+            checkout_revision: string | null;
+            /** Hud Entry */
+            hud_entry: string | null;
+            /** Profile */
+            profile: string | null;
+            /** Scope */
+            scope: ("named" | "custom" | "default") | null;
+        };
         /** SandboxExecuteBody */
         SandboxExecuteBody: {
             /**
@@ -31209,6 +31242,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    runtime_identity_api_status_runtime_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeIdentity"];
                 };
             };
         };

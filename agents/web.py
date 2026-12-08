@@ -574,6 +574,8 @@ async def lifespan(application: FastAPI):
     # them when it is the entry; the first load in a process is the only one.
     from agents.core.env_provenance import load_hub_env
     load_hub_env()
+    from agents.core.routers.status import profile_scope
+    application.state.runtime_profile = profile_scope(os.environ)
     # Keys and choices the owner set in the HUD's Integrations panel (encrypted secret
     # store): applied after the .env files, only where they left a name unset (.env wins).
     from agents.core.integration_keys import apply_stored as _apply_integration_keys
