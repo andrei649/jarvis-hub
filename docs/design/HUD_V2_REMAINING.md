@@ -1,5 +1,7 @@
 # HUD v2 — Remaining work (next PR)
 
+December 8 · Multi-window chat safety. If another window switches the shared session during a history read, `GET /memory` can return `409 session_changed`. Refresh the selection before reading again. A session clear refuses an absent selection or a switch during authorization. If a switch happens after clearing starts, a successful response with `selection_changed` true and `new_session` null means the original was cleared. Keep the newer selection and never repeat that clear automatically. These protections apply to the existing HTTP endpoints. The desktop recovery flow still needs a visible choice when a saved conversation disappears. Mobile remains frozen.
+
 December 8 · SW-03 · In desktop Chat, use **Stop this reply** beside the text response you want to interrupt. It works while the request waits for the conversation and while it runs. The other replies keep their own controls. The server checks the caller and the exact turn ID. A duplicate active ID for the same caller cannot start another turn.
 
 If a reply finishes during Stop, read its result and any pending approvals. If the server cannot confirm the stop, check activity before retrying. An action already underway can still finish. A reviewed attachment or cloud draft stays staged on refusal, interruption or unknown completion. Check the last result before sending it again. The controls apply to a live tab. Recovery after a restart remains open. Mobile stays frozen.

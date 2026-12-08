@@ -44,20 +44,26 @@ async def memory(req: Request):
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     from agents.core.foreign_history import http_owner_guard
-    await http_owner_guard(orch.checkpoints, orch.session_id, req)
+    # Another window can change the shared selection during either await.
+    session_id = orch.session_id
+    await http_owner_guard(orch.checkpoints, session_id, req)
+    if orch.session_id != session_id:
+        return nocache_json({"error": "session_changed"}, status_code=409)
     from agents import web
     owner_options = {"include_board_sources": True} if web._web_principal(req).admin else {}
     try:
         history = await bounded(
-            orch.memory.get_history(orch.session_id, last_n=20, **owner_options),
+            orch.memory.get_history(session_id, last_n=20, **owner_options),
             what="memory.get_history",
         )
     except BackendTimeout as exc:
         # 503, not an empty 200: "no turns" and "we could not read the turns" are
         # different facts and the HUD must not draw them the same way.
-        return degraded({"session": orch.session_id, "turns": []},
+        return degraded({"session": session_id, "turns": []},
                         what=exc.what, reason="timeout", status_code=503)
-    return nocache_json({"session": orch.session_id, "turns": history})
+    if orch.session_id != session_id:
+        return nocache_json({"error": "session_changed"}, status_code=409)
+    return nocache_json({"session": session_id, "turns": history})
 
 
 @router.post("/memory/clear", dependencies=[Depends(user_guard)])
@@ -66,18 +72,29 @@ async def clear_memory(req: Request):
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     from agents.core.foreign_history import http_owner_guard
-    await http_owner_guard(orch.checkpoints, orch.session_id, req)
+    session_id = orch.session_id
+    # MemoryManager.clear treats a missing ID as a request to clear every session.
+    if not session_id:
+        return nocache_json({"error": "no_active_session"}, status_code=409)
+    await http_owner_guard(orch.checkpoints, session_id, req)
+    if orch.session_id != session_id:
+        return nocache_json({"error": "session_changed"}, status_code=409)
     if not app_state.dev_mode():
         confirm = req.headers.get("x-confirm", "").lower()
         if confirm != "true":
             return JSONResponse({"error": "memory clear requires confirmation — send X-Confirm: true header or set DEV_MODE=1"}, status_code=400)
-    await orch.memory.clear(session_id=orch.session_id)
+    await orch.memory.clear(session_id=session_id)
     from agents.core.session_archive import forget_skill_loads
 
-    forget_skill_loads(orch.session_id)         # H326: a cleared chat carries no skill loads
-    orch.session_id = await orch.memory.new_session()
-    orch.checkpoints.create_session_record(orch.session_id)
-    return JSONResponse({"ok": True, "new_session": orch.session_id})
+    forget_skill_loads(session_id)
+    # The clear already happened. Report success without replacing a newer selection.
+    if orch.session_id == session_id:
+        fresh = await orch.memory.new_session()
+        orch.checkpoints.create_session_record(fresh)
+        if orch.session_id == session_id:
+            orch.session_id = fresh
+            return nocache_json({"ok": True, "new_session": fresh})
+    return nocache_json({"ok": True, "new_session": None, "selection_changed": True})
 
 
 @router.get("/memory/stats")

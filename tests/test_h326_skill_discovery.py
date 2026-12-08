@@ -620,7 +620,7 @@ def test_delete_and_clear_call_the_forget():
     from agents.core.routers import admin, memory_hud
 
     assert "forget_skill_loads(session_id)" in inspect.getsource(session_archive.delete_session)
-    assert "forget_skill_loads(orch.session_id)" in inspect.getsource(memory_hud.clear_memory)
+    assert "forget_skill_loads(session_id)" in inspect.getsource(memory_hud.clear_memory)
     assert "LEDGER.clear()" in inspect.getsource(admin.admin_memory_clear)
 
 

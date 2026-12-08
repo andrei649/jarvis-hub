@@ -63,6 +63,31 @@ def test_memory_returns_correct_session_id(monkeypatch):
     assert data["session"] == "sess-test-001"
 
 
+@pytest.mark.parametrize("switch_at", ["guard", "history"])
+def test_memory_never_returns_history_across_a_session_switch(monkeypatch, switch_at):
+    orch = _mock_orch(monkeypatch)
+    monkeypatch.setattr(web, "orch", orch)
+    original = orch.session_id
+
+    async def guard(checkpoints, sid, request):
+        assert sid == original
+        if switch_at == "guard":
+            orch.session_id = "another"
+
+    async def history(sid, **kwargs):
+        assert sid == original
+        orch.session_id = "another"
+        return [{"role": "user", "content": "private turn"}]
+
+    monkeypatch.setattr("agents.core.foreign_history.http_owner_guard", guard)
+    orch.memory.get_history.side_effect = history
+    response = TestClient(web.app).get("/memory")
+    assert response.status_code == 409
+    assert response.json() == {"error": "session_changed"}
+    if switch_at == "guard":
+        orch.memory.get_history.assert_not_awaited()
+
+
 def test_memory_turns_have_role_content(monkeypatch):
     monkeypatch.setattr(web, "orch", _mock_orch(monkeypatch))
     client = TestClient(web.app)
@@ -79,6 +104,57 @@ def test_memory_turns_have_role_content(monkeypatch):
 def test_memory_clear_no_orch_returns_503():
     resp = _NO_ORCH_CLIENT.post("/memory/clear")
     assert resp.status_code == 503
+
+
+@pytest.mark.parametrize("sid", [None, ""])
+def test_memory_clear_without_a_session_never_clears_all(monkeypatch, sid):
+    orch = _mock_orch(monkeypatch)
+    orch.session_id = sid
+    monkeypatch.setattr(web, "orch", orch)
+    response = TestClient(web.app).post("/memory/clear", headers={"X-Confirm": "true"})
+    assert response.status_code == 409
+    orch.memory.clear.assert_not_awaited()
+    orch.memory.new_session.assert_not_awaited()
+
+
+@pytest.mark.parametrize("switch_at", ["guard", "clear", "create"])
+def test_memory_clear_stays_with_the_authorized_session(monkeypatch, switch_at):
+    orch = _mock_orch(monkeypatch)
+    monkeypatch.setattr(web, "orch", orch)
+    original = orch.session_id
+    forgotten = []
+    monkeypatch.setattr("agents.core.session_archive.forget_skill_loads", forgotten.append)
+
+    async def guard(checkpoints, sid, request):
+        assert sid == original
+        if switch_at == "guard":
+            orch.session_id = "another"
+
+    async def clear(session_id):
+        assert session_id == original
+        if switch_at == "clear":
+            orch.session_id = "another"
+
+    async def create():
+        orch.session_id = "another"
+        return "fresh"
+
+    monkeypatch.setattr("agents.core.foreign_history.http_owner_guard", guard)
+    orch.memory.clear.side_effect = clear
+    orch.memory.new_session.side_effect = create
+    response = TestClient(web.app).post("/memory/clear", headers={"X-Confirm": "true"})
+    assert orch.session_id == "another"
+    if switch_at == "guard":
+        assert response.status_code == 409
+        orch.memory.clear.assert_not_awaited()
+        assert not forgotten
+    else:
+        assert response.status_code == 200
+        assert response.json() == {"ok": True, "new_session": None, "selection_changed": True}
+        assert forgotten == [original]
+        orch.memory.clear.assert_awaited_once_with(session_id=original)
+    if switch_at != "create":
+        orch.memory.new_session.assert_not_awaited()
 
 
 def test_memory_clear_requires_confirm_header_in_prod_mode(monkeypatch):
