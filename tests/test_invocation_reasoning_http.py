@@ -111,7 +111,9 @@ async def test_sse_scope_binds_inside_runner_and_revokes_inherited_child():
         return 'answer'
     orch = SimpleNamespace(handle_input_stream=stream)
     events = [event async for event in web._chat_event_stream(orch, 'hi', 'jarvis', None, reasoning='low')]
-    assert any('answer' in event for event in events)
+    final = json.loads(events[-1].removeprefix('data: '))
+    assert final['type'] == 'end' and final['text'] == 'answer'
+    assert final['session_id'] is None
     assert selected_reasoning('high') == 'high'
     gate.set()
     with pytest.raises(ReasoningEffortRefused):

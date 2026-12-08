@@ -52,7 +52,7 @@
 | environments | 12 | 5,088 | 0 | output_limits.py(10), terminal_contract.py(9), local_transport.py(9) |
 | jarvis-os | 8 | 4,711 | 0 | server.py(0), vault_fs.py(0), local_map.py(0) |
 | extensions | 15 | 4,266 | 0 | manifest.py(15), consent.py(9), events.py(5) |
-| entry | 4 | 4,114 | 13 | __init__.py(16), web.py(6), serve.py(0) |
+| entry | 4 | 4,115 | 13 | __init__.py(16), web.py(6), serve.py(0) |
 | ambient | 12 | 3,785 | 0 | contracts.py(9), policy.py(8), store.py(6) |
 | blender-office | 7 | 3,470 | 0 | local_docs.py(5), document_formats.py(3), office_export.py(2) |
 | learning | 8 | 3,301 | 0 | memory_proposals.py(7), core_block.py(4), review_policy.py(3) |

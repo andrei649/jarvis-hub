@@ -2000,7 +2000,8 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                                         raise
                                     reply = turn_interrupts.INTERRUPTED_REPLY
                                     turn_notices_mod.record_turn_notice(turn_interrupts.NOTICE_CODE, turn_interrupts.NOTICE_TEXT)
-                                reply_session = orch.session_id  # A command may have changed sessions.
+                                # A command may have changed sessions.
+                                reply_session = getattr(orch, "session_id", reply_session)
                         finally:
                             code_interruptions.reset_conversation(conversation_token)
         except turn_interrupts.TurnIdInUse:
@@ -2246,7 +2247,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                                                         turn_interrupts.NOTICE_TEXT)
                         finally:
                             code_interruptions.reset_conversation(conversation_token)
-            session = orch.session_id
+            session = getattr(orch, "session_id", session)
             await end(full)
         except turn_interrupts.TurnIdInUse:
             await end("Turn ID already in use.")
