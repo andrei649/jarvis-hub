@@ -950,7 +950,7 @@ class AgentToolRuntime:
                                  "attachments": {}}
         images_supported = _tool_result_images_supported(backend)
         schema_tokens = estimate_tokens(json.dumps([tool.as_openai() for tool in tools])) if known_window else 0
-        attempted: dict[bytes, int] = {}
+        attempted: set[bytes] = set()
         while budget.consume():
             from .steering import prepare_steering_rows
             steering = prepare_steering_rows(agent_id)
@@ -1231,10 +1231,11 @@ class AgentToolRuntime:
                 for call in exec_calls:
                     encoded = json.dumps([call.name, call.arguments], sort_keys=True).encode()
                     key = hashlib.sha256(encoded).digest()
-                    if attempted.setdefault(key, local_order.index) != local_order.index:
+                    if switched and key in attempted:
                         return ToolLoopResult(
                             "I stopped because the replacement model requested a repeated action. "
-                            "Check the earlier result before trying again.", ToolLoopExitReason.REPEATED_CALL)
+                            "Check what ran before trying again.", ToolLoopExitReason.REPEATED_CALL)
+                    attempted.add(key)
             capped = self._note_tool_counts(exec_calls, tool_counts)
             assistant_message = turn.as_assistant_message()
             assistant_message["tool_calls"] = [call.as_openai() for call in bounded_calls]

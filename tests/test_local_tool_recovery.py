@@ -49,7 +49,8 @@ def _call(call_id, value, *, raw=None):
         "name": "echo", "arguments": raw or json.dumps({"value": value})}}
 
 
-async def _exercise(answer, *, ollama=False, on_token=None, after_tool=None, setup_backend=None, **limits):
+async def _exercise(answer, *, ollama=False, on_token=None, after_tool=None, setup_backend=None,
+                    usage_sink=None, **limits):
     provider = "ollama" if ollama else "lm-studio"
     backend = (OllamaBackend if ollama else LMStudioBackend)(ORIGIN, trust_env=False)
     await backend.client.aclose()
@@ -91,7 +92,7 @@ async def _exercise(answer, *, ollama=False, on_token=None, after_tool=None, set
         with provider_failure_scope() as failures, turn_usage_scope() as usage:
             reply = await agent._generate_response(
                 backend, "first", "private question", "instructions", 64, 0,
-                on_token=on_token, usage_sink=usage_reports.append,
+                on_token=on_token, usage_sink=usage_sink or usage_reports.append,
             )
         return SimpleNamespace(reply=reply, requests=requests, effects=effects,
                                events=events, failures=failures, notices=notices,
@@ -275,6 +276,36 @@ async def test_repeat_in_alternate_batch_refuses_entire_batch(choices):
     assert [body["model"] for _, body in result.requests] == ["first", "first", "second"]
     assert result.effects == ["alpha"]
     assert "repeat" in result.reply.lower()
+
+
+@pytest.mark.parametrize("same_batch", [True, False])
+async def test_replacement_cannot_repeat_its_own_new_action(choices, same_batch):
+    choices("second")
+
+    def answer(request, body, number):
+        if number == 1:
+            return httpx.Response(503)
+        first, repeat = _call("one", "alpha"), _call("two", "alpha")
+        if number == 2:
+            return _reply(calls=[first, repeat] if same_batch else [first])
+        return _reply(calls=[repeat]) if number == 3 else _reply()
+
+    result = await _exercise(answer)
+    assert result.effects == ([] if same_batch else ["alpha"])
+    assert "repeat" in result.reply.lower()
+
+
+async def test_broken_usage_sink_does_not_abort_recovery(choices):
+    choices("second")
+
+    def broken(usage):
+        raise RuntimeError("meter unavailable")
+
+    def answer(request, body, number):
+        return httpx.Response(503) if number == 1 else _reply()
+
+    result = await _exercise(answer, usage_sink=broken)
+    assert result.reply == "done"
 
 
 async def test_ollama_retry_uses_native_tool_history_and_strict_local_wire(choices):

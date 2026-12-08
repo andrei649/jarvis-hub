@@ -40,7 +40,7 @@ Only a connection failure before the request or HTTP 429, 500, 502, 503 or 504 c
 
 If the model fails after a tool finishes, Nerva can ask the next model to continue from that result. The replacement stays active for the rest of this reply unless it also fails. The original deadline and tool limits still apply. Attached images and provider-specific replay data cannot transfer. A smaller model may have too little space for the request.
 
-If a replacement requests a tool with the same name and parsed arguments as an earlier model, Nerva stops the whole proposed batch before it runs. Different arguments or tools can still cause the same effect. Check the original result before repeating any consequential action.
+If a replacement repeats a tool name and parsed arguments from this turn, Nerva stops the whole proposed batch before it runs. This also covers duplicates inside the batch. Different arguments or tools can still cause the same effect. Check the original result before repeating any consequential action.
 
 Prepared routes, pinned jobs, explicit reasoning choices, active residency management, remote providers and cross-server failover are outside this path. The ordered list is managed from the CLI. Mobile remains frozen.
 

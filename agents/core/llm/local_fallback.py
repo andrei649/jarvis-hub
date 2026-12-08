@@ -31,7 +31,7 @@ from .physical_local import physical_local_scope
 from .provider_errors import note_provider_failure, provider_failure_scope
 from .request_context import job_reasoning_active, selected_reasoning
 from .tool_protocol import TokenUsage
-from .usage_context import current_observer
+from .usage_context import current_observer, observer_scope
 
 _answered = ContextVar("local_fallback_models", default=None)
 
@@ -110,7 +110,8 @@ class LocalOrder:
         self.index += 1
         # A later answer supplies a lower bound, never the missing first call's counts.
         if usage_sink is not None:
-            usage_sink(TokenUsage(counts_complete=False, prompt_counts_complete=False))
+            with observer_scope(usage_sink) as report:
+                report(TokenUsage(counts_complete=False, prompt_counts_complete=False))
         return True
 
     def guard(self):
