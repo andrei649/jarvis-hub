@@ -1,10 +1,16 @@
 # HUD v2 — Remaining work (next PR)
 
+December 8 · Desktop Chat watches the selected conversation while the tab is open. If another window deletes it, Nerva can offer **Open current chat** before the next send. Your draft stays in the field. Check the recipient and attachments after switching. The notice never sends, selects or resumes a conversation by itself.
+
+The owner-only presence read waits up to 20 seconds for a deletion, rechecks access after waiting and returns no transcript. A disconnected tab checks again when it reconnects. A refused, unavailable or ambiguous read cannot declare the conversation gone. Before opening another chat from this notice the client checks again. A refused send still has its own recovery path on older hubs.
+
+The two-window routing test uses a disposable hub, a real deletion and local model responders. It checks the notice, the draft and the single restored send in the new history. Reusing the same ID for another conversation still needs a send-time identity check. Native mobile stays frozen.
+
 December 8 · SW-03 · If a text send fails because its conversation disappeared, choose **Open current chat** to read the current history. Review the recipient, then use **Restore message** in an empty composer. Send it yourself when ready. Save a newer draft before clearing the field. The recovery copy covers plain typed text in this tab only. Copy anything you need before reloading, changing accounts, choosing another conversation from history or discarding the copies. Review attachments separately.
 
 An interrupted stream can leave partial text on screen. Check history, approvals and activity before retrying an action. Opening another chat never replays a request. Startup and desktop recovery also identify a change of conversation. Durable recovery after restart remains open. This change covers the desktop browser. Mobile stays frozen.
 
-The authenticated two-window case in `frontend/e2e/routing-consent.spec.ts` creates a disposable chat, opens it in both windows and deletes it from one. The second window receives the real refusal, opens the current conversation and restores the question. Only an explicit send reaches the loopback streaming model. The new history contains the question once. This exercises recovery on send. A proactive notification before the next request, other clients and device trials remain open.
+The authenticated two-window case lives in `frontend/e2e/routing-consent.spec.ts`. Other clients and device trials remain open.
 
 December 8 · Multi-window chat safety. If another window switches the shared session during a history read, `GET /memory` can return `409 session_changed`. Refresh the selection before reading again. A session clear refuses an absent selection or a switch during authorization. If a switch happens after clearing starts, a successful response with `selection_changed` true and `new_session` null means the original was cleared. Keep the newer selection and never repeat that clear automatically. These protections apply to the existing HTTP endpoints. Mobile remains frozen.
 

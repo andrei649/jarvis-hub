@@ -14115,6 +14115,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/presence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Presence
+         * @description Owner-only presence; a bounded wait wakes when durable identity is removed.
+         */
+        get: operations["get_session_presence_sessions__session_id__presence_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/transcript": {
         parameters: {
             query?: never;
@@ -21789,6 +21809,16 @@ export interface components {
              * @default 200
              */
             max_reviews: number;
+        };
+        /** SessionPresence */
+        SessionPresence: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "present" | "missing" | "unknown";
+            /** Instance */
+            instance: string | null;
         };
         /** SetupValueBody */
         SetupValueBody: {
@@ -44993,6 +45023,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_presence_sessions__session_id__presence_get: {
+        parameters: {
+            query?: {
+                wait?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionPresence"];
                 };
             };
             /** @description Validation Error */

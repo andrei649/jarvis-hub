@@ -30,6 +30,57 @@ async function mount() {
   await screen.findByLabelText('Attach images');
 }
 
+it('warns before send, rechecks a retirement and keeps the unsent draft in the chosen chat', async () => {
+  sessionStorage.setItem('nerva.chat.session_id', 'old');
+  let present = false;
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    requests.push({path});
+    if (path === '/sessions/resume') return json(200, {session:'old', turns:[{role:'assistant',content:'Old answer'}]});
+    if (path.startsWith('/sessions/old/presence?')) return json(200, present
+      ? {state:'present', instance:'replacement'} : {state:'missing', instance:null});
+    if (path === '/memory') return json(200, {session:'current', turns:[]});
+    return json(200, {});
+  }));
+  await mount();
+  await screen.findByText('Old answer');
+  const field = document.querySelector<HTMLTextAreaElement>('[data-composer]')!;
+  fireEvent.change(field, {target:{value:'Unsent draft'}});
+  await screen.findByText(/This chat is no longer available/);
+  expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('old');
+  present = true;
+  fireEvent.click(screen.getByRole('button', {name:'Open current chat'}));
+  await screen.findByText(/Could not open another chat/);
+  expect(requests.some(r => r.path === '/memory')).toBe(false);
+  present = false;
+  fireEvent.click(screen.getByRole('button', {name:'Open current chat'}));
+  await screen.findByText(/Current chat opened/);
+  expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('current');
+  expect(field.value).toBe('Unsent draft');
+  expect(requests.some(r => r.path === '/chat/stream')).toBe(false);
+});
+
+it('cancels the watch on selection and ignores a late missing result', async () => {
+  sessionStorage.setItem('nerva.chat.session_id', 'old');
+  let finish!: (r: Response) => void;
+  let signal!: AbortSignal;
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/sessions/resume') return json(200, {session:'old', turns:[{role:'assistant',content:'Old answer'}]});
+    if (path.startsWith('/sessions/old/presence?')) {
+      signal = init!.signal!;
+      return new Promise<Response>(resolve => {finish=resolve;});
+    }
+    return json(200, {});
+  }));
+  await mount();
+  await screen.findByText('Old answer');
+  await waitFor(() => expect(finish).toBeTruthy());
+  act(() => {window.dispatchEvent(new CustomEvent('nerva:session-selected', {detail:{sessionId:'chosen',turns:[]}}));});
+  expect(signal.aborted).toBe(true);
+  await act(async () => finish(json(200, {state:'missing',instance:null})));
+  expect(screen.queryByRole('button', {name:'Open current chat'})).toBeNull();
+  expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('chosen');
+});
+
 it('offers explicit recovery after a refused send, keeps newer typing and never replays the message', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(Date.now());
   sessionStorage.setItem('nerva.chat.session_id', 'old');

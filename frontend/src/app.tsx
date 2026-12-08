@@ -41,6 +41,7 @@ import { useDemoMode } from './demo-mode';
 import { notifyDesktopConversation, useDesktopConversation, useDesktopDecisionNotifications, useQuickEntryFocus } from './desktop';
 import { useListeningIndicator } from './listening';
 import { SessionRecovery } from './session-recovery';
+import { chatIsMissing, watchChat } from './session-presence';
 import { modelCalls, replyUsage } from './model-call-provenance';
 import { selectableChatAgents } from './chat-routing-policy';
 import { isLocalOnlyAgent } from './signals/agents-policy';
@@ -236,9 +237,10 @@ function App({ floating = false }: {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessionId.current);
   const sessionGeneration = useRef(0);
   const [missingChat, setMissingChat] = useState<{
-    session: string; samePrincipal: () => boolean; drafts: string[]; recovered?: boolean; failed?: boolean;
+    session: string; samePrincipal: () => boolean; drafts: string[]; recovered?: boolean; failed?: boolean; early?: boolean;
   } | null>(null);
   const recoveryAttempt = useRef(0);
+  const [watchIdentity, setWatchIdentity] = useState(0);
   const selectedSessionId = useCallback(() => sessionId.current, []);
   const sessionActivityGeneration = useCallback(() =>
     `${sessionGeneration.current}:${turnEpoch.current}:${nextTextTurn.current}:${latestTextTurn.current}`, []);
@@ -343,6 +345,7 @@ function App({ floating = false }: {
       if (next === credential) return;
       credential = next;
       recoveryAttempt.current++;
+      setWatchIdentity(value => value + 1);
       setMissingChat(null);
       if (discoveringOwner && ownerSession() && !getToken()) {
         discoveringOwner = false;
@@ -364,6 +367,16 @@ function App({ floating = false }: {
     clearRecipient({ reason: 'unavailable', agent: activeId, name: knownNames.current.get(activeId) });
   }, [activeId, agents, demo, clearRecipient]);
   const sessionRecovery = useRef<SessionRecovery | null>(null);
+  useEffect(() => {
+    if (demo || !activeSessionId) return;
+    const principal = recipientPrincipal();
+    const samePrincipal = () => recipientPrincipal() === principal;
+    return watchChat(activeSessionId, () => {
+      if (sessionId.current !== activeSessionId || !samePrincipal()) return;
+      setMissingChat(previous => previous?.session === activeSessionId && !previous.recovered
+        ? previous : {session: activeSessionId, samePrincipal, drafts: [], early: true});
+    });
+  }, [activeSessionId, demo, watchIdentity]);
   if (!sessionRecovery.current) {
     sessionRecovery.current = new SessionRecovery(
       () => apiGet('/memory', { admin: true }),
@@ -1273,12 +1286,13 @@ function App({ floating = false }: {
     const attempt=++recoveryAttempt.current, generation=sessionActivityGeneration();
     const current=()=>attempt===recoveryAttempt.current && generation===sessionActivityGeneration() &&
       sessionId.current===rejected.session && rejected.samePrincipal() && !textTurns.current.size && !turnBusy.current;
-    const opened=await sessionRecovery.current?.recoverMissing(rejected.session,current);
+    const confirmed=!rejected.early || await chatIsMissing(rejected.session);
+    const opened=confirmed && await sessionRecovery.current?.recoverMissing(rejected.session,current);
     if (!opened && current()) setMissingChat({...rejected,failed:true});
   };
   const talkInput = (): TalkInput => ({
     missingChat: !demo && missingChat?.session===activeSessionId && missingChat?.samePrincipal() ? {
-      drafts: missingChat.drafts, failed: !!missingChat.failed,
+      drafts: missingChat.drafts, failed: !!missingChat.failed, early: !!missingChat.early,
       open: missingChat.recovered ? undefined : openCurrentChat,
       canRestore: () => missingChat.samePrincipal() && sessionId.current===missingChat.session,
       dismiss: () => { recoveryAttempt.current++; setMissingChat(null); },
