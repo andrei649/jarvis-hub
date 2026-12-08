@@ -92,7 +92,7 @@ support: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md); tester-level answers:
 ## Run
 
 <!-- project-status:run:start -->
-Generated test matrix: backend **37,882** · frontend **5,276** · mobile **534**. Route surface: **1004**.
+Generated test matrix: backend **37,882** · frontend **5,285** · mobile **534**. Route surface: **1004**.
 <!-- project-status:run:end -->
 
 **One step per OS.** Every path ends the same way: a `.venv` with the **hash-pinned**
@@ -458,7 +458,7 @@ Details: [`apps/jarvis-os/README.md`](apps/jarvis-os/README.md).
 ## Status
 
 <!-- project-status:readme-status:start -->
-Generated status: **v1.0.0** · backend **37,882** · frontend **5,276** · mobile **534** · **1004** routes · **16** active agents · open release gates: **A1, A3, A4, A6** · backlog: **308 done · 6 open or blocked of 314 horizon rows** (proof status: [`docs/OWNER_TASKS.md`](docs/OWNER_TASKS.md) → Production-verification checklist) · source commit `bb4291713f4d`. Full data: [`project-status.json`](project-status.json).
+Generated status: **v1.0.0** · backend **37,882** · frontend **5,285** · mobile **534** · **1004** routes · **16** active agents · open release gates: **A1, A3, A4, A6** · backlog: **308 done · 6 open or blocked of 314 horizon rows** (proof status: [`docs/OWNER_TASKS.md`](docs/OWNER_TASKS.md) → Production-verification checklist) · source commit `bb4291713f4d`. Full data: [`project-status.json`](project-status.json).
 <!-- project-status:readme-status:end -->
 
 The generated totals above count tests and historical horizon rows. For the December candidate, use the [Workshop roadmap](docs/WORKSHOP_ROADMAP.md) to see what passed locally and what remains open. The [finish-line report](docs/FINISH_LINE_STATUS.md) records release checks and the [owner tasks](docs/OWNER_TASKS.md) describe the live walkthroughs.
