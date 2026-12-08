@@ -1,8 +1,9 @@
 """One HTTP turn, two readers, no resubmission. All identities and tools are synthetic."""
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -257,6 +258,125 @@ async def test_replaced_instance_cannot_replay_or_inherit_the_original_request(h
 
 
 @pytest.mark.asyncio
+async def test_new_bound_sends_reject_same_id_replacement_before_work(hub):
+    client, state = hub
+    cp = web.orch.checkpoints
+    instance = cp._conn.execute("SELECT instance_id FROM sessions WHERE id='test_session'").fetchone()[0]
+    state.finish.set()
+    body = {"message": "once", "session_id": "test_session", "expected_session_instance": instance}
+    first = await client.post("/chat/stream", json=body)
+    assert first.status_code == 200
+    assert json.loads(first.text.split("data: ")[-1])["session_instance"] == instance
+    assert state.calls == 1
+    with cp._lock, cp._conn:
+        cp._conn.execute("UPDATE sessions SET instance_id = 'replacement' WHERE id = 'test_session'")
+        cp._conn.execute("UPDATE session_history_instances SET instance_id = 'replacement' WHERE session_id = 'test_session'")
+    refused = await client.post("/chat/stream", json=body)
+    assert refused.status_code == 409 and refused.json() == {"error": "session_replaced"}
+    assert state.calls == 1
+    web.orch.handle_input = AsyncMock(return_value="must not run")
+    refused = await client.post("/chat", json=body)
+    assert refused.status_code == 409 and refused.json() == {"error": "session_replaced"}
+    web.orch.handle_input.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bound_stream_queued_before_replacement_ends_without_dispatch(hub, monkeypatch):
+    client, state = hub
+    cp = web.orch.checkpoints
+    instance = cp._conn.execute("SELECT instance_id FROM sessions WHERE id='test_session'").fetchone()[0]
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    @asynccontextmanager
+    async def queued_lease(*args, **kwargs):
+        waiting.set()
+        await release.wait()
+        yield True
+
+    monkeypatch.setattr(web, "_turn_lease", queued_lease)
+    request = asyncio.create_task(client.post("/chat/stream", json={
+        "message": "must not run", "session_id": "test_session", "expected_session_instance": instance}))
+    await asyncio.wait_for(waiting.wait(), 2)
+    with cp._lock, cp._conn:
+        cp._conn.execute("UPDATE sessions SET instance_id = 'replacement' WHERE id = 'test_session'")
+        cp._conn.execute("UPDATE session_history_instances SET instance_id = 'replacement' WHERE session_id = 'test_session'")
+    release.set()
+    response = await asyncio.wait_for(request, 2)
+    assert response.status_code == 200
+    assert json.loads(response.text.split("data: ")[-1]) == {"type": "session_replaced"}
+    assert state.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_bound_chat_queued_before_replacement_refuses_without_dispatch(hub, monkeypatch):
+    client, _ = hub
+    cp = web.orch.checkpoints
+    instance = cp._conn.execute("SELECT instance_id FROM sessions WHERE id='test_session'").fetchone()[0]
+    web.orch.handle_input = AsyncMock(return_value="must not run")
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    @asynccontextmanager
+    async def queued_lease(*args, **kwargs):
+        waiting.set()
+        await release.wait()
+        yield True
+
+    monkeypatch.setattr(web, "_turn_lease", queued_lease)
+    request = asyncio.create_task(client.post("/chat", json={
+        "message": "must not run", "session_id": "test_session", "expected_session_instance": instance}))
+    await asyncio.wait_for(waiting.wait(), 2)
+    with cp._lock, cp._conn:
+        cp._conn.execute("UPDATE sessions SET instance_id = 'replacement' WHERE id = 'test_session'")
+        cp._conn.execute("UPDATE session_history_instances SET instance_id = 'replacement' WHERE session_id = 'test_session'")
+    release.set()
+    response = await asyncio.wait_for(request, 2)
+    assert response.status_code == 409 and response.json() == {"error": "session_replaced"}
+    web.orch.handle_input.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stream_end_never_labels_original_turn_with_replacement_instance(hub):
+    client, state = hub
+    cp = web.orch.checkpoints
+    instance = cp._conn.execute("SELECT instance_id FROM sessions WHERE id='test_session'").fetchone()[0]
+    request = asyncio.create_task(client.post("/chat/stream", json={"message": "once"}))
+    await asyncio.wait_for(state.started.wait(), 2)
+    with cp._lock, cp._conn:
+        cp._conn.execute("UPDATE sessions SET instance_id = 'replacement' WHERE id = 'test_session'")
+        cp._conn.execute("UPDATE session_history_instances SET instance_id = 'replacement' WHERE session_id = 'test_session'")
+    state.finish.set()
+    response = await asyncio.wait_for(request, 2)
+    assert response.status_code == 200
+    assert json.loads(response.text.split("data: ")[-1])["session_instance"] == instance
+
+
+@pytest.mark.asyncio
+async def test_bound_send_keeps_missing_session_refusal(hub):
+    client, state = hub
+    cp = web.orch.checkpoints
+    instance = cp._conn.execute("SELECT instance_id FROM sessions WHERE id='test_session'").fetchone()[0]
+    cp.delete_session_rows("test_session")
+    assert web._instance_matches("test_session", instance) is False
+    body = {"message": "unsent", "session_id": "test_session", "expected_session_instance": instance}
+    for path in ("/chat", "/chat/stream"):
+        response = await client.post(path, json=body)
+        assert response.status_code == 404
+        assert response.json()["error"] == "session_not_found"
+    assert state.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_history_reads_publish_the_bound_instance(hub):
+    client, _ = hub
+    cp = web.orch.checkpoints
+    instance = cp._conn.execute("SELECT instance_id FROM sessions WHERE id='test_session'").fetchone()[0]
+    memory = await client.get("/memory")
+    assert memory.status_code == 200 and memory.json()["session_instance"] == instance
+    resumed = await client.post("/sessions/resume", json={"session_id": "test_session"})
+    assert resumed.status_code == 200 and resumed.json()["session_instance"] == instance
+
+
+@pytest.mark.asyncio
 async def test_replacement_during_replay_stops_before_next_frame(hub):
     client, state = hub
     state.finish.set()
@@ -320,7 +440,8 @@ async def test_confirmed_new_moves_the_reply_and_erasing_either_end_revokes_it(h
 
     async def create(message, channel, on_token, session_id=None, **kwargs):
         web.orch.session_id = await web.orch.memory.new_session("fresh")
-        record_new_session(session_id, "fresh")
+        from agents.core.session_continuation import current_instance
+        record_new_session(session_id, "fresh", current_instance(web.orch.checkpoints, "fresh"))
         return "started"
 
     web.orch.handle_input_stream = create
@@ -330,6 +451,52 @@ async def test_confirmed_new_moves_the_reply_and_erasing_either_end_revokes_it(h
     assert events((await resume(client)).text)[-1][1] == end
     await web.orch.memory.clear("fresh")
     assert (await resume(client)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_reconnect_new_refuses_replaced_created_instance(hub):
+    from agents.core.session_continuation import current_instance
+    from agents.core.session_transition import record_new_session
+
+    client, _state = hub
+
+    async def create(message, channel, on_token, session_id=None, **kwargs):
+        web.orch.session_id = await web.orch.memory.new_session("fresh")
+        record_new_session(session_id, "fresh", current_instance(web.orch.checkpoints, "fresh"))
+        cp = web.orch.checkpoints
+        with cp._lock, cp._conn:
+            cp._conn.execute("UPDATE sessions SET instance_id = 'replacement' WHERE id = 'fresh'")
+            cp._conn.execute("UPDATE session_history_instances SET instance_id = 'replacement' WHERE session_id = 'fresh'")
+        return "started"
+
+    web.orch.handle_input_stream = create
+    initial = await client.post("/chat/stream", headers=HEADERS, json={"message": "/new"})
+    assert initial.status_code == 200
+    assert events(initial.text)[-1][1] == {"type": "session_replaced"}
+    assert set(next(iter(relay._live.values())).still_bound.sessions) == {"test_session"}
+    replay = await resume(client)
+    assert replay.status_code == 200 and events(replay.text)[-1][1] == {"type": "session_replaced"}
+
+
+@pytest.mark.asyncio
+async def test_non_streaming_command_returns_created_instance(hub):
+    from agents.core.session_continuation import current_instance
+    from agents.core.session_transition import record_new_session
+
+    client, _state = hub
+    old = current_instance(web.orch.checkpoints, "test_session")
+
+    async def reset(message, channel, session_id=None, **kwargs):
+        web.orch.session_id = await web.orch.memory.new_session("fresh")
+        record_new_session(session_id, "fresh", current_instance(web.orch.checkpoints, "fresh"), command="reset")
+        return "started"
+
+    web.orch.handle_input = reset
+    response = await client.post("/chat", json={"message": "/reset", "session_id": "test_session",
+                                                "expected_session_instance": old})
+    assert response.status_code == 200
+    assert response.json()["session_id"] == "fresh"
+    assert response.json()["session_instance"] == current_instance(web.orch.checkpoints, "fresh")
 
 
 @pytest.mark.asyncio

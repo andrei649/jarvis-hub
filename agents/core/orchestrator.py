@@ -3005,12 +3005,11 @@ class Orchestrator:
                 migrate_session(base, sid)
                 if base == self._session_id_default:
                     self._session_id_default = sid
+                from .session_transition import record_new_session
+
+                record_new_session(base, sid, command=command[1:])
                 if command == "/undo":
                     return f"Removed the last exchange. Earlier conversation is preserved. Session: {sid}."
-                if command == "/new":
-                    from .session_transition import record_new_session
-
-                    record_new_session(base, sid)
                 return f"Started a new conversation. Your previous conversation is still saved. Session: {sid}."
         except (OSError, ValueError, KeyError, TypeError):
             logger.warning("direct session change unavailable", exc_info=True)
@@ -7664,6 +7663,10 @@ class Orchestrator:
             if not is_valid_session_id(session_id) or (memory_dir() / f"{session_id}.json").exists():
                 raise ValueError("new session ID unavailable")
         sid = await self.memory.new_session(session_id) if session_id is not None else await self.memory.new_session()
+        from .session_continuation import current_instance
+        from .session_transition import capture_created_session
+
+        capture_created_session(sid, current_instance(getattr(self, "checkpoints", None), sid))
         conversation = getattr(self.memory, "conversation", None)
         if session_id is not None and getattr(conversation, "persist", False):
             conversation._save_snapshot(sid)

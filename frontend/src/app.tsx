@@ -251,8 +251,9 @@ function App({ floating = false }: {
   const sessionId = useRef<string | null>(savedChatSession());
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessionId.current);
   const sessionGeneration = useRef(0);
+  const sessionInstance = useRef<string | null>(null);
   const [missingChat, setMissingChat] = useState<{
-    session: string; samePrincipal: () => boolean; drafts: string[]; recovered?: boolean; failed?: boolean; early?: boolean;
+    session: string; samePrincipal: () => boolean; drafts: string[]; recovered?: boolean; failed?: boolean; early?: boolean; replaced?: boolean;
   } | null>(null);
   const recoveryAttempt = useRef(0);
   const [watchIdentity, setWatchIdentity] = useState(0);
@@ -297,7 +298,9 @@ function App({ floating = false }: {
     try { sessionStorage.removeItem(CHAT_RECIPIENT_KEY); } catch { /* storage unavailable */ }
     setActiveId(''); setRecipientReady(false); setRecipientRefusal(refusal);
   }, []);
-  const selectSession = useCallback((id: string, turns?: any[], recovered = false) => {
+  const selectSession = useCallback((id: string, turns?: any[], recovered = false, instance?: string) => {
+    const nextInstance = typeof instance === 'string' && instance.trim() ? instance : null;
+    const replaced = !!sessionInstance.current && sessionInstance.current !== nextInstance;
     // Convert a supplied snapshot before touching the selected id or its storage.
     // A malformed server response must not leave a half-applied recovery.
     const mappedTurns = turns ? visibleTurns(turns) : undefined;
@@ -305,14 +308,16 @@ function App({ floating = false }: {
     if (recovered) {
       const principal = recipientPrincipal();
       setMissingChat(previous => ({
-        session: id, recovered: true, samePrincipal: () => recipientPrincipal() === principal,
+        session: id, recovered: true, replaced: previous?.replaced, samePrincipal: () => recipientPrincipal() === principal,
         drafts: previous && previous.session === previousId && previous.samePrincipal() ? previous.drafts : [],
       }));
     } else if (previousId !== id) setMissingChat(null);
+    else if (nextInstance && (turns || !sessionInstance.current)) setMissingChat(previous => previous?.replaced
+      ? {...previous, recovered: true, failed: false} : previous);
     sessionGeneration.current++;
     sessionRecovery.current?.allowExplicitSelection(id);
     if (id !== sessionId.current || turns) setCurrentOutcome(null);
-    if (recipientSelected.current && id !== sessionId.current && (sessionId.current || turns)) {
+    if (recipientSelected.current && (id !== sessionId.current || replaced) && (sessionId.current || turns)) {
       clearRecipient({ reason: 'conversation' });
     } else if (!sessionId.current) {
       const saved = savedRecipient();
@@ -320,6 +325,7 @@ function App({ floating = false }: {
         try { sessionStorage.setItem(CHAT_RECIPIENT_KEY, JSON.stringify({ ...saved, session: id })); } catch { /* storage unavailable */ }
       }
     }
+    sessionInstance.current = nextInstance;
     sessionId.current = id;
     setActiveSessionId(id);
     try { sessionStorage.setItem(CHAT_SESSION_KEY, id); } catch { /* storage unavailable */ }
@@ -385,6 +391,28 @@ function App({ floating = false }: {
     clearRecipient({ reason: 'unavailable', agent: activeId, name: knownNames.current.get(activeId) });
   }, [activeId, agents, demo, clearRecipient]);
   const sessionRecovery = useRef<SessionRecovery | null>(null);
+  const warnReplacement = useCallback(() => {
+    const session = sessionId.current, principal = recipientPrincipal();
+    if (!session) return;
+    const samePrincipal = () => recipientPrincipal() === principal;
+    setMissingChat(previous => previous?.session === session && previous.replaced && !previous.recovered
+      ? previous : {session, samePrincipal, replaced: true,
+        drafts: previous?.session === session && previous.samePrincipal() ? previous.drafts : []});
+  }, []);
+  const acceptsSnapshot = useCallback((snapshot: any) => {
+    if (!sessionId.current) {
+      if (typeof snapshot.session !== 'string' || !snapshot.session ||
+          typeof snapshot.session_instance !== 'string' || !snapshot.session_instance.trim()) return false;
+      selectSession(snapshot.session, undefined, false, snapshot.session_instance);
+      return true;
+    }
+    if (snapshot.session !== sessionId.current) return false;
+    if (sessionInstance.current && snapshot.session_instance !== sessionInstance.current) {
+      warnReplacement();
+      return false;
+    }
+    return true;
+  }, [warnReplacement, selectSession]);
   useEffect(() => {
     if (demo || !activeSessionId) return;
     const principal = recipientPrincipal();
@@ -393,12 +421,15 @@ function App({ floating = false }: {
       if (sessionId.current !== activeSessionId || !samePrincipal()) return;
       setMissingChat(previous => previous?.session === activeSessionId && !previous.recovered
         ? previous : {session: activeSessionId, samePrincipal, drafts: [], early: true});
+    }, instance => {
+      if (sessionId.current === activeSessionId && samePrincipal() && sessionInstance.current &&
+          instance !== sessionInstance.current) warnReplacement();
     });
-  }, [activeSessionId, demo, watchIdentity]);
+  }, [activeSessionId, demo, watchIdentity, warnReplacement]);
   if (!sessionRecovery.current) {
     sessionRecovery.current = new SessionRecovery(
       () => apiGet('/memory', { admin: true }),
-      (snapshot) => selectSession(snapshot.session, snapshot.turns, true),
+      (snapshot) => selectSession(snapshot.session, snapshot.turns, true, snapshot.session_instance),
     );
   }
   useEffect(() => {
@@ -412,7 +443,7 @@ function App({ floating = false }: {
           for(const turn of textTurns.current.values()){turn.controller.abort();turn.settle('');}
           setThinking(null);
         }
-        selectSession(detail.sessionId, detail.turns);
+        selectSession(detail.sessionId, detail.turns, false, detail.sessionInstance);
       }
     };
     window.addEventListener('nerva:session-selected', selected);
@@ -420,7 +451,7 @@ function App({ floating = false }: {
   }, [selectSession]);
   const [thinking, setThinking] = useState(null);
   useDesktopConversation(setMessages, !!thinking, demo, selectedSessionId,
-    sessionRecovery.current, sessionActivityGeneration);
+    sessionRecovery.current, sessionActivityGeneration, acceptsSnapshot);
   useQuickEntryFocus();
   useDesktopDecisionNotifications(!floating && !demo);
   const inspectBlend = useRef<((file: File) => boolean) | null>(null);
@@ -571,7 +602,7 @@ function App({ floating = false }: {
     history
       .then((r: any) => {
         if (!r || !isCurrent()) return;
-        if (typeof r?.session === 'string') selectSession(r.session);
+        if (typeof r?.session === 'string') selectSession(r.session, undefined, false, r.session_instance);
         const turns = (r && r.turns) || [];
         if (!turns.length) return;
         const mapped = visibleTurns(turns);
@@ -668,8 +699,10 @@ function App({ floating = false }: {
   // H5.16: runTurn is defined before useVoice (which takes runTurn as onTurn), so
   // the token->TTS forward goes through a ref, assigned right after the hook runs.
   const voiceRef = useRef(null);
-  const runTurn = useCallback((text:string, source:'typed'|'voice'='typed', excerpts?:ChatAttachment[], directReply=false, history?:HistorySend, onAdmitted?: () => void,
+  const runTurn = useCallback((text:string, origin:'typed'|'voice'|HeldFollowup='typed', excerpts?:ChatAttachment[], directReply=false, history?:HistorySend, onAdmitted?: () => void,
     board?: BoardSend & { onFinished: (ok: boolean) => void }, cloudHistory?: CloudHistoryPreview, cardSource?: WorkshopCardRef, allowWorkshopCloud = false) => new Promise<string>((resolve) => {
+    const released = typeof origin === 'object' ? origin : null;
+    const source = origin === 'voice' ? 'voice' : 'typed';
     if (recipientSelected.current && recipientPrincipalAtChoice.current !== recipientPrincipal()) { clearRecipient({ reason: 'signin' }); resolve(''); return; }
     if (!demo && (!recipientReady || (activeId !== 'jarvis' && !selectableChatAgents(agents, false).some(agent => agent.id === activeId)))) { resolve(''); return; }
     if (turnBusy.current || (source==='voice' && (thinking || textTurns.current.size>0)) || (thinking && textTurns.current.size===0)) { resolve(''); return; }
@@ -677,7 +710,7 @@ function App({ floating = false }: {
     // recipient (switchDropped, below). A turn refused above sends nothing and ends nothing.
     setSwitchDropped(null);
     const id=++nextTextTurn.current, epoch=turnEpoch.current;
-    const requestedSession=sessionId.current, requestedGeneration=sessionGeneration.current, principal=recipientPrincipal();
+    const requestedSession=sessionId.current, requestedInstance=sessionInstance.current, requestedGeneration=sessionGeneration.current, principal=recipientPrincipal();
     const submission=source==='typed' ? lastTypedSubmit.current : null;
     const samePrincipal=()=>recipientPrincipal()===principal;
     latestTextTurn.current=id;
@@ -747,7 +780,10 @@ function App({ floating = false }: {
         ? 'Conexiunea s-a închis înainte de confirmarea rezultatului. Răspunsul poate fi incomplet. Verifică istoricul și activitatea înainte să retrimiți.'
         : 'Connection ended before completion. The reply may be incomplete. Check history and activity before sending again.');
     };
-    const reconnectTurn = reconnectChat && secureRandom && source === 'typed' && !demo && !excerpts?.length && !history && !board && !cloudHistory && !cardSource && !onAdmitted;
+    // Only /new has a replay binding for both sides of a session transition.
+    const reconnectTurn = reconnectChat && secureRandom && source === 'typed' && !demo &&
+      !/^\/(reset|undo)(?:\s|$)/i.test(text.trimStart()) &&
+      !excerpts?.length && !history && !board && !cloudHistory && !cardSource && !onAdmitted;
     const streamBody = { message: text, agent: activeId, tool_events: true,
       ...(source==='typed' && directReply && !text.trim().startsWith('/') ? { reasoning: 'none' } : {}),
       ...(excerpts?.length ? { attachments: excerpts } : {}),
@@ -757,9 +793,26 @@ function App({ floating = false }: {
       ...(board ? { board_references: board.boardReferences, ...(board.allowBoardCloud ? { allow_board_cloud: true } : {}) } : {}),
       ...(history ? { history_reference: history.reference } : {}),
       ...(cloudHistory ? { cloud_history: cloudHistory } : {}),
-      ...(requestedSession ? { session_id: requestedSession } : {}) };
+      ...(requestedSession ? { session_id: requestedSession, expected_session_instance: requestedInstance } : {}) };
+    const refusedSession = (replaced: boolean) => {
+      reportReference(false);
+      if (submission===lastTypedSubmit.current) lastTypedSubmit.current={text:'',at:0};
+      if (released && samePrincipal()) {
+        updateHeld(items => items.includes(released) ? items : [...items, released].sort((a,b) => a.id-b.id));
+        setHeldProblem('stale');
+      }
+      if (requestedSession && requestedSession===sessionId.current && requestedInstance===sessionInstance.current && samePrincipal()) {
+        const draft=!released && source==='typed' && !onAdmitted && !history && !board && !excerpts?.length ? [text] : [];
+        setMissingChat(previous=>({session:requestedSession,samePrincipal,replaced,
+          drafts:[...(previous?.session===requestedSession && previous.samePrincipal() ? previous.drafts : []),...draft]}));
+        setMessages(messages=>messages.filter(message=>message._draftTurnId!==id && message._turnId!==id));
+      }
+      settle('');
+    };
+    if (!demo && requestedSession && !requestedInstance) { refusedSession(true); return; }
     const onStreamEvent = (evt: any) => {
       if(closed||epoch!==turnEpoch.current||ctl.signal.aborted)return;
+      if (evt.type === 'session_replaced') { refusedSession(true); return; }
       receivedFrame=true;
       // An authoritative end may win the race with a pending interrupt.
       if(textTurns.current.get(id)?.stopping && evt.type !== 'end')return;
@@ -822,8 +875,10 @@ function App({ floating = false }: {
         const receipt = calls.length ? { prov: { models: calls }, replyUsage: replyUsage(evt.reply_usage) } : {};
         const changed = typeof evt.session_id === 'string' && evt.session_id !== sessionId.current;
         if (typeof evt.session_id === 'string') {
-          if (!requestedSession) updateHeld(items => items.map(item => item.session === null && item.originTurn === id ? { ...item, session: evt.session_id } : item));
-          selectSession(evt.session_id);
+          if (!requestedSession) updateHeld(items => items.map(item => item.session === null && item.originTurn === id ? { ...item, session: evt.session_id, instance: evt.session_instance || null } : item));
+          if (requestedSession && evt.session_id === requestedSession && requestedInstance &&
+              evt.session_instance !== requestedInstance) warnReplacement();
+          else selectSession(evt.session_id, undefined, false, evt.session_instance);
         }
         if(id===latestTextTurn.current) setCurrentOutcome(changed && ['/new', '/reset', '/undo'].includes(text.trim())
           ? null : turnOutcome(evt.outcome));
@@ -833,7 +888,7 @@ function App({ floating = false }: {
             apiPost('/sessions/resume', { session_id: evt.session_id }, { admin: true })
               .then((r: any) => {
                 if (sessionId.current === evt.session_id && turnEpoch.current === commandEpoch && Array.isArray(r?.turns)) {
-                  selectSession(evt.session_id, r.turns);
+                  if (acceptsSnapshot(r)) selectSession(evt.session_id, r.turns, false, r.session_instance);
                 }
               })
               .catch(() => {});
@@ -873,17 +928,8 @@ function App({ floating = false }: {
       if(closed||epoch!==turnEpoch.current){settle(streamed);return;}
       if (holdEnabledNow.current && err?.name === 'TypeError') holdAfterStop.current = true;
       if(!closed && epoch===turnEpoch.current && id===latestTextTurn.current)setCurrentOutcome(null);
-      if (requestedSession && err?.status===404 && err?.body?.error==='session_not_found' &&
-          sessionId.current===requestedSession && sessionGeneration.current===requestedGeneration && samePrincipal()) {
-        // A refused send cannot be duplicated. Allow immediate explicit recovery without
-        // clearing the double-click guard for a newer submission.
-        if (submission===lastTypedSubmit.current) lastTypedSubmit.current={text:'',at:0};
-        const draft=source==='typed' && !onAdmitted && !history && !board && !excerpts?.length ? [text] : [];
-        setMissingChat(previous=>({session:requestedSession,samePrincipal,
-          drafts:[...(previous?.session===requestedSession && previous.samePrincipal() ? previous.drafts : []),...draft]}));
-        setMessages(messages=>messages.filter(message=>message._draftTurnId!==id && message._turnId!==id));
-        settle('');return;
-      }
+      if (requestedSession && err?.status===409 && err?.body?.error==='session_replaced') { refusedSession(true); return; }
+      if (requestedSession && err?.status===404 && err?.body?.error==='session_not_found') { refusedSession(false); return; }
       if((receivedFrame || err?.reconnectUncertain) && err?.name!=='AbortError'){incomplete();return;}
       if (history && err?.name !== 'AbortError') {
         setMessages(messages => [...messages.filter(message => message._turnId !== id && message._historyTurnId !== id), { role: 'agent', who: 'system',
@@ -927,7 +973,7 @@ function App({ floating = false }: {
         : '⚠ No reply — the model backend is unreachable or no model is loaded. Load a model (Settings › Model setup), or turn the demo sample on from search (Ctrl K) to preview the interface.' }]);
       settle('');
     });
-  }).finally(() => { if (!demo) notifyDesktopConversation(); }), [t, activeId, agents, recipientReady, runMock, demo, thinking, selectSession, lang, clearRecipient, reconnectChat, updateHeld]);
+  }).finally(() => { if (!demo) notifyDesktopConversation(); }), [t, activeId, agents, recipientReady, runMock, demo, thinking, selectSession, lang, clearRecipient, reconnectChat, updateHeld, warnReplacement, acceptsSnapshot]);
 
   const runVision=useCallback(async(text:string,draft:VisionDraft)=>{
     if(turnBusy.current||thinking||textTurns.current.size>0)return;
@@ -1039,7 +1085,11 @@ function App({ floating = false }: {
     const name = id === null ? undefined : knownNames.current.get(id);
     setRecipientSwitch(id === null ? null : { id, from: activeId, demo, at: Date.now(), ...(name ? { name } : {}) });
   }, [activeId, demo]);
-  const submit=useCallback((text:string,vision?:VisionDraft,excerpts?:ChatAttachment[],directReply=false,options?:HistorySend | { awaitAdmission: true; workshopCard?: WorkshopCardRef; allowWorkshopCloud?: boolean } | BoardSend | CloudHistorySend, releasing=false)=>{
+  const submit=useCallback((text:string,vision?:VisionDraft,excerpts?:ChatAttachment[],directReply=false,options?:HistorySend | { awaitAdmission: true; workshopCard?: WorkshopCardRef; allowWorkshopCloud?: boolean } | BoardSend | CloudHistorySend, releasing?: HeldFollowup)=>{
+    if (!demo && !vision && sessionId.current && !sessionInstance.current) {
+      warnReplacement();
+      return false;
+    }
     if (holdFollowups && !releasing && (turnBusy.current || textTurns.current.size > 0 || thinking ||
         reconnectingTurns.size || holdAfterStop.current || heldNow.current.length)) {
       const ordinary = !vision && !excerpts?.length && !options && !directReply && !text.trim().startsWith('/') && !/@file:/.test(text);
@@ -1047,7 +1097,7 @@ function App({ floating = false }: {
       if (text.trim()) {
         if (!activeId || recipientPrincipalAtChoice.current !== recipientPrincipal()) { setHeldProblem('stale'); return false; }
         const principal = recipientPrincipal();
-        updateHeld(items => [...items, { id: ++heldSerial.current, text, agent: activeId, session: sessionId.current,
+        updateHeld(items => [...items, { id: ++heldSerial.current, text, agent: activeId, session: sessionId.current, instance: sessionInstance.current,
           samePrincipal: () => recipientPrincipal() === principal, originTurn: latestTextTurn.current }]);
         holdAfterStop.current = false;
         setHeldProblem(null);
@@ -1097,10 +1147,10 @@ function App({ floating = false }: {
           undefined, undefined, 'workshopCard' in options ? options.workshopCard : undefined,
           'allowWorkshopCloud' in options && options.allowWorkshopCloud === true).then(finish, finish);
       });
-      void runTurn(text, 'typed', excerpts, directReply, history);
+      void runTurn(text, releasing ?? 'typed', excerpts, directReply, history);
     }
     return true;
-  },[runTurn,runVision,thinking,activeId,agents,demo,recipientReady,clearRecipient,holdFollowups,reconnectingTurns,updateHeld]);
+  },[runTurn,runVision,thinking,activeId,agents,demo,recipientReady,clearRecipient,holdFollowups,reconnectingTurns,updateHeld,warnReplacement]);
   const releaseHeld = useCallback(async (id: number): Promise<boolean> => {
     const item = heldNow.current.find(entry => entry.id === id);
     if (!item || releasingHeld.current) return false;
@@ -1111,13 +1161,13 @@ function App({ floating = false }: {
       const currentItem = heldNow.current.find(entry => entry.id === id);
       const stale = currentItem !== item || demo || !item.session || !item.samePrincipal() ||
         recipient !== recipientGeneration.current || session !== sessionGeneration.current ||
-        item.agent !== activeId || item.session !== sessionId.current || !recipientReady ||
+        item.agent !== activeId || item.session !== sessionId.current || !item.instance || item.instance !== sessionInstance.current || !recipientReady ||
         (recipientSelected.current && recipientPrincipalAtChoice.current !== recipientPrincipal());
       if (stale || turnBusy.current || textTurns.current.size > 0 || !!thinking || reconnectingTurns.size > 0) {
         setHeldProblem(stale ? 'stale' : 'busy');
         return false;
       }
-      const accepted = submit(item.text, undefined, undefined, false, undefined, true);
+      const accepted = submit(item.text, undefined, undefined, false, undefined, item);
       if (accepted !== true) { setHeldProblem('busy'); return false; }
       updateHeld(items => items.filter(entry => entry.id !== id));
       setHeldProblem(null);
@@ -1364,12 +1414,12 @@ function App({ floating = false }: {
     const current=()=>attempt===recoveryAttempt.current && generation===sessionActivityGeneration() &&
       sessionId.current===rejected.session && rejected.samePrincipal() && !textTurns.current.size && !turnBusy.current;
     const confirmed=!rejected.early || await chatIsMissing(rejected.session);
-    const opened=confirmed && await sessionRecovery.current?.recoverMissing(rejected.session,current);
+    const opened=confirmed && await sessionRecovery.current?.recoverMissing(rejected.session,current,rejected.replaced ? sessionInstance.current : undefined);
     if (!opened && current()) setMissingChat({...rejected,failed:true});
   };
   const talkInput = (): TalkInput => ({
     missingChat: !demo && missingChat?.session===activeSessionId && missingChat?.samePrincipal() ? {
-      drafts: missingChat.drafts, failed: !!missingChat.failed, early: !!missingChat.early,
+      drafts: missingChat.drafts, replaced: missingChat.replaced, failed: !!missingChat.failed, early: !!missingChat.early,
       open: missingChat.recovered ? undefined : openCurrentChat,
       canRestore: () => missingChat.samePrincipal() && sessionId.current===missingChat.session,
       dismiss: () => { recoveryAttempt.current++; setMissingChat(null); },

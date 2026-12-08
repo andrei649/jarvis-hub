@@ -18979,6 +18979,8 @@ export interface components {
             reasoning?: ("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra") | null;
             /** Session Id */
             session_id?: string | null;
+            /** Expected Session Instance */
+            expected_session_instance?: string | null;
             /**
              * Tool Events
              * @default false
@@ -19013,6 +19015,8 @@ export interface components {
             reply: string;
             /** Session Id */
             session_id?: string | null;
+            /** Session Instance */
+            session_instance?: string | null;
             /** History Source Used */
             history_source_used?: boolean | null;
             /** Board Sources */

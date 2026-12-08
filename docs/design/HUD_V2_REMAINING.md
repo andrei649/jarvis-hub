@@ -6,6 +6,8 @@ The latter keeps later typed messages in the tab for individual release. A short
 ordered events without submitting the prompt again. Reload, restart and
 native mobile recovery remain open. Mobile stays frozen.
 
+Desktop text sends and held follow-ups now check the [selected chat instance](../chat-reconnect.md#when-a-conversation-is-replaced). Keep the hub and desktop versions together. Native mobile, vision requests and recovery across a restart remain separate work.
+
 December 8 · Desktop Chat watches the selected conversation while the tab is open. If another window deletes it, Nerva can offer **Open current chat** before the next send. Your draft stays in the field. Check the recipient and attachments after switching. The notice never sends, selects or resumes a conversation by itself.
 
 The owner-only presence read waits up to 20 seconds for a deletion, rechecks access after waiting and returns no transcript. A disconnected tab checks again when it reconnects. A refused, unavailable or ambiguous read cannot declare the conversation gone. Before opening another chat from this notice the client checks again. A refused send still has its own recovery path on older hubs.

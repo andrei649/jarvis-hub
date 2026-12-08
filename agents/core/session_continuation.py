@@ -86,6 +86,15 @@ def identity(conn, sid):
     return (birth, row[1]) if birth else None
 
 
+def current_instance(checkpoints, sid):
+    """Read the durable instance without creating a clock or changing selection."""
+    if checkpoints is None or getattr(checkpoints, "_conn", None) is None or not sid:
+        return None
+    with checkpoints._lock:
+        current = identity(checkpoints._conn, sid)
+    return current[1] if current else None
+
+
 def history_identity(conn, sid):
     current = identity(conn, sid)
     binding = conn.execute(

@@ -3,7 +3,8 @@
 In desktop Chat, open **Options** and enable **Reconnect text replies**.
 The choice resets on reload. It applies to ordinary typed text. Voice, images,
 reviewed sources and attachments keep their existing delivery behavior.
-An older hub can still answer but cannot reattach.
+The commands `/reset` and `/undo` use the ordinary stream because they can
+change the conversation while a reply is running.
 
 With this option on, a model or tool can keep working for up to ten seconds
 after the hub detects a disconnect. A silent socket can take longer to detect.
@@ -28,9 +29,26 @@ before enabling this option may still run. Check activity after Stop.
 Copy anything you need before reloading, closing the tab or changing
 accounts. Those actions lose the held list. If the recipient or conversation
 changed, or the first turn never established a session, review and copy the
-text before discarding it. Sending checks the selected conversation ID.
-Replacement under the same ID still needs protection. This option starts
-off in each new tab.
+text before discarding it. This option starts off in each new tab.
+
+### When a conversation is replaced
+
+A conversation can be deleted and recreated with the same ID. Desktop Chat
+also checks the instance returned with the selected history. A held question
+keeps its original instance. It cannot follow a replacement automatically.
+If the hub refuses a plain text send, choose **Open current chat**, check the
+recipient and review the recovered text. Only a deliberate send submits it.
+When an older hub cannot confirm a selected chat, update the hub and reload
+after saving your drafts.
+
+API clients can pass `expected_session_instance` alongside `session_id` on
+`/chat` and `/chat/stream`. Use the `session_instance` from the history or
+reply. An early mismatch returns HTTP 409 with `session_replaced`. A queued
+stream may end with a `session_replaced` event. Clients that omit the field
+retain their previous behavior. This check covers admission. It cannot undo
+work already started. If the replay connection closes after a replacement,
+check activity before retrying. The hub withholds replay when its binding
+changes, so the client may never receive the refusal.
 
 ### What survives
 

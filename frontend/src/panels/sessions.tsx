@@ -411,7 +411,7 @@ export function SessionsPanel() {
         setBusy('');
         reload();
         window.dispatchEvent(new CustomEvent('nerva:session-selected', {
-          detail: { sessionId, turns: Array.isArray(r?.turns) ? r.turns : [] },
+          detail: { sessionId, sessionInstance: r?.session_instance, turns: Array.isArray(r?.turns) ? r.turns : [] },
         }));
       })
       .catch((err) => { if (current()) { setResumed(null); setError(`not resumed · ${refusalReason(err, 'refused')}`); } })

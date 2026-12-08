@@ -36,7 +36,8 @@ const noSelectedSession = () => null;
 export function useDesktopConversation(setMessages: (messages: any[]) => void, busy: boolean, demo: boolean,
                                        selectedSessionId: () => string | null = noSelectedSession,
                                        recovery?: SessionRecovery,
-                                       activityGeneration?: () => string | number) {
+                                       activityGeneration?: () => string | number,
+                                       acceptsSnapshot?: (snapshot: any) => boolean) {
   const sync = useRef({ busy, pending: false, generation: 0 });
   const resume = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
@@ -59,7 +60,7 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
         if (!active || sync.current.busy || request !== sync.current.generation ||
             selected !== selectedSessionId() ||
             (capturedActivity !== undefined && capturedActivity !== activityGeneration?.()) ||
-            !Array.isArray(r?.turns)) return;
+            !Array.isArray(r?.turns) || (acceptsSnapshot && !acceptsSnapshot(r))) return;
         sync.current.pending = false;
         setMessages(r.turns.map((tn: any) => ({ role: tn.role === 'user' ? 'user' : 'agent', who: tn.agent_id || 'jarvis', role_label: '', text: tn.content, ts: fmtTimeShort(new Date(tn.timestamp || Date.now())),
           ...(tn.role === 'user' && !('foreign_origin' in tn) && !('tainted' in tn) ? { boardSources: boardSources(tn.board_sources) } : {}) })));
@@ -85,7 +86,7 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
       active = false; sync.current.generation += 1; resume.current = null;
       channel?.close(); window.removeEventListener('focus', refresh); window.removeEventListener('nerva-desktop-handoff', refresh);
     };
-  }, [setMessages, demo, selectedSessionId, recovery, activityGeneration]);
+  }, [setMessages, demo, selectedSessionId, recovery, activityGeneration, acceptsSnapshot]);
   useEffect(() => { if (!busy) resume.current?.(); }, [busy]);
 }
 /* The desktop controls' words, in the language the rest of their window speaks: the owner's, from

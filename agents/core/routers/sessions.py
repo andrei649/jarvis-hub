@@ -781,7 +781,11 @@ async def resume_session(req: Request):
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     from agents.core.foreign_history import http_owner_guard
+    from agents.core.session_continuation import current_instance
+    instance = current_instance(orch.checkpoints, sid)
     await http_owner_guard(orch.checkpoints, sid, req)
+    if current_instance(orch.checkpoints, sid) != instance:
+        return JSONResponse({"error": "session_replaced"}, status_code=409, headers=_NO_STORE)
     from agents.core.foreign_history import ForeignHistoryRefused
     from agents.core.session_continuation import ContinuationRefused
 
@@ -797,11 +801,14 @@ async def resume_session(req: Request):
         _keep(checkpoints, sid)   # H218: resuming an archived chat brings it back (H262: pin kept, kept_at stamped)
     from agents import web
     history = await orch.memory.get_history(sid, include_board_sources=web._web_principal(req).admin)
+    if instance and current_instance(orch.checkpoints, sid) != instance:
+        return JSONResponse({"error": "session_replaced"}, status_code=409, headers=_NO_STORE)
     from agents.core.memory.recap import render_recap
 
     # H441 — the recap is rendered from the stored turns, never by a model; "turns"
     # stays the last 20 raw turns for the clients that replay them.
     return JSONResponse({"ok": True, "session": sid, "turns": history[-20:],
+                         **({"session_instance": instance} if instance else {}),
                          "recap": render_recap(history)})
 
 

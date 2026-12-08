@@ -63,8 +63,12 @@ class Binding:
         with cp._lock:
             return identity(cp._conn, session) if cp._conn is not None else None
 
-    def pin_transition(self, session):
-        self.sessions[session] = self.instance(session)
+    def pin_transition(self, session, expected_instance):
+        current = self.instance(session)
+        if current is None or current[1] != expected_instance:
+            return False
+        self.sessions[session] = current
+        return True
 
     def __call__(self):
         from .app_state import get_orch

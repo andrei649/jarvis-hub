@@ -172,7 +172,7 @@ export function ChatHistorySearch({ lang, opener, onClose, hasDraft, hasAttachme
       if (current !== generation.current) return;
       if (resumed?.session !== hit.session_id || !Array.isArray(resumed.turns)) throw Error('invalid_resume');
       window.dispatchEvent(new CustomEvent('nerva:session-selected', {
-        detail: { sessionId: hit.session_id, turns: resumed.turns },
+        detail: { sessionId: hit.session_id, sessionInstance: resumed.session_instance, turns: resumed.turns },
       }));
       onClose();
     } catch (error: any) { if (current === generation.current) setError([401, 403].includes(error?.status)

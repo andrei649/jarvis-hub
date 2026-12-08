@@ -841,6 +841,10 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
       {missingChat && <div className="n-composer__staged" data-staged="missing-chat">
         <p role="status">{missingChat.failed
           ? lang==='ro' ? 'Nu am putut deschide altă conversație. Poți alege una din istoric.' : 'Could not open another chat. You can choose one from history.'
+          : missingChat.replaced
+            ? missingChat.open
+              ? lang==='ro' ? 'Conversația a fost înlocuită sau identitatea ei nu poate fi confirmată. Deschide conversația curentă și verifică mesajul.' : 'This chat was replaced or its identity could not be confirmed. Open the current chat and review your message.'
+              : lang==='ro' ? 'Ai deschis conversația curentă. Verifică mesajul și destinatarul înainte de trimitere.' : 'Current chat opened. Check your message and recipient before sending.'
           : missingChat.early
             ? lang==='ro' ? 'Conversația nu mai este disponibilă. Poți deschide conversația curentă și verifica ciorna înainte să trimiți.' : 'This chat is no longer available. Open the current chat and review your draft before sending.'
           : missingChat.open

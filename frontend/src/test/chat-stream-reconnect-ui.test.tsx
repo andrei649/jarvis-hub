@@ -51,6 +51,15 @@ it('offers a tab-only, default-off reconnect choice for ordinary typed chat', as
   const chat = requests.find(r => r.path === '/chat/stream')!;
   expect((chat.init.headers as Record<string, string>)['X-Nerva-Reconnect']).toMatch(/^[a-f0-9]{64}$/);
   expect(sessionStorage.getItem('X-Nerva-Reconnect')).toBeNull();
+  for (const command of ['/reset', '/undo']) {
+    fireEvent.change(document.querySelector('[data-composer]')!, {target:{value:command}});
+    fireEvent.click(composerSend());
+    await waitFor(() => {
+      const request = requests.filter(r => r.path === '/chat/stream').pop()!;
+      expect(JSON.parse(String(request.init.body)).message).toBe(command);
+      expect(new Headers(request.init.headers).has('X-Nerva-Reconnect')).toBe(false);
+    });
+  }
   cleanup();
   render(<App />);
   await screen.findByLabelText('Attach images');
@@ -59,8 +68,8 @@ it('offers a tab-only, default-off reconnect choice for ordinary typed chat', as
   expect(screen.getByRole('button', { name: 'Reconnect text replies' }).getAttribute('aria-pressed')).toBe('false');
   fireEvent.change(document.querySelector('[data-composer]')!, { target: { value: 'Another question' } });
   fireEvent.click(composerSend());
-  await waitFor(() => expect(requests.filter(r => r.path === '/chat/stream')).toHaveLength(2));
-  expect((requests.filter(r => r.path === '/chat/stream')[1].init.headers as Record<string, string>)['X-Nerva-Reconnect']).toBeUndefined();
+  await waitFor(() => expect(requests.filter(r => r.path === '/chat/stream')).toHaveLength(4));
+  expect((requests.filter(r => r.path === '/chat/stream')[3].init.headers as Record<string, string>)['X-Nerva-Reconnect']).toBeUndefined();
 });
 
 it('marks a reply incomplete when the accepted relay cannot recover it', async () => {

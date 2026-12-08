@@ -206,6 +206,48 @@ test('a second window recovers a deleted chat and sends the restored text exactl
   expect(snapshot.turns.filter((turn: {content:string}) => turn.content === prompt)).toHaveLength(1);
 });
 
+test('a stale instance for the same chat ID needs review before a single restored send', async ({page}) => {
+  await routing(page);
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  const session = (await ask(page, '/new')).end.session_id;
+  expect(session).toBeTruthy();
+  // Simulate a tab that saw an older instance. The hub, refusal and both sends are real.
+  const stale = '1'.repeat(32);
+  await page.route('**/sessions/resume', async route => {
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    expect(snapshot.session).toBe(session);
+    expect(snapshot.session_instance).toBeTruthy();
+    await route.fulfill({response, json:{...snapshot, session_instance:stale}});
+  }, {times:1});
+  const resumed = page.waitForResponse(r => new URL(r.url()).pathname === '/sessions/resume');
+  await page.reload();
+  await resumed;
+  await to(page).selectOption('frigga');
+  const before = await routing(page);
+  const prompt = 'Review the replacement before sending this synthetic question';
+  await field(page).fill(prompt);
+  const refused = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/stream');
+  await send(page).click();
+  const response = await refused;
+  expect(response.request().postDataJSON().expected_session_instance).toBe(stale);
+  expect(response.status()).toBe(409);
+  expect(await response.json()).toMatchObject({error:'session_replaced'});
+  await page.getByRole('button', {name:'Open current chat'}).click();
+  await expect(page.getByText(/Current chat opened/)).toBeVisible();
+  await page.getByRole('button', {name:'Restore message 1'}).click();
+  await expect(field(page)).toHaveValue(prompt);
+  expect((await routing(page)).local.count).toBe(before.local.count);
+  await to(page).selectOption('frigga');
+  const reply = await streamAfter(page, () => send(page).click());
+  expect(reply.end.session_id).toBe(session);
+  const snapshot = await (await page.request.get('/memory', {headers:adminHeaders})).json();
+  expect(reply.request).toMatchObject({expected_session_instance:snapshot.session_instance});
+  expect(snapshot.turns.filter((turn: {content:string}) => turn.content === prompt)).toHaveLength(1);
+  expect((await routing(page)).cloud.count).toBe(before.cloud.count);
+});
+
 test('a short stream resumes the same reply without a second prompt', async ({page}) => {
   await routing(page);
   await page.goto('/v2/chat');

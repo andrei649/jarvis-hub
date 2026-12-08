@@ -475,7 +475,7 @@ export async function postReconnectStream(path: '/chat/stream', body: unknown, o
       current();
       onEvent(event);
       cursor = id;
-      if (event?.type === 'end') complete = true;
+      if (event?.type === 'end' || event?.type === 'session_replaced') complete = true;
     };
     try {
       while (!complete) {

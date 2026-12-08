@@ -12,7 +12,8 @@ async function presence(id: string, wait: number, signal: AbortSignal) {
     const data = await response.json();
     if (signal.aborted) return 'unknown';
     if (data?.state === 'missing' && data.instance === null) return 'missing';
-    return data?.state === 'present' ? 'present' : 'unknown';
+    return data?.state === 'present' && typeof data.instance === 'string' && data.instance
+      ? {instance: data.instance} : 'unknown';
   } catch {
     return 'unknown';
   }
@@ -25,7 +26,7 @@ export async function chatIsMissing(id: string): Promise<boolean> {
   finally { clearTimeout(timeout); }
 }
 
-export function watchChat(id: string, missing: () => void): () => void {
+export function watchChat(id: string, missing: () => void, present?: (instance: string) => void): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout>;
   let request: AbortController;
@@ -36,7 +37,8 @@ export function watchChat(id: string, missing: () => void): () => void {
     clearTimeout(timer);
     if (stopped || state === 'unsupported') return;
     if (state === 'missing') { missing(); return; }
-    timer = setTimeout(poll, state === 'present' ? 1000 : 30_000);
+    if (typeof state === 'object') present?.(state.instance);
+    timer = setTimeout(poll, typeof state === 'object' ? 1000 : 30_000);
   };
   void poll();
   return () => { stopped = true; clearTimeout(timer); request.abort(); };

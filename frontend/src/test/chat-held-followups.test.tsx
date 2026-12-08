@@ -53,7 +53,7 @@ it('holds two typed follow-ups through interruption and sends only the one expli
   expect(document.querySelectorAll('details[open]')).toHaveLength(0);
 
   fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
-  act(() => streams[0].event({ type: 'end', text: 'Stopped', agent: 'jarvis', session_id: 'sess_real' }));
+  act(() => streams[0].event({ type: 'end', text: 'Stopped', agent: 'jarvis', session_id: 'sess_real', session_instance: 'first' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop this reply' })).toBeNull());
   expect(streams).toHaveLength(1);
 
@@ -64,8 +64,34 @@ it('holds two typed follow-ups through interruption and sends only the one expli
   fireEvent.click(release);
   await waitFor(() => expect(streams).toHaveLength(2));
   expect(streams.map(stream => stream.body.message)).toEqual(['First request', 'Follow-up one']);
+  expect(streams[1].body).toMatchObject({session_id: 'sess_real', expected_session_instance: 'first'});
   expect(screen.getByText('1 held follow-up')).toBeTruthy();
   expect(screen.getByText('Follow-up two')).toBeTruthy();
+  act(() => streams[1].event({type: 'session_replaced'}));
+  expect(await screen.findByText('2 held follow-ups')).toBeTruthy();
+  expect(screen.getByText(/This chat was replaced/)).toBeTruthy();
+  expect(streams).toHaveLength(2);
+});
+
+it('keeps held text bound to the original instance after explicit selection of its replacement', async () => {
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: /Options/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Hold follow-ups' }));
+  const select = (sessionInstance: string) => act(() => {
+    window.dispatchEvent(new CustomEvent('nerva:session-selected', {
+      detail: {sessionId: 'same', sessionInstance, turns: []},
+    }));
+  });
+  select('before');
+  await send('Start');
+  await send('Keep this');
+  act(() => streams[0].event({type: 'end', text: 'Done', session_id: 'same', session_instance: 'before'}));
+  select('after');
+  fireEvent.click(screen.getByText('Review follow-up 1'));
+  fireEvent.click(screen.getByRole('button', {name: 'Send this follow-up'}));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('changed'));
+  expect(streams).toHaveLength(1);
+  expect(screen.getByText('Keep this')).toBeTruthy();
 });
 
 it('keeps command drafts unsent while a held follow-up exists', async () => {
@@ -115,7 +141,7 @@ it('holds the first follow-up typed after Stop on the default Jarvis chat', asyn
   await send('First request');
   await waitFor(() => expect(streams).toHaveLength(1));
   fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
-  act(() => streams[0].event({ type: 'end', text: 'Stopped', agent: 'jarvis', session_id: 'sess_real' }));
+  act(() => streams[0].event({ type: 'end', text: 'Stopped', agent: 'jarvis', session_id: 'sess_real', session_instance: 'first' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop this reply' })).toBeNull());
   await send('After Stop');
   expect(streams).toHaveLength(1);

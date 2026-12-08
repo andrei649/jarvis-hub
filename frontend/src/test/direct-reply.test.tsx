@@ -40,7 +40,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: { body?: string }) => {
     const body = init?.body ? JSON.parse(init.body) : undefined;
     requests.push({ path: String(path), body });
-    if (String(path).endsWith('/chat/stream')) return new Response(event({ type: 'end', agent: body.agent, text: 'Done', session_id: 'session-a' }),
+    if (String(path).endsWith('/chat/stream')) return new Response(event({ type: 'end', agent: body.agent, text: 'Done', session_id: 'session-a', session_instance: 'first-instance' }),
       { headers: { 'Content-Type': 'text/event-stream' } });
     if (String(path).includes('/api/os/brain/retrieve')) return Response.json({ ok: true,
       attachments: [{ name: 'Note.md', text: 'Reviewed excerpt' }] });
@@ -228,7 +228,7 @@ it('sends a reviewed history reference as a top-level owner request with a plain
       const used = sentRequests.length > 0;
       sentRequests.push({ body: JSON.parse(String(init?.body)), headers: init?.headers as Record<string, string> });
       return new Response(event({ type: 'end', agent: 'jarvis', text: used ? 'Done' : 'Busy',
-        session_id: 'session-a', history_source_used: used }),
+        session_id: 'session-a', session_instance: 'first-instance', history_source_used: used }),
         { headers: { 'Content-Type': 'text/event-stream' } });
     }
     return Response.json({});

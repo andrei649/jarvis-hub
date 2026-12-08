@@ -14,8 +14,10 @@ it('reconnects after an outage and only announces a definite retirement', async 
     .mockResolvedValueOnce(Response.json({state:'missing', instance:null}));
   vi.stubGlobal('fetch', fetch);
   const missing = vi.fn();
-  const stop = watchChat('selected', missing);
+  const present = vi.fn();
+  const stop = watchChat('selected', missing, present);
   await vi.advanceTimersByTimeAsync(30_000);
+  expect(present).toHaveBeenCalledWith('one');
   expect(missing).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1000);
   expect(missing).toHaveBeenCalledTimes(1);
