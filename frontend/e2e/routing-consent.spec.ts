@@ -518,7 +518,8 @@ test('an approved file change appears on the original question after reopening',
   expect((await page.request.post('/autonomy/tasks/' + id + '/decision', {
     headers: adminHeaders, data: {action:'accept'},
   })).ok()).toBe(true);
-  await expect.poll(trial, {timeout:30000}).toMatchObject({trial_written:true});
+  // Approval can arrive just after the worker starts its normal 60-second wait.
+  await expect.poll(trial, {timeout:120000}).toMatchObject({trial_written:true});
   await expect.poll(outcomes).toEqual([{tool:'file_write', outcome:'applied', task_id:id}]);
   await page.reload();
   await expect(page.locator('[data-tool-outcomes]')).toContainText('verified the file change');

@@ -26,7 +26,10 @@ For step 02, try [encrypted recovery](chat-reconnect.md#recover-unsent-text)
 with two held questions. Send one, leave a draft and wait for the saved
 indicator. Reopen, type something new and unlock. Check that the remaining
 question and old draft are readable, the new text stays put and nothing
-is sent. Check activity separately for effects of interrupted tools.
+is sent. For H300, [check the recorded tool outcome](chat-reconnect.md#check-what-an-interrupted-tool-did)
+after a stop. Reopen again after a file approval. A lost receipt should
+leave an explicit unknown when a saved attempt exists. Verify the destination
+separately before repeating an action.
 
 | Order | Work | First proof | Audit IDs |
 | --- | --- | --- | --- |

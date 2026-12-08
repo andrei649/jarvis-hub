@@ -47,6 +47,53 @@ object on the corresponding user row. Render its `text` as plain text, indicate
 `truncated` when true and keep the fragment out of answer actions. The live stream ends on reload.
 Use the separate browser option below for unsent text.
 
+### Check what an interrupted tool did
+
+On an updated desktop and hub, **Save interrupted text to this hub** also
+records short tool labels and outcomes on eligible typed requests. Reopen
+the conversation as the owner. Look under the original question for
+**Saved tool outcomes**, even if no reply text appeared. Check again after
+an approval or a delayed action. Opening history never retries an action.
+
+| What you see | What to do |
+| --- | --- |
+| Outcome unknown | Check the actual file, destination and activity before repeating anything. A worker can finish after Stop. |
+| Read-only | The registered built-in only reads. Completion is still unconfirmed. |
+| Awaiting approval | Review the matching task. Avoid submitting a second request. |
+| Verified file change | Nerva verified this attempt when it ran. Inspect the current file before relying on its contents. |
+| Refused file change | This particular attempt was refused. Check other attempts separately. |
+
+No row is also inconclusive. The hub needs a durable native question and
+working checkpoint storage. Recovery covers calls through ToolRPC, including
+the period before an approval decision. Other action paths can have separate
+records. A normal handler return or a cancelled wait cannot establish whether
+a change took effect. Only the reviewed built-in read handlers for files,
+echo and time receive the read-only label. Custom names appear as a generic
+tool. A tool cannot confirm its own write by putting a receipt in its output.
+
+For file writes, patches and deletes, reopening checks the signed origin and
+a single matching signed mutation record in the local approval queue.
+The web owner, conversation instance, original approval turn, task and
+operation must agree. A missing, changed, expired or ambiguous association
+can leave an unknown outcome. A crash between queuing and saving the task
+link can do the same. Ordinary requests retain their existing permissions.
+A user-tier request can leave an owner-visible warning without an owner
+approval link. No new approval is granted by enabling recovery.
+
+Updated clients send both `X-Nerva-Save-Partial: 1` and
+`X-Nerva-Save-Tool-Outcomes: 1`. The text header alone keeps its original
+meaning. Owner history can include `tool_outcomes` on a user row, with a
+short `tool`, an `outcome` and an optional `task_id`. Keep this display
+data outside subsequent prompts, summaries and replay. The recovery table
+stores identifiers and classifications without tool arguments, file paths
+or results. Normal activity and approval retention still apply separately.
+
+The hub keeps at most eight recent questions with tool attempts per chat.
+After 32 attempts on one question the display ends with a generic unknown
+warning. Desktop history opens the latest 20 turns. Clearing history or
+deleting the conversation removes its live recovery records. A backup can
+still contain earlier copies.
+
 ### Keep follow-ups unsent
 
 In **Options**, enable **Hold follow-ups** before typing a second question.
@@ -153,6 +200,14 @@ the retained window. On completion or abandonment, send the same credentials
 and private headers to `POST /chat/stream/discard` to release the buffer
 and cancel remaining work.
 
+The [interrupted reply tests](../tests/test_interrupted_reply.py) reopen both
+local databases after a stopped chat and a later approved file write. The
+[storage tests](../tests/test_interrupted_reply_store.py) also exit the process
+inside a handler after it writes a disposable marker. The outcome stays
+unknown without a trusted receipt. The desktop trial checks an approval
+before and after the worker changes a temporary file and stops a separate
+turn after the model receives the clock result.
+
 The [server regressions](../tests/test_chat_reconnect.py) exercise disconnect,
 ordering, Stop, expiry, erasure, identity changes and a lost final frame after
 a recorded effect. The [desktop trial](../frontend/e2e/routing-consent.spec.ts)
@@ -162,6 +217,6 @@ two questions, cuts the reply during Stop, checks the interruption receipt
 and releases only the second question. Its model and history each see that
 question once. The same trial reloads, unlocks the remaining question and
 draft, then deletes the copy with new typing intact. Attachment recovery,
-other clients, already submitted queues,
-uncertain tool effects and native mobile remain open. The follow-up controls
+other clients, already submitted queues, actions outside ToolRPC and native
+mobile remain open. The follow-up controls
 can be reverted separately from reconnect. Neither needs a storage migration.

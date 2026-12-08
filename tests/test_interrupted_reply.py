@@ -342,6 +342,14 @@ async def test_reopen_reconciles_real_approved_edit_after_stop(hub):
         queue.transition(state.task, TaskStatus.RUNNING)
         assert (await server.execute(queue.get(state.task), execution_context=gate))["status"] == "ok"
         assert target.read_bytes() == b"after"
+        queue.transition(state.task, TaskStatus.DONE)
+        queue.close()
+        orch.checkpoints.close()
+        queue = orch.autonomy_queue = TaskQueue(str(tmp / "tasks.db"), mediation_signer=signer).initialize()
+        orch.checkpoints = CheckpointManager(str(tmp / "checkpoints.db"))
+        orch.checkpoints.initialize()
+        orch.memory = MemoryManager(graph_backend="memory")
+        orch.memory.set_checkpoint_manager(orch.checkpoints)
         expected[-1]["outcome"] = "applied"
         reopened = await client.post("/sessions/resume", json={"session_id": SESSION})
         assert reopened.json()["turns"][0]["tool_outcomes"] == expected

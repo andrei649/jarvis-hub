@@ -9,6 +9,11 @@ and reopen recent interrupted text after a reload or hub restart. Desktop users 
 the composer and held text. Unlocking is read-only. Live generation,
 attachments and automatic queue restoration remain open. Mobile stays frozen.
 
+The optional desktop hub copy includes [tool outcomes](../chat-reconnect.md#check-what-an-interrupted-tool-did)
+under recent questions. Reopen as the owner for a fresh check of signed file
+receipts. Keep unknown effects visible. Other action paths and native mobile
+still need separate evidence.
+
 Desktop text sends and held follow-ups now check the [selected chat instance](../chat-reconnect.md#when-a-conversation-is-replaced). Keep the hub and desktop versions together. Native mobile, vision requests and recovery across a restart remain separate work.
 
 December 8 · Desktop Chat watches the selected conversation while the tab is open. If another window deletes it, Nerva can offer **Open current chat** before the next send. Your draft stays in the field. Check the recipient and attachments after switching. The notice never sends, selects or resumes a conversation by itself.

@@ -20,6 +20,14 @@ Start with **SW-01** in the [active backlog](../BACKLOG.md#daily-use-after-herme
 
 **Try SW-03 in desktop Chat.** Send two low-risk text requests, type a third draft and use [Stop this reply](design/HUD_V2_REMAINING.md) on just one response. Check the other reply and the draft. If a conversation disappears during a send, open the current chat and restore the refused plain text into an empty composer. Verify the recipient before sending. For short interruptions, try [Reconnect text replies](chat-reconnect.md) under Options. Enable **Hold follow-ups**, stop a reply with two questions waiting and send just one. Check activity after an incomplete reply. Recovery after a restart remains a separate trial.
 
+**Check interrupted work in SW-03.** On an updated desktop, try
+[encrypted browser copies](chat-reconnect.md#recover-unsent-text) for unsent
+questions and the separate hub option for visible reply fragments and
+[tool outcomes](chat-reconnect.md#check-what-an-interrupted-tool-did).
+Stop a disposable action and reopen. Check its actual effect against the
+display before deciding whether to repeat it. Keep attachment recovery,
+unmatched actions and the full Workshop export trial open.
+
 **Suggested comparison tasks.** Resume a long chat after an outage, turn a file into a corrected Workshop export, retrieve and correct a remembered fact while keeping a vault note private, run a trusted procedure against a test tool, and recover a scheduled result after one destination fails. Substitute a real priority such as Telegram or coding when needed. Use synthetic equivalents until real access is explicitly authorized. Keep separate results for simulated and live runs. Record task, build, model, input class, result, minutes, retries, interventions and incident. Avoid copying personal prompts into this repository.
 
 **Switch rule.** Move a workflow only after it succeeds on all three days, requires no more manual recovery than the baseline, has acceptable time and cost for the user, and has a tested return path. Record any time or cost tradeoff explicitly. Any lost edit, incorrect profile, unauthorized disclosure, duplicate side effect or unexplained delivery blocks that workflow. Leave untested dependencies with Hermes. A skipped mandatory scenario keeps the switch open. Declare full replacement only after every daily dependency passes on the intended installation.
