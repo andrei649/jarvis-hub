@@ -131,6 +131,8 @@ def _profile_arg(value: str) -> str:
     """A profile name ``agents.core.paths`` accepts, else a usage error (exit 2)."""
     from agents.core.paths import PROFILE_ENV, profile_error
 
+    if value != value.strip():
+        raise argparse.ArgumentTypeError("profile name must not have surrounding spaces")
     refused = profile_error({PROFILE_ENV: value})
     if refused:
         raise argparse.ArgumentTypeError(refused)
@@ -176,7 +178,7 @@ def _apply_profile_early(raw: list[str]) -> None:
     from agents.core.paths import PROFILE_ENV, profile_error
 
     name = _leading_profile(raw)
-    if name is not None and not profile_error({PROFILE_ENV: name}):
+    if name is not None and name == name.strip() and not profile_error({PROFILE_ENV: name}):
         os.environ.update({PROFILE_ENV: name})
 
 
@@ -195,6 +197,14 @@ def build_parser() -> argparse.ArgumentParser:
                         help="use this profile's data root, as JARVIS_PROFILE=NAME would "
                              "('default' is the main one); online verbs still reach NERVA_HUB_URL")
     verbs = parser.add_subparsers(dest="verb", required=True, metavar="verb")
+
+    profile_cmd = verbs.add_parser("profile", help="create and inspect isolated local profiles")
+    profile_verbs = profile_cmd.add_subparsers(dest="action", required=True, metavar="action")
+    profile_verbs.add_parser("list", help="list local named profiles").add_argument("--json", action="store_true")
+    profile_verbs.add_parser("status", help="show the profile selected for this command").add_argument("--json", action="store_true")
+    profile_create = profile_verbs.add_parser("create", help="create an empty named profile")
+    profile_create.add_argument("name", type=_profile_arg)
+    profile_create.add_argument("--json", action="store_true")
 
     from .nous_auth import configure_parser as configure_nous_auth
     configure_nous_auth(verbs)
@@ -8069,6 +8079,37 @@ def cmd_security(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_UNAVAILABLE
 
 
+def cmd_profile(ns: argparse.Namespace, ctx: Context) -> int:
+    from . import profiles
+
+    try:
+        if ns.action == "create":
+            result = profiles.create(ctx.environ, ns.name)
+        elif ns.action == "list":
+            result = profiles.list_profiles(ctx.environ)
+        else:
+            result = profiles.status(ctx.environ)
+    except profiles.ProfileError as exc:
+        ctx.err.write(f"{exc}\n")
+        return EXIT_USAGE
+    except (OSError, RuntimeError) as exc:
+        ctx.err.write(f"profile {ns.action} failed: {exc}\n")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump(result)
+    elif ns.action == "list":
+        for row in result["profiles"]:
+            ctx.say(f"{'*' if row['active'] else ' '} {row['name']}  {row['data_root']}")
+    elif ns.action == "status":
+        ctx.say(f"active profile: {result['active']}")
+        ctx.say(f"data root: {result['data_root']}")
+        if not result["exists"]:
+            ctx.say("not created yet")
+    else:
+        ctx.say(f"created profile {result['name']}: {result['data_root']}")
+    return EXIT_OK
+
+
 def cmd_auth(ns: argparse.Namespace, ctx: Context) -> int:
     from .nous_auth import run
     return run(ns, ctx)
@@ -8218,6 +8259,7 @@ def cmd_import(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
+    "profile": cmd_profile,
     "secrets": cmd_secrets,
     "kanban": cmd_kanban,
     "project": cmd_project,

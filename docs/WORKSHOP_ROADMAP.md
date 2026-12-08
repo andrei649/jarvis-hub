@@ -16,6 +16,8 @@ Start with **SW-01** in the [active backlog](../BACKLOG.md#daily-use-after-herme
 | SW-05 after SW-03 and SW-04 | Trust a scheduled task and its deliveries | One execution, visible per-target outcomes, no automatic retry after an ambiguous effect. Keep real schedules untouched. |
 | SW-06 | Decide by daily results | Repeat the five chosen tasks over three days. Rehearse rollback and record any work that still needs Hermes. |
 
+**Try SW-01 locally.** [Create two named profiles](profile-lifecycle.md), list them and check the selected data root with `nerva -p NAME profile status`. Explicit selection applies to one invocation. Verify the running hub separately before using online commands.
+
 **Try SW-02 locally.** [Preview a Hermes profile](hermes-preview.md) to see counts, skipped inputs and skill name conflicts. With a disposable database copy and an offline destination, review a visible text conversation, transfer it twice and undo the untouched import. Check the reported omissions. Hidden sessions, model-only rows and marked display events stay out. Migration of other categories and a full restore trial remain open.
 
 **Try SW-03 in desktop Chat.** Send two low-risk text requests, type a third draft and use [Stop this reply](design/HUD_V2_REMAINING.md) on just one response. Check the other reply and the draft. If a conversation disappears during a send, open the current chat and restore the refused plain text into an empty composer. Verify the recipient before sending. Check activity after an incomplete reply. Recovery across a disconnect or restart remains a separate trial.
