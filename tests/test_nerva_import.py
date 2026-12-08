@@ -44,7 +44,8 @@ def _load_script():
 ni = _load_script()
 
 
-def test_hermes_migration_preview_is_repeatable_and_private(tmp_path, capsys):
+@pytest.mark.parametrize("journal_mode", ["delete", "wal"])
+def test_hermes_migration_preview_is_repeatable_and_private(tmp_path, capsys, journal_mode):
     source, destination = tmp_path / "hermes", tmp_path / "nerva"
     (source / "memories").mkdir(parents=True)
     (source / "skills" / "existing").mkdir(parents=True)
@@ -61,9 +62,14 @@ def test_hermes_migration_preview_is_repeatable_and_private(tmp_path, capsys):
         encoding="utf-8",
     )
     (source / "cron" / "jobs.json").write_text(json.dumps({"jobs": [{"prompt": secret}]}), encoding="utf-8")
-    with sqlite3.connect(source / "state.db") as db:
+    with contextlib.closing(sqlite3.connect(tmp_path / "live.db")) as db:
+        if journal_mode == "wal":
+            assert db.execute("PRAGMA journal_mode=wal").fetchone()[0] == "wal"
         db.execute("CREATE TABLE sessions (id TEXT)")
         db.execute("INSERT INTO sessions VALUES (?)", (secret,))
+        db.commit()
+        with contextlib.closing(sqlite3.connect(source / "state.db")) as backup:
+            db.backup(backup)
     before = {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     before_dirs = {str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_dir()}
     arguments = ["--preview-hermes", "--from", "hermes", "--source-root", str(source),
@@ -82,6 +88,10 @@ def test_hermes_migration_preview_is_repeatable_and_private(tmp_path, capsys):
     assert report["categories"]["skills"]["conflicts"] == 1
     assert before == {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     assert before_dirs == {str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_dir()}
+    (source / "state.db-wal").write_bytes(b"synthetic")
+    refused = ni.preview_hermes(source, destination)
+    assert refused["session_count"] is None
+    assert refused["categories"]["conversations"]["reasons"] == {"journal_present": 1}
 
 
 def test_preview_is_available_from_the_offline_nerva_cli(tmp_path, capsys):

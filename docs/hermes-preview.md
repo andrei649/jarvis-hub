@@ -18,7 +18,7 @@ Add `--json` for machine-readable counts. Keep private paths and reports local. 
 | --- | --- |
 | Persona and memory | Presence and size of SOUL.md, memories/USER.md and memories/MEMORY.md. No facts are written. |
 | Skills | Directories containing SKILL.md, duplicate source names and matching destination skill directories. Review code and permissions separately. |
-| Conversations | Session count from a readable state.db copy in memory. An unavailable database counts as one input and gives a null session count. |
+| Conversations | Session count from a readable state.db copy in memory, including complete SQLite backups that retain WAL mode. A refused database counts as one input and gives a null session count. |
 | MCP | Definition counts under mcp_servers in config.yaml. Reconnect and approve tools independently. |
 | Schedules | Entries in cron/jobs.json. Leave them inactive until a single scheduler owns each real task. |
 

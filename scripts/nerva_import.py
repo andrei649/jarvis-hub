@@ -1177,7 +1177,7 @@ def _preview_root(path: Path) -> Path:
     return root
 
 
-def _preview_bytes(root: Path, relative: str, limit: int) -> bytes:
+def _preview_bytes(root: Path, relative: str, limit: int) -> bytearray:
     """Use the file browser's root-relative no-follow opener, then bound one read."""
     from agents.core.file_browser import FileBrowserError, Root, _open_file
 
@@ -1198,7 +1198,7 @@ def _preview_bytes(root: Path, relative: str, limit: int) -> bytes:
         if (len(data) != opened.st_size or len(data) > limit or
                 after.st_size != opened.st_size or abs(after.st_mtime - opened.st_mtime) > 0.000001):
             raise ValueError("changed_or_oversized")
-        return bytes(data)
+        return data
     finally:
         os.close(fd)
 
@@ -1274,6 +1274,10 @@ def preview_hermes(source: Path, destination: Path) -> dict:
     elif db_kind == "file":
         try:
             raw = _preview_bytes(source, "state.db", 128 * 1024 * 1024)
+            # A complete backup can retain WAL mode without a journal. Only change
+            # the in-memory header as documented at sqlite.org/c3ref/deserialize.html.
+            if raw.startswith(b"SQLite format 3\0") and raw[18:20] == b"\x02\x02":
+                raw[18:20] = b"\x01\x01"
             with contextlib.closing(sqlite3.connect(":memory:")) as db:
                 db.deserialize(raw)
                 db.execute("PRAGMA query_only=ON")

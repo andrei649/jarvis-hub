@@ -2247,7 +2247,7 @@
 - workspace_ui.py (232L) by:1 sym:bootstrap_script:87,bootstrap_hash:97 tst:test_workspace_integration — The Nerva Workspace web app shell: ``/workspa
 - workspace_workshop_publications.py (105L) by:1 sym:recipients:38,list_publications:48 tst:test_workspace_workshop_publications — Workspace-authenticated named publication of
 - wyoming.py (58L) by:1 sym:wyoming_status:30 — Wyoming protocol endpoints (H12.4) — extracte
-### Domain: scripts (55 modules, 21,669 LOC)
+### Domain: scripts (55 modules, 21,673 LOC)
 - scripts/ai_graph.py (1270L) by:1 sym:build_graph:281,cmd_build:816 — AI-first codebase graph builder and sub-50ms
 - scripts/backlog.py (642L) sym:TableWorkItem:95,TableDiagnostic:109 caps:DEFAULT_LIMIT=100,MAX_TABLE_LIMIT=500 tst:test_context_query_tools — Query ``BACKLOG.md`` without loading it into
 - scripts/bench_nerva_differentiators.py (1446L) sym:suite_spec_digest:107,bench_1_resilient_hybrid_committee:278 tst:test_bench_nerva_differentiators — Offline subsystem invariant fixtures with ill
@@ -2283,7 +2283,7 @@
 - scripts/mcp_blender_bridge.py (356L) sym:handle_rpc:289,main:334 caps:MAX_BLEND_BYTES=67108864,MAX_FILES=32 tst:test_local_pro_mcp_bridges — Zero-dependency read-only stdio MCP bridge fo
 - scripts/mcp_godot_bridge.py (398L) sym:parse_project_godot:118,parse_tscn:195 caps:MAX_PROJECT_BYTES=2097152,MAX_SCENE_BYTES=4194304 tst:test_local_pro_mcp_bridges — Zero-dependency read-only stdio MCP bridge fo
 - scripts/nerva.py (21L) — ``nerva`` — one command for the whole product
-- scripts/nerva_import.py (1579L) by:1 sym:skill_import_payload:208,MemoryFact:235 caps:_MAX_OBJECT_CHARS=500,_MAX_PERSONA_CHARS=65536 tst:test_lot4_hermes_equivalents — nerva_import.py — one-command migration from
+- scripts/nerva_import.py (1583L) by:1 sym:skill_import_payload:208,MemoryFact:235 caps:_MAX_OBJECT_CHARS=500,_MAX_PERSONA_CHARS=65536 tst:test_lot4_hermes_equivalents — nerva_import.py — one-command migration from
 - scripts/nerva_mcp_stdio.py (199L) sym:build_parser:67,rpc_url:95 tst:test_rb2_review_fixes — nerva_mcp_stdio.py — stdio bridge from a desk
 - scripts/nerva_trusted_verifier.py (364L) sym:StreamAssessment:36,AuthorityPosture:51 — Candidate-side Step-2 reporting for the Nerva
 - scripts/operator_bench.py (143L) sym:print_pack:57,check:107 — ``python scripts/operator_bench.py`` — run th
