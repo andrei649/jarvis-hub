@@ -12,17 +12,17 @@ apscheduler>=3.11.3
 httpx>=0.29.0
 websockets>=17.4,<18
 pillow>=13.0.0,<14
-cryptography>=50.0.2
+cryptography>=51.0.1
 defusedxml>=0.7.1  # hardened parsing of untrusted RSS/Atom feeds (news + digest)
 python-dotenv>=1.2.4
-ollama>=0.6.3
+ollama>=0.6.5
 # fastapi 0.137 wraps include_router results in an opaque _IncludedRouter instead of
 # flattening them into app.routes. The app is unaffected (routes serve + appear in
 # OpenAPI); the route-parity / auth-matrix guards now flatten the wrappers via
 # tests/_route_introspect.iter_effective_routes. starlette is pinned below the 2.x
 # major (untested with this fastapi). Background:
 # docs/research/2026-06-19-fastapi-0.137-include-router-regression.md
-fastapi>=0.165.0,<0.166
+fastapi>=0.165.2,<0.166
 starlette>=1.10.0,<2.0
 uvicorn>=0.55.0
 psutil>=7.2.2

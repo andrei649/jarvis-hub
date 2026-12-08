@@ -11,7 +11,7 @@ pillow>=13.0.0,<14
 python-dotenv>=1.2.4
 
 # LLM
-ollama>=0.6.3
+ollama>=0.6.5
 
 # Web
 # Pin <0.137: 0.137.0 regressed app.include_router (mounted routers add 0 routes
@@ -19,12 +19,12 @@ ollama>=0.6.3
 # fastapi 0.137 route-introspection change handled by tests/_route_introspect.py;
 # starlette pinned below the untested 2.x major. See
 # docs/research/2026-06-19-fastapi-0.137-include-router-regression.md
-fastapi>=0.165.0,<0.166
+fastapi>=0.165.2,<0.166
 starlette>=1.10.0,<2.0
 uvicorn>=0.55.0
 
 # Security
-cryptography>=50.0.2
+cryptography>=51.0.1
 # defusedxml: hardened parsing of untrusted RSS/Atom feeds (news + digest plugins);
 # stdlib xml.etree is unsafe on hostile XML (entity-expansion DoS).
 defusedxml>=0.7.1
