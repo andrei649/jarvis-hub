@@ -30,6 +30,122 @@ async function mount() {
   await screen.findByLabelText('Attach images');
 }
 
+it('offers explicit recovery after a refused send, keeps newer typing and never replays the message', async () => {
+  sessionStorage.setItem('nerva.chat.session_id', 'old');
+  let refuse!: (r: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: { body?: string }) => {
+    requests.push({ path, body: init?.body ? JSON.parse(init.body) : undefined });
+    if (path === '/sessions/resume') return json(200, { session: 'old', turns: [{role:'assistant', content:'Earlier answer'}] });
+    if (path === '/chat/stream') return new Promise<Response>(resolve => { refuse = resolve; });
+    if (path === '/memory') return json(200, {session:'current', turns:[{role:'assistant', content:'Current answer'}]});
+    return json(200, {});
+  }));
+  await mount();
+  await screen.findByText('Earlier answer');
+  const field = document.querySelector<HTMLTextAreaElement>('[data-composer]')!;
+  fireEvent.change(field, {target:{value:'My original question'}});
+  fireEvent.click(composerSend());
+  await waitFor(() => expect(refuse).toBeTruthy());
+  fireEvent.change(field, {target:{value:'Newer draft'}});
+  await act(async () => refuse(json(404, {error:'session_not_found'})));
+  const open = await screen.findByRole('button', {name:'Open current chat'});
+  expect(requests.filter(r => r.path === '/memory')).toHaveLength(0);
+  expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('old');
+  fireEvent.click(open);
+  await screen.findByText('Current answer');
+  expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('current');
+  expect(field.value).toBe('Newer draft');
+  const restore = screen.getByRole('button', {name:'Restore message 1'}) as HTMLButtonElement;
+  expect(restore.disabled).toBe(true);
+  fireEvent.change(field, {target:{value:''}});
+  fireEvent.click(restore);
+  expect(field.value).toBe('My original question');
+  expect(requests.filter(r => r.path === '/chat/stream')).toHaveLength(1);
+});
+
+it('discards a delayed recovery read after another window selects a conversation', async () => {
+  sessionStorage.setItem('nerva.chat.session_id', 'old');
+  let finish!: (r: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path === '/sessions/resume') return json(200, {session:'old', turns:[{role:'assistant',content:'Old answer'}]});
+    if (path === '/chat/stream') return json(404, {error:'session_not_found'});
+    if (path === '/memory') return new Promise<Response>(resolve => {finish=resolve;});
+    return json(200, {});
+  }));
+  await mount();
+  await screen.findByText('Old answer');
+  fireEvent.change(document.querySelector('[data-composer]')!, {target:{value:'Question'}});
+  fireEvent.click(composerSend());
+  fireEvent.click(await screen.findByRole('button', {name:'Open current chat'}));
+  await waitFor(() => expect(finish).toBeTruthy());
+  act(() => {window.dispatchEvent(new CustomEvent('nerva:session-selected', {detail:{sessionId:'chosen',turns:[]}}));});
+  await act(async () => finish(json(200, {session:'late', turns:[{role:'assistant',content:'Stale answer'}]})));
+  expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('chosen');
+  expect(screen.queryByText('Stale answer')).toBeNull();
+  expect(screen.queryByRole('button', {name:'Restore message 1'})).toBeNull();
+});
+
+it('retains the refused draft after a stale read and ignores a retry dismissed in flight', async () => {
+  sessionStorage.setItem('nerva.chat.session_id', 'old');
+  let finish!: (r: Response) => void;
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path === '/sessions/resume') return json(200, {session:'old', turns:[{role:'assistant',content:'Old answer'}]});
+    if (path === '/chat/stream') return json(404, {error:'session_not_found'});
+    if (path === '/memory') return ++reads === 1 ? json(409, {}) : new Promise<Response>(resolve => {finish=resolve;});
+    return json(200, {});
+  }));
+  await mount();
+  await screen.findByText('Old answer');
+  fireEvent.change(document.querySelector('[data-composer]')!, {target:{value:'Question'}});
+  fireEvent.click(composerSend());
+  const open = await screen.findByRole('button', {name:'Open current chat'});
+  fireEvent.click(open);
+  await screen.findByText(/Could not open another chat/);
+  expect(screen.getByRole('button', {name:'Restore message 1'})).toBeTruthy();
+  fireEvent.click(open);
+  await waitFor(() => expect(finish).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', {name:'Discard recovery copies'}));
+  await act(async () => finish(json(200, {session:'late', turns:[]})));
+  expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('old');
+  expect(screen.queryByRole('button', {name:'Restore message 1'})).toBeNull();
+});
+
+it.each([[403, 'session_not_found'], [404, 'proxy error']] as const)(
+  'never offers a conversation switch for an unrelated %s refusal', async (status, error) => {
+    sessionStorage.setItem('nerva.chat.session_id', 'old');
+    vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+      requests.push({path});
+      if (path === '/sessions/resume') return json(200, {session:'old', turns:[{role:'assistant',content:'Old answer'}]});
+      if (path === '/chat/stream') return json(status, {error});
+      return json(200, {});
+    }));
+    await mount();
+    await screen.findByText('Old answer');
+    fireEvent.change(document.querySelector('[data-composer]')!, {target:{value:'Question'}});
+    fireEvent.click(composerSend());
+    await screen.findByText(/No reply/);
+    expect(screen.queryByRole('button', {name:'Open current chat'})).toBeNull();
+    expect(requests.some(r => r.path === '/memory')).toBe(false);
+    expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('old');
+  },
+);
+
+it('labels a truncated stream and leaves its partial output visible without retry', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    requests.push({path});
+    if (path === '/chat/stream') return new Response(event({type:'token',text:'Unfinished response'}));
+    return json(200, {});
+  }));
+  await mount();
+  fireEvent.change(document.querySelector('[data-composer]')!, {target:{value:'Question'}});
+  fireEvent.click(composerSend());
+  await screen.findByText(/Connection ended before completion/);
+  expect(screen.getByText('Unfinished response')).toBeTruthy();
+  expect(screen.queryByRole('button', {name:'Open current chat'})).toBeNull();
+  expect(requests.filter(r => r.path === '/chat/stream')).toHaveLength(1);
+});
+
 it('restores measured model calls on a saved reply without deriving a badge from missing evidence', async () => {
   vi.stubGlobal('fetch', vi.fn(async (path: string) => path === '/memory'
     ? json(200, {session:'current',turns:[
@@ -71,6 +187,7 @@ it('rehydrates exact missing-session 404 to current memory and sends the next tu
 
   await mount();
   expect(await screen.findByText('Recovered current transcript')).toBeTruthy();
+  expect(screen.getByText(/The previous chat is gone/)).toBeTruthy();
   expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('current');
   const input = document.querySelector('[data-composer]') as HTMLInputElement;
   fireEvent.change(input, { target: { value: 'continue here' } });

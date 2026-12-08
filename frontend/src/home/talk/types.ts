@@ -46,7 +46,7 @@ export interface TalkMessage extends ReplyStamps {
   /** The `end` frame arrived. */
   readonly _complete?: boolean;
   readonly _stopPending?: boolean;
-  readonly _stopNotice?: string;
+  readonly _turnNotice?: string;
   readonly _unattributed?: boolean;
   /** Tool cards, one per call (turn-tools.tsx mergeToolEvent). */
   readonly tools?: readonly ToolCard[];
@@ -90,6 +90,13 @@ export interface ConversationProps {
 
 /** Today's InputBar props (cockpit.tsx), unchanged. */
 export interface InputBarProps {
+  readonly missingChat?: {
+    readonly drafts: readonly string[];
+    readonly open?: () => void;
+    readonly failed: boolean;
+    readonly dismiss: () => void;
+    readonly canRestore: () => boolean;
+  };
   readonly onSubmit: SubmitFn;
   readonly mic?: boolean;
   readonly setMic?: () => void;

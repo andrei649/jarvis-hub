@@ -235,6 +235,10 @@ function App({ floating = false }: {
   const sessionId = useRef<string | null>(savedChatSession());
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessionId.current);
   const sessionGeneration = useRef(0);
+  const [missingChat, setMissingChat] = useState<{
+    session: string; samePrincipal: () => boolean; drafts: string[]; recovered?: boolean; failed?: boolean;
+  } | null>(null);
+  const recoveryAttempt = useRef(0);
   const selectedSessionId = useCallback(() => sessionId.current, []);
   const sessionActivityGeneration = useCallback(() =>
     `${sessionGeneration.current}:${turnEpoch.current}:${nextTextTurn.current}:${latestTextTurn.current}`, []);
@@ -276,10 +280,18 @@ function App({ floating = false }: {
     try { sessionStorage.removeItem(CHAT_RECIPIENT_KEY); } catch { /* storage unavailable */ }
     setActiveId(''); setRecipientReady(false); setRecipientRefusal(refusal);
   }, []);
-  const selectSession = useCallback((id: string, turns?: any[]) => {
+  const selectSession = useCallback((id: string, turns?: any[], recovered = false) => {
     // Convert a supplied snapshot before touching the selected id or its storage.
     // A malformed server response must not leave a half-applied recovery.
     const mappedTurns = turns ? visibleTurns(turns) : undefined;
+    const previousId = sessionId.current;
+    if (recovered) {
+      const principal = recipientPrincipal();
+      setMissingChat(previous => ({
+        session: id, recovered: true, samePrincipal: () => recipientPrincipal() === principal,
+        drafts: previous && previous.session === previousId && previous.samePrincipal() ? previous.drafts : [],
+      }));
+    } else if (previousId !== id) setMissingChat(null);
     sessionGeneration.current++;
     sessionRecovery.current?.allowExplicitSelection(id);
     if (id !== sessionId.current || turns) setCurrentOutcome(null);
@@ -330,6 +342,8 @@ function App({ floating = false }: {
       const next = recipientPrincipal();
       if (next === credential) return;
       credential = next;
+      recoveryAttempt.current++;
+      setMissingChat(null);
       if (discoveringOwner && ownerSession() && !getToken()) {
         discoveringOwner = false;
         if (recipientSelected.current && !initialRecipient.current) recipientPrincipalAtChoice.current = next;
@@ -353,7 +367,7 @@ function App({ floating = false }: {
   if (!sessionRecovery.current) {
     sessionRecovery.current = new SessionRecovery(
       () => apiGet('/memory', { admin: true }),
-      (snapshot) => selectSession(snapshot.session, snapshot.turns),
+      (snapshot) => selectSession(snapshot.session, snapshot.turns, true),
     );
   }
   useEffect(() => {
@@ -632,6 +646,8 @@ function App({ floating = false }: {
     // recipient (switchDropped, below). A turn refused above sends nothing and ends nothing.
     setSwitchDropped(null);
     const id=++nextTextTurn.current, epoch=turnEpoch.current;
+    const requestedSession=sessionId.current, requestedGeneration=sessionGeneration.current, principal=recipientPrincipal();
+    const samePrincipal=()=>recipientPrincipal()===principal;
     latestTextTurn.current=id;
     setCurrentOutcome(null);
     timers.current.forEach(clearTimeout); timers.current = [];
@@ -665,15 +681,18 @@ function App({ floating = false }: {
       resolve(reply);
     };
     const streamAdmin=!!history || !!board || !!cloudHistory;
+    const markIncomplete=(notice:string)=>{
+      setMessages(messages => messages.some(message => message._turnId === id)
+        ? messages.map(message => message._turnId === id ? { ...message, _complete: false, _stopPending: false, _turnNotice: notice } : message)
+        : [...messages, { role: 'agent', who: 'system', text: notice, ts: fmtTimeShort(new Date()) }]);
+    };
     const markStop=(confirmed:boolean)=>{
       const notice = lang === 'ro'
         ? confirmed ? 'Cererea de oprire a fost confirmată de backend. Un pas deja început se poate totuși încheia.'
           : 'Oprirea nu a putut fi confirmată. Un pas deja început se poate totuși încheia; verifică activitatea înainte să retrimiți.'
         : confirmed ? 'Stop request confirmed by the backend. An already running step may still finish.'
           : 'Stop could not be confirmed. An already running step may still finish; check activity before sending again.';
-      setMessages(messages => messages.some(message => message._turnId === id)
-        ? messages.map(message => message._turnId === id ? { ...message, _stopPending: false, _stopNotice: notice } : message)
-        : [...messages, { role: 'agent', who: 'system', text: notice, ts: fmtTimeShort(new Date()) }]);
+      markIncomplete(notice);
     };
     textTurns.current.set(id,{controller:ctl,settle,wireTurnId,admin:streamAdmin,markStop});
     // Reserve the reply bubble now: a queued request may emit start after a newer one.
@@ -682,11 +701,18 @@ function App({ floating = false }: {
     const askedAt = Date.now();
     setInflight(list => [...list, { turnId: id, agent: activeId, askedAt }]);
     setMessages((m) => [...m,
-      { role: 'user', text, ts: fmtTimeShort(new Date()), ...(cardSource ? { workshopCard: cardSource } : {}), ...(onAdmitted ? { _draftTurnId: id } : {}), ...(board ? { _boardTurnId: id } : {}), ...(history ? { _historyTurnId: id, attachmentNames: [historySourceLabel({ ...history.reference, role: history.role })].filter(Boolean) } : excerpts?.length ? { attachmentNames: excerpts.map(item => item.name) } : {}) },
+      { role: 'user', text, ts: fmtTimeShort(new Date()), ...(cardSource ? { workshopCard: cardSource } : {}), _draftTurnId: id, ...(board ? { _boardTurnId: id } : {}), ...(history ? { _historyTurnId: id, attachmentNames: [historySourceLabel({ ...history.reference, role: history.role })].filter(Boolean) } : excerpts?.length ? { attachmentNames: excerpts.map(item => item.name) } : {}) },
       { role: 'agent', who: activeId, role_label: '', ts: fmtTimeShort(new Date()), text: '', _turnId:id, _askedAt:askedAt, ...(cardSource ? { workshopCard: cardSource } : {}) },
     ]);
     setThinking({ label: t.think + ' · routing', route: null });
     const updateBubble=(change:(message:any)=>any)=>setMessages((messages)=>messages.map(message=>message._turnId===id?change(message):message));
+    let receivedFrame=false;
+    const incomplete=()=>{
+      settle('');
+      markIncomplete(lang==='ro'
+        ? 'Conexiunea s-a închis înainte de confirmarea rezultatului. Răspunsul poate fi incomplet. Verifică istoricul și activitatea înainte să retrimiți.'
+        : 'Connection ended before completion. The reply may be incomplete. Check history and activity before sending again.');
+    };
     postStream('/chat/stream', { message: text, agent: activeId, tool_events: true,
       ...(source==='typed' && directReply && !text.trim().startsWith('/') ? { reasoning: 'none' } : {}),
       ...(excerpts?.length ? { attachments: excerpts } : {}),
@@ -696,8 +722,9 @@ function App({ floating = false }: {
       ...(board ? { board_references: board.boardReferences, ...(board.allowBoardCloud ? { allow_board_cloud: true } : {}) } : {}),
       ...(history ? { history_reference: history.reference } : {}),
       ...(cloudHistory ? { cloud_history: cloudHistory } : {}),
-      ...(sessionId.current ? { session_id: sessionId.current } : {}) }, (evt) => {
+      ...(requestedSession ? { session_id: requestedSession } : {}) }, (evt) => {
       if(closed||epoch!==turnEpoch.current||ctl.signal.aborted)return;
+      receivedFrame=true;
       // An authoritative end may win the race with a pending interrupt.
       if(textTurns.current.get(id)?.stopping && evt.type !== 'end')return;
       const interrupted = Array.isArray(evt.notices) && evt.notices.some((notice:any)=>notice?.code==='turn_interrupted');
@@ -776,7 +803,7 @@ function App({ floating = false }: {
             toolActivity: activity, ...receipt }]);
         } else {
           updateBubble(message=>({...message,text:finalText,who:evt.agent||activeId,approvals:approvalIds(evt.pending_approvals),
-            toolActivity:activity,_complete:true,_stopPending:false,...receipt}));
+            toolActivity:activity,_complete:!interrupted,_stopPending:false,...receipt}));
         }
         // H674: what the owner should know beside the reply (e.g. the summary was deferred).
         const notes = noticeMessages(evt, fmtTimeShort(new Date()));
@@ -785,14 +812,24 @@ function App({ floating = false }: {
       }
     }, { signal: ctl.signal, admin: streamAdmin, headers: { 'X-Nerva-Turn-Id': wireTurnId } }).then(() => {
       // EOF without an end frame must still release the composer and voice promise.
-      if(textTurns.current.get(id)?.stopping)return;
+      if(closed || textTurns.current.get(id)?.stopping)return;
       reportReference(false);
-      settle(streamed);
+      if(epoch===turnEpoch.current && !ctl.signal.aborted)incomplete();
+      else settle('');
     }).catch((err) => {
       if(textTurns.current.get(id)?.stopping)return;
       reportReference(false);
       if(closed||epoch!==turnEpoch.current){settle(streamed);return;}
       if(!closed && epoch===turnEpoch.current && id===latestTextTurn.current)setCurrentOutcome(null);
+      if (requestedSession && err?.status===404 && err?.body?.error==='session_not_found' &&
+          sessionId.current===requestedSession && sessionGeneration.current===requestedGeneration && samePrincipal()) {
+        const draft=source==='typed' && !onAdmitted && !history && !board && !excerpts?.length ? [text] : [];
+        setMissingChat(previous=>({session:requestedSession,samePrincipal,
+          drafts:[...(previous?.session===requestedSession && previous.samePrincipal() ? previous.drafts : []),...draft]}));
+        setMessages(messages=>messages.filter(message=>message._draftTurnId!==id && message._turnId!==id));
+        settle('');return;
+      }
+      if(receivedFrame && err?.name!=='AbortError'){incomplete();return;}
       if (history && err?.name !== 'AbortError') {
         setMessages(messages => [...messages.filter(message => message._turnId !== id && message._historyTurnId !== id), { role: 'agent', who: 'system',
           role_label: '', ts: fmtTimeShort(new Date()), text: lang === 'ro'
@@ -1226,7 +1263,22 @@ function App({ floating = false }: {
   }, [demo]);
 
   // What App owns for the conversation, handed to the pages as `talk` (home/talk/types.ts).
+  const openCurrentChat = async () => {
+    const rejected=missingChat;
+    if (!rejected || rejected.recovered) return;
+    const attempt=++recoveryAttempt.current, generation=sessionActivityGeneration();
+    const current=()=>attempt===recoveryAttempt.current && generation===sessionActivityGeneration() &&
+      sessionId.current===rejected.session && rejected.samePrincipal() && !textTurns.current.size && !turnBusy.current;
+    const opened=await sessionRecovery.current?.recoverMissing(rejected.session,current);
+    if (!opened && current()) setMissingChat({...rejected,failed:true});
+  };
   const talkInput = (): TalkInput => ({
+    missingChat: !demo && missingChat?.session===activeSessionId && missingChat?.samePrincipal() ? {
+      drafts: missingChat.drafts, failed: !!missingChat.failed,
+      open: missingChat.recovered ? undefined : openCurrentChat,
+      canRestore: () => missingChat.samePrincipal() && sessionId.current===missingChat.session,
+      dismiss: () => { recoveryAttempt.current++; setMissingChat(null); },
+    } : undefined,
     messages, thinking, onStop: (id?:number) => typeof id === 'number' ? stopTextTurn(id) : stopTurn(), onProv: setProvModal, onArtifactSaved: demo ? undefined : bumpArtifacts,
     exportAllowed: !demo, messageActionsAllowed: !demo, messageScope: `${activeId}:${activeSessionId || ''}`, lang, t,
     onSubmit: submit, mic: voice.active, setMic: voice.toggle, voice, cfg: voiceCfg, onCfg: setVoice, micMuted: trust.mic === 'off',
