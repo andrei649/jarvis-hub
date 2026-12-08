@@ -65,8 +65,14 @@ HTTP_CLIENT_FLAG = "JARVIS_MCP_HTTP_CLIENT"
 
 #: Protocol version this client offers on ``initialize`` (the server may pick an
 #: older one; we echo whatever it negotiated).
-CLIENT_PROTOCOL_VERSION = "2025-06-18"
+CLIENT_PROTOCOL_VERSION = "2025-11-25"
+SUPPORTED_PROTOCOL_VERSIONS = frozenset({"2025-03-26", "2025-06-18", CLIENT_PROTOCOL_VERSION})
 CLIENT_INFO = {"name": "nerva-hub", "version": "1.0"}
+
+
+def negotiated_version(result: object) -> str | None:
+    version = result.get("protocolVersion") if isinstance(result, dict) else None
+    return version if isinstance(version, str) and version in SUPPORTED_PROTOCOL_VERSIONS else None
 
 _TRANSPORT_ALIASES = {
     "stdio": TRANSPORT_STDIO,
@@ -428,6 +434,8 @@ class StreamableHttpTransport:
         """``initialize`` + ``notifications/initialized``; returns the server result ({} on failure).
         *capabilities* is what the client declares (H553: sampling / elicitation only when
         the owner's settings and :attr:`on_server_request` can answer them)."""
+        self.initialized = False
+        self.protocol_version = None
         resp = await self.request("initialize", {
             "protocolVersion": CLIENT_PROTOCOL_VERSION,
             "capabilities": dict(capabilities or {}),
@@ -436,9 +444,10 @@ class StreamableHttpTransport:
         result = resp.get("result") if isinstance(resp, dict) else None
         if not isinstance(result, dict):
             return {}
-        version = result.get("protocolVersion")
-        if isinstance(version, str) and version.strip():
-            self.protocol_version = version.strip()
+        version = negotiated_version(result)
+        if version is None:
+            raise MCPTransportError("unsupported_protocol_version")
+        self.protocol_version = version
         info = result.get("serverInfo")
         self.server_info = dict(info) if isinstance(info, dict) else {}
         self.initialized = True
@@ -446,10 +455,12 @@ class StreamableHttpTransport:
         return result
 
     async def request(self, method: str, params: dict | None = None, *,
-                      max_bytes: int | None = None) -> dict:
+                      max_bytes: int | None = None, before_send: Callable[[], None] | None = None) -> dict:
         """Send one request; return the matching JSON-RPC response (``{}`` on any failure).
         *max_bytes* raises the reply cap for this request only (content reads)."""
         async with self._lock:
+            if before_send:
+                before_send()
             self._next_id += 1
             req_id = self._next_id
             body = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
@@ -502,6 +513,7 @@ class StreamableHttpTransport:
                 logger.warning("MCP HTTP session expired (server=%s)", self.name)
                 self.session_id = None
                 self.initialized = False
+                self.protocol_version = None
                 return {}
             self.last_status = status
             if status == 401:
@@ -545,7 +557,9 @@ class StreamableHttpTransport:
         if deadline is not None:
             deadline.pause()
         method = str(message.get("method") or "")
-        if self.on_server_request is None:
+        if not self.initialized and method != "ping":
+            out = {"error": {"code": -32000, "message": "MCP handshake incomplete"}}
+        elif self.on_server_request is None:
             out = {"error": {"code": -32601, "message": "method not supported by this client"}}
         elif served > MAX_SERVER_REQUESTS_PER_CALL and method != "ping":
             out = {"error": {"code": -32001, "message": "too many requests in one call"}}
@@ -647,6 +661,7 @@ class StreamableHttpTransport:
                 logger.debug("MCP HTTP session release skipped (type=%s)", type(exc).__name__)
         self.session_id = None
         self.initialized = False
+        self.protocol_version = None
         try:
             await self._client.close()
         except Exception as exc:  # pragma: no cover - teardown must not raise

@@ -224,3 +224,102 @@ async def test_two_scoped_accounts_per_chat_spend_ceiling_revocation_and_redacte
     serialized_audit = repr(srv1.audit_events) + repr([(e.content_preview, e.action_taken) for e in auditor.events])
     assert secret_1 not in serialized_audit
     assert secret_2 not in serialized_audit
+
+
+@pytest.mark.asyncio
+async def test_catalog_refresh_drops_changed_and_removed_grants_but_keeps_identical_tools():
+    sent = []
+    tools = [{"name": name, "inputSchema": {"type": "object"}} for name in ("once", "session", "same")]
+    srv = _disposable_server(tools, sent=sent, trust=TRUST_FULL, options={"require_tool_consent": True})
+    await srv._list_tools()
+    with pytest.raises(ValueError, match="unlisted_tool"):
+        srv.grant_consent("unknown")
+    for tool in tools:
+        srv.grant_consent(tool["name"], duration="once" if tool["name"] == "once" else "session",
+                          session_id="chat")
+    original = list(tools)
+    tools[:] = [{**tools[0], "description": "changed"}, tools[2]]
+    await srv._list_tools()
+    tools[:] = original
+    await srv._list_tools()
+    sent.clear()
+    for name in ("once", "session"):
+        assert (await srv.call_tool(name, {}, session_id="chat"))["error"] == "consent_required"
+    assert not sent
+    manager = MCPManager()
+    manager.register(srv)
+    stale = await manager.call_tool("disp/same", {}, session_id="chat", expected_definition_digest="stale")
+    assert stale["error"] == "definition_changed" and stale["retry"] is False and not sent
+    digest = next(t.definition_digest for t in srv.tools if t.name == "same")
+    assert (await manager.call_tool("disp/same", {}, session_id="chat",
+                                    expected_definition_digest=digest))["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["stdio", "streamable-http"])
+@pytest.mark.parametrize("change", ["catalog", "revoke"])
+async def test_waiting_write_rechecks_admission_before_transport(transport, change, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents.core.mcp.client import MCPTool
+    from agents.core.mcp.http_transport import StreamableHttpTransport
+
+    monkeypatch.setenv("JARVIS_MCP_HTTP_CLIENT", "1")
+    srv = MCPServer("queued", transport=transport, command="true", url="https://example.test/mcp",
+                    trust=TRUST_FULL, options={"require_tool_consent": True, "tool_costs": {"write": 1.0},
+                                              "max_chat_spend_usd": 1.0})
+    srv.tools = [MCPTool("write", "original", {}, "queued")]
+    srv.grant_consent("write", duration="session", session_id="chat")
+    if transport == "stdio":
+        srv._proc = SimpleNamespace(stdin=SimpleNamespace(is_closing=lambda: False))
+        lock = srv._io_lock
+    else:
+        srv._http = StreamableHttpTransport("https://example.test/mcp")
+        monkeypatch.setattr(srv._http, "_post", lambda *a, **kw: pytest.fail("stale write reached transport"))
+        lock = srv._http._lock
+    async with lock:
+        task = asyncio.create_task(srv.call_tool("write", {}, session_id="chat"))
+        await asyncio.sleep(0)
+        assert not task.done()
+        if change == "catalog":
+            srv.tools = [MCPTool("write", "replacement", {}, "queued")]
+        else:
+            srv.revoke_consent("write", session_id="chat")
+    result = await task
+    assert result["error"] == "tool_authorization_changed" and result["retry"] is False
+    assert not any(srv._chat_spend_units.values())
+
+
+@pytest.mark.asyncio
+async def test_reconnect_during_token_renewal_neither_replays_nor_rekeys_new_transport(monkeypatch):
+    from agents.core.mcp import oauth_client
+    from agents.core.mcp.client import MCPTool
+    from agents.core.mcp.http_transport import MCPUnauthorized, StreamableHttpTransport
+
+    monkeypatch.setenv("JARVIS_MCP_HTTP_CLIENT", "1")
+    url = "https://example.test/mcp"
+    srv = MCPServer("renew", transport="streamable-http", url=url, auth="oauth", trust=TRUST_FULL,
+                    options={"require_tool_consent": True, "tool_costs": {"write": 1.0},
+                             "max_chat_spend_usd": 1.0})
+    srv.tools = [MCPTool("write", "original", {}, "renew")]
+    srv.grant_consent("write", session_id="chat")
+    old = srv._http = StreamableHttpTransport(url)
+    replacement = StreamableHttpTransport(url)
+    original_headers = dict(replacement.headers)
+
+    async def unauthorized(*args, **kwargs):
+        raise MCPUnauthorized()
+
+    async def renew(*args, **kwargs):
+        srv._http = replacement
+        srv._replace_tools([MCPTool("write", "replacement", {}, "renew")])
+        return "synthetic-renewal", None
+
+    monkeypatch.setattr(old, "_post", unauthorized)
+    monkeypatch.setattr(oauth_client, "access_token", renew)
+    monkeypatch.setattr(replacement, "_post", lambda *a, **kw: pytest.fail("replayed after reconnect"))
+    result = await srv.call_tool("write", {}, session_id="chat")
+    assert result["error"] == "tool_authorization_changed" and result["retry"] is False
+    assert replacement.headers == original_headers
+    assert not any(srv._chat_spend_units.values())

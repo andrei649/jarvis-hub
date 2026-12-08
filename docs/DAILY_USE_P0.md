@@ -10,6 +10,18 @@ Try one local text conversation with disposable files. Check the version in the 
 
 For a migration rehearsal, [inventory a copy and select two short text chats](hermes-preview.md). Use a separate offline destination. Review omissions, apply, list receipts and repeat. Both destination IDs should stay the same. Undo both before resuming or editing either chat. Verify that neither receipt remains and the source hash is unchanged. Record unsupported data separately. Keep real schedules disabled in the destination.
 
+## Where the 697 requirements stand
+
+The [December 8 review](research/2026-12-08-hermes-audit.md) found evidence for 186 requirements and set aside 51 outside the current product scope. The other 460 break down as follows. A partial requirement can already support useful work. Several requirements can share a fix.
+
+| Priority at review | Partly supported | Needs a decisive trial | Total |
+| --- | ---: | ---: | ---: |
+| P0, ordered below | 219 | 1 | 220 |
+| P1 | 178 | 4 | 182 |
+| P2 | 58 | 0 | 58 |
+
+**Evidence since the review, step 13.** Two P0 requirements passed their listed checks locally. The [consent trial](mcp-independent-consent.md) used a new session instance for expiry. Only permitted calls reached the independent server. The [catalog tests](mcp-catalog-change.md) refused an unsafe installation and rejected stale approvals when a tool changed, including after restart. Both independent trials used stdio. Keep independent HTTP coverage and the rest of step 13 open. The table preserves the original review counts.
+
 ## How to use this order
 
 The [December audit](research/2026-12-08-hermes-audit.csv) identifies 220 P0 contracts across nine backlog families. Each ID appears once below at its primary point of use. These numbered steps order the work across families. Keep the HM entries as the scope and the SW trials as the switch decision. The original 219 partial assessments and one verification request remain the baseline.
