@@ -1161,9 +1161,9 @@
 - GET /api/voice/wyoming :30 (wyoming_status)
 ### agents/web.py (13)
 - GET / :1539 (index)
-- GET /admin :2791 (admin_page)
+- GET /admin :2797 (admin_page)
 - POST /chat :1672 (chat) [user_guard]
-- POST /chat/stream :2336 (chat_stream) [user_guard]
+- POST /chat/stream :2342 (chat_stream) [user_guard]
 - GET /favicon.ico :1494 (favicon)
 - GET /manifest.webmanifest :1511 (v2_manifest)
 - GET /sw-v2.js :1526 (v2_service_worker)
@@ -1701,10 +1701,10 @@
 - linux.py (425L) by:1 sym:wayland_input_route:72,LinuxDesktopDriver:136 tst:test_desktop_driver_factory+1 — linux.py — the Linux accessibility driver, X1
 - macos.py (274L) by:1 sym:accessibility_trusted:43,MacDesktopDriver:105 tst:test_desktop_driver_factory+1 — macos.py — the macOS accessibility driver.
 - platform.py (188L) by:1 sym:DriverChoice:49,driver_for_host:93 — platform.py — pick the right desktop driver f
-### Domain: entry (4 modules, 4,108 LOC)
+### Domain: entry (4 modules, 4,114 LOC)
 - agents/__init__.py (36L) by:16 tst:test_a2a_outbound+328 — Nerva (engine codename jarvis-hub) — agents p
 - agents/run.py (101L) sym:main:31 tst:test_h273d_provenance_review+2 — run.py — Jarvis main entry point.
-- agents/web.py (3260L) by:6 sym:lifespan:569,jarvis_error_handler:845 env:DEV_MODE,NERVA_CORS_ORIGINS,NERVA_DISABLE_CSP tst:test_a2a_hf16_2+445 — web.py — Jarvis Web UI with streaming (SSE),
+- agents/web.py (3266L) by:6 sym:lifespan:569,jarvis_error_handler:845 env:DEV_MODE,NERVA_CORS_ORIGINS,NERVA_DISABLE_CSP tst:test_a2a_hf16_2+445 — web.py — Jarvis Web UI with streaming (SSE),
 - serve.py (711L) sym:apply_safe_mode_switch:48,wait_for_predecessor:119 env:NERVA_HOST,NERVA_LOG_LEVEL,NERVA_PORT tst:test_backup_h010_review+15 — serve.py — Launch Cabinet Beta web UI with fu
 ### Domain: environments [agents/core/environments/*] (12 modules, 5,088 LOC)
 - __init__.py (263L) by:9 sym:EnvironmentProfile:82,CwdExtraction:98 tst:test_environment_primitives+17 — Execution-environment contracts and the gover

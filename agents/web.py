@@ -1955,9 +1955,11 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
         from agents.core import turn_notices as turn_notices_mod
         from agents.core.routers.chat_pending import http_actor
         live = None
+        # Until the handler binds a session, the shared default can belong to another chat.
+        reply_session = req.session_id or getattr(orch, "session_id", None)
         try:
             live = turn_interrupts.register(
-                http_actor(request), req.session_id or getattr(orch, "session_id", None),
+                http_actor(request), reply_session,
                 request.headers.get(turn_interrupts.TURN_ID_HEADER))
             if not side_question:   # H414: a side question must not interrupt the running work
                 code_interruptions.interrupt(str(req.session_id or getattr(orch, "session_id", None) or ""))
@@ -1998,6 +2000,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                                         raise
                                     reply = turn_interrupts.INTERRUPTED_REPLY
                                     turn_notices_mod.record_turn_notice(turn_interrupts.NOTICE_CODE, turn_interrupts.NOTICE_TEXT)
+                                reply_session = orch.session_id  # A command may have changed sessions.
                         finally:
                             code_interruptions.reset_conversation(conversation_token)
         except turn_interrupts.TurnIdInUse:
@@ -2018,14 +2021,14 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
             reset_turn_principal(principal_token)
             context_refs.reset_attached(attached_token)
             session_titles.reset_own_words(words_token)
-        return ChatResponse(reply=reply, session_id=orch.session_id if isinstance(orch.session_id, str) else None,
+        return ChatResponse(reply=reply, session_id=reply_session if isinstance(reply_session, str) else None,
                             board_sources=_consumed_board_sources(verified_boards, expansion),
                             history_source_used=(expansion.history_source is None) if verified_history else None,
-                            model_calls=collector.reply_model_calls(orch.session_id),
-                            reply_usage=collector.reply_usage(orch.session_id),
+                            model_calls=collector.reply_model_calls(reply_session),
+                            reply_usage=collector.reply_usage(reply_session),
                             pending_approvals=queued_approvals, warming=warming, notices=turn_notices,
                             outcome=_selected_turn_outcome(orch, measured_outcome, usage=collector.snapshot(),
-                                                           session_id=orch.session_id), usage=collector.snapshot(),
+                                                           session_id=reply_session), usage=collector.snapshot(),
                             runtime_stops=stops.snapshot())
     except HTTPException:
         raise
@@ -2156,6 +2159,9 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
         attached_token = context_refs.bind_attached(attached)   # H579: bound in the task, as above
         words_token = session_titles.bind_own_words(message, message if own_words is None else own_words)  # H413
 
+        # A queued stop or refusal can finish before the handler binds the requested chat.
+        session = session_id or getattr(orch, "session_id", None)
+
         async def end(text: str, *, queued_stop: bool = False) -> None:
             from agents.core.turn_outcome import record_visible_output
 
@@ -2169,7 +2175,6 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                     usage=collector.snapshot())))
             queued_approvals[:] = sink
             turn_notices[:] = notices
-            session = orch.session_id
             measured = outcome_sink.close(usage=collector.snapshot(), status=collector.status_snapshot())
             await queue.put(("end", (text, session if isinstance(session, str) else None,
                                      _selected_turn_outcome(orch, measured, usage=collector.snapshot(),
@@ -2186,7 +2191,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 # audited it); it ends here, without waiting for the running turn's lease.
                 await end(refused)
                 return
-            live = turn_interrupts.register(pending_actor, session_id or getattr(orch, "session_id", None), turn_id)
+            live = turn_interrupts.register(pending_actor, session, turn_id)
             from agents.core import code_interruptions
             from agents.core.commands import side_question_command_name
             side_question = side_question_command_name(own_words or message) is not None
@@ -2241,6 +2246,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                                                         turn_interrupts.NOTICE_TEXT)
                         finally:
                             code_interruptions.reset_conversation(conversation_token)
+            session = orch.session_id
             await end(full)
         except turn_interrupts.TurnIdInUse:
             await end("Turn ID already in use.")

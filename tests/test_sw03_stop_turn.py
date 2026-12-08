@@ -13,6 +13,11 @@ from agents.core.security.token_store import TokenStore
 from tests.test_h226_cli_governance_prompts import _host
 
 
+async def _prepare_fixture_session(_orch, session_id):
+    # The HTTP fixture uses an in-memory conversation without continuation storage.
+    assert session_id == "web_shared"
+
+
 @pytest.mark.asyncio
 async def test_disconnect_still_cancels_when_stop_arrives_at_the_same_time():
     ready = asyncio.Event()
@@ -40,6 +45,8 @@ async def test_queued_post_can_stop_before_model_and_leave_running_sibling(tmp_p
     store = TokenStore(str(tmp_path / "tokens.db"))
     owner, stranger = store.issue("user"), store.issue("user")
     orch, _cap, stream = await _host(tmp_path, monkeypatch, store=store)
+    orch.session_id = "other_default"
+    monkeypatch.setattr("agents.core.session_continuation.prepare_session", _prepare_fixture_session)
     entered, release = asyncio.Event(), asyncio.Event()
     calls = []
 
@@ -55,14 +62,14 @@ async def test_queued_post_can_stop_before_model_and_leave_running_sibling(tmp_p
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
                                      base_url="http://localhost") as client:
-            first = asyncio.create_task(client.post("/chat", json={"message": "first"},
+            first = asyncio.create_task(client.post("/chat", json={"message": "first", "session_id": "web_shared"},
                                 headers={"x-user-token": owner, "X-Nerva-Turn-Id": "a" * 32}))
             await asyncio.wait_for(entered.wait(), 5)
             replay = await client.post("/chat", json={"message": "replay"},
                                        headers={"x-user-token": owner, "X-Nerva-Turn-Id": "a" * 32})
             assert replay.status_code == 409 and replay.json()["error"] == "turn_id_in_use"
             assert calls == ["first"] and stops.running(actor) == 1
-            queued = asyncio.create_task(client.post("/chat", json={"message": "second"},
+            queued = asyncio.create_task(client.post("/chat", json={"message": "second", "session_id": "web_shared"},
                                 headers={"x-user-token": owner, "X-Nerva-Turn-Id": "b" * 32}))
             async def both_registered():
                 while stops.running(actor) != 2:
@@ -76,6 +83,7 @@ async def test_queued_post_can_stop_before_model_and_leave_running_sibling(tmp_p
             assert stop.json()["interrupted"] == 1
             stopped = (await asyncio.wait_for(queued, 5)).json()
             assert stopped["reply"] == stops.INTERRUPTED_REPLY
+            assert stopped["session_id"] == "web_shared"
             assert [notice["code"] for notice in stopped["notices"]] == [stops.NOTICE_CODE]
             assert not first.done() and calls == ["first"]
             release.set()
@@ -95,6 +103,8 @@ async def test_queued_stream_stops_before_model_and_reports_notice(tmp_path, mon
     store = TokenStore(str(tmp_path / "tokens.db"))
     owner = store.issue("user")
     orch, _cap, background = await _host(tmp_path, monkeypatch, store=store)
+    orch.session_id = "other_default"
+    monkeypatch.setattr("agents.core.session_continuation.prepare_session", _prepare_fixture_session)
     entered, release = asyncio.Event(), asyncio.Event()
     streamed = []
 
@@ -113,10 +123,10 @@ async def test_queued_stream_stops_before_model_and_reports_notice(tmp_path, mon
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
                                      base_url="http://localhost") as client:
-            first = asyncio.create_task(client.post("/chat", json={"message": "first"},
+            first = asyncio.create_task(client.post("/chat", json={"message": "first", "session_id": "web_shared"},
                                 headers={"x-user-token": owner, "X-Nerva-Turn-Id": "c" * 32}))
             await asyncio.wait_for(entered.wait(), 5)
-            queued = asyncio.create_task(client.post("/chat/stream", json={"message": "second"},
+            queued = asyncio.create_task(client.post("/chat/stream", json={"message": "second", "session_id": "web_shared"},
                                 headers={"x-user-token": owner, "X-Nerva-Turn-Id": "d" * 32}))
             async def both_registered():
                 while stops.running(actor) != 2:
@@ -131,6 +141,7 @@ async def test_queued_stream_stops_before_model_and_reports_notice(tmp_path, mon
             assert events[0]["type"] == "start"
             assert events[-1]["type"] == "end"
             assert events[-1]["text"] == stops.INTERRUPTED_REPLY
+            assert events[-1]["session_id"] == "web_shared"
             assert [notice["code"] for notice in events[-1]["notices"]] == [stops.NOTICE_CODE]
             assert all(event["type"] != "token" for event in events)
             assert streamed == [] and not first.done()
