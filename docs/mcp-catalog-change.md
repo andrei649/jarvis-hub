@@ -37,14 +37,18 @@ owner revokes access while a request waits for the transport, Nerva can refuse
 other queued calls on that server too. Check the listing before submitting a
 fresh request. Revocation cannot undo a request already sent.
 
-The ordinary CI regression uses the Nerva test environment.
+The ordinary CI regression uses the Nerva test environment. It also checks
+installation through the admin catalog. A synthetic manifest with a valid
+hash passes preview. The shared launch policy refuses its command on confirmed
+install. The test checks that no server is saved or started and no secrets
+are stored.
 
 ```powershell
-python -m pytest tests/test_h554_mcp_outbound_gate.py -q -p no:cacheprovider
+python -m pytest tests/test_h554_mcp_outbound_gate.py tests/test_h555_mcp_guard.py -q -p no:cacheprovider
 ```
 
 For the process-level proof, run this optional suite with a separate SDK
-interpreter; Nerva's runtime dependencies do not change:
+interpreter. Nerva's runtime dependencies do not change.
 
 ```powershell
 $scratch = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
