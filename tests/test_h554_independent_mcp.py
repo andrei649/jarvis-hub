@@ -7,6 +7,7 @@ Nerva's transport and policy code are not mocked.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shlex
@@ -27,7 +28,7 @@ from mcp.types import CallToolRequest, ToolAnnotations
 
 assert version("mcp") == "1.22.0"
 
-server = FastMCP("independent-proof")
+server = FastMCP("independent-proof", json_response=os.environ.get("PROOF_HTTP") == "json")
 receipts = Path(os.environ["MCP_RECEIPTS"])
 
 # Observe inbound calls before FastMCP validates arguments or runs a tool.
@@ -55,7 +56,19 @@ def mutate(marker: str) -> str:
     """Record a synthetic write."""
     return marker
 
-server.run(transport="stdio")
+if os.environ.get("PROOF_HTTP"):
+    import socket
+    import uvicorn
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        # A connection can queue on the same socket while the SDK starts.
+        print(sock.getsockname()[1], flush=True)
+        config = uvicorn.Config(server.streamable_http_app(), log_level="warning")
+        uvicorn.Server(config).run(sockets=[sock])
+else:
+    server.run(transport="stdio")
 '''
 
 
@@ -63,8 +76,8 @@ def _receipts(path: Path) -> list[dict[str, str]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-@pytest.mark.asyncio
-async def test_independent_sdk_receipts_for_consent_and_spend(tmp_path: Path):
+@pytest.fixture(params=["stdio", "sse", "json"])
+async def sdk_endpoint(request, tmp_path: Path, monkeypatch):
     sdk_python = os.environ.get("NERVA_MCP_SDK_PYTHON")
     if not sdk_python:
         pytest.skip("set NERVA_MCP_SDK_PYTHON to isolated mcp==1.22.0 interpreter")
@@ -74,11 +87,38 @@ async def test_independent_sdk_receipts_for_consent_and_spend(tmp_path: Path):
     script.write_text(SDK_SERVER, encoding="utf-8")
     receipts = tmp_path / "receipts.jsonl"
     receipts.touch()
+    env = {"MCP_RECEIPTS": str(receipts)}
+    if request.param == "stdio":
+        yield {"command": shlex.join([sdk_python, str(script)]), "cwd": str(tmp_path), "env": env}
+        return
+
+    monkeypatch.setenv("JARVIS_MCP_HTTP_CLIENT", "1")
+    for key in ("SYSTEMROOT", "PATH", "TEMP", "TMP"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    process = await asyncio.create_subprocess_exec(
+        sdk_python, str(script), cwd=tmp_path, env={**env, "PROOF_HTTP": request.param},
+        stdout=asyncio.subprocess.PIPE,
+    )
+    try:
+        port = int(await asyncio.wait_for(process.stdout.readline(), 15))
+        yield {"transport": "streamable-http", "url": f"http://127.0.0.1:{port}/mcp"}
+    finally:
+        if process.returncode is None:
+            process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), 10)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            raise
+
+
+@pytest.mark.asyncio
+async def test_independent_sdk_receipts_for_consent_and_spend(tmp_path: Path, sdk_endpoint):
+    receipts = tmp_path / "receipts.jsonl"
     server = MCPServer(
-        "independent",
-        command=shlex.join([sdk_python, str(script)]),
-        cwd=str(tmp_path),
-        env={"MCP_RECEIPTS": str(receipts)},
+        "independent", **sdk_endpoint,
         trust="full",
         options={"require_tool_consent": True, "max_chat_spend_usd": 0.50,
                  "tool_costs": {"mutate": 0.25}},

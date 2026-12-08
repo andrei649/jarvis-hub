@@ -1,7 +1,9 @@
 # Independent outbound MCP consent proof
 
 H554 was exercised against the official Python MCP SDK `mcp==1.22.0`, running as
-a separate local stdio server. Nerva's real `MCPServer.connect()` and
+a separate local server over stdio and loopback Streamable HTTP. The HTTP
+trial runs twice, once with event streams and once with JSON responses.
+Nerva's real `MCPServer.connect()` and
 `MCPServer.call_tool()` performed the `initialize`, `tools/list`, and
 `tools/call` exchanges. The SDK selected protocol `2025-06-18`. No Nerva
 transport or policy method was replaced in this test.
@@ -9,7 +11,8 @@ transport or policy method was replaced in this test.
 The SDK server records each incoming tool request before argument validation
 and dispatch. It flushes and syncs its own file. The test checks receipts during
 the run and again after shutdown. Successful reads at both ends establish that
-the connection worked. The seven receipts contain only allowed markers. No
+each connection worked. Each run produced exactly seven receipts containing
+only allowed markers. No
 account, external service or real charge is involved.
 
 | Case | Nerva result | SDK receipt |
@@ -43,8 +46,10 @@ $env:PYTHON_DOTENV_DISABLED = '1'
 python -m pytest tests/test_h554_independent_mcp.py -q -p no:cacheprovider
 ```
 
-With `NERVA_MCP_SDK_PYTHON` unset, pytest skips this optional test. Existing
+With `NERVA_MCP_SDK_PYTHON` unset, pytest skips these optional trials. The
+HTTP fixture binds a temporary loopback port and enables the HTTP client for
+that test only. Existing
 H554 tests separately cover ToolRPC approval cards and the Action Kernel. This
 proof begins at Nerva's outbound client, so it does not re-prove those upstream
-gates. It also does not test Streamable HTTP, hostile server isolation, or a
-live paid provider.
+gates. Hostile server isolation, remote TLS and live paid providers remain
+outside the trial.
