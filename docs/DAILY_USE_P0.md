@@ -20,7 +20,7 @@ The [December 8 review](research/2026-12-08-hermes-audit.md) found evidence for 
 | P1 | 178 | 4 | 182 |
 | P2 | 58 | 0 | 58 |
 
-**Evidence since the review, step 13.** Two P0 requirements passed their listed checks locally. The [consent trial](mcp-independent-consent.md) used a new session instance for expiry. Only permitted calls reached the independent server. The [catalog tests](mcp-catalog-change.md) refused an unsafe installation and rejected stale approvals when a tool changed, including after restart. Both independent trials used stdio. Keep independent HTTP coverage and the rest of step 13 open. The table preserves the original review counts.
+**Evidence since the review, step 13.** Two P0 requirements passed their listed checks locally. The [consent trial](mcp-independent-consent.md) used a new session instance for expiry. Only permitted calls reached the independent server. The [catalog tests](mcp-catalog-change.md) refused an unsafe installation and rejected stale approvals when a tool changed, including after restart. The consent trial passed over stdio and loopback Streamable HTTP with event and JSON replies. The catalog trial used stdio. Remote transport checks and the rest of step 13 remain open. The table preserves the original review counts.
 
 ## How to use this order
 
