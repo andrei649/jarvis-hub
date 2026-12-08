@@ -79,7 +79,7 @@ export function UnsentCopies({ draft, agent, session, instance, held, lang, open
       saved: ro ? 'Textul netrimis a fost salvat' : 'Unsent text saved',
       failed: ro ? 'Salvarea s-a oprit. Verifică ultima copie din Opțiuni.' : 'Saving stopped. Check the last copy in Options.',
     }[status]}</small>}
-    {open && <CopyDialog key={scope} pending={status === 'pending'} ro={ro} title={recoveryTitle(lang)} revision={revision} writer={writer}
+    {open && <CopyDialog pending={status === 'pending'} ro={ro} title={recoveryTitle(lang)} revision={revision} writer={writer}
       start={next => { setWriter({...next, scope}); setStatus('pending'); }} stop={() => stop()} close={onClose}/>}
   </>;
 }
@@ -98,7 +98,7 @@ function CopyDialog({ ro, title, revision, writer, pending, start, stop, close }
   const [error, fail] = useState(false);
   const generation = useRef(0);
   const owner = useRef(historyOwnerKey());
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = dialog.current!;
     node.showModal();
     return () => { generation.current++; node.close(); };
@@ -116,11 +116,16 @@ function CopyDialog({ ro, title, revision, writer, pending, start, stop, close }
     const id = ++generation.current;
     const valid = () => id === generation.current && owner.current === historyOwnerKey();
     const phrase = password.current!.value;
+    if (action !== 'delete' && (phrase.length < 12 || phrase.length > 1024)) {
+      password.current!.reportValidity();
+      password.current!.focus();
+      return;
+    }
     password.current!.value = '';
     setBusy(true); fail(false); show(null); ask(null);
     try {
       if (action === 'start') {
-        if (phrase.length < 12 || !navigator.locks) throw new Error('unavailable');
+        if (!navigator.locks) throw new Error('unavailable');
         const seal = await createDraftCipher(phrase);
         if (valid()) start({ owner: owner.current, key: prefix + Date.now() + '.' + crypto.randomUUID(), seal, last:null });
       } else if (action === 'unlock') {
@@ -146,14 +151,15 @@ function CopyDialog({ ro, title, revision, writer, pending, start, stop, close }
     } catch { if (valid()) fail(true); }
     finally { if (valid()) setBusy(false); }
   };
-  return createPortal(<dialog ref={dialog} className="n-unsent" aria-label={title} onCancel={e => { e.preventDefault(); close(); }}
+  const dismiss = () => { dialog.current?.close(); close(); };
+  return createPortal(<dialog ref={dialog} className="n-unsent" aria-label={title} onCancel={e => { e.preventDefault(); dismiss(); }}
     onKeyDown={e => e.stopPropagation()} onPaste={e => e.stopPropagation()} onDrop={e => e.stopPropagation()}>
     <h2>{title}</h2>
     <p>{ro ? 'Salvează criptat textul din casetă și mesajele în așteptare din această filă, fără atașamente. Salvarea se oprește când se schimbă conversația sau destinatarul și la reîncărcare. Copiile rămân în acest browser până le ștergi sau golești datele site-ului.' :
       'Save the text in the composer and held questions from this tab, encrypted without attachments. Saving stops on a chat or recipient change and on reload. Copies stay in this browser until removed or site data is cleared.'}</p>
     <p>{ro ? 'Alege o parolă separată de minimum 12 caractere. Nu o putem recupera. Oricine are acces la browser poate șterge copiile și le poate citi dacă știe parola.' :
       'Choose a separate passphrase of at least 12 characters. It cannot be recovered. Anyone using this browser can delete copies and can read them with the passphrase.'}</p>
-    <label>{ro ? 'Parolă locală' : 'Local passphrase'}<input ref={password} type="password" autoComplete="new-password" disabled={busy}/></label>
+    <label>{ro ? 'Parolă locală' : 'Local passphrase'}<input ref={password} type="password" autoComplete="new-password" required minLength={12} maxLength={1024} disabled={busy}/></label>
     {writer ? <button type="button" disabled={busy || pending} onClick={stop}>{ro ? 'Oprește salvarea și păstrează copia' : 'Stop saving and keep copy'}</button> :
       <button type="button" disabled={busy} onClick={() => act('start')}>{ro ? 'Pornește salvarea' : 'Start saving'}</button>}
     {key ? <>
@@ -173,6 +179,6 @@ function CopyDialog({ ro, title, revision, writer, pending, start, stop, close }
     </> : <p>{ro ? 'Nicio copie salvată.' : 'No saved copies.'}</p>}
     {busy && <p role="status">{ro ? 'Așteaptă înainte să închizi fereastra…' : 'Please wait before closing…'}</p>}
     {error && <p role="alert">{ro ? 'Operația a eșuat. Verifică parola și spațiul de stocare sau folosește un browser modern pe localhost ori HTTPS.' : 'Could not complete this action. Check the passphrase and browser storage, or use a modern browser on localhost or HTTPS.'}</p>}
-    <button type="button" onClick={close}>{ro ? 'Închide' : 'Close'}</button>
+    <button type="button" onClick={dismiss}>{ro ? 'Închide' : 'Close'}</button>
   </dialog>, document.body);
 }
