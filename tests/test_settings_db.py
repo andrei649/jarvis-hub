@@ -71,6 +71,18 @@ def test_get_category_returns_typed_values(temp_db):
     assert isinstance(by_key["backend_type"]["opts"], list)
 
 
+def test_dashboard_weather_consent_is_separate_persisted_toggle(temp_db):
+    plugins = {row["key"]: row for row in temp_db.get_category("plugins")}
+    general = {row["key"]: row for row in temp_db.get_category("general")}
+    assert plugins["weather"]["value"] is True
+    assert "dashboard_weather" not in plugins
+    assert general["dashboard_weather"]["value"] is False
+    assert "wttr.in" in general["dashboard_weather"]["label"]
+    assert temp_db.put_category("general", {"dashboard_weather": True})[0] == 1
+    assert temp_db.read_setting("general", "dashboard_weather", readonly=True) == (True, True)
+    assert temp_db.validate_category("general", {"dashboard_weather": "true"})
+
+
 def test_agent_tool_loop_defaults_are_seeded_default_off(temp_db):
     llm = {row["key"]: row for row in temp_db.get_category("llm")}
 

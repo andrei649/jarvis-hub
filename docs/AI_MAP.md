@@ -27,8 +27,8 @@
 ## 3. Domain Clusters & Primary Entry Hubs
 | Domain | Mods | LOC | Routes | Top Hub Modules (used_by) |
 |---|---:|---:|---:|---|
-| core | 244 | 99,641 | 0 | __init__.py(209), paths.py(207), web_helpers.py(106) |
-| routers | 121 | 38,217 | 937 | _deps.py(107), _component.py(20), integrations_setup.py(7) |
+| core | 244 | 99,642 | 0 | __init__.py(209), paths.py(207), web_helpers.py(106) |
+| routers | 121 | 38,235 | 937 | _deps.py(107), _component.py(20), integrations_setup.py(7) |
 | autonomy | 79 | 37,957 | 0 | queue.py(28), __init__.py(21), policy.py(18) |
 | llm | 103 | 32,690 | 0 | __init__.py(47), data_handling.py(36), __init__.py(35) |
 | kanban | 49 | 22,578 | 46 | kanban_db.py(28), __init__.py(28), context.py(27) |
@@ -83,7 +83,7 @@
 - agents/core/routers/_deps.py (57L, by:107) sym:user_guard,admin_guard,direct_local_owner tst:test_agent_opinions.py
 - agents/core/web_helpers.py (174L, by:106) sym:read_bounded_body,nocache_json,error_json tst:test_error_json_sanitizer.py
 - agents/core/app_state.py (67L, by:98) sym:get_orch,get_gateway,dev_mode tst:test_env039_dotenv_token_load.py
-- agents/core/settings_db.py (2381L, by:80) sym:defer_model_epoch_invalidation,SettingsUnreadable,ensure_initialized tst:test_action_auth_matrix.py
+- agents/core/settings_db.py (2382L, by:81) sym:defer_model_epoch_invalidation,SettingsUnreadable,ensure_initialized tst:test_action_auth_matrix.py
 - agents/core/action_origin.py (62L, by:66) sym:origin_for_channel,bind_action_origin,bind_turn_action_origin tst:test_a2a_outbound.py
 - agents/core/security/quarantine.py (483L, by:53) sym:detect_injection,injection_spans,strip_invisible tst:test_cdx7_rag_guard.py
 - agents/core/http_client.py (758L, by:45) sym:set_egress_audit_sink,set_egress_kernel_hook,PluginEgressError tst:test_a2a_outbound.py

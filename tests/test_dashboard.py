@@ -14,6 +14,8 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
+from agents.core import settings_db
+
 repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
@@ -90,11 +92,28 @@ def test_dashboard_weather_defaults_when_no_plugin(monkeypatch):
     weather = client.get("/dashboard").json()["weather"]
     assert weather["temp"] == "—"
     assert weather["desc"] == "Indisponibil"
+    assert weather["city"] == ""
+
+
+def test_unavailable_weather_result_does_not_break_dashboard(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    orch = _simple_orch()
+    weather = MagicMock(get_weather=AsyncMock(return_value=None))
+    orch.plugins.get.side_effect = lambda name: weather if name == "weather" else None
+    monkeypatch.setattr(web, "orch", orch)
+    monkeypatch.setattr(settings_db, "read_setting", lambda *_args, **_kwargs: (True, True))
+    monkeypatch.setattr(web, "_dashboard_cache", {"weather": "", "cached_at": 0})
+    result = TestClient(web.app).get("/dashboard").json()
+    weather.get_weather.assert_awaited_once()
+    assert result["weather"]["temp"] == "—"
+    assert result["calendar"] == []
 
 
 def test_dashboard_parses_weather_string(monkeypatch):
-    raw = "Partly cloudy, +18°C, 65% humidity, 12 km/h wind"
+    raw = "London: +18°C, Partly cloudy, 65% humidity, 12 km/h wind"
     monkeypatch.setattr(web, "orch", _simple_orch())
+    monkeypatch.setattr(settings_db, "read_setting", lambda *_args, **_kwargs: (True, True))
     monkeypatch.setattr(web, "_dashboard_cache", {
         "weather": raw,
         "news": [],
@@ -103,6 +122,7 @@ def test_dashboard_parses_weather_string(monkeypatch):
     client = TestClient(web.app)
     weather = client.get("/dashboard").json()["weather"]
     assert weather["temp"] == "18"
+    assert weather["city"] == "London"
     assert "65" in weather["humidity"]
 
 
@@ -143,6 +163,7 @@ def test_dashboard_concurrent_refresh_fetches_weather_once(monkeypatch):
     mock = _simple_orch()
     mock.plugins.get.side_effect = lambda name: weather_plugin if name == "weather" else None
     monkeypatch.setattr(web, "orch", mock)
+    monkeypatch.setattr(settings_db, "read_setting", lambda *_args, **_kwargs: (True, True))
     # Stale cache so the refresh branch is entered.
     monkeypatch.setattr(web, "_dashboard_cache", {"weather": "", "news": [], "cached_at": 0})
     monkeypatch.setattr(web, "_dashboard_lock", asyncio.Lock())
@@ -154,6 +175,120 @@ def test_dashboard_concurrent_refresh_fetches_weather_once(monkeypatch):
 
     asyncio.run(_run())
     assert calls["n"] == 1
+
+
+def test_dashboard_weather_requires_persisted_consent(monkeypatch, tmp_path):
+    import sqlite3
+
+    monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
+    monkeypatch.setattr(settings_db, "_initialized", False)
+    monkeypatch.setattr(settings_db, "_wal_set", False)
+    settings_db.ensure_initialized()
+    calls = []
+
+    async def weather(_query):
+        calls.append(1)
+        return "Sunny, +20°C"
+
+    weather_plugin = MagicMock()
+    weather_plugin.get_weather = weather
+    orch = _simple_orch()
+    orch.plugins.get.side_effect = lambda name: weather_plugin if name == "weather" else None
+    monkeypatch.setattr(web, "orch", orch)
+    monkeypatch.setattr(web, "_dashboard_cache", {"weather": "", "cached_at": 0})
+    client = TestClient(web.app)
+
+    assert client.get("/dashboard").json()["weather"]["temp"] == "—"
+    assert calls == []
+    settings_db.put_category("general", {"dashboard_weather": True})
+    assert client.get("/dashboard").json()["weather"]["temp"] == "20"
+    assert calls == [1]
+    settings_db.put_category("general", {"dashboard_weather": False})
+    assert client.get("/dashboard").json()["weather"]["temp"] == "—"
+    assert calls == [1]
+
+    with sqlite3.connect(settings_db.DB_PATH) as conn:
+        conn.execute("UPDATE settings SET value='\"yes\"' WHERE category='general' AND key='dashboard_weather'")
+    assert client.get("/dashboard").json()["weather"]["temp"] == "—"
+    assert calls == [1]
+    with sqlite3.connect(settings_db.DB_PATH) as conn:
+        conn.execute("DELETE FROM settings WHERE category='general' AND key='dashboard_weather'")
+    assert client.get("/dashboard").json()["weather"]["temp"] == "—"
+    assert calls == [1]
+
+
+def test_dashboard_disable_during_refresh_discards_weather(monkeypatch):
+    import asyncio
+
+    allowed = True
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def weather(_query):
+        calls.append(1)
+        entered.set()
+        await release.wait()
+        return "London: +20°C, Sunny"
+
+    plugin = MagicMock()
+    plugin.get_weather = weather
+    orch = _simple_orch()
+    orch.plugins.get.side_effect = lambda name: plugin if name == "weather" else None
+    monkeypatch.setattr(web, "orch", orch)
+    monkeypatch.setattr(web, "_dashboard_cache", {"weather": "", "cached_at": 0})
+    monkeypatch.setattr(web, "_dashboard_lock", asyncio.Lock())
+    monkeypatch.setattr(settings_db, "read_setting", lambda *_args, **_kwargs: (True, allowed))
+    from agents.core.routers.dashboard import dashboard as handler
+
+    async def run():
+        nonlocal allowed
+        first = asyncio.create_task(handler())
+        await asyncio.wait_for(entered.wait(), 10)
+        allowed = False
+        second = asyncio.create_task(handler())
+        release.set()
+        results = await asyncio.gather(first, second)
+        assert all(json.loads(result.body)["weather"]["temp"] == "—" for result in results)
+
+    asyncio.run(run())
+    assert calls == [1]
+
+
+def test_dashboard_disable_during_calendar_refresh_hides_cached_weather(monkeypatch):
+    import asyncio
+
+    allowed = True
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def calendar():
+        entered.set()
+        await release.wait()
+        return []
+
+    plugin = MagicMock()
+    plugin.access_token = True
+    plugin.get_today_events = calendar
+    orch = _simple_orch()
+    orch.plugins.get.side_effect = lambda name: plugin if name == "google-calendar" else None
+    monkeypatch.setattr(web, "orch", orch)
+    monkeypatch.setattr(web, "_dashboard_cache", {"weather": "London: +20°C, Sunny", "cached_at": time.time()})
+    monkeypatch.setattr(web, "_dashboard_lock", asyncio.Lock())
+    monkeypatch.setattr(settings_db, "read_setting", lambda *_args, **_kwargs: (True, allowed))
+    from agents.core.routers.dashboard import dashboard as handler
+
+    async def run():
+        nonlocal allowed
+        request = asyncio.create_task(handler())
+        await asyncio.wait_for(entered.wait(), 10)
+        allowed = False
+        release.set()
+        return await request
+
+    response = asyncio.run(run())
+    assert json.loads(response.body)["weather"]["temp"] == "—"
+    assert json.loads(response.body)["weather"]["city"] == ""
 
 
 # ---------------------------------------------------------------------------

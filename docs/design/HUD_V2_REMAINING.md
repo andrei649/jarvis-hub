@@ -1866,3 +1866,19 @@ H697 local continuation (2026-11-13, V53): initial transcript rehydration and de
 2026-11-13 local V69 (H005, still partial): `sessions history` adds bounded owner keyset traversal beyond the recent20 list, with exact-agent/unassigned, age and loaded metadata query filters. Explicit result/page caps, cursor continuation and stop reasons distinguish exhausted pages from a partial scan. Strict bounded whitelisted pages, dedup/order preservation and buffered output refuse malformed/repeated cursors or late failures without false completion. Default recent listing and existing session mutations/exports remain unchanged. Filtering is client-side within the scanned pages; source/tool-call filters, interactive browse and fixed snapshot isolation remain separate. CLI-only parity; existing UI/endpoints unchanged.
 
 2026-11-14 Lot 2 HUD reachability + H032 MoA presets: wired 13 previously uncalled backend routes into HUD v2 (`UNCALLED_BACKLOG` 54 -> 41) and added Console → Admin → MoA Presets (`MoaPresetsPanel`). `SubAgentsPanel` now exposes incremental transcript inspection (`/api/subagents/{id}/transcript`), final result lookup (`/api/subagents/{id}/result`), and batch completion claim (`/api/subagents/claim`). `A2AInboxPanel` adds outbound peer registry CRUD (`DELETE /api/a2a/peers/{name}`). `OAuthPanel` adds Nous Portal account status, PKCE login start, poll, and logout (`/api/oauth/nous/{status,login,poll,logout}`). `McpPanel` renders pending host elicitation cards and posts schema-typed answers (`/api/admin/mcp/elicitations/{card_id}/answer`). `ChannelDeliveriesDisclosure` adds `dead_targets` listing and `lift gone flag` (`/api/channels/dead-targets/clear`). `JobsPanel` adds durable incident acknowledgement (`/api/jobs/incidents/{incident_id}/ack`), cross-job recent runs (`/api/jobs/runs`), and structured KV notepad editing (`/api/jobs/{job_id}/notepad/keys`). `MoaPresetsPanel` manages `moa:<name>` committee presets, global activation, recent quorum/speedup telemetry, and one-shot governed synthesis over `/api/llm/moa/*`. Verified via backend parity/auth/OpenAPI gates and Vitest; live external provider and physical mobile device acceptance remain separate.
+
+## Automatic dashboard weather
+
+Opening Chat loads the dashboard. Automatic weather is now off by default,
+including on upgrades without a saved choice. To enable it, open **All
+settings** in the desktop console, search for **Automatic dashboard weather**
+under **General**, turn it on and save. The weather plugin must also be
+available. Asking for weather in chat still uses the normal plugin controls.
+
+When enabled, dashboard refreshes can contact wttr.in. The service sees the
+public IP address and can infer approximate location. The dashboard shares
+the result with users who can view it and caches it for up to two minutes.
+Turn the setting off to stop future dashboard lookups. A request already
+sent cannot be recalled. The desktop omits the city when the service
+supplies none. The dashboard response keeps the same fields for clients.
+Native mobile has no separate control.

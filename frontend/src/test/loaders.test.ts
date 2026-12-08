@@ -42,6 +42,18 @@ describe('task-state normalization', () => {
 });
 
 describe('loadJarvisData current-evidence adapters', () => {
+  it('shows only a reported weather location and drops weather when disabled', async () => {
+    let weather = { city: '', temp: '14', desc: 'Clear' };
+    globalThis.fetch = vi.fn((url: string) => url === '/dashboard' ? ok({ weather }) : unavailable()) as unknown as typeof fetch;
+    expect((await loadJarvisData(false)).weather).toMatchObject({ city: '', temp: '14' });
+    weather = { ...weather, city: 'Example town' };
+    expect((await loadJarvisData(false)).weather?.city).toBe('Example town');
+    weather = { city: '', temp: '—', desc: '—' };
+    const disabled = await loadJarvisData(false);
+    expect(disabled.weather).toBeNull();
+    expect(disabled.sources.weather).toBeFalsy();
+  });
+
   it('retains all resident provider/id pairs and defensively filters the running view', async () => {
     const fetchMock = vi.fn((url: string) => {
       if (url === '/status') return ok({
