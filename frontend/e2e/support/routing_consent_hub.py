@@ -160,6 +160,17 @@ class InterruptibleModel(FakeOpenAIServer):
         self.tool_returned = threading.Event()
 
     def tool_choice(self, payload):
+        if any("Write the recovery trial note" in str(m.get("content"))
+               for m in payload["messages"] if m.get("role") == "user"):
+            if any(m.get("tool_call_id") == "trial_write" for m in payload["messages"]):
+                return None
+            if not any(t["function"]["name"] == "file_write" for t in payload["tools"]):
+                return None
+            args = json.dumps({"path": "trial.txt", "content": "synthetic note"})
+            call = {"id": "trial_write", "type": "function",
+                    "function": {"name": "file_write", "arguments": args}}
+            return {"index": 0, "finish_reason": "tool_calls",
+                    "message": {"role": "assistant", "content": "", "tool_calls": [call]}}
         if not any("Read the clock for the recovery trial" in str(m.get("content"))
                    for m in payload["messages"] if m.get("role") == "user"):
             return None
@@ -221,6 +232,9 @@ def main() -> None:
         keys = run_dir / "keys"
         home.mkdir()
         keys.mkdir()
+        workspace = home / "workspace"
+        workspace.mkdir()
+        target = workspace / "trial.txt"
         environ = scrubbed(dict(os.environ))
         environ.update({
             "PYTHON_DOTENV_DISABLED": "1", "PYTHONUNBUFFERED": "1",
@@ -233,7 +247,8 @@ def main() -> None:
             "JARVIS_LLM_WARMUP": "0", "JARVIS_MCP_AUTOCONNECT": "0",
             "JARVIS_LM_STUDIO_URL": f"http://127.0.0.1:{args.local_port}",
             "JARVIS_OLLAMA_URL": "http://127.0.0.1:9", "NERVA_WORKSPACE_SCHEDULER": "0",
-            "MEMORY_EMBED_TURNS": "0",
+            "MEMORY_EMBED_TURNS": "0", "JARVIS_FILE_TOOLS": "1",
+            "JARVIS_FILE_ROOTS": str(workspace), "JARVIS_FILE_WRITE_ROOTS": str(workspace),
         })
         os.environ.clear()
         os.environ.update(environ)
@@ -272,6 +287,11 @@ def main() -> None:
             gemini_module.llm_async_client = fixture_client
 
             async def routing_snapshot(request: Request) -> dict:
+                task_id = request.query_params.get("trial_task", "")
+                task = web.orch.autonomy_queue.get(int(task_id)) if task_id.isdecimal() else None
+                args = task.payload.get("args", {}) if task and task.kind == "toolrpc.file_write" else {}
+                exact_trial = (args.get("content") == "synthetic note"
+                               and (workspace / args.get("path", "")).resolve() == target.resolve())
                 with local._lock:
                     requests = list(local.requests)
                 completions = [r for r in requests if r["path"] == "/v1/chat/completions"]
@@ -281,6 +301,8 @@ def main() -> None:
                     for r in completions if r["body"].get("stream") is True
                 )
                 return {
+                    "exact_trial": exact_trial,
+                    "trial_written": target.is_file() and target.read_bytes() == b"synthetic note",
                     "local": {"count": len(completions), "model": LOCAL_MODEL if completions else "",
                               "recovered": recovered,
                               "fragment_in_followup": any(

@@ -59,12 +59,12 @@ async def hub(monkeypatch, tmp_path):
             orch.checkpoints.close()
 
 
-async def run_turn(client, state, *, save=True, finish=False, turn_id="a" * 32, held=False, tools=False):
+async def run_turn(client, state, *, save=True, finish=False, turn_id="a" * 32, held=False, tools=False, auth=None):
     visible = OutboundStream().push(PREFIX)
     assert bool(visible) != held and visible != PREFIX  # the gate can hold the entire draft
     if finish:
         state.finish.set()
-    headers = {"X-Nerva-Turn-Id": turn_id, **(SAVE if save else {})}
+    headers = {"X-Nerva-Turn-Id": turn_id, **(auth or {}), **(SAVE if save else {})}
     if tools:
         headers["X-Nerva-Save-Tool-Outcomes"] = "1"
     request = Request({"type": "http", "method": "POST", "scheme": "http", "path": "/chat/stream",
@@ -88,7 +88,7 @@ async def run_turn(client, state, *, save=True, finish=False, turn_id="a" * 32, 
     if not finish:
         if not held:
             await asyncio.wait_for(token_sent.wait(), 5)
-        stopped = await client.post("/chat/interrupt", json={"turn_id": turn_id})
+        stopped = await client.post("/chat/interrupt", json={"turn_id": turn_id}, headers=auth)
         assert stopped.status_code == 200 and stopped.json()["interrupted"] == 1
     await asyncio.wait_for(turn, 5)
     return received, visible
@@ -156,8 +156,12 @@ async def test_save_partial_is_opt_in(hub):
 
 @pytest.mark.asyncio
 async def test_partial_is_owner_only(hub, monkeypatch):
+    from agents.core.tool_rpc import ToolRPCServer
+
     client, _, state, _ = hub
-    await run_turn(client, state)
+    server = ToolRPCServer()
+    server.register_tool("example", lambda _: {"ok": True})
+    state.invoke = lambda: server.handle({"tool": "example"})
     monkeypatch.setattr(web, "USER_TOKEN", "synthetic-user")
     monkeypatch.setattr(web, "ADMIN_TOKEN", "synthetic-admin")
     monkeypatch.setenv("JARVIS_USER_TOKEN", "synthetic-user")
@@ -166,6 +170,13 @@ async def test_partial_is_owner_only(hub, monkeypatch):
         verify=lambda _value: None, env_revoked=lambda _tier: False))
     guest = {"X-User-Token": "synthetic-user"}
     owner = {"X-Admin-Token": "synthetic-admin"}
+    # Ordinary desktop text requests keep their user credential even when recovery is enabled.
+    await run_turn(client, state, tools=True, auth=guest)
+    assert "tool_outcomes" not in (await client.get("/memory", headers=guest)).json()["turns"][0]
+    assert "tool_outcomes" not in (await client.post("/sessions/resume", json={"session_id": SESSION},
+                                                      headers=guest)).json()["turns"][0]
+    assert (await client.get("/memory", headers=owner)).json()["turns"][0]["tool_outcomes"] == [
+        {"tool": "tool", "outcome": "unknown"}]
     assert not partials((await client.get("/memory", headers=guest)).json()["turns"])
     assert not partials((await client.post("/sessions/resume", json={"session_id": SESSION},
                                            headers=guest)).json()["turns"])

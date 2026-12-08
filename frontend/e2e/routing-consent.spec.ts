@@ -491,6 +491,39 @@ test('Stop during a broken stream keeps both follow-ups until one is released', 
   expect(attempts).toEqual([first, chosen]);
 });
 
+test('an approved file change appears on the original question after reopening', async ({page}) => {
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  await ask(page, '/new');
+  await to(page).selectOption('frigga');
+  await page.getByRole('button', {name:'Options', exact:true}).click();
+  await page.getByRole('button', {name:'Save interrupted text to this hub', exact:true}).click();
+  await page.keyboard.press('Escape');
+  expect((await page.request.put('/api/admin/settings/llm', {
+    headers: adminHeaders, data: {values: {tool_loop_enabled: true}},
+  })).ok()).toBe(true);
+  const prompt = 'Write the recovery trial note';
+  await field(page).fill(prompt);
+  await send(page).click();
+  const outcomes = async () => {
+    const memory = await (await page.request.get('/memory', {headers: adminHeaders})).json();
+    return memory.turns.find((row: {content:string}) => row.content === prompt)?.tool_outcomes || [];
+  };
+  await expect.poll(outcomes).toEqual([{tool:'file_write', outcome:'pending', task_id:expect.any(Number)}]);
+  const id = (await outcomes())[0].task_id;
+  const trial = async () => (await page.request.get('/__test/routing?trial_task=' + id, {headers: adminHeaders})).json();
+  expect(await trial()).toMatchObject({exact_trial:true, trial_written:false});
+  await page.reload();
+  await expect(page.locator('[data-tool-outcomes]')).toContainText('Awaiting approval');
+  expect((await page.request.post('/autonomy/tasks/' + id + '/decision', {
+    headers: adminHeaders, data: {action:'accept'},
+  })).ok()).toBe(true);
+  await expect.poll(trial, {timeout:30000}).toMatchObject({trial_written:true});
+  await expect.poll(outcomes).toEqual([{tool:'file_write', outcome:'applied', task_id:id}]);
+  await page.reload();
+  await expect(page.locator('[data-tool-outcomes]')).toContainText('verified the file change');
+});
+
 test('Stop after a real tool round reopens its outcome without a second send', async ({page}) => {
   await page.goto('/v2/chat');
   await expect(to(page)).toBeVisible();

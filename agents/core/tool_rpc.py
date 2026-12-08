@@ -917,7 +917,12 @@ class ToolRPCServer:
         draft = active_capture.get()
         if draft is not None and draft.tools and not draft.closed:
             # Await the durable marker before reading the registration or checking admission.
-            async with track(draft, str((request or {}).get("tool", ""))) as attempt:
+            name = str((request or {}).get("tool", ""))
+            registration = self._tools.get(name)
+            async with track(draft, name) as attempt:
+                if (str((request or {}).get("tool", "")) != name
+                        or self._tools.get(name) is not registration):
+                    return {"ok": False, "reason": "registration_changed", "tool": name}
                 return await self._handle(request, actor, _execution_check, attempt)
         return await self._handle(request, actor, _execution_check, None)
 
@@ -1049,6 +1054,9 @@ class ToolRPCServer:
                     return refused("enqueue_failed")
                 self._record("toolrpc.gated", name, agent=effective_actor)
                 if review is not None:
+                    if attempt:
+                        # Review can wait for an owner decision. Keep the task link across a crash.
+                        await attempt.save()
                     if self._tools.get(name) is not spec:
                         return {"ok": False, "reason": "registration_changed", "tool": name,
                                 "task_id": task_id}

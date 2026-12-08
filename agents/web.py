@@ -2331,7 +2331,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                             if save_partial and bound_instance:
                                 from agents.core.memory.interrupted import Capture
                                 draft = Capture(orch.checkpoints, bound_session, bound_instance,
-                                                tools=bool(save_tool_outcomes and principal and principal.admin))
+                                                tools=save_tool_outcomes)
                             with steer_ctx, draft or nullcontext():
                                 try:
                                     if not _instance_matches(session_id, expected_session_instance):

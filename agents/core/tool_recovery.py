@@ -81,6 +81,12 @@ class _Attempt:
         if context and (context.session_id, context.session_instance) == (self.draft.sid, self.draft.instance):
             self.origin = context.turn_id
 
+    async def save(self):
+        try:
+            await asyncio.to_thread(self.finish)
+        except Exception:
+            _unavailable()
+
     def finish(self):
         with self.draft.cp._lock, self.draft.cp._conn as db:
             if not self.dispatched:
@@ -106,16 +112,17 @@ async def track(draft, name):
         yield attempt
     finally:
         if saved:
-            try:
-                await asyncio.to_thread(attempt.finish)
-            except Exception:
-                _unavailable()
+            await attempt.save()
 
 
 def for_questions(cp, sid, instance, questions, queue):
     """Resolve late approvals on each read. Never nest the checkpoint and queue locks."""
     def read():
+        from .session_continuation import history_identity
+
         with cp._lock:
+            if history_identity(cp._conn, sid)[0] != instance:
+                return []
             return [tuple(row) for row in cp._conn.execute(
                 """SELECT question,tool,read_only,origin,task_id,attempt FROM session_tool_attempts
                    WHERE session_id=? AND instance=? ORDER BY rowid""", (sid, instance))

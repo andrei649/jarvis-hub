@@ -176,17 +176,23 @@ async def for_display(cp, sid, instance, rows, *, queue=None):
         return rows
 
     def read():
+        questions = {_key(row) for row in rows if row.get("role") == "user" and not row.get("foreign_origin")}
+        try:
+            outcomes = tool_recovery.for_questions(cp, sid, instance, questions, queue)
+        except Exception:
+            _log.warning("Could not read local tool outcomes")
+            outcomes = {}
+        # Read fragments after any wait on the approval queue. The owner can erase either copy.
         with cp._lock:
             if history_identity(cp._conn, sid)[0] != instance:
-                return []
-            return cp._conn.execute(
+                return [], {}
+            saved = cp._conn.execute(
                 "SELECT question,body,clipped,answer FROM session_reply_fragments "
                 "WHERE session_id=? AND instance=? ORDER BY part", (sid, instance)).fetchall()
+            return saved, outcomes
 
     try:
-        saved_rows = await asyncio.to_thread(read)
-        questions = {_key(row) for row in rows if row.get("role") == "user" and not row.get("foreign_origin")}
-        outcomes = await asyncio.to_thread(tool_recovery.for_questions, cp, sid, instance, questions, queue)
+        saved_rows, outcomes = await asyncio.to_thread(read)
         if not saved_rows and not outcomes:
             return rows
         fragments = {}

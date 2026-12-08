@@ -161,10 +161,10 @@ it('reopens an interrupted fragment beside its question as display-only plain te
   expect(outcomes.textContent).toMatch(/Verify before repeating/);
   expect(outcomes.textContent).toMatch(/Reopen this chat for updates/);
   expect(outcomes.textContent).toMatch(/No automatic replay/);
-  expect(outcomes.textContent).toMatch(/read.only operation reviewed.*completion unconfirmed/i);
+  expect(outcomes.textContent).toMatch(/read.only operation.*completion unconfirmed/i);
   expect(outcomes.textContent).toMatch(/awaiting approval/i);
-  expect(outcomes.textContent).toMatch(/file attempt confirmed applied/i);
-  expect(outcomes.textContent).toMatch(/file attempt confirmed refused/i);
+  expect(outcomes.textContent).toMatch(/verified the file change/i);
+  expect(outcomes.textContent).toMatch(/refused this file change/i);
   expect(outcomes.textContent).not.toMatch(/assistant_tool|foreign_tool/);
   expect(outcomes.querySelector('li strong, li script')).toBeNull();
   expect(outcomes.querySelector('li')?.textContent).toMatch(/\*\*write_file\*\* <script>alert\(1\)<\/script>.*Outcome unknown/);
