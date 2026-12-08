@@ -1,5 +1,7 @@
 # Coada de finalizare Nerva
 
+> **8 decembrie 2026.** Începe cu SW-01 din [backlog](../../BACKLOG.md#daily-use-after-hermes--2026-12-08). [Planul de trecere de la Hermes](../WORKSHOP_ROADMAP.md) și [auditul celor 697 de funcții](../research/2026-12-08-hermes-audit.md) continuă dezvoltarea după această etapă. Starea F rămâne istoricul obiectivelor de mai jos.
+
 „Gata” înseamnă cele nouă comportamente din
 [decizia din 2026-11-25](../decisions/2026-11-25-nerva-finish-line.md). Coada de mai jos urmărește acele nouă comportamente. Lucrul aprobat pe 2 decembrie pentru Atelier și comparația între produse este în [foaia de parcurs](../WORKSHOP_ROADMAP.md).
 

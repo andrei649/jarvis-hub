@@ -1,5 +1,7 @@
 # Nerva — Developer Instructions & Long-Range Development Roadmap
 
+> **December 8, 2026.** Follow the [daily-use roadmap](WORKSHOP_ROADMAP.md) and [active backlog](../BACKLOG.md#daily-use-after-hermes--2026-12-08) for current priorities. Earlier plans below do not reopen retired features.
+
 > Owner scope update (2026-10-27): WorldView is retired. Any WorldView delivery or planning entries below are historical and must not become new AI queue work. Signal Layer remains independent.
 
 > For any developer (human or AI) joining jarvis-hub/Nerva: **Part I** is how to work here,
