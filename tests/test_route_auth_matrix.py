@@ -267,6 +267,9 @@ IN_HANDLER_STEP_UP = {
 # it is pinned here with a probe.
 _INH = "tests/test_route_inhandler_guards.py::"
 IN_HANDLER_GUARD_SITES = {
+    "agents/core/routers/sessions.py:get_session_presence": (
+        "tests/test_session_presence.py::test_auth_validation_identity_and_read_only",
+        "tests/test_session_presence.py::test_wait_rechecks_admin_and_reconnected_store"),
     "agents/core/routers/dashboard.py:dashboard_today_entries": (
         "tests/test_finish_line_memory_source.py::test_source_references_require_admin_even_when_user_can_read_entries",),
     "agents/core/routers/dashboard.py:dashboard_today_entry": (
@@ -338,9 +341,6 @@ IN_HANDLER_TIER_SITES = {
         "tests/test_session_transcript.py::test_board_receipt_only_in_owner_resume_projection"),
     "agents/core/routers/memory_hud.py:memory": (
         "tests/test_session_transcript.py::test_board_receipt_only_in_owner_resume_projection",),
-    "agents/core/routers/sessions.py:get_session_presence": (
-        "tests/test_session_presence.py::test_auth_validation_identity_and_read_only",
-        "tests/test_session_presence.py::test_wait_rechecks_admin_and_reconnected_store"),
     "agents/core/routers/sessions.py:get_recent_plans": (
         _H441 + "test_recent_todo_omits_foreign_plans_and_native_stamps_remain_usable",),
     "agents/core/routers/canvas.py:canvas_post": (
