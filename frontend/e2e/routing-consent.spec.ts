@@ -205,3 +205,65 @@ test('a second window recovers a deleted chat and sends the restored text exactl
   expect(snapshot.session).toBe(current);
   expect(snapshot.turns.filter((turn: {content:string}) => turn.content === prompt)).toHaveLength(1);
 });
+
+test('a short stream resumes the same reply without a second prompt', async ({page}) => {
+  await routing(page);
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  await ask(page, '/new');
+  await to(page).selectOption('frigga');
+  const options = page.getByRole('button', {name: 'Options', exact: true});
+  const option = page.getByRole('button', {name: 'Reconnect text replies'});
+  await options.click();
+  await expect(option).toHaveAttribute('aria-pressed', 'false');
+  await option.click();
+  await expect(options).toContainText('Reconnect on');
+  await page.keyboard.press('Escape');
+  const before = await routing(page);
+  const requests: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/chat/stream') requests.push('send');
+    if (path === '/chat/stream/resume') requests.push('resume ' + request.headers()['last-event-id']);
+  });
+
+  // Drop the real response after its first complete frame. All subsequent
+  // requests and events still travel through the real hub and model fixture.
+  await page.evaluate(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (...args) => {
+      const response = await original(...args);
+      if (new URL(response.url).pathname !== '/chat/stream' ||
+          response.headers.get('X-Nerva-Reconnect') !== '1') return response;
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+      let prefix = '';
+      while (!prefix.includes('\n\n')) {
+        const {done, value} = await reader.read();
+        if (done) throw new Error('No complete start frame');
+        prefix += value;
+      }
+      void reader.cancel().catch(() => {});
+      return new Response(prefix.slice(0, prefix.indexOf('\n\n') + 2), {headers: response.headers});
+    };
+  });
+
+  // The model fixture counts this exact streamed question separately from
+  // background requests such as generating a conversation title.
+  const prompt = 'Recover this synthetic question exactly once';
+  await field(page).fill(prompt);
+  await send(page).click();
+  const reply = page.locator('[data-turn="reply"]').filter({has: page.locator('[data-marker="localRunner"]')});
+  await expect(reply).toHaveCount(1, {timeout: 30_000});
+  await expect(reply.locator('[data-turn-body]')).toHaveText(/\S/);
+  expect(requests).toEqual(['send', 'resume 1']);
+  const after = await routing(page);
+  expect(after.local.recovered).toBe(before.local.recovered + 1);
+  expect(after.cloud.count).toBe(before.cloud.count);
+  const history = await page.request.get('/memory', {headers: adminHeaders});
+  expect(history.status()).toBe(200);
+  const transcript = await history.json();
+  expect(transcript.turns.filter((turn: {content:string}) => turn.content === prompt)).toHaveLength(1);
+  await page.reload();
+  await options.click();
+  await expect(option).toHaveAttribute('aria-pressed', 'false');
+});

@@ -948,6 +948,8 @@
   "POST /chat/pending/{prompt_id}/answer",
   "POST /chat/steer",
   "POST /chat/stream",
+  "POST /chat/stream/discard",
+  "POST /chat/stream/resume",
   "POST /heartbeat/{agent_id}/run",
   "POST /heartbeat/{agent_id}/start",
   "POST /heartbeat/{agent_id}/stop",

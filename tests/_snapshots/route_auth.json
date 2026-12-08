@@ -952,6 +952,8 @@
   "POST /chat/pending/{prompt_id}/answer": "user",
   "POST /chat/steer": "user",
   "POST /chat/stream": "user",
+  "POST /chat/stream/discard": "user",
+  "POST /chat/stream/resume": "user",
   "POST /heartbeat/{agent_id}/run": "admin",
   "POST /heartbeat/{agent_id}/start": "admin",
   "POST /heartbeat/{agent_id}/stop": "admin",

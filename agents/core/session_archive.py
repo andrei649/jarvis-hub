@@ -81,6 +81,9 @@ def unwatch_removal(session_id: str, watcher: tuple[asyncio.AbstractEventLoop, a
 
 
 def _publish_removal(session_id: str) -> None:
+    from .chat_reconnect import forget
+
+    forget(session_id)
     with _presence_lock:
         waiting = tuple(_presence_waiters.get(session_id, ()))
     for loop, event in waiting:

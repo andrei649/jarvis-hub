@@ -50,6 +50,7 @@ class LiveTurn:
     task: asyncio.Task
     turn_id: str | None = None
     interrupted: bool = False
+    interrupt_consumed: bool = False
 
 
 _live: dict[str, set[LiveTurn]] = {}
@@ -126,10 +127,13 @@ def absorb(turn: LiveTurn | None) -> bool:
     When it is, the task's cancel request is withdrawn (``uncancel``) so the web door
     can answer normally; a cancel from anywhere else (a disconnect, shutdown) is not
     absorbed and keeps propagating."""
-    if turn is None or not turn.interrupted:
+    if turn is None or not turn.interrupted or turn.interrupt_consumed:
         return False
     task = asyncio.current_task()
     if task is None or task is not turn.task or task.cancelling() != 1:
         return False
     task.uncancel()
+    # A later disconnect, erasure or shutdown can cancel the interrupted reply
+    # while it waits for buffer space. Only the original Stop is recoverable.
+    turn.interrupt_consumed = True
     return True

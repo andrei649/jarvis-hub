@@ -28,7 +28,7 @@ import { noticeMessages } from './turn-notices';
 import { toolActivity, turnOutcome, type TurnOutcome } from './turn-outcome';
 import { createLatestRefreshRunner, loadJarvisData } from './api/loaders';
 import { PREVIEW_MODE_LIVE_KEYS, useLiveModes } from './api/live';
-import { postStream, apiGet, apiPost, apiFetchOnce, getToken, getAdminToken } from './api/client';
+import { postStream, postReconnectStream, apiGet, apiPost, apiFetchOnce, getToken, getAdminToken } from './api/client';
 import type { CloudHistoryPreview, CloudHistorySend } from './cloud-history';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession } from './api/owner-session';
 import { pendingQuestion, PendingQuestion, type Question, type QuestionAnswer } from './pending-question';
@@ -232,6 +232,8 @@ function App({ floating = false }: {
   const recipientSelected = useRef(!!initialRecipient.current);
   const recipientPrincipalAtChoice = useRef(recipientPrincipal());
   const [messages, setMessages] = useState<any[]>(demo ? V2.SEED_MESSAGES : []);
+  const [reconnectChat, setReconnectChat] = useState(false);
+  const [reconnectingTurns, setReconnectingTurns] = useState<ReadonlySet<number>>(() => new Set());
   const [currentOutcome, setCurrentOutcome] = useState<TurnOutcome | null>(null);
   const sessionId = useRef<string | null>(savedChatSession());
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessionId.current);
@@ -667,7 +669,8 @@ function App({ floating = false }: {
     timers.current.forEach(clearTimeout); timers.current = [];
     const ctl = new AbortController();
     const wireBytes = new Uint8Array(16);
-    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const secureRandom = typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function';
+    if (secureRandom) {
       crypto.getRandomValues(wireBytes);
     } else {
       for (let i = 0; i < 16; i++) wireBytes[i] = Math.floor(Math.random() * 256);
@@ -727,7 +730,8 @@ function App({ floating = false }: {
         ? 'Conexiunea s-a închis înainte de confirmarea rezultatului. Răspunsul poate fi incomplet. Verifică istoricul și activitatea înainte să retrimiți.'
         : 'Connection ended before completion. The reply may be incomplete. Check history and activity before sending again.');
     };
-    postStream('/chat/stream', { message: text, agent: activeId, tool_events: true,
+    const reconnectTurn = reconnectChat && secureRandom && source === 'typed' && !demo && !excerpts?.length && !history && !board && !cloudHistory && !cardSource && !onAdmitted;
+    const streamBody = { message: text, agent: activeId, tool_events: true,
       ...(source==='typed' && directReply && !text.trim().startsWith('/') ? { reasoning: 'none' } : {}),
       ...(excerpts?.length ? { attachments: excerpts } : {}),
       ...(onAdmitted && excerpts?.length ? { require_full_attachments: true } : {}),
@@ -736,7 +740,8 @@ function App({ floating = false }: {
       ...(board ? { board_references: board.boardReferences, ...(board.allowBoardCloud ? { allow_board_cloud: true } : {}) } : {}),
       ...(history ? { history_reference: history.reference } : {}),
       ...(cloudHistory ? { cloud_history: cloudHistory } : {}),
-      ...(requestedSession ? { session_id: requestedSession } : {}) }, (evt) => {
+      ...(requestedSession ? { session_id: requestedSession } : {}) };
+    const onStreamEvent = (evt: any) => {
       if(closed||epoch!==turnEpoch.current||ctl.signal.aborted)return;
       receivedFrame=true;
       // An authoritative end may win the race with a pending interrupt.
@@ -824,7 +829,19 @@ function App({ floating = false }: {
         if (notes.length) setMessages((m) => [...m, ...notes]);
         settle(finalText);
       }
-    }, { signal: ctl.signal, admin: streamAdmin, headers: { 'X-Nerva-Turn-Id': wireTurnId } }).then(() => {
+    };
+    const streamCall = reconnectTurn
+      ? postReconnectStream('/chat/stream', streamBody, onStreamEvent, { signal: ctl.signal, admin: streamAdmin,
+        turnId: wireTurnId, isCurrent: () => samePrincipal() && (closed ||
+          (epoch === turnEpoch.current && requestedGeneration === sessionGeneration.current && requestedSession === sessionId.current)),
+        onReconnectStateChange: active => setReconnectingTurns(current => {
+          const next = new Set(current);
+          if (active) next.add(id); else next.delete(id);
+          return next;
+        }) })
+      : postStream('/chat/stream', streamBody, onStreamEvent,
+        { signal: ctl.signal, admin: streamAdmin, headers: { 'X-Nerva-Turn-Id': wireTurnId } });
+    streamCall.then(() => {
       // EOF without an end frame must still release the composer and voice promise.
       if(closed || textTurns.current.get(id)?.stopping)return;
       reportReference(false);
@@ -846,7 +863,7 @@ function App({ floating = false }: {
         setMessages(messages=>messages.filter(message=>message._draftTurnId!==id && message._turnId!==id));
         settle('');return;
       }
-      if(receivedFrame && err?.name!=='AbortError'){incomplete();return;}
+      if((receivedFrame || err?.reconnectUncertain) && err?.name!=='AbortError'){incomplete();return;}
       if (history && err?.name !== 'AbortError') {
         setMessages(messages => [...messages.filter(message => message._turnId !== id && message._historyTurnId !== id), { role: 'agent', who: 'system',
           role_label: '', ts: fmtTimeShort(new Date()), text: lang === 'ro'
@@ -889,7 +906,7 @@ function App({ floating = false }: {
         : '⚠ No reply — the model backend is unreachable or no model is loaded. Load a model (Settings › Model setup), or turn the demo sample on from search (Ctrl K) to preview the interface.' }]);
       settle('');
     });
-  }).finally(() => { if (!demo) notifyDesktopConversation(); }), [t, activeId, agents, recipientReady, runMock, demo, thinking, selectSession, lang, clearRecipient]);
+  }).finally(() => { if (!demo) notifyDesktopConversation(); }), [t, activeId, agents, recipientReady, runMock, demo, thinking, selectSession, lang, clearRecipient, reconnectChat]);
 
   const runVision=useCallback(async(text:string,draft:VisionDraft)=>{
     if(turnBusy.current||thinking||textTurns.current.size>0)return;
@@ -1300,6 +1317,7 @@ function App({ floating = false }: {
     messages, thinking, onStop: (id?:number) => typeof id === 'number' ? stopTextTurn(id) : stopTurn(), onProv: setProvModal, onArtifactSaved: demo ? undefined : bumpArtifacts,
     exportAllowed: !demo, messageActionsAllowed: !demo, messageScope: `${activeId}:${activeSessionId || ''}`, lang, t,
     onSubmit: submit, mic: voice.active, setMic: voice.toggle, voice, cfg: voiceCfg, onCfg: setVoice, micMuted: trust.mic === 'off',
+    reconnectChat, reconnectingChat: reconnectingTurns.size > 0, onReconnectChatChange: setReconnectChat,
     motion, demo, agent: activeId, agents, recipientStatus, sessionId: activeSessionId || '', selectedTurn: !demo,
     outcome: currentOutcome, power, projectForChat, onProjectReviewed: () => setProjectForChat(null),
     workshopCard, onDismissWorkshopCard: () => setWorkshopCard(null),

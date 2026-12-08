@@ -77,7 +77,8 @@ export function TalkRegister(props: TalkRegisterProps) {
       onSelectAgent={onSelectAgent} approvalMode={mode} variant={variant} openHistory={openHistory}
       recipientSwitch={talk.recipientSwitch} onRecipientSwitch={talk.onRecipientSwitch}
       recipientRefusal={talk.recipientRefusal} recipientHold={talk.recipientHold}
-      recipientSwitchDropped={talk.recipientSwitchDropped} onRecipientSwitchDropped={talk.onRecipientSwitchDropped} />
+      recipientSwitchDropped={talk.recipientSwitchDropped} onRecipientSwitchDropped={talk.onRecipientSwitchDropped}
+      reconnectChat={talk.reconnectChat} reconnectingChat={talk.reconnectingChat} onReconnectChatChange={talk.onReconnectChatChange} />
   );
 
   if (variant === 'floating') {

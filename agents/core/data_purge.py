@@ -582,6 +582,9 @@ async def clear_live_memory(orch) -> tuple[list[str], list[str]]:
         failed.append(f"{what}: {exc}")
 
     mem = getattr(orch, "memory", None)
+    from .chat_reconnect import cancel
+
+    await cancel()
     # H428 — a turn embedding still queued, or a recall still running, from before
     # the forget must never be stored or served after it. Done before the wipe and
     # again after it: a recall or embedding that started in between read or carries
@@ -591,6 +594,7 @@ async def clear_live_memory(orch) -> tuple[list[str], list[str]]:
         await _clear_live_stores(orch, mem, cleared, _note_failure)
     finally:
         _forget_in_flight(orch, mem, erasing=False)
+        await cancel()
     return cleared, failed
 
 

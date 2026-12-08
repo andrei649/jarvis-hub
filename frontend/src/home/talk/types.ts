@@ -90,6 +90,9 @@ export interface ConversationProps {
 
 /** Today's InputBar props (cockpit.tsx), unchanged. */
 export interface InputBarProps {
+  readonly reconnectChat?: boolean;
+  readonly reconnectingChat?: boolean;
+  readonly onReconnectChatChange?: (enabled: boolean) => void;
   readonly missingChat?: {
     readonly drafts: readonly string[];
     readonly early: boolean;

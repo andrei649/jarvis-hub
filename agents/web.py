@@ -767,6 +767,8 @@ async def lifespan(application: FastAPI):
     # H161: the clean-shutdown mark first — a later step that hangs must not make this
     # stop look like an out-of-memory kill to the next start.
     resource_pressure.monitor().stop()
+    from agents.core import chat_reconnect
+    await chat_reconnect.cancel()
     vault_stop.set()
     await vault_worker
     # Before the orchestrator closes: in-flight workspace report runs use its model router.
@@ -2051,7 +2053,7 @@ _CHAT_STREAM_PING_SECONDS = 15.0
 async def _chat_event_stream(orch, message: str, agent: str, agent_override, principal=None, reasoning=None, session_id=None,
                              attached=None, own_words=None, pending_actor=None, pending_current=None, refused=None,
                              tool_events=False, turn_id=None, pending_poll=False, pending_owner=None, board_sources=None,
-                             disclosure=None, local_projects=False):
+                             disclosure=None, local_projects=False, still_bound=None):
     """SSE producer for /chat/stream — cancellation-safe (AUD-7 / F8).
 
     The model turn runs in a background ``runner`` task feeding a queue; this
@@ -2069,7 +2071,18 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
     With *pending_poll* (header ``X-Nerva-Pending: poll``, `nerva chat -i`) the turn's
     questions are offered through ``GET /chat/pending`` exactly as for ``POST /chat``
     (the owner check is *pending_owner*, ``http_owner``) instead of as in-stream events."""
-    queue: asyncio.Queue = asyncio.Queue()
+    # A detached reader can stall at a send. Backpressure tokens and end the
+    # stream as incomplete if synchronous progress callbacks cannot keep up.
+    queue: asyncio.Queue = asyncio.Queue(maxsize=128 if still_bound is not None else 0)
+    overflow = False
+
+    def enqueue_progress(event):
+        nonlocal overflow
+        try:
+            queue.put_nowait(event)
+        except asyncio.QueueFull:
+            overflow = True
+
     # Parity with /chat: the ids this turn pushed onto the approval queue, so a
     # streamed "…requires approval" names something the HUD can act on. Filled by
     # the runner just before it announces the end, because the sink lives in the
@@ -2117,19 +2130,19 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 usage=snapshot, status=collector.status_snapshot()), usage=snapshot))
             try:
                 if asyncio.get_running_loop() is loop:
-                    queue.put_nowait(event)
+                    enqueue_progress(event)
             except RuntimeError:
-                loop.call_soon_threadsafe(queue.put_nowait, event)
+                loop.call_soon_threadsafe(enqueue_progress, event)
 
         def tool_progress(row):
             # G11 (H544): already cut to tool/call id/status by the trail itself.
             try:
                 if asyncio.get_running_loop() is loop:
-                    queue.put_nowait(("tool", row))
+                    enqueue_progress(("tool", row))
                     return
             except RuntimeError:
                 pass
-            loop.call_soon_threadsafe(queue.put_nowait, ("tool", row))
+            loop.call_soon_threadsafe(enqueue_progress, ("tool", row))
 
         from agents.core.observability.tool_events import turn_listener
         listening = turn_listener(tool_progress) if tool_events else nullcontext()
@@ -2206,6 +2219,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                     if session_id is not None:
                         from agents.core.session_continuation import prepare_session
                         await prepare_session(orch, session_id)
+                    if still_bound is not None and not still_bound():
+                        raise RuntimeError("chat binding changed before dispatch")
                     pending_service = getattr(orch, "_pending_input_service", None)
                     runtime = (pending_service() if pending_actor is not None and callable(pending_service) else None)
                     bound_session = session_id or getattr(orch, "session_id", None)
@@ -2247,7 +2262,13 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                                                         turn_interrupts.NOTICE_TEXT)
                         finally:
                             code_interruptions.reset_conversation(conversation_token)
-            session = getattr(orch, "session_id", session)
+            actual = getattr(orch, "session_id", session)
+            if still_bound is None:
+                session = actual
+            elif actual and actual == transition_sink.session_id:
+                # Only this turn's confirmed /new can move a reconnecting reader.
+                still_bound.pin_transition(actual)
+                session = actual
             await end(full)
         except turn_interrupts.TurnIdInUse:
             await end("Turn ID already in use.")
@@ -2289,6 +2310,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 # Local models can prefill for longer than the client's idle timeout.
                 yield ": ping\n\n"
                 continue
+            if overflow:
+                return
             if kind == "token":
                 yield f"data: {json.dumps({'type': 'token', 'text': data})}\n\n"
             elif kind == "outcome_progress":
@@ -2345,6 +2368,17 @@ async def chat_stream(req: ChatRequest, request: Request):
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     req = _pin_sourced_destination(req, request)
+    reconnect = "x-nerva-reconnect" in request.headers
+    binding = None
+    if reconnect and req.session_id is None:
+        # A queued or detached turn must never follow a later choice in another tab.
+        sid = getattr(orch, "session_id", None)
+        if not sid:
+            raise HTTPException(status_code=409, detail="stream_unavailable")
+        req = req.model_copy(update={"session_id": sid})
+    if reconnect:
+        from agents.core import chat_reconnect
+        binding = chat_reconnect.Binding(orch, req.session_id, request)
     await _guard_chat_request(req, request)
     disclosure = await chat_cloud_history.prepare(orch, req, owner=_web_principal(request).admin)
     verified_history = await _history_source(req, request)
@@ -2385,15 +2419,18 @@ async def chat_stream(req: ChatRequest, request: Request):
     # H223: `nerva chat -i` asks for the POST /chat question path (GET /chat/pending, which
     # also carries the owner's secret prompts) instead of in-stream clarify events.
     pending_poll = request.headers.get("x-nerva-pending", "").strip().lower() == "poll"
-    return StreamingResponse(
-        _chat_event_stream(orch, message, req.agent, agent_override, principal=_web_principal(request), reasoning=req.reasoning, session_id=req.session_id,
+    stream = _chat_event_stream(orch, message, req.agent, agent_override, principal=_web_principal(request), reasoning=req.reasoning, session_id=req.session_id,
                            disclosure=disclosure,
                            attached=expansion, own_words=req.message, pending_actor=actor, board_sources=verified_boards,
                            pending_current=lambda: actor is not None and http_actor(request) == actor,
                            refused=refused, tool_events=req.tool_events,
                            turn_id=turn_interrupts.turn_id_from(request.headers.get(turn_interrupts.TURN_ID_HEADER)),
                            pending_poll=pending_poll, pending_owner=lambda: http_owner(request),
-                           local_projects=direct_local_owner(request)),
+                           local_projects=direct_local_owner(request), still_bound=binding)
+    if reconnect:
+        return chat_reconnect.start(request, stream, binding)
+    return StreamingResponse(
+        stream,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

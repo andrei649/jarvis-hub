@@ -539,7 +539,10 @@ class ConversationMemory:
         return "\n".join(lines)
 
     async def clear(self, session_id: str = None):
+        from ..chat_reconnect import forget
+
         async with self._lock:
+            forget(session_id)
             if session_id:
                 self.invalidate_active_images(session_id)
                 self.sessions.pop(session_id, None)

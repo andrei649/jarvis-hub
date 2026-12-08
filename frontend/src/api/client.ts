@@ -378,6 +378,10 @@ export async function postStream(
 ): Promise<void> {
   const res = await request('POST', path, body, opts);
   if (!res.ok) await failMutation('POST', path, res);
+  return readLegacyStream(res, path, onEvent);
+}
+
+async function readLegacyStream(res: Response, path: string, onEvent: (evt: any) => void): Promise<void> {
   if (!res.body) throw Object.assign(new Error(`stream ${path} -> ${res.status}`), { status: res.status });
   const reader = res.body.getReader();
   const dec = new TextDecoder();
@@ -403,6 +407,141 @@ export async function postStream(
     throw err;
   }
   if (buf) flush(buf);
+}
+
+/** An opted-in chat turn sends its prompt once and keeps only its relay secret in this call. */
+export async function postReconnectStream(path: '/chat/stream', body: unknown, onEvent: (evt: any) => void,
+  opts: { turnId: string; admin?: boolean; signal?: AbortSignal; isCurrent: () => boolean;
+    onReconnectStateChange?: (active: boolean) => void }): Promise<void> {
+  if (!/^[a-f0-9]{32}$/.test(opts.turnId) || !globalThis.crypto?.getRandomValues)
+    throw new Error('secure chat reconnection unavailable');
+  const secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
+  const headers = { 'X-Nerva-Turn-Id': opts.turnId, 'X-Nerva-Reconnect': secret };
+  let cursor = 0;
+  let complete = false;
+  let accepted = false;
+  let sendUncertain = false;
+  let unrecoverable = false;
+  const current = () => {
+    if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!opts.isCurrent()) throw new Error('chat identity changed during reconnection');
+  };
+  const send = async (target: string, cursorHeader?: number, timeoutMs?: number): Promise<Response> => {
+    current();
+    if (needsOwnerSession('POST')) await loadOwnerSession();
+    current();
+    const requestHeaders: Record<string, string> = { ...buildHeaders(opts.admin, 'POST'), ...headers,
+      Accept: 'text/event-stream', ...(cursorHeader === undefined ? {} : { 'Last-Event-ID': String(cursorHeader) }) };
+    if (target === path) requestHeaders['Content-Type'] = 'application/json';
+    const timeout = timeoutMs ? new AbortController() : null;
+    const signal = timeout ? opts.signal ? AbortSignal.any([opts.signal, timeout.signal]) : timeout.signal : opts.signal;
+    const timer = timeout ? setTimeout(() => timeout.abort(), timeoutMs) : undefined;
+    try {
+      const response = await fetch(appUrl(target), { method: 'POST', headers: requestHeaders,
+        ...(target === path ? { body: JSON.stringify(body) } : {}), signal,
+        redirect: 'error', credentials: 'same-origin', cache: 'no-store' });
+      if (response.status === 401 && isNetworkedOrigin() && !getToken() && typeof window !== 'undefined') requireSignIn();
+      return response;
+    } finally { if (timer !== undefined) clearTimeout(timer); }
+  };
+  const discard = () => {
+    if (!opts.isCurrent()) return;
+    const timeout = new AbortController();
+    setTimeout(() => timeout.abort(), 1000);
+    const requestHeaders = { ...buildHeaders(opts.admin, 'POST'), ...headers };
+    void fetch(appUrl('/chat/stream/discard'), { method: 'POST', headers: requestHeaders,
+      signal: timeout.signal, redirect: 'error', credentials: 'same-origin', cache: 'no-store' }).catch(() => {});
+  };
+  const readOrdered = async (res: Response) => {
+    if (!res.body) throw new Error('chat stream missing body');
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let lines: string[] = [];
+    let broken = false;
+    const deliver = () => {
+      if (!lines.length) return;
+      const eventLines = lines;
+      lines = [];
+      if (eventLines.every(line => line.startsWith(':'))) return;
+      const fields = eventLines.filter(line => !line.startsWith(':'));
+      if (fields.length !== 2 || !fields[0].startsWith('id:') || !fields[1].startsWith('data:'))
+        throw new Error('invalid chat stream event');
+      const idText = fields[0].slice(3).trim();
+      if (!/^[1-9][0-9]*$/.test(idText)) throw new Error('invalid chat stream event id');
+      const id = Number(idText);
+      if (!Number.isSafeInteger(id) || id !== cursor + 1) throw new Error('chat stream event gap');
+      const event = JSON.parse(fields[1].slice(5).trim());
+      current();
+      onEvent(event);
+      cursor = id;
+      if (event?.type === 'end') complete = true;
+    };
+    try {
+      while (!complete) {
+        current();
+        let timer!: ReturnType<typeof setTimeout>;
+        let abortRead!: () => void;
+        const idle = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(Object.assign(new Error('chat stream idle'), { transport: true })), 7000);
+          abortRead = () => reject(new DOMException('Aborted', 'AbortError'));
+          opts.signal?.addEventListener('abort', abortRead, { once: true });
+        });
+        const { done, value } = await Promise.race([reader.read(), idle])
+          .catch(() => { current(); throw Object.assign(new Error('chat stream disconnected'), { transport: true }); })
+          .finally(() => { clearTimeout(timer); opts.signal?.removeEventListener('abort', abortRead); });
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let lineEnd: number;
+        while ((lineEnd = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, lineEnd).replace(/\r$/, '');
+          buffer = buffer.slice(lineEnd + 1);
+          if (line) lines.push(line); else deliver();
+          if (complete) break;
+        }
+      }
+    } catch (error) { broken = true; throw error; }
+    finally {
+      if (complete || opts.signal?.aborted || broken) void reader.cancel().catch(() => {});
+    }
+  };
+  try {
+    let initial: Response | undefined;
+    try { initial = await send(path); }
+    catch (error) { sendUncertain = true; current(); /* The send may have reached the hub; only resume it. */ }
+    if (initial) {
+      if (!initial.ok) await failMutation('POST', path, initial);
+      accepted = initial.headers.get('X-Nerva-Reconnect') === '1';
+      if (!accepted) return readLegacyStream(initial, path, onEvent);
+      try { await readOrdered(initial); }
+      catch (error) { if (!(error as { transport?: boolean })?.transport) throw error; current(); }
+    }
+    if (complete) return;
+    opts.onReconnectStateChange?.(true);
+    const deadline = Date.now() + 10_000;
+    while (!complete && Date.now() < deadline) {
+      current();
+      let response: Response;
+      try { response = await send('/chat/stream/resume', cursor, Math.min(2000, deadline - Date.now())); }
+      catch { current(); await new Promise(resolve => setTimeout(resolve, 150)); continue; }
+      if (!response.ok) await failMutation('POST', '/chat/stream/resume', response);
+      if (response.headers.get('X-Nerva-Reconnect') !== '1') throw new Error('chat resume not accepted');
+      accepted = true;
+      opts.onReconnectStateChange?.(false);
+      try { await readOrdered(response); }
+      catch (error) { if (!(error as { transport?: boolean })?.transport) throw error; current(); }
+      if (!complete) { opts.onReconnectStateChange?.(true); await new Promise(resolve => setTimeout(resolve, 150)); }
+    }
+    if (!complete) throw new Error('chat stream incomplete after reconnection');
+  } catch (error) {
+    unrecoverable = true;
+    if ((accepted || sendUncertain) && !opts.signal?.aborted && error instanceof Error)
+      Object.assign(error, { reconnectUncertain: true });
+    throw error;
+  } finally {
+    opts.onReconnectStateChange?.(false);
+    if ((accepted || sendUncertain) && (complete || opts.signal?.aborted || unrecoverable)) discard();
+  }
 }
 
 export async function apiPut<T = unknown>(path: string, body?: unknown, opts?: { admin?: boolean; conflictIsExpected?: boolean; timeoutMs?: number }): Promise<T> {

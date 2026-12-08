@@ -747,6 +747,9 @@ class MemoryManager:
             )
 
     async def clear(self, session_id: str = None):
+        from ..chat_reconnect import cancel
+
+        await cancel(session_id)
         async with self._lock:
             if session_id:
                 await self.conversation.clear(session_id)
