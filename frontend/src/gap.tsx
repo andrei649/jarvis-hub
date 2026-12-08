@@ -3966,12 +3966,19 @@ export function ProjectsMode({ onDiscussResult, demo = false, lang = 'en' }: { t
    the on-disk ledger, so the panel shows rows recorded before this hub started next to
    live ones, and says which is which: the `ledger` row states since when the proof is
    kept (or that it is memory-only and will be lost on restart, with the store error),
-   and the "where model calls went" rows list the newest model calls by host with their
+   and the "requested model destinations" rows list the newest model calls by host with their
    origin — `restored` (an earlier or other process), `live`, or `unsaved` (the write
    failed). An older backend with no `ledger` block renders no ledger claim at all. */
 const EGRESS_ORIGIN_COLOR: Record<string, string> = {
   live: 'var(--green)', restored: 'var(--ink-2)', unsaved: 'var(--red)',
 };
+
+function modelDestination(host: string, port?: number | null): string {
+  if (!host) return '?';
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return host;
+  const address = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  return `${address}:${port}`;
+}
 
 export function NetworkMonitorPanel() {
   const { d, e, loading, reload } = useApi('/api/admin/network/calls', true, true);
@@ -4023,11 +4030,11 @@ export function NetworkMonitorPanel() {
         <Row><span style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>ledger store: {String(ledger.error)}</span></Row>
       )}
       {prompts.length > 0 && (
-        <Row><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>where model calls went</span></Row>
+        <Row><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>requested model destinations</span></Row>
       )}
       {prompts.map((r, i) => (
         <Row key={`${r.ts}-${i}`}>
-          <span style={{ ...mono, fontSize: 'var(--n-fs-meta)' }}>{`${r.plugin} → ${r.host || '?'}`}</span>
+          <span style={{ ...mono, fontSize: 'var(--n-fs-meta)' }}>{`${r.plugin} → ${modelDestination(r.host, r.port)}`}</span>
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
             {!r.allowed && <Tag c="var(--red)">refused</Tag>}
             {r.origin && <Tag c={EGRESS_ORIGIN_COLOR[r.origin] || 'var(--ink-2)'}>{r.origin}</Tag>}

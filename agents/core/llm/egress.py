@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import httpx
 
-from agents.core.observability.egress_monitor import EGRESS_MONITOR
+from agents.core.observability.egress_monitor import EGRESS_MONITOR, request_port
 
 from .host_protocol import HostProtocolRefused, protocol_refusal
 
@@ -71,6 +71,7 @@ def _record(backend: str, request: httpx.Request, *, allowed: bool, reason: str 
             request.method,
             allowed=allowed,
             local=host_is_local(host),
+            port=request_port(request.url.scheme, request.url.port),
             reason=reason,
         )
     except Exception:
