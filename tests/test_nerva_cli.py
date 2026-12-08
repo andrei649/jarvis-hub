@@ -90,7 +90,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     assert set(tree) == {
         "doctor", "extensions", "status", "config", "approvals", "kernel", "tools", "inspect", "logs", "estop", "jobs", "sessions", "chat", "acp", "send", "completion",
         "prompt-size", "desktop", "security", "todo", "skills", "company", "auth", "checkpoints", "kanban", "project", "secrets", "support",
-        "uninstall", "backup", "pairing", "hooks", "webhook", "provider", "goal", "memory", "agents",
+        "uninstall", "backup", "pairing", "hooks", "webhook", "provider", "goal", "memory", "agents", "profile",
         "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "sync", "pets", "skin", "import", "update", "service",
     }
     # H040: cross-device E2E config & skills sync.
@@ -118,6 +118,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     # H202: Hermes's profile create/rename/delete beside the SOUL editor; retire deletes
     # nothing and restore brings an agent back.
     assert tree["agents"] == ["create", "list", "rename", "restore", "retire"]
+    assert tree["profile"] == ["create", "list", "status"]
     # H422: Hermes's `hermes memory status|reset|off` for the two core rings; reset is the
     # only verb that erases, after a typed `yes`.
     assert tree["memory"] == ["off", "on", "reset", "status"]
