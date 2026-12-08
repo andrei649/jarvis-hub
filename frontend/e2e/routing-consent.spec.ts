@@ -47,9 +47,54 @@ test.beforeEach(async ({ page }, testInfo) => {
   });
 });
 
+// Exercise visible streaming before the cloud trial installs its synthetic provider key.
+for (const interruption of ['Stop', 'reload']) {
+  test(`reopen a saved fragment after ${interruption} without replaying it`, async ({page}) => {
+    await page.goto('/v2/chat');
+    await expect(to(page)).toBeVisible();
+    const session = (await ask(page, '/new')).end.session_id;
+    await to(page).selectOption('frigga');
+    await page.getByRole('button', {name: 'Options', exact: true}).click();
+    await page.getByRole('button', {name: 'Save interrupted text to this hub', exact: true}).click();
+    await page.keyboard.press('Escape');
+    await ask(page, 'Check a normal completed reply first.');
+    const complete = await (await page.request.get('/memory', {headers: adminHeaders})).json();
+    expect(complete.turns.at(-1).role).toBe('assistant');
+    expect(complete.turns.some((row: {interrupted_reply?: unknown}) => row.interrupted_reply)).toBe(false);
+    const prompt = 'Pause after a visible fragment for the ' + interruption + ' test.';
+    let sent = 0;
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === '/chat/stream' && request.postDataJSON().message === prompt) sent++;
+    });
+    await field(page).fill(prompt);
+    await send(page).click();
+    await expect(page.getByText('Recovered violet notebook.', {exact: false}).first()).toBeVisible();
+    if (interruption === 'Stop') {
+      const stopped = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/interrupt');
+      await page.getByRole('button', {name: 'Stop this reply'}).click();
+      expect((await (await stopped).json()).interrupted).toBe(1);
+    }
+    await page.reload();
+    const saved = page.locator('[data-saved-fragment]');
+    await expect(saved).toHaveCount(1);
+    await expect(saved).toContainText('Recovered violet notebook.');
+    const history = await (await page.request.get('/memory', {headers: adminHeaders})).json();
+    expect(history.session).toBe(session);
+    const question = history.turns.find((row: {content:string}) => row.content === prompt);
+    await expect(saved).toContainText(question.interrupted_reply.text);
+    await expect(saved.getByRole('button')).toHaveCount(0);
+    await page.reload();
+    await expect(saved).toHaveCount(1);
+    expect(sent).toBe(1);
+    await to(page).selectOption('frigga');
+    await ask(page, 'Check the next question.');
+    expect((await routing(page)).local.fragment_in_followup).toBe(false);
+    await ask(page, '/new');
+  });
+}
+
 test('cloud history is current-only by default, then includes the reviewed session only', async ({ page }) => {
   const initial = await routing(page);
-  expect(initial.local.count).toBe(0);
   expect(initial.cloud.count).toBe(0);
 
   await page.goto('/v2/chat');
@@ -72,7 +117,7 @@ test('cloud history is current-only by default, then includes the reviewed sessi
   expect(first.end.session_id).toBe(first.request.session_id);
   expect(first.end.text.trim()).not.toBe('');
   const localWire = await routing(page);
-  expect(localWire.local.count).toBeGreaterThan(0);
+  expect(localWire.local.count).toBeGreaterThan(initial.local.count);
   expect(localWire.cloud.count).toBe(0);
   expect(first.end.model_calls).toContainEqual({ provider: 'lm-studio', model: localWire.local.model });
   const localReply = page.locator('[data-turn="reply"]').filter({ has: page.locator('[data-footnote][data-marker="localRunner"]') });
@@ -398,47 +443,3 @@ test('Stop during a broken stream keeps both follow-ups until one is released', 
     return snapshot.turns.filter((turn: {content:string}) => turn.content === chosen).length;
   }).toBe(1);
 });
-
-for (const interruption of ['Stop', 'reload']) {
-  test(`reopen a saved fragment after ${interruption} without replaying it`, async ({page}) => {
-    await page.goto('/v2/chat');
-    await expect(to(page)).toBeVisible();
-    const session = (await ask(page, '/new')).end.session_id;
-    await to(page).selectOption('frigga');
-    await page.getByRole('button', {name: 'Options', exact: true}).click();
-    await page.getByRole('button', {name: 'Save interrupted text to this hub', exact: true}).click();
-    await page.keyboard.press('Escape');
-    await ask(page, 'Check a normal completed reply first.');
-    const complete = await (await page.request.get('/memory', {headers: adminHeaders})).json();
-    expect(complete.turns.at(-1).role).toBe('assistant');
-    expect(complete.turns.some((row: {interrupted_reply?: unknown}) => row.interrupted_reply)).toBe(false);
-    const prompt = 'Pause after a visible fragment for the ' + interruption + ' test.';
-    let sent = 0;
-    page.on('request', request => {
-      if (new URL(request.url()).pathname === '/chat/stream' && request.postDataJSON().message === prompt) sent++;
-    });
-    await field(page).fill(prompt);
-    await send(page).click();
-    await expect(page.getByText('Recovered violet notebook.', {exact: false}).first()).toBeVisible();
-    if (interruption === 'Stop') {
-      const stopped = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/interrupt');
-      await page.getByRole('button', {name: 'Stop this reply'}).click();
-      expect((await (await stopped).json()).interrupted).toBe(1);
-    }
-    await page.reload();
-    const saved = page.locator('[data-saved-fragment]');
-    await expect(saved).toHaveCount(1);
-    await expect(saved).toContainText('Recovered violet notebook.');
-    const history = await (await page.request.get('/memory', {headers: adminHeaders})).json();
-    expect(history.session).toBe(session);
-    const question = history.turns.find((row: {content:string}) => row.content === prompt);
-    await expect(saved).toContainText(question.interrupted_reply.text);
-    await expect(saved.getByRole('button')).toHaveCount(0);
-    await page.reload();
-    await expect(saved).toHaveCount(1);
-    expect(sent).toBe(1);
-    await to(page).selectOption('frigga');
-    await ask(page, 'Check the next question.');
-    expect((await routing(page)).local.fragment_in_followup).toBe(false);
-  });
-}

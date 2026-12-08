@@ -19,11 +19,13 @@ def initialize(conn):
         session_id TEXT NOT NULL, instance TEXT NOT NULL, question TEXT NOT NULL,
         part INTEGER NOT NULL, body TEXT NOT NULL, clipped INTEGER NOT NULL, answer TEXT,
         PRIMARY KEY(session_id, instance, question, part))""")
-    for event, name in (("DELETE", "delete"), ("UPDATE OF instance_id", "replace")):
-        condition = "WHEN OLD.instance_id IS NOT NEW.instance_id" if name == "replace" else ""
-        conn.execute(f"""CREATE TRIGGER IF NOT EXISTS reply_fragment_{name}
-            AFTER {event} ON sessions {condition} BEGIN
-            DELETE FROM session_reply_fragments WHERE session_id=OLD.id;
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS reply_fragment_delete
+        AFTER DELETE ON sessions BEGIN
+        DELETE FROM session_reply_fragments WHERE session_id=OLD.id;
+        END""")
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS reply_fragment_replace
+        AFTER UPDATE OF instance_id ON sessions WHEN OLD.instance_id IS NOT NEW.instance_id BEGIN
+        DELETE FROM session_reply_fragments WHERE session_id=OLD.id;
         END""")
 
 
