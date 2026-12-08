@@ -27,7 +27,7 @@
 ## 3. Domain Clusters & Primary Entry Hubs
 | Domain | Mods | LOC | Routes | Top Hub Modules (used_by) |
 |---|---:|---:|---:|---|
-| core | 244 | 99,594 | 0 | paths.py(208), __init__.py(208), web_helpers.py(106) |
+| core | 244 | 99,600 | 0 | paths.py(208), __init__.py(208), web_helpers.py(106) |
 | routers | 121 | 38,200 | 937 | _deps.py(107), _component.py(20), integrations_setup.py(7) |
 | autonomy | 79 | 37,957 | 0 | queue.py(28), __init__.py(21), policy.py(18) |
 | llm | 103 | 32,690 | 0 | __init__.py(47), data_handling.py(36), __init__.py(35) |
@@ -78,7 +78,7 @@
 | system_map | 1 | 80 | 0 | __init__.py(2) |
 
 ## 4. Top 25 Load-Bearing Modules (by Reverse Imports)
-- agents/core/paths.py (245L, by:208) sym:is_frozen,app_root,user_home tst:test_day_report.py
+- agents/core/paths.py (251L, by:208) sym:is_frozen,app_root,user_home tst:test_day_report.py
 - agents/core/env_config.py (467L, by:187) sym:truthy,is_recognized_bool,is_hub_name tst:test_g1_managed_review.py
 - agents/core/routers/_deps.py (57L, by:107) sym:user_guard,admin_guard,direct_local_owner tst:test_agent_opinions.py
 - agents/core/web_helpers.py (174L, by:106) sym:read_bounded_body,nocache_json,error_json tst:test_error_json_sanitizer.py

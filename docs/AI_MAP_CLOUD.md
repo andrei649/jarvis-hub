@@ -1432,7 +1432,7 @@
 - personality_presets.py (297L) by:2 sym:Preset:74,presets_dir:82 caps:MAX_PRESET_CHARS=4000,_MAX_KEY_CHARS=128 tst:test_personality_presets — H592 — named personality presets and a per-co
 - store.py (49L) by:1 sym:KeyedStore:16 — store.py — durable cognition state base (H21.
 - turn_context.py (52L) by:2 sym:TurnContext:21 — turn_context.py — per-request transient cogni
-### Domain: core (244 modules, 99,594 LOC)
+### Domain: core (244 modules, 99,600 LOC)
 - __init__.py (10L) by:208 tst:test_a2a_outbound+569
 - a2a.py (673L) by:4 sym:A2ARefused:84,context_of:94 env:NERVA_A2A_ENABLED caps:DEFAULT_OUTBOUND_TIMEOUT=60,MAX_OUTBOUND_TIMEOUT=90 tst:test_a2a_hf16_2+7 — a2a.py — H16.2 Agent-to-Agent (A2A) endpoint
 - a2a_outbound.py (518L) by:1 sym:A2AOutbound:134,outbound_enabled:478 caps:MAX_TEXT_CHARS=20000 tst:test_a2a_outbound+1 — a2a_outbound.py — G14 / H562: call the owner'
@@ -1561,7 +1561,7 @@
 - operating_prompt.py (98L) by:7 sym:guidance_preview_scope:12,is_guidance_preview:20 tst:test_h389_skill_pruning+1 — Carry a prepared instruction prefix and its o
 - owner_once_context.py (61L) by:4 sym:OwnerReplySource:15,bind_owner_reply_source:48 tst:test_h485_owner_once_context+2 — Short-lived, transport-owned proof that a Tel
 - passive_capture.py (238L) by:1 sym:capture_enabled:42,PassiveCapture:48 env:NERVA_PASSIVE_CAPTURE tst:test_h12_7_capture — passive_capture.py — H12.7 Passive multi-surf
-- paths.py (245L) by:208 sym:is_frozen:76,app_root:81 tst:test_day_report+40 — Central runtime-data location resolver (audit
+- paths.py (251L) by:208 sym:is_frozen:76,app_root:81 tst:test_day_report+41 — Central runtime-data location resolver (audit
 - payments.py (324L) by:2 sym:PaymentBroker:90 tst:test_action_auth_matrix+5 — payments.py — H16.3 Governed agentic payments
 - permission_ledger.py (1037L) by:5 sym:DenyRule:99,normalize_key:220 tst:test_action_auth_matrix+10 — permission_ledger.py — one consent ledger for
 - pets.py (1141L) by:3 sym:PetError:67,render_svg_thumbnail:370 caps:_MAX_REF_IMAGE_BYTES=1048576,_MAX_ZIP_BYTES=524288 tst:test_h214_h238_h590_pets+1 — pets.py — H214 + H238 + H590 Nerva Companion
