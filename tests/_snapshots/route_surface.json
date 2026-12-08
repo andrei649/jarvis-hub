@@ -478,6 +478,7 @@
   "GET /sessions/page",
   "GET /sessions/todo",
   "GET /sessions/{session_id}/context",
+  "GET /sessions/{session_id}/presence",
   "GET /sessions/{session_id}/todo",
   "GET /sessions/{session_id}/trajectories",
   "GET /sessions/{session_id}/transcript",
