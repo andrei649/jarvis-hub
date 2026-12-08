@@ -238,7 +238,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
         const hasText = typeof m.text === 'string' && m.text.trim() !== '';
         const tools = Array.isArray(m.tools) ? m.tools : [];
         // a reserved bubble that was stopped before a word or a tool arrived carries nothing to read
-        if (!working && !hasText && !tools.length && !m._complete && !m._stopNotice && typeof m._turnId === 'number') return null;
+        if (!working && !hasText && !tools.length && !m._complete && !m._turnNotice && typeof m._turnId === 'number') return null;
         const name = agentDisplayName(String(m.who || 'jarvis'), agents);
         const receipt = messageActionsAllowed ? noteReceipts.find(entry => entry.message === m && entry.scope === messageScope && entry.credential === noteCredential())?.receipt : undefined;
         const mesh = canExport(m, i) ? blenderSourceFromReply(m.text) : null;
@@ -260,7 +260,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
                 <div className="n-turn__said" data-turn-body=""><Bubble text={m.text as string} tableExport={canExport(m, i)} codeExport={canExport(m, i)} lang={lang} /></div>
               )}
               <TurnApprovals ids={m.approvals as number[] | undefined} slip floating={variant === 'floating'} lang={lang} />
-              {typeof m._stopNotice === 'string' && <p className="n-turn__warn" role="status">{m._stopNotice}</p>}
+              {typeof m._turnNotice === 'string' && <p className="n-turn__warn" role="status">{m._turnNotice}</p>}
               {receipt && <div role="status" className="n-turn__receipt">{lang === 'ro' ? 'Salvat în Obsidian: ' : 'Saved to Obsidian: '}{receipt.relPath}
                 {receipt.source && <> · <a href={obsidianOpenUri(receipt.source) || undefined}>
                   {lang === 'ro' ? 'Deschide în Obsidian' : 'Open in Obsidian'}</a></>}</div>}
@@ -404,7 +404,7 @@ function Seg({ cur, opts, on }) {
                     Dismiss; without them the composer says it of the To's own question
    `outcome` and `power` stay in the props (InputBarProps) and are not drawn here: the turn's
    outcome lines are its reply's "Turn details" (Conversation). */
-function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, t, lang='en', demo=false, agent='jarvis', agents=[], recipientStatus='ready', sessionId='', selectedTurn=false, projectForChat, onProjectReviewed, workshopCard, onDismissWorkshopCard, boardResultForChat, onBoardResultReviewed, inspectBlend, turnActive=false, canContinue, onSteer, onSelectAgent, approvalMode, variant='home', openHistory, recipientSwitch, onRecipientSwitch, recipientRefusal = null, recipientHold = null, recipientSwitchDropped, onRecipientSwitchDropped }: { onSubmit?: any; mic?: any; setMic?: any; voice?: any; cfg?: any; onCfg?: any; micMuted?: any; motion?: any; t?: any; lang?: string; demo?: boolean; agent?: string; agents?: ChatAgent[]; recipientStatus?: 'ready' | 'checking' | 'choose'; sessionId?: string; selectedTurn?: boolean; outcome?: TurnOutcome | null; power?: PowerState; projectForChat?: WorkshopRef | null; onProjectReviewed?: () => void; workshopCard?: WorkshopCardRef | null; onDismissWorkshopCard?: () => void; boardResultForChat?: BoardResultRef | null; onBoardResultReviewed?: () => void; inspectBlend?: React.RefObject<((file: File) => boolean) | null>; turnActive?: boolean; canContinue?: () => boolean; onSteer?: (text: string) => Promise<boolean>; onSelectAgent?: (id: string) => void; approvalMode?: ApprovalModeInput | null; variant?: TalkVariant; openHistory?: React.MutableRefObject<((opener: HTMLElement) => boolean) | null>; recipientSwitch?: RecipientSwitch | null; onRecipientSwitch?: (id: string | null) => void; recipientRefusal?: RecipientRefusal | null; recipientHold?: RecipientHold | null; recipientSwitchDropped?: RecipientSwitchDropped | null; onRecipientSwitchDropped?: () => void }) {
+function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, t, lang='en', demo=false, agent='jarvis', agents=[], recipientStatus='ready', sessionId='', selectedTurn=false, projectForChat, onProjectReviewed, workshopCard, onDismissWorkshopCard, boardResultForChat, onBoardResultReviewed, inspectBlend, turnActive=false, canContinue, onSteer, onSelectAgent, approvalMode, variant='home', openHistory, recipientSwitch, onRecipientSwitch, recipientRefusal = null, recipientHold = null, recipientSwitchDropped, onRecipientSwitchDropped }: { missingChat?: import('./home/talk/types').InputBarProps['missingChat']; onSubmit?: any; mic?: any; setMic?: any; voice?: any; cfg?: any; onCfg?: any; micMuted?: any; motion?: any; t?: any; lang?: string; demo?: boolean; agent?: string; agents?: ChatAgent[]; recipientStatus?: 'ready' | 'checking' | 'choose'; sessionId?: string; selectedTurn?: boolean; outcome?: TurnOutcome | null; power?: PowerState; projectForChat?: WorkshopRef | null; onProjectReviewed?: () => void; workshopCard?: WorkshopCardRef | null; onDismissWorkshopCard?: () => void; boardResultForChat?: BoardResultRef | null; onBoardResultReviewed?: () => void; inspectBlend?: React.RefObject<((file: File) => boolean) | null>; turnActive?: boolean; canContinue?: () => boolean; onSteer?: (text: string) => Promise<boolean>; onSelectAgent?: (id: string) => void; approvalMode?: ApprovalModeInput | null; variant?: TalkVariant; openHistory?: React.MutableRefObject<((opener: HTMLElement) => boolean) | null>; recipientSwitch?: RecipientSwitch | null; onRecipientSwitch?: (id: string | null) => void; recipientRefusal?: RecipientRefusal | null; recipientHold?: RecipientHold | null; recipientSwitchDropped?: RecipientSwitchDropped | null; onRecipientSwitchDropped?: () => void }) {
   const [val,setVal]=useState('');
   const draftEdit=useRef(0);
   const [blenderMode, setBlenderMode] = useState(false);
@@ -821,6 +821,29 @@ function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, 
   return (
     <div className={`n-composer-wrap n-composer-wrap--${variant}`} data-composer-root="" data-composer-variant={variant}
       style={{position:'relative',display:'flex',flexDirection:'column',minHeight:0,flexShrink:1}} onPaste={boardInUse || currentHistory || officeActive ? undefined : draft.onPaste} onDrop={boardInUse || currentHistory || officeActive ? event => event.preventDefault() : draft.onDrop} onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files'))event.preventDefault();}}>
+      {missingChat && <div className="n-composer__staged" data-staged="missing-chat">
+        <p role="status">{missingChat.failed
+          ? lang==='ro' ? 'Nu am putut deschide altă conversație. Poți alege una din istoric.' : 'Could not open another chat. You can choose one from history.'
+          : missingChat.open
+            ? lang==='ro' ? 'Conversația selectată nu mai există. Mesajul a fost refuzat. Nimic nu se retrimite automat.' : 'The selected chat is gone. The message was refused. Nothing will be resent automatically.'
+            : lang==='ro' ? 'Conversația anterioară nu mai există. Am deschis conversația curentă. Verifică destinatarul și atașamentele înainte să trimiți.' : 'The previous chat is gone. Current chat opened. Check the recipient and attachments before sending.'}</p>
+        {missingChat.open && <button type="button" className="tool-btn" disabled={turnActive} onClick={missingChat.open}>
+          {lang==='ro' ? 'Deschide conversația curentă' : 'Open current chat'}
+        </button>}
+        {missingChat.drafts.map((text,index)=><div key={index}>
+          <details><summary>{lang==='ro' ? 'Vezi mesajul' : 'View message'} {index+1}</summary><pre>{text}</pre></details>
+          <button type="button" className="tool-btn"
+          disabled={!!val || turnActive} onClick={()=>{
+            if(val || !missingChat.canRestore())return;
+            draftEdit.current++; setVal(text); composerInput.current?.focus();
+          }}>{lang==='ro' ? 'Recuperează mesajul' : 'Restore message'} {index+1}</button></div>)}
+        {!!val && missingChat.drafts.length>0 && <span>{missingChat.drafts.includes(val)
+          ? lang==='ro' ? 'Mesajul este în câmpul de scriere. Verifică-l înainte de trimitere.' : 'The message is in the composer. Review it before sending.'
+          : lang==='ro' ? 'Păstrează ciorna și golește câmpul înainte de recuperare.' : 'Save your draft and empty the field before restoring a message.'}</span>}
+        <button type="button" className="tool-btn" onClick={missingChat.dismiss}>{missingChat.drafts.length
+          ? lang==='ro' ? 'Șterge copiile de recuperare' : 'Discard recovery copies'
+          : lang==='ro' ? 'Închide' : 'Dismiss'}</button>
+      </div>}
       {cloudEligible && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 6 }}>
         {lang === 'ro' ? 'Se trimite doar mesajul curent. Verifică destinația înainte de a include istoricul.'
           : 'Current message only. Check the destination before including history.'}{' '}

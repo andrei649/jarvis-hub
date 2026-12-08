@@ -562,9 +562,9 @@
 - GET /api/media/session :233 (media_sessions) [user_guard]
 ### agents/core/routers/memory_hud.py (4)
 - GET /memory :42 (memory) [user_guard]
-- POST /memory/clear :64 (clear_memory) [user_guard]
-- GET /memory/stats :84 (memory_stats)
-- GET /memory/{agent_id} :144 (get_agent_memory) [user_guard]
+- POST /memory/clear :70 (clear_memory) [user_guard]
+- GET /memory/stats :101 (memory_stats)
+- GET /memory/{agent_id} :161 (get_agent_memory) [user_guard]
 ### agents/core/routers/memory_kg.py (34) <- ui:gap.tsx,long-term-memory.tsx,memory-consolidate.tsx,memory-graph.ts,memory-map.ts,remember-message.tsx
 - GET /api/kg/entities :628 (kg_entities) [user_guard]
 - POST /api/kg/entities :687 (kg_upsert_entity) [user_guard]
@@ -1374,7 +1374,7 @@
 - checkpoint_windows_fs.py (551L) by:8 sym:WindowsFsRefusal:24,WinFileId:33 tst:test_browser_windows_journal+1 — Isolated, read-only native Windows H011 files
 - checkpoint_windows_write.py (856L) by:10 sym:stored_file_ids:29,stat_file_ids:37 tst:test_h011_checkpoint_maintenance_executor+4 — Handle-relative Windows NTFS primitives for H
 - file_checkpoint_history.py (1675L) [posix_only] by:10 sym:CheckpointRefusal:65,CapturedPreimage:74 caps:MAX_CAPTURE_BYTES=16777216,MAX_SCAN_SECONDS=10 tst:test_file_mutation_receipt_execution+28 — Private checkpoint index over owned payloads
-### Domain: cli (26 modules, 15,883 LOC)
+### Domain: cli (26 modules, 15,893 LOC)
 - agents/cli/__init__.py (14L) by:3 tst:test_backup_h010_review6+53 — The `nerva` command — one discoverable comman
 - agents/cli/__main__.py (8L) — ``python -m agents.cli …`` — the `nerva` comm
 - agents/cli/acp_hub.py (293L) by:1 sym:HubBackend:48,serve_stdio:287 tst:test_g11_acp — `nerva acp` (G11): the ACP agent on stdio, ba
@@ -1384,7 +1384,7 @@
 - agents/cli/custom_endpoints.py (132L) by:1 sym:register_parser:41,run:80 tst:test_h652_developer_docs — Owner CLI for named compatible endpoints; cre
 - agents/cli/env_spelling.py (58L) by:2 sym:main:43 tst:test_rb2_env_alias+1 — RB-2 — the ``nerva`` command's entry: one var
 - agents/cli/foreign_sessions.py (193L) by:1 sym:ForeignSourceError:18,read_file:83 caps:MAX_BYTES=2097152 tst:test_h441_foreign_import — Bounded, read-only Claude Code/Codex JSONL ex
-- agents/cli/import_cmd.py (301L) by:1 sym:register_parser:41,run:166 tst:test_cli_compatibility_repairs — `nerva import` — H012 CLI tree verb for gover
+- agents/cli/import_cmd.py (311L) by:1 sym:register_parser:41,run:166 tst:test_cli_compatibility_repairs — `nerva import` — H012 CLI tree verb for gover
 - agents/cli/mcp_catalog.py (268L) by:1 sym:register_parser:33,run:67 — ``nerva mcp`` — the MCP server catalog and si
 - agents/cli/moa.py (257L) by:1 sym:register_parser:12,run:175 — `nerva moa` — Mixture-of-Agents committee pre
 - agents/cli/nerva.py (8325L) by:9 sym:Context:64,build_parser:183 env:NERVA_ACP_PERMISSION_TIMEOUT tst:test_agent_roster_routes+126 — `nerva` — the command tree. See the package d
@@ -1996,7 +1996,7 @@
 - openrouter_image.py (270L) by:2 sym:model_capabilities:67,normalize_request:73 tst:test_openrouter_image — Fixed OpenRouter image catalog and bounded na
 - registry.py (220L) by:3 sym:strict_json:20,registry_fingerprint:32 tst:test_h517_local_provider+3 — Data-only local image protocols. Reading conf
 - xai_image.py (187L) by:2 sym:model_capabilities:36,normalize_request:41 tst:test_xai_image — Fixed xAI Imagine image request and result co
-### Domain: memory [agents/core/memory/*] (40 modules, 12,938 LOC)
+### Domain: memory [agents/core/memory/*] (40 modules, 12,950 LOC)
 - __init__.py (4L) by:19 tst:test_atomic_json_writes+64
 - _episode_operations.py (1267L) by:2 sym:EpisodeAuditEvent:66,EpisodeMutation:264 caps:_MAX_AUDIT_REASON_CHARS=1024 — Deterministic manual operations for the bound
 - _episode_retrieval.py (61L) by:1 sym:retrieve_episodes:14 — Current-revision selection for the bounded Ep
@@ -2006,7 +2006,7 @@
 - cjk_fts.py (212L) by:3 sym:is_cjk:58,normalize:66 tst:test_memory_cjk_search+2 — cjk_fts.py — CJK-aware full-text segmentation
 - compaction_state.py (181L) by:3 sym:commit:34,load:138 caps:_MAX_SUMMARY_BYTES=8192 tst:test_h391_micro_lifecycle — Durable, provenance-bound prompt views; sourc
 - consolidation.py (268L) by:1 sym:similarity:52,ConsolidationEngine:60 tst:test_h14_3_consolidation+3 — consolidation.py — H14.3 Sleep-time memory co
-- conversation.py (565L) by:5 sym:DurableAppendReceipt:22,UnverifiedRewind:32 tst:test_aud7_sse_hotpath+39
+- conversation.py (571L) by:5 sym:DurableAppendReceipt:23,UnverifiedRewind:33 tst:test_aud7_sse_hotpath+40
 - decay.py (135L) by:1 sym:activation:32,DecayMemory:41 tst:test_h14_4_decay_forgetting+2 — decay.py — H14.4 Forgetting with decay + depe
 - digest.py (54L) sym:generate_digest:11 tst:test_memory_store — Weekly digest generator — summarises user pro
 - entity.py (196L) sym:extract_entities:56,EntityStore:79 tst:test_h8_1b_entity_store+1 — entity.py — H8.1b Entity Memory Store (extend
@@ -2017,7 +2017,7 @@
 - graph.py (614L) by:1 sym:KnowledgeGraph:25,InMemoryGraph:109 tst:test_action_auth_matrix+13
 - incremental.py (99L) sym:extract_triples:45,IncrementalKGUpdater:71 tst:test_h12_6_incremental_kg+5 — incremental.py — H12.6 Incremental KG updates
 - living_recall.py (154L) by:1 sym:rerank_with_living_memory:94 tst:test_living_memory_recall_eval — Post-fusion LivingMemory recall helpers.
-- manager.py (809L) by:8 sym:RewindRefused:31,untrusted_embeddings:41 env:MEMORY_EMBED_TURNS,VECTOR_DIMENSION tst:test_admin_knobs_wiring+39 — memory/manager.py — Memory manager integratin
+- manager.py (815L) by:8 sym:RewindRefused:32,untrusted_embeddings:42 env:MEMORY_EMBED_TURNS,VECTOR_DIMENSION tst:test_admin_knobs_wiring+40 — memory/manager.py — Memory manager integratin
 - persistence.py (366L) by:13 sym:memory_dir:28,RewindPersistenceError:62 tst:test_atomic_json_writes+53 — persistence.py — Memory persistence: saves/lo
 - precompress.py (281L) by:4 sym:CheckpointAborted:55,provider_name:59 tst:test_h218_archived_chats+2 — H427 — a fail-closed checkpoint before compac
 - private_db.py (68L) by:4 sym:ensure_private:24 tst:test_h381_egress_ledger_persistence — private_db.py — owner-only SQLite files for t
@@ -2125,7 +2125,7 @@
 - weather.py (48L) sym:WeatherPlugin:9 tst:test_plugin_honesty+1
 - web_providers.py (725L) by:5 sym:PolicyBlock:98,ProviderFailure:104 env:SEARXNG_URL,TAVILY_API_KEY tst:test_h310_web_parity+5 — web_providers.py — the search backends behind
 - websearch.py (717L) by:3 sym:PageRead:127,SearchOutcome:158 caps:MAX_RESULT_URL_CHARS=2048 tst:test_first_run_command_center+10 — websearch.py — Web search plugin for Vision (
-### Domain: routers [agents/core/routers/*] (121 modules, 38,200 LOC)
+### Domain: routers [agents/core/routers/*] (121 modules, 38,217 LOC)
 - __init__.py (7L) by:7 tst:test_action_auth_matrix+281 — Per-domain FastAPI routers extracted from the
 - _component.py (81L) by:20 sym:ResolvedComponent:44,component_unavailable:52 tst:test_comfyui_history_outcome+17 — Shared `orch.<component>` → 503 guard for the
 - _deps.py (57L) by:107 sym:user_guard:26,admin_guard:30 tst:test_agent_opinions+80 — Lazy auth-guard dependencies for extracted ro
@@ -2180,7 +2180,7 @@
 - market_watchlist.py (60L) by:1 sym:SaveWatchBody:23,market_watchlist_saved:31 — Persistent curated market watchlist (0.39) —
 - mcp.py (1199L) by:3 sym:admin_mcp_list:71,MCPServerConfig:239 tst:test_f41_writeback_mcp_and_kanban_adapters+9 — MCP (Model Context Protocol) endpoints — extr
 - media_director.py (276L) by:2 sym:DeviceBody:139,PresentBody:147 env:NERVA_MEDIA_DRIVERS,NERVA_MEDIA_ROOTS,NERVA_MEDIA_URL_ALLOWLIST tst:test_action_auth_matrix+2 — Media Director endpoints (ORIZONT 29 wave 1)
-- memory_hud.py (165L) by:1 sym:memory:42,clear_memory:64 tst:test_h326_skill_discovery+1 — Memory HUD endpoints — extracted from web.py
+- memory_hud.py (182L) by:1 sym:memory:42,clear_memory:70 tst:test_h326_skill_discovery+1 — Memory HUD endpoints — extracted from web.py
 - memory_kg.py (1382L) by:2 sym:memory_consolidate:257,memory_consolidate_preview:290 tst:test_action_auth_matrix+14 — Memory + Knowledge-Graph endpoints — extracte
 - mesh.py (583L) by:1 sym:sync_status:29,SyncPushBody:38 tst:test_h040_device_sync+6 — Distributed-mesh endpoints — extracted from w
 - missions.py (183L) by:1 sym:missions_list:41,missions_create:50 — Mission Workspaces endpoints (roadmap 0.32) —
@@ -2247,7 +2247,7 @@
 - workspace_ui.py (232L) by:1 sym:bootstrap_script:87,bootstrap_hash:97 tst:test_workspace_integration — The Nerva Workspace web app shell: ``/workspa
 - workspace_workshop_publications.py (105L) by:1 sym:recipients:38,list_publications:48 tst:test_workspace_workshop_publications — Workspace-authenticated named publication of
 - wyoming.py (58L) by:1 sym:wyoming_status:30 — Wyoming protocol endpoints (H12.4) — extracte
-### Domain: scripts (56 modules, 21,997 LOC)
+### Domain: scripts (56 modules, 22,027 LOC)
 - scripts/ai_graph.py (1270L) by:1 sym:build_graph:281,cmd_build:816 — AI-first codebase graph builder and sub-50ms
 - scripts/backlog.py (642L) sym:TableWorkItem:95,TableDiagnostic:109 caps:DEFAULT_LIMIT=100,MAX_TABLE_LIMIT=500 tst:test_context_query_tools — Query ``BACKLOG.md`` without loading it into
 - scripts/bench_nerva_differentiators.py (1446L) sym:suite_spec_digest:107,bench_1_resilient_hybrid_committee:278 tst:test_bench_nerva_differentiators — Offline subsystem invariant fixtures with ill
@@ -2275,7 +2275,7 @@
 - scripts/hermes_runtime.py (120L) sym:main:72 tst:test_hermes_runtime_distribution — Prepare the pinned Hermes source and its priv
 - scripts/hermes_runtime_bump.py (397L) by:1 sym:BumpRefused:61,codeload_fetch:81 tst:test_hermes_runtime_bump — Move the governed Hermes runtime to another u
 - scripts/hermes_status.py (599L) sym:digest:54,load:59 tst:test_hermes_sprint_status — Reproducible code-equivalence status over the
-- scripts/hermes_transfer.py (324L) by:1 sym:review:170,apply:260 tst:test_hermes_transfer — Reviewed, offline text-conversation transfer
+- scripts/hermes_transfer.py (354L) by:1 sym:receipts:114,review:200 tst:test_hermes_transfer — Reviewed, offline text-conversation transfer
 - scripts/hermes_vendor.py (1049L) sym:Rule:63,rewrite:357 tst:test_hermes_skill_catalog+1 — hermes_vendor.py — keep the Adopt lane's vend
 - scripts/import_drive_ai.py (51L) — import_drive_ai.py — onboarding helper: pull
 - scripts/install_smoke.py (249L) by:1 sym:SmokeResult:71,run_install_smoke:136 tst:test_h027_entrypoints+1 — Fast install smoke for ORIZONT 26 P2.5.
@@ -2437,7 +2437,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (436 files, 100,478 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (436 files, 100,570 LOC)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
 - frontend/src/api/actions.ts (237L) apis:/api/agents,/api/channels/inbox,/api/ops/estop+8
@@ -2453,7 +2453,7 @@
 - frontend/src/api/status-chrome.ts (36L)
 - frontend/src/api/ttsStream.ts (166L)
 - frontend/src/api/types.ts (103L)
-- frontend/src/app.tsx (1502L) apis:/api/analytics/locality,/api/onboarding/command-center,/api/security/audit/verify
+- frontend/src/app.tsx (1558L) apis:/api/analytics/locality,/api/onboarding/command-center,/api/security/audit/verify
 - frontend/src/appearance.ts (246L) apis:/api/preferences/appearance
 - frontend/src/artifacts.tsx (363L) apis:/api/canvas,/api/canvas/post
 - frontend/src/base-path.ts (20L)
@@ -2464,7 +2464,7 @@
 - frontend/src/chat-routing-policy.tsx (8L)
 - frontend/src/chat-task-dialog.tsx (98L)
 - frontend/src/cloud-history.ts (22L)
-- frontend/src/cockpit.tsx (1040L) apis:/api/chat/cloud-history/preview
+- frontend/src/cockpit.tsx (1063L) apis:/api/chat/cloud-history/preview
 - frontend/src/compare-agents.tsx (305L) apis:/api/agents/opinions
 - frontend/src/composer-board-result.tsx (377L) apis:/api/kanban/board-note/preview
 - frontend/src/composer-images.tsx (327L) apis:/api/vlm/composer/prepare,/api/vlm/composer/selected-prepare
@@ -2550,7 +2550,7 @@
 - frontend/src/home/talk/TalkMenu.tsx (84L)
 - frontend/src/home/talk/TalkRegister.tsx (130L)
 - frontend/src/home/talk/test-support.ts (27L)
-- frontend/src/home/talk/types.ts (245L)
+- frontend/src/home/talk/types.ts (252L)
 - frontend/src/home/talk/WorkingReply.tsx (192L)
 - frontend/src/hud-modes.ts (9L)
 - frontend/src/hud-routing.ts (119L)
@@ -2697,7 +2697,7 @@
 - frontend/src/safe-mode-banner.tsx (66L)
 - frontend/src/selection-guard.tsx (73L)
 - frontend/src/sentences.ts (176L)
-- frontend/src/session-recovery.ts (74L)
+- frontend/src/session-recovery.ts (80L)
 - frontend/src/shell.tsx (107L)
 - frontend/src/shortcuts-panel.tsx (84L)
 - frontend/src/shortcuts.ts (250L)

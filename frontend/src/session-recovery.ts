@@ -39,7 +39,13 @@ export class SessionRecovery {
   allowExplicitSelection(sessionId: string): void { this.healed.delete(sessionId); }
 
   async recover(sessionId: string, error: unknown, isCurrent: () => boolean): Promise<boolean> {
-    if (!isMissingSessionError(error, sessionId) || this.healed.has(sessionId) || !isCurrent()) return false;
+    if (!isMissingSessionError(error, sessionId)) return false;
+    return this.recoverMissing(sessionId, isCurrent);
+  }
+
+  /** Also used after an explicit selection following /chat/stream's session_not_found refusal. */
+  async recoverMissing(sessionId: string, isCurrent: () => boolean): Promise<boolean> {
+    if (this.healed.has(sessionId) || !isCurrent()) return false;
 
     let entry = this.reads.get(sessionId);
     // A read opened under an old selection/request generation must never be reused

@@ -12,6 +12,7 @@ import os
 import secrets
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -225,11 +226,16 @@ class MemoryManager:
             self._quarantine_rewind(sid)
             raise
 
-    async def new_session(self, session_id: str = None, *, startup_placeholder: bool = False) -> str:
+    async def new_session(
+        self, session_id: str = None, *, startup_placeholder: bool = False,
+        still_selected: Callable[[], bool] | None = None,
+    ) -> str | None:
         async with self._lock:
             if session_id is not None:
                 self._ensure_rewind_ready(session_id)
-            sid = await self.conversation.new_session(session_id)
+            sid = await self.conversation.new_session(session_id, still_selected=still_selected)
+            if sid is None:
+                return None
             if hasattr(self, '_checkpoint_mgr') and self._checkpoint_mgr:
                 metadata = {"startup_placeholder": True} if startup_placeholder else None
                 self._checkpoint_mgr.create_session_record(sid, metadata=metadata)

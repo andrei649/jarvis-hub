@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -276,8 +277,13 @@ class ConversationMemory:
                 self.current_session_id = sid
                 logger.info(f"Restored session {sid} ({len(turns_data)} turns)")
 
-    async def new_session(self, session_id: str = None) -> str:
+    async def new_session(
+        self, session_id: str = None, *, still_selected: Callable[[], bool] | None = None,
+    ) -> str | None:
         async with self._lock:
+            # A resume can win while the caller waits for either memory lock.
+            if still_selected is not None and not still_selected():
+                return None
             sid = session_id or f"session_{uuid4().hex}"
             if sid in self.pending_rewinds:
                 raise UnverifiedRewind("conversation rewind head unverified")
