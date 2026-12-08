@@ -222,10 +222,10 @@
       "status": "🟡 **partial (owner, 2026-08-28)** — landing half moving; the 60s demo cut is the remaining piece. Not a 1.0 blocker (GTM, not proof)"
     }
   ],
-  "routes": 1002,
+  "routes": 1004,
   "tests": {
-    "backend": 37835,
-    "frontend": 5248,
+    "backend": 37853,
+    "frontend": 5265,
     "mobile": 534
   },
   "version": "1.0.0"
