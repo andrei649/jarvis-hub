@@ -204,6 +204,17 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
                   <p>{s.savedFragmentHelp}{m.interruptedReply.truncated ? ` ${s.savedFragmentTruncated}` : ''}</p>
                   <pre>{m.interruptedReply.text}</pre>
                 </aside>}
+                {!!m.toolOutcomes?.length && <aside className="n-turn__tool-outcomes" data-tool-outcomes="">
+                  <strong>{s.toolOutcomesTitle}</strong>
+                  <p>{s.toolOutcomesHelp}</p>
+                  <ul>{m.toolOutcomes.map((item, index) => <li key={index}>
+                    <span>{item.tool}</span>{item.taskId ? ` (${fmt(s.toolOutcomeTask, { id: item.taskId })})` : ''}
+                    {' — '}{item.outcome === 'read_only' ? s.toolOutcomeReadOnly
+                      : item.outcome === 'applied' ? s.toolOutcomeApplied
+                      : item.outcome === 'refused' ? s.toolOutcomeRefused
+                      : item.outcome === 'pending' ? s.toolOutcomePending : s.toolOutcomeUnknown}
+                  </li>)}</ul>
+                </aside>}
                 {Array.isArray(m.imageNames) && m.imageNames.length > 0 && <p className="n-turn__attach">{fmt(s.imagesSent, { names: m.imageNames.join(', ') })}</p>}
                 {Array.isArray(sources) && sources.length > 0 && <ul className="n-turn__sources" aria-label={lang === 'ro' ? 'Surse atașate' : 'Attached sources'}>
                   {sources.map(name => <li key={name}>{name}</li>)}</ul>}

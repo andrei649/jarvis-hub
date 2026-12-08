@@ -36,6 +36,7 @@ import type { WorkshopRef } from './workshop-projects';
 import { savedWorkshopCard, type WorkshopCardRef } from './workshop-card-ref';
 import type { BoardReference, BoardResultRef } from './composer-board-result';
 import { boardSources } from './board-sources';
+import { savedToolOutcomes } from './home/talk/tool-outcomes';
 import { initAnalytics, trackPageview } from './analytics';
 import { useDemoMode } from './demo-mode';
 import { notifyDesktopConversation, useDesktopConversation, useDesktopDecisionNotifications, useQuickEntryFocus } from './desktop';
@@ -146,12 +147,13 @@ export function visibleTurns(turns: any[]): any[] {
     const ownerTurn = tn.role === 'user' && !('foreign_origin' in tn) && !('tainted' in tn);
     const interruptedReply = ownerTurn && tn.interrupted_reply && typeof tn.interrupted_reply.text === 'string'
       && tn.interrupted_reply.text ? { text: tn.interrupted_reply.text, truncated: tn.interrupted_reply.truncated === true } : null;
+    const toolOutcomes = ownerTurn ? savedToolOutcomes(tn.tool_outcomes) : [];
     const source = ownerTurn ? historySourceLabel(tn.history_source) : null;
     const workshop = ownerTurn ? savedWorkshopCard(tn.workshop_source) : undefined;
     return tn.role === 'user'
       ? { role: 'user', text: tn.content, ts, ...(source ? { attachmentNames: [source] } : {}),
         ...(workshop ? { workshopCard: workshop } : {}), ...(ownerTurn ? { boardSources: boardSources(tn.board_sources) } : {}),
-        ...(interruptedReply ? { interruptedReply } : {}) }
+        ...(interruptedReply ? { interruptedReply } : {}), ...(toolOutcomes.length ? { toolOutcomes } : {}) }
       : restoreVisionTurn(tn,ts) || { role: 'agent', who: tn.agent_id || 'jarvis', role_label: '', text: tn.content, ts,
         _unattributed: tn.role !== 'assistant' || typeof tn.agent_id !== 'string' || !tn.agent_id.trim(),
         ...(calls.length ? { prov: { models: calls },
@@ -923,7 +925,7 @@ function App({ floating = false }: {
         }) })
       : postStream('/chat/stream', streamBody, onStreamEvent,
         { signal: ctl.signal, admin: streamAdmin, headers: { 'X-Nerva-Turn-Id': wireTurnId,
-          ...(savePartial ? { 'X-Nerva-Save-Partial': '1' } : {}) } });
+          ...(savePartial ? { 'X-Nerva-Save-Partial': '1', 'X-Nerva-Save-Tool-Outcomes': '1' } : {}) } });
     streamCall.then(() => {
       // EOF without an end frame must still release the composer and voice promise.
       if(closed || textTurns.current.get(id)?.stopping)return;

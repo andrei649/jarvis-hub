@@ -5,7 +5,7 @@ import { expect, test, type Page, type Response } from '@playwright/test';
 type ModelCall = { provider: string; model: string };
 type End = { type: 'end'; agent: string; text: string; session_id: string | null; model_calls?: ModelCall[] };
 type CloudObservation = { current_turn_seen: boolean; prior_user_seen: boolean; prior_reply_seen: boolean; unrelated_session_seen: boolean };
-type Routing = { local: { count: number; model: string | null; recovered: number; waiting: boolean; fragment_in_followup: boolean }; cloud: { count: number; model: string | null; paths: string[]; requests: CloudObservation[] } };
+type Routing = { local: { count: number; model: string | null; recovered: number; waiting: boolean; tool_returned: boolean; fragment_in_followup: boolean }; cloud: { count: number; model: string | null; paths: string[]; requests: CloudObservation[] } };
 
 const adminHeaders = { 'X-User-Token': 'route-proof-user', 'X-Admin-Token': 'route-proof-admin' };
 const to = (page: Page) => page.getByRole('combobox', { name: 'To', exact: true });
@@ -489,4 +489,34 @@ test('Stop during a broken stream keeps both follow-ups until one is released', 
   await recovery.getByRole('button', {name: 'Close'}).click();
   await expect(field(page)).toHaveValue(newDraft);
   expect(attempts).toEqual([first, chosen]);
+});
+
+test('Stop after a real tool round reopens its outcome without a second send', async ({page}) => {
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  await ask(page, '/new');
+  await to(page).selectOption('frigga');
+  await page.getByRole('button', {name:'Options', exact:true}).click();
+  await page.getByRole('button', {name:'Save interrupted text to this hub', exact:true}).click();
+  await page.keyboard.press('Escape');
+  const enable = await page.request.put('/api/admin/settings/llm', {
+    headers: adminHeaders, data: {values: {tool_loop_enabled: true}},
+  });
+  expect(enable.ok()).toBe(true);
+  const prompt = 'Read the clock for the recovery trial';
+  let sends = 0;
+  page.on('request', r => { if (new URL(r.url()).pathname === '/chat/stream') sends++; });
+  await field(page).fill(prompt);
+  await send(page).click();
+  await expect.poll(async () => (await routing(page)).local.tool_returned).toBe(true);
+  const stopped = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/interrupt');
+  await page.getByRole('button', {name:'Stop this reply'}).click();
+  expect((await (await stopped).json()).interrupted).toBe(1);
+  await page.reload();
+  const outcome = page.locator('[data-tool-outcomes]');
+  await expect(outcome).toHaveCount(1);
+  await expect(outcome).toContainText('time');
+  await expect(outcome).toContainText('Read-only');
+  await expect(outcome.getByRole('button')).toHaveCount(0);
+  expect(sends).toBe(1);
 });

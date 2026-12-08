@@ -368,6 +368,12 @@ class _Handler(BaseHTTPRequestHandler):
     def _chat(self, payload: dict) -> None:
         owner = self.server.owner
         system, prompt = split_messages(payload.get("messages"))
+        if payload.get("tools") and not payload.get("stream"):
+            choice = owner.tool_choice(payload)
+            if choice is not None:
+                self._send_json(200, {"id": owner.next_id(), "object": "chat.completion",
+                                      "model": owner.model, "choices": [choice]})
+                return
         if SLOW_TRIGGER in prompt and owner.stopping.wait(owner.slow_seconds):
             self.close_connection = True
             return
@@ -450,6 +456,9 @@ class FakeOpenAIServer:
     def record(self, path: str, payload: dict) -> None:
         with self._lock:
             self.requests.append({"path": path, "body": payload})
+
+    def tool_choice(self, payload: dict) -> dict | None:
+        return None
 
     def stream_chunks(self, prompt: str, reply: str, model: str, completion_id: str) -> Iterator[dict]:
         return _stream_chunks(reply, model, completion_id)

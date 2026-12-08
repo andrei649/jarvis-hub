@@ -434,7 +434,10 @@ export async function postReconnectStream(path: '/chat/stream', body: unknown, o
       Accept: 'text/event-stream', ...(cursorHeader === undefined ? {} : { 'Last-Event-ID': String(cursorHeader) }) };
     if (target === path) {
       requestHeaders['Content-Type'] = 'application/json';
-      if (opts.savePartial) requestHeaders['X-Nerva-Save-Partial'] = '1';
+      if (opts.savePartial) {
+        requestHeaders['X-Nerva-Save-Partial'] = '1';
+        requestHeaders['X-Nerva-Save-Tool-Outcomes'] = '1';
+      }
     }
     const timeout = timeoutMs ? new AbortController() : null;
     const signal = timeout ? opts.signal ? AbortSignal.any([opts.signal, timeout.signal]) : timeout.signal : opts.signal;

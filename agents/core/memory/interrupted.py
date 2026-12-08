@@ -3,18 +3,19 @@ import asyncio
 import hashlib
 import json
 import logging
-from contextvars import ContextVar
 
+from .. import tool_recovery
 from ..session_continuation import history_identity
 from ..turn_notices import record_turn_notice
 from . import persistence
 
-_active = ContextVar("interrupted_reply", default=None)
+_active = tool_recovery.active_capture
 _LIMIT = 64 * 1024
 _log = logging.getLogger(__name__)
 
 
 def initialize(conn):
+    tool_recovery.initialize(conn)
     conn.execute("""CREATE TABLE IF NOT EXISTS session_reply_fragments (
         session_id TEXT NOT NULL, instance TEXT NOT NULL, question TEXT NOT NULL,
         part INTEGER NOT NULL, body TEXT NOT NULL, clipped INTEGER NOT NULL, answer TEXT,
@@ -32,6 +33,7 @@ def initialize(conn):
 def clear(cp, sid):
     with cp._lock, cp._conn as db:
         db.execute("DELETE FROM session_reply_fragments WHERE ? IS NULL OR session_id=?", (sid, sid))
+        db.execute("DELETE FROM session_tool_attempts WHERE ? IS NULL OR session_id=?", (sid, sid))
 
 
 def _key(row):
@@ -61,7 +63,9 @@ def writer_for(sid, instance, role, channel):
 
 
 class Capture:
-    def __init__(self, cp, sid, instance):
+    def __init__(self, cp, sid, instance, *, tools=False):
+        self.tools = tools
+        self.attempted = False
         self.cp, self.sid, self.instance = cp, sid, instance
         self.question = self.writer = None
         self.size = 0
@@ -166,7 +170,7 @@ class Capture:
                                    "The local copy of this reply may be missing or incomplete.")
 
 
-async def for_display(cp, sid, instance, rows):
+async def for_display(cp, sid, instance, rows, *, queue=None):
     """Owner HTTP projection only. Leave the original rows intact for recap and recall."""
     if not instance or not rows:
         return rows
@@ -181,7 +185,9 @@ async def for_display(cp, sid, instance, rows):
 
     try:
         saved_rows = await asyncio.to_thread(read)
-        if not saved_rows:
+        questions = {_key(row) for row in rows if row.get("role") == "user" and not row.get("foreign_origin")}
+        outcomes = await asyncio.to_thread(tool_recovery.for_questions, cp, sid, instance, questions, queue)
+        if not saved_rows and not outcomes:
             return rows
         fragments = {}
         answered = {_key(row) for row in rows if row.get("role") == "assistant"}
@@ -194,12 +200,14 @@ async def for_display(cp, sid, instance, rows):
             item["truncated"] |= bool(clipped)
         shown = list(rows)
         for i, row in enumerate(rows):
-            if row.get("role") != "user":
+            if row.get("role") != "user" or row.get("foreign_origin"):
                 continue
             key = _key(row)
+            if key in outcomes:
+                shown[i] = {**row, "tool_outcomes": outcomes[key]}
             fragment = None if key in completed else fragments.get(key)
             if fragment and fragment["text"].strip():
-                shown[i] = {**row, "interrupted_reply": fragment}
+                shown[i] = {**shown[i], "interrupted_reply": fragment}
         return shown
     except Exception:
         _log.warning("Could not read local reply fragments")

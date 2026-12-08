@@ -912,6 +912,16 @@ class ToolRPCServer:
 
     async def handle(self, request: dict, *, actor: Optional[str] = None,
                      _execution_check: Callable[[str, Mapping], bool] | None = None) -> dict:
+        from .tool_recovery import active_capture, track
+
+        draft = active_capture.get()
+        if draft is not None and draft.tools and not draft.closed:
+            # Await the durable marker before reading the registration or checking admission.
+            async with track(draft, str((request or {}).get("tool", ""))) as attempt:
+                return await self._handle(request, actor, _execution_check, attempt)
+        return await self._handle(request, actor, _execution_check, None)
+
+    async def _handle(self, request, actor, _execution_check, attempt):
         effective_actor = actor or self.agent
         name = str((request or {}).get("tool", ""))
         args = (request or {}).get("args") or {}
@@ -1027,7 +1037,11 @@ class ToolRPCServer:
                     from .approval_outcomes import tool_approval_scope
                     # Specialized intake finalization is not yet proven for this slice.
                     with tool_approval_scope(None):
+                        if attempt:
+                            attempt.dispatch()
                         task_id = intake(effective_actor, intake_args)
+                        if attempt:
+                            attempt.task_id = task_id
                 except ToolRPCValidationError as exc:
                     return refused(exc.reason)
                 except Exception:
@@ -1108,10 +1122,14 @@ class ToolRPCServer:
                         self._tools.get(name) is spec
                         and trusted_registration_key(name, spec) == candidate),
                 ):
+                    if attempt:
+                        attempt.dispatch()
                     task_id = self._enqueue(
                         effective_actor, f"toolrpc.{name}", title,
                         payload=payload,
                         risk_tier=_RISK_TIER, autonomy_level="ask", origin="generated")
+                    if attempt:
+                        attempt.task_id = task_id
             except Exception:
                 logger.warning("tool-rpc gated enqueue failed", exc_info=True)
                 return refused("enqueue_failed")
@@ -1149,6 +1167,8 @@ class ToolRPCServer:
                 }
 
         try:
+            if attempt:
+                attempt.dispatch(spec["handler"])
             result = await self._invoke_handler(spec, args, effective_actor, name=name)
         except SyncHandlerBusy:
             return refused("tool_busy")

@@ -157,6 +157,22 @@ class InterruptibleModel(FakeOpenAIServer):
         super().__init__(**kwargs)
         self.started = threading.Event()
         self.release = threading.Event()
+        self.tool_returned = threading.Event()
+
+    def tool_choice(self, payload):
+        if not any("Read the clock for the recovery trial" in str(m.get("content"))
+                   for m in payload["messages"] if m.get("role") == "user"):
+            return None
+        if any(m.get("role") == "tool" and m.get("tool_call_id") == "trial_clock"
+               for m in payload["messages"]):
+            self.tool_returned.set()
+            self.stopping.wait(90)
+            return None
+        if not any(t["function"]["name"] == "time" for t in payload["tools"]):
+            return None
+        call = {"id": "trial_clock", "type": "function", "function": {"name": "time", "arguments": "{}"}}
+        return {"index": 0, "finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": "", "tool_calls": [call]}}
 
     def stream_chunks(self, prompt, reply, model, completion_id):
         if "Pause after a visible fragment" in prompt and "Check the next question" not in prompt:
@@ -270,6 +286,7 @@ def main() -> None:
                               "fragment_in_followup": any(
                                   "Recovered violet notebook" in str(r["body"]) for r in completions
                                   if "Check the next question" in str(r["body"])),
+                              "tool_returned": local.tool_returned.is_set(),
                               "waiting": local.started.is_set() and not local.release.is_set()},
                     "cloud": cloud.snapshot(request.query_params.get("expected_reply", "")),
                 }

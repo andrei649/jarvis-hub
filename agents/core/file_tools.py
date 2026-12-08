@@ -3589,12 +3589,17 @@ def register_file_tools(
             return current.preflight(name)(args)
         return validate
 
+    from .tool_recovery import reviewed_read
+
+    @reviewed_read
     async def _read(args: dict) -> dict:
         return await _current_instance().read_file(args)
 
+    @reviewed_read
     async def _list(args: dict) -> dict:
         return await _current_instance().list_dir(args)
 
+    @reviewed_read
     async def _search(args: dict) -> dict:
         return await _current_instance().search_files(args)
 

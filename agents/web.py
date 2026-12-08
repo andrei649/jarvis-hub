@@ -2119,7 +2119,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                              attached=None, own_words=None, pending_actor=None, pending_current=None, refused=None,
                              tool_events=False, turn_id=None, pending_poll=False, pending_owner=None, board_sources=None,
                              disclosure=None, local_projects=False, still_bound=None, expected_session_instance=None,
-                             save_partial=False):
+                             save_partial=False, save_tool_outcomes=False):
     """SSE producer for /chat/stream — cancellation-safe (AUD-7 / F8).
 
     The model turn runs in a background ``runner`` task feeding a queue; this
@@ -2330,7 +2330,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                             # for the credential that started it and the turn it names.
                             if save_partial and bound_instance:
                                 from agents.core.memory.interrupted import Capture
-                                draft = Capture(orch.checkpoints, bound_session, bound_instance)
+                                draft = Capture(orch.checkpoints, bound_session, bound_instance,
+                                                tools=bool(save_tool_outcomes and principal and principal.admin))
                             with steer_ctx, draft or nullcontext():
                                 try:
                                     if not _instance_matches(session_id, expected_session_instance):
@@ -2346,6 +2347,11 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                     full = turn_interrupts.INTERRUPTED_REPLY
                                     turn_notices_mod.record_turn_notice(turn_interrupts.NOTICE_CODE,
                                                                         turn_interrupts.NOTICE_TEXT)
+                                    if draft is not None and draft.attempted:
+                                        turn_notices_mod.record_turn_notice(
+                                            "tool_effects_review",
+                                            "An action may still finish. Reopen this chat and check its tool "
+                                            "outcomes and activity before repeating anything.")
                                     if save_partial and (draft is None or not draft.size):
                                         turn_notices_mod.record_turn_notice(
                                             "reply_fragment_not_confirmed",
@@ -2527,6 +2533,7 @@ async def chat_stream(req: ChatRequest, request: Request):
                            pending_poll=pending_poll, pending_owner=lambda: http_owner(request),
                             local_projects=direct_local_owner(request), still_bound=binding,
                             expected_session_instance=req.expected_session_instance,
+                            save_tool_outcomes=request.headers.get("x-nerva-save-tool-outcomes") == "1",
                             save_partial=(request.headers.get("x-nerva-save-partial") == "1"
                                           and expansion is not None and not expansion.block
                                           and not req.message.lstrip().startswith("/")

@@ -71,17 +71,23 @@ it('refreshes the selected topic instead of the shared default transcript', asyn
   expect(setMessages.mock.calls[setMessages.mock.calls.length - 1][0][0].text).toBe('old answer');
 });
 
-it('keeps an owner-only saved fragment on a desktop conversation refresh', async () => {
+it('keeps owner-only saved fragments and tool outcomes on a desktop conversation refresh', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ turns: [
-    { role: 'user', content: 'Question', interrupted_reply: { text: 'Partial', truncated: true } },
-    { role: 'user', content: 'Imported', foreign_origin: 'other', interrupted_reply: { text: 'Untrusted', truncated: false } },
+    { role: 'user', content: 'Question', interrupted_reply: { text: 'Partial', truncated: true },
+      tool_outcomes: [{ tool: 'write_file', outcome: 'unknown', task_id: 3 }] },
+    { role: 'user', content: 'Imported', foreign_origin: 'other', interrupted_reply: { text: 'Untrusted', truncated: false },
+      tool_outcomes: [{ tool: 'foreign_tool', outcome: 'applied' }] },
+    { role: 'assistant', content: 'Answer', tool_outcomes: [{ tool: 'assistant_tool', outcome: 'applied' }] },
   ] }) })));
   const setMessages = vi.fn();
   function Window() { useDesktopConversation(setMessages, false, false); return null; }
   render(<Window />);
   await React.act(async () => { window.dispatchEvent(new Event('focus')); await deliver(); });
   await waitFor(() => expect(setMessages).toHaveBeenCalled());
-  const [owner, foreign] = setMessages.mock.calls[0][0];
+  const [owner, foreign, assistant] = setMessages.mock.calls[0][0];
   expect(owner.interruptedReply).toEqual({ text: 'Partial', truncated: true });
+  expect(owner.toolOutcomes).toEqual([{ tool: 'write_file', outcome: 'unknown', taskId: 3 }]);
   expect(foreign.interruptedReply).toBeUndefined();
+  expect(foreign.toolOutcomes).toBeUndefined();
+  expect(assistant.toolOutcomes).toBeUndefined();
 });

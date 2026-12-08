@@ -805,7 +805,8 @@ async def resume_session(req: Request):
     shown = history[-20:]
     if owner:
         from agents.core.memory.interrupted import for_display
-        shown = await for_display(checkpoints, sid, instance, shown)
+        shown = await for_display(checkpoints, sid, instance, shown,
+                                  queue=getattr(orch, "autonomy_queue", None))
     if instance and current_instance(orch.checkpoints, sid) != instance:
         return JSONResponse({"error": "session_replaced"}, status_code=409, headers=_NO_STORE)
     from agents.core.memory.recap import render_recap

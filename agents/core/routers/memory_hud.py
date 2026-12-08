@@ -65,7 +65,8 @@ async def memory(req: Request):
                         what=exc.what, reason="timeout", status_code=503)
     if owner_options:
         from agents.core.memory.interrupted import for_display
-        history = await for_display(orch.checkpoints, session_id, instance, history)
+        history = await for_display(orch.checkpoints, session_id, instance, history,
+                                    queue=getattr(orch, "autonomy_queue", None))
     if orch.session_id != session_id or current_instance(orch.checkpoints, session_id) != instance:
         return nocache_json({"error": "session_changed"}, status_code=409)
     return nocache_json({"session": session_id, "turns": history,

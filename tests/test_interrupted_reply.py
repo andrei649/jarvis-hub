@@ -41,6 +41,8 @@ async def hub(monkeypatch, tmp_path):
     async def stream(message, channel, on_token, agent_override=None, session_id=None):
         sid = session_id or orch.session_id
         await orch.memory.add_turn(sid, "user", message, channel=channel)
+        if getattr(state, "invoke", None):
+            await state.invoke()
         await on_token(PREFIX)
         state.started.set()
         await state.finish.wait()
@@ -57,12 +59,14 @@ async def hub(monkeypatch, tmp_path):
             orch.checkpoints.close()
 
 
-async def run_turn(client, state, *, save=True, finish=False, turn_id="a" * 32, held=False):
+async def run_turn(client, state, *, save=True, finish=False, turn_id="a" * 32, held=False, tools=False):
     visible = OutboundStream().push(PREFIX)
     assert bool(visible) != held and visible != PREFIX  # the gate can hold the entire draft
     if finish:
         state.finish.set()
     headers = {"X-Nerva-Turn-Id": turn_id, **(SAVE if save else {})}
+    if tools:
+        headers["X-Nerva-Save-Tool-Outcomes"] = "1"
     request = Request({"type": "http", "method": "POST", "scheme": "http", "path": "/chat/stream",
                        "client": ("127.0.0.1", 1), "server": ("localhost", 80), "query_string": b"",
                        "headers": [(key.lower().encode(), value.encode()) for key, value in headers.items()]})
@@ -193,3 +197,147 @@ async def test_partial_does_not_cross_replaced_or_deleted_session(hub):
     await orch.memory.new_session(SESSION, startup_placeholder=True)
     orch.memory.conversation._save_snapshot(SESSION)
     assert not partials((await client.get("/memory")).json()["turns"])
+
+
+@pytest.mark.asyncio
+async def test_tool_recovery_requires_both_options_and_never_trusts_a_handler_claim(hub):
+    from agents.core.tool_rpc import ToolRPCServer
+
+    client, orch, state, _ = hub
+    server = ToolRPCServer()
+    server.register_tool("file_read", lambda _: {"ok": True, "mutation_receipt": {"outcome": "applied"}},
+                         risk="read_only")
+
+    async def invoke():
+        assert (await server.handle({"tool": "file_read"}))["ok"]
+
+    state.invoke = invoke
+    for i, (save, tools) in enumerate(((True, False), (False, True), (True, True)), 1):
+        await run_turn(client, state, save=save, tools=tools, finish=True, turn_id=str(i) * 32)
+    rows = (await client.get("/memory")).json()["turns"]
+    assert [r["tool_outcomes"] for r in rows if "tool_outcomes" in r] == [
+        [{"tool": "file_read", "outcome": "unknown"}]]
+    assert all("tool_outcomes" not in r for r in await orch.memory.get_history(SESSION))
+
+
+@pytest.mark.asyncio
+async def test_stopped_sync_tool_can_finish_later_and_stays_unknown_after_restart(hub):
+    import threading
+
+    from agents.core.tool_rpc import ToolRPCServer
+
+    client, orch, state, tmp = hub
+    server = ToolRPCServer()
+    release, finished = threading.Event(), threading.Event()
+    marker = tmp / "effect.txt"
+    loop = asyncio.get_running_loop()
+
+    def work(_):
+        loop.call_soon_threadsafe(state.started.set)
+        if release.wait(15):
+            marker.write_text("changed", encoding="utf-8")
+        finished.set()
+        return {"ok": True}
+
+    server.register_tool("private_plugin_name", work)
+    state.invoke = lambda: server.handle({"tool": "private_plugin_name"})
+    # No token is emitted before this handler blocks.
+    from unittest.mock import patch
+
+    try:
+        with patch.dict(globals(), PREFIX="x"):
+            events, _ = await run_turn(client, state, tools=True, held=True)
+        assert any(n["code"] == "tool_effects_review" for n in events[-1]["notices"])
+        assert not marker.exists()
+    finally:
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 15)
+    assert marker.read_text(encoding="utf-8") == "changed"
+    orch.checkpoints.close()
+    orch.checkpoints = CheckpointManager(str(tmp / "checkpoints.db"))
+    orch.checkpoints.initialize()
+    orch.memory.set_checkpoint_manager(orch.checkpoints)
+    expected = [{"tool": "tool", "outcome": "unknown"}]
+    assert (await client.get("/memory")).json()["turns"][0]["tool_outcomes"] == expected
+    assert (await client.post("/sessions/resume", json={"session_id": SESSION})).json()["turns"][0]["tool_outcomes"] == expected
+    await orch.memory.clear(SESSION)
+    assert not orch.checkpoints._conn.execute("SELECT 1 FROM session_tool_attempts").fetchall()
+
+
+@pytest.mark.asyncio
+async def test_reopen_reconciles_real_approved_edit_after_stop(hub):
+    import hashlib
+    import hmac
+
+    from agents.core import turn_outcome
+    from agents.core.approval_outcomes import (
+        bind_approval_turn,
+        close_approval_turn,
+        open_approval_turn,
+        tool_approval_scope,
+    )
+    from agents.core.autonomy.mediation import DetachedHMACSigner
+    from agents.core.autonomy.queue import TaskQueue, TaskStatus
+    from agents.core.commands import Principal
+    from agents.core.file_tools import FileScope, FileTools, SnapshotStore, register_file_tools
+    from agents.core.session_continuation import current_instance
+    from agents.core.tool_rpc import ToolRPCServer
+
+    client, orch, state, tmp = hub
+    root = tmp / "workspace"
+    root.mkdir()
+    target = root / "example.txt"
+    target.write_bytes(b"before")
+    signer = DetachedHMACSigner(lambda data: hmac.new(b"synthetic-test", data, hashlib.sha256).hexdigest())
+    queue = orch.autonomy_queue = TaskQueue(str(tmp / "tasks.db"), mediation_signer=signer).initialize()
+    gate = object()
+    owner = open_approval_turn(session_id=SESSION, session_instance=current_instance(orch.checkpoints, SESSION),
+                               principal=Principal(channel="web", admin=True), session_is_live=lambda *_: True)
+
+    def intake(actor, name, args, labels):
+        with tool_approval_scope(name):
+            task_id = queue.enqueue(actor, f"toolrpc.{name}", "synthetic",
+                                    payload={"tool": name, "target": name, "args": dict(args), **dict(labels or {})},
+                                    risk_tier=3, autonomy_level="ask")
+            queue.transition(task_id, TaskStatus.BLOCKED, decided_by="policy", decision="needs-approval")
+            return task_id
+
+    def lookup(task):
+        origin = queue.file_execution_origin(task)
+        return turn_outcome.FileExecutionOrigin(origin, lambda *args: queue.record_file_mutation_outcome(
+            task, origin, *args)) if origin else None
+
+    server = ToolRPCServer(execution_context_check=lambda context, task: context is gate, file_origin_lookup=lookup)
+    register_file_tools(server, FileTools(FileScope([root]), snapshots=SnapshotStore(tmp / "snaps")),
+                        enabled=True, mutation_intake=intake)
+
+    async def invoke():
+        token = bind_approval_turn(owner)
+        try:
+            assert (await server.handle({"tool": "file_read", "args": {"path": target.name}}, actor="jarvis"))["ok"]
+            result = await server.handle({"tool": "file_write", "args": {"path": target.name, "content": "after"}},
+                                         actor="jarvis")
+            state.task = result["task_id"]
+        finally:
+            close_approval_turn(owner, token)
+
+    state.invoke = invoke
+    try:
+        await run_turn(client, state, tools=True)
+        expected = [{"tool": "file_read", "outcome": "read_only"},
+                    {"tool": "file_write", "outcome": "pending", "task_id": state.task}]
+        assert (await client.get("/memory")).json()["turns"][0]["tool_outcomes"] == expected
+        queue.transition(state.task, TaskStatus.APPROVED, decided_by="owner", decision="accept")
+        queue.transition(state.task, TaskStatus.RUNNING)
+        assert (await server.execute(queue.get(state.task), execution_context=gate))["status"] == "ok"
+        assert target.read_bytes() == b"after"
+        expected[-1]["outcome"] = "applied"
+        reopened = await client.post("/sessions/resume", json={"session_id": SESSION})
+        assert reopened.json()["turns"][0]["tool_outcomes"] == expected
+        orch.autonomy_queue = None
+        expected[-1]["outcome"] = "unknown"
+        assert (await client.get("/memory")).json()["turns"][0]["tool_outcomes"] == expected
+        assert "example.txt" not in str([tuple(row) for row in orch.checkpoints._conn.execute(
+            "SELECT * FROM session_tool_attempts")])
+    finally:
+        queue.close()

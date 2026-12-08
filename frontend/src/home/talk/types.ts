@@ -19,6 +19,7 @@ import type { PowerState } from '../../power-chip';
 import type { TabTurn } from '../../signals/types';
 import type { ToolCard } from '../../turn-tools';
 import type { TurnOutcome } from '../../turn-outcome';
+import type { SavedToolOutcome } from './tool-outcomes';
 import type { WorkshopRef } from '../../workshop-projects';
 
 /** The stamps on a reply bubble (epoch ms, set once). */
@@ -48,6 +49,7 @@ export interface TalkMessage extends ReplyStamps {
   readonly _stopPending?: boolean;
   readonly _turnNotice?: string;
   readonly interruptedReply?: { readonly text: string; readonly truncated: boolean };
+  readonly toolOutcomes?: readonly SavedToolOutcome[];
   readonly _unattributed?: boolean;
   /** Tool cards, one per call (turn-tools.tsx mergeToolEvent). */
   readonly tools?: readonly ToolCard[];

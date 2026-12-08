@@ -4,6 +4,7 @@ import { defineStrings, fmt, pick } from './frame/strings';
 import { TALK_STRINGS } from './home/talk/strings';
 import { fmtTimeShort } from './primitives';
 import { boardSources } from './board-sources';
+import { savedToolOutcomes } from './home/talk/tool-outcomes';
 import type { SessionRecovery } from './session-recovery';
 import { useAppearanceContext } from './theme/appearance-context';
 
@@ -67,6 +68,7 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
             boardSources: boardSources(tn.board_sources),
             ...(typeof tn.interrupted_reply?.text === 'string' && tn.interrupted_reply.text
               ? { interruptedReply: { text: tn.interrupted_reply.text, truncated: tn.interrupted_reply.truncated === true } } : {}),
+            ...(tn.tool_outcomes ? { toolOutcomes: savedToolOutcomes(tn.tool_outcomes) } : {}),
           } : {}) })));
       }).catch((error: unknown) => {
         if (!selected || !recovery) return;

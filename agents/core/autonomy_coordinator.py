@@ -1071,9 +1071,13 @@ class AutonomyCoordinator:
             audit=lambda: getattr(self._orch, "intent_log", None),
         )
 
+        from .tool_recovery import reviewed_read
+
+        @reviewed_read
         async def _rpc_echo(args):
             return {"echo": args}
 
+        @reviewed_read
         async def _rpc_time(args):
             return {"now": _t.time()}
 
