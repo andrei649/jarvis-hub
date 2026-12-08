@@ -77,6 +77,7 @@ import { ModelSetupPanel } from './panels/model-setup';
 import { HostReadinessPanel } from './panels/host-readiness';
 import { ExtensionInspectionPanel } from './panels/extension-inspection';
 import { BrowserBrokerPanel } from './panels/browser-broker';
+import { CodeReviewPanel } from './panels/code-review';
 import { DeviceSyncPanel } from './panels/device-sync';
 import { PetsPanel } from './panels/pets';
 import { CompanyRoomPanel } from './panels/company-room';
@@ -6014,6 +6015,7 @@ const PANEL_COMPONENTS = {
   ProviderPackagesPanel,
   MoaPresetsPanel,
   BrowserBrokerPanel,
+  CodeReviewPanel,
   DeviceSyncPanel,
   PetsPanel,
   InspectorPanel,
