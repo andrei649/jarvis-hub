@@ -2346,6 +2346,11 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                     full = turn_interrupts.INTERRUPTED_REPLY
                                     turn_notices_mod.record_turn_notice(turn_interrupts.NOTICE_CODE,
                                                                         turn_interrupts.NOTICE_TEXT)
+                                    if save_partial and (draft is None or not draft.size):
+                                        turn_notices_mod.record_turn_notice(
+                                            "reply_fragment_not_confirmed",
+                                            "No saved text was confirmed before Stop. Some replies stay hidden "
+                                            "until the final check. Review the conversation and activity before retrying.")
                         finally:
                             code_interruptions.reset_conversation(conversation_token)
             actual = getattr(orch, "session_id", session)

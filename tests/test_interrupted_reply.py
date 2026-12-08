@@ -57,9 +57,9 @@ async def hub(monkeypatch, tmp_path):
             orch.checkpoints.close()
 
 
-async def run_turn(client, state, *, save=True, finish=False, turn_id="a" * 32):
+async def run_turn(client, state, *, save=True, finish=False, turn_id="a" * 32, held=False):
     visible = OutboundStream().push(PREFIX)
-    assert visible and visible != PREFIX  # the safety gate holds the unfinished tail
+    assert bool(visible) != held and visible != PREFIX  # the gate can hold the entire draft
     if finish:
         state.finish.set()
     headers = {"X-Nerva-Turn-Id": turn_id, **(SAVE if save else {})}
@@ -82,7 +82,8 @@ async def run_turn(client, state, *, save=True, finish=False, turn_id="a" * 32):
     turn = asyncio.create_task(response.stream_response(send))
     await asyncio.wait_for(state.started.wait(), 5)
     if not finish:
-        await asyncio.wait_for(token_sent.wait(), 5)
+        if not held:
+            await asyncio.wait_for(token_sent.wait(), 5)
         stopped = await client.post("/chat/interrupt", json={"turn_id": turn_id})
         assert stopped.status_code == 200 and stopped.json()["interrupted"] == 1
     await asyncio.wait_for(turn, 5)
@@ -116,6 +117,17 @@ async def test_stopped_prefix_reopens_after_memory_manager_restart(hub):
     assert partials(current.json()["turns"]) == [{"text": visible, "truncated": False}]
     assert not partials(await orch.memory.get_history(SESSION))
     assert visible not in await orch.memory.get_context(SESSION)
+
+
+@pytest.mark.asyncio
+async def test_stop_explains_when_no_visible_prefix_could_be_saved(hub, monkeypatch):
+    client, orch, state, _ = hub
+    monkeypatch.setitem(globals(), "PREFIX", "[unconfirmed output held for the final check]")
+    events, visible = await run_turn(client, state, held=True)
+    assert not visible
+    assert any(n["code"] == "reply_fragment_not_confirmed" for n in events[-1]["notices"])
+    assert not partials((await client.get("/memory")).json()["turns"])
+    assert not orch.checkpoints._conn.execute("SELECT 1 FROM session_reply_fragments WHERE body != ''").fetchone()
 
 
 @pytest.mark.asyncio

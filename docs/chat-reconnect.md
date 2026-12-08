@@ -29,7 +29,10 @@ model context.
 
 Only eligible typed chat on an updated hub supports this option. Commands,
 attachments and explicitly reviewed context are outside this path. The hub
-needs a saved native question and the same conversation instance. When a provider or privacy check holds the whole answer until completion, there may be no visible prefix to save. The hub stores
+needs a saved native question and the same conversation instance. Some providers
+or privacy checks hold the entire answer until completion. This can happen when
+the hub stores a provider key. Stop reports when it could not confirm any saved
+text. Hidden output stays out of the fragment. The hub stores
 up to 64 KiB of the visible prefix per question in the local checkpoint database.
 Only recent questions can show fragments. The hub retains up to eight entries
 per conversation and desktop history opens the latest 20 turns. A completed
