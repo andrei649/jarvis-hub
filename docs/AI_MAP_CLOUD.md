@@ -2441,7 +2441,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (437 files, 100,805 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (437 files, 100,940 LOC)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
 - frontend/src/api/actions.ts (237L) apis:/api/agents,/api/channels/inbox,/api/ops/estop+8
@@ -2457,7 +2457,7 @@
 - frontend/src/api/status-chrome.ts (36L)
 - frontend/src/api/ttsStream.ts (166L)
 - frontend/src/api/types.ts (103L)
-- frontend/src/app.tsx (1590L) apis:/api/analytics/locality,/api/onboarding/command-center,/api/security/audit/verify
+- frontend/src/app.tsx (1661L) apis:/api/analytics/locality,/api/onboarding/command-center,/api/security/audit/verify
 - frontend/src/appearance.ts (246L) apis:/api/preferences/appearance
 - frontend/src/artifacts.tsx (363L) apis:/api/canvas,/api/canvas/post
 - frontend/src/base-path.ts (20L)
@@ -2468,7 +2468,7 @@
 - frontend/src/chat-routing-policy.tsx (8L)
 - frontend/src/chat-task-dialog.tsx (98L)
 - frontend/src/cloud-history.ts (22L)
-- frontend/src/cockpit.tsx (1071L) apis:/api/chat/cloud-history/preview
+- frontend/src/cockpit.tsx (1094L) apis:/api/chat/cloud-history/preview
 - frontend/src/compare-agents.tsx (305L) apis:/api/agents/opinions
 - frontend/src/composer-board-result.tsx (377L) apis:/api/kanban/board-note/preview
 - frontend/src/composer-images.tsx (327L) apis:/api/vlm/composer/prepare,/api/vlm/composer/selected-prepare
@@ -2550,11 +2550,11 @@
 - frontend/src/home/talk/RecipientPicker.tsx (251L)
 - frontend/src/home/talk/ReplyActions.tsx (126L)
 - frontend/src/home/talk/ReplyFootnote.tsx (86L)
-- frontend/src/home/talk/strings.ts (477L)
+- frontend/src/home/talk/strings.ts (505L)
 - frontend/src/home/talk/TalkMenu.tsx (84L)
-- frontend/src/home/talk/TalkRegister.tsx (131L)
+- frontend/src/home/talk/TalkRegister.tsx (133L)
 - frontend/src/home/talk/test-support.ts (27L)
-- frontend/src/home/talk/types.ts (256L)
+- frontend/src/home/talk/types.ts (267L)
 - frontend/src/home/talk/WorkingReply.tsx (192L)
 - frontend/src/hud-modes.ts (9L)
 - frontend/src/hud-routing.ts (119L)
