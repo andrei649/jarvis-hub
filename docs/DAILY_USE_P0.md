@@ -8,6 +8,18 @@ Try one local text conversation with disposable files. Check the version in the 
 
 The first three deliveries cover part of this path. [Runtime details](design/HUD_V2_REMAINING.md) identify stale tabs and servers. [The offline preview](hermes-preview.md) inventories six categories without transferring them. Stop targets a single pending or running text turn. Losing the connection and resuming safely still need work.
 
+## Where the 697 requirements stand
+
+The [December 8 review](research/2026-12-08-hermes-audit.md) found evidence for 186 requirements and set aside 51 outside the current product scope. The other 460 break down as follows. A partial requirement can already support useful work. Several requirements can share a fix.
+
+| Priority at review | Partly supported | Needs a decisive trial | Total |
+| --- | ---: | ---: | ---: |
+| P0, ordered below | 219 | 1 | 220 |
+| P1 | 178 | 4 | 182 |
+| P2 | 58 | 0 | 58 |
+
+**Evidence since the review, step 13.** The one P0 trial now has an [independent local MCP result](mcp-independent-consent.md). Only permitted calls reached the test server. Expiry used a new session instance. A [second trial](mcp-catalog-change.md) checked changed tools and stale approvals. Both used stdio. Keep independent HTTP coverage and the rest of step 13 open. The table preserves the original review counts.
+
 ## How to use this order
 
 The [December audit](research/2026-12-08-hermes-audit.csv) identifies 220 P0 contracts across nine backlog families. Each ID appears once below at its primary point of use. These numbered steps order the work across families. Keep the HM entries as the scope and the SW trials as the switch decision. The original 219 partial assessments and one verification request remain the baseline.
