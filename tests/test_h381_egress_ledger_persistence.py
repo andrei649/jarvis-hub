@@ -30,6 +30,7 @@ import sys
 import textwrap
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -608,9 +609,8 @@ def test_a_queued_event_is_served_live_and_counted_once_while_it_is_written(tmp_
     monitor.record("llm:openrouter", "openrouter.ai", "POST", allowed=True, local=False)
     assert entered.wait(10)
 
-    started = time.perf_counter()
-    before = monitor.snapshot()                    # in flight, not on disk
-    assert time.perf_counter() - started < 0.5     # did not wait for the writer
+    with ThreadPoolExecutor(max_workers=1) as reader:
+        before = reader.submit(monitor.snapshot).result(timeout=5)  # writer is still gated
     assert before["plugins"]["llm:openrouter"]["total"] == 1
     assert [r["origin"] for r in before["recent"]] == ["live"]
     assert before["ledger"]["queued_events"] == 1 and before["ledger"]["stored_events"] == 0

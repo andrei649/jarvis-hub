@@ -335,9 +335,18 @@ async def test_a_restart_reports_running_children_lost_and_delivers_finished_one
 async def test_a_child_with_no_activity_is_marked_stalled(tmp_path, monkeypatch):
     monkeypatch.setattr(subagents, "STALL_MIN_SECONDS", 0.01)
     queue = _queue(tmp_path)
+    persisted_stall = threading.Event()
+    real_touch = queue.delegation_touch
+
+    def touch(*args, **kwargs):
+        real_touch(*args, **kwargs)
+        if kwargs.get("stalled_at") is not None:
+            persisted_stall.set()
+
+    monkeypatch.setattr(queue, "delegation_touch", touch)
 
     async def runner(task, session_id, agent):
-        await asyncio.sleep(0.6)
+        assert await asyncio.to_thread(persisted_stall.wait, 10)
         return {"output": "late"}
 
     manager = _manager(runner, tmp_path, store=queue, stall_seconds=0.1, heartbeat_seconds=0.05)
