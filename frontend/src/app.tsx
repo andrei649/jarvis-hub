@@ -144,11 +144,14 @@ export function visibleTurns(turns: any[]): any[] {
       && typeof tn.agent_id === 'string' && tn.agent_id.trim()
       ? toolActivity(tn.tool_activity) : null;
     const ownerTurn = tn.role === 'user' && !('foreign_origin' in tn) && !('tainted' in tn);
+    const interruptedReply = ownerTurn && tn.interrupted_reply && typeof tn.interrupted_reply.text === 'string'
+      && tn.interrupted_reply.text ? { text: tn.interrupted_reply.text, truncated: tn.interrupted_reply.truncated === true } : null;
     const source = ownerTurn ? historySourceLabel(tn.history_source) : null;
     const workshop = ownerTurn ? savedWorkshopCard(tn.workshop_source) : undefined;
     return tn.role === 'user'
       ? { role: 'user', text: tn.content, ts, ...(source ? { attachmentNames: [source] } : {}),
-        ...(workshop ? { workshopCard: workshop } : {}), ...(ownerTurn ? { boardSources: boardSources(tn.board_sources) } : {}) }
+        ...(workshop ? { workshopCard: workshop } : {}), ...(ownerTurn ? { boardSources: boardSources(tn.board_sources) } : {}),
+        ...(interruptedReply ? { interruptedReply } : {}) }
       : restoreVisionTurn(tn,ts) || { role: 'agent', who: tn.agent_id || 'jarvis', role_label: '', text: tn.content, ts,
         _unattributed: tn.role !== 'assistant' || typeof tn.agent_id !== 'string' || !tn.agent_id.trim(),
         ...(calls.length ? { prov: { models: calls },
@@ -233,6 +236,7 @@ function App({ floating = false }: {
   const recipientPrincipalAtChoice = useRef(recipientPrincipal());
   const [messages, setMessages] = useState<any[]>(demo ? V2.SEED_MESSAGES : []);
   const [reconnectChat, setReconnectChat] = useState(false);
+  const [saveInterruptedText, setSaveInterruptedText] = useState(false);
   const [reconnectingTurns, setReconnectingTurns] = useState<ReadonlySet<number>>(() => new Set());
   const [holdFollowups, setHoldFollowups] = useState(false);
   const holdEnabledNow = useRef(false);
@@ -781,9 +785,11 @@ function App({ floating = false }: {
         : 'Connection ended before completion. The reply may be incomplete. Check history and activity before sending again.');
     };
     // Only /new has a replay binding for both sides of a session transition.
-    const reconnectTurn = reconnectChat && secureRandom && source === 'typed' && !demo &&
+    const ordinaryTextTurn = source === 'typed' && !demo &&
       !/^\/(reset|undo)(?:\s|$)/i.test(text.trimStart()) &&
       !excerpts?.length && !history && !board && !cloudHistory && !cardSource && !onAdmitted;
+    const reconnectTurn = reconnectChat && secureRandom && ordinaryTextTurn;
+    const savePartial = saveInterruptedText && ordinaryTextTurn && !text.trimStart().startsWith('/');
     const streamBody = { message: text, agent: activeId, tool_events: true,
       ...(source==='typed' && directReply && !text.trim().startsWith('/') ? { reasoning: 'none' } : {}),
       ...(excerpts?.length ? { attachments: excerpts } : {}),
@@ -907,6 +913,7 @@ function App({ floating = false }: {
     };
     const streamCall = reconnectTurn
       ? postReconnectStream('/chat/stream', streamBody, onStreamEvent, { signal: ctl.signal, admin: streamAdmin,
+        savePartial,
         turnId: wireTurnId, isCurrent: () => samePrincipal() && (closed ||
           (epoch === turnEpoch.current && requestedGeneration === sessionGeneration.current && requestedSession === sessionId.current)),
         onReconnectStateChange: active => setReconnectingTurns(current => {
@@ -915,7 +922,8 @@ function App({ floating = false }: {
           return next;
         }) })
       : postStream('/chat/stream', streamBody, onStreamEvent,
-        { signal: ctl.signal, admin: streamAdmin, headers: { 'X-Nerva-Turn-Id': wireTurnId } });
+        { signal: ctl.signal, admin: streamAdmin, headers: { 'X-Nerva-Turn-Id': wireTurnId,
+          ...(savePartial ? { 'X-Nerva-Save-Partial': '1' } : {}) } });
     streamCall.then(() => {
       // EOF without an end frame must still release the composer and voice promise.
       if(closed || textTurns.current.get(id)?.stopping)return;
@@ -973,7 +981,7 @@ function App({ floating = false }: {
         : '⚠ No reply — the model backend is unreachable or no model is loaded. Load a model (Settings › Model setup), or turn the demo sample on from search (Ctrl K) to preview the interface.' }]);
       settle('');
     });
-  }).finally(() => { if (!demo) notifyDesktopConversation(); }), [t, activeId, agents, recipientReady, runMock, demo, thinking, selectSession, lang, clearRecipient, reconnectChat, updateHeld, warnReplacement, acceptsSnapshot]);
+  }).finally(() => { if (!demo) notifyDesktopConversation(); }), [t, activeId, agents, recipientReady, runMock, demo, thinking, selectSession, lang, clearRecipient, reconnectChat, saveInterruptedText, updateHeld, warnReplacement, acceptsSnapshot]);
 
   const runVision=useCallback(async(text:string,draft:VisionDraft)=>{
     if(turnBusy.current||thinking||textTurns.current.size>0)return;
@@ -1434,6 +1442,7 @@ function App({ floating = false }: {
     exportAllowed: !demo, messageActionsAllowed: !demo, messageScope: `${activeId}:${activeSessionId || ''}`, lang, t,
     onSubmit: submit, mic: voice.active, setMic: voice.toggle, voice, cfg: voiceCfg, onCfg: setVoice, micMuted: trust.mic === 'off',
     reconnectChat, reconnectingChat: reconnectingTurns.size > 0, onReconnectChatChange: setReconnectChat,
+    saveInterruptedText, onSaveInterruptedTextChange: setSaveInterruptedText,
     holdFollowups, heldFollowups: heldFollowups.filter(item => item.samePrincipal()),
     holdAfterStop: holdAfterStop.current,
     heldBusy: !!thinking || textTurns.current.size > 0 || turnBusy.current || reconnectingTurns.size > 0,

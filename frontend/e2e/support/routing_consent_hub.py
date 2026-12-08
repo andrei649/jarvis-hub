@@ -158,6 +158,16 @@ class InterruptibleModel(FakeOpenAIServer):
         self.started = threading.Event()
         self.release = threading.Event()
 
+    def stream_chunks(self, prompt, reply, model, completion_id):
+        if "Pause after a visible fragment" in prompt and "Check the next question" not in prompt:
+            yield {"id": completion_id, "model": model, "object": "chat.completion.chunk",
+                   "choices": [{"index": 0, "finish_reason": None, "delta": {
+                       "content": "Recovered violet notebook. The next page contains a sketch of a garden. "
+                                  "Review the pencil marks before adding the date and sharing the finished drawing. "}}]}
+            self.stopping.wait(90)
+            return
+        yield from super().stream_chunks(prompt, reply, model, completion_id)
+
     def record(self, path, payload):
         super().record(path, payload)
         if not payload.get("stream"):
@@ -257,6 +267,9 @@ def main() -> None:
                 return {
                     "local": {"count": len(completions), "model": LOCAL_MODEL if completions else "",
                               "recovered": recovered,
+                              "fragment_in_followup": any(
+                                  "Recovered violet notebook" in str(r["body"]) for r in completions
+                                  if "Check the next question" in str(r["body"])),
                               "waiting": local.started.is_set() and not local.release.is_set()},
                     "cloud": cloud.snapshot(request.query_params.get("expected_reply", "")),
                 }

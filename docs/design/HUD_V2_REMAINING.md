@@ -3,8 +3,10 @@
 Desktop Chat can [reconnect a typed reply](../chat-reconnect.md) in the same
 page. In **Options**, enable reconnect or **Hold follow-ups** independently.
 The latter keeps later typed messages in the tab for individual release. A short interruption can now recover
-ordered events without submitting the prompt again. Reload, restart and
-native mobile recovery remain open. Mobile stays frozen.
+ordered events without submitting the prompt again. Owners can also opt into [saved fragments](../chat-reconnect.md#read-an-interrupted-answer-after-reopening)
+and reopen recent interrupted text after a reload or hub restart. Live generation,
+unsent drafts and held messages still lack restart recovery. This feature is
+desktop-only. Mobile stays frozen.
 
 Desktop text sends and held follow-ups now check the [selected chat instance](../chat-reconnect.md#when-a-conversation-is-replaced). Keep the hub and desktop versions together. Native mobile, vision requests and recovery across a restart remain separate work.
 

@@ -378,7 +378,7 @@ class _Handler(BaseHTTPRequestHandler):
         reply = "" if EMPTY_TRIGGER in prompt else compose_reply(system, prompt)
         model = str(payload.get("model") or owner.model)
         if payload.get("stream"):
-            self._stream(reply, model)
+            self._stream(reply, model, prompt)
             return
         words = len(_WORD.findall(prompt))
         self._send_json(200, {
@@ -390,7 +390,7 @@ class _Handler(BaseHTTPRequestHandler):
                       "total_tokens": words + len(pieces(reply))},
         })
 
-    def _stream(self, reply: str, model: str) -> None:
+    def _stream(self, reply: str, model: str, prompt: str) -> None:
         owner = self.server.owner
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -398,7 +398,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         completion_id = owner.next_id()
-        for chunk in _stream_chunks(reply, model, completion_id):
+        for chunk in owner.stream_chunks(prompt, reply, model, completion_id):
             self._write_chunk(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n")
             if owner.token_delay:
                 time.sleep(owner.token_delay)
@@ -450,6 +450,9 @@ class FakeOpenAIServer:
     def record(self, path: str, payload: dict) -> None:
         with self._lock:
             self.requests.append({"path": path, "body": payload})
+
+    def stream_chunks(self, prompt: str, reply: str, model: str, completion_id: str) -> Iterator[dict]:
+        return _stream_chunks(reply, model, completion_id)
 
     def next_id(self) -> str:
         with self._lock:

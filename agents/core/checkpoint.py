@@ -221,6 +221,8 @@ class CheckpointManager:
         initialize_foreign_history(self._conn)
         from .session_continuation import initialize
         initialize(self._conn)
+        from .memory.interrupted import initialize as initialize_fragments
+        initialize_fragments(self._conn)
         from .session_titles import initialize_title_index
         initialize_title_index(self._conn)
         # list_sessions() orders by started_at and the table grows one row per

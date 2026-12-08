@@ -50,6 +50,7 @@ it('offers a tab-only, default-off reconnect choice for ordinary typed chat', as
   await waitFor(() => expect(requests.some(r => r.path === '/chat/stream/discard')).toBe(true));
   const chat = requests.find(r => r.path === '/chat/stream')!;
   expect((chat.init.headers as Record<string, string>)['X-Nerva-Reconnect']).toMatch(/^[a-f0-9]{64}$/);
+  expect(new Headers(chat.init.headers).has('X-Nerva-Save-Partial')).toBe(false);
   expect(sessionStorage.getItem('X-Nerva-Reconnect')).toBeNull();
   for (const command of ['/reset', '/undo']) {
     fireEvent.change(document.querySelector('[data-composer]')!, {target:{value:command}});
@@ -70,6 +71,61 @@ it('offers a tab-only, default-off reconnect choice for ordinary typed chat', as
   fireEvent.click(composerSend());
   await waitFor(() => expect(requests.filter(r => r.path === '/chat/stream')).toHaveLength(4));
   expect((requests.filter(r => r.path === '/chat/stream')[3].init.headers as Record<string, string>)['X-Nerva-Reconnect']).toBeUndefined();
+});
+
+it('sends the separate interrupted-text choice only on ordinary typed chat, with and without reconnect', async () => {
+  const requests: Array<{ path: string; init: RequestInit }> = [];
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+    requests.push({ path, init });
+    if (path === '/chat/stream') return new Response('data: {"type":"end","text":"Answered"}\n\n');
+    return Response.json({});
+  }));
+  render(<App />);
+  await screen.findByLabelText('Attach images');
+  openComposerMenu('options');
+  const choice = screen.getByRole('button', { name: 'Save interrupted text to this hub' });
+  expect(choice.getAttribute('aria-pressed')).toBe('false');
+  fireEvent.click(choice);
+  expect(choice.getAttribute('aria-pressed')).toBe('true');
+  fireEvent.change(document.querySelector('[data-composer]')!, { target: { value: 'Question' } });
+  fireEvent.click(composerSend());
+  await waitFor(() => expect(requests.filter(r => r.path === '/chat/stream')).toHaveLength(1));
+  expect(new Headers(requests.filter(r => r.path === '/chat/stream')[0].init.headers).get('X-Nerva-Save-Partial')).toBe('1');
+  fireEvent.click(screen.getByRole('button', { name: 'Reconnect text replies' }));
+  fireEvent.change(document.querySelector('[data-composer]')!, { target: { value: 'Second question' } });
+  fireEvent.click(composerSend());
+  await waitFor(() => expect(requests.filter(r => r.path === '/chat/stream')).toHaveLength(2));
+  const second = requests.filter(r => r.path === '/chat/stream')[1];
+  expect(new Headers(second.init.headers).get('X-Nerva-Save-Partial')).toBe('1');
+  expect(new Headers(second.init.headers).has('X-Nerva-Reconnect')).toBe(true);
+  fireEvent.change(document.querySelector('[data-composer]')!, { target: { value: '/reset' } });
+  fireEvent.click(composerSend());
+  await waitFor(() => expect(requests.filter(r => r.path === '/chat/stream')).toHaveLength(3));
+  expect(new Headers(requests.filter(r => r.path === '/chat/stream')[2].init.headers).has('X-Nerva-Save-Partial')).toBe(false);
+  cleanup();
+  render(<App />);
+  await screen.findByLabelText('Attach images');
+  openComposerMenu('options');
+  expect(screen.getByRole('button', { name: 'Save interrupted text to this hub' }).getAttribute('aria-pressed')).toBe('false');
+});
+
+it('reopens an interrupted fragment beside its question as display-only plain text', async () => {
+  sessionStorage.setItem('nerva.chat.session_id', 'saved-session');
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path === '/sessions/resume') return Response.json({ session: 'saved-session', session_instance: 'instance-1', turns: [
+      { role: 'user', content: 'Original question', interrupted_reply: { text: '**Partial** <script>alert(1)</script>', truncated: true } },
+    ] });
+    return Response.json({});
+  }));
+  render(<App />);
+  const fragment = await screen.findByText('**Partial** <script>alert(1)</script>');
+  expect(fragment.closest('[data-saved-fragment]')).toBeTruthy();
+  expect(fragment.closest('[data-turn="owner"]')?.querySelector('[data-turn-body]')?.textContent).toBe('Original question');
+  expect(screen.getByText('Saved interrupted text')).toBeTruthy();
+  expect(screen.getByText(/This fragment was cut at 64 KiB/)).toBeTruthy();
+  expect(fragment.querySelector('strong, script')).toBeNull();
+  expect(fragment.closest('[data-turn="reply"]')).toBeNull();
+  expect(screen.queryByRole('button', { name: /save to artifacts|read aloud/i })).toBeNull();
 });
 
 it('marks a reply incomplete when the accepted relay cannot recover it', async () => {

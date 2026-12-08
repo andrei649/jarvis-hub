@@ -412,7 +412,7 @@ async function readLegacyStream(res: Response, path: string, onEvent: (evt: any)
 /** An opted-in chat turn sends its prompt once and keeps only its relay secret in this call. */
 export async function postReconnectStream(path: '/chat/stream', body: unknown, onEvent: (evt: any) => void,
   opts: { turnId: string; admin?: boolean; signal?: AbortSignal; isCurrent: () => boolean;
-    onReconnectStateChange?: (active: boolean) => void }): Promise<void> {
+    onReconnectStateChange?: (active: boolean) => void; savePartial?: boolean }): Promise<void> {
   if (!/^[a-f0-9]{32}$/.test(opts.turnId) || !globalThis.crypto?.getRandomValues)
     throw new Error('secure chat reconnection unavailable');
   const secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -432,7 +432,10 @@ export async function postReconnectStream(path: '/chat/stream', body: unknown, o
     current();
     const requestHeaders: Record<string, string> = { ...buildHeaders(opts.admin, 'POST'), ...headers,
       Accept: 'text/event-stream', ...(cursorHeader === undefined ? {} : { 'Last-Event-ID': String(cursorHeader) }) };
-    if (target === path) requestHeaders['Content-Type'] = 'application/json';
+    if (target === path) {
+      requestHeaders['Content-Type'] = 'application/json';
+      if (opts.savePartial) requestHeaders['X-Nerva-Save-Partial'] = '1';
+    }
     const timeout = timeoutMs ? new AbortController() : null;
     const signal = timeout ? opts.signal ? AbortSignal.any([opts.signal, timeout.signal]) : timeout.signal : opts.signal;
     const timer = timeout ? setTimeout(() => timeout.abort(), timeoutMs) : undefined;

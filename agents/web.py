@@ -2118,7 +2118,8 @@ _CHAT_STREAM_PING_SECONDS = 15.0
 async def _chat_event_stream(orch, message: str, agent: str, agent_override, principal=None, reasoning=None, session_id=None,
                              attached=None, own_words=None, pending_actor=None, pending_current=None, refused=None,
                              tool_events=False, turn_id=None, pending_poll=False, pending_owner=None, board_sources=None,
-                             disclosure=None, local_projects=False, still_bound=None, expected_session_instance=None):
+                             disclosure=None, local_projects=False, still_bound=None, expected_session_instance=None,
+                             save_partial=False):
     """SSE producer for /chat/stream — cancellation-safe (AUD-7 / F8).
 
     The model turn runs in a background ``runner`` task feeding a queue; this
@@ -2159,12 +2160,15 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
     from agents.core.channels.outbound_stream import OutboundStream, final_text, safe_notices, safe_prompt
 
     outbound = OutboundStream()
+    draft = None
 
     async def on_token(token: str):
         from agents.core.turn_outcome import current_turn_outcome, record_visible_output
 
         visible = outbound.push(token)
         if visible:
+            if draft is not None:
+                await draft.push(visible)
             record_visible_output(visible)
             await queue.put(("token", visible))
         outcome = current_turn_outcome()
@@ -2217,6 +2221,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             await run_in_scope(collector, stops, usage_progress)
 
     async def run_in_scope(collector, stops, progress):
+        nonlocal draft
         # The principal is bound inside the task: a ContextVar set on the endpoint would
         # not reliably reach a generator Starlette drives later. The approval collector
         # is bound here for the same reason.
@@ -2323,7 +2328,10 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                         try:
                             # H223/H224: POST /chat/interrupt stops this streamed turn too,
                             # for the credential that started it and the turn it names.
-                            with steer_ctx:
+                            if save_partial and bound_instance:
+                                from agents.core.memory.interrupted import Capture
+                                draft = Capture(orch.checkpoints, bound_session, bound_instance)
+                            with steer_ctx, draft or nullcontext():
                                 try:
                                     if not _instance_matches(session_id, expected_session_instance):
                                         await queue.put(("session_replaced", None))
@@ -2513,7 +2521,12 @@ async def chat_stream(req: ChatRequest, request: Request):
                            turn_id=turn_interrupts.turn_id_from(request.headers.get(turn_interrupts.TURN_ID_HEADER)),
                            pending_poll=pending_poll, pending_owner=lambda: http_owner(request),
                             local_projects=direct_local_owner(request), still_bound=binding,
-                            expected_session_instance=req.expected_session_instance)
+                            expected_session_instance=req.expected_session_instance,
+                            save_partial=(request.headers.get("x-nerva-save-partial") == "1"
+                                          and expansion is not None and not expansion.block
+                                          and not req.message.lstrip().startswith("/")
+                                          and not (req.attachments or req.history_reference or req.board_references
+                                                   or req.workshop_source or req.cloud_history)))
     if reconnect:
         return chat_reconnect.start(request, stream, binding)
     return StreamingResponse(

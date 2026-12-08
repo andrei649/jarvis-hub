@@ -63,6 +63,9 @@ async def memory(req: Request):
         # different facts and the HUD must not draw them the same way.
         return degraded({"session": session_id, "turns": []},
                         what=exc.what, reason="timeout", status_code=503)
+    if owner_options:
+        from agents.core.memory.interrupted import for_display
+        history = await for_display(orch.checkpoints, session_id, instance, history)
     if orch.session_id != session_id or current_instance(orch.checkpoints, session_id) != instance:
         return nocache_json({"error": "session_changed"}, status_code=409)
     return nocache_json({"session": session_id, "turns": history,

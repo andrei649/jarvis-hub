@@ -63,7 +63,11 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
             !Array.isArray(r?.turns) || (acceptsSnapshot && !acceptsSnapshot(r))) return;
         sync.current.pending = false;
         setMessages(r.turns.map((tn: any) => ({ role: tn.role === 'user' ? 'user' : 'agent', who: tn.agent_id || 'jarvis', role_label: '', text: tn.content, ts: fmtTimeShort(new Date(tn.timestamp || Date.now())),
-          ...(tn.role === 'user' && !('foreign_origin' in tn) && !('tainted' in tn) ? { boardSources: boardSources(tn.board_sources) } : {}) })));
+          ...(tn.role === 'user' && !('foreign_origin' in tn) && !('tainted' in tn) ? {
+            boardSources: boardSources(tn.board_sources),
+            ...(typeof tn.interrupted_reply?.text === 'string' && tn.interrupted_reply.text
+              ? { interruptedReply: { text: tn.interrupted_reply.text, truncated: tn.interrupted_reply.truncated === true } } : {}),
+          } : {}) })));
       }).catch((error: unknown) => {
         if (!selected || !recovery) return;
         void recovery.recover(selected, error, () => active && !sync.current.busy &&

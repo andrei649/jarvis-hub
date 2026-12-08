@@ -47,6 +47,7 @@ export interface TalkMessage extends ReplyStamps {
   readonly _complete?: boolean;
   readonly _stopPending?: boolean;
   readonly _turnNotice?: string;
+  readonly interruptedReply?: { readonly text: string; readonly truncated: boolean };
   readonly _unattributed?: boolean;
   /** Tool cards, one per call (turn-tools.tsx mergeToolEvent). */
   readonly tools?: readonly ToolCard[];
@@ -104,6 +105,8 @@ export interface InputBarProps {
   readonly reconnectChat?: boolean;
   readonly reconnectingChat?: boolean;
   readonly onReconnectChatChange?: (enabled: boolean) => void;
+  readonly saveInterruptedText?: boolean;
+  readonly onSaveInterruptedTextChange?: (enabled: boolean) => void;
   readonly missingChat?: {
     readonly drafts: readonly string[];
     readonly early: boolean;

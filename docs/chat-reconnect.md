@@ -12,6 +12,38 @@ Use **Stop** to interrupt deliberately. An action already in progress may
 still finish. If recovery fails, inspect the conversation, approvals and
 activity before deciding whether to send another message.
 
+### Read an interrupted answer after reopening
+
+In desktop Chat, open **Options** and enable **Save interrupted text to this hub**.
+This separate choice starts off in each tab and works with or without reconnect.
+Use it only if the hub owner may read the reply. The hub writes visible text
+locally as the model answers. It removes the temporary copy when the ordinary
+answer is saved. A stopped turn, a lost connection or a hub restart can leave
+a fragment beside the original question.
+
+Reopen the conversation as the owner. Look for **Saved interrupted text**.
+The text may still be arriving in another window. Check activity and approvals
+before sending another request. A tool may already have run. Reading a fragment
+does not continue the model, repeat the question or add the fragment to future
+model context.
+
+Only eligible typed chat on an updated hub supports this option. Commands,
+attachments and explicitly reviewed context are outside this path. The hub
+needs a saved native question and the same conversation instance. When a provider or privacy check holds the whole answer until completion, there may be no visible prefix to save. The hub stores
+up to 64 KiB of the visible prefix per question in the local checkpoint database.
+Only recent questions can show fragments. The hub retains up to eight entries
+per conversation and desktop history opens the latest 20 turns. A completed
+answer takes precedence. Closing the tab resets the option. Delete the
+conversation to remove its fragments from the live database. Existing backups
+may retain earlier copies. Save important work separately.
+
+API clients opt in per request with `X-Nerva-Save-Partial: 1` on
+`POST /chat/stream`. Older hubs ignore the header. Owner responses from
+`GET /memory` and `POST /sessions/resume` may include an `interrupted_reply`
+object on the corresponding user row. Render its `text` as plain text, indicate
+`truncated` when true and keep the fragment out of answer actions. Unsent drafts,
+held questions and the live stream itself still do not survive a reload.
+
 ### Keep follow-ups unsent
 
 In **Options**, enable **Hold follow-ups** before typing a second question.

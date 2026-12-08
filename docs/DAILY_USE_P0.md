@@ -6,7 +6,7 @@ December 8, 2026 · Starting point `a7717417c` · [Roadmap](WORKSHOP_ROADMAP.md)
 
 Try one local text conversation with disposable files. Check the version in the desktop footer, confirm the intended profile and model, and save the result. Keep the existing assistant available for recovery, unattended work and private material until those workflows pass their trials.
 
-[Runtime details](design/HUD_V2_REMAINING.md) identify stale tabs and servers. Stop targets a single pending or running text turn. For [short disconnects](chat-reconnect.md), enable reconnect and hold follow-ups in desktop Chat. Try releasing one question after Stop. Keep a copy of important text before closing the tab.
+[Runtime details](design/HUD_V2_REMAINING.md) identify stale tabs and servers. Stop targets a single pending or running text turn. For [short disconnects](chat-reconnect.md), enable reconnect and hold follow-ups in desktop Chat. Try releasing one question after Stop. To read a saved fragment on reopening, enable [Save interrupted text to this hub](chat-reconnect.md#read-an-interrupted-answer-after-reopening) separately. Keep a copy of unsent drafts before closing the tab.
 
 For a migration rehearsal, [inventory a copy and select two short text chats](hermes-preview.md). Use a separate offline destination. Review omissions, apply, list receipts and repeat. Both destination IDs should stay the same. Undo both before resuming or editing either chat. Verify that neither receipt remains and the source hash is unchanged. Record unsupported data separately. Keep real schedules disabled in the destination.
 

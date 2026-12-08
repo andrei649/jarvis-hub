@@ -70,3 +70,18 @@ it('refreshes the selected topic instead of the shared default transcript', asyn
   expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ session_id: 'old_topic' });
   expect(setMessages.mock.calls[setMessages.mock.calls.length - 1][0][0].text).toBe('old answer');
 });
+
+it('keeps an owner-only saved fragment on a desktop conversation refresh', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ turns: [
+    { role: 'user', content: 'Question', interrupted_reply: { text: 'Partial', truncated: true } },
+    { role: 'user', content: 'Imported', foreign_origin: 'other', interrupted_reply: { text: 'Untrusted', truncated: false } },
+  ] }) })));
+  const setMessages = vi.fn();
+  function Window() { useDesktopConversation(setMessages, false, false); return null; }
+  render(<Window />);
+  await React.act(async () => { window.dispatchEvent(new Event('focus')); await deliver(); });
+  await waitFor(() => expect(setMessages).toHaveBeenCalled());
+  const [owner, foreign] = setMessages.mock.calls[0][0];
+  expect(owner.interruptedReply).toEqual({ text: 'Partial', truncated: true });
+  expect(foreign.interruptedReply).toBeUndefined();
+});
