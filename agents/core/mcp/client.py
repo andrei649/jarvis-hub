@@ -1273,6 +1273,7 @@ class MCPServer:
         tool_name: str,
         *,
         duration: str = "once",
+        expected_definition_digest: str | None = None,
         session_id: str | None = None,
         session_instance: str | None = None,
     ) -> dict[str, Any]:
@@ -1289,8 +1290,11 @@ class MCPServer:
         inst = str(session_instance or "")
         key = (sid, inst, tool_name)
         with self._consent_lock:
-            if not any(t.name == tool_name for t in self.tools):
+            listed = next((t for t in self.tools if t.name == tool_name), None)
+            if listed is None:
                 raise ValueError("unlisted_tool")
+            if expected_definition_digest is not None and listed.definition_digest != expected_definition_digest:
+                raise ValueError("definition_changed")
             if duration == "once":
                 self._once_grants[key] = self._once_grants.get(key, 0) + 1
             else:

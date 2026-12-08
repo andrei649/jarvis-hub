@@ -20313,6 +20313,8 @@ export interface components {
         };
         /** MCPConsentGrantBody */
         MCPConsentGrantBody: {
+            /** Definition Digest */
+            definition_digest: string;
             /** Tool */
             tool: string;
             /**
