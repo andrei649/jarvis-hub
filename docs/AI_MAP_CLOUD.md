@@ -564,9 +564,9 @@
 - GET /api/media/session :233 (media_sessions) [user_guard]
 ### agents/core/routers/memory_hud.py (4)
 - GET /memory :42 (memory) [user_guard]
-- POST /memory/clear :70 (clear_memory) [user_guard]
-- GET /memory/stats :101 (memory_stats)
-- GET /memory/{agent_id} :161 (get_agent_memory) [user_guard]
+- POST /memory/clear :73 (clear_memory) [user_guard]
+- GET /memory/stats :104 (memory_stats)
+- GET /memory/{agent_id} :164 (get_agent_memory) [user_guard]
 ### agents/core/routers/memory_kg.py (34) <- ui:gap.tsx,long-term-memory.tsx,memory-consolidate.tsx,memory-graph.ts,memory-map.ts,remember-message.tsx
 - GET /api/kg/entities :628 (kg_entities) [user_guard]
 - POST /api/kg/entities :687 (kg_upsert_entity) [user_guard]
@@ -912,7 +912,7 @@
 ### agents/core/routers/sessions.py (20) <- ui:cockpit.tsx
 - POST /api/chat/cloud-history/preview :54 (preview_cloud_history)
 - GET /sessions :337 (get_sessions) [user_guard]
-- POST /sessions/continue :822 (continue_session) [admin_guard]
+- POST /sessions/continue :829 (continue_session) [admin_guard]
 - POST /sessions/import :244 (import_session) [admin_guard]
 - GET /sessions/page :295 (get_sessions_page) [admin_guard]
 - POST /sessions/resolve :66 (resolve_session) [admin_guard]
@@ -1163,19 +1163,19 @@
 ### agents/core/routers/wyoming.py (1) <- ui:support-voice.tsx
 - GET /api/voice/wyoming :30 (wyoming_status)
 ### agents/web.py (13)
-- GET / :1541 (index)
-- GET /admin :2835 (admin_page)
-- POST /chat :1674 (chat) [user_guard]
-- POST /chat/stream :2366 (chat_stream) [user_guard]
-- GET /favicon.ico :1496 (favicon)
-- GET /manifest.webmanifest :1513 (v2_manifest)
-- GET /sw-v2.js :1528 (v2_service_worker)
-- GET /sw.js :1500 (service_worker)
-- GET /v1 :1553 (index_v1)
-- GET /v2 :1559 (hud_v2)
-- GET /v2/manifest.webmanifest :1513 (v2_manifest)
-- GET /v2/sw-v2.js :1528 (v2_service_worker)
-- GET /v2/{path:path} :1559 (hud_v2)
+- GET / :1550 (index)
+- GET /admin :2922 (admin_page)
+- POST /chat :1683 (chat) [user_guard]
+- POST /chat/stream :2450 (chat_stream) [user_guard]
+- GET /favicon.ico :1505 (favicon)
+- GET /manifest.webmanifest :1522 (v2_manifest)
+- GET /sw-v2.js :1537 (v2_service_worker)
+- GET /sw.js :1509 (service_worker)
+- GET /v1 :1562 (index_v1)
+- GET /v2 :1568 (hud_v2)
+- GET /v2/manifest.webmanifest :1522 (v2_manifest)
+- GET /v2/sw-v2.js :1537 (v2_service_worker)
+- GET /v2/{path:path} :1568 (hud_v2)
 
 ## 5. Complete First-Party Module Index (1214 modules)
 ### Domain: acp [agents/core/acp/*] (6 modules, 1,879 LOC)
@@ -1365,7 +1365,7 @@
 - voice_mode.py (144L) by:2 sym:wants_voice:51,VoiceModeStore:72 caps:_MAX_KEY_CHARS=128 tst:test_h117_reason_replies+4 — Per-chat voice mode: whether a chat channel a
 - web.py (121L) by:1 sym:WebClient:20,WebChannel:28 tst:test_h069_outbound_safety+1 — web.py — Web channel adapter (SSE-based).
 ### Domain: checkpoints (12 modules, 7,668 LOC)
-- checkpoint.py (1303L) by:2 sym:CheckpointManager:23 tst:test_chat_http+57 — checkpoint.py — Agent execution checkpointing
+- checkpoint.py (1303L) by:2 sym:CheckpointManager:23 tst:test_chat_http+58 — checkpoint.py — Agent execution checkpointing
 - checkpoint_commands.py (182L) by:2 sym:list_checkpoints:126,diff_checkpoint:134 env:NERVA_FILE_TOOLS,NERVA_TERMINAL_CHECKPOINTS tst:test_action_auth_matrix+2 — Owner checkpoint queries through the existing
 - checkpoint_controller.py (380L) by:3 sym:CheckpointController:61 tst:test_action_auth_matrix+1 — Owner checkpoint effects through the signed q
 - checkpoint_inventory.py (682L) by:4 sym:stored_file_ids:38,CheckpointInventory:47 caps:MAX_INDEX_ROWS=5000,MAX_LIMIT=500 tst:test_h011_checkpoint_inventory+5 — Read-only owner inventory for H011 checkpoint
@@ -1434,7 +1434,7 @@
 - personality_presets.py (297L) by:2 sym:Preset:74,presets_dir:82 caps:MAX_PRESET_CHARS=4000,_MAX_KEY_CHARS=128 tst:test_personality_presets — H592 — named personality presets and a per-co
 - store.py (49L) by:1 sym:KeyedStore:16 — store.py — durable cognition state base (H21.
 - turn_context.py (52L) by:2 sym:TurnContext:21 — turn_context.py — per-request transient cogni
-### Domain: core (245 modules, 99,956 LOC)
+### Domain: core (245 modules, 99,988 LOC)
 - __init__.py (10L) by:209 tst:test_a2a_outbound+572
 - a2a.py (673L) by:4 sym:A2ARefused:84,context_of:94 env:NERVA_A2A_ENABLED caps:DEFAULT_OUTBOUND_TIMEOUT=60,MAX_OUTBOUND_TIMEOUT=90 tst:test_a2a_hf16_2+7 — a2a.py — H16.2 Agent-to-Agent (A2A) endpoint
 - a2a_outbound.py (518L) by:1 sym:A2AOutbound:134,outbound_enabled:478 caps:MAX_TEXT_CHARS=20000 tst:test_a2a_outbound+1 — a2a_outbound.py — G14 / H562: call the owner'
@@ -1458,7 +1458,7 @@
 - channel_inbox.py (261L) by:3 sym:ChannelInboxStore:27 tst:test_action_auth_matrix+6 — Bounded inbox store for live channel messages
 - channel_reply.py (212L) by:3 sym:ChannelReplyBroker:61 tst:test_action_auth_matrix+2 — Governed replies for live channel inbox threa
 - chat_cloud_history.py (252L) by:7 sym:HistoryChoice:17,PreviewRequest:26 tst:test_chat_cloud_history+1 — A web chat's per-send permission to include i
-- chat_reconnect.py (269L) by:6 sym:Binding:50,start:208 caps:_MAX_BYTES=2097152,_MAX_FRAMES=2048 tst:test_chat_reconnect — Short, opt-in reattachment to the *same* sani
+- chat_reconnect.py (273L) by:6 sym:Binding:50,start:212 caps:_MAX_BYTES=2097152,_MAX_FRAMES=2048 tst:test_chat_reconnect — Short, opt-in reattachment to the *same* sani
 - chatgpt_connection.py (476L) by:5 sym:ConnectionError:48,status:108 tst:test_chatgpt_connection+3 — Owner-authorized ChatGPT plan registration an
 - client_protocol.py (203L) by:1 sym:describe_client_protocol:107 tst:test_client_protocol+1 — Narrow, source-backed HTTP protocol descripto
 - code_context.py (477L) by:6 sym:ProjectSnapshotError:22,normalize_mode:26 tst:test_h595_code_context — Backend-local H595 execution context and boun
@@ -1610,7 +1610,7 @@
 - self_evolution.py (65L) by:1 sym:TrajectoryStore:18,propose_optimization:43 tst:test_self_evolution_h20_4 — self_evolution.py — H20.4 Self-evolution (DSP
 - service_status.py (352L) by:3 sym:systemctl_path:150,sc_path:157 tst:test_h019_service_status — H019 — is this hub running under a service ma
 - session_archive.py (629L) by:4 sym:watch_removal:64,unwatch_removal:74 env:NERVA_SESSION_BACKUP_KEEP tst:test_chat_reconnect+15 — H218 — archived chats: put a conversation awa
-- session_continuation.py (683L) by:14 sym:ContinuationRefused:23,initialize:29 caps:MAX_SEED_BYTES=524288 tst:test_chat_source_receipt+27 — Explicit continuation: immutable seed and lin
+- session_continuation.py (692L) by:15 sym:ContinuationRefused:23,initialize:29 caps:MAX_SEED_BYTES=524288 tst:test_chat_reconnect+30 — Explicit continuation: immutable seed and lin
 - session_document.py (73L) by:2 sym:project_transcript:17,encode_document:68 caps:MAX_TRANSCRIPT_BYTES=2097152 — Bounded retained-text document shared by the
 - session_files.py (73L) by:6 sym:is_session_stem:48,looks_like_session_snapshot:53 tst:test_h218_archived_chats — One rule for "is this file in the data root a
 - session_import.py (317L) by:3 sym:import_turns:46,undo_untouched_import:54 tst:test_cli_session_organization+8 — Strict, owner-attested foreign conversation s
@@ -1622,7 +1622,7 @@
 - session_selectors.py (196L) by:1 sym:SessionSelectionError:11,resolve_title:165 tst:test_h440_lineage_review+4 — Owner-only, full-store resolution of a previo
 - session_titles.py (427L) by:11 sym:instant_title:113,clean_model_title:123 caps:MAX_HUMAN_TITLE_CHARS=100,MAX_INPUT_CHARS=1000 tst:test_h413_session_titles+5 — H413 — give a conversation a title, the way H
 - session_transcript.py (150L) by:4 sym:read_transcript:39,resolve_history_reference:130 caps:MAX_TRANSCRIPT_BYTES=2097152 tst:test_finish_line_memory_source+1 — Owner-only projection of the exact session's
-- session_transition.py (48L) by:2 sym:SessionTransition:14,open_session_transition:32 tst:test_chat_reconnect+1 — Turn-scoped proof of a successfully completed
+- session_transition.py (67L) by:2 sym:SessionTransition:14,open_session_transition:39 tst:test_chat_reconnect+1 — Turn-scoped proof of a successfully completed
 - settings_audit.py (86L) by:2 sym:audited_values:34,change_preview:57 tst:test_h257_config_cli_guards — The audit row of a settings write, one wordin
 - settings_db.py (2381L) by:80 sym:defer_model_epoch_invalidation:31,SettingsUnreadable:694 tst:test_action_auth_matrix+199 — settings_db.py — SQLite-backed settings store
 - settings_interpolation.py (390L) by:3 sym:has_refs:141,without_refs:146 tst:test_h255_settings_env_interpolation+1 — H255 — ``${NAME}`` and ``${env:NAME}`` inside
@@ -1705,10 +1705,10 @@
 - linux.py (425L) by:1 sym:wayland_input_route:72,LinuxDesktopDriver:136 tst:test_desktop_driver_factory+1 — linux.py — the Linux accessibility driver, X1
 - macos.py (274L) by:1 sym:accessibility_trusted:43,MacDesktopDriver:105 tst:test_desktop_driver_factory+1 — macos.py — the macOS accessibility driver.
 - platform.py (188L) by:1 sym:DriverChoice:49,driver_for_host:93 — platform.py — pick the right desktop driver f
-### Domain: entry (4 modules, 4,152 LOC)
+### Domain: entry (4 modules, 4,239 LOC)
 - agents/__init__.py (36L) by:16 tst:test_a2a_outbound+329 — Nerva (engine codename jarvis-hub) — agents p
 - agents/run.py (101L) sym:main:31 tst:test_h273d_provenance_review+2 — run.py — Jarvis main entry point.
-- agents/web.py (3304L) by:6 sym:lifespan:569,jarvis_error_handler:847 env:DEV_MODE,NERVA_CORS_ORIGINS,NERVA_DISABLE_CSP tst:test_a2a_hf16_2+447 — web.py — Jarvis Web UI with streaming (SSE),
+- agents/web.py (3391L) by:6 sym:lifespan:569,jarvis_error_handler:847 env:DEV_MODE,NERVA_CORS_ORIGINS,NERVA_DISABLE_CSP tst:test_a2a_hf16_2+447 — web.py — Jarvis Web UI with streaming (SSE),
 - serve.py (711L) sym:apply_safe_mode_switch:48,wait_for_predecessor:119 env:NERVA_HOST,NERVA_LOG_LEVEL,NERVA_PORT tst:test_backup_h010_review+15 — serve.py — Launch Cabinet Beta web UI with fu
 ### Domain: environments [agents/core/environments/*] (12 modules, 5,088 LOC)
 - __init__.py (263L) by:9 sym:EnvironmentProfile:82,CwdExtraction:98 tst:test_environment_primitives+17 — Execution-environment contracts and the gover
@@ -2079,7 +2079,7 @@
 - protocol.py (384L) by:1 sym:ApiError:44,error_body:62 caps:MAX_CONVERSATION_ID_CHARS=256 tst:test_g12_openai_compat+1 — G12 — the OpenAI wire shapes: request parsing
 - store.py (245L) by:3 sym:ApiKey:48,OpenAIApiStore:69 caps:MAX_NAME_CHARS=64 tst:test_g12_openai_compat+1 — G12 (H560 / H614) — durable state of the Open
 - turn.py (182L) by:1 sym:TurnBusy:37,TurnIncomplete:41 tst:test_g12_openai_compat — G12 — one Nerva turn started by an OpenAI-com
-### Domain: orchestration (18 modules, 18,481 LOC)
+### Domain: orchestration (18 modules, 18,484 LOC)
 - agent.py (1678L) by:7 sym:soul_path_for:389,identity_path:438 env:NERVA_SOUL_MAX_CHARS tst:test_agent_model_lease+73 — agent.py — Single agent runtime. Loads SOUL.m
 - agent_opinions.py (175L) by:1 sym:acquire_comparison:38,release_comparison:43 env:NERVA_STRICT_LOCAL tst:test_agent_opinions — Two isolated, text-only model calls for the o
 - agent_roster.py (589L) by:2 sym:roster_path:74,read:94 tst:test_agent_roster_routes+1 — H202 — the owner's roster: create an agent, r
@@ -2093,7 +2093,7 @@
 - config_resolve.py (232L) by:1 sym:explain_setting:57,explain_env:115 tst:test_h248_config_explain — H248 — one effective-value view over Nerva's
 - env_config.py (467L) by:187 sym:truthy:74,is_recognized_bool:96 tst:test_g1_managed_review+15 — env_config.py — O26-P2.1 (AUD-14): ONE home f
 - operator_router.py (461L) by:3 sym:OperatorRoute:20,OperatorImplementation:36 env:NERVA_DESKTOP_HOST,NERVA_DESKTOP_ISOLATED,NERVA_TERMINAL_TARGETS tst:test_browser_chromium_runtime+1 — Risk-ordered implementation selection for the
-- orchestrator.py (7778L) by:29 sym:is_failed_turn_reply:139,skill_history_enabled:251 env:ANTHROPIC_API_KEY,GEMINI_API_KEY,NERVA_DRIVE_AI_INDEX caps:DEFAULT_AGENT_TIMEOUT=120.0,DEFAULT_REASONING_TIMEOUT=600.0 tst:test_admin_knobs_wiring+210 — orchestrator.py — Main orchestration loop for
+- orchestrator.py (7781L) by:29 sym:is_failed_turn_reply:139,skill_history_enabled:251 env:ANTHROPIC_API_KEY,GEMINI_API_KEY,NERVA_DRIVE_AI_INDEX caps:DEFAULT_AGENT_TIMEOUT=120.0,DEFAULT_REASONING_TIMEOUT=600.0 tst:test_admin_knobs_wiring+210 — orchestrator.py — Main orchestration loop for
 - orchestrator_bindings.py (119L) by:7 sym:ExternalOrchestratorBindings:74,bind_external_orchestrator_attribute:102 tst:test_orchestrator_bindings — Typed contract for orchestrator slots populat
 - router.py (379L) by:5 sym:Intent:49,IntentRouter:135 tst:test_agent_roster_routes+7 — router.py — Intent classifier. Decides which
 - subagent_lifecycle_api.py (357L) sym:SubagentLifecycleError:43,SubagentLifecycleAPI:52 tst:test_lot4_hermes_equivalents — Public plugin & extension lifecycle API for s
@@ -2129,7 +2129,7 @@
 - weather.py (48L) sym:WeatherPlugin:9 tst:test_plugin_honesty+1
 - web_providers.py (725L) by:5 sym:PolicyBlock:98,ProviderFailure:104 env:SEARXNG_URL,TAVILY_API_KEY tst:test_h310_web_parity+5 — web_providers.py — the search backends behind
 - websearch.py (717L) by:3 sym:PageRead:127,SearchOutcome:158 caps:MAX_RESULT_URL_CHARS=2048 tst:test_first_run_command_center+10 — websearch.py — Web search plugin for Vision (
-### Domain: routers [agents/core/routers/*] (121 modules, 38,297 LOC)
+### Domain: routers [agents/core/routers/*] (121 modules, 38,307 LOC)
 - __init__.py (7L) by:7 tst:test_action_auth_matrix+283 — Per-domain FastAPI routers extracted from the
 - _component.py (81L) by:20 sym:ResolvedComponent:44,component_unavailable:52 tst:test_comfyui_history_outcome+17 — Shared `orch.<component>` → 503 guard for the
 - _deps.py (57L) by:108 sym:user_guard:26,admin_guard:30 tst:test_agent_opinions+80 — Lazy auth-guard dependencies for extracted ro
@@ -2184,7 +2184,7 @@
 - market_watchlist.py (60L) by:1 sym:SaveWatchBody:23,market_watchlist_saved:31 — Persistent curated market watchlist (0.39) —
 - mcp.py (1199L) by:3 sym:admin_mcp_list:71,MCPServerConfig:239 tst:test_f41_writeback_mcp_and_kanban_adapters+9 — MCP (Model Context Protocol) endpoints — extr
 - media_director.py (276L) by:2 sym:DeviceBody:139,PresentBody:147 env:NERVA_MEDIA_DRIVERS,NERVA_MEDIA_ROOTS,NERVA_MEDIA_URL_ALLOWLIST tst:test_action_auth_matrix+2 — Media Director endpoints (ORIZONT 29 wave 1)
-- memory_hud.py (182L) by:1 sym:memory:42,clear_memory:70 tst:test_h326_skill_discovery+1 — Memory HUD endpoints — extracted from web.py
+- memory_hud.py (185L) by:1 sym:memory:42,clear_memory:73 tst:test_h326_skill_discovery+1 — Memory HUD endpoints — extracted from web.py
 - memory_kg.py (1382L) by:2 sym:memory_consolidate:257,memory_consolidate_preview:290 tst:test_action_auth_matrix+14 — Memory + Knowledge-Graph endpoints — extracte
 - mesh.py (583L) by:1 sym:sync_status:29,SyncPushBody:38 tst:test_h040_device_sync+6 — Distributed-mesh endpoints — extracted from w
 - missions.py (183L) by:1 sym:missions_list:41,missions_create:50 — Mission Workspaces endpoints (roadmap 0.32) —
@@ -2223,7 +2223,7 @@
 - security_hud.py (99L) by:1 sym:get_security:31,security_status:45 — Security HUD reads (bare /security + /securit
 - security_skills.py (77L) by:1 sym:MapBody:26,PlaybookBody:31 — Security Skills pack (0.42) — curated defensi
 - self_improvement.py (165L) by:1 sym:self_improvement_status:106,self_improvement_enable:141 tst:test_g1_managed_review+1 — Self-Improvement dashboard: read-only aggrega
-- sessions.py (831L) by:1 sym:preview_cloud_history:54,ResolveSessionRequest:59 tst:test_cli_session_history+16 — Session endpoints — extracted from web.py (CL
+- sessions.py (838L) by:1 sym:preview_cloud_history:54,ResolveSessionRequest:59 tst:test_cli_session_history+16 — Session endpoints — extracted from web.py (CL
 - skill_curator.py (229L) by:1 sym:CuratorArgs:36,PreviewBody:75 tst:test_h027_curator_route — Owner-only, review-bound HTTP surface for the
 - skill_setup.py (150L) by:2 sym:same_origin_write:50,skill_setup:93 — G20 skills distribution, H342: the values a s
 - skill_taps.py (237L) by:1 sym:taps_list:51,TapAddBody:60 tst:test_g20_skills_distribution — G20 skills distribution, H025/H335: skill tap
@@ -2441,7 +2441,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (437 files, 100,940 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (437 files, 100,999 LOC)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
 - frontend/src/api/actions.ts (237L) apis:/api/agents,/api/channels/inbox,/api/ops/estop+8
@@ -2457,7 +2457,7 @@
 - frontend/src/api/status-chrome.ts (36L)
 - frontend/src/api/ttsStream.ts (166L)
 - frontend/src/api/types.ts (103L)
-- frontend/src/app.tsx (1661L) apis:/api/analytics/locality,/api/onboarding/command-center,/api/security/audit/verify
+- frontend/src/app.tsx (1711L) apis:/api/analytics/locality,/api/onboarding/command-center,/api/security/audit/verify
 - frontend/src/appearance.ts (246L) apis:/api/preferences/appearance
 - frontend/src/artifacts.tsx (363L) apis:/api/canvas,/api/canvas/post
 - frontend/src/base-path.ts (20L)
@@ -2468,7 +2468,7 @@
 - frontend/src/chat-routing-policy.tsx (8L)
 - frontend/src/chat-task-dialog.tsx (98L)
 - frontend/src/cloud-history.ts (22L)
-- frontend/src/cockpit.tsx (1094L) apis:/api/chat/cloud-history/preview
+- frontend/src/cockpit.tsx (1098L) apis:/api/chat/cloud-history/preview
 - frontend/src/compare-agents.tsx (305L) apis:/api/agents/opinions
 - frontend/src/composer-board-result.tsx (377L) apis:/api/kanban/board-note/preview
 - frontend/src/composer-images.tsx (327L) apis:/api/vlm/composer/prepare,/api/vlm/composer/selected-prepare
@@ -2482,7 +2482,7 @@
 - frontend/src/css.d.ts (3L)
 - frontend/src/data.ts (534L)
 - frontend/src/demo-mode.ts (31L)
-- frontend/src/desktop.tsx (199L)
+- frontend/src/desktop.tsx (200L)
 - frontend/src/docket/demo.ts (94L)
 - frontend/src/docket/Docket.tsx (458L)
 - frontend/src/docket/DocketEntry.tsx (432L)
@@ -2554,7 +2554,7 @@
 - frontend/src/home/talk/TalkMenu.tsx (84L)
 - frontend/src/home/talk/TalkRegister.tsx (133L)
 - frontend/src/home/talk/test-support.ts (27L)
-- frontend/src/home/talk/types.ts (267L)
+- frontend/src/home/talk/types.ts (268L)
 - frontend/src/home/talk/WorkingReply.tsx (192L)
 - frontend/src/hud-modes.ts (9L)
 - frontend/src/hud-routing.ts (119L)
@@ -2701,8 +2701,8 @@
 - frontend/src/safe-mode-banner.tsx (66L)
 - frontend/src/selection-guard.tsx (73L)
 - frontend/src/sentences.ts (176L)
-- frontend/src/session-presence.ts (43L)
-- frontend/src/session-recovery.ts (80L)
+- frontend/src/session-presence.ts (45L)
+- frontend/src/session-recovery.ts (81L)
 - frontend/src/shell.tsx (107L)
 - frontend/src/shortcuts-panel.tsx (84L)
 - frontend/src/shortcuts.ts (250L)

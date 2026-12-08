@@ -27,14 +27,14 @@
 ## 3. Domain Clusters & Primary Entry Hubs
 | Domain | Mods | LOC | Routes | Top Hub Modules (used_by) |
 |---|---:|---:|---:|---|
-| core | 245 | 99,956 | 0 | __init__.py(209), paths.py(207), web_helpers.py(106) |
-| routers | 121 | 38,297 | 940 | _deps.py(108), _component.py(20), integrations_setup.py(7) |
+| core | 245 | 99,988 | 0 | __init__.py(209), paths.py(207), web_helpers.py(106) |
+| routers | 121 | 38,307 | 940 | _deps.py(108), _component.py(20), integrations_setup.py(7) |
 | autonomy | 79 | 37,957 | 0 | queue.py(28), __init__.py(21), policy.py(18) |
 | llm | 103 | 32,690 | 0 | __init__.py(47), data_handling.py(36), __init__.py(35) |
 | kanban | 49 | 22,578 | 46 | kanban_db.py(28), __init__.py(28), context.py(27) |
 | scripts | 56 | 22,027 | 0 | nerva_import.py(2), doctor.py(2), query_output.py(2) |
 | skills | 29 | 18,627 | 0 | __init__.py(30), loader.py(19), switches.py(13) |
-| orchestration | 18 | 18,481 | 0 | env_config.py(187), app_state.py(99), orchestrator.py(29) |
+| orchestration | 18 | 18,484 | 0 | env_config.py(187), app_state.py(99), orchestrator.py(29) |
 | cli | 26 | 15,893 | 0 | nerva.py(9), client.py(7), chat_prompts.py(3) |
 | channels | 48 | 14,638 | 0 | outbound_safety.py(19), outbound.py(9), __init__.py(9) |
 | observability | 29 | 13,554 | 0 | capability_registry.py(8), egress_monitor.py(6), tool_events.py(6) |
@@ -52,7 +52,7 @@
 | environments | 12 | 5,088 | 0 | output_limits.py(10), terminal_contract.py(9), local_transport.py(9) |
 | jarvis-os | 8 | 4,711 | 0 | server.py(0), vault_fs.py(0), local_map.py(0) |
 | extensions | 15 | 4,266 | 0 | manifest.py(15), consent.py(9), events.py(5) |
-| entry | 4 | 4,152 | 13 | __init__.py(16), web.py(6), serve.py(0) |
+| entry | 4 | 4,239 | 13 | __init__.py(16), web.py(6), serve.py(0) |
 | ambient | 12 | 3,785 | 0 | contracts.py(9), policy.py(8), store.py(6) |
 | blender-office | 7 | 3,470 | 0 | local_docs.py(5), document_formats.py(3), office_export.py(2) |
 | learning | 8 | 3,301 | 0 | memory_proposals.py(7), core_block.py(4), review_policy.py(3) |
@@ -97,7 +97,7 @@
 - agents/core/llm/base.py (1430L, by:33) sym:is_auto_max_tokens,cloud_cap,local_read_timeout tst:test_agent_opinions.py
 - agents/core/managed_scope.py (898L, by:32) sym:ManagedRefused,ManagedUnreadable,Scope tst:test_chatgpt_connection.py
 - agents/core/llm/request_context.py (343L, by:30) sym:current_session,session_scope,ensure_reasoning_active tst:test_g11_acp.py
-- agents/core/orchestrator.py (7778L, by:29) sym:is_failed_turn_reply,skill_history_enabled,bind_turn_principal tst:test_admin_knobs_wiring.py
+- agents/core/orchestrator.py (7781L, by:29) sym:is_failed_turn_reply,skill_history_enabled,bind_turn_principal tst:test_admin_knobs_wiring.py
 - agents/core/tool_rpc.py (1542L, by:29) sym:current_tool_actor,bind_tool_turn,reset_tool_turn tst:test_a2a_outbound.py
 - agents/core/secrets.py (405L, by:29) sym:SecretStoreError,SecretStore tst:test_backup.py
 - agents/core/estop.py (229L, by:29) sym:sentinel_path,is_engaged,engage tst:test_a2a_outbound.py
