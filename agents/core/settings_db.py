@@ -240,6 +240,7 @@ DEFAULTS: list[dict[str, Any]] = [
     # general
     dict(category="general", key="timezone",         value="Europe/Bucharest",    label="Timezone",           kind="select",  opts=["Europe/Bucharest","UTC","US/Eastern"]),
     dict(category="general", key="wake_words",       value=["nerva","jarvis","hub"], label="Wake words",      kind="tags"),
+    dict(category="general", key="dashboard_weather", value=False, label="Automatic dashboard weather from wttr.in (sees your public IP and can infer approximate location)", kind="toggle"),
     dict(category="commands", key="quick_commands", value={}, label="Owner quick commands — JSON aliases or fixed shell commands (execution always needs approval)", kind="json"),
     # H058 — which user-tier slash commands a non-owner may run, per channel ("*" = any)
     # and per scope. Fails closed: {} (and any channel/scope left out) leaves /help and /whoami.

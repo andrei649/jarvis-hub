@@ -382,6 +382,7 @@ const FRIENDLY_NAMES = {
   rate_limit: "Limită Gateway de securitate (mesaje/minut)",
   web_enabled: "Canal Web direct activ",
   weather: "Activare plugin Vreme (wttr.in)",
+  dashboard_weather: "Vreme automată în dashboard",
   news: "Activare plugin Știri (BBC RSS)",
   "cloud-llm": "Activare plugin Cloud LLM (OpenAI/Anthropic)",
   telegram: "Activare plugin Telegram Bot",
@@ -422,6 +423,7 @@ const FRIENDLY_NAMES = {
 };
 
 const FRIENDLY_DESCS = {
+  dashboard_weather: "Când este activată, deschiderea dashboardului cere automat vremea de la wttr.in. Serviciul vede adresa IP publică și poate deduce locația aproximativă. Întrebările explicite despre vreme rămân disponibile separat.",
   timezone: "Zona orară utilizată pentru planificarea alertelor și a sarcinilor în fundal.",
   wake_words: "Cuvintele la care asistentul vocal local va răspunde automat la rostire.",
   backend_type: "Alege între detecție automată, LM Studio local sau Ollama local.",
@@ -450,7 +452,7 @@ function GlobalConfigPage({ settings, dirty, onUpdate, onSave }) {
     {
       title: "⚙️ Preferințe Asistent Globale",
       desc: "Setări generale referitoare la fusul orar, cuvinte de trezire și adresare.",
-      keys: ["general.timezone", "general.wake_words"]
+      keys: ["general.timezone", "general.wake_words", "general.dashboard_weather"]
     },
     {
       title: "🎙️ Configurare Voce & Sunet (STT / TTS)",
