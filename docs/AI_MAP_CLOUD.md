@@ -562,9 +562,9 @@
 - GET /api/media/session :233 (media_sessions) [user_guard]
 ### agents/core/routers/memory_hud.py (4)
 - GET /memory :42 (memory) [user_guard]
-- POST /memory/clear :64 (clear_memory) [user_guard]
-- GET /memory/stats :84 (memory_stats)
-- GET /memory/{agent_id} :144 (get_agent_memory) [user_guard]
+- POST /memory/clear :70 (clear_memory) [user_guard]
+- GET /memory/stats :101 (memory_stats)
+- GET /memory/{agent_id} :161 (get_agent_memory) [user_guard]
 ### agents/core/routers/memory_kg.py (34) <- ui:gap.tsx,long-term-memory.tsx,memory-consolidate.tsx,memory-graph.ts,memory-map.ts,remember-message.tsx
 - GET /api/kg/entities :628 (kg_entities) [user_guard]
 - POST /api/kg/entities :687 (kg_upsert_entity) [user_guard]
@@ -1996,7 +1996,7 @@
 - openrouter_image.py (270L) by:2 sym:model_capabilities:67,normalize_request:73 tst:test_openrouter_image — Fixed OpenRouter image catalog and bounded na
 - registry.py (220L) by:3 sym:strict_json:20,registry_fingerprint:32 tst:test_h517_local_provider+3 — Data-only local image protocols. Reading conf
 - xai_image.py (187L) by:2 sym:model_capabilities:36,normalize_request:41 tst:test_xai_image — Fixed xAI Imagine image request and result co
-### Domain: memory [agents/core/memory/*] (40 modules, 12,938 LOC)
+### Domain: memory [agents/core/memory/*] (40 modules, 12,950 LOC)
 - __init__.py (4L) by:19 tst:test_atomic_json_writes+64
 - _episode_operations.py (1267L) by:2 sym:EpisodeAuditEvent:66,EpisodeMutation:264 caps:_MAX_AUDIT_REASON_CHARS=1024 — Deterministic manual operations for the bound
 - _episode_retrieval.py (61L) by:1 sym:retrieve_episodes:14 — Current-revision selection for the bounded Ep
@@ -2006,7 +2006,7 @@
 - cjk_fts.py (212L) by:3 sym:is_cjk:58,normalize:66 tst:test_memory_cjk_search+2 — cjk_fts.py — CJK-aware full-text segmentation
 - compaction_state.py (181L) by:3 sym:commit:34,load:138 caps:_MAX_SUMMARY_BYTES=8192 tst:test_h391_micro_lifecycle — Durable, provenance-bound prompt views; sourc
 - consolidation.py (268L) by:1 sym:similarity:52,ConsolidationEngine:60 tst:test_h14_3_consolidation+3 — consolidation.py — H14.3 Sleep-time memory co
-- conversation.py (565L) by:5 sym:DurableAppendReceipt:22,UnverifiedRewind:32 tst:test_aud7_sse_hotpath+39
+- conversation.py (571L) by:5 sym:DurableAppendReceipt:23,UnverifiedRewind:33 tst:test_aud7_sse_hotpath+40
 - decay.py (135L) by:1 sym:activation:32,DecayMemory:41 tst:test_h14_4_decay_forgetting+2 — decay.py — H14.4 Forgetting with decay + depe
 - digest.py (54L) sym:generate_digest:11 tst:test_memory_store — Weekly digest generator — summarises user pro
 - entity.py (196L) sym:extract_entities:56,EntityStore:79 tst:test_h8_1b_entity_store+1 — entity.py — H8.1b Entity Memory Store (extend
@@ -2017,7 +2017,7 @@
 - graph.py (614L) by:1 sym:KnowledgeGraph:25,InMemoryGraph:109 tst:test_action_auth_matrix+13
 - incremental.py (99L) sym:extract_triples:45,IncrementalKGUpdater:71 tst:test_h12_6_incremental_kg+5 — incremental.py — H12.6 Incremental KG updates
 - living_recall.py (154L) by:1 sym:rerank_with_living_memory:94 tst:test_living_memory_recall_eval — Post-fusion LivingMemory recall helpers.
-- manager.py (809L) by:8 sym:RewindRefused:31,untrusted_embeddings:41 env:MEMORY_EMBED_TURNS,VECTOR_DIMENSION tst:test_admin_knobs_wiring+39 — memory/manager.py — Memory manager integratin
+- manager.py (815L) by:8 sym:RewindRefused:32,untrusted_embeddings:42 env:MEMORY_EMBED_TURNS,VECTOR_DIMENSION tst:test_admin_knobs_wiring+40 — memory/manager.py — Memory manager integratin
 - persistence.py (366L) by:13 sym:memory_dir:28,RewindPersistenceError:62 tst:test_atomic_json_writes+53 — persistence.py — Memory persistence: saves/lo
 - precompress.py (281L) by:4 sym:CheckpointAborted:55,provider_name:59 tst:test_h218_archived_chats+2 — H427 — a fail-closed checkpoint before compac
 - private_db.py (68L) by:4 sym:ensure_private:24 tst:test_h381_egress_ledger_persistence — private_db.py — owner-only SQLite files for t
@@ -2125,7 +2125,7 @@
 - weather.py (48L) sym:WeatherPlugin:9 tst:test_plugin_honesty+1
 - web_providers.py (725L) by:5 sym:PolicyBlock:98,ProviderFailure:104 env:SEARXNG_URL,TAVILY_API_KEY tst:test_h310_web_parity+5 — web_providers.py — the search backends behind
 - websearch.py (717L) by:3 sym:PageRead:127,SearchOutcome:158 caps:MAX_RESULT_URL_CHARS=2048 tst:test_first_run_command_center+10 — websearch.py — Web search plugin for Vision (
-### Domain: routers [agents/core/routers/*] (121 modules, 38,200 LOC)
+### Domain: routers [agents/core/routers/*] (121 modules, 38,217 LOC)
 - __init__.py (7L) by:7 tst:test_action_auth_matrix+281 — Per-domain FastAPI routers extracted from the
 - _component.py (81L) by:20 sym:ResolvedComponent:44,component_unavailable:52 tst:test_comfyui_history_outcome+17 — Shared `orch.<component>` → 503 guard for the
 - _deps.py (57L) by:107 sym:user_guard:26,admin_guard:30 tst:test_agent_opinions+80 — Lazy auth-guard dependencies for extracted ro
@@ -2180,7 +2180,7 @@
 - market_watchlist.py (60L) by:1 sym:SaveWatchBody:23,market_watchlist_saved:31 — Persistent curated market watchlist (0.39) —
 - mcp.py (1199L) by:3 sym:admin_mcp_list:71,MCPServerConfig:239 tst:test_f41_writeback_mcp_and_kanban_adapters+9 — MCP (Model Context Protocol) endpoints — extr
 - media_director.py (276L) by:2 sym:DeviceBody:139,PresentBody:147 env:NERVA_MEDIA_DRIVERS,NERVA_MEDIA_ROOTS,NERVA_MEDIA_URL_ALLOWLIST tst:test_action_auth_matrix+2 — Media Director endpoints (ORIZONT 29 wave 1)
-- memory_hud.py (165L) by:1 sym:memory:42,clear_memory:64 tst:test_h326_skill_discovery+1 — Memory HUD endpoints — extracted from web.py
+- memory_hud.py (182L) by:1 sym:memory:42,clear_memory:70 tst:test_h326_skill_discovery+1 — Memory HUD endpoints — extracted from web.py
 - memory_kg.py (1382L) by:2 sym:memory_consolidate:257,memory_consolidate_preview:290 tst:test_action_auth_matrix+14 — Memory + Knowledge-Graph endpoints — extracte
 - mesh.py (583L) by:1 sym:sync_status:29,SyncPushBody:38 tst:test_h040_device_sync+6 — Distributed-mesh endpoints — extracted from w
 - missions.py (183L) by:1 sym:missions_list:41,missions_create:50 — Mission Workspaces endpoints (roadmap 0.32) —
