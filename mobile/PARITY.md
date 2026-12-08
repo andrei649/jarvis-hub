@@ -1,5 +1,8 @@
 # Mobile ⇄ Browser parity ledger
 
+**Multi-Step Quote-Verified Deep Research Report Builder (`F57` · `A04`, 2026-12-07, mobile: frozen, 2026-11-25).**
+Desktop Build → Visual Workshop (`frontend/src/workshop-studio/WorkshopDeepResearch.tsx`, `WorkshopPage.tsx`, `/api/research/reports*`) adds multi-step local-first Deep Research sub-query decomposition, deterministic `QuoteGroundingVerifier` verification (`exact_match`, `normalized_match`, `unverified_quote` with character offsets and 1-indexed line spans), private `0o700`/`0o600` local persistence, and one-click Workshop board card export with `SourceRange` citations in English and Romanian. Mobile: frozen, 2026-11-25.
+
 **First-Class Local Git Diff, Inline Code Review & Governed `WriteBack` PR Draft (`F56` · `E04`, 2026-12-07, mobile: frozen, 2026-11-25).**
 Desktop Console → Build → Code Review (`/v2/console/code-review`, `frontend/src/panels/code-review.tsx`, `/api/code-review/*`) adds `FileScope`-contained local Git diff inspection (`worktrees.require_plain` + `worktrees.run_git`), persisted review sessions with inline `(file_path, side, line_number, severity, resolved)` comments (`0o700`/`0o600`), and Markdown PR draft compilation with optional `ask`-tier `WriteBack` (`github_pr.create_draft_pr`, `draft=True`) handoff in English and Romanian. Mobile: frozen, 2026-11-25.
 

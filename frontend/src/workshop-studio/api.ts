@@ -296,3 +296,77 @@ export function approveWorkshopBoardTask(
     { timeoutMs: 12000 },
   );
 }
+
+export interface DeepResearchCitation {
+  citation_id: string;
+  section: string;
+  statement: string;
+  source_id: string;
+  source_sha256: string;
+  source_label: string;
+  quote: string;
+  status: 'exact_match' | 'normalized_match' | 'unverified_quote';
+  start_offset: number | null;
+  end_offset: number | null;
+  start_line: number | null;
+  end_line: number | null;
+  matched_text: string;
+}
+
+export interface DeepResearchReport {
+  report_id: string;
+  question: string;
+  subqueries: string[];
+  citations: DeepResearchCitation[];
+  grounding_summary: {
+    total_citations: number;
+    exact_match_count: number;
+    normalized_match_count: number;
+    unverified_quote_count: number;
+    verified_ratio: number;
+  };
+  sources: {
+    source_id: string;
+    sha256: string;
+    label: string;
+    kind: string;
+    ref: string;
+  }[];
+  markdown: string;
+  created_at: number;
+}
+
+export function createDeepResearchReport(body: {
+  question: string;
+  board_id?: string | null;
+  sources?: {
+    source_id?: string;
+    label: string;
+    text: string;
+    kind?: 'vault' | 'file' | 'skill' | 'session';
+    ref?: string;
+  }[];
+  max_subqueries?: number;
+}): Promise<{ ok: boolean; report: DeepResearchReport }> {
+  return apiPost('/api/research/reports', body, { timeoutMs: 30000 });
+}
+
+export function listDeepResearchReports(limit = 15): Promise<{ ok: boolean; reports: DeepResearchReport[] }> {
+  return apiGet(`/api/research/reports?limit=${limit}`, { timeoutMs: 12000 });
+}
+
+export function getDeepResearchReport(reportId: string): Promise<{ ok: boolean; report: DeepResearchReport }> {
+  return apiGet(`/api/research/reports/${encodeURIComponent(reportId)}`, { timeoutMs: 12000 });
+}
+
+export function exportDeepResearchToWorkshop(
+  reportId: string,
+  body: { board_id: string; card_title?: string; col_span?: 1 | 2; pinned?: boolean },
+): Promise<{ ok: boolean; card: WorkshopCard; report_id: string; verified_citations_attached: number }> {
+  return apiPost(
+    `/api/research/reports/${encodeURIComponent(reportId)}/to-workshop`,
+    body,
+    { timeoutMs: 12000 },
+  );
+}
+

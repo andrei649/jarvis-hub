@@ -8,6 +8,7 @@ import inspect
 import ipaddress
 import json
 import os
+import re
 import socket
 import tempfile
 import threading
@@ -17,6 +18,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urljoin, urlparse
 
 from agents.core.grounded_plan import ground_plan
@@ -623,3 +625,502 @@ class GovernedResearch:
                 }
             )
         )
+
+
+_REPORT_ID_RE = re.compile(r"^rep-[0-9a-f]{12}$")
+_WORKSHOP_SRC_ID_RE = re.compile(r"^src-[0-9a-f]{32}$")
+_QUOTE_CHARS = frozenset({'"', "'", "\u201c", "\u201d", "\u2018", "\u2019", "`"})
+_STOP_TOKENS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "into",
+        "what",
+        "how",
+        "are",
+        "este",
+        "sunt",
+        "pentru",
+        "care",
+        "cum",
+        "din",
+        "sau",
+    }
+)
+
+
+class QuoteGroundingVerifier:
+    """Deterministic quote-grounding verifier against local or fetched source text (F57 / A04)."""
+
+    @staticmethod
+    def _line_span(text: str, start_offset: int, end_offset: int) -> tuple[int, int]:
+        safe_start = max(0, min(start_offset, len(text)))
+        safe_end = max(safe_start, min(end_offset, len(text)))
+        start_line = text[:safe_start].count("\n") + 1
+        end_anchor = max(safe_start, safe_end - 1)
+        end_line = text[:end_anchor].count("\n") + 1
+        return start_line, max(start_line, end_line)
+
+    @staticmethod
+    def _normalize_with_map(raw: str) -> tuple[str, list[int]]:
+        chars: list[str] = []
+        index_map: list[int] = []
+        in_ws = False
+        for idx, ch in enumerate(raw):
+            if ch in _QUOTE_CHARS:
+                continue
+            if ch.isspace() or ch in {",", ";", ":", "—", "–"}:
+                if chars and not in_ws:
+                    chars.append(" ")
+                    index_map.append(idx)
+                    in_ws = True
+                continue
+            folded = ch.casefold()
+            for f_ch in folded:
+                chars.append(f_ch)
+                index_map.append(idx)
+            in_ws = False
+        if chars and chars[-1] == " ":
+            chars.pop()
+            index_map.pop()
+        return "".join(chars), index_map
+
+    @classmethod
+    def verify_quote(cls, quote: str, source_text: str) -> dict[str, Any]:
+        cleaned_quote = (quote or "").strip()
+        if not cleaned_quote or not source_text:
+            return {
+                "status": "unverified_quote",
+                "start_offset": None,
+                "end_offset": None,
+                "start_line": None,
+                "end_line": None,
+                "matched_text": "",
+            }
+
+        exact_idx = source_text.find(cleaned_quote)
+        if exact_idx >= 0:
+            end_idx = exact_idx + len(cleaned_quote)
+            start_line, end_line = cls._line_span(source_text, exact_idx, end_idx)
+            return {
+                "status": "exact_match",
+                "start_offset": exact_idx,
+                "end_offset": end_idx,
+                "start_line": start_line,
+                "end_line": end_line,
+                "matched_text": source_text[exact_idx:end_idx],
+            }
+
+        norm_quote, _ = cls._normalize_with_map(cleaned_quote)
+        if len(norm_quote) >= 4:
+            norm_source, src_map = cls._normalize_with_map(source_text)
+            norm_idx = norm_source.find(norm_quote)
+            if norm_idx >= 0 and src_map:
+                norm_end = norm_idx + len(norm_quote) - 1
+                orig_start = src_map[norm_idx]
+                orig_end = src_map[norm_end] + 1
+                start_line, end_line = cls._line_span(source_text, orig_start, orig_end)
+                return {
+                    "status": "normalized_match",
+                    "start_offset": orig_start,
+                    "end_offset": orig_end,
+                    "start_line": start_line,
+                    "end_line": end_line,
+                    "matched_text": source_text[orig_start:orig_end],
+                }
+
+        return {
+            "status": "unverified_quote",
+            "start_offset": None,
+            "end_offset": None,
+            "start_line": None,
+            "end_line": None,
+            "matched_text": "",
+        }
+
+
+class DeepResearchReportStore:
+    """Private local JSON persistence for quote-verified research reports (`0o700`/`0o600`)."""
+
+    MAX_REPORTS = 100
+
+    def __init__(self, root: str | Path | None = None) -> None:
+        self.root = Path(root) if root is not None else data_path("research_reports")
+        self._lock = threading.RLock()
+
+    def _ensure_dir(self) -> Path:
+        self.root.mkdir(parents=True, exist_ok=True)
+        if self.root.is_symlink():
+            raise ResearchError("research_reports store cannot be a symlink")
+        with suppress(OSError):
+            os.chmod(self.root, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+        return self.root
+
+    def _path_for(self, report_id: str) -> Path:
+        if not _REPORT_ID_RE.fullmatch(report_id or ""):
+            raise ResearchError("invalid_report_id")
+        target = self._ensure_dir() / f"{report_id}.json"
+        if target.exists() and target.is_symlink():
+            raise ResearchError("research_report_symlink_refused")
+        return target
+
+    def save(self, report: dict[str, Any]) -> dict[str, Any]:
+        report_id = str(report.get("report_id") or "")
+        with self._lock:
+            target = self._path_for(report_id)
+            files = sorted(
+                (p for p in self.root.glob("rep-*.json") if p.is_file() and not p.is_symlink()),
+                key=lambda p: p.stat().st_mtime,
+            )
+            while len(files) >= self.MAX_REPORTS and target not in files:
+                oldest = files.pop(0)
+                with suppress(OSError):
+                    oldest.unlink(missing_ok=True)
+
+            encoded = (json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            tmp_name: str | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    dir=self.root, prefix=".rep-", suffix=".tmp", delete=False
+                ) as handle:
+                    tmp_name = handle.name
+                    handle.write(encoded)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                with suppress(OSError):
+                    os.chmod(tmp_name, 0o600)
+                os.replace(tmp_name, target)
+            finally:
+                if tmp_name:
+                    with suppress(OSError):
+                        Path(tmp_name).unlink(missing_ok=True)
+        return json.loads(json.dumps(report))
+
+    def get(self, report_id: str) -> dict[str, Any] | None:
+        if not _REPORT_ID_RE.fullmatch(report_id or ""):
+            return None
+        with self._lock:
+            path = self._ensure_dir() / f"{report_id}.json"
+            if not path.is_file() or path.is_symlink():
+                return None
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return None
+
+    def list_reports(self, *, limit: int = 25) -> list[dict[str, Any]]:
+        bounded = max(1, min(100, int(limit)))
+        with self._lock:
+            directory = self._ensure_dir()
+            items: list[dict[str, Any]] = []
+            for path in directory.glob("rep-*.json"):
+                if not path.is_file() or path.is_symlink():
+                    continue
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if isinstance(data, dict) and _REPORT_ID_RE.fullmatch(str(data.get("report_id") or "")):
+                    items.append(data)
+            items.sort(key=lambda r: float(r.get("created_at") or 0.0), reverse=True)
+            return items[:bounded]
+
+
+class DeepResearchBuilder:
+    """Multi-step local-first Deep Research builder with deterministic quote verification (F57)."""
+
+    def __init__(
+        self,
+        *,
+        store: DeepResearchReportStore | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.store = store if store is not None else DeepResearchReportStore()
+        self.clock = clock
+        self._secrets = SecretScanner()
+        self._pii = PIIScanner()
+
+    @staticmethod
+    def decompose_subqueries(question: str, *, max_subqueries: int = 3) -> list[str]:
+        cap = max(1, min(5, int(max_subqueries)))
+        cleaned = " ".join((question or "").strip().split())
+        if not cleaned:
+            raise ResearchError("question_required")
+
+        raw_parts = [
+            part.strip(" ?.;")
+            for part in re.split(r"[?;\n]+|\s+(?:and|și)\s+", cleaned, flags=re.IGNORECASE)
+            if len(part.strip(" ?.;")) >= 6
+        ]
+        subqueries: list[str] = []
+        for part in raw_parts:
+            candidate = f"{part}?" if not part.endswith("?") else part
+            if candidate not in subqueries:
+                subqueries.append(candidate)
+            if len(subqueries) >= cap:
+                return subqueries
+
+        base = cleaned.rstrip("?.! ")
+        templates = (
+            f"{base}: primary architecture & evidence",
+            f"{base}: trade-offs, limits & operational constraints",
+            f"{base}: verification, risks & actionable next steps",
+            f"{base}: quantitative metrics & concrete examples",
+        )
+        for tmpl in templates:
+            if len(subqueries) >= cap:
+                break
+            if tmpl not in subqueries:
+                subqueries.append(tmpl)
+        return subqueries[:cap]
+
+    @staticmethod
+    def _tokenize(text: str) -> set[str]:
+        return {
+            tok
+            for tok in re.findall(r"[A-Za-zÀ-ž0-9_]{3,}", (text or "").casefold())
+            if tok not in _STOP_TOKENS
+        }
+
+    def _normalize_sources(self, sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        normalized: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for idx, raw in enumerate(sources[:24], start=1):
+            if not isinstance(raw, dict):
+                continue
+            text = str(raw.get("text") if raw.get("text") is not None else raw.get("excerpt") or "")
+            text = self._pii.redact(self._secrets.redact(text))[:64_000]
+            if not text.strip():
+                continue
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            supplied_id = str(raw.get("source_id") or "").strip()
+            source_id = (
+                supplied_id
+                if _WORKSHOP_SRC_ID_RE.fullmatch(supplied_id)
+                else f"src-{digest[:32]}"
+            )
+            if source_id in seen_ids:
+                continue
+            seen_ids.add(source_id)
+            label = self._pii.redact(
+                self._secrets.redact(str(raw.get("label") or raw.get("title") or f"Source {idx}"))
+            ).strip()[:140] or f"Source {idx}"
+            normalized.append(
+                {
+                    "source_id": source_id,
+                    "sha256": digest,
+                    "label": label,
+                    "kind": str(raw.get("kind") or "vault")[:32],
+                    "ref": str(raw.get("ref") or label)[:260],
+                    "text": text,
+                }
+            )
+        if not normalized:
+            raise ResearchError("sources_required")
+        return normalized
+
+    def _extract_auto_claims(
+        self,
+        subqueries: list[str],
+        sources: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        claims: list[dict[str, Any]] = []
+        used_quotes: set[tuple[str, str]] = set()
+        for subquery in subqueries:
+            q_tokens = self._tokenize(subquery)
+            scored: list[tuple[int, int, dict[str, Any], str]] = []
+            for s_idx, src in enumerate(sources):
+                for l_idx, line in enumerate(src["text"].splitlines()):
+                    snippet = line.strip()
+                    if len(snippet) < 12:
+                        continue
+                    overlap = len(q_tokens & self._tokenize(snippet))
+                    scored.append((overlap, -s_idx * 1000 - l_idx, src, snippet[:360]))
+            scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            picked_for_query = 0
+            for _score, _tie, src, snippet in scored:
+                key = (src["source_id"], snippet)
+                if key in used_quotes and len(scored) > 1:
+                    continue
+                used_quotes.add(key)
+                claims.append(
+                    {
+                        "section": subquery,
+                        "statement": f"Grounded finding from {src['label']}",
+                        "source_id": src["source_id"],
+                        "quote": snippet,
+                    }
+                )
+                picked_for_query += 1
+                if picked_for_query >= 2:
+                    break
+        if not claims:
+            first = sources[0]
+            fallback_quote = first["text"].strip().splitlines()[0].strip()[:360]
+            claims.append(
+                {
+                    "section": subqueries[0],
+                    "statement": f"Grounded finding from {first['label']}",
+                    "source_id": first["source_id"],
+                    "quote": fallback_quote,
+                }
+            )
+        return claims
+
+    def build_report(
+        self,
+        *,
+        question: str,
+        sources: list[dict[str, Any]],
+        claims: list[dict[str, Any]] | None = None,
+        max_subqueries: int = 3,
+    ) -> dict[str, Any]:
+        clean_question = self._pii.redact(self._secrets.redact((question or "").strip()))[:600]
+        subqueries = self.decompose_subqueries(clean_question, max_subqueries=max_subqueries)
+        norm_sources = self._normalize_sources(sources)
+        by_id = {s["source_id"]: s for s in norm_sources}
+        by_label = {s["label"].casefold(): s for s in norm_sources}
+
+        raw_claims = (
+            list(claims)[:40]
+            if claims
+            else self._extract_auto_claims(subqueries, norm_sources)
+        )
+
+        verified_citations: list[dict[str, Any]] = []
+        exact_count = 0
+        normalized_count = 0
+        unverified_count = 0
+
+        for idx, raw_claim in enumerate(raw_claims, start=1):
+            if not isinstance(raw_claim, dict):
+                continue
+            quote = str(raw_claim.get("quote") or "").strip()[:1000]
+            statement = self._pii.redact(
+                self._secrets.redact(str(raw_claim.get("statement") or "Research finding").strip())
+            )[:500]
+            section = str(raw_claim.get("section") or subqueries[(idx - 1) % len(subqueries)]).strip()[:240]
+            req_src_id = str(raw_claim.get("source_id") or "").strip()
+            target_src = by_id.get(req_src_id) or by_label.get(req_src_id.casefold())
+            if target_src is None and len(norm_sources) == 1:
+                target_src = norm_sources[0]
+
+            if target_src is not None:
+                verdict = QuoteGroundingVerifier.verify_quote(quote, target_src["text"])
+                src_id = target_src["source_id"]
+                src_sha = target_src["sha256"]
+                src_label = target_src["label"]
+            else:
+                verdict = {
+                    "status": "unverified_quote",
+                    "start_offset": None,
+                    "end_offset": None,
+                    "start_line": None,
+                    "end_line": None,
+                    "matched_text": "",
+                }
+                src_id = req_src_id or "unknown"
+                src_sha = ""
+                src_label = req_src_id or "Unknown source"
+
+            status = verdict["status"]
+            if status == "exact_match":
+                exact_count += 1
+            elif status == "normalized_match":
+                normalized_count += 1
+            else:
+                unverified_count += 1
+
+            verified_citations.append(
+                {
+                    "citation_id": f"cit-{idx:02d}",
+                    "section": section,
+                    "statement": statement,
+                    "source_id": src_id,
+                    "source_sha256": src_sha,
+                    "source_label": src_label,
+                    "quote": quote,
+                    "status": status,
+                    "start_offset": verdict["start_offset"],
+                    "end_offset": verdict["end_offset"],
+                    "start_line": verdict["start_line"],
+                    "end_line": verdict["end_line"],
+                    "matched_text": verdict["matched_text"],
+                }
+            )
+
+        total = len(verified_citations)
+        verified_total = exact_count + normalized_count
+        grounding_summary = {
+            "total_citations": total,
+            "exact_match_count": exact_count,
+            "normalized_match_count": normalized_count,
+            "unverified_quote_count": unverified_count,
+            "verified_ratio": round(verified_total / total, 4) if total else 1.0,
+        }
+
+        md_lines = [
+            f"# {clean_question}",
+            "",
+            "## Sub-queries",
+            *[f"{i}. {sq}" for i, sq in enumerate(subqueries, start=1)],
+            "",
+            (
+                f"## Grounded Findings ({verified_total}/{total} verified · "
+                f"{exact_count} exact · {normalized_count} normalized · {unverified_count} unverified)"
+            ),
+        ]
+        for cit in verified_citations:
+            if cit["status"] == "exact_match":
+                badge = f"[VERIFIED L{cit['start_line']}–L{cit['end_line']}]"
+            elif cit["status"] == "normalized_match":
+                badge = f"[NORMALIZED L{cit['start_line']}–L{cit['end_line']}]"
+            else:
+                badge = "[UNVERIFIED QUOTE]"
+            md_lines.extend(
+                [
+                    "",
+                    f"### {cit['section']}",
+                    f"- {badge} **{cit['statement']}** ({cit['source_label']})",
+                    f"  > {cit['quote']}",
+                ]
+            )
+        md_lines.extend(
+            [
+                "",
+                "## Sources",
+                *[
+                    f"- **{s['label']}** (`{s['source_id']}` · sha256 `{s['sha256'][:12]}`)"
+                    for s in norm_sources
+                ],
+            ]
+        )
+
+        now = float(self.clock())
+        report = {
+            "report_id": f"rep-{uuid.uuid4().hex[:12]}",
+            "question": clean_question,
+            "subqueries": subqueries,
+            "citations": verified_citations,
+            "grounding_summary": grounding_summary,
+            "sources": [
+                {
+                    "source_id": s["source_id"],
+                    "sha256": s["sha256"],
+                    "label": s["label"],
+                    "kind": s["kind"],
+                    "ref": s["ref"],
+                }
+                for s in norm_sources
+            ],
+            "markdown": "\n".join(md_lines),
+            "live_network_llm_calls": 0,
+            "created_at": now,
+        }
+        return self.store.save(report)
+
