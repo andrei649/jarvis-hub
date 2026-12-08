@@ -1,0 +1,93 @@
+import React, { useRef, useState } from 'react';
+
+const cli = 'python -m agents.cli.nerva import transfer-hermes';
+const roots = '--source-root "HERMES_COPY" --destination-root "NERVA_DATA"';
+const count = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
+const text = (s: unknown) => typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 120) : '';
+
+function parse(raw: string) {
+  const r = JSON.parse(raw);
+  if (r?.mode !== 'review' || typeof r.review_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(r.review_sha256)
+    || !(r.scope === 'page' ? count(r.page) && r.page >= 1 && r.page <= 100000 : r.scope === 'selected' && r.page === null)
+    || !Array.isArray(r.sessions) || r.sessions.length > 50 || r.shown !== r.sessions.length
+    || !count(r.total_sessions) || !count(r.total_pages)) throw Error();
+  const ids = new Set<string>();
+  const rows = (r.sessions as Record<string, unknown>[]).map(item => {
+    const id = item.id;
+    if (item.status === 'unsupported') return {id: '', label: [text(id), 'Skipped', text(item.reason)].join(' · ')};
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || ids.has(id)
+      || ![item.text_turns, item.omitted_rows, item.redacted_turns, item.rows_with_tool_metadata_removed].every(count)
+      || !(item.status === 'conflict' ? item.conflict === 'changed_source_conflict'
+        : item.status === 'selectable' && (item.conflict === null || item.conflict === 'already_imported'))) throw Error();
+    ids.add(id);
+    const status = item.status === 'conflict' ? 'Changed since import' : item.conflict ? 'Already imported' : '';
+    return {id: status ? '' : id, label: [id, text(item.title), text(item.started_at).slice(0, 10), status,
+      item.text_turns + ' text turns', item.omitted_rows + ' omitted', item.redacted_turns + ' redacted',
+      item.rows_with_tool_metadata_removed + ' stripped of tool metadata'].filter(Boolean).join(' · ')};
+  });
+  return {rows, hash: String(r.review_sha256), page: r.page as number | null,
+    pages: Number(r.total_pages), total: Number(r.total_sessions)};
+}
+
+function ReviewFile() {
+  const generation = useRef(0);
+  const [report, setReport] = useState<ReturnType<typeof parse>>();
+  const [chosen, select] = useState<string[]>([]);
+  const [error, fail] = useState(false);
+  function open(file?: File) {
+    const current = ++generation.current;
+    setReport(undefined);
+    select([]);
+    fail(false);
+    if (!file) return;
+    if (file.size > 256 * 1024) { fail(true); return; }
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (current !== generation.current) return;
+      try {
+        const bytes = new Uint8Array(reader.result as ArrayBuffer);
+        // Windows PowerShell may redirect JSON as UTF-16LE with a byte order mark.
+        const encoding = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le' : 'utf-8';
+        setReport(parse(new TextDecoder(encoding, {fatal: true}).decode(bytes)));
+      } catch { fail(true); }
+    };
+    reader.readAsArrayBuffer(file);
+  }
+  const subset = report && report.page === null && chosen.length !== report.rows.length;
+  const ids = chosen.map(id => '--session=' + id).join(' ');
+  return <div style={{overflowWrap:'anywhere'}}>
+    <p>Use an offline copy. Set JARVIS_HOME to the destination profile. Replace both placeholders with absolute paths in each command. Run this in the Nerva project. Save the JSON output in a new private file outside the project.</p>
+    <code>{cli} review {roots} --json</code>
+    <p>Open your own JSON report here. This tab reads it locally. Closing this panel clears the selection. Nothing runs automatically.</p>
+    <input aria-label="Local review file" type="file" accept=".json,application/json" style={{maxWidth:'100%'}}
+      onChange={event => { open(event.target.files?.[0]); event.target.value = ''; }} />
+    {error && <p role="alert">Cannot read this review. Generate a fresh JSON report under 256 KiB with the command above.</p>}
+    {report && <>
+      <p role="status">{report.rows.length} shown of {report.total} · {chosen.length} selected
+        {report.page && report.pages > 1 && <> · Page {report.page} of {report.pages}. Add --page N before --json to review another page.</>}</p>
+      <button type="button" className="tool-btn" onClick={() => open()}>Clear review</button>
+      <p>Nerva imports up to 100 visible text turns per eligible chat. Check the original chats for private details. Reconnect tools and approve access separately. Jobs stay inactive.</p>
+      {report.rows.map(({id, label}, i) => <div key={i} style={{paddingBlock:6}}>
+        {id ? <label><input type="checkbox" checked={chosen.includes(id)}
+          onChange={e => select(e.target.checked ? [...chosen, id] : chosen.filter(v => v !== id))} /> <bdi>{label}</bdi></label>
+          : <bdi>{label}</bdi>}
+      </div>)}
+      {chosen.length > 0 && <>
+        <p>{subset ? 'This selection needs a new review. Run the command, save the JSON and open the new report.'
+          : 'Check IDs and paths against your own review. Run only when ready to import. Save the returned IDs and hashes for undo.'}</p>
+        <textarea readOnly aria-label="Next command" rows={5} style={{width:'100%',boxSizing:'border-box'}}
+          onFocus={e => e.currentTarget.select()} value={subset
+            ? `${cli} review ${roots} ${ids} --json`
+            : `${cli} apply ${roots}${report.page ? ' --page ' + report.page : ''} ${ids} --confirm ${report.hash}`} />
+      </>}
+    </>}
+  </div>;
+}
+
+export function HermesReview() {
+  const [open, show] = useState(false);
+  return <div style={{marginBlock:8}}>
+    <button type="button" className="tool-btn" aria-expanded={open} onClick={() => show(!open)}>Move chats from Hermes</button>
+    {open && <ReviewFile />}
+  </div>;
+}
