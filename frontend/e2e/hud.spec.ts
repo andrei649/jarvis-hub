@@ -140,6 +140,38 @@ test('chat flow renders SSE tokens and the final reply', async ({ page }) => {
   await expect(page.locator('[data-turn="reply"] [data-turn-body]').filter({ hasText: 'hello from e2e' })).toBeVisible();
 });
 
+test('recover a refused message without replay or overwriting newer typing', async ({ page }) => {
+  await page.addInitScript(() => sessionStorage.setItem('nerva.chat.session_id', 'old'));
+  await page.route('**/sessions/resume', route => route.fulfill({ json: {
+    session: 'old', turns: [{ role: 'assistant', content: 'Earlier answer' }],
+  } }));
+  await page.route('**/memory', route => route.fulfill({ json: {
+    session: 'current', turns: [{ role: 'assistant', content: 'Recovered answer' }],
+  } }));
+  const sends: string[] = [];
+  await page.route('**/chat/stream', route => {
+    sends.push(route.request().postDataJSON().session_id);
+    return route.fulfill({ status: 404, json: { error: 'session_not_found' } });
+  });
+  await page.goto('/v2', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByText('Earlier answer')).toBeVisible();
+  const field = page.locator('[data-composer]').first();
+  await field.fill('Keep this question');
+  await page.locator('[data-composer-send]').first().click();
+  const open = page.getByRole('button', { name: 'Open current chat' });
+  await expect(open).toBeVisible();
+  await field.fill('Newer draft');
+  await open.click();
+  await expect(page.getByText('Recovered answer')).toBeVisible();
+  await expect(field).toHaveValue('Newer draft');
+  const restore = page.getByRole('button', { name: 'Restore message 1' });
+  await expect(restore).toBeDisabled();
+  await field.fill('');
+  await restore.click();
+  await expect(field).toHaveValue('Keep this question');
+  expect(sends).toEqual(['old']);
+});
+
 test('stop button aborts an in-flight chat stream', async ({ page }) => {
   await page.route('**/chat/stream', async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 3000));

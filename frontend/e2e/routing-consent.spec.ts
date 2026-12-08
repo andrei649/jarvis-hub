@@ -5,7 +5,7 @@ import { expect, test, type Page, type Response } from '@playwright/test';
 type ModelCall = { provider: string; model: string };
 type End = { type: 'end'; agent: string; text: string; session_id: string | null; model_calls?: ModelCall[] };
 type CloudObservation = { current_turn_seen: boolean; prior_user_seen: boolean; prior_reply_seen: boolean; unrelated_session_seen: boolean };
-type Routing = { local: { count: number; model: string | null }; cloud: { count: number; model: string | null; paths: string[]; requests: CloudObservation[] } };
+type Routing = { local: { count: number; model: string | null; recovered: number }; cloud: { count: number; model: string | null; paths: string[]; requests: CloudObservation[] } };
 
 const adminHeaders = { 'X-User-Token': 'route-proof-user', 'X-Admin-Token': 'route-proof-admin' };
 const to = (page: Page) => page.getByRole('combobox', { name: 'To', exact: true });
@@ -152,4 +152,51 @@ test('cloud history is current-only by default, then includes the reviewed sessi
   expect(after.cloud.requests[1].prior_user_seen).toBe(true);
   expect(after.cloud.requests[1].prior_reply_seen).toBe(true);
   expect(after.cloud.requests[1].unrelated_session_seen).toBe(false);
+});
+
+test('a second window recovers a deleted chat and sends the restored text exactly once', async ({ page, context }) => {
+  await routing(page); // Only the disposable hub exposes this fixture endpoint.
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  const old = (await ask(page, '/new')).end.session_id;
+  expect(old).toMatch(/^session_[a-f0-9]+$/);
+  await to(page).selectOption('frigga');
+  expect((await ask(page, 'Disposable original conversation')).end.session_id).toBe(old);
+
+  const other = await context.newPage();
+  await other.addInitScript(id => sessionStorage.setItem('nerva.chat.session_id', id!), old);
+  await other.goto('/v2/chat');
+  await expect(other.getByText('Disposable original conversation', { exact: true })).toBeVisible();
+  const current = (await ask(page, '/new')).end.session_id;
+  expect(current).toBeTruthy();
+  expect(current).not.toBe(old);
+  const removed = await page.request.delete(`/sessions/${old}?confirm=DELETE`, { headers: adminHeaders });
+  expect(removed.status(), await removed.text()).toBe(200);
+
+  const initial = await routing(page);
+  const prompt = 'Recover this synthetic question exactly once';
+  const attempts: string[] = [];
+  other.on('request', request => {
+    if (new URL(request.url()).pathname === '/chat/stream') attempts.push(request.postDataJSON().session_id);
+  });
+  await field(other).fill(prompt);
+  await send(other).click();
+  await other.getByRole('button', {name:'Open current chat'}).click();
+  await expect(other.getByText(/Current chat opened/)).toBeVisible();
+  await other.getByRole('button', {name:'Restore message 1'}).click();
+  await expect(field(other)).toHaveValue(prompt);
+  expect(attempts).toEqual([old]);
+  expect((await routing(page)).local.recovered).toBe(0);
+  await to(other).selectOption('frigga');
+  const reply = await streamAfter(other, () => send(other).click());
+  expect(reply.end.session_id).toBe(current);
+  expect(attempts).toEqual([old, current]);
+  const after = await routing(page);
+  expect(after.local.recovered).toBe(1);
+  expect(after.cloud.count).toBe(initial.cloud.count);
+  const history = await page.request.get('/memory', {headers: adminHeaders});
+  expect(history.status()).toBe(200);
+  const snapshot = await history.json();
+  expect(snapshot.session).toBe(current);
+  expect(snapshot.turns.filter((turn: {content:string}) => turn.content === prompt)).toHaveLength(1);
 });
