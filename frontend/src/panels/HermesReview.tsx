@@ -74,7 +74,7 @@ function ReviewFile() {
       </div>)}
       {chosen.length > 0 && <>
         <p>{subset ? 'This selection needs a new review. Run the command, save the JSON and open the new report.'
-          : 'Check IDs and paths against your own review. Run only when ready to import. Save the returned IDs and hashes for undo.'}</p>
+          : 'Check IDs and paths against your own review. Copy the command before stopping the destination hub. Run it with that profile offline. Save the returned IDs and hashes for undo.'}</p>
         <textarea readOnly aria-label="Next command" rows={5} style={{width:'100%',boxSizing:'border-box'}}
           onFocus={e => e.currentTarget.select()} value={subset
             ? `${cli} review ${roots} ${ids} --json`
