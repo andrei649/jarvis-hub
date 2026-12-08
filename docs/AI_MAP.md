@@ -27,7 +27,7 @@
 ## 3. Domain Clusters & Primary Entry Hubs
 | Domain | Mods | LOC | Routes | Top Hub Modules (used_by) |
 |---|---:|---:|---:|---|
-| core | 244 | 99,647 | 0 | __init__.py(209), paths.py(208), web_helpers.py(106) |
+| core | 244 | 99,650 | 0 | __init__.py(209), paths.py(208), web_helpers.py(106) |
 | routers | 121 | 38,217 | 937 | _deps.py(107), _component.py(20), integrations_setup.py(7) |
 | autonomy | 79 | 37,957 | 0 | queue.py(28), __init__.py(21), policy.py(18) |
 | llm | 103 | 32,690 | 0 | __init__.py(47), data_handling.py(36), __init__.py(35) |

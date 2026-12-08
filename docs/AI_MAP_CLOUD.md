@@ -1432,7 +1432,7 @@
 - personality_presets.py (297L) by:2 sym:Preset:74,presets_dir:82 caps:MAX_PRESET_CHARS=4000,_MAX_KEY_CHARS=128 tst:test_personality_presets — H592 — named personality presets and a per-co
 - store.py (49L) by:1 sym:KeyedStore:16 — store.py — durable cognition state base (H21.
 - turn_context.py (52L) by:2 sym:TurnContext:21 — turn_context.py — per-request transient cogni
-### Domain: core (244 modules, 99,647 LOC)
+### Domain: core (244 modules, 99,650 LOC)
 - __init__.py (10L) by:209 tst:test_a2a_outbound+570
 - a2a.py (673L) by:4 sym:A2ARefused:84,context_of:94 env:NERVA_A2A_ENABLED caps:DEFAULT_OUTBOUND_TIMEOUT=60,MAX_OUTBOUND_TIMEOUT=90 tst:test_a2a_hf16_2+7 — a2a.py — H16.2 Agent-to-Agent (A2A) endpoint
 - a2a_outbound.py (518L) by:1 sym:A2AOutbound:134,outbound_enabled:478 caps:MAX_TEXT_CHARS=20000 tst:test_a2a_outbound+1 — a2a_outbound.py — G14 / H562: call the owner'
@@ -1504,7 +1504,7 @@
 - execution_guidance_context.py (154L) by:1 sym:execution_guidance_context:106 env:NERVA_TERMINAL_LOCAL_HOST,NERVA_TERMINAL_SSH_HOST,NERVA_TERMINAL_SSH_HOSTS tst:test_h388_execution_context+2 — Passive, per-agent execution facts for H388 s
 - execution_provider_contract.py (1254L) sym:SandboxPolicy:231,FilesystemPolicy:255 caps:MAX_JSON_BYTES=65536 — Inert, provider-neutral execution contract fo
 - feedback_store.py (128L) by:1 sym:initialize:38,close:74 tst:test_feedback_widget — feedback_store.py — H23.21 design-partner fee
-- first_action.py (351L) by:2 sym:store_path:88,mark_installed:164 tst:test_first_run_first_action+3 — first_action.py — how long from install to th
+- first_action.py (354L) by:2 sym:store_path:88,mark_installed:167 tst:test_first_run_first_action+3 — first_action.py — how long from install to th
 - foreign_history.py (219L) by:16 sym:ForeignHistoryRefused:18,Origin:25 tst:test_cli_session_organization+8 — Durable foreign-session lineage and bounded,
 - fuzzy_match.py (82L) by:2 sym:score:44,rank:66 tst:test_h231_fuzzy_commands — Fuzzy, description-aware matching of a typed
 - goal_commands.py (380L) by:1 sym:goal_command:235,subgoal_command:330 — ``/goal`` and ``/subgoal`` — say "goal: …" in
