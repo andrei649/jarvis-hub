@@ -1200,6 +1200,9 @@ class ToolRPCServer:
         if spec is None:
             record_tool_refused()
             return {"status": "failed", "reason": "tool_not_allowed", "tool": name}
+        if spec.get("capability_id") == f"tool:mcp.{name}" and not spec["gated"]:
+            record_tool_refused()
+            return {"status": "failed", "reason": "approval_class_mismatch", "tool": name}
         args, denial = self._run_preflight(spec, args, name)
         if denial is not None:
             record_tool_refused()

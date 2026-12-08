@@ -1,0 +1,68 @@
+# Independent MCP tool-catalog change proof
+
+The H555 proof connects Nerva's outbound stdio client to a separate local server
+running the official Python MCP SDK `mcp==1.22.0`. The SDK selects protocol
+`2025-06-18` and records every inbound `tools/call` request before its own
+argument validation. Each receipt is flushed and synced. All marker values are
+synthetic. The test contacts no account or external service.
+
+| Check | Result at Nerva | SDK receipt |
+| --- | --- | --- |
+| Malicious description | Tool quarantined, absent from model offer, direct call denied | None |
+| Exact definition release | Released tool offered and called | `released` |
+| Changed argument schema on reconnect | Old release yields `definition_changed` quarantine and blocks the call | None |
+| Changed schema after fresh config load | Saved old release still blocks the call | None |
+| Read-only trust | Write tool withheld and denied, read tool succeeds | `read-only-probe` only |
+| Unchanged queued ToolRPC approval | Executes after approval | `current` |
+| Stale bridge offer after schema change | Cannot queue a card until refreshed | None |
+| Changed schema, old queued approval | Denied before and after bridge resync | None |
+| Changed schema, unbound approval | Denied | None |
+| Changed schema, fresh approval | Executes | `fresh` |
+| Write tool becomes read-only | Old bound or unbound write card denied, fresh read succeeds | `new-read` only |
+| Read tool becomes write-capable | Old read offer cannot call it, fresh write queues an approval | `new-write` only after approval |
+| Unchanged read after supervised recycle | Reconnect succeeds and the read still works | `recovered-read` |
+
+The changed schema keeps the tool name and description but adds an optional
+`scope` argument. That changes the raw definition digest. A release for the old
+malicious definition cannot release the new one. For ToolRPC writes, the card's
+existing `class` field carries the reviewed digest. Execution derives it again
+from the current server listing. The bridge also passes the digest to Nerva's
+last outbound dispatch check, so a reconnect between the card check and the
+send cannot reuse the old approval.
+
+A reconnect clears runtime grants. A catalog refresh on the same connection
+keeps grants only for unchanged definitions. Previously queued MCP approvals
+without a definition must be reviewed again. If the catalog refreshes or the
+owner revokes access while a request waits for the transport, Nerva can refuse
+other queued calls on that server too. Check the listing before submitting a
+fresh request. Revocation cannot undo a request already sent.
+
+The ordinary CI regression uses the Nerva test environment.
+
+```powershell
+python -m pytest tests/test_h554_mcp_outbound_gate.py -q -p no:cacheprovider
+```
+
+For the process-level proof, run this optional suite with a separate SDK
+interpreter; Nerva's runtime dependencies do not change:
+
+```powershell
+$scratch = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+py -3.12 -m venv (Join-Path $scratch 'sdk-venv')
+$sdkPython = Join-Path $scratch 'sdk-venv/Scripts/python.exe'
+& $sdkPython -m pip install 'mcp==1.22.0'
+$env:NERVA_MCP_SDK_PYTHON = $sdkPython
+$env:JARVIS_HOME = Join-Path $scratch 'nerva-home'
+$env:JARVIS_USER_HOME = Join-Path $scratch 'user-home'
+$env:HOME = $env:JARVIS_USER_HOME
+$env:USERPROFILE = $env:JARVIS_USER_HOME
+$env:JARVIS_TESTING = '1'
+$env:PYTHON_DOTENV_DISABLED = '1'
+python -m pytest tests/test_h555_independent_catalog.py -q -p no:cacheprovider
+```
+
+Without `NERVA_MCP_SDK_PYTHON`, pytest skips these optional process-level
+checks. They do not prove protection against a hostile same-user process,
+Streamable HTTP behavior, or every possible form of prompt injection. The
+scanner's individual patterns and the admin catalog installation path have
+separate tests.
