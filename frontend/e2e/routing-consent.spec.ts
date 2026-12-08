@@ -5,7 +5,7 @@ import { expect, test, type Page, type Response } from '@playwright/test';
 type ModelCall = { provider: string; model: string };
 type End = { type: 'end'; agent: string; text: string; session_id: string | null; model_calls?: ModelCall[] };
 type CloudObservation = { current_turn_seen: boolean; prior_user_seen: boolean; prior_reply_seen: boolean; unrelated_session_seen: boolean };
-type Routing = { local: { count: number; model: string | null }; cloud: { count: number; model: string | null; paths: string[]; requests: CloudObservation[] } };
+type Routing = { local: { count: number; model: string | null; recovered: number }; cloud: { count: number; model: string | null; paths: string[]; requests: CloudObservation[] } };
 
 const adminHeaders = { 'X-User-Token': 'route-proof-user', 'X-Admin-Token': 'route-proof-admin' };
 const to = (page: Page) => page.getByRole('combobox', { name: 'To', exact: true });
@@ -186,13 +186,13 @@ test('a second window recovers a deleted chat and sends the restored text exactl
   await other.getByRole('button', {name:'Restore message 1'}).click();
   await expect(field(other)).toHaveValue(prompt);
   expect(attempts).toEqual([old]);
-  expect((await routing(page)).local.count).toBe(initial.local.count);
+  expect((await routing(page)).local.recovered).toBe(0);
   await to(other).selectOption('frigga');
   const reply = await streamAfter(other, () => send(other).click());
   expect(reply.end.session_id).toBe(current);
   expect(attempts).toEqual([old, current]);
   const after = await routing(page);
-  expect(after.local.count).toBe(initial.local.count + 1);
+  expect(after.local.recovered).toBe(1);
   expect(after.cloud.count).toBe(initial.cloud.count);
   const history = await page.request.get('/memory', {headers: adminHeaders});
   expect(history.status()).toBe(200);

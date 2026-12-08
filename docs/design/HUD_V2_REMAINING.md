@@ -4,6 +4,8 @@ December 8 · SW-03 · If a text send fails because its conversation disappeared
 
 An interrupted stream can leave partial text on screen. Check history, approvals and activity before retrying an action. Opening another chat never replays a request. Startup and desktop recovery also identify a change of conversation. Durable recovery after restart remains open. This change covers the desktop browser. Mobile stays frozen.
 
+The authenticated two-window case in `frontend/e2e/routing-consent.spec.ts` creates a disposable chat, opens it in both windows and deletes it from one. The second window receives the real refusal, opens the current conversation and restores the question. Only an explicit send reaches the loopback streaming model. The new history contains the question once. This exercises recovery on send. A proactive notification before the next request, other clients and device trials remain open.
+
 December 8 · SW-03 · In desktop Chat, use **Stop this reply** beside the text response you want to interrupt. It works while the request waits for the conversation and while it runs. The other replies keep their own controls. The server checks the caller and the exact turn ID. A duplicate active ID for the same caller cannot start another turn.
 
 If a reply finishes during Stop, read its result and any pending approvals. If the server cannot confirm the stop, check activity before retrying. An action already underway can still finish. A reviewed attachment or cloud draft stays staged on refusal, interruption or unknown completion. Check the last result before sending it again. The controls apply to a live tab. Recovery after a restart remains open. Mobile stays frozen.

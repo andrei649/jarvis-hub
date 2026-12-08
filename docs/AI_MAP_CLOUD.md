@@ -2436,7 +2436,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (436 files, 100,564 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (436 files, 100,570 LOC)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
 - frontend/src/api/actions.ts (237L) apis:/api/agents,/api/channels/inbox,/api/ops/estop+8
@@ -2452,7 +2452,7 @@
 - frontend/src/api/status-chrome.ts (36L)
 - frontend/src/api/ttsStream.ts (166L)
 - frontend/src/api/types.ts (103L)
-- frontend/src/app.tsx (1554L) apis:/api/analytics/locality,/api/onboarding/command-center,/api/security/audit/verify
+- frontend/src/app.tsx (1558L) apis:/api/analytics/locality,/api/onboarding/command-center,/api/security/audit/verify
 - frontend/src/appearance.ts (246L) apis:/api/preferences/appearance
 - frontend/src/artifacts.tsx (363L) apis:/api/canvas,/api/canvas/post
 - frontend/src/base-path.ts (20L)
@@ -2463,7 +2463,7 @@
 - frontend/src/chat-routing-policy.tsx (8L)
 - frontend/src/chat-task-dialog.tsx (98L)
 - frontend/src/cloud-history.ts (22L)
-- frontend/src/cockpit.tsx (1061L) apis:/api/chat/cloud-history/preview
+- frontend/src/cockpit.tsx (1063L) apis:/api/chat/cloud-history/preview
 - frontend/src/compare-agents.tsx (305L) apis:/api/agents/opinions
 - frontend/src/composer-board-result.tsx (377L) apis:/api/kanban/board-note/preview
 - frontend/src/composer-images.tsx (327L) apis:/api/vlm/composer/prepare,/api/vlm/composer/selected-prepare
