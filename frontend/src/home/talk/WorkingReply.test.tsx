@@ -14,7 +14,7 @@ const steps = () => Array.from(document.querySelectorAll('[data-step]')).map((no
 const status = () => document.querySelector('[data-working-status]')?.textContent;
 
 function draw(message: TalkMessage, props: Partial<React.ComponentProps<typeof WorkingReply>> = {}) {
-  return render(<WorkingReply message={message} agentName="Jarvis" inFlight={1} showStop latest lang="en" now={asked + 5_000}
+  return render(<WorkingReply message={message} agentName="Jarvis" latest lang="en" now={asked + 5_000}
     onStop={vi.fn()} {...props} />);
 }
 
@@ -94,7 +94,7 @@ describe('elapsed time, where it runs and the stop', () => {
     vi.useFakeTimers();
     vi.setSystemTime(asked + 179_000);
     try {
-      render(<WorkingReply message={reply()} agentName="Jarvis" inFlight={1} showStop latest lang="en" onStop={vi.fn()} />);
+      render(<WorkingReply message={reply()} agentName="Jarvis" latest lang="en" onStop={vi.fn()} />);
       expect(document.querySelector('[data-working-elapsed]')?.textContent).toBe('asked 10:48 · 2 min so far');
       act(() => { vi.advanceTimersByTime(1_000); });
       expect(document.querySelector('[data-working-elapsed]')?.textContent).toBe('asked 10:48 · 3 min so far');
@@ -114,24 +114,24 @@ describe('elapsed time, where it runs and the stop', () => {
   it('says where it runs is reported at the end, or names the model the live outcome reported', () => {
     const view = draw(reply({ _startedAt: asked + 1 }));
     expect(document.querySelector('[data-working-where]')?.textContent).toBe('where it runs is reported when the reply ends');
-    view.rerender(<WorkingReply message={reply({ _startedAt: asked + 1 })} agentName="Jarvis" inFlight={1} showStop latest lang="en"
+    view.rerender(<WorkingReply message={reply({ _startedAt: asked + 1 })} agentName="Jarvis" latest lang="en"
       now={asked + 5_000} outcome={{ model: 'gemma-4-31b' }} />);
     expect(document.querySelector('[data-working-where]')?.textContent).toBe('model gemma-4-31b (reported)');
     expect(document.querySelector('[data-working-where] code')?.textContent).toBe('gemma-4-31b');
-    view.rerender(<WorkingReply message={reply({ _startedAt: asked + 1 })} agentName="Jarvis" inFlight={1} showStop latest={false} lang="en"
+    view.rerender(<WorkingReply message={reply({ _startedAt: asked + 1 })} agentName="Jarvis" latest={false} lang="en"
       now={asked + 5_000} outcome={{ model: 'gemma-4-31b' }} />);
     expect(document.querySelector('[data-working-where]')?.textContent).toBe('where it runs is reported when the reply ends');
   });
 
-  it('offers one stop: "Stop this reply", or "Stop the replies" when the tab has more than one in flight', () => {
+  it('targets this reply by its turn id, including while another reply is in flight', () => {
     const stop = vi.fn();
     const view = draw(reply(), { onStop: stop });
     fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
-    expect(stop).toHaveBeenCalledOnce();
-    view.rerender(<WorkingReply message={reply()} agentName="Jarvis" inFlight={2} showStop latest lang="en" now={asked} onStop={stop} />);
-    expect(screen.getByRole('button', { name: 'Stop the replies' })).toBeTruthy();
-    view.rerender(<WorkingReply message={reply()} agentName="Jarvis" inFlight={2} showStop={false} latest lang="en" now={asked} onStop={stop} />);
-    expect(screen.queryByRole('button', { name: /Stop/ })).toBeNull();
+    expect(stop).toHaveBeenCalledWith(7);
+    view.rerender(<WorkingReply message={reply()} agentName="Jarvis" latest lang="en" now={asked} onStop={stop} />);
+    expect(screen.getByRole('button', { name: 'Stop this reply' })).toBeTruthy();
+    view.rerender(<WorkingReply message={reply({ _stopPending: true })} agentName="Jarvis" latest lang="en" now={asked} onStop={stop} />);
+    expect((screen.getByRole('button', { name: 'Stopping…' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('is not a live region: its words change on every token', () => {
@@ -140,11 +140,11 @@ describe('elapsed time, where it runs and the stop', () => {
   });
 
   it('writes Romanian', () => {
-    draw(reply({ _startedAt: asked + 1, _firstTokenAt: asked + 2, text: Array(20).fill('cuvânt').join(' ') }), { lang: 'ro', inFlight: 2 });
+    draw(reply({ _startedAt: asked + 1, _firstTokenAt: asked + 2, text: Array(20).fill('cuvânt').join(' ') }), { lang: 'ro' });
     expect(status()).toBe('Scrie — 20 de cuvinte până acum');
     expect(document.querySelector('[data-step="started"]')?.textContent).toContain('Început — l-ai întrebat pe Jarvis');
     expect(document.querySelector('[data-working-elapsed]')?.textContent).toBe('întrebat la 10:48 · 5 s până acum');
-    expect(screen.getByRole('button', { name: 'Oprește răspunsurile' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Oprește acest răspuns' })).toBeTruthy();
   });
 });
 

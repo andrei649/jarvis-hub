@@ -161,7 +161,6 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
   const flyingIds = new Set(flying.map(turn => turn.turnId));
   const inFlight = (m: TalkMessage) => m.role === 'agent' && typeof m._turnId === 'number' && flyingIds.has(m._turnId);
   const workingIndexes = messages.flatMap((m, i) => inFlight(m) ? [i] : []);
-  const lastWorking = workingIndexes.length ? workingIndexes[workingIndexes.length - 1] : -1;
   /* Whose outcome. App's `outcome` always belongs to App's newest turn: runTurn clears it when a
      turn starts, the turn's outcome_progress frames set it while it is in flight, its end frame
      sets it last. So it is drawn on that turn's reply only, once the reply is written — never on
@@ -239,7 +238,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
         const hasText = typeof m.text === 'string' && m.text.trim() !== '';
         const tools = Array.isArray(m.tools) ? m.tools : [];
         // a reserved bubble that was stopped before a word or a tool arrived carries nothing to read
-        if (!working && !hasText && !tools.length && !m._complete && typeof m._turnId === 'number') return null;
+        if (!working && !hasText && !tools.length && !m._complete && !m._stopNotice && typeof m._turnId === 'number') return null;
         const name = agentDisplayName(String(m.who || 'jarvis'), agents);
         const receipt = messageActionsAllowed ? noteReceipts.find(entry => entry.message === m && entry.scope === messageScope && entry.credential === noteCredential())?.receipt : undefined;
         const mesh = canExport(m, i) ? blenderSourceFromReply(m.text) : null;
@@ -253,7 +252,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
             <div className="n-turn__body">
               {working ? (
                 <WorkingReply message={m} turn={flying.find(turn => turn.turnId === m._turnId) || null} agentName={name}
-                  inFlight={flying.length} showStop={i === lastWorking} onStop={onStop} outcome={outcome}
+                  onStop={onStop} outcome={outcome}
                   latest={outcomeTurn !== null && m._turnId === outcomeTurn} awaitingAnswer={askingTurn !== null && m._turnId === askingTurn} lang={lang}>
                   {hasText && <div className="n-turn__said" data-turn-body=""><Bubble text={m.text as string} lang={lang} /></div>}
                 </WorkingReply>
@@ -261,6 +260,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
                 <div className="n-turn__said" data-turn-body=""><Bubble text={m.text as string} tableExport={canExport(m, i)} codeExport={canExport(m, i)} lang={lang} /></div>
               )}
               <TurnApprovals ids={m.approvals as number[] | undefined} slip floating={variant === 'floating'} lang={lang} />
+              {typeof m._stopNotice === 'string' && <p className="n-turn__warn" role="status">{m._stopNotice}</p>}
               {receipt && <div role="status" className="n-turn__receipt">{lang === 'ro' ? 'Salvat în Obsidian: ' : 'Saved to Obsidian: '}{receipt.relPath}
                 {receipt.source && <> · <a href={obsidianOpenUri(receipt.source) || undefined}>
                   {lang === 'ro' ? 'Deschide în Obsidian' : 'Open in Obsidian'}</a></>}</div>}
@@ -406,6 +406,7 @@ function Seg({ cur, opts, on }) {
    outcome lines are its reply's "Turn details" (Conversation). */
 function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, t, lang='en', demo=false, agent='jarvis', agents=[], recipientStatus='ready', sessionId='', selectedTurn=false, projectForChat, onProjectReviewed, workshopCard, onDismissWorkshopCard, boardResultForChat, onBoardResultReviewed, inspectBlend, turnActive=false, canContinue, onSteer, onSelectAgent, approvalMode, variant='home', openHistory, recipientSwitch, onRecipientSwitch, recipientRefusal = null, recipientHold = null, recipientSwitchDropped, onRecipientSwitchDropped }: { onSubmit?: any; mic?: any; setMic?: any; voice?: any; cfg?: any; onCfg?: any; micMuted?: any; motion?: any; t?: any; lang?: string; demo?: boolean; agent?: string; agents?: ChatAgent[]; recipientStatus?: 'ready' | 'checking' | 'choose'; sessionId?: string; selectedTurn?: boolean; outcome?: TurnOutcome | null; power?: PowerState; projectForChat?: WorkshopRef | null; onProjectReviewed?: () => void; workshopCard?: WorkshopCardRef | null; onDismissWorkshopCard?: () => void; boardResultForChat?: BoardResultRef | null; onBoardResultReviewed?: () => void; inspectBlend?: React.RefObject<((file: File) => boolean) | null>; turnActive?: boolean; canContinue?: () => boolean; onSteer?: (text: string) => Promise<boolean>; onSelectAgent?: (id: string) => void; approvalMode?: ApprovalModeInput | null; variant?: TalkVariant; openHistory?: React.MutableRefObject<((opener: HTMLElement) => boolean) | null>; recipientSwitch?: RecipientSwitch | null; onRecipientSwitch?: (id: string | null) => void; recipientRefusal?: RecipientRefusal | null; recipientHold?: RecipientHold | null; recipientSwitchDropped?: RecipientSwitchDropped | null; onRecipientSwitchDropped?: () => void }) {
   const [val,setVal]=useState('');
+  const draftEdit=useRef(0);
   const [blenderMode, setBlenderMode] = useState(false);
   const blenderRequest = blenderMode && val.trim() ? blenderMeshRequest(val) : '';
   // the hub counts characters as code points (ChatRequest.message), as composer-skills does
@@ -576,13 +577,15 @@ function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, 
   const sendCloudHistory = async () => {
     const review = visibleCloudReview;
     if (!review || cloudSending || turnActive || review.message !== val.trim() || tooLong || recipientStatus !== 'ready' || switchPending) return;
+    const sentValue=val, sentEdit=draftEdit.current;
     setCloudReview(null); setCloudSending(true);
     try {
       const accepted = await onSubmit(review.message, undefined, undefined, directReply,
         { cloudHistory: review.preview, reviewedMessage: review.message, awaitAdmission: true });
-      if (accepted !== false && cloudScopeNow.current === review.scope) {
+      if (accepted !== false && cloudScopeNow.current === review.scope &&
+          latestDraft.current.val === sentValue && draftEdit.current === sentEdit) {
         vault.clear(); setDirectReplyScope(''); setVal(''); setSentCount(n => n + 1);
-      } else if (cloudScopeNow.current === review.scope) {
+      } else if (accepted === false && cloudScopeNow.current === review.scope) {
         setCloudReviewError(lang === 'ro' ? 'Trimiterea a fost refuzată. Ciorna este păstrată.' : 'Send was refused. Your draft is kept.');
       }
     } catch {
@@ -659,13 +662,15 @@ function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, 
     }
     if (officeActive) {
       if (!officeReady || draft.enabled || vault.open || command || !office.readyToSend()) return;
+      const sentEdit=draftEdit.current;
       const passages = office.attachments;
       const message = val.trim() || (passages.length > 1
         ? (lang === 'ro' ? 'Compară pasajele și indică documentul pentru fiecare constatare.' : 'Compare the passages and identify the document for each finding.')
         : (lang === 'ro' ? 'Analizează acest pasaj.' : 'Review this passage.'));
       const finish = (accepted?: boolean) => {
         setOfficeSending(false);
-        if (accepted === false || latestDraft.current.scope !== historyScope) return;
+        if (accepted === false || latestDraft.current.scope !== historyScope ||
+            latestDraft.current.val !== val || draftEdit.current !== sentEdit) return;
         office.clear(); setDirectReplyScope(''); setVal(current => current === val ? '' : current);
         setSentCount(n => n + 1);
       };
@@ -918,7 +923,7 @@ function InputBar({ onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, 
           <ContextRefHints items={refs} onPick={ref=>setVal(acceptRef(val,ref))}/>
           <label className="n-composer__label" htmlFor={inputId} data-visually-hidden="">{recipientName ? fmt(s.composerLabel, { agent: recipientName }) : s.toChoose}</label>
           <textarea id={inputId} ref={composerInput} data-composer="1" data-anchor="composer" className="n-composer__input" rows={1}
-            value={val} onChange={e=>setVal(e.target.value)} placeholder={placeholder} onKeyDown={keyDown}
+            value={val} onChange={e=>{draftEdit.current++;setVal(e.target.value);}} placeholder={placeholder} onKeyDown={keyDown}
             aria-describedby={typedLength > COUNT_FROM ? countId : undefined}/>
           {typedLength > COUNT_FROM && <span className="n-composer__count" id={countId} data-over={typedLength > limit ? '' : undefined}>
             {fmt(s.count, { n: typedLength.toLocaleString(locale), max: limit.toLocaleString(locale) })}</span>}

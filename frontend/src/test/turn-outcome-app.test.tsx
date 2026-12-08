@@ -452,6 +452,7 @@ it('clears on Stop and ignores an end delivered after the cancelled turn', async
   // the working reply's one control (PHASE_B_PLAN.md §5.3)
   fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
   expect(readout()).toBeNull();
+  await waitFor(() => expect(streamRequest()[1]?.signal?.aborted).toBe(true));
   await complete({ latency_ms: 999 });
   expect(readout()).toBeNull();
 });

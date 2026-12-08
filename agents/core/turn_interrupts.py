@@ -1,11 +1,11 @@
-"""H224 — stop a running ``POST /chat`` turn on its caller's request (Ctrl+C in `nerva chat -i`).
+"""Stop queued or running turns in ``/chat`` and ``/chat/stream`` for their caller.
 
-A turn the web door runs is registered here, while the model works on it, under the
+A turn registers before waiting for its session lease, under the
 **credential that started it** (:func:`agents.core.routers.chat_pending.http_actor`, a
 hash of the token, browser session or localhost peer — never a name the request
 carries). ``POST /chat/interrupt`` cancels only the turns registered under the
-caller's own credential, and only the one the caller names — by its session, or by the
-turn id its client chose and sent in the ``X-Nerva-Turn-Id`` header of ``POST /chat``
+caller's own credential that match the supplied session or the exact
+turn id its client chose and sent in the ``X-Nerva-Turn-Id`` header
 (the first turn of a chat has no session id the client knows yet). A request that
 names neither stops nothing. Another credential's turn is not found, not refused, so
 a caller cannot even learn that it exists.
@@ -55,6 +55,33 @@ class LiveTurn:
 _live: dict[str, set[LiveTurn]] = {}
 
 
+class TurnIdInUse(ValueError):
+    """The actor already has a live request with this client-chosen id."""
+
+
+def register(actor: str | None, session_id: str | None, turn_id: str | None = None) -> LiveTurn | None:
+    task = asyncio.current_task()
+    if not actor or task is None:
+        return None
+    clean_id = turn_id_from(turn_id)
+    turns = _live.setdefault(actor, set())
+    if clean_id is not None and any(turn.turn_id == clean_id for turn in turns):
+        raise TurnIdInUse("turn_id_in_use")
+    turn = LiveTurn(actor, str(session_id or ""), task, clean_id)
+    turns.add(turn)
+    return turn
+
+
+def unregister(turn: LiveTurn | None) -> None:
+    if turn is None:
+        return
+    turns = _live.get(turn.actor)
+    if turns is not None:
+        turns.discard(turn)
+        if not turns:
+            del _live[turn.actor]
+
+
 @contextmanager
 def track(actor: str | None, session_id: str | None,
           turn_id: str | None = None) -> Iterator[LiveTurn | None]:
@@ -62,20 +89,11 @@ def track(actor: str | None, session_id: str | None,
 
     ``actor`` None (no credential could be derived) registers nothing: such a turn
     cannot be interrupted over HTTP, only by disconnecting."""
-    task = asyncio.current_task()
-    if not actor or task is None:
-        yield None
-        return
-    turn = LiveTurn(actor, str(session_id or ""), task, turn_id_from(turn_id))
-    _live.setdefault(actor, set()).add(turn)
+    turn = register(actor, session_id, turn_id)
     try:
         yield turn
     finally:
-        turns = _live.get(actor)
-        if turns is not None:
-            turns.discard(turn)
-            if not turns:
-                del _live[actor]
+        unregister(turn)
 
 
 def interrupt(actor: str | None, session_id: str | None = None, turn_id: str | None = None) -> int:
@@ -111,6 +129,7 @@ def absorb(turn: LiveTurn | None) -> bool:
     if turn is None or not turn.interrupted:
         return False
     task = asyncio.current_task()
-    if task is not None and task is turn.task and task.cancelling():
-        task.uncancel()
+    if task is None or task is not turn.task or task.cancelling() != 1:
+        return False
+    task.uncancel()
     return True
