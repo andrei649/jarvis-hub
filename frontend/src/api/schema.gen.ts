@@ -36149,7 +36149,9 @@ export interface operations {
     };
     selection_status_api_admin_llm_provider_selection_get: {
         parameters: {
-            query?: never;
+            query?: {
+                choices?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -36163,6 +36165,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

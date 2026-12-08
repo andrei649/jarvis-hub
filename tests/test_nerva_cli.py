@@ -90,7 +90,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     assert set(tree) == {
         "doctor", "extensions", "status", "config", "approvals", "kernel", "tools", "inspect", "logs", "estop", "jobs", "sessions", "chat", "acp", "send", "completion",
         "prompt-size", "desktop", "security", "todo", "skills", "company", "auth", "checkpoints", "kanban", "project", "secrets", "support",
-        "uninstall", "backup", "pairing", "hooks", "webhook", "provider", "goal", "memory", "agents",
+        "uninstall", "backup", "pairing", "hooks", "webhook", "provider", "model", "goal", "memory", "agents",
         "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "sync", "pets", "skin", "import", "update", "service",
     }
     # H040: cross-device E2E config & skills sync.

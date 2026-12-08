@@ -30,6 +30,7 @@ from . import service_install, skill_sources
 from .client import HubClient, HubError, HubUnavailable, hub_url, is_loopback_url
 from .custom_endpoints import run as cmd_custom_provider
 from .mcp_catalog import run as cmd_mcp
+from .model_picker import run as cmd_model
 from .rooms import run as cmd_rooms
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -202,6 +203,10 @@ def build_parser() -> argparse.ArgumentParser:
     configure_secrets(verbs)
     from .custom_endpoints import register_parser as configure_custom_endpoints
     configure_custom_endpoints(verbs)
+    model = verbs.add_parser("model", help="list local, custom and installed signed choices on the running hub")
+    mode = model.add_mutually_exclusive_group()
+    mode.add_argument("--pick", action="store_true", help="review and select one model interactively")
+    mode.add_argument("--json", action="store_true", help="list choices as JSON without changing anything")
     from .mcp_catalog import register_parser as configure_mcp_catalog
     configure_mcp_catalog(verbs)
     from .rooms import register_parser as configure_rooms
@@ -8296,6 +8301,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     # argparse names the verb as typed, so each alias dispatches too.
     **dict.fromkeys(("journey", *_JOURNEY_ALIASES), cmd_journey),
     "provider": cmd_custom_provider,
+    "model": cmd_model,
     "moa": cmd_moa,
     "sync": cmd_sync,
     "pets": cmd_pets,

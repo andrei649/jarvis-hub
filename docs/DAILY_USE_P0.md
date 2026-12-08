@@ -10,6 +10,17 @@ Try one local text conversation with disposable files. Check the version in the 
 
 For a migration rehearsal, [inventory a copy and select two short text chats](hermes-preview.md). Use a separate offline destination. Review omissions, apply, list receipts and repeat. Both destination IDs should stay the same. Undo both before resuming or editing either chat. Verify that neither receipt remains and the source hash is unchanged. Record unsupported data separately. Keep real schedules disabled in the destination.
 
+### Choose a model on the running hub
+
+Run `nerva model` as the hub owner, or `nerva -p NAME model` for a named profile. Check the hub address, profile and scope. The name alone cannot identify the data directory. Add `--json` for a script. Listing can query the configured local model servers. It sends no chat. Missing catalogs are reported separately.
+
+Run `nerva model --pick` to review one numbered choice. Press Enter to cancel. A star marks a selection within its route. Several routes can have a selection.
+
+- Type `select` to switch the local LM Studio or Ollama model.
+- Type `accept` for a configured custom endpoint or an installed signed provider only after reviewing the destination, model, data policy and unknown price. This replaces the compatible choice. For a custom network endpoint it also grants activation for that destination. A signed listing describes installed models and does not check credentials.
+
+If confirmation fails, list again before retrying. A successful selection still leaves agent policy and history consent in force. Check the actual route on the next turn. Ordered retries remain open. This combined menu is CLI-only. Desktop retains its separate controls and mobile remains frozen.
+
 ### Choose the local model for a side task
 
 Run `nerva config task-models` in the same profile and launch environment as the hub. It lists eight tasks and shows which model each would request. Add `--json` for scripts. When the choice follows the active model, the JSON model is null and the fallback names the default. This offline view cannot check which models are installed or inspect a running process.
