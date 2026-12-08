@@ -78,7 +78,9 @@ export function TalkRegister(props: TalkRegisterProps) {
       recipientSwitch={talk.recipientSwitch} onRecipientSwitch={talk.onRecipientSwitch}
       recipientRefusal={talk.recipientRefusal} recipientHold={talk.recipientHold}
       recipientSwitchDropped={talk.recipientSwitchDropped} onRecipientSwitchDropped={talk.onRecipientSwitchDropped}
-      reconnectChat={talk.reconnectChat} reconnectingChat={talk.reconnectingChat} onReconnectChatChange={talk.onReconnectChatChange} />
+      reconnectChat={talk.reconnectChat} reconnectingChat={talk.reconnectingChat} onReconnectChatChange={talk.onReconnectChatChange}
+      holdFollowups={talk.holdFollowups} heldFollowups={talk.heldFollowups} heldBusy={talk.heldBusy} holdAfterStop={talk.holdAfterStop} heldProblem={talk.heldProblem}
+      onHoldFollowupsChange={talk.onHoldFollowupsChange} onReleaseHeld={talk.onReleaseHeld} onDiscardHeld={talk.onDiscardHeld} />
   );
 
   if (variant === 'floating') {

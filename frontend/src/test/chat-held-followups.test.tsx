@@ -1,0 +1,131 @@
+import React from 'react';
+import { webcrypto } from 'node:crypto';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import App from '../app';
+
+const streams: Array<{ body: { message: string }; event: (frame: any) => void }> = [];
+vi.mock('../voice', () => ({ useVoice: () => ({ active: false, toggle: () => {} }) }));
+vi.mock('../mesh', () => ({ NeuralMesh: () => null, isExecutingAgent: () => false }));
+vi.mock('../api/loaders', () => ({ loadJarvisData: async () => ({}), createLatestRefreshRunner: () => ({ refresh: () => {}, stop: () => {} }) }));
+vi.mock('../api/live', () => ({ PREVIEW_MODE_LIVE_KEYS: {}, useLiveModes: () => ({ live: {} }) }));
+vi.mock('../analytics', () => ({ initAnalytics: () => {}, trackPageview: () => {} }));
+vi.mock('../gap', () => ({ FirstRunGate: () => null }));
+vi.mock('../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/client')>();
+  return { ...actual, apiGet: () => Promise.resolve({}), postStream: (_path: string, body: { message: string }, event: (frame: any) => void) => new Promise<void>(() => {
+    streams.push({ body, event });
+  }) };
+});
+
+beforeEach(() => {
+  vi.stubGlobal('crypto', webcrypto);
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true, interrupted: 1 })));
+  localStorage.clear();
+  sessionStorage.clear();
+  history.replaceState(null, '', '/v2/chat');
+  streams.length = 0;
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+async function send(text: string) {
+  const input = await waitFor(() => {
+    const element = document.querySelector<HTMLTextAreaElement>('[data-composer]');
+    expect(element).toBeTruthy();
+    return element!;
+  });
+  fireEvent.change(input, { target: { value: text } });
+  fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+}
+
+it('holds two typed follow-ups through interruption and sends only the one explicitly released', async () => {
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: /Options/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Hold follow-ups' }));
+
+  await send('First request');
+  await waitFor(() => expect(streams).toHaveLength(1));
+  expect(document.querySelector('[data-composer-send]')?.textContent).toBe('Hold');
+  await send('Follow-up one');
+  await send('Follow-up two');
+  expect(streams).toHaveLength(1);
+  expect(screen.getByText('2 held follow-ups')).toBeTruthy();
+  expect(document.querySelectorAll('details[open]')).toHaveLength(0);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
+  act(() => streams[0].event({ type: 'end', text: 'Stopped', agent: 'jarvis', session_id: 'sess_real' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop this reply' })).toBeNull());
+  expect(streams).toHaveLength(1);
+
+  const firstReview = screen.getByText('Review follow-up 1').closest('details')!;
+  fireEvent.click(screen.getByText('Review follow-up 1'));
+  const release = firstReview.querySelector('button')!;
+  fireEvent.click(release);
+  fireEvent.click(release);
+  await waitFor(() => expect(streams).toHaveLength(2));
+  expect(streams.map(stream => stream.body.message)).toEqual(['First request', 'Follow-up one']);
+  expect(screen.getByText('1 held follow-up')).toBeTruthy();
+  expect(screen.getByText('Follow-up two')).toBeTruthy();
+});
+
+it('keeps command drafts unsent while a held follow-up exists', async () => {
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: /Options/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Hold follow-ups' }));
+  await send('First request');
+  await send('Plain follow-up');
+  await send('/status');
+  expect(streams).toHaveLength(1);
+  expect((document.querySelector('[data-composer]') as HTMLTextAreaElement).value).toBe('/status');
+  expect(screen.getByRole('alert').textContent).toContain('Only ordinary text');
+
+  fireEvent.change(document.querySelector('[data-composer]')!, { target: { value: 'With context' } });
+  if (!screen.queryByRole('button', { name: 'Direct reply' })) fireEvent.click(screen.getByRole('button', { name: /Options/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Direct reply' }));
+  fireEvent.keyDown(document.querySelector('[data-composer]')!, { key: 'Enter', code: 'Enter' });
+  expect(streams).toHaveLength(1);
+  expect((document.querySelector('[data-composer]') as HTMLTextAreaElement).value).toBe('With context');
+});
+
+it('refuses release when the chat changes and hides held text after a principal switch', async () => {
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: /Options/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Hold follow-ups' }));
+  await send('First request');
+  await send('Private follow-up');
+  act(() => streams[0].event({ type: 'end', text: 'Done', agent: 'jarvis', session_id: 'sess_one' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop this reply' })).toBeNull());
+
+  act(() => window.dispatchEvent(new CustomEvent('nerva:session-selected', { detail: { sessionId: 'sess_two', turns: [] } })));
+  fireEvent.click(screen.getByText('Review follow-up 1'));
+  fireEvent.click(screen.getByRole('button', { name: 'Send this follow-up' }));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('changed'));
+  expect(streams).toHaveLength(1);
+
+  localStorage.setItem('hud.user_token', 'other-owner');
+  fireEvent.focus(window);
+  await waitFor(() => expect(screen.queryByText('Private follow-up')).toBeNull());
+  expect(streams).toHaveLength(1);
+});
+
+it('holds the first follow-up typed after Stop on the default Jarvis chat', async () => {
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: /Options/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Hold follow-ups' }));
+  await send('First request');
+  await waitFor(() => expect(streams).toHaveLength(1));
+  fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
+  act(() => streams[0].event({ type: 'end', text: 'Stopped', agent: 'jarvis', session_id: 'sess_real' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop this reply' })).toBeNull());
+  await send('After Stop');
+  expect(streams).toHaveLength(1);
+  expect(screen.getByText('1 held follow-up')).toBeTruthy();
+});
+
+it('keeps ordinary commands available when there is nothing to hold', async () => {
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: /Options/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Hold follow-ups' }));
+  await send('/status');
+  await waitFor(() => expect(streams.map(turn => turn.body.message)).toEqual(['/status']));
+});

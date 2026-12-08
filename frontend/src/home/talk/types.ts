@@ -71,6 +71,9 @@ export interface Thinking { readonly label: string; readonly route: readonly str
 /** App's submit(): true when the message was accepted for sending. */
 export type SubmitFn = (text: string, vision?: unknown, excerpts?: readonly unknown[], directReply?: boolean, options?: unknown) => boolean | Promise<boolean>;
 
+/** Ordinary text waiting in this tab for an explicit send. */
+export interface HeldFollowup { readonly id: number; readonly text: string; readonly agent: string; readonly session: string | null; readonly samePrincipal: () => boolean; readonly originTurn: number }
+
 /** Today's Conversation props (cockpit.tsx), unchanged. */
 export interface ConversationProps {
   readonly messages: readonly TalkMessage[];
@@ -90,6 +93,14 @@ export interface ConversationProps {
 
 /** Today's InputBar props (cockpit.tsx), unchanged. */
 export interface InputBarProps {
+  readonly holdFollowups?: boolean;
+  readonly heldFollowups?: readonly HeldFollowup[];
+  readonly heldBusy?: boolean;
+  readonly holdAfterStop?: boolean;
+  readonly heldProblem?: 'unsupported' | 'stale' | 'busy' | null;
+  readonly onHoldFollowupsChange?: (enabled: boolean) => void;
+  readonly onReleaseHeld?: (id: number) => Promise<boolean>;
+  readonly onDiscardHeld?: (id: number) => void;
   readonly reconnectChat?: boolean;
   readonly reconnectingChat?: boolean;
   readonly onReconnectChatChange?: (enabled: boolean) => void;

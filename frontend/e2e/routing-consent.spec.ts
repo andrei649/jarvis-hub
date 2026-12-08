@@ -5,7 +5,7 @@ import { expect, test, type Page, type Response } from '@playwright/test';
 type ModelCall = { provider: string; model: string };
 type End = { type: 'end'; agent: string; text: string; session_id: string | null; model_calls?: ModelCall[] };
 type CloudObservation = { current_turn_seen: boolean; prior_user_seen: boolean; prior_reply_seen: boolean; unrelated_session_seen: boolean };
-type Routing = { local: { count: number; model: string | null; recovered: number }; cloud: { count: number; model: string | null; paths: string[]; requests: CloudObservation[] } };
+type Routing = { local: { count: number; model: string | null; recovered: number; waiting: boolean }; cloud: { count: number; model: string | null; paths: string[]; requests: CloudObservation[] } };
 
 const adminHeaders = { 'X-User-Token': 'route-proof-user', 'X-Admin-Token': 'route-proof-admin' };
 const to = (page: Page) => page.getByRole('combobox', { name: 'To', exact: true });
@@ -266,4 +266,93 @@ test('a short stream resumes the same reply without a second prompt', async ({pa
   await page.reload();
   await options.click();
   await expect(option).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('Stop during a broken stream keeps both follow-ups until one is released', async ({page}) => {
+  const before = await routing(page);
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  const session = (await ask(page, '/new')).end.session_id;
+  await to(page).selectOption('frigga');
+  for (const name of ['Reconnect text replies', 'Hold follow-ups']) {
+    await page.getByRole('button', {name: 'Options', exact: true}).click();
+    await page.getByRole('button', {name, exact: true}).click();
+    await page.keyboard.press('Escape');
+  }
+  // Cut the first response as Stop is pressed. Wait until the client tries
+  // to reattach, then let the real hub acknowledge Stop before reattaching.
+  await page.evaluate(() => {
+    const original = window.fetch.bind(window);
+    let cut: TransformStreamDefaultController<Uint8Array> | undefined;
+    let trying!: () => void, stopped!: () => void;
+    const reconnect = new Promise<void>(resolve => { trying = resolve; });
+    const ack = new Promise<void>(resolve => { stopped = resolve; });
+    window.fetch = async (...args) => {
+      const path = new URL(args[0] instanceof Request ? args[0].url : String(args[0]), location.href).pathname;
+      if (path === '/chat/interrupt' && cut) {
+        cut.terminate();
+        await reconnect;
+        try { return await original(...args); } finally { stopped(); }
+      }
+      if (path === '/chat/stream/resume') { trying(); await ack; }
+      const response = await original(...args);
+      if (path === '/chat/stream/resume') {
+        // Keep the receipt even if the app cancels its reader after the terminal frame.
+        (window as Window & { stopFrames?: Promise<string> }).stopFrames = response.clone().text();
+      }
+      if (path !== '/chat/stream' || cut) return response;
+      const stream = new TransformStream<Uint8Array, Uint8Array>({start(controller) { cut = controller; }});
+      return new Response(response.body!.pipeThrough(stream), {headers: response.headers, status: response.status});
+    };
+  });
+  const attempts: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/chat/stream') attempts.push(request.postDataJSON().message);
+  });
+  const first = 'Pause for the interruption trial';
+  const chosen = 'Recover this synthetic question exactly once';
+  const other = 'Keep this synthetic follow-up unsent';
+  const draft = 'Independent unfinished draft';
+  await field(page).fill(first);
+  await send(page).click();
+  await expect.poll(async () => (await routing(page)).local.waiting).toBe(true);
+  for (const prompt of [other, chosen]) {
+    await field(page).fill(prompt);
+    await send(page).click();
+  }
+  await field(page).fill(draft);
+  const held = page.locator('[data-staged="held-followups"]');
+  const reviews = held.locator('summary');
+  await expect(reviews).toHaveCount(2);
+  await reviews.last().click();
+  await expect(held.getByText(chosen, {exact: true})).toBeVisible();
+  const release = held.getByRole('button', {name: 'Send this follow-up'});
+  await expect(release).toBeDisabled();
+  const interrupted = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/interrupt');
+  const resumed = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/stream/resume');
+  await page.getByRole('button', {name: 'Stop this reply'}).click();
+  const stopReceipt = await (await interrupted).json();
+  expect(stopReceipt.interrupted).toBe(1);
+  const replay = await resumed;
+  expect(replay.status()).toBe(200);
+  await expect(release).toBeEnabled();
+  const frames = await page.evaluate(() => (window as Window & { stopFrames?: Promise<string> }).stopFrames);
+  expect(frames).toContain('turn_interrupted');
+  expect(attempts).toEqual([first]);
+  await release.click();
+  await expect(reviews).toHaveCount(1);
+  await expect(release).toHaveCount(0);
+  await reviews.click();
+  await expect(held.getByText(other, {exact: true})).toBeVisible();
+  await expect(field(page)).toHaveValue(draft);
+  expect(attempts).toEqual([first, chosen]);
+  await expect.poll(async () => (await routing(page)).local.recovered).toBe(before.local.recovered + 1);
+  expect((await routing(page)).cloud.count).toBe(before.cloud.count);
+  await expect.poll(async () => {
+    const history = await page.request.get('/memory', {headers: adminHeaders});
+    const snapshot = await history.json();
+    expect(snapshot.session).toBe(session);
+    expect(JSON.stringify(snapshot.turns)).not.toContain(other);
+    return snapshot.turns.filter((turn: {content:string}) => turn.content === chosen).length;
+  }).toBe(1);
 });

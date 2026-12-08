@@ -9,6 +9,7 @@ responder.  No external cloud socket or personal owner credential is used.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import re
@@ -137,6 +138,42 @@ class GeminiLoopback:
         }
 
 
+def _loopback_only(event, args):
+    # Background plugins can resolve public names even with both model URLs local.
+    if event == "socket.getaddrinfo":
+        host = args[0]
+    elif event == "socket.connect" and isinstance(args[1], tuple):
+        host = args[1][0]
+    else:
+        return
+    if host not in (None, "localhost", "127.0.0.1", "::1", b"localhost", b"127.0.0.1", b"::1"):
+        raise PermissionError("routing fixture allows loopback only")
+
+
+class InterruptibleModel(FakeOpenAIServer):
+    """Keep the first marked request busy until the next streamed question."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def record(self, path, payload):
+        super().record(path, payload)
+        if not payload.get("stream"):
+            return
+        prompt = split_messages(payload.get("messages"))[1]
+        if "Pause for the interruption trial" in prompt and not self.started.is_set():
+            self.started.set()
+            self.release.wait(90)
+        elif self.started.is_set():
+            self.release.set()
+
+    def stop(self):
+        self.release.set()
+        super().stop()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("hub_port", type=int)
@@ -145,6 +182,8 @@ def main() -> None:
     args = parser.parse_args()
     if len({args.hub_port, args.local_port, args.cloud_port}) != 3:
         parser.error("hub, local, and cloud ports must be distinct")
+
+    sys.addaudithook(_loopback_only)
 
     import httpx
     import uvicorn
@@ -173,7 +212,7 @@ def main() -> None:
         os.environ.clear()
         os.environ.update(environ)
 
-        local = FakeOpenAIServer(port=args.local_port, model=LOCAL_MODEL).start()
+        local = InterruptibleModel(port=args.local_port, model=LOCAL_MODEL).start()
         cloud = GeminiLoopback(args.cloud_port)
         cloud.start()
         try:
@@ -217,7 +256,8 @@ def main() -> None:
                 )
                 return {
                     "local": {"count": len(completions), "model": LOCAL_MODEL if completions else "",
-                              "recovered": recovered},
+                              "recovered": recovered,
+                              "waiting": local.started.is_set() and not local.release.is_set()},
                     "cloud": cloud.snapshot(request.query_params.get("expected_reply", "")),
                 }
 
@@ -225,7 +265,10 @@ def main() -> None:
                 "/__test/routing", routing_snapshot, methods=["GET"],
                 dependencies=[Depends(web._admin_guard)], include_in_schema=False,
             )
-            uvicorn.run(web.app, host="127.0.0.1", port=args.hub_port, log_level="warning")
+            # Windows Proactor can use ConnectEx without socket.connect. Choose
+            # the selector explicitly so the audit hook also sees numeric hosts.
+            config = uvicorn.Config(web.app, host="127.0.0.1", port=args.hub_port, log_level="warning")
+            asyncio.run(uvicorn.Server(config).serve(), loop_factory=asyncio.SelectorEventLoop)
         finally:
             cloud.stop()
             local.stop()

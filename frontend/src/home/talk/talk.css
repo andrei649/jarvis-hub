@@ -643,6 +643,10 @@
 .n-composer-wrap--chat .n-composer__staged,
 .n-composer-wrap--floating .n-composer__staged { margin: 0 0 var(--n-s-2); }
 .n-composer__staged p { margin: 0 0 var(--n-s-1); }
+.n-composer__staged[data-staged="held-followups"] { max-height: 32vh; overflow: auto; }
+.n-composer__held-item { padding: var(--n-s-1) 0; border-top: var(--n-hair) solid var(--n-rule-2); }
+.n-composer__held-actions { display: flex; flex-wrap: wrap; gap: var(--n-s-2); }
+.n-composer__held-item small { display: block; overflow-wrap: anywhere; }
 .n-composer__staged[data-staged="missing-chat"] { max-height: 32vh; overflow: auto; }
 .n-composer__staged pre {
   max-height: 170px;

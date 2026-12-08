@@ -1,7 +1,8 @@
 # HUD v2 — Remaining work (next PR)
 
 Desktop Chat can [reconnect a typed reply](../chat-reconnect.md) in the same
-page. Open **Options** to enable it. A short interruption can now recover
+page. In **Options**, enable reconnect or **Hold follow-ups** independently.
+The latter keeps later typed messages in the tab for individual release. A short interruption can now recover
 ordered events without submitting the prompt again. Reload, restart and
 native mobile recovery remain open. Mobile stays frozen.
 

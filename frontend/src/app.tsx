@@ -60,7 +60,7 @@ import { hubReading, hubSnapshotFrom, hubWithLocality, initialHubSnapshot, type 
 import { langOf, type Lang } from './frame/strings';
 import { Home } from './home/Home';
 import { ChatPage } from './home/ChatPage';
-import type { RecipientHold, RecipientRefusal, RecipientSwitch, RecipientSwitchDropped, TalkInput } from './home/talk/types';
+import type { HeldFollowup, RecipientHold, RecipientRefusal, RecipientSwitch, RecipientSwitchDropped, TalkInput } from './home/talk/types';
 import { recipientChoosable, rosterServed, switchStanding } from './home/talk/RecipientPicker';
 import { DOCKET_FEED_PATH } from './docket/types';
 import { AllPages } from './nav/AllPages';
@@ -234,6 +234,19 @@ function App({ floating = false }: {
   const [messages, setMessages] = useState<any[]>(demo ? V2.SEED_MESSAGES : []);
   const [reconnectChat, setReconnectChat] = useState(false);
   const [reconnectingTurns, setReconnectingTurns] = useState<ReadonlySet<number>>(() => new Set());
+  const [holdFollowups, setHoldFollowups] = useState(false);
+  const holdEnabledNow = useRef(false);
+  holdEnabledNow.current = holdFollowups;
+  const [heldFollowups, setHeldFollowups] = useState<HeldFollowup[]>([]);
+  const heldNow = useRef<HeldFollowup[]>([]);
+  const heldSerial = useRef(0);
+  const releasingHeld = useRef(false);
+  const holdAfterStop = useRef(false);
+  const [heldProblem, setHeldProblem] = useState<'unsupported' | 'stale' | 'busy' | null>(null);
+  const updateHeld = useCallback((change: (items: HeldFollowup[]) => HeldFollowup[]) => {
+    heldNow.current = change(heldNow.current);
+    setHeldFollowups(heldNow.current);
+  }, []);
   const [currentOutcome, setCurrentOutcome] = useState<TurnOutcome | null>(null);
   const sessionId = useRef<string | null>(savedChatSession());
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessionId.current);
@@ -346,6 +359,9 @@ function App({ floating = false }: {
       const next = recipientPrincipal();
       if (next === credential) return;
       credential = next;
+      updateHeld(() => []);
+      setHeldProblem(null);
+      holdAfterStop.current = false;
       recoveryAttempt.current++;
       setWatchIdentity(value => value + 1);
       setMissingChat(null);
@@ -361,7 +377,7 @@ function App({ floating = false }: {
     window.addEventListener('storage', check);
     window.addEventListener('focus', check);
     return () => { off(); window.removeEventListener('storage', check); window.removeEventListener('focus', check); };
-  }, [clearRecipient]);
+  }, [clearRecipient, updateHeld]);
   useEffect(() => {
     if (demo || initialRecipient.current || activeId === 'jarvis' || !activeId ||
       !agents.some(agent => agent.rosterSource === 'api') ||
@@ -725,6 +741,7 @@ function App({ floating = false }: {
     const updateBubble=(change:(message:any)=>any)=>setMessages((messages)=>messages.map(message=>message._turnId===id?change(message):message));
     let receivedFrame=false;
     const incomplete=()=>{
+      if (holdEnabledNow.current) holdAfterStop.current = true;
       settle('');
       markIncomplete(lang==='ro'
         ? 'Conexiunea s-a închis înainte de confirmarea rezultatului. Răspunsul poate fi incomplet. Verifică istoricul și activitatea înainte să retrimiți.'
@@ -804,7 +821,10 @@ function App({ floating = false }: {
         const calls = modelCalls(evt.model_calls);
         const receipt = calls.length ? { prov: { models: calls }, replyUsage: replyUsage(evt.reply_usage) } : {};
         const changed = typeof evt.session_id === 'string' && evt.session_id !== sessionId.current;
-        if (typeof evt.session_id === 'string') selectSession(evt.session_id);
+        if (typeof evt.session_id === 'string') {
+          if (!requestedSession) updateHeld(items => items.map(item => item.session === null && item.originTurn === id ? { ...item, session: evt.session_id } : item));
+          selectSession(evt.session_id);
+        }
         if(id===latestTextTurn.current) setCurrentOutcome(changed && ['/new', '/reset', '/undo'].includes(text.trim())
           ? null : turnOutcome(evt.outcome));
         if (changed && ['/new', '/reset', '/undo'].includes(text.trim())) {
@@ -851,6 +871,7 @@ function App({ floating = false }: {
       if(textTurns.current.get(id)?.stopping)return;
       reportReference(false);
       if(closed||epoch!==turnEpoch.current){settle(streamed);return;}
+      if (holdEnabledNow.current && err?.name === 'TypeError') holdAfterStop.current = true;
       if(!closed && epoch===turnEpoch.current && id===latestTextTurn.current)setCurrentOutcome(null);
       if (requestedSession && err?.status===404 && err?.body?.error==='session_not_found' &&
           sessionId.current===requestedSession && sessionGeneration.current===requestedGeneration && samePrincipal()) {
@@ -906,7 +927,7 @@ function App({ floating = false }: {
         : '⚠ No reply — the model backend is unreachable or no model is loaded. Load a model (Settings › Model setup), or turn the demo sample on from search (Ctrl K) to preview the interface.' }]);
       settle('');
     });
-  }).finally(() => { if (!demo) notifyDesktopConversation(); }), [t, activeId, agents, recipientReady, runMock, demo, thinking, selectSession, lang, clearRecipient, reconnectChat]);
+  }).finally(() => { if (!demo) notifyDesktopConversation(); }), [t, activeId, agents, recipientReady, runMock, demo, thinking, selectSession, lang, clearRecipient, reconnectChat, updateHeld]);
 
   const runVision=useCallback(async(text:string,draft:VisionDraft)=>{
     if(turnBusy.current||thinking||textTurns.current.size>0)return;
@@ -938,6 +959,7 @@ function App({ floating = false }: {
   const stopTextTurn=useCallback((id:number)=>{
     const turn=textTurns.current.get(id);
     if(!turn || turn.stopping)return;
+    if (holdFollowups) holdAfterStop.current = true;
     turn.stopping=true;
     if(questionTurn.current===id){questionTurn.current=null;setQuestion(null);}
     setMessages(messages=>messages.map(message=>message._turnId===id?{...message,_stopPending:true}:message));
@@ -966,7 +988,7 @@ function App({ floating = false }: {
         if(turn.stopTimeout)clearTimeout(turn.stopTimeout);
         turn.stopTimeout=window.setTimeout(()=>finish(false),250);
       });
-  },[]);
+  },[holdFollowups]);
   // Whom the owner may choose: the hub's roster offers them (selectableChatAgents); without that
   // roster, Jarvis alone — App's own default, which needs none (runTurn and submit take it so). The
   // To reads the same rule (home/talk/RecipientPicker.tsx recipientChoosable) to hold its switch.
@@ -1017,7 +1039,21 @@ function App({ floating = false }: {
     const name = id === null ? undefined : knownNames.current.get(id);
     setRecipientSwitch(id === null ? null : { id, from: activeId, demo, at: Date.now(), ...(name ? { name } : {}) });
   }, [activeId, demo]);
-  const submit=useCallback((text:string,vision?:VisionDraft,excerpts?:ChatAttachment[],directReply=false,options?:HistorySend | { awaitAdmission: true; workshopCard?: WorkshopCardRef; allowWorkshopCloud?: boolean } | BoardSend | CloudHistorySend)=>{
+  const submit=useCallback((text:string,vision?:VisionDraft,excerpts?:ChatAttachment[],directReply=false,options?:HistorySend | { awaitAdmission: true; workshopCard?: WorkshopCardRef; allowWorkshopCloud?: boolean } | BoardSend | CloudHistorySend, releasing=false)=>{
+    if (holdFollowups && !releasing && (turnBusy.current || textTurns.current.size > 0 || thinking ||
+        reconnectingTurns.size || holdAfterStop.current || heldNow.current.length)) {
+      const ordinary = !vision && !excerpts?.length && !options && !directReply && !text.trim().startsWith('/') && !/@file:/.test(text);
+      if (!ordinary) { setHeldProblem('unsupported'); return false; }
+      if (text.trim()) {
+        if (!activeId || recipientPrincipalAtChoice.current !== recipientPrincipal()) { setHeldProblem('stale'); return false; }
+        const principal = recipientPrincipal();
+        updateHeld(items => [...items, { id: ++heldSerial.current, text, agent: activeId, session: sessionId.current,
+          samePrincipal: () => recipientPrincipal() === principal, originTurn: latestTextTurn.current }]);
+        holdAfterStop.current = false;
+        setHeldProblem(null);
+        return true;
+      }
+    }
     const history = options && 'reference' in options ? options : undefined;
     if (recipientSelected.current && recipientPrincipalAtChoice.current !== recipientPrincipal()) { clearRecipient({ reason: 'signin' }); return false; }
     if (!demo && (!recipientReady || (activeId !== 'jarvis' && !selectableChatAgents(agents, false).some(agent => agent.id === activeId)))) return false;
@@ -1064,7 +1100,31 @@ function App({ floating = false }: {
       void runTurn(text, 'typed', excerpts, directReply, history);
     }
     return true;
-  },[runTurn,runVision,thinking,activeId,agents,demo,recipientReady,clearRecipient]);
+  },[runTurn,runVision,thinking,activeId,agents,demo,recipientReady,clearRecipient,holdFollowups,reconnectingTurns,updateHeld]);
+  const releaseHeld = useCallback(async (id: number): Promise<boolean> => {
+    const item = heldNow.current.find(entry => entry.id === id);
+    if (!item || releasingHeld.current) return false;
+    releasingHeld.current = true;
+    const recipient = recipientGeneration.current, session = sessionGeneration.current;
+    try {
+      if (isNetworkedOrigin() && !getToken() && !ownerSession()) await loadOwnerSession();
+      const currentItem = heldNow.current.find(entry => entry.id === id);
+      const stale = currentItem !== item || demo || !item.session || !item.samePrincipal() ||
+        recipient !== recipientGeneration.current || session !== sessionGeneration.current ||
+        item.agent !== activeId || item.session !== sessionId.current || !recipientReady ||
+        (recipientSelected.current && recipientPrincipalAtChoice.current !== recipientPrincipal());
+      if (stale || turnBusy.current || textTurns.current.size > 0 || !!thinking || reconnectingTurns.size > 0) {
+        setHeldProblem(stale ? 'stale' : 'busy');
+        return false;
+      }
+      const accepted = submit(item.text, undefined, undefined, false, undefined, true);
+      if (accepted !== true) { setHeldProblem('busy'); return false; }
+      updateHeld(items => items.filter(entry => entry.id !== id));
+      setHeldProblem(null);
+      return true;
+    } catch { setHeldProblem('stale'); return false; }
+    finally { releasingHeld.current = false; }
+  }, [activeId, demo, recipientReady, thinking, reconnectingTurns, submit, updateHeld]);
   // Hands-free voice loop: mic → local Whisper → runTurn → speak the reply, repeat.
   const voice = useVoice({ lang: voiceCfg.lang === 'auto' ? lang : voiceCfg.lang, mode: voiceCfg.mode, ttsSource: voiceCfg.tts, micMuted: trust.mic === 'off', barge: voiceCfg.barge === 'on', wakeWord: voiceCfg.wake === 'on', onTurn: (text:string)=>runTurn(text,'voice') });
   useListeningIndicator(demo, voice.active);   // H222: the tray says when Nerva is listening
@@ -1314,10 +1374,21 @@ function App({ floating = false }: {
       canRestore: () => missingChat.samePrincipal() && sessionId.current===missingChat.session,
       dismiss: () => { recoveryAttempt.current++; setMissingChat(null); },
     } : undefined,
-    messages, thinking, onStop: (id?:number) => typeof id === 'number' ? stopTextTurn(id) : stopTurn(), onProv: setProvModal, onArtifactSaved: demo ? undefined : bumpArtifacts,
+    messages, thinking, onStop: (id?:number) => {
+      if (typeof id === 'number') stopTextTurn(id);
+      else {
+        if (holdFollowups) holdAfterStop.current = true;
+        stopTurn();
+      }
+    }, onProv: setProvModal, onArtifactSaved: demo ? undefined : bumpArtifacts,
     exportAllowed: !demo, messageActionsAllowed: !demo, messageScope: `${activeId}:${activeSessionId || ''}`, lang, t,
     onSubmit: submit, mic: voice.active, setMic: voice.toggle, voice, cfg: voiceCfg, onCfg: setVoice, micMuted: trust.mic === 'off',
     reconnectChat, reconnectingChat: reconnectingTurns.size > 0, onReconnectChatChange: setReconnectChat,
+    holdFollowups, heldFollowups: heldFollowups.filter(item => item.samePrincipal()),
+    holdAfterStop: holdAfterStop.current,
+    heldBusy: !!thinking || textTurns.current.size > 0 || turnBusy.current || reconnectingTurns.size > 0,
+    heldProblem, onHoldFollowupsChange: enabled => { holdEnabledNow.current = enabled; setHoldFollowups(enabled); if (!enabled) holdAfterStop.current = false; setHeldProblem(null); },
+    onReleaseHeld: releaseHeld, onDiscardHeld: id => { updateHeld(items => items.filter(item => item.id !== id)); setHeldProblem(null); },
     motion, demo, agent: activeId, agents, recipientStatus, sessionId: activeSessionId || '', selectedTurn: !demo,
     outcome: currentOutcome, power, projectForChat, onProjectReviewed: () => setProjectForChat(null),
     workshopCard, onDismissWorkshopCard: () => setWorkshopCard(null),
