@@ -562,9 +562,9 @@
 - GET /api/media/session :233 (media_sessions) [user_guard]
 ### agents/core/routers/memory_hud.py (4)
 - GET /memory :42 (memory) [user_guard]
-- POST /memory/clear :64 (clear_memory) [user_guard]
-- GET /memory/stats :84 (memory_stats)
-- GET /memory/{agent_id} :144 (get_agent_memory) [user_guard]
+- POST /memory/clear :70 (clear_memory) [user_guard]
+- GET /memory/stats :101 (memory_stats)
+- GET /memory/{agent_id} :161 (get_agent_memory) [user_guard]
 ### agents/core/routers/memory_kg.py (34) <- ui:gap.tsx,long-term-memory.tsx,memory-consolidate.tsx,memory-graph.ts,memory-map.ts,remember-message.tsx
 - GET /api/kg/entities :628 (kg_entities) [user_guard]
 - POST /api/kg/entities :687 (kg_upsert_entity) [user_guard]
@@ -2125,7 +2125,7 @@
 - weather.py (48L) sym:WeatherPlugin:9 tst:test_plugin_honesty+1
 - web_providers.py (725L) by:5 sym:PolicyBlock:98,ProviderFailure:104 env:SEARXNG_URL,TAVILY_API_KEY tst:test_h310_web_parity+5 — web_providers.py — the search backends behind
 - websearch.py (717L) by:3 sym:PageRead:127,SearchOutcome:158 caps:MAX_RESULT_URL_CHARS=2048 tst:test_first_run_command_center+10 — websearch.py — Web search plugin for Vision (
-### Domain: routers [agents/core/routers/*] (121 modules, 38,200 LOC)
+### Domain: routers [agents/core/routers/*] (121 modules, 38,217 LOC)
 - __init__.py (7L) by:7 tst:test_action_auth_matrix+281 — Per-domain FastAPI routers extracted from the
 - _component.py (81L) by:20 sym:ResolvedComponent:44,component_unavailable:52 tst:test_comfyui_history_outcome+17 — Shared `orch.<component>` → 503 guard for the
 - _deps.py (57L) by:107 sym:user_guard:26,admin_guard:30 tst:test_agent_opinions+80 — Lazy auth-guard dependencies for extracted ro
@@ -2180,7 +2180,7 @@
 - market_watchlist.py (60L) by:1 sym:SaveWatchBody:23,market_watchlist_saved:31 — Persistent curated market watchlist (0.39) —
 - mcp.py (1199L) by:3 sym:admin_mcp_list:71,MCPServerConfig:239 tst:test_f41_writeback_mcp_and_kanban_adapters+9 — MCP (Model Context Protocol) endpoints — extr
 - media_director.py (276L) by:2 sym:DeviceBody:139,PresentBody:147 env:NERVA_MEDIA_DRIVERS,NERVA_MEDIA_ROOTS,NERVA_MEDIA_URL_ALLOWLIST tst:test_action_auth_matrix+2 — Media Director endpoints (ORIZONT 29 wave 1)
-- memory_hud.py (165L) by:1 sym:memory:42,clear_memory:64 tst:test_h326_skill_discovery+1 — Memory HUD endpoints — extracted from web.py
+- memory_hud.py (182L) by:1 sym:memory:42,clear_memory:70 tst:test_h326_skill_discovery+1 — Memory HUD endpoints — extracted from web.py
 - memory_kg.py (1382L) by:2 sym:memory_consolidate:257,memory_consolidate_preview:290 tst:test_action_auth_matrix+14 — Memory + Knowledge-Graph endpoints — extracte
 - mesh.py (583L) by:1 sym:sync_status:29,SyncPushBody:38 tst:test_h040_device_sync+6 — Distributed-mesh endpoints — extracted from w
 - missions.py (183L) by:1 sym:missions_list:41,missions_create:50 — Mission Workspaces endpoints (roadmap 0.32) —
