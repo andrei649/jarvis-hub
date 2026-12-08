@@ -391,15 +391,15 @@
 - PUT /api/admin/llm/custom-endpoints/{key}/credential :204 (credential_put) [admin_guard]
 - POST /api/admin/llm/custom-endpoints/{key}/validate :194 (validate_custom) [admin_guard]
 ### agents/core/routers/dashboard.py (9) <- ui:away.ts,gap.tsx,remember-message.tsx,saved-facts.tsx
-- GET /api/dashboard/today :212 (dashboard_today) [user_guard]
-- GET /api/dashboard/today/entries :541 (dashboard_today_entries) [user_guard]
-- POST /api/dashboard/today/entries :569 (dashboard_today_entry_create) [admin_guard]
-- DELETE /api/dashboard/today/entries/{entry_id} :819 (dashboard_today_entry_delete) [admin_guard]
-- GET /api/dashboard/today/entries/{entry_id} :671 (dashboard_today_entry) [user_guard]
-- PATCH /api/dashboard/today/entries/{entry_id} :706 (dashboard_today_entry_edit) [admin_guard]
-- GET /dashboard :57 (dashboard) [user_guard]
-- GET /tasks :146 (get_tasks) [user_guard]
-- GET /ticker :935 (get_ticker) [user_guard]
+- GET /api/dashboard/today :230 (dashboard_today) [user_guard]
+- GET /api/dashboard/today/entries :559 (dashboard_today_entries) [user_guard]
+- POST /api/dashboard/today/entries :587 (dashboard_today_entry_create) [admin_guard]
+- DELETE /api/dashboard/today/entries/{entry_id} :837 (dashboard_today_entry_delete) [admin_guard]
+- GET /api/dashboard/today/entries/{entry_id} :689 (dashboard_today_entry) [user_guard]
+- PATCH /api/dashboard/today/entries/{entry_id} :724 (dashboard_today_entry_edit) [admin_guard]
+- GET /dashboard :66 (dashboard) [user_guard]
+- GET /tasks :164 (get_tasks) [user_guard]
+- GET /ticker :953 (get_ticker) [user_guard]
 ### agents/core/routers/data_spaces.py (6) <- ui:gap.tsx
 - GET /api/memory/profile :36 (get_memory_profile) [user_guard]
 - GET /api/memory/spaces :63 (list_data_spaces) [admin_guard]
@@ -1431,8 +1431,8 @@
 - personality_presets.py (297L) by:2 sym:Preset:74,presets_dir:82 caps:MAX_PRESET_CHARS=4000,_MAX_KEY_CHARS=128 tst:test_personality_presets — H592 — named personality presets and a per-co
 - store.py (49L) by:1 sym:KeyedStore:16 — store.py — durable cognition state base (H21.
 - turn_context.py (52L) by:2 sym:TurnContext:21 — turn_context.py — per-request transient cogni
-### Domain: core (244 modules, 99,641 LOC)
-- __init__.py (10L) by:209 tst:test_a2a_outbound+570
+### Domain: core (244 modules, 99,642 LOC)
+- __init__.py (10L) by:209 tst:test_a2a_outbound+571
 - a2a.py (673L) by:4 sym:A2ARefused:84,context_of:94 env:NERVA_A2A_ENABLED caps:DEFAULT_OUTBOUND_TIMEOUT=60,MAX_OUTBOUND_TIMEOUT=90 tst:test_a2a_hf16_2+7 — a2a.py — H16.2 Agent-to-Agent (A2A) endpoint
 - a2a_outbound.py (518L) by:1 sym:A2AOutbound:134,outbound_enabled:478 caps:MAX_TEXT_CHARS=20000 tst:test_a2a_outbound+1 — a2a_outbound.py — G14 / H562: call the owner'
 - action_origin.py (62L) by:66 sym:origin_for_channel:36,bind_action_origin:44 tst:test_a2a_outbound+67 — Per-turn provenance for kernel-mediated actio
@@ -1620,7 +1620,7 @@
 - session_transcript.py (150L) by:4 sym:read_transcript:39,resolve_history_reference:130 caps:MAX_TRANSCRIPT_BYTES=2097152 tst:test_finish_line_memory_source+1 — Owner-only projection of the exact session's
 - session_transition.py (48L) by:2 sym:SessionTransition:14,open_session_transition:32 tst:test_session_transition — Turn-scoped proof of a successfully completed
 - settings_audit.py (86L) by:2 sym:audited_values:34,change_preview:57 tst:test_h257_config_cli_guards — The audit row of a settings write, one wordin
-- settings_db.py (2381L) by:80 sym:defer_model_epoch_invalidation:31,SettingsUnreadable:694 tst:test_action_auth_matrix+199 — settings_db.py — SQLite-backed settings store
+- settings_db.py (2382L) by:81 sym:defer_model_epoch_invalidation:31,SettingsUnreadable:695 tst:test_action_auth_matrix+200 — settings_db.py — SQLite-backed settings store
 - settings_interpolation.py (390L) by:3 sym:has_refs:141,without_refs:146 tst:test_h255_settings_env_interpolation+1 — H255 — ``${NAME}`` and ``${env:NAME}`` inside
 - settings_ladder.py (393L) by:3 sym:Step:68,ensure_schema:94 tst:test_h258_settings_ladder — H258 — the settings store's schema version an
 - settings_lock.py (160L) by:3 sym:SettingsLockBusy:45,lock_path:49 tst:test_h257_config_cli_guards — The settings-write lock, across processes (re
@@ -2125,7 +2125,7 @@
 - weather.py (48L) sym:WeatherPlugin:9 tst:test_plugin_honesty+1
 - web_providers.py (725L) by:5 sym:PolicyBlock:98,ProviderFailure:104 env:SEARXNG_URL,TAVILY_API_KEY tst:test_h310_web_parity+5 — web_providers.py — the search backends behind
 - websearch.py (717L) by:3 sym:PageRead:127,SearchOutcome:158 caps:MAX_RESULT_URL_CHARS=2048 tst:test_first_run_command_center+10 — websearch.py — Web search plugin for Vision (
-### Domain: routers [agents/core/routers/*] (121 modules, 38,217 LOC)
+### Domain: routers [agents/core/routers/*] (121 modules, 38,235 LOC)
 - __init__.py (7L) by:7 tst:test_action_auth_matrix+281 — Per-domain FastAPI routers extracted from the
 - _component.py (81L) by:20 sym:ResolvedComponent:44,component_unavailable:52 tst:test_comfyui_history_outcome+17 — Shared `orch.<component>` → 503 guard for the
 - _deps.py (57L) by:107 sym:user_guard:26,admin_guard:30 tst:test_agent_opinions+80 — Lazy auth-guard dependencies for extracted ro
@@ -2159,7 +2159,7 @@
 - composer_vision.py (1170L) by:1 sym:validate_raster:61,destination_revision:96 env:NERVA_ROLE_VISION_PROVIDER caps:MAX_IMAGE_BYTES=4194304 tst:test_composer_vision+3 — Explicit, transient browser vision turns; leg
 - creative.py (150L) [planner_only] by:1 sym:BriefBody:25,ExportBody:32 tst:test_creative_publish_routes — Creative / Publishing pack (P4, Track P) — go
 - custom_endpoints.py (212L) by:1 sym:CreateBody:33,RenameBody:44 tst:test_h367_custom_endpoint_routes — Owner-only named compatible endpoints; body b
-- dashboard.py (992L) by:1 sym:TasksResponse:44,dashboard:57 tst:test_dashboard+2 — Dashboard / HUD-data endpoints — extracted fr
+- dashboard.py (1010L) by:1 sym:TasksResponse:45,dashboard:66 tst:test_dashboard+2 — Dashboard / HUD-data endpoints — extracted fr
 - data_spaces.py (92L) by:1 sym:get_memory_profile:36,DefineSpaceBody:52 — Data Spaces / per-agent data scope endpoints
 - design_manifest.py (29L) by:1 sym:design_manifest:26 tst:test_design_manifest — design_manifest.py router — 0.53 Design Syste
 - eval.py (69L) by:1 sym:DatasetRunBody:34,list_eval_datasets:40 tst:test_sec_b6_read_content — Dataset regression / eval endpoints (H9.3b) —
