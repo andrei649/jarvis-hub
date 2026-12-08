@@ -1996,7 +1996,7 @@
 - openrouter_image.py (270L) by:2 sym:model_capabilities:67,normalize_request:73 tst:test_openrouter_image — Fixed OpenRouter image catalog and bounded na
 - registry.py (220L) by:3 sym:strict_json:20,registry_fingerprint:32 tst:test_h517_local_provider+3 — Data-only local image protocols. Reading conf
 - xai_image.py (187L) by:2 sym:model_capabilities:36,normalize_request:41 tst:test_xai_image — Fixed xAI Imagine image request and result co
-### Domain: memory [agents/core/memory/*] (40 modules, 12,938 LOC)
+### Domain: memory [agents/core/memory/*] (40 modules, 12,950 LOC)
 - __init__.py (4L) by:19 tst:test_atomic_json_writes+64
 - _episode_operations.py (1267L) by:2 sym:EpisodeAuditEvent:66,EpisodeMutation:264 caps:_MAX_AUDIT_REASON_CHARS=1024 — Deterministic manual operations for the bound
 - _episode_retrieval.py (61L) by:1 sym:retrieve_episodes:14 — Current-revision selection for the bounded Ep
@@ -2006,7 +2006,7 @@
 - cjk_fts.py (212L) by:3 sym:is_cjk:58,normalize:66 tst:test_memory_cjk_search+2 — cjk_fts.py — CJK-aware full-text segmentation
 - compaction_state.py (181L) by:3 sym:commit:34,load:138 caps:_MAX_SUMMARY_BYTES=8192 tst:test_h391_micro_lifecycle — Durable, provenance-bound prompt views; sourc
 - consolidation.py (268L) by:1 sym:similarity:52,ConsolidationEngine:60 tst:test_h14_3_consolidation+3 — consolidation.py — H14.3 Sleep-time memory co
-- conversation.py (565L) by:5 sym:DurableAppendReceipt:22,UnverifiedRewind:32 tst:test_aud7_sse_hotpath+39
+- conversation.py (571L) by:5 sym:DurableAppendReceipt:23,UnverifiedRewind:33 tst:test_aud7_sse_hotpath+40
 - decay.py (135L) by:1 sym:activation:32,DecayMemory:41 tst:test_h14_4_decay_forgetting+2 — decay.py — H14.4 Forgetting with decay + depe
 - digest.py (54L) sym:generate_digest:11 tst:test_memory_store — Weekly digest generator — summarises user pro
 - entity.py (196L) sym:extract_entities:56,EntityStore:79 tst:test_h8_1b_entity_store+1 — entity.py — H8.1b Entity Memory Store (extend
@@ -2017,7 +2017,7 @@
 - graph.py (614L) by:1 sym:KnowledgeGraph:25,InMemoryGraph:109 tst:test_action_auth_matrix+13
 - incremental.py (99L) sym:extract_triples:45,IncrementalKGUpdater:71 tst:test_h12_6_incremental_kg+5 — incremental.py — H12.6 Incremental KG updates
 - living_recall.py (154L) by:1 sym:rerank_with_living_memory:94 tst:test_living_memory_recall_eval — Post-fusion LivingMemory recall helpers.
-- manager.py (809L) by:8 sym:RewindRefused:31,untrusted_embeddings:41 env:MEMORY_EMBED_TURNS,VECTOR_DIMENSION tst:test_admin_knobs_wiring+39 — memory/manager.py — Memory manager integratin
+- manager.py (815L) by:8 sym:RewindRefused:32,untrusted_embeddings:42 env:MEMORY_EMBED_TURNS,VECTOR_DIMENSION tst:test_admin_knobs_wiring+40 — memory/manager.py — Memory manager integratin
 - persistence.py (366L) by:13 sym:memory_dir:28,RewindPersistenceError:62 tst:test_atomic_json_writes+53 — persistence.py — Memory persistence: saves/lo
 - precompress.py (281L) by:4 sym:CheckpointAborted:55,provider_name:59 tst:test_h218_archived_chats+2 — H427 — a fail-closed checkpoint before compac
 - private_db.py (68L) by:4 sym:ensure_private:24 tst:test_h381_egress_ledger_persistence — private_db.py — owner-only SQLite files for t
