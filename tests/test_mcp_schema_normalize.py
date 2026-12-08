@@ -810,7 +810,7 @@ def _stdio_server(tools: list[dict], calls: list | None = None) -> MCPServer:
 
     async def fake_send(message):
         if message["method"] == "initialize":
-            return {"result": {}}
+            return {"result": {"protocolVersion": "2025-11-25"}}
         if message["method"] == "tools/list":
             return {"result": {"tools": tools}}
         if calls is not None:

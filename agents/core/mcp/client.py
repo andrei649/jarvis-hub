@@ -90,6 +90,7 @@ from agents.core.mcp.http_transport import (
     MCPUnauthorized,
     StreamableHttpTransport,
     http_client_enabled,
+    negotiated_version,
     normalize_transport,
     tls_context,
     transport_allowed,
@@ -713,6 +714,7 @@ class MCPServer:
         self.utility_tools: list[MCPTool] = []
         #: What the server declared on ``initialize`` (``resources``, ``prompts`` …).
         self.server_capabilities: dict = {}
+        self.protocol_version: str | None = None
         #: H553 — the owner's settings for requests the server sends back to Nerva.
         self.sampling = SamplingConfig.from_config(sampling)
         self.elicitation = ElicitationConfig.from_config(elicitation)
@@ -809,7 +811,6 @@ class MCPServer:
     async def _connect_guarded(self) -> bool:
         self.health.begin()
         started = time.monotonic()
-        prior_proc, prior_http = self._proc, self._http
         try:
             ok = bool(await asyncio.wait_for(self._connect_impl(), timeout=self.connect_timeout))
         except TimeoutError:
@@ -825,9 +826,8 @@ class MCPServer:
             self.last_error = "connect_error"
             await self._teardown()
             ok = False
-        if not ok and (self._proc is not prior_proc or self._http is not prior_http):
-            # A failed handshake may have opened a transport but listed no tools.
-            # Close that new transport; preserve only an old one that was retained.
+        if not ok and (self._proc is not None or self._http is not None):
+            # A failed handshake must not leave its transport live.
             await self._teardown()
         if ok:
             self.health.succeeded(connect_ms=(time.monotonic() - started) * 1000.0)
@@ -839,6 +839,8 @@ class MCPServer:
 
     async def _connect_impl(self):
         self.last_error = None
+        if self._proc is not None or self._http is not None:
+            await self._teardown()
         if self.transport == TRANSPORT_STREAMABLE_HTTP:
             return await self._connect_http()
         if self.transport == TRANSPORT_STDIO and self.command:
@@ -853,11 +855,6 @@ class MCPServer:
                 logger.warning("MCP server %s refused at spawn: %s", self.name, ", ".join(refused))
                 self.last_error = f"config_refused:{refused[0]}"
                 return False
-            # Terminate any prior process first, or a server that connects but
-            # registers no tools gets a fresh subprocess spawned (and the old one
-            # orphaned) on every reconnect attempt.
-            if self._proc is not None:
-                await self._teardown()
             # A reconnect re-lists from scratch (the HTTP path does the same): the old
             # list would otherwise be duplicated, and every duplicated pair is withheld
             # from the model as ambiguous (H557).
@@ -881,7 +878,8 @@ class MCPServer:
                 self._proc._mcp_start = process_guard.record(self._proc.pid, self.name)
             self._spawned_at = self._last_io = time.time()
             self._start_stderr_drain()
-            await self._initialize()
+            if not await self._initialize():
+                return False
             logger.info(f"MCP server connected: {self.name} ({len(self.tools)} tools, "
                         f"{len(self.utility_tools)} resource/prompt tools)")
             # Nothing offered → the handshake failed; report failure so the caller stops
@@ -921,8 +919,6 @@ class MCPServer:
             logger.warning("MCP server %s refused at connect: %s", self.name, ", ".join(refused))
             self.last_error = f"config_refused:{refused[0]}"
             return False
-        if self._http is not None:
-            await self._teardown()
         self.tools = []
         self.utility_tools = []
         from agents.core.mcp.oauth_client import connect_headers
@@ -955,6 +951,10 @@ class MCPServer:
                 caps = {}
             result = await (self._http.initialize(caps) if caps else self._http.initialize())
             if result:
+                version = negotiated_version(result)
+                if version is None:
+                    raise MCPTransportError("unsupported_protocol_version")
+                self.protocol_version = version
                 self._record_capabilities(result)
                 await self._list_tools()
                 self._refresh_utilities()
@@ -1087,17 +1087,27 @@ class MCPServer:
         caps = result.get("capabilities") if isinstance(result, dict) else None
         self.server_capabilities = dict(caps) if isinstance(caps, dict) else {}
 
-    async def _initialize(self):
+    async def _initialize(self) -> bool:
+        self.protocol_version = None
         resp = await self._send({"jsonrpc": "2.0", "method": "initialize", "id": 1, "params": {
             "protocolVersion": CLIENT_PROTOCOL_VERSION,
             "capabilities": self.client_capabilities(),
             "clientInfo": dict(CLIENT_INFO),
         }})
-        if resp:
-            self._record_capabilities(resp.get("result"))
-            await self._notify("notifications/initialized")
-            await self._list_tools()
-            self._refresh_utilities()
+        result = resp.get("result") if isinstance(resp, dict) else None
+        if not isinstance(result, dict):
+            self.last_error = "handshake_failed"
+            return False
+        version = negotiated_version(result)
+        if version is None:
+            self.last_error = "unsupported_protocol_version"
+            return False
+        self.protocol_version = version
+        self._record_capabilities(result)
+        await self._notify("notifications/initialized")
+        await self._list_tools()
+        self._refresh_utilities()
+        return True
 
     async def _notify(self, method: str, params: dict | None = None) -> None:
         if self._proc is None or self._proc.stdin.is_closing():
@@ -1601,6 +1611,8 @@ class MCPServer:
         """H553 — answer a request a Streamable HTTP server sent inside a response stream;
         the transport POSTs the answer and bounds how many it serves per call."""
         method = str(req.get("method") or "")
+        if self.protocol_version is None and method != "ping":
+            return {"error": {"code": -32000, "message": "MCP handshake incomplete"}}
         if self.host is None:
             return {"error": {"code": -32601, "message": "method not supported by this client"}}
         self._cancel_reply = None
@@ -1623,7 +1635,9 @@ class MCPServer:
 
     async def _answer_server_request(self, req: dict, *, refuse: bool = False) -> None:
         method = str(req.get("method") or "")
-        if self.host is None:
+        if self.protocol_version is None and method != "ping":
+            out = {"error": {"code": -32000, "message": "MCP handshake incomplete"}}
+        elif self.host is None:
             out = {"error": {"code": -32601, "message": "method not supported by this client"}}
         elif refuse and method != "ping":
             out = MCPHost.refusal(method, "too many requests in one call")
@@ -1664,6 +1678,7 @@ class MCPServer:
 
     async def _teardown(self) -> None:
         """Stop the transport without changing whether the owner wants the server up."""
+        self.protocol_version = None
         if self._stderr_task is not None:
             self._stderr_task.cancel()
             self._stderr_task = None
@@ -1693,6 +1708,9 @@ class MCPServer:
         self.revoke_consent()
         self.health.stopped()
         await self._teardown()
+        self.tools = []
+        self.utility_tools = []
+        self.server_capabilities = {}
 
 
 def _reload_tool_snapshot(server: MCPServer) -> dict[tuple[str, bool], tuple[bytes, ...]]:
@@ -1829,6 +1847,9 @@ class MCPManager:
         reserved = self.reserved_names | frozenset(str(n) for n in (reserved_names or ()))
         rows: list[dict[str, Any]] = []
         for name, (srv, tool) in self._provider_index().items():
+            if srv.wanted and not srv.is_connected():
+                # Keep the last catalog for reconnect routing, but do not offer it.
+                continue
             if name in reserved:
                 logger.warning("MCP tool %s shadows a built-in tool name; withheld", name)
                 continue
@@ -2408,6 +2429,8 @@ class MCPManager:
             srv.health.lost("transport_lost")
             if srv.health.retry_due():
                 await self._connect_one(srv, asyncio.Semaphore(1), supervised=True)
+        if srv.wanted and not srv.is_connected():
+            return {"error": "server_not_connected", "tool": bare, "server": srv.name}
         extra_kwargs: dict[str, Any] = {}
         if session_id is not None:
             extra_kwargs["session_id"] = session_id
