@@ -3234,7 +3234,7 @@ export function LMStudioPanel() {
     ? value.toLocaleString(ro ? 'ro-RO' : 'en-US') : unknown;
   const bytes = (value) => {
     if (!Number.isSafeInteger(value) || value < 0) return unknown;
-    const exact = `${count(value, true)} bytes`;
+    const exact = `${count(value, true)} ${ro ? 'octeți' : 'bytes'}`;
     if (value < 1024 ** 2) return exact;
     const gib = value >= 1024 ** 3;
     const size = (value / (gib ? 1024 ** 3 : 1024 ** 2))
@@ -3247,15 +3247,16 @@ export function LMStudioPanel() {
   const [note, setNote] = useState('');
   const say = (r) => { setNote(typeof r === 'object' ? (r.detail || r.status || (r.ok ? 'ok' : JSON.stringify(r).slice(0, 60))) : String(r)); reload(); };
   const runAction = (label, path, id, provider = '') => {
-    setNote(`${label}…`);
+    const action = ro ? ({configure: 'Selectare', load: 'Încărcare', unload: 'Eliberare'}[label] || label) : label;
+    setNote(`${action}…`);
     const body = provider ? { model: id, provider } : { model: id };
     apiPost(path, body, { admin: true }).then(say).catch((err) => {
       const status = Number(err?.status);
-      setNote(`${label} failed${Number.isFinite(status) ? ` · HTTP ${status}` : ''}`.slice(0, 80));
+      setNote(`${action} ${ro ? 'a eșuat' : 'failed'}${Number.isFinite(status) ? ` · HTTP ${status}` : ''}`.slice(0, 80));
       reload();
     });
   };
-  return <Card title="LOCAL MODELS" live={asLive(e ? null : d)} sub={models.length + ' models'} onReload={reload}>
+  return <Card title={ro ? 'MODELE LOCALE' : 'LOCAL MODELS'} live={asLive(e ? null : d)} sub={models.length + (ro ? ' modele' : ' models')} onReload={reload}>
     <State e={e} loading={loading} n={models.length} />
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
       <label>{ro ? 'Furnizor' : 'Provider'}{' '}<select aria-label={ro ? 'Furnizor' : 'Provider'} value={providerFilter}
@@ -3275,41 +3276,45 @@ export function LMStudioPanel() {
       const lmStudioLifecycle = provider.trim().toLowerCase() === 'lm-studio';
       const key = `${provider}:${id}`;
       const status = localModelStatus(m);
+      const statusLabel = ro ? ({
+        loaded: 'încărcat', ready: 'disponibil', unavailable: 'indisponibil',
+        'residency unknown': 'încărcare necunoscută', 'availability unknown': 'disponibilitate necunoscută',
+      }[status] || status) : status;
       const statusColor = status === 'loaded' ? 'var(--green)'
         : status.includes('unknown') ? 'var(--amber)'
           : 'var(--ink-2)';
       const controls = m.controls || {};
       const details = m.details && typeof m.details === 'object' && !Array.isArray(m.details) ? m.details : {};
       const facts = [
-        [ro ? 'Context încărcat (runtime)' : 'Loaded context (runtime)', count(details.context_tokens)],
-        [ro ? 'Context maxim din catalog' : 'Catalog maximum context', count(details.max_context_tokens)],
+        [ro ? 'Context încărcat (tokeni)' : 'Loaded context (runtime)', count(details.context_tokens)],
+        [ro ? 'Context maxim din catalog (tokeni)' : 'Catalog maximum context', count(details.max_context_tokens)],
         [ro ? 'Dimensiune în catalog' : 'Catalog size', bytes(details.size_bytes)],
-        [ro ? 'VRAM rezident (runtime)' : 'Resident VRAM (runtime)', bytes(details.vram_bytes)],
+        [ro ? 'Memorie video utilizată' : 'Resident VRAM (runtime)', bytes(details.vram_bytes)],
         [ro ? 'Parametri' : 'Parameters', named(details.parameters)],
         [ro ? 'Cuantizare' : 'Quantization', named(details.quantization)],
-        [ro ? 'Viziune' : 'Vision', reported(details.vision)],
-        [ro ? 'Antrenat pentru folosirea instrumentelor (raportat de furnizor)' : 'Tool-use training (provider-reported)', reported(details.tool_use)],
+        [ro ? 'Acceptă imagini' : 'Vision', reported(details.vision)],
+        [ro ? 'Antrenat să folosească instrumente, conform furnizorului' : 'Tool-use training (provider-reported)', reported(details.tool_use)],
       ];
       return <div key={key}><Row>
         <span style={{ ...mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{id}</span>
         {m.name && m.name !== id && <span style={{ ...noteS, color: 'var(--ink-2)' }}>{m.name}</span>}
         <Tag>{provider}</Tag>
-        <Tag c={statusColor}>{status}</Tag>
-        {m.configured === true && <Tag c="var(--accent-light)">configured</Tag>}
+        <Tag c={statusColor}>{statusLabel}</Tag>
+        {m.configured === true && <Tag c="var(--accent-light)">{ro ? 'implicit' : 'configured'}</Tag>}
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
           {controls.can_configure === true && m.configured !== true && <button
             className="tool-btn"
-            title={`configure ${key}`}
+            title={ro ? `Alege ${key} ca model implicit` : `configure ${key}`}
             onClick={() => runAction('configure', '/api/models/local/switch', id, provider)}
-          >set default</button>}
+          >{ro ? 'Alege ca implicit' : 'set default'}</button>}
           {lmStudioLifecycle && controls.can_load === true && <button
             className="tool-btn"
-            title={`load ${key}`}
+            title={ro ? `Încarcă ${key}` : `load ${key}`}
             onClick={() => runAction('load', '/api/llm/load', id)}
           >▶</button>}
           {lmStudioLifecycle && controls.can_unload === true && <button
             className="tool-btn"
-            title={`unload ${key}`}
+            title={ro ? `Eliberează memoria ocupată de ${key}` : `unload ${key}`}
             onClick={() => runAction('unload', '/api/llm/unload', id)}
           >⏏</button>}
         </span>
@@ -3326,10 +3331,12 @@ export function LMStudioPanel() {
     {note && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>{note}</div>}
     {vlmD && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: vlmD.configured ? 'var(--ink-2)' : 'var(--ink-2)', marginTop: 6 }}>
       VLM · {vlmD.configured
-        ? `${vlmD.backend} · ${vlmD.default_model || 'no default model'} · ${vlmD.local ? 'local' : 'remote'} · reachable not probed`
-        : `off · ${vlmD.reason || 'not configured'}`}
+        ? `${vlmD.backend} · ${vlmD.default_model || (ro ? 'fără model implicit' : 'no default model')} · ${vlmD.local ? 'local' : ro ? 'la distanță' : 'remote'} · ${ro ? 'conexiune neverificată' : 'reachable not probed'}`
+        : `${ro ? 'oprit' : 'off'} · ${vlmD.reason || (ro ? 'neconfigurat' : 'not configured')}`}
     </div>}
-    <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>configured routing is independent from provider-reported residency · lifecycle actions follow backend capabilities</div>
+    <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>{ro
+      ? 'Modelul implicit poate fi diferit de cel încărcat în memorie. Butoanele disponibile depind de furnizor.'
+      : 'configured routing is independent from provider-reported residency · lifecycle actions follow backend capabilities'}</div>
   </Card>;
 }
 /* DRA-29 — browser-picked images are sent as data: URIs to the strict-loopback

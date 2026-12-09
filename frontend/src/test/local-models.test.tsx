@@ -147,6 +147,8 @@ describe('LMStudioPanel truthful controls', () => {
     const view = render(<LMStudioPanel />);
     try {
       await waitFor(() => expect(screen.getByLabelText('Furnizor')).toBeTruthy());
+      expect(screen.getAllByRole('button', { name: 'Alege ca implicit' }).length).toBeGreaterThan(0);
+      expect(screen.getAllByText('încărcat').length).toBeGreaterThan(0);
       fireEvent.click(screen.getAllByText('Detalii')[0]);
       expect(screen.getAllByText(/Context încărcat.*necunoscut/).length).toBeGreaterThan(0);
     } finally {
