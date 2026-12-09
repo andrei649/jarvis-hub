@@ -27,6 +27,7 @@ prints its rows under `slots:` when the hub returns them.
 """
 
 import asyncio
+import os
 import re
 import sys
 from collections.abc import Mapping
@@ -34,13 +35,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from agents.core import paths, service_status, support_bundle
 from agents.core.app_state import get_gateway, get_orch
 from agents.core.llm.local_model_inventory import project_llm_status
-from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.routers._deps import admin_guard, direct_local_owner, user_guard
 from agents.core.validation import is_valid_session_id
 from agents.core.web_helpers import nocache_json
 
@@ -360,6 +361,33 @@ def runtime_identity(request: Request):
         "profile": profile,
         "scope": scope,
     })
+
+
+class LocalProfile(BaseModel):
+    name: str
+    origin: str | None
+
+
+class LocalProfiles(BaseModel):
+    active: str
+    profiles: list[LocalProfile]
+    truncated: bool
+
+
+@router.get("/api/admin/local-profiles", dependencies=[Depends(admin_guard)], response_model=LocalProfiles)
+def local_profile_list(request: Request):
+    """List local profile names and verified browser origins for the direct owner."""
+    from agents.core import install_identity, local_profiles
+
+    if not direct_local_owner(request):
+        raise HTTPException(403, "direct local owner required")
+    installation = install_identity.install_id()
+    if installation:
+        try:
+            return nocache_json(local_profiles.discover(os.environ, installation))
+        except (OSError, RuntimeError, ValueError):
+            raise HTTPException(503, "local profiles unavailable") from None
+    raise HTTPException(503, "local profiles unavailable")
 
 
 @router.get("/api/status/slots", dependencies=[Depends(user_guard)])

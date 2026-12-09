@@ -15,9 +15,9 @@ from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Annotated, Literal, NotRequired, Optional, TypedDict
 
-from agents.core.env_config import env_flag, env_int, env_list, env_str
+from agents.core.env_config import env_flag, env_int, env_list
 from agents.core.cors_policy import normalize_cors_origins
-from agents.core.host_policy import allowed_hosts, host_accepted
+from agents.core.host_policy import connection_host_accepted
 from agents.core.proxy_trust import (
     announce_trusted_proxies,
     forwarded_client,
@@ -764,7 +764,8 @@ async def lifespan(application: FastAPI):
     vault_worker = asyncio.create_task(vault_sync.watch(vault_stop), name="vault-live-index")
     # H283: systemd's READY/STOPPING are not sent from here — uvicorn binds the port
     # only after this startup returns; serve.py's NotifyingServer sends them.
-    with profile_endpoint.publish(application.state, os.environ, env_int("JARVIS_PORT", 8080)):
+    with profile_endpoint.publish(application.state, os.environ, env_int("JARVIS_PORT", 8080),
+                                  installation=install_identity.install_id()):
         yield
     # H161: the clean-shutdown mark first — a later step that hangs must not make this
     # stop look like an out-of-memory kill to the next start.
@@ -1016,7 +1017,7 @@ async def _rate_limit(request: Request, call_next):
 # route (a refused request never touches a rate bucket) and INSIDE _security_headers
 # and _golden_signals, so the 400 still carries the headers and is counted.
 # @app.middleware("http") does not cover WebSocket scopes. Kanban's event
-# upgrade calls host_accepted() and the admin guard explicitly in its router.
+# upgrade calls connection_host_accepted() and the admin guard explicitly in its router.
 # The probe paths (_PROBE_PATHS, including the unauthenticated /metrics scrape) are
 # exempt by design so a monitor reaching the box by any name keeps working; a
 # rebound page can therefore still read the golden-signal counters.
@@ -1041,13 +1042,7 @@ def _peer_trust_class(peer: str) -> str:
 async def _host_guard(request: Request, call_next):
     """Refuse a request whose Host header does not name this box (DNS rebinding)."""
     global _host_refusals
-    server = request.scope.get("server") or ("", 0)
-    accepted = host_accepted(
-        request.headers.get("host", ""),
-        bind_host=env_str("JARVIS_HOST", "127.0.0.1"),
-        server_host=server[0] or "",
-        allowed=allowed_hosts(),
-    )
+    accepted = connection_host_accepted(request)
     request.state.untrusted_host = not accepted
     if accepted:
         return await call_next(request)

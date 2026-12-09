@@ -17,6 +17,8 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
 
+from agents.core.host_policy import direct_loopback
+
 
 def _web():
     # Always present at request time (the app is running). Not an import edge.
@@ -33,17 +35,16 @@ async def admin_guard(request: Request):
 
 def direct_local_owner(request: Request) -> bool:
     """A local reader must reach the hub directly and hold the web owner's authority."""
-    if request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
+    if not direct_loopback(request):
+        return False
+    host = request.url.hostname
+    if not host or (host not in {"127.0.0.1", "::1", "localhost"}
+                    and host != getattr(request.app.state, "profile_host", None)):
         return False
     origin = f"{request.url.scheme}://{request.url.netloc}"
     return (
-        request.url.hostname in {"127.0.0.1", "::1", "localhost"}
-        and request.headers.get("origin", origin) == origin
+        request.headers.get("origin", origin) == origin
         and request.headers.get("sec-fetch-site") != "cross-site"
-        and not any(
-            key in request.headers
-            for key in ("forwarded", "x-forwarded-for", "x-real-ip", "x-forwarded-host", "x-forwarded-proto")
-        )
         and _web()._web_principal(request).admin is True
     )
 

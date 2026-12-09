@@ -99,6 +99,7 @@
   "GET /api/admin/llm/provider-credentials": "admin",
   "GET /api/admin/llm/provider-selection": "admin",
   "GET /api/admin/local-fallbacks": "admin",
+  "GET /api/admin/local-profiles": "admin",
   "GET /api/admin/logs": "admin",
   "GET /api/admin/mcp": "admin",
   "GET /api/admin/mcp/catalog": "admin",

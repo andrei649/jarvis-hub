@@ -99,6 +99,7 @@
   "GET /api/admin/llm/provider-credentials": "credential_status_api_admin_llm_provider_credentials_get",
   "GET /api/admin/llm/provider-selection": "selection_status_api_admin_llm_provider_selection_get",
   "GET /api/admin/local-fallbacks": "admin_local_fallbacks_api_admin_local_fallbacks_get",
+  "GET /api/admin/local-profiles": "local_profile_list_api_admin_local_profiles_get",
   "GET /api/admin/logs": "admin_logs_api_admin_logs_get",
   "GET /api/admin/mcp": "admin_mcp_list_api_admin_mcp_get",
   "GET /api/admin/mcp/catalog": "admin_mcp_catalog_api_admin_mcp_catalog_get",

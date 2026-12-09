@@ -1,4 +1,4 @@
-"""Local named-profile routing. A run ID distinguishes processes. It grants no access."""
+"""Local profile routing. A run ID distinguishes processes. It grants no access."""
 from __future__ import annotations
 
 import hashlib
@@ -32,36 +32,35 @@ def _identity(root: Path, run: str) -> str:
     return hashlib.sha256(os.fsencode(location) + b"\0" + run.encode("ascii")).hexdigest()
 
 
+def browser_host(root: Path, installation: str) -> str:
+    # Browser storage follows the origin. Keep it separate even if two profiles swap ports.
+    return f"nerva-{_identity(root, 'browser-' + installation)[:32]}.localhost"
+
+
 @contextmanager
-def publish(state, environ: Mapping[str, str], port: int) -> Iterator[None]:
+def publish(state, environ: Mapping[str, str], port: int, *, installation: str | None = None) -> Iterator[None]:
     """Publish only while this process holds the profile's hub lock.
 
     A crash or failed bind can leave a stale file. The client always checks
     the listening process before using it. Never infer ownership from this file.
     """
-    if not profile_name(environ):
-        state.profile_run = "default"
-        try:
-            yield
-        finally:
-            state.profile_run = None
-        return
-
     from agents.core.persistence.json_store import atomic_write_json
 
     path = data_root(environ) / FILE
     run = uuid.uuid4().hex
-    state.profile_run = _identity(path.parent, run)
+    state.profile_run = _identity(path.parent, run) if profile_name(environ) else "default"
+    state.profile_host = browser_host(path.parent, installation) if installation else None
     written = False
     try:
         try:
             atomic_write_json(path, {"port": port, "run": run})
             written = True
         except OSError:
-            _LOG.warning("Could not publish the named profile port. Local CLI selection is unavailable.")
+            _LOG.warning("Could not publish the profile port. Local discovery is unavailable.")
         yield
     finally:
         state.profile_run = None
+        state.profile_host = None
         try:
             if written:
                 path.unlink(missing_ok=True)
