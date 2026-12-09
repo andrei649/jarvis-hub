@@ -21,6 +21,10 @@ The base version can stop a single text reply and [transfer selected short chats
 
 ### Checks on the combined preview
 
+For [Chat commands](chat-reconnect.md#find-name-or-copy-a-conversation-from-chat), a 390-pixel browser named a saved conversation, started another and reopened the first by title. A second rename selected the first conversation even while the other remained the hub default. The browser copied through the first message, opened the copy, reloaded and sent a follow-up. Only the copy received it. The model counters stayed unchanged during naming, opening and copying. Separate checks cover ambiguous titles, a late reply after dismissal, stale identity and emergency resume with unexpected arguments.
+
+The command change passed 316 focused backend tests on each of Windows and Linux. After the native selector SQL was written as a single literal, 74 related Windows checks passed again. All 5,456 frontend tests, both TypeScript checks and 26 browser scenarios passed. The browser used disposable conversations and simulated models.
+
 For [separate chat windows](chat-reconnect.md#open-the-same-chat-in-another-window), a browser opened a saved conversation, sent a follow-up in the second window and started a different chat in a third. At 390 pixels, refreshing the first window showed the follow-up once and kept the draft. The third chat remained the default. Refresh and reload sent no question or resume request.
 
 Windows and Linux each passed 247 focused backend tests. All 5,453 frontend tests, both TypeScript checks, 25 routing and consent scenarios and a separate refused-message browser check passed. These trials used disposable conversations and simulated models. Native mobile and live transfer of an unfinished reply remain outside this change.
