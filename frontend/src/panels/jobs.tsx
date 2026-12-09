@@ -266,7 +266,7 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
     setBusy(proposal.id);
     setMessage('');
     try {
-      const reply = await apiPost(`${JOBS_PATH}/proposals/${encodeURIComponent(proposal.id)}`,
+      const reply = await apiPost(`/api/jobs/proposals/${encodeURIComponent(proposal.id)}`,
         {decision}, {admin: true}) as any;
       if (reply?.ok === true && (decision === 'accept' ? reply.job : reply.dismissed === true)) {
         setResolved(old => [...old, proposal.id]);
