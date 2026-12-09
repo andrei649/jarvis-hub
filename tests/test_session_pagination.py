@@ -132,6 +132,33 @@ def test_malformed_cursor_fails_closed(cp, monkeypatch, cursor):
     assert response.json()["error"] == "invalid_cursor"
 
 
+def test_project_filter_precedes_pagination_and_binds_the_cursor(cp, monkeypatch):
+    _seed(cp, 6)
+    project = "p" * 128
+    for sid in ("session-00", "session-02", "session-04"):
+        assert cp.set_session_project(sid, project)
+    assert cp.set_session_project("session-05", "other")
+    assert cp.set_archived("session-02", True)
+    client = _client(monkeypatch, cp)
+    params = {"project_id": project, "limit": 1}
+    first = client.get("/sessions/page", params=params).json()
+    assert first["project_id"] == project
+    assert [row["id"] for row in first["sessions"]] == ["session-04"]
+    cursor = first["next_cursor"]
+    second = client.get("/sessions/page", params={**params, "cursor": cursor}).json()
+    assert [row["id"] for row in second["sessions"]] == ["session-00"]
+    assert second["next_cursor"] is None
+    archived = client.get("/sessions/page", params={**params, "archived": True}).json()
+    assert [row["id"] for row in archived["sessions"]] == ["session-02"]
+    for other in ({}, {"project_id": "other"}, {**params, "archived": True}):
+        assert client.get("/sessions/page", params={**other, "cursor": cursor}).status_code == 400
+    all_page = client.get("/sessions/page", params={"limit": 1}).json()
+    assert "project_id" not in all_page
+    assert client.get("/sessions/page", params={**params, "cursor": all_page["next_cursor"]}).status_code == 400
+    for invalid in ("", "a/b", "x" * 129):
+        assert client.get("/sessions/page", params={"project_id": invalid}).status_code == 400
+
+
 def test_cursor_cannot_be_reused_for_different_archive_view(cp, monkeypatch):
     _seed(cp)
     client = _client(monkeypatch, cp)

@@ -44,7 +44,7 @@ from agents.core.routers._deps import admin_guard, owner_web_principal, user_gua
 from agents.core.validation import is_valid_session_id
 
 router = APIRouter(tags=["sessions"])
-_CURSOR_MAX_CHARS = 512
+_CURSOR_MAX_CHARS = 768  # Includes the optional project ID in the encoded view.
 _CURSOR_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _log = logging.getLogger(__name__)
 
@@ -260,13 +260,16 @@ async def import_session(body: ImportSessionRequest | RestoreSessionRequest):
     return JSONResponse(result, status_code=201, headers=_NO_STORE)
 
 
-def _encode_sessions_cursor(started_at: str | None, session_id: str, archived: bool) -> str:
+def _encode_sessions_cursor(started_at: str | None, session_id: str, archived: bool,
+                            project_id: str | None = None) -> str:
     payload = {"v": 1, "archived": archived, "started_at": started_at, "id": session_id}
+    if project_id is not None:
+        payload["project_id"] = project_id
     raw = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode("ascii")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def _decode_sessions_cursor(token: str, archived: bool) -> tuple[str | None, str]:
+def _decode_sessions_cursor(token: str, archived: bool, project_id: str | None = None) -> tuple[str | None, str]:
     from agents.core.validation import is_valid_session_id
 
     if (not isinstance(token, str) or not 1 <= len(token) <= _CURSOR_MAX_CHARS
@@ -279,7 +282,10 @@ def _decode_sessions_cursor(token: str, archived: bool) -> tuple[str | None, str
         value = json.loads(raw.decode("ascii"))
     except (binascii.Error, UnicodeError, ValueError, TypeError, json.JSONDecodeError):
         raise HTTPException(status_code=400, detail={"error": "invalid_cursor"}) from None
-    if (not isinstance(value, dict) or set(value) != {"v", "archived", "started_at", "id"}
+    fields = {"v", "archived", "started_at", "id"}
+    if project_id is not None:
+        fields.add("project_id")
+    if (not isinstance(value, dict) or set(value) != fields or value.get("project_id") != project_id
             or type(value["v"]) is not int or value["v"] != 1
             or type(value["archived"]) is not bool or value["archived"] is not archived
             or (value["started_at"] is not None
@@ -294,22 +300,29 @@ async def get_sessions_page(
     archived: bool = False,
     limit: int = Query(default=20, ge=1, le=100),
     cursor: str | None = None,
+    project_id: str | None = None,
 ):
     """Owner-only keyset page over the full saved-session list.
 
     The legacy ``GET /sessions`` remains the bounded guest/mobile view. This route
     uses an explicit stable keyset so owners can page through older history without
-    exposing a cursor through the user-guarded endpoint.
+    exposing a cursor through the user-guarded endpoint. An optional exact
+    Workshop project ID filters before pagination and is echoed in the response.
     """
+    from ..session_document import PROJECT_ID_RE
+
+    if project_id is not None and not PROJECT_ID_RE.fullmatch(project_id):
+        return JSONResponse({"error": "invalid_project_id"}, status_code=400, headers=_NO_STORE)
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
     try:
-        before = _decode_sessions_cursor(cursor, archived) if cursor is not None else None
+        before = _decode_sessions_cursor(cursor, archived, project_id) if cursor is not None else None
     except HTTPException:
         return JSONResponse({"error": "invalid_cursor"}, status_code=400, headers=_NO_STORE)
     try:
-        rows, has_more = orch.checkpoints.get_sessions_page(limit, archived=archived, before=before)
+        rows, has_more = orch.checkpoints.get_sessions_page(limit, archived=archived, before=before,
+                                                           project_id=project_id)
     except Exception:
         _log.exception("Failed to read a session page")
         return JSONResponse({"error": "session_page_unavailable"}, status_code=503, headers=_NO_STORE)
@@ -327,8 +340,9 @@ async def get_sessions_page(
     next_cursor = None
     if has_more and rows:
         last = rows[-1]
-        next_cursor = _encode_sessions_cursor(last.get("started_at"), last["id"], archived)
-    return JSONResponse({"sessions": enriched, "next_cursor": next_cursor}, headers=_NO_STORE)
+        next_cursor = _encode_sessions_cursor(last.get("started_at"), last["id"], archived, project_id)
+    return JSONResponse({"sessions": enriched, "next_cursor": next_cursor,
+                         **({"project_id": project_id} if project_id is not None else {})}, headers=_NO_STORE)
 
 
 @router.get("/sessions", dependencies=[Depends(user_guard)])

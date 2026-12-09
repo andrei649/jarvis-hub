@@ -14009,7 +14009,8 @@ export interface paths {
          *
          *     The legacy ``GET /sessions`` remains the bounded guest/mobile view. This route
          *     uses an explicit stable keyset so owners can page through older history without
-         *     exposing a cursor through the user-guarded endpoint.
+         *     exposing a cursor through the user-guarded endpoint. An optional exact
+         *     Workshop project ID filters before pagination and is echoed in the response.
          */
         get: operations["get_sessions_page_sessions_page_get"];
         put?: never;
@@ -44957,6 +44958,7 @@ export interface operations {
                 archived?: boolean;
                 limit?: number;
                 cursor?: string | null;
+                project_id?: string | null;
             };
             header?: never;
             path?: never;

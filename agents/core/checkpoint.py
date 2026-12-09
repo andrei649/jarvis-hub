@@ -1233,7 +1233,8 @@ class CheckpointManager:
         return []
 
     def get_sessions_page(self, limit: int = 20, *, archived: bool = False,
-                          before: tuple[str | None, str] | None = None) -> tuple[list[dict], bool]:
+                          before: tuple[str | None, str] | None = None,
+                          project_id: str | None = None) -> tuple[list[dict], bool]:
         """Return one bounded, deterministic page of listed sessions for owner UI.
 
         This deliberately leaves ``get_sessions`` and its callers unchanged. The
@@ -1261,6 +1262,11 @@ class CheckpointManager:
         clauses.append(f"{self._ARCHIVED_SQL} IS NOT NULL" if archived
                        else f"{self._ARCHIVED_SQL} IS NULL")
         params: list[object] = []
+        if project_id is not None:
+            if not isinstance(project_id, str) or not self._PROJECT_ID_RE.fullmatch(project_id):
+                raise ValueError("invalid project ID")
+            clauses.append("(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.project_id') END) = ?")
+            params.append(project_id)
         if before is not None:
             started_at, session_id = before
             if started_at is None:
