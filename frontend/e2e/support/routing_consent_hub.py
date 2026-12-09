@@ -209,6 +209,11 @@ class InterruptibleModel(FakeOpenAIServer):
         return 429 if model == "trial-busy" else None
 
     def tool_choice(self, payload):
+        # This responder always answers directly, even when the reopened chat
+        # contains prompts from earlier trials that requested tools.
+        if payload.get("model") == "trial-ready":
+            return {"index": 0, "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "Local alternative answered."}}
         messages = payload["messages"]
         question = next((str(m.get("content", "")) for m in messages
                          if m.get("role") == "user" and "Find the page-two Hermes marker" in str(m.get("content"))), "")

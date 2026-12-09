@@ -378,7 +378,7 @@ class _Handler(BaseHTTPRequestHandler):
             choice = owner.tool_choice(payload)
             if choice is not None:
                 self._send_json(200, {"id": owner.next_id(), "object": "chat.completion",
-                                      "model": owner.model, "choices": [choice]})
+                                      "model": str(payload.get("model") or owner.model), "choices": [choice]})
                 return
         if SLOW_TRIGGER in prompt and owner.stopping.wait(owner.slow_seconds):
             self.close_connection = True

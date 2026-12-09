@@ -1151,12 +1151,12 @@ test('reviewed fallback order survives reload, handles two refusals and stops on
     }});
     expect(stale.status()).toBe(409);
     await page.goto('/v2/chat');
-    // The hub can reopen the history-search trial, whose fixture requests two tools.
-    await ask(page, '/new');
     await to(page).selectOption('frigga');
     const sent = await ask(page, 'Answer this synthetic question fallback-trial-busy');
     const models = [initial.primary, 'trial-busy', 'trial-ready'];
     expect((await read(trial)).busy).toEqual(models);
+    expect(sent.end.text).toContain('Local alternative answered.');
+    await expect(page.getByText('Local alternative answered.', {exact: true})).toBeVisible();
     expect(sent.end.model_calls?.map(call => call.model)).toEqual(models);
     const notices = (sent.end as End & {notices: Array<{text: string}>}).notices.map(n => n.text).join(' ');
     expect(notices).toMatch(/trial-busy.*503/);
