@@ -93,6 +93,12 @@ def test_legacy_rows_have_unknown_port_and_bad_ports_are_discarded(tmp_path):
     for bad in (-1, 0, 65536, True, "443"):
         assert _persistable({**event, "port": bad})["port"] is None
     assert _persistable({**event, "port": 443})["port"] == 443
+    store.append("before", {**event, "task": "review"})
+    store.append("before", {**event, "task": "arbitrary private text"})
+    store.close()
+    restored = store.read("after", None, 10)["recent"]
+    assert [r.get("task") for r in restored] == [None, "review", None]
+    assert _persistable({**event, "task": "arbitrary private text"}).get("task") is None
 
 
 def test_plugin_prompt_recorder_keeps_port_without_url_secrets(tmp_path, monkeypatch):

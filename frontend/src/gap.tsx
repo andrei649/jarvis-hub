@@ -4035,6 +4035,7 @@ export function NetworkMonitorPanel() {
       {prompts.map((r, i) => (
         <Row key={`${r.ts}-${i}`}>
           <span style={{ ...mono, fontSize: 'var(--n-fs-meta)' }}>{`${r.plugin} → ${modelDestination(r.host, r.port)}`}</span>
+          {typeof r.task === 'string' && r.task && <Tag c="var(--ink-2)">{r.task}</Tag>}
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
             {!r.allowed && <Tag c="var(--red)">refused</Tag>}
             {r.origin && <Tag c={EGRESS_ORIGIN_COLOR[r.origin] || 'var(--ink-2)'}>{r.origin}</Tag>}

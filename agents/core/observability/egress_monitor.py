@@ -108,6 +108,15 @@ def _valid_port(port: object) -> int | None:
     return port if type(port) is int and 1 <= port <= 65535 else None
 
 
+def _known_task(value: object) -> str | None:
+    # Never retain arbitrary labels, model IDs or prompt text in this field.
+    if not isinstance(value, str):
+        return None
+    from agents.core.llm.auxiliary_text import _TASKS
+
+    return value if value in _TASKS else None
+
+
 def _persistable(event: dict) -> dict:
     """The only fields that ever reach the disk, each bounded (no prompt content)."""
     method = re.sub(r"[^A-Z]", "", str(event.get("method") or "").upper())[:16]
@@ -116,6 +125,7 @@ def _persistable(event: dict) -> dict:
         "plugin": _text(event.get("plugin"), _MAX_NAME) or "unknown",
         "host": _HOST_CHARS.sub("", str(event.get("host") or ""))[:_MAX_HOST],
         "port": _valid_port(event.get("port")),
+        "task": _known_task(event.get("task")),
         "method": method or "GET",
         "allowed": bool(event.get("allowed")),
         "local": bool(event.get("local")),
@@ -203,12 +213,15 @@ class EgressLedgerStore:
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY,"
                     " boot TEXT NOT NULL, model INTEGER NOT NULL, ts TEXT NOT NULL,"
-                    " plugin TEXT NOT NULL, host TEXT NOT NULL, port INTEGER, method TEXT NOT NULL,"
+                    " plugin TEXT NOT NULL, host TEXT NOT NULL, port INTEGER, task TEXT, method TEXT NOT NULL,"
                     " allowed INTEGER NOT NULL, local INTEGER NOT NULL, reason TEXT NOT NULL)"
                 )
                 conn.execute("CREATE INDEX IF NOT EXISTS events_class ON events (model, id)")
-                if "port" not in {row[1] for row in conn.execute("PRAGMA table_info(events)")}:
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(events)")}
+                if "port" not in columns:
                     conn.execute("ALTER TABLE events ADD COLUMN port INTEGER")
+                if "task" not in columns:
+                    conn.execute("ALTER TABLE events ADD COLUMN task TEXT")
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS tallies (plugin TEXT PRIMARY KEY,"
                     " total INTEGER NOT NULL, allowed INTEGER NOT NULL,"
@@ -291,9 +304,9 @@ class EgressLedgerStore:
                     classes.add(model)
                     conn.execute(
                         "INSERT INTO events (boot, model, ts, plugin, host, port, method, allowed,"
-                        " local, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        " local, reason, task) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (boot, model, row["ts"], row["plugin"], row["host"], row["port"], row["method"],
-                         allowed, 1 if row["local"] else 0, row["reason"]),
+                         allowed, 1 if row["local"] else 0, row["reason"], row["task"]),
                     )
                     conn.execute(
                         "INSERT INTO tallies (plugin, total, allowed, blocked, external, last_ts,"
@@ -355,13 +368,14 @@ class EgressLedgerStore:
             }
             events = []
             if limit > 0:
-                for row_boot, ts, name, host, port, method, ok, local, reason in conn.execute(
-                        "SELECT boot, ts, plugin, host, port, method, allowed, local, reason"
+                for row_boot, ts, name, host, port, method, ok, local, reason, task in conn.execute(
+                        "SELECT boot, ts, plugin, host, port, method, allowed, local, reason, task"
                         " FROM events WHERE (? IS NULL OR plugin = ?) ORDER BY id DESC LIMIT ?",
                         (plugin, plugin, limit)):
                     events.append({
                         "ts": ts, "plugin": name, "host": host, "port": _valid_port(port), "method": method,
                         "allowed": bool(ok), "local": bool(local), "reason": reason,
+                        "task": _known_task(task),
                         "origin": "live" if row_boot == boot else "restored",
                     })
             stored, oldest = conn.execute("SELECT COUNT(*), MIN(ts) FROM events").fetchone()
@@ -493,6 +507,7 @@ class EgressMonitor:
         allowed: bool,
         local: bool,
         port: int | None = None,
+        task: str | None = None,
         reason: str = "",
     ) -> None:
         """Record one outbound attempt. Never raises and never touches the disk — it runs
@@ -503,6 +518,7 @@ class EgressMonitor:
             "plugin": plugin or "unknown",
             "host": host or "",
             "port": _valid_port(port),
+            "task": _known_task(task),
             "method": (method or "GET").upper(),
             "allowed": bool(allowed),
             "local": bool(local),

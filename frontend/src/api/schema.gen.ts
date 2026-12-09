@@ -10850,6 +10850,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/task-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Admin Task Models
+         * @description Show local task choices in the running profile without contacting a model.
+         */
+        get: operations["admin_task_models_api_admin_task_models_get"];
+        /**
+         * Admin Edit Task Model
+         * @description Update one reviewed override. A null model restores normal resolution.
+         */
+        put: operations["admin_edit_task_model_api_admin_task_models_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/settings/import": {
         parameters: {
             query?: never;
@@ -40353,6 +40377,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_task_models_api_admin_task_models_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    admin_edit_task_model_api_admin_task_models_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Revision */
+                    revision: string;
+                    /** Task */
+                    task: string;
+                    /** Model */
+                    model: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

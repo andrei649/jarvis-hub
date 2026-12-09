@@ -554,3 +554,40 @@ test('Stop after a real tool round reopens its outcome without a second send', a
   await expect(outcome.getByRole('button')).toHaveCount(0);
   expect(sends).toBe(1);
 });
+
+test('task model choices survive reload and a stale window cannot overwrite them', async ({page, context}) => {
+  const other = await context.newPage();
+  const open = async (p: Page) => {
+    await p.goto('/v2/console/model-setup');
+    await p.getByRole('button', {name:'Task models', exact:true}).click();
+    const region = p.getByRole('region', {name:'Task models'});
+    await expect(region).toContainText('lm-studio');
+    await expect(region).toContainText('127.0.0.1:');
+    await region.getByRole('combobox', {name:'Task', exact:true}).selectOption('review');
+    return region;
+  };
+  const first = await open(page);
+  const stale = await open(other);
+  await first.getByRole('button', {name:'List local models'}).click();
+  await first.getByRole('combobox', {name:'Available models'}).selectOption('nerva-routing-local');
+  await first.getByRole('button', {name:'Save model'}).click();
+  await expect(first).toContainText('Task model saved.');
+  await stale.getByLabel('Model ID', {exact:true}).fill('stale-choice');
+  const edit = other.waitForResponse(r => r.url().endsWith('/api/admin/task-models') && r.request().method() === 'PUT');
+  await stale.getByRole('button', {name:'Save model'}).click();
+  expect((await edit).status()).toBe(409);
+  await expect(stale.getByRole('button', {name:'Save model'})).toBeDisabled();
+  await other.close();
+  await page.setViewportSize({width:390, height:844});
+  await page.reload();
+  await page.getByRole('button', {name:'Task models', exact:true}).click();
+  await first.getByRole('combobox', {name:'Task', exact:true}).selectOption('review');
+  await expect(first.getByLabel('Model ID', {exact:true})).toHaveAttribute('placeholder', 'nerva-routing-local');
+  await first.getByRole('button', {name:'Clear profile override'}).click();
+  await expect(first).toContainText('Task model saved.');
+  await expect(first.getByRole('button', {name:'Clear profile override'})).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('jarvis:locale_changed', {detail:'ro'})));
+  const ro = page.getByRole('region', {name:'Modele pentru sarcini'});
+  await expect(ro.getByLabel('ID model', {exact:true})).toBeVisible();
+  expect(await ro.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});

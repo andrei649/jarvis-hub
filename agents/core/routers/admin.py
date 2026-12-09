@@ -29,9 +29,11 @@ State handling (established CLN-3 unblock policy):
 """
 
 import asyncio
+import hmac
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import statistics
 import sys
@@ -41,7 +43,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from agents.core.app_state import get_orch
 from agents.core.env_provenance import SECRET_HINTS, masked
@@ -207,6 +209,119 @@ async def _drain_settings_write(fn, *args, **kwargs):
     if cancelled:
         raise asyncio.CancelledError
     return result
+
+
+class TaskModelEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    task: str = Field(min_length=1, max_length=64)
+    model: str | None = Field(max_length=256)
+
+
+# A tab from a previous hub must review the new profile even on the same port.
+_TASK_VIEW_KEY = secrets.token_bytes(32)
+
+
+def _displayable_model(value):
+    from agents.core import settings_db
+
+    return (isinstance(value, str) and 0 < len(value) <= 256 and value.isprintable()
+            and not value.startswith(("/", "~", ".")) and "\\" not in value
+            and ":/" not in value and "${" not in value and not settings_db._looks_like_credential(value))
+
+
+def _task_view(identity):
+    from agents.core import settings_db
+    from agents.core.llm.auxiliary_text import AuxiliaryConfigError, auxiliary_settings
+    from agents.core.llm.base import LMStudioBackend, OllamaBackend
+    from agents.core.llm.model_roles import public_local_origin
+
+    profile, scope = identity
+    if not profile or scope not in {"named", "custom", "default"}:
+        raise AuxiliaryConfigError("unknown running profile")
+    saved, tasks = auxiliary_settings()
+    router_ = getattr(get_orch(), "llm_router", None)
+    active = getattr(router_, "active_model", None) or None
+    try:
+        backend = getattr(router_, "local_backend", None)
+    except RuntimeError:
+        backend = None
+    provider = {LMStudioBackend: "lm-studio", OllamaBackend: "ollama"}.get(type(backend))
+    origin = public_local_origin(backend.base_url) if provider else None
+    if any(v is not None and not _displayable_model(v) for v in [active, *(r["model"] for r in tasks)]):
+        raise AuxiliaryConfigError("unavailable task model")
+    view = {"profile": profile, "scope": scope, "active_model": active, "tasks": tasks,
+            "provider": provider, "origin": origin or None}
+    payload = json.dumps([str(settings_db.DB_PATH), saved, view], sort_keys=True).encode()
+    view["revision"] = hmac.digest(_TASK_VIEW_KEY, payload, "sha256").hex()
+    return view, saved
+
+
+def _edit_task_model(identity, edit):
+    # Called inside the same cross-process lock as CLI settings edits. Compare
+    # before merging one leaf, so a stale tab cannot replace another task.
+    view, saved = _task_view(identity)
+    row = next((r for r in view["tasks"] if r["task"] == edit.task), None)
+    if row is None:
+        return nocache_json({"error": "invalid_task_model"}, status_code=422)
+    if edit.revision != view["revision"] or row["source"] in {"managed setting", "environment"}:
+        return nocache_json({"error": "review_task_models"}, status_code=409)
+    if edit.model is None:
+        saved.pop(edit.task, None)
+    elif _displayable_model(edit.model):
+        saved[edit.task] = edit.model
+    else:
+        return nocache_json({"error": "invalid_task_model"}, status_code=422)
+    values = {"auxiliary_models": saved}
+    if validate_category("llm", values) or route_only_problems("llm", values):
+        return nocache_json({"error": "invalid_task_model"}, status_code=422)
+    if put_category("llm", values) != (1, []):
+        return nocache_json({"error": "review_task_models"}, status_code=409)
+    return None
+
+
+@router.get("/api/admin/task-models", dependencies=[Depends(admin_guard)])
+async def admin_task_models(request: Request):
+    """Show local task choices in the running profile without contacting a model."""
+    identity = getattr(request.app.state, "runtime_profile", (None, None))
+    try:
+        view, _ = await asyncio.to_thread(_task_view, identity)
+    except (ValueError, RuntimeError, OSError, sqlite3.Error):
+        return nocache_json({"error": "task_models_unavailable"}, status_code=503)
+    return nocache_json(view)
+
+
+@router.put("/api/admin/task-models", dependencies=[Depends(admin_guard)], openapi_extra={
+    "requestBody": {"required": True, "content": {"application/json": {"schema": TaskModelEdit.model_json_schema()}}},
+})
+async def admin_edit_task_model(request: Request):
+    """Update one reviewed override. A null model restores normal resolution."""
+    from agents.core.managed_scope import ManagedRefused
+    from agents.core.settings_lock import SettingsLockBusy
+
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+        return nocache_json({"error": "json_required"}, status_code=415)
+    raw = await read_bounded_body(request, 4096)
+    if raw is None:
+        return nocache_json({"error": "request_too_large"}, status_code=413)
+    try:
+        edit = TaskModelEdit.model_validate_json(raw)
+    except ValidationError:
+        return nocache_json({"error": "invalid_task_model"}, status_code=422)
+    identity = getattr(request.app.state, "runtime_profile", (None, None))
+    try:
+        refused = await _drain_settings_write(_edit_task_model, identity, edit)
+    except SettingsLockBusy:
+        return nocache_json({"error": "settings_busy"}, status_code=409)
+    except (ValueError, RuntimeError, OSError, sqlite3.Error):
+        return nocache_json({"error": "task_models_unavailable"}, status_code=503)
+    except ManagedRefused:
+        await _audit_row("Managed task model edit refused", "settings_managed_refused", "llm")
+        return nocache_json({"error": "review_task_models"}, status_code=409)
+    if refused is not None:
+        return refused
+    await _audit_settings_change("llm", ["auxiliary_models"])
+    return await admin_task_models(request)
 
 
 async def _pair_snapshot(changes: dict):

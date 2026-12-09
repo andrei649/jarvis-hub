@@ -59,13 +59,14 @@ describe('NetworkMonitorPanel (H381) — persisted + live egress rows', () => {
   it('distinguishes local model ports, brackets IPv6 and never guesses a legacy port', async () => {
     mockFetch(persisted({recent: [
       {plugin:'llm:local', host:'127.0.0.1', port:8001, allowed:true, origin:'live'},
-      {plugin:'llm:local', host:'127.0.0.1', port:8002, allowed:true, origin:'restored'},
+      {plugin:'llm:local', host:'127.0.0.1', port:8002, task:'session_title', allowed:true, origin:'restored'},
       {plugin:'llm:local', host:'::1', port:8001, allowed:true},
       {plugin:'llm:local', host:'127.0.0.1', allowed:true},
     ]}));
     render(<NetworkMonitorPanel />);
     await screen.findByText('llm:local → 127.0.0.1:8001');
     expect(screen.getByText('llm:local → 127.0.0.1:8002')).toBeTruthy();
+    expect(screen.getByText('session_title')).toBeTruthy();
     expect(screen.getByText('llm:local → [::1]:8001')).toBeTruthy();
     expect(screen.getByText('llm:local → 127.0.0.1')).toBeTruthy();
   });

@@ -115,10 +115,19 @@ def _task_choice(task: str, lookup: Callable[[str], str], saved: Mapping[str, st
             "fallback": fallback, "env_name": name}
 
 
+def auxiliary_settings(*, lookup: Callable[[str], str] = env_str):
+    """Read the editable map and its effective choices from the same snapshot.
+
+    The map includes managed leaves for settings validation and preserves profile
+    values hidden by environment overrides. Only the choices belong in a view.
+    """
+    saved, pinned = _saved_choices()
+    return saved, [_task_choice(task, lookup, saved, pinned) for task in _TASKS]
+
+
 def auxiliary_choices(*, lookup: Callable[[str], str]) -> list[dict[str, str | None]]:
     """Show each task's effective fixed choice, or its dynamic active-model fallback."""
-    saved, pinned = _saved_choices()
-    return [_task_choice(task, lookup, saved, pinned) for task in _TASKS]
+    return auxiliary_settings(lookup=lookup)[1]
 
 #: A one-shot's output budget: the ceiling a caller may ask for, and the default.
 MAX_ONESHOT_TOKENS = 1024

@@ -18,6 +18,7 @@
 import React, { useEffect, useState } from 'react';
 // The card keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, act } from '../panel-kit';
+import { TaskModelSettings } from './task-models';
 
 const fmtGb = (bytes: number) => (Number(bytes || 0) / 1024 ** 3).toFixed(1);
 
@@ -125,6 +126,7 @@ export function ModelSetupPanel() {
       <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
         Loopback Ollama only; every pull crosses the Action Kernel and stays under the size cap. Nothing leaves this machine.
       </div>
+      <TaskModelSettings />
     </Card>
   );
 }
