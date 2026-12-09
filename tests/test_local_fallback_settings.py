@@ -2,7 +2,10 @@
 
 import io
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 
 import pytest
 
@@ -104,6 +107,74 @@ def test_cli_ordered_add_remove_clear_and_json(store):
     assert local_fallbacks() == [row("two", "http://localhost:11434", "ollama")]
     assert run("clear")[0] == 0
     assert local_fallbacks() == []
+
+
+def test_cli_move_uses_final_one_based_position(store):
+    choices = [row("one"), row("two"), row("three"), row("four")]
+    store.init_db(force=True)
+    store.put_category("llm", {"local_fallbacks": choices})
+
+    assert run("move", "1", "3")[0] == 0
+    assert local_fallbacks() == [choices[1], choices[2], choices[0], choices[3]]
+    assert run("move", "4", "1")[0] == 0
+    assert local_fallbacks() == [choices[3], choices[1], choices[2], choices[0]]
+
+
+def test_cli_move_invalid_noop_and_dry_run_never_write(store, monkeypatch):
+    choices = [row("one"), row("two"), row("three")]
+    store.init_db(force=True)
+    store.put_category("llm", {"local_fallbacks": choices})
+    writes = []
+    original = store.put_category
+
+    def counted(*args, **kwargs):
+        writes.append((args, kwargs))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, "put_category", counted)
+    for args in (("0", "1"), ("1", "4"), ("4", "1")):
+        code, _, error = run("move", *args)
+        assert code != 0 and "choose a position" in error
+    assert run("move", "2", "2")[0] == 0
+    code, output, _ = run("move", "1", "3", "--dry-run")
+    assert code == 0 and "would move" in output
+    assert output.splitlines()[1:] == [
+        "1. lm-studio http://localhost:1234 two",
+        "2. lm-studio http://localhost:1234 three",
+        "3. lm-studio http://localhost:1234 one",
+    ]
+    assert writes == []
+    assert local_fallbacks() == choices
+
+
+def test_cli_move_refuses_managed_write(store, monkeypatch):
+    choices = [row("one"), row("two")]
+    store.init_db(force=True)
+    store.put_category("llm", {"local_fallbacks": choices})
+    monkeypatch.setattr(managed_scope, "check_setting_write", lambda *a, **k: (_ for _ in ()).throw(
+        managed_scope.ManagedRefused("pinned", names=["llm.local_fallbacks"], source="managed")))
+    code, _, error = run("move", "1", "2")
+    assert code != 0 and "pinned" in error
+    assert local_fallbacks() == choices
+
+
+def test_cli_move_changes_only_selected_profile(tmp_path):
+    env = {**os.environ, "JARVIS_HOME": str(tmp_path / "home"), "JARVIS_TESTING": "1", "PYTHONUTF8": "1"}
+    env.pop("JARVIS_PROFILE", None)
+
+    def cli(*args):
+        result = subprocess.run([sys.executable, "-m", "agents.cli.nerva", *args],
+                                env=env, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    for profile in ((), ("-p", "work")):
+        cli(*profile, "config", "fallbacks", "add", "lm-studio", "http://localhost:1234", "one")
+        cli(*profile, "config", "fallbacks", "add", "lm-studio", "http://localhost:1234", "two")
+    cli("-p", "work", "config", "fallbacks", "move", "1", "2")
+
+    assert json.loads(cli("config", "fallbacks", "list", "--json"))["fallbacks"] == [row("one"), row("two")]
+    assert json.loads(cli("-p", "work", "config", "fallbacks", "list", "--json"))["fallbacks"] == [row("two"), row("one")]
 
 
 def test_ollama_local_tags_are_accepted(store):

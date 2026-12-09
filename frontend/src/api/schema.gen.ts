@@ -10953,6 +10953,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/local-fallbacks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Admin Local Fallbacks
+         * @description Review the saved order. Only an explicit catalog request lists local models.
+         */
+        get: operations["admin_local_fallbacks_api_admin_local_fallbacks_get"];
+        /**
+         * Admin Edit Local Fallbacks
+         * @description Replace the reviewed order under the same settings lock as terminal edits.
+         */
+        put: operations["admin_edit_local_fallbacks_api_admin_local_fallbacks_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/settings/import": {
         parameters: {
             query?: never;
@@ -40697,6 +40721,70 @@ export interface operations {
                     task: string;
                     /** Model */
                     model: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    admin_local_fallbacks_api_admin_local_fallbacks_get: {
+        parameters: {
+            query?: {
+                include_models?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_edit_local_fallbacks_api_admin_local_fallbacks_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Revision */
+                    revision: string;
+                    /** Rows */
+                    rows: {
+                        [key: string]: string;
+                    }[];
+                    /** Acknowledge Context */
+                    acknowledge_context: boolean;
                 };
             };
         };

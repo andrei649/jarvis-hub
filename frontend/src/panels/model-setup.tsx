@@ -19,6 +19,7 @@ import React, { useEffect, useState } from 'react';
 // The card keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, act } from '../panel-kit';
 import { TaskModelSettings } from './task-models';
+import { LocalFallbackSettings } from './local-fallbacks';
 import { useRomanian } from './memory-removal';
 import { routeHref } from '../hud-routing';
 
@@ -73,6 +74,7 @@ export function ModelSetupPanel() {
     <Card title="MODEL SETUP" live={asLive(d, present)}
       sub={rec ? `${rec.tier} · ${rec.model}` : null} onReload={reload}>
       <TaskModelSettings />
+      <LocalFallbackSettings />
       <a className="console-link" href={routeHref('/v2/console/lm-studio')}>
         {ro ? 'Explorează modelele locale' : 'Browse local models'} →
       </a>

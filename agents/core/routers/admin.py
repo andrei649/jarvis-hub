@@ -296,6 +296,11 @@ async def admin_task_models(request: Request):
 })
 async def admin_edit_task_model(request: Request):
     """Update one reviewed override. A null model restores normal resolution."""
+    return await _reviewed_model_write(request, TaskModelEdit, _edit_task_model, admin_task_models,
+                                       "auxiliary_models", "task_models", "invalid_task_model")
+
+
+async def _reviewed_model_write(request, schema, apply, read, key, section, invalid):
     from agents.core.managed_scope import ManagedRefused
     from agents.core.settings_lock import SettingsLockBusy
 
@@ -305,23 +310,152 @@ async def admin_edit_task_model(request: Request):
     if raw is None:
         return nocache_json({"error": "request_too_large"}, status_code=413)
     try:
-        edit = TaskModelEdit.model_validate_json(raw)
+        edit = schema.model_validate_json(raw)
     except ValidationError:
-        return nocache_json({"error": "invalid_task_model"}, status_code=422)
+        return nocache_json({"error": invalid}, status_code=422)
     identity = getattr(request.app.state, "runtime_profile", (None, None))
     try:
-        refused = await _drain_settings_write(_edit_task_model, identity, edit)
+        refused = await _drain_settings_write(apply, identity, edit)
     except SettingsLockBusy:
         return nocache_json({"error": "settings_busy"}, status_code=409)
     except (ValueError, RuntimeError, OSError, sqlite3.Error):
-        return nocache_json({"error": "task_models_unavailable"}, status_code=503)
+        return nocache_json({"error": f"{section}_unavailable"}, status_code=503)
     except ManagedRefused:
-        await _audit_row("Managed task model edit refused", "settings_managed_refused", "llm")
-        return nocache_json({"error": "review_task_models"}, status_code=409)
+        await _audit_row(f"Managed {section} edit refused", "settings_managed_refused", "llm")
+        return nocache_json({"error": f"review_{section}"}, status_code=409)
     if refused is not None:
         return refused
-    await _audit_settings_change("llm", ["auxiliary_models"])
-    return await admin_task_models(request)
+    await _audit_settings_change("llm", [key])
+    return await read(request)
+
+
+class FallbackEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    rows: list[dict[str, str]] = Field(max_length=4)
+    acknowledge_context: bool
+
+
+def _fallback_view(identity):
+    from agents.core import managed_scope, settings_db
+    from agents.core.llm.base import LMStudioBackend, OllamaBackend
+    from agents.core.llm.fallback_settings import fallback_problem, read_local_fallbacks, wire_model
+    from agents.core.llm.model_roles import public_local_origin
+
+    profile, scope = identity
+    if not profile or scope not in {"named", "custom", "default"}:
+        raise ValueError("unknown running profile")
+    policy = managed_scope.scope()
+    rows = read_local_fallbacks(current=policy)
+    managed = managed_scope.setting_pin("llm", "local_fallbacks", policy) is not None
+    router_ = getattr(get_orch(), "llm_router", None)
+    try:
+        native = getattr(router_, "local_backend", None)
+    except RuntimeError:
+        native = None
+    provider = {LMStudioBackend: "lm-studio", OllamaBackend: "ollama"}.get(type(native))
+    endpoint = native.base_url if provider else ""
+    origin = public_local_origin(endpoint) or None
+    # Match the primary used by local_fallback._choices, even if discovery
+    # has a different display name. Never include a private endpoint path.
+    primary = getattr(router_, "_local_model", None) or None
+    if any(not _displayable_model(row["model"]) for row in rows):
+        raise ValueError("unavailable fallback model")
+    if not _displayable_model(primary):
+        primary = None
+    manager = getattr(router_, "model_manager", None)
+    blocked = None
+    if not origin or not primary or fallback_problem([{"provider": provider, "origin": origin, "model": primary}]):
+        blocked = "no_local_route"
+    elif manager is not None and getattr(manager, "enabled", True):
+        blocked = "residency_manager"
+    elif managed_scope.setting_pin("llm", "default_model", policy) is not None:
+        blocked = "pinned_primary"
+    view = {"profile": profile, "scope": scope, "provider": provider, "origin": origin,
+            "primary": primary, "managed": managed, "blocked": blocked, "rows": rows}
+    if blocked != "no_local_route":
+        view["primary_row"] = _saved_selectors(view).get(wire_model(provider, primary))
+    payload = json.dumps([str(settings_db.DB_PATH), endpoint, view], sort_keys=True).encode()
+    view["revision"] = hmac.digest(_TASK_VIEW_KEY, payload, "sha256").hex()
+    return view
+
+
+def _saved_selectors(view):
+    from agents.core.llm.fallback_settings import wire_model
+
+    return {wire_model(row["provider"], row["model"]): row["model"] for row in view["rows"]
+            if row["provider"] == view["provider"] and row["origin"] == view["origin"]}
+
+
+async def _fallback_catalog(view):
+    from agents.core.llm.fallback_settings import fallback_problem, wire_model
+    from agents.core.llm.local_model_inventory import get_local_model_inventory
+
+    if view["blocked"] or view["managed"]:
+        return []
+    provider = view["provider"]
+    saved = _saved_selectors(view)
+    active = wire_model(provider, view["primary"])
+    choices = {}
+    for item in (await get_local_model_inventory())["models"]:
+        model = item.get("id")
+        if item.get("provider") != provider or item.get("available") is not True or not _displayable_model(model):
+            continue
+        if fallback_problem([{"provider": provider, "origin": view["origin"], "model": model}]):
+            continue
+        selector = wire_model(provider, model)
+        if selector != active:
+            choices.setdefault(selector, saved.get(selector, model))
+    return list(choices.values())
+
+
+def _edit_fallbacks(identity, edit):
+    from agents.core.llm.fallback_settings import fallback_problem, wire_model
+
+    view = _fallback_view(identity)
+    if view["managed"] or edit.revision != view["revision"]:
+        return nocache_json({"error": "review_local_fallbacks"}, status_code=409)
+    rows = edit.rows
+    invalid = nocache_json({"error": "invalid_local_fallbacks"}, status_code=422)
+    if (rows and not edit.acknowledge_context) or fallback_problem(rows):
+        return invalid
+    for row in rows:
+        # Keep or remove entries for inactive routes without authorizing new ones there.
+        if row in view["rows"]:
+            continue
+        provider = row["provider"]
+        if (view["blocked"] or provider != view["provider"] or row["origin"] != view["origin"]
+                or not _displayable_model(row["model"])
+                or wire_model(provider, row["model"]) == wire_model(provider, view["primary"])):
+            return invalid
+    values = {"local_fallbacks": rows}
+    if validate_category("llm", values) or route_only_problems("llm", values):
+        return invalid
+    if put_category("llm", values) != (1, []):
+        return nocache_json({"error": "review_local_fallbacks"}, status_code=409)
+    return None
+
+
+@router.get("/api/admin/local-fallbacks", dependencies=[Depends(admin_guard)])
+async def admin_local_fallbacks(request: Request, include_models: bool = False):
+    """Review the saved order. Only an explicit catalog request lists local models."""
+    identity = getattr(request.app.state, "runtime_profile", (None, None))
+    try:
+        view = await asyncio.to_thread(_fallback_view, identity)
+        if include_models:
+            view["models"] = await _fallback_catalog(view)
+    except (ValueError, RuntimeError, OSError, sqlite3.Error):
+        return nocache_json({"error": "local_fallbacks_unavailable"}, status_code=503)
+    return nocache_json(view)
+
+
+@router.put("/api/admin/local-fallbacks", dependencies=[Depends(admin_guard)], openapi_extra={
+    "requestBody": {"required": True, "content": {"application/json": {"schema": FallbackEdit.model_json_schema()}}},
+})
+async def admin_edit_local_fallbacks(request: Request):
+    """Replace the reviewed order under the same settings lock as terminal edits."""
+    return await _reviewed_model_write(request, FallbackEdit, _edit_fallbacks, admin_local_fallbacks,
+                                       "local_fallbacks", "local_fallbacks", "invalid_local_fallbacks")
 
 
 async def _pair_snapshot(changes: dict):

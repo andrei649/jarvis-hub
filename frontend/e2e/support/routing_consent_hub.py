@@ -189,6 +189,24 @@ class InterruptibleModel(FakeOpenAIServer):
         self.started = threading.Event()
         self.release = threading.Event()
         self.tool_returned = threading.Event()
+        self.fallback_attempts = None
+
+    def failure_status(self, payload):
+        model = payload.get("model")
+        if model not in (LOCAL_MODEL, "trial-busy", "trial-ready"):
+            return None
+        text = split_messages(payload.get("messages"))[1]
+        markers = re.findall(r"fallback-trial-(busy|denied|cleared)", text)
+        if not markers:
+            return None
+        trial = markers[-1]
+        with self._lock:
+            if self.fallback_attempts is None:
+                return None
+            self.fallback_attempts.setdefault(trial, []).append(model)
+        if model == LOCAL_MODEL:
+            return 401 if trial == "denied" else 503
+        return 429 if model == "trial-busy" else None
 
     def tool_choice(self, payload):
         messages = payload["messages"]
@@ -359,6 +377,30 @@ def main() -> None:
             # Only the transport factory at Gemini construction is replaced. The
             # real integration write triggers router re-detection after consent.
             gemini_module.llm_async_client = fixture_client
+
+            async def fallback_trial(request: Request) -> dict:
+                from agents.core.llm.local_model_inventory import (
+                    invalidate_local_model_inventory_cache,
+                )
+
+                with local._lock:
+                    if request.method == "POST":
+                        local.fallback_attempts = {}
+                        local.catalog_responses["/v1/models"] = {
+                            "data": [{"id": name, "object": "model"}
+                                     for name in (LOCAL_MODEL, "trial-busy", "trial-ready")]}
+                    elif request.method == "DELETE":
+                        local.fallback_attempts = None
+                        local.catalog_responses.pop("/v1/models", None)
+                    result = {key: list(value) for key, value in (local.fallback_attempts or {}).items()}
+                if request.method != "GET":
+                    invalidate_local_model_inventory_cache()
+                return result
+
+            web.app.add_api_route(
+                "/__test/fallback-order", fallback_trial, methods=["GET", "POST", "DELETE"],
+                dependencies=[Depends(web._admin_guard)], include_in_schema=False,
+            )
 
             async def routing_snapshot(request: Request) -> dict:
                 task_id = request.query_params.get("trial_task", "")

@@ -350,6 +350,10 @@ def build_parser() -> argparse.ArgumentParser:
     fallback_add.add_argument("model", help="local model ID")
     fallback_remove = fallback_verbs.add_parser("remove", help="remove a fallback by its 1-based position")
     fallback_remove.add_argument("position", type=int)
+    fallback_move = fallback_verbs.add_parser("move", help="move a fallback to a 1-based final position")
+    fallback_move.add_argument("from_position", type=int, metavar="FROM")
+    fallback_move.add_argument("to_position", type=int, metavar="TO")
+    fallback_move.add_argument("--dry-run", action="store_true", help="preview the new order without saving")
     fallback_verbs.add_parser("clear", help="disable all configured local fallbacks")
     # H006 — the rest of `hermes config`: an editor over the declared settings, the files,
     # and a migration an operator can read before a boot applies it.
@@ -2409,10 +2413,23 @@ def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> in
                     ctx.err.write(f"{name}: choose a position from 1 to {len(rows)}\n")
                     return EXIT_FAILED
                 rows.pop(ns.position - 1)
+            elif ns.fallback_action == "move":
+                if not 1 <= ns.from_position <= len(rows) or not 1 <= ns.to_position <= len(rows):
+                    ctx.err.write(f"{name}: choose a position from 1 to {len(rows)}\n")
+                    return EXIT_FAILED
+                if ns.from_position == ns.to_position:
+                    ctx.say(f"{name}: unchanged")
+                    return EXIT_OK
+                rows.insert(ns.to_position - 1, rows.pop(ns.from_position - 1))
             problem = fallback_problem(rows)
             if problem:
                 ctx.err.write(problem + "\n")
                 return EXIT_FAILED
+            if ns.fallback_action == "move" and ns.dry_run:
+                ctx.say(f"{name}: would move {ns.from_position} to {ns.to_position}; no changes saved")
+                for number, item in enumerate(rows, 1):
+                    ctx.say(f"{number}. {item['provider']} {item['origin']} {item['model']}")
+                return EXIT_OK
             refusal = _write_setting(settings, name, "llm", "local_fallbacks", rows, ns)
             if refusal:
                 ctx.err.write("".join(line + "\n" for line in refusal))

@@ -369,6 +369,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _chat(self, payload: dict) -> None:
         owner = self.server.owner
+        failure = owner.failure_status(payload)
+        if failure is not None:
+            self._send_json(failure, {"error": {"message": "synthetic provider refusal"}})
+            return
         system, prompt = split_messages(payload.get("messages"))
         if payload.get("tools") and not payload.get("stream"):
             choice = owner.tool_choice(payload)
@@ -459,6 +463,9 @@ class FakeOpenAIServer:
     def record(self, path: str, payload: dict) -> None:
         with self._lock:
             self.requests.append({"path": path, "body": payload})
+
+    def failure_status(self, payload: dict) -> int | None:
+        return None
 
     def tool_choice(self, payload: dict) -> dict | None:
         return None

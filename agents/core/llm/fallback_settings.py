@@ -52,11 +52,12 @@ def fallback_problem(value: object) -> str | None:
     return None
 
 
-def read_local_fallbacks() -> list[dict[str, str]]:
+def read_local_fallbacks(*, current=None) -> list[dict[str, str]]:
     """Read the selected profile and managed choice without creating a settings store."""
     from agents.core import managed_scope, settings_db
 
-    current = managed_scope.scope()
+    if current is None:
+        current = managed_scope.scope()
     if current.problems:
         raise ValueError("managed fallback settings unavailable")
     pin = managed_scope.setting_pin("llm", "local_fallbacks", current)

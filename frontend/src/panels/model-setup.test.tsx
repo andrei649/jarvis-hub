@@ -53,6 +53,17 @@ describe('ModelSetupPanel — the zero-key first-value card, wired honestly', ()
     await waitFor(() => expect(screen.getByText('qwen2.5:14b')).toBeTruthy());
   });
 
+  it('keeps fallback settings closed until requested', async () => {
+    const fn = mockFetch({ '/api/onboarding/model-plan': ok(PLAN),
+      '/api/admin/local-fallbacks': ok({ profile: 'default', scope: 'default', provider: null,
+        origin: null, primary: null, managed: false, blocked: 'no_local_route', revision: 'a'.repeat(64), rows: [] }) });
+    render(<ModelSetupPanel />);
+    expect(fn.mock.calls.some(c => String(c[0]).includes('/api/admin/local-fallbacks'))).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Local conversation fallbacks' }));
+    expect(await screen.findByRole('region', { name: 'Local conversation fallbacks' })).toBeTruthy();
+    expect(fn.mock.calls.filter(c => String(c[0]).includes('/api/admin/local-fallbacks'))).toHaveLength(1);
+  });
+
   it('GETs the plan and renders the pick with its spec-based basis verbatim', async () => {
     const fn = mockFetch({ '/api/onboarding/model-plan': ok(PLAN) });
     render(<ModelSetupPanel />);

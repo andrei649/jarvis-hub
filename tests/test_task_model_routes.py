@@ -163,3 +163,165 @@ def test_unavailable_profile_or_invalid_store_fails_closed(client):
         conn.execute("UPDATE settings SET value='[]' WHERE category='llm' AND key='auxiliary_models'")
     assert client.get(URL).status_code == 503
     assert edit(client, view, "review", "local").status_code == 503
+
+
+FALLBACKS = "/api/admin/local-fallbacks"
+
+
+@pytest.fixture
+async def local_router(client):
+    from agents.core.llm.base import LMStudioBackend
+
+    router = admin.get_orch().llm_router
+    backend = LMStudioBackend("http://127.0.0.1:1234/private-path", trust_env=False)
+    router.local_backend = backend
+    router._local_model = "primary"
+    router.active_model = "primary"
+    try:
+        yield router
+    finally:
+        await backend.client.aclose()
+
+
+def alternative(name, origin="http://127.0.0.1:1234"):
+    return {"provider": "lm-studio", "origin": origin, "model": name}
+
+
+def save_order(client, view, rows, ack=True):
+    return client.put(FALLBACKS, json={"revision": view["revision"], "rows": rows, "acknowledge_context": ack})
+
+
+def test_fallback_review_and_clear_are_owner_only_and_audited_by_key(client, local_router, monkeypatch):
+    from agents.core.llm.fallback_settings import read_local_fallbacks
+
+    audit = []
+
+    async def record(*args):
+        audit.append(args)
+
+    monkeypatch.setattr(admin, "_audit_row", record)
+    for method in ("get", "put"):
+        response = client.request(method, FALLBACKS, headers={"x-test-role": "user"})
+        assert response.status_code == 403
+    response = client.get(FALLBACKS)
+    assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+    assert "private-path" not in response.text and str(settings_db.DB_PATH) not in response.text
+    view = response.json()
+    assert view == {"profile": "studio", "scope": "named", "provider": "lm-studio",
+                    "origin": "http://127.0.0.1:1234", "primary": "primary", "managed": False,
+                    "blocked": None, "primary_row": None, "rows": [], "revision": view["revision"]}
+    rows = [alternative("private-small"), alternative("private-large")]
+    assert save_order(client, view, rows, False).status_code == 422
+    assert read_local_fallbacks() == []
+    second = save_order(client, view, rows).json()
+    assert second["rows"] == read_local_fallbacks() == rows
+    assert "local_fallbacks" in str(audit) and "private-small" not in str(audit)
+    assert save_order(client, view, [], False).status_code == 409
+    third = save_order(client, second, rows[::-1]).json()
+    assert third["rows"] == read_local_fallbacks() == rows[::-1]
+    assert save_order(client, third, [], False).json()["rows"] == read_local_fallbacks() == []
+
+
+def test_fallback_catalog_uses_the_same_eligibility_and_aliases_as_save(client, local_router, monkeypatch):
+    from agents.core.llm import local_model_inventory
+    from agents.core.llm.base import OllamaBackend
+
+    calls = []
+
+    async def inventory():
+        calls.append(True)
+        return {"models": [
+            *({"provider": "ollama", "available": True, "id": name} for name in
+              ("primary:latest", "saved:latest:local", "other", "other:latest", "x" * 114, "bad:cloud")),
+            {"provider": "ollama", "available": False, "id": "offline"},
+            {"provider": "lm-studio", "available": True, "id": "wrong-server"},
+        ]}
+
+    monkeypatch.setattr(local_model_inventory, "get_local_model_inventory", inventory)
+    native = object.__new__(OllamaBackend)
+    native.base_url = "http://localhost:11434"
+    local_router.local_backend = native
+    view = client.get(FALLBACKS).json()
+    row = {"provider": "ollama", "origin": native.base_url, "model": "saved"}
+    saved = save_order(client, view, [row]).json()
+    assert not calls
+    catalog = client.get(FALLBACKS, params={"include_models": True}).json()
+    assert calls == [True] and catalog["revision"] == saved["revision"]
+    assert catalog["models"] == ["saved", "other"]
+    local_router._local_model = "saved:latest"
+    assert client.get(FALLBACKS).json()["primary_row"] == "saved"
+
+
+def test_fallback_review_binds_profile_primary_server_and_concurrent_writes(client, local_router):
+    first = client.get(FALLBACKS).json()
+    rows = [alternative("small")]
+    client.app.state.runtime_profile = ("other", "named")
+    assert save_order(client, first, rows).status_code == 409
+    client.app.state.runtime_profile = ("studio", "named")
+    local_router._local_model = local_router.active_model = "other"
+    assert save_order(client, first, rows).status_code == 409
+    local_router._local_model = local_router.active_model = "primary"
+    original = local_router.local_backend.base_url
+    local_router.local_backend.base_url = "http://127.0.0.1:1234/changed"
+    assert save_order(client, first, rows).status_code == 409
+    local_router.local_backend.base_url = original
+    settings_db.put_category("llm", {"local_fallbacks": [alternative("cli")]})
+    assert save_order(client, first, rows).status_code == 409
+    view = client.get(FALLBACKS).json()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda name: save_order(client, view, [alternative(name)]), ("one", "two")))
+    assert sorted(result.status_code for result in results) == [200, 409]
+
+
+def test_fallback_editor_refuses_unreviewed_routes_and_malformed_input(client, local_router):
+    view = client.get(FALLBACKS).json()
+    for rows in ([alternative("primary")], [alternative("remote", "https://example.invalid")],
+                 [alternative("other", "http://localhost:1234")], [alternative("private", "http://a:b@localhost")],
+                 [alternative("one")] * 2, [alternative(str(i)) for i in range(5)],
+                 [dict(alternative("one"), extra="private")], [alternative("openrouter/cloud")]):
+        refused = save_order(client, view, rows)
+        assert refused.status_code == 422 and "private" not in refused.text
+    assert save_order(client, view, [alternative("one")], 1).status_code == 422
+    assert client.put(FALLBACKS, content="{}").status_code == 415
+    assert client.put(FALLBACKS, json={"private": "x" * 5000}).status_code == 413
+    assert client.get(FALLBACKS).json() == view
+
+
+def test_fallback_editor_preserves_other_origins_and_allows_offline_removal(client, local_router):
+    old = alternative("other", "http://localhost:1234")
+    settings_db.put_category("llm", {"local_fallbacks": [old]})
+    view = client.get(FALLBACKS).json()
+    saved = save_order(client, view, [alternative("small"), old]).json()
+    local_router.local_backend = None
+    offline = client.get(FALLBACKS).json()
+    assert offline["blocked"] == "no_local_route" and offline["origin"] is None
+    assert save_order(client, saved, [], False).status_code == 409
+    assert save_order(client, offline, [alternative("new")]).status_code == 422
+    assert save_order(client, offline, [old]).json()["rows"] == [old]
+
+
+def test_fallback_editor_reports_manager_and_policy_and_refuses_managed_mutation(client, local_router, monkeypatch):
+    local_router.model_manager = SimpleNamespace(enabled=True)
+    view = client.get(FALLBACKS).json()
+    assert view["blocked"] == "residency_manager"
+    assert save_order(client, view, [alternative("new")]).status_code == 422
+    local_router.model_manager.enabled = False
+    pins = {"default_model": "primary"}
+    monkeypatch.setattr(managed_scope, "setting_pin", lambda cat, key, current=None:
+                        (pins[key], "managed") if cat == "llm" and key in pins else None)
+    assert client.get(FALLBACKS).json()["blocked"] == "pinned_primary"
+    pins["local_fallbacks"] = [alternative("managed")]
+    managed = client.get(FALLBACKS).json()
+    assert managed["managed"] and managed["rows"] == pins["local_fallbacks"]
+    assert save_order(client, managed, [], False).status_code == 409
+
+
+def test_fallback_view_withholds_malformed_store_and_invalid_profile(client):
+    settings_db.put_category("llm", {"local_fallbacks": [alternative("ok")]})
+    with sqlite3.connect(settings_db.DB_PATH) as db:
+        db.execute("UPDATE settings SET value = ? WHERE category = 'llm' AND key = 'local_fallbacks'",
+                   ('[{"private":"not-for-display"}]',))
+    response = client.get(FALLBACKS)
+    assert response.status_code == 503 and "not-for-display" not in response.text
+    client.app.state.runtime_profile = (None, None)
+    assert client.get(FALLBACKS).status_code == 503

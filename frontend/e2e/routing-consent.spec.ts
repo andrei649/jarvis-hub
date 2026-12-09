@@ -1109,3 +1109,80 @@ test('restore a catalog revision, then review local replacements again after an 
   await expect(page.getByText(/Unchanged files.*2/)).toBeVisible();
   expect(await disk()).toEqual({original: true, extra: false, loaded: true});
 });
+
+test('reviewed fallback order survives reload, handles two refusals and stops on auth or clear', async ({page}) => {
+  const path = '/api/admin/local-fallbacks';
+  const trial = '/__test/fallback-order';
+  const headers = adminHeaders;
+  const read = async (url: string) => {
+    const response = await page.request.get(url, {headers});
+    expect(response.status()).toBe(200);
+    return response.json();
+  };
+  const button = (name: string) => page.getByRole('button', {name, exact: true});
+  const setup = async () => {
+    await page.goto('/v2/console/model-setup');
+    await button('Local conversation fallbacks').click();
+    await expect(button('Reload local fallbacks')).toBeVisible();
+  };
+  const initial = await read(path);
+  expect(initial.rows).toEqual([]);
+  expect(initial.blocked).toBeNull();
+  expect((await page.request.post(trial, {headers})).ok()).toBe(true);
+  try {
+    await setup();
+    await button('List available local models').click();
+    for (const model of ['trial-ready', 'trial-busy']) {
+      await page.getByRole('combobox', {name: 'Available local models'}).selectOption(model);
+      await button('Add fallback').click();
+    }
+    const consent = page.getByRole('checkbox', {name: /conversation and earlier tool results/i});
+    await consent.check();
+    await button('Move trial-busy up').click();
+    await expect(consent).not.toBeChecked();
+    await expect(button('Save fallback order')).toBeDisabled();
+    await consent.check();
+    await button('Save fallback order').click();
+    await expect(page.getByText('Fallback order saved.', {exact: true})).toBeVisible();
+    const order = await read(path);
+    expect(order.rows.map((r: {model: string}) => r.model)).toEqual(['trial-busy', 'trial-ready']);
+    const stale = await page.request.put(path, {headers, data: {
+      revision: initial.revision, rows: [], acknowledge_context: false,
+    }});
+    expect(stale.status()).toBe(409);
+    await page.goto('/v2/chat');
+    // The hub can reopen the history-search trial, whose fixture requests two tools.
+    await ask(page, '/new');
+    await to(page).selectOption('frigga');
+    const sent = await ask(page, 'Answer this synthetic question fallback-trial-busy');
+    const models = [initial.primary, 'trial-busy', 'trial-ready'];
+    expect((await read(trial)).busy).toEqual(models);
+    expect(sent.end.model_calls?.map(call => call.model)).toEqual(models);
+    const notices = (sent.end as End & {notices: Array<{text: string}>}).notices.map(n => n.text).join(' ');
+    expect(notices).toMatch(/trial-busy.*503/);
+    expect(notices).toMatch(/trial-ready.*429/);
+    const expectPrimaryOnly = async (tag: string) => {
+      const result = await page.request.post('/chat', {headers, data: {
+        agent: 'frigga', message: 'Answer this synthetic question fallback-trial-' + tag,
+      }});
+      expect(result.ok()).toBe(true);
+      expect((await read(trial))[tag]).toEqual([initial.primary]);
+    };
+    await expectPrimaryOnly('denied');
+    await setup();
+    await expect(button('Move trial-busy up')).toBeDisabled();
+    await button('Clear all fallbacks').click();
+    await button('Save fallback order').click();
+    await expect(page.getByText('Fallback order saved.', {exact: true})).toBeVisible();
+    expect((await read(path)).rows).toEqual([]);
+    await expectPrimaryOnly('cleared');
+  } finally {
+    const current = await read(path);
+    if (current.rows.length) {
+      await page.request.put(path, {headers, data: {
+        revision: current.revision, rows: [], acknowledge_context: false,
+      }});
+    }
+    await page.request.delete(trial, {headers});
+  }
+});
