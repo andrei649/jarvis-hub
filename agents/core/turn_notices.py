@@ -16,11 +16,30 @@ from __future__ import annotations
 
 import errno
 import sqlite3
+from contextlib import contextmanager
 from contextvars import ContextVar
 
 #: ``None`` — nobody is collecting — is distinct from ``[]``, a turn that had
 #: nothing to say.
 _turn_notices: ContextVar[list[dict] | None] = ContextVar("jarvis_turn_notices", default=None)
+_saved_reply: ContextVar[dict[str, str] | None] = ContextVar("saved_reply", default=None)
+
+
+@contextmanager
+def watch_saved_reply(session_id: str):
+    """Only a successful snapshot can confirm a background reply for this chat."""
+    saved = {session_id: ""}
+    token = _saved_reply.set(saved)
+    try:
+        yield saved
+    finally:
+        _saved_reply.reset(token)
+
+
+def record_saved_reply(session_id: str, content: str) -> None:
+    saved = _saved_reply.get()
+    if saved is not None and session_id in saved:
+        saved[session_id] = content
 
 
 def open_turn_notices() -> tuple[list[dict], object]:
@@ -108,4 +127,4 @@ def spoken_text(message: object) -> str:
 
 
 __all__ = ["FootedReply", "open_turn_notices", "record_history_save_failure", "record_turn_notice",
-           "reset_turn_notices", "spoken_text"]
+           "reset_turn_notices", "spoken_text", "watch_saved_reply", "record_saved_reply"]

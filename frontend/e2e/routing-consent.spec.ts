@@ -2069,6 +2069,97 @@ test('a Workshop correction returns to its saved Chat for explicit editing witho
   expect(outgoing).toEqual([]);
 });
 
+test('background result opens the exact other chat and leaves the working draft and recipient intact', async ({page, context}) => {
+  test.setTimeout(110000);
+  await context.route('**/*', route =>
+    new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
+  await page.goto('/v2/chat');
+  await ask(page, '/new');
+  await to(page).selectOption('frigga');
+  const source = (await ask(page, 'The pear observation is green. Remember this for later.')).end.session_id;
+  expect(source).toBeTruthy();
+  const title = 'Pear notes ' + randomUUID().slice(0, 8);
+  expect((await ask(page, '/title ' + title)).end.text).toContain(title);
+  const owner = await context.newPage();
+  await owner.addInitScript(id => sessionStorage.setItem('nerva.chat.session_id', id!), source);
+  await owner.goto('/v2/chat');
+  await expect(owner.getByText('The pear observation is green. Remember this for later.', {exact: true})).toBeVisible();
+  const working = (await ask(page, '/new')).end.session_id;
+  expect(working).not.toBe(source);
+  await to(page).selectOption('frigga');
+  expect((await ask(page, 'Keep this conversation separate.')).end.session_id).toBe(working);
+  const draft = 'Keep this draft ' + randomUUID();
+  await field(page).fill(draft);
+  const before = (await routing(page)).cloud.count;
+  const button = (p: Page) => p.getByRole('button', {name: /^Background work/});
+  const dialog = (p: Page) => p.getByRole('dialog', {name: 'Background work'});
+  await button(owner).click();
+  await dialog(owner).getByLabel('Background instruction').fill('Summarize the saved pear observation');
+  await dialog(owner).getByRole('combobox', {name: 'Agent'}).selectOption('frigga');
+  await dialog(owner).getByRole('button', {name: 'Start background task'}).click();
+  const row = (p: Page) => dialog(p).getByRole('listitem').filter({hasText: title});
+  await expect(row(owner)).toContainText('New reply', {timeout: 40000});
+  await owner.close();
+  await page.bringToFront();
+  await expect(button(page)).toHaveText(/[1-9]\d* new result/, {timeout: 25000});
+  await button(page).click();
+  await expect(row(page)).toContainText('New reply');
+  const popup = context.waitForEvent('page');
+  await row(page).getByRole('button', {name: 'Open conversation'}).click();
+  const child = await popup;
+  await expect(child.getByText('Background pear history confirmed', {exact: true})).toBeVisible();
+  await expect(field(child)).toHaveValue('');
+  await child.close();
+  await page.bringToFront();
+  if (!await dialog(page).isVisible()) await button(page).click();
+  await row(page).getByRole('button', {name: 'Dismiss notice'}).click();
+  await expect(row(page)).toHaveCount(0);
+  await dialog(page).getByRole('button', {name: 'Close', exact: true}).click();
+  await expect(field(page)).toHaveValue(draft);
+  await expect(to(page)).toHaveValue('frigga');
+  expect((await ask(page, draft)).end.session_id).toBe(working);
+  expect((await routing(page)).cloud.count).toBe(before);
+});
+
+test('background result cancellation stops a running command and survives a late model response', async ({page}) => {
+  await page.context().route('**/*', route =>
+    new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
+  const gate = '/__test/background';
+  await page.setViewportSize({width: 390, height: 820});
+  await page.goto('/v2/chat');
+  await ask(page, '/new');
+  await to(page).selectOption('frigga');
+  const sid = (await ask(page, 'Use this disposable conversation.')).end.session_id;
+  const title = 'Cancel trial ' + randomUUID().slice(0, 8);
+  expect((await ask(page, '/title ' + title)).end.text).toContain(title);
+  expect((await page.request.post(gate, {headers: adminHeaders})).ok()).toBe(true);
+  try {
+    expect((await ask(page, '/bg Wait for the background cancellation trial')).end.text).toContain('queued');
+    await expect.poll(async () => (await (await page.request.get(gate, {headers: adminHeaders})).json()).waiting,
+      {timeout: 30000}).toBe(true);
+    await page.getByRole('button', {name: /^Background work/}).click();
+    const dialog = page.getByRole('dialog', {name: 'Background work'});
+    const row = dialog.getByRole('listitem').filter({hasText: title});
+    await expect(row).toContainText(/running/i);
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await row.getByRole('button', {name: 'Cancel background task'}).click();
+    await expect(row).toContainText(/cancelled/i);
+    await dialog.getByRole('button', {name: 'Close', exact: true}).click();
+  } finally {
+    await page.request.delete(gate, {headers: adminHeaders});
+  }
+  const check = await ask(page, '/bg status');
+  expect(check.end.session_id).toBe(sid);
+  expect(check.end.text).toContain('cancelled');
+  const saved = await page.request.get('/sessions/' + sid + '/view', {headers: adminHeaders});
+  expect(saved.ok()).toBe(true);
+  expect(JSON.stringify((await saved.json()).turns)).not.toContain('Late synthetic reply after cancellation');
+  await page.reload();
+  await page.getByRole('button', {name: /^Background work/}).click();
+  await expect(page.getByRole('dialog', {name: 'Background work'}).getByRole('listitem')
+    .filter({hasText: title})).toContainText(/cancelled/i);
+});
+
 test('one recurring instruction can also be controlled by its conversation commands', async ({page}) => {
   await page.context().route('**/*', route =>
     new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
@@ -2139,10 +2230,20 @@ test('one recurring instruction wakes its own saved conversation and keeps the d
     return h?.status === 'paused' ? h.reason : h?.status;
   }, {timeout: 100000, intervals: [1500, 3000]}).toBe('done');
   expect((await read()).runs).toBe(1);
-  await button('Refresh saved messages').click();
+  await page.getByRole('button', {name: /^Background work/}).click();
+  const inbox = page.getByRole('dialog', {name: 'Background work'});
+  const current = inbox.getByRole('listitem').filter({has: page.getByRole('button', {name: 'Refresh saved messages'})});
+  await expect(current).toContainText('New reply');
+  await current.getByRole('button', {name: 'Refresh saved messages'}).click();
+  await expect(inbox).toHaveCount(0);
   await expect(page.getByText('Scheduled orchard history confirmed', {exact: true})).toBeVisible();
   await expect(field(page)).toHaveValue(draft);
   expect((await routing(page)).cloud.count).toBe(cloud);
+  await page.getByRole('button', {name: /^Background work/}).click();
+  await current.getByRole('button', {name: 'Dismiss notice'}).click();
+  await expect(current).toHaveCount(0);
+  await inbox.getByRole('button', {name: 'Close', exact: true}).click();
+  await expect(field(page)).toHaveValue(draft);
   await open();
   await button('Clear recurring instruction').click();
   await expect.poll(read).toBeNull();

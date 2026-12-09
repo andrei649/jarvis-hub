@@ -37,11 +37,16 @@ def initialize(conn):
     )
     conn.execute("""CREATE TABLE IF NOT EXISTS session_history_instances (
         session_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL, allow_legacy INTEGER NOT NULL DEFAULT 0,
-        foreign_lineage INTEGER NOT NULL DEFAULT 0, read_marker TEXT
+        foreign_lineage INTEGER NOT NULL DEFAULT 0, read_marker TEXT,
+        background_task TEXT, background_notice TEXT
     )""")
     columns = {row[1] for row in conn.execute("PRAGMA table_info(session_history_instances)")}
     if "read_marker" not in columns:
         conn.execute("ALTER TABLE session_history_instances ADD COLUMN read_marker TEXT")
+    if "background_task" not in columns:
+        conn.execute("ALTER TABLE session_history_instances ADD COLUMN background_task TEXT")
+    if "background_notice" not in columns:
+        conn.execute("ALTER TABLE session_history_instances ADD COLUMN background_notice TEXT")
     if "foreign_lineage" not in columns:
         conn.execute("ALTER TABLE session_history_instances ADD COLUMN foreign_lineage INTEGER NOT NULL DEFAULT 0")
         conn.execute("UPDATE session_history_instances SET foreign_lineage=1 "

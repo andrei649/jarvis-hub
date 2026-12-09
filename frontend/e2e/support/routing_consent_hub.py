@@ -432,8 +432,17 @@ def main() -> None:
         # The existing responder's default is 64 dimensions; the real memory store needs 768.
         model_fixture.embed = lambda text: fixture_embed(text, dimensions=768)
         ordinary_reply = model_fixture.compose_reply
+        background_entered = threading.Event()
+        background_release = threading.Event()
 
         def recurring_reply(system, prompt):
+            if "Wait for the background cancellation trial" in prompt:
+                background_entered.set()
+                background_release.wait(60)
+                return "Late synthetic reply after cancellation"
+            if "Summarize the saved pear observation" in prompt:
+                return ("Background pear history confirmed" if "pear observation is green" in system + prompt
+                        else "Background pear history missing")
             if "Repeat the saved orchard observation" in prompt:
                 return ("Scheduled orchard history confirmed" if "orchard observation is amber" in system + prompt
                         else "Scheduled orchard history missing")
@@ -587,6 +596,19 @@ def main() -> None:
 
             web.app.add_api_route(
                 "/__test/fallback-steer", fallback_steer_trial, methods=["GET", "POST", "PUT", "DELETE"],
+                dependencies=[Depends(web._admin_guard)], include_in_schema=False,
+            )
+
+            async def background_trial(request: Request) -> dict:
+                if request.method == "POST":
+                    background_entered.clear()
+                    background_release.clear()
+                elif request.method == "DELETE":
+                    background_release.set()
+                return {"waiting": background_entered.is_set() and not background_release.is_set()}
+
+            web.app.add_api_route(
+                "/__test/background", background_trial, methods=["GET", "POST", "DELETE"],
                 dependencies=[Depends(web._admin_guard)], include_in_schema=False,
             )
 

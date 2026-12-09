@@ -27,8 +27,10 @@ def open_hub(path):
 
     async def turn(text, *, session_id, agent_override, channel):
         from agents.core.llm.physical_local import physical_local_required
+        from agents.core.turn_notices import record_saved_reply
         assert physical_local_required() and current_principal().admin
         orch.seen.append((text, session_id, agent_override, channel))
+        record_saved_reply(session_id, "Done for today")
         return "Done for today"
 
     orch.handle_input = turn
@@ -280,7 +282,7 @@ async def test_safe_mode_leaves_work_dormant_and_allows_clear(hub, monkeypatch):
     monkeypatch.setenv("JARVIS_SAFE_MODE", "1")
     await hb.scan(hub)
     assert not hub.seen and await decide(hub) == started
-    assert not hb._scheduler_running(hub)
+    assert not hb.scheduler_running(hub)
     await decide(hub, "clear", revision=started["revision"])
     with pytest.raises(hb.HeartbeatRefused, match="safe mode"):
         await decide(hub, "start")

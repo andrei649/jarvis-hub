@@ -25,7 +25,7 @@ export function saveSelection(id:string, instance:string|null) {
   } catch { /* The in-memory selection still works without storage. */ }
 }
 
-export function openChatWindow(id:string, instance:string, recipient:string|null): boolean {
+export function openChatWindow(id:string, instance:string, recipient:string|null, bindParent = true): boolean {
   let child: Window | null;
   try { child = window.open('about:blank', '_blank'); }
   catch { return false; }
@@ -38,7 +38,7 @@ export function openChatWindow(id:string, instance:string, recipient:string|null
     child.sessionStorage.setItem(CHAT_SESSION_KEY,id);
     child.sessionStorage.setItem(bindingKey,binding);
     if (recipient) child.sessionStorage.setItem(CHAT_RECIPIENT_KEY,recipient);
-    sessionStorage.setItem(bindingKey,binding);
+    if (bindParent) sessionStorage.setItem(bindingKey,binding);
     child.location.replace(appUrl('/v2/chat'));
     return true;
   } catch {

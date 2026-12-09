@@ -10,7 +10,7 @@ from contextlib import AsyncExitStack, nullcontext
 from time import time as now
 from types import SimpleNamespace
 
-from . import estop, safe_mode
+from . import estop, safe_mode, session_background_store
 from .session_continuation import identity, prepare_session
 from .session_heartbeat_route import HeartbeatRefused, live_owner, owner_route
 from .session_loops import _deliver, _route_base, _session_busy, _touch_route, tick_decision
@@ -53,9 +53,17 @@ def _check_revision(state, revision):
         raise HeartbeatRefused("This instruction changed. Refresh and review it again.")
 
 
-def _scheduler_running(orch):
+def scheduler_running(orch, job="session-heartbeats"):
     scheduler = getattr(getattr(orch, "heartbeat_scheduler", None), "scheduler", None)
-    return bool(not safe_mode.enabled() and scheduler and scheduler.running and scheduler.get_job("session-heartbeats"))
+    return bool(not safe_mode.enabled() and scheduler and scheduler.running and scheduler.get_job(job))
+
+
+def validate_instruction(orch, prompt, agent):
+    if (not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 2000
+            or prompt.lstrip().startswith("/")):
+        raise HeartbeatRefused("Enter a plain instruction of 1–2000 characters.", 422)
+    if not isinstance(agent, str) or agent not in orch.agents or agent == "athena":
+        raise HeartbeatRefused("Choose an available agent that can use a local model.", 422)
 
 
 async def control(orch, session_id, principal, *, expected_session_instance, action="status",
@@ -77,15 +85,11 @@ async def control(orch, session_id, principal, *, expected_session_instance, act
         if action == "start":
             if state:
                 raise HeartbeatRefused("Clear the existing instruction before starting another.")
-            if (not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 2000
-                    or prompt.lstrip().startswith("/")):
-                raise HeartbeatRefused("Enter a plain instruction of 1–2000 characters.", 422)
+            validate_instruction(orch, prompt, agent)
             if type(interval_seconds) is not int or not 60 <= interval_seconds <= 86400:
                 raise HeartbeatRefused("Choose an interval from 60 seconds to one day.", 422)
             if type(limit) is not int or not 1 <= limit <= 100:
                 raise HeartbeatRefused("Choose between 1 and 100 runs.", 422)
-            if not isinstance(agent, str) or agent not in orch.agents or agent == "athena":
-                raise HeartbeatRefused("Choose an available agent that can use a local model.", 422)
             return {
                 "route": route, "channel": route["channel"], "prompt": prompt.strip(), "agent": agent,
                 "interval_seconds": interval_seconds, "limit": limit, "runs": 0, "status": "active",
@@ -123,7 +127,7 @@ async def control(orch, session_id, principal, *, expected_session_instance, act
     except (sqlite3.Error, OSError, json.JSONDecodeError) as exc:
         raise HeartbeatRefused("Could not read or save the instruction. Check the conversation again.", 503) from exc
     public = {k: v for k, v in state.items() if k not in {"route", "since"}} if state else None
-    return {"heartbeat": public, "scheduler_running": _scheduler_running(orch)}
+    return {"heartbeat": public, "scheduler_running": scheduler_running(orch)}
 
 
 def _due(cp):
@@ -138,7 +142,30 @@ def _due(cp):
     return [(sid, instance, json.loads(raw)) for sid, instance, raw in rows]
 
 
-async def _turn(orch, sid, state, principal):
+async def prepare_turn(orch, sid, route, agent, *, limit, runs, since, wall_seconds):
+    if estop.get_state() is not None:
+        raise HeartbeatRefused("Emergency stop is active.")
+    if agent not in orch.agents:
+        raise HeartbeatRefused("The selected agent is unavailable.")
+    if not orch.memory.conversation.persist:
+        raise HeartbeatRefused("Conversation saving is disabled.")
+    live_owner(orch, sid, route)
+    async with orch.memory._lock:
+        orch.memory._ensure_rewind_ready(sid, activate=False)
+    await prepare_session(orch, sid)
+    principal = live_owner(orch, sid, route)
+    when = now()
+    allowed, reason = tick_decision(
+        orch, sid, SimpleNamespace(max_ticks=limit, ticks_fired=runs),
+        now=when, agent=agent, budget_since=since,
+        wall_seconds=wall_seconds,
+    )
+    if not allowed or estop.get_state() is not None:
+        raise HeartbeatRefused(reason or "Emergency stop is active.")
+    return principal, when
+
+
+async def run_turn(orch, sid, state, principal):
     from . import chat_cloud_history
     from .llm.physical_local import physical_local_scope
     from .orchestrator import (
@@ -147,7 +174,7 @@ async def _turn(orch, sid, state, principal):
         is_failed_turn_reply,
         reset_turn_principal,
     )
-    from .turn_notices import open_turn_notices, reset_turn_notices
+    from .turn_notices import open_turn_notices, reset_turn_notices, watch_saved_reply
 
     prompt, agent, channel = state["prompt"], state["agent"], state["channel"]
     web = (chat_cloud_history.web_turn(chat_cloud_history.WebTurn(prompt, sid, agent))
@@ -155,7 +182,7 @@ async def _turn(orch, sid, state, principal):
     token = bind_turn_principal(principal)
     notices, notice_token = open_turn_notices()
     try:
-        with child_turn_scope(sid), physical_local_scope(), web:
+        with child_turn_scope(sid), physical_local_scope(), web, watch_saved_reply(sid) as saved:
             reply = await orch.handle_input(prompt, channel=channel, session_id=sid, agent_override=agent)
     finally:
         reset_turn_notices(notice_token)
@@ -164,6 +191,8 @@ async def _turn(orch, sid, state, principal):
         raise HeartbeatRefused("Could not confirm the saved reply. Check the conversation before resuming.")
     if not isinstance(reply, str) or not reply.strip() or is_failed_turn_reply(agent, reply.strip()):
         raise HeartbeatRefused("The local turn did not complete. Check the conversation and model.")
+    if saved[sid] != reply:
+        raise HeartbeatRefused("No matching saved reply was confirmed. Review the conversation before retrying.")
     if channel == "telegram":
         live_owner(orch, sid, state["route"])
         if not await _deliver(orch, state["route"], reply):
@@ -193,41 +222,32 @@ async def _tick(orch, sid, instance, state):
         try:
             current = await asyncio.to_thread(_read_or_change, cp, sid, instance)
             _check_revision(current, state["revision"])
-            if estop.get_state() is not None:
-                raise HeartbeatRefused("Emergency stop is active.")
-            if state["agent"] not in orch.agents:
-                raise HeartbeatRefused("The selected agent is unavailable.")
-            if not orch.memory.conversation.persist:
-                raise HeartbeatRefused("Conversation saving is disabled.")
-            live_owner(orch, sid, route)
-            async with orch.memory._lock:
-                orch.memory._ensure_rewind_ready(sid, activate=False)
-            await prepare_session(orch, sid)
-            principal = live_owner(orch, sid, route)
-            when = now()
-            allowed, reason = tick_decision(
-                orch, sid, SimpleNamespace(max_ticks=state["limit"], ticks_fired=state["runs"]),
-                now=when, agent=state["agent"], budget_since=state["since"],
-                wall_seconds=state["limit"] * state["interval_seconds"] + 86400,
+            principal, when = await prepare_turn(
+                orch, sid, route, state["agent"], limit=state["limit"], runs=state["runs"],
+                since=state["since"], wall_seconds=state["limit"] * state["interval_seconds"] + 86400,
             )
-            if not allowed or estop.get_state() is not None:
-                raise HeartbeatRefused(reason or "Emergency stop is active.")
             # Commit before the turn can act. After an interrupted process the owner
             # can pause and review the counted attempt. Never silently replay it.
             state = await update(status="running", last_started_at=when, runs=state["runs"] + 1,
                                  next_at=None, reason="If interrupted, pause and review this attempt before resuming.")
-            await _turn(orch, sid, state, principal)
+            await run_turn(orch, sid, state, principal)
+            if state["channel"] == "web":
+                # A pause or clear during the turn supersedes the schedule, not its saved reply.
+                await asyncio.to_thread(session_background_store.notify, cp, sid, instance)
         except HeartbeatRefused as exc:
-            await update(status="paused", reason=str(exc), next_at=None)
-            return
+            failure = str(exc)
         except Exception:
             logger.warning("Recurring conversation turn failed", exc_info=True)
-            await update(status="paused", reason="Check the conversation and local model before resuming.", next_at=None)
+            failure = "Check the conversation and local model before resuming."
+        else:
+            done = state["runs"] >= state["limit"]
+            await update(status="done" if done else "active", last_finished_at=now(),
+                         reason="Run limit reached" if done else "",
+                         next_at=None if done else when + state["interval_seconds"])
             return
-        done = state["runs"] >= state["limit"]
-        await update(status="done" if done else "active", last_finished_at=now(),
-                     reason="Run limit reached" if done else "",
-                     next_at=None if done else when + state["interval_seconds"])
+        await update(status="paused", reason=failure, next_at=None)
+        if state["channel"] == "web":
+            await asyncio.to_thread(session_background_store.notify, cp, sid, instance, "review")
 
 
 async def scan(orch):

@@ -773,7 +773,10 @@ class CheckpointManager:
                     self._conn.execute("UPDATE sessions SET metadata=? WHERE id=?",
                                        (json.dumps(meta, ensure_ascii=False), member))
                     if stamps.get("archived_at"):
+                        from .session_background_store import archive_queued
+
                         # Reopening an archived chat must not reactivate unattended work.
+                        archive_queued(self._conn, member)
                         self._conn.execute("""
                             UPDATE session_heartbeats SET state=json_set(state,
                                 '$.status','paused', '$.next_at',NULL, '$.reason','Conversation archived',

@@ -31,6 +31,7 @@ import contextlib
 import json
 import logging
 import re
+import sqlite3
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -735,6 +736,57 @@ async def get_session_plan(session_id: str, req: Request):
     from agents.core import todo_tool
 
     return JSONResponse(todo_tool.TODOS.read(session_id), headers=_NO_STORE)
+
+
+class BackgroundRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["start", "cancel", "dismiss"]
+    expected_session_instance: str = Field(min_length=1)
+    revision: str | None
+    prompt: str | None = None
+    agent: str = "jarvis"
+
+
+@router.get("/sessions/background", dependencies=[Depends(owner_web_principal)])
+async def background_results(session_id: str | None = None, expected_session_instance: str | None = None):
+    import asyncio
+
+    from agents.core import session_background as background
+
+    if ((session_id is None) != (expected_session_instance is None)
+            or (session_id is not None and (not is_valid_session_id(session_id) or not expected_session_instance))):
+        return JSONResponse({"error": "Select an exact saved conversation."}, status_code=422, headers=_NO_STORE)
+    orch = get_orch()
+    if orch is None:
+        return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
+    try:
+        result = await asyncio.to_thread(background.store.list_items, orch.checkpoints,
+                                         session_id, expected_session_instance)
+        return JSONResponse({**result, "scheduler_running": background.available(orch)}, headers=_NO_STORE)
+    except background.HeartbeatRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status, headers=_NO_STORE)
+    except (sqlite3.Error, OSError):
+        return JSONResponse({"error": "Background results unavailable."}, status_code=503, headers=_NO_STORE)
+
+
+@router.post("/sessions/{session_id}/background", dependencies=[Depends(owner_web_principal)])
+async def change_background(session_id: str, body: BackgroundRequest):
+    from agents.core import session_background as background
+
+    if not is_valid_session_id(session_id):
+        return JSONResponse({"error": "invalid session_id"}, status_code=400, headers=_NO_STORE)
+    orch = get_orch()
+    if orch is None:
+        return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
+    try:
+        result = await background.change(orch, session_id, body.expected_session_instance,
+                                         action=body.action, revision=body.revision,
+                                         prompt=body.prompt, agent=body.agent)
+        return JSONResponse(result, headers=_NO_STORE)
+    except background.HeartbeatRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status, headers=_NO_STORE)
+    except (sqlite3.Error, OSError):
+        return JSONResponse({"error": "Check background work before retrying."}, status_code=503, headers=_NO_STORE)
 
 
 class SessionHeartbeatRequest(BaseModel):

@@ -29,6 +29,7 @@ import type { PowerState } from './power-chip';
 import { RememberMessageDialog } from './remember-message';
 import { ChatTaskDialog } from './chat-task-dialog';
 import { ChatJobsDialog } from './chat-jobs-dialog';
+import { ChatBackground } from './chat-background';
 import { CompareAgentsDialog } from './compare-agents';
 import { ChatHistorySearch, historyOwnerKey, historySourceLabel, type HistoryReference } from './chat-history-search';
 import { selectableChatAgents, type ChatAgent } from './chat-routing-policy';
@@ -885,6 +886,8 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
         lang={lang} open={copiesOpen} onClose={() => { setCopiesOpen(false); if (copiesOpen) optionsButton.current?.focus(); }}/>}
       {jobsOpen && !demo && (variant === 'chat' || variant === 'floating') && <ChatJobsDialog lang={lang} opener={optionsButton.current} onClose={() => setJobsOpen(false)}
         sessionId={sessionId} instance={draftInstance || null} agent={agent} agents={agents} onHeartbeatChange={exists => { heartbeatVersion.current++; setHeartbeatExists(exists); }}/>}
+      {selectedTurn && !demo && (variant === 'chat' || variant === 'floating') && <ChatBackground lang={lang} sessionId={sessionId}
+        instance={draftInstance || null} agents={agents} turnActive={turnActive} refreshSaved={chatWindow?.refresh}/>}
       {heartbeatExists && !jobsOpen && chatWindow && <div className="n-composer__reconnect-status" role="status">
         {lang === 'ro' ? 'Instrucțiunea recurentă poate adăuga răspunsuri.' : 'The recurring instruction may add replies.'}{' '}
         <button type="button" disabled={turnActive} onClick={() => chatWindow.refresh()}>{lang === 'ro' ? 'Actualizează mesajele salvate' : 'Refresh saved messages'}</button>

@@ -14508,6 +14508,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/background": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Background Results */
+        get: operations["background_results_sessions_background_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/background": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Change Background */
+        post: operations["change_background_sessions__session_id__background_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/heartbeat": {
         parameters: {
             query?: never;
@@ -18854,6 +18888,25 @@ export interface components {
             origin: string;
             /** Approval Deadline At */
             approval_deadline_at?: string | null;
+        };
+        /** BackgroundRequest */
+        BackgroundRequest: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "start" | "cancel" | "dismiss";
+            /** Expected Session Instance */
+            expected_session_instance: string;
+            /** Revision */
+            revision: string | null;
+            /** Prompt */
+            prompt?: string | null;
+            /**
+             * Agent
+             * @default jarvis
+             */
+            agent: string;
         };
         /** BlenderPreview */
         BlenderPreview: {
@@ -46201,6 +46254,73 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    background_results_sessions_background_get: {
+        parameters: {
+            query?: {
+                session_id?: string | null;
+                expected_session_instance?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_background_sessions__session_id__background_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackgroundRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

@@ -50,7 +50,10 @@ def hub(tmp_path, monkeypatch):
     turns = []
 
     async def turn(text, *, session_id, agent_override, channel):
+        from agents.core.turn_notices import record_saved_reply
+
         turns.append((text, session_id, agent_override, channel))
+        record_saved_reply(session_id, "Finished locally")
         return "Finished locally"
 
     orch.handle_input = turn
@@ -162,7 +165,10 @@ async def test_route_change_during_turn_blocks_delivery(hub):
     hub.orch._turn_finished_at.clear()
 
     async def changed(*args, **kwargs):
+        from agents.core.turn_notices import record_saved_reply
+
         hub.orch._channel_sessions[hub.base] = "new_session"
+        record_saved_reply(hub.base, "Private response")
         return "Private response"
 
     hub.orch.handle_input = changed

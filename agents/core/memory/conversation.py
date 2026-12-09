@@ -14,10 +14,26 @@ from agents.core.paths import data_root
 from agents.core.turn_usage import validated_model_calls, validated_reply_usage
 from agents.core.validation import is_valid_session_id
 
-from ..turn_notices import record_history_save_failure
+from ..turn_notices import record_history_save_failure, record_saved_reply
 from .persistence import RewindPersistenceError, list_sessions, load_memory_snapshot, save_memory
 
 logger = logging.getLogger("jarvis.memory.conversation")
+
+
+async def _finish_append(write):
+    # Cancelling to_thread cannot stop its writer. Keep the conversation lock
+    # until the older snapshot can no longer overwrite the following turn.
+    worker = asyncio.create_task(write)
+    cancelled = False
+    while not worker.done():
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            cancelled = True
+    result = worker.result()
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,10 +450,10 @@ class ConversationMemory:
                 draft = (None if session_id in self.foreign_origins else
                          interrupted.writer_for(session_id, self.instances.get(session_id), role, channel))
                 try:
-                    saved = await asyncio.to_thread(
+                    saved = await _finish_append(asyncio.to_thread(
                         self._persist_turn, session_id, turn_dict, turns_data,
                         self.instances.get(session_id), self.revisions[session_id],
-                        session_id in self.rewound_sessions, **({"draft": draft} if draft else {}))
+                        session_id in self.rewound_sessions, **({"draft": draft} if draft else {})))
                     if source_scope and not saved:
                         raise OSError("sourced question snapshot was not saved")
                 except Exception:
@@ -449,6 +465,7 @@ class ConversationMemory:
                 if saved and role == "assistant":
                     from .compaction_state import _digest
 
+                    record_saved_reply(session_id, content)
                     return DurableAppendReceipt(
                         session_id, self.instances.get(session_id),
                         self.revisions[session_id], len(turns_data), _digest(turn_dict),

@@ -1298,6 +1298,7 @@ def build_default_registry() -> CommandRegistry:
     from .platform_commands import platform_command
     from .restart_command import restart_command
     from .review_command import review_command
+    from .session_background import command as background_command
     from .session_loops import loop_command
     from .update_commands import update_command
     from .verify.command import verify_command
@@ -1385,6 +1386,8 @@ def build_default_registry() -> CommandRegistry:
                                    usage="[interval] <prompt> [--times N] [--until <cond>] | status | pause | resume | stop"))
     registry.register(SlashCommand("proactive", "same as /loop", loop_command, tier=ADMIN,
                                    usage="[interval] <prompt> | status | pause | resume | stop"))
+    registry.register(SlashCommand("bg", "run a local turn in the background in desktop Chat",
+                                   background_command, tier=ADMIN, usage="<instruction> | status | cancel"))
     registry.register(SlashCommand("heartbeat", "repeat a bounded prompt in this conversation",
                                    heartbeat_command, tier=ADMIN, aliases=("hb",),
                                    usage="every <interval> <prompt> [--times N] | status | pause | resume | clear"))
