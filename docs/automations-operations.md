@@ -8,6 +8,29 @@ In desktop Chat, open **Options → Scheduled jobs** (Romanian **Opțiuni → Sa
 2. Pause it before changing the time. Select **edit**, save, check the next run and resume when ready. Check the scheduler status and time zone before relying on delivery.
 3. To remove it, select the delete button and check the name and ID in the confirmation. Close the panel to return to the draft.
 
+## Review a suggestion from Chat
+
+Use an owner desktop Chat with tools enabled and a model that can call them.
+Try “Propose a reminder to take a break every day at 15:00” or
+„Propune-mi un memento pentru o pauză în fiecare zi la ora 15.”
+The agent can call `propose_job` with a template and its fields. A reply
+in Chat alone does not schedule anything.
+
+1. Open **Options → Scheduled jobs → Refresh proposals** (Romanian **Opțiuni → Sarcini programate → Actualizează propunerile**). Check the active profile. If the list is empty, check tool availability or create the task manually.
+2. Check who proposed it, the full message or prompt, the executing agent, time and zone. For a one-time reminder check the exact UTC instant. A relative delay starts when proposed. Dismiss an incorrect or expired suggestion and request a replacement.
+3. **Dismiss** removes the suggestion. **Accept** asks for confirmation, then schedules the reviewed action. There is no immediate test run. Check the scheduler and next run in the job list.
+
+Results start with external delivery off. An agent task can still use its
+configured models and tools, including network services. Review those settings
+before accepting. A missing named agent stops that task from running as a
+different agent. Use the existing job editor for later changes or delivery.
+
+The profile keeps up to 32 pending suggestions across restarts. Two windows
+accepting the same suggestion share one creation receipt. If a reply is lost,
+refresh and inspect the job list. A retry of that suggestion cannot recreate
+a deleted job. A fresh request such as “in two hours” can propose a different
+instant. Compare pending times before accepting.
+
 ## Recover a missing creation reply
 
 If **arm** or **create job** loses its reply, check the list first. In the **same tab and profile**, submit the **same details** again. This also works after reloading the page. A successful retry identifies the existing job and reports its current schedule. It does not enqueue another first run.
