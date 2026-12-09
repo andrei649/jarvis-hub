@@ -931,9 +931,11 @@ class JobStore:
         from .jobs_incidents import JobIncidents
         from .jobs_notepad import JobNotepadKV
         from .jobs_outputs import JobOutputs
+        from .jobs_proposals import JobProposals
         self.incidents = JobIncidents(self)
         self.notepad_kv = JobNotepadKV(self)
         self.outputs = JobOutputs(self)
+        self.proposals = JobProposals(self)
         with self._lock:
             self._conn.execute("""CREATE TABLE IF NOT EXISTS job_direct_attempts (
                 run_id INTEGER PRIMARY KEY, job_id TEXT NOT NULL)""")
@@ -1005,6 +1007,7 @@ class JobStore:
         options: dict | None = None,
         create_key: str | None = None,
         payload_hash: str | None = None,
+        proposal: dict | None = None,
     ) -> Job:
         options = validate_options(options if options is not None else {}, url_screen=getattr(self, 'url_screen', None))
         name = " ".join(str(name or "").split())
@@ -1028,6 +1031,12 @@ class JobStore:
                                          (self.profile, key_hash)).fetchone()
                     if bound is not None:
                         raise JobCreateReplay(bound)
+                if proposal is not None:
+                    if cron != proposal["cron"]:
+                        raise ValueError("the reviewed schedule changed; request a fresh proposal")
+                    # A dismissal and a creation race for the same row. Rollback restores it.
+                    if not self.proposals.consume_locked(proposal["id"]):
+                        raise KeyError(proposal["id"])
                 count = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
                 if count >= MAX_JOBS:
                     raise ValueError(f"the store holds {MAX_JOBS} jobs; delete one first")
@@ -1930,6 +1939,39 @@ class JobRunner:
     def create(self, **kwargs: Any) -> Job:
         return self.arm(**kwargs)[0]
 
+    def propose(self, blueprint: str, params: dict, *, agent: str) -> dict:
+        return self.store.proposals.propose(blueprint, params, agent=agent)
+
+    def _scheduled_agent(self, action):
+        agent = str(action.get("agent") or "jarvis")
+        # Interactive routing can fall back to Jarvis. A scheduled prompt must
+        # stay with the agent the owner selected.
+        agents = getattr(self._orch, "agents", None)
+        if agents is not None and agent not in agents:
+            raise ValueError(f"scheduled agent {agent!r} is unavailable")
+        return agent
+
+    def accept_proposal(self, proposal_id: str):
+        if not re.fullmatch(r"[a-f0-9]{32}", proposal_id):
+            raise KeyError(proposal_id)
+        # A space cannot appear in a caller-supplied HTTP Idempotency-Key.
+        key = "proposal " + proposal_id
+        proposal = self.store.proposals.get(proposal_id)
+        if proposal is None:
+            receipt = self.store.create_receipt(key)
+            if receipt is not None:
+                raise JobCreateReplay(receipt)
+            raise KeyError(proposal_id)
+        if str(self.scheduler_timezone()) != proposal["timezone"]:
+            raise ValueError("the scheduler time zone changed; request a fresh proposal")
+        if proposal["action"]["type"] == "ask":
+            self._scheduled_agent(proposal["action"])
+        # Resolve relative times only when proposing. An expired instant fails normal validation.
+        at = run_at(proposal["cron"])
+        return self.arm(name=proposal["name"], schedule_text=at.isoformat() if at else proposal["schedule_text"],
+                        action=proposal["action"], blueprint=proposal["blueprint"], options={"deliver": []},
+                        first_run=False, create_key=key, payload_hash=proposal_id, proposal=proposal)
+
     def arm(self, *, first_run: bool | None = None, **kwargs: Any) -> tuple[Job, dict | None, str]:
         """Create and schedule a job and, when first_run_decision agrees, queue a first run now.
 
@@ -2323,6 +2365,7 @@ class JobRunner:
 
     async def _ask(self, job: Job, action: Mapping[str, Any], *,
                    publish_candidate: Callable[[str], None] | None = None) -> tuple[str, str]:
+        agent = self._scheduled_agent(action)
         prompt = str(action.get("prompt", ""))
         from agents.core.security.quarantine import fence_tool_result
 
@@ -2386,8 +2429,8 @@ class JobRunner:
                 router = getattr(self._orch, "llm_router", None)
                 if not callable(getattr(router, "select_backend", None)):
                     raise SelectionError("job pins require the governed model router")
-                router.select_backend(str(action.get("agent") or "jarvis"), prompt)
-            call_args = {"agent": str(action.get("agent") or "jarvis"), "channel": "job"}
+                router.select_backend(agent, prompt)
+            call_args = {"agent": agent, "channel": "job"}
             if callable(detailed):
                 from ..turn_stops import turn_stops_scope
 

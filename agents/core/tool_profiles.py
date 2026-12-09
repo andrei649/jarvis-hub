@@ -116,7 +116,7 @@ SESSION_SCOPED_TOOLS: frozenset[str] = frozenset({"todo"})
 #: the owner's hub (H400: ``delegate_task``). Offered to the owner at the operator surface
 #: only: not to a guest, not to an inbound turn (a channel message is untrusted input), not
 #: to a job, and not through ``llm.guest_tools`` either.
-OWNER_OPERATOR_TOOLS: frozenset[str] = frozenset({"memory", "delegate_task"})
+OWNER_OPERATOR_TOOLS: frozenset[str] = frozenset({"memory", "delegate_task", "propose_job"})
 MAX_AGENT_PATTERNS = 64
 MAX_PATTERN_CHARS = 64
 

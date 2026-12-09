@@ -112,7 +112,8 @@ async def jobs_list():
     requests = [receipt for row in runner.store.dispatch.outstanding()
                 if (receipt := runner.store.dispatch.get(row["id"])) is not None]
     return nocache_json({"jobs": [_job_view(runner, job) for job in runner.store.list()], "scheduler": runner.snapshot(),
-                         "requests": requests, "unread_inbox_count": runner.store.outputs.unread_count()})
+                         "requests": requests, "proposals": runner.store.proposals.list(),
+                         "unread_inbox_count": runner.store.outputs.unread_count()})
 
 
 @router.get("/api/jobs/blueprints", dependencies=[Depends(admin_guard)])
@@ -120,6 +121,37 @@ async def jobs_blueprints():
     from agents.core.autonomy.jobs import blueprint_catalog
 
     return nocache_json({"blueprints": blueprint_catalog()})
+
+
+def _replay_creation(runner, bound, payload_hash):
+    job_id = bound["job_id"]
+    if bound["payload_hash"] != payload_hash:
+        return JSONResponse({"error": "idempotency_key_reused",
+                             "detail": "this Idempotency-Key was already used with a different job request"},
+                            status_code=409)
+    job = runner.store.get(job_id)
+    if job is None:
+        return JSONResponse({"error": "job_creation_deleted", "detail": "the original job was deleted",
+                             "job_id": job_id}, status_code=409)
+    if bound["state"] != "complete":
+        return JSONResponse({"error": "job_creation_incomplete",
+                             "detail": "the original job was saved but setup did not complete; inspect it before retrying",
+                             "job_id": job_id}, status_code=409)
+    first = runner.store.dispatch.get(bound["first_run_id"]) if bound["first_run_id"] else None
+    if bound["first_run_id"] and first is None:
+        first = {"id": bound["first_run_id"], "job_id": job_id, "status": "history_unavailable"}
+    confirmation = f"Job already created; current schedule: {job.schedule_text} ({job.cron})"
+    if first:
+        confirmation += f"; first run {first['status'].replace('_', ' ')}"
+    result = nocache_json({"ok": True, "replayed": True, "job": _job_view(runner, job),
+                           "first_run": first, "confirmation": confirmation})
+    result.headers["Idempotent-Replayed"] = "true"
+    return result
+
+def _created(runner, job, first_run, confirmation):
+    # H687 — the first-run receipt (queued now) or null when the job waits for its cadence.
+    return nocache_json({"ok": True, "job": _job_view(runner, job), "first_run": first_run,
+                         "confirmation": confirmation}, status_code=201)
 
 
 @router.post("/api/jobs", dependencies=[Depends(admin_guard)])
@@ -148,33 +180,8 @@ async def jobs_create(body: JobCreateBody, request: Request):
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         payload_hash = hashlib.sha256(canonical.encode()).hexdigest()
 
-    def replay(bound):
-        job_id = bound["job_id"]
-        if bound["payload_hash"] != payload_hash:
-            return JSONResponse({"error": "idempotency_key_reused",
-                                 "detail": "this Idempotency-Key was already used with a different job request"},
-                                status_code=409)
-        job = runner.store.get(job_id)
-        if job is None:
-            return JSONResponse({"error": "job_creation_deleted", "detail": "the original job was deleted",
-                                 "job_id": job_id}, status_code=409)
-        if bound["state"] != "complete":
-            return JSONResponse({"error": "job_creation_incomplete",
-                                 "detail": "the original job was saved but setup did not complete; inspect it before retrying",
-                                 "job_id": job_id}, status_code=409)
-        first = runner.store.dispatch.get(bound["first_run_id"]) if bound["first_run_id"] else None
-        if bound["first_run_id"] and first is None:
-            first = {"id": bound["first_run_id"], "job_id": job_id, "status": "history_unavailable"}
-        confirmation = f"Job already created; current schedule: {job.schedule_text} ({job.cron})"
-        if first:
-            confirmation += f"; first run {first['status'].replace('_', ' ')}"
-        result = nocache_json({"ok": True, "replayed": True, "job": _job_view(runner, job),
-                               "first_run": first, "confirmation": confirmation})
-        result.headers["Idempotent-Replayed"] = "true"
-        return result
-
     if key and (bound := runner.store.create_receipt(key)) is not None:
-        return replay(bound)
+        return _replay_creation(runner, bound, payload_hash)
     try:
         if body.blueprint:
             name, schedule_text, action = instantiate_blueprint(body.blueprint, body.params)
@@ -191,16 +198,43 @@ async def jobs_create(body: JobCreateBody, request: Request):
                                                   blueprint=body.blueprint, options=body.options,
                                                   first_run=body.first_run, create_key=key, payload_hash=payload_hash)
     except JobCreateReplay as exc:
-        return replay(exc.receipt)
+        return _replay_creation(runner, exc.receipt, payload_hash)
     except JobCreationIncomplete as exc:
         return JSONResponse({"error": "job_creation_incomplete",
                              "detail": "the job was saved but its first run could not be queued; inspect it",
                              "job_id": exc.job_id}, status_code=409)
     except ValueError as exc:
         return _refused(str(exc))
-    # H687 — the first-run receipt (queued now) or null when the job waits for its cadence.
-    return nocache_json({"ok": True, "job": _job_view(runner, job), "first_run": first_run,
-                         "confirmation": confirmation}, status_code=201)
+    return _created(runner, job, first_run, confirmation)
+
+
+class ProposalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["accept", "dismiss"]
+
+
+@router.post("/api/jobs/proposals/{proposal_id}", dependencies=[Depends(admin_guard)])
+async def decide_job_proposal(proposal_id: str, body: ProposalDecision):
+    """Review a saved template. The caller cannot replace the proposed action."""
+    from agents.core.autonomy.jobs import JobCreateReplay
+
+    runner = _runner()
+    if runner is None:
+        return _unavailable()
+    try:
+        if body.decision == "dismiss":
+            if runner.store.proposals.dismiss(proposal_id):
+                return nocache_json({"ok": True, "dismissed": True})
+        else:
+            return _created(runner, *runner.accept_proposal(proposal_id))
+    except JobCreateReplay as exc:
+        return _replay_creation(runner, exc.receipt, proposal_id)
+    except KeyError:
+        pass
+    except ValueError as exc:
+        return _refused(str(exc))
+    return JSONResponse({"error": "proposal is no longer pending"}, status_code=404)
 
 
 @router.get("/api/jobs/doctor", dependencies=[Depends(admin_guard)])

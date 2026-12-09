@@ -690,6 +690,7 @@
   "POST /api/jobs/inbox/{run_id}/continue": "admin",
   "POST /api/jobs/inbox/{run_id}/read": "admin",
   "POST /api/jobs/incidents/{incident_id}/ack": "admin",
+  "POST /api/jobs/proposals/{proposal_id}": "admin",
   "POST /api/jobs/tick": "admin",
   "POST /api/jobs/{job_id}/pause": "admin",
   "POST /api/jobs/{job_id}/resume": "admin",

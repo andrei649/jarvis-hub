@@ -1842,6 +1842,9 @@ class AutonomyCoordinator:
             posture=lambda: tool_profile.posture().key,
             shared_session=_on_shared_session,
         )
+        from .job_proposal_tool import register_job_proposal_tool
+
+        register_job_proposal_tool(server, runner=lambda: getattr(self._orch, "jobs", None))
         # H314 — the model writes its long-term memory (the LivingMemory core and user
         # rings): owner-operator turns only, audited in the intent log, undoable.
         from .memory_tool import register_memory_tool, switched_on

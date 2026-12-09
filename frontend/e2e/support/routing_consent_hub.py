@@ -245,6 +245,30 @@ class InterruptibleModel(FakeOpenAIServer):
             return {"index": 0, "finish_reason": "stop",
                     "message": {"role": "assistant", "content": "Local alternative answered."}}
         messages = payload["messages"]
+        latest = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"), "")
+        # A local turn can include earlier prompts in the same user message.
+        proposals = re.findall(r"Propose the trial (reminder|habit_reminder) for month (\d+)", latest)
+        if proposals:
+            blueprint, month = proposals[-1]
+            call_id = "trial_proposal_" + blueprint
+            result = next((m for m in reversed(messages) if m.get("tool_call_id") == call_id), None)
+            if result:
+                envelope = self._history_result(result.get("content", ""))
+                data = envelope.get("result", envelope)
+                answer = ("Review the pending suggestion in Scheduled jobs."
+                          if data.get("scheduled") is False and data.get("proposal", {}).get("id")
+                          else "Proposal refused: " + str(data.get("reason", data.get("error", "unexpected result")))[:120])
+            elif any(t["function"]["name"] == "propose_job" for t in payload["tools"]):
+                field = "message" if blueprint == "reminder" else "habit"
+                args = {"blueprint": blueprint, "params": {field: "Stretch after lunch",
+                                                           "schedule_text": f"0 12 1 {month} *"}}
+                call = {"id": call_id, "type": "function",
+                        "function": {"name": "propose_job", "arguments": json.dumps(args)}}
+                return {"index": 0, "finish_reason": "tool_calls",
+                        "message": {"role": "assistant", "content": "", "tool_calls": [call]}}
+            else:
+                answer = "Proposal tool unavailable."
+            return {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": answer}}
         question = next((str(m.get("content", "")) for m in messages
                          if m.get("role") == "user" and "Find the page-two Hermes marker" in str(m.get("content"))), "")
         if question:

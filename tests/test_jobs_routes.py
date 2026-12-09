@@ -163,6 +163,42 @@ def test_every_jobs_route_is_owner_only(hub):
     assert client.get("/api/jobs/deliveries").status_code == 401
     assert client.get("/api/jobs/deliveries/1").status_code == 401
     assert client.post("/api/jobs/deliveries/1", json={"action": "retry", "revision": "old"}).status_code == 401
+    assert client.post("/api/jobs/proposals/x", json={"decision": "accept"}).status_code == 401
+
+
+def test_review_dismiss_and_accept_exact_proposals_from_two_clients(hub):
+    import asyncio
+
+    client, orch, telegram = hub
+    runner = orch.jobs
+    proposal = runner.propose("reminder", {"message": "Stretch"}, agent="jarvis")
+    other = runner.propose("morning_brief", {}, agent="jarvis")
+    pending = client.get("/api/jobs", headers=ADMIN).json()
+    assert not pending["jobs"] and {p["id"] for p in pending["proposals"]} == {proposal["id"], other["id"]}
+    assert proposal["action"] == {"type": "remind", "message": "Stretch"}
+    assert proposal["agent"] == "jarvis" and proposal["timezone"]
+    path = "/api/jobs/proposals/" + other["id"]
+    assert client.post(path, headers=ADMIN, json={"decision": "dismiss"}).json()["dismissed"]
+    assert client.post(path, headers=ADMIN, json={"decision": "accept"}).status_code == 404
+    path = "/api/jobs/proposals/" + proposal["id"]
+    assert client.post(path, headers=ADMIN, json={"decision": "accept", "action": {}}).status_code == 422
+    assert not runner.store.list()
+    accepted = client.post(path, headers=ADMIN, json={"decision": "accept"})
+    assert accepted.status_code == 201 and accepted.json()["first_run"] is None
+    job = accepted.json()["job"]
+    assert job["cron"] == proposal["cron"] and job["options"]["deliver"] == []
+    replay = client.post(path, headers=ADMIN, json={"decision": "accept"})
+    assert replay.status_code == 200 and replay.json()["replayed"] and replay.json()["job"]["id"] == job["id"]
+    assert client.post(path, headers=ADMIN, json={"decision": "dismiss"}).status_code == 404
+    assert len(runner.store.list()) == 1 and not runner.store.dispatch.outstanding()
+    assert client.get("/api/jobs", headers=ADMIN).json()["proposals"] == []
+    run = asyncio.run(runner.fire(job["id"], force=True))
+    assert run.status == "ok" and run.summary == "Stretch"
+    assert not telegram.sent
+    assert runner.store.outputs.unread_count() == 1
+    client.delete("/api/jobs/" + job["id"], headers=ADMIN)
+    assert client.post(path, headers=ADMIN, json={"decision": "accept"}).status_code == 409
+    assert not runner.store.list()
 
 
 def test_review_only_one_saved_destination_over_http(hub, monkeypatch):

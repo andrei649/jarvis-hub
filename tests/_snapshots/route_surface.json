@@ -686,6 +686,7 @@
   "POST /api/jobs/inbox/{run_id}/continue",
   "POST /api/jobs/inbox/{run_id}/read",
   "POST /api/jobs/incidents/{incident_id}/ack",
+  "POST /api/jobs/proposals/{proposal_id}",
   "POST /api/jobs/tick",
   "POST /api/jobs/{job_id}/pause",
   "POST /api/jobs/{job_id}/resume",

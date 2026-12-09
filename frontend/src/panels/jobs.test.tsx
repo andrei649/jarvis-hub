@@ -60,6 +60,118 @@ function mockFetch(routes) {
 }
 
 describe('JobsPanel', () => {
+  const proposal = {id: 'p-1', blueprint: 'reminder', name: 'Pay rent', agent: 'friday',
+    schedule_text: 'every month on the 1st at 09:00', cron: '0 9 1 * *', timezone: 'Europe/Bucharest',
+    action: {type: 'remind', message: 'Pay <rent>\nCheck account'}, created_at: '2026-12-09T08:00:00Z'};
+
+  it('shows complete pending details and consequences before an explicit acceptance', async () => {
+    localStorage.setItem('hud.admin_token', 'secret');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const calls = mockFetch({
+      'POST /api/jobs/proposals/p-1': {ok: true, job: JOB, confirmation: 'Scheduled on its cadence'},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [], proposals: [proposal], scheduler: {alive: true}},
+    });
+    try {
+      render(<JobsPanel />);
+      const region = await screen.findByRole('region', {name: 'Pending automation review'});
+      expect(region.textContent).toContain('friday');
+      expect(region.textContent).toContain('Europe/Bucharest');
+      expect(region.textContent).toContain('0 9 1 * *');
+      expect(region.textContent).toContain('Pay <rent>');
+      expect(region.textContent).toContain('Check account');
+      expect(region.textContent).toContain('no immediate first run');
+      expect(region.querySelector('rent')).toBeNull();
+      expect(calls.some(c => c.method === 'POST')).toBe(false);
+      fireEvent.click(screen.getByRole('button', {name: 'Accept Pay rent'}));
+      expect(calls.some(c => c.method === 'POST')).toBe(false);
+      confirm.mockReturnValue(true);
+      fireEvent.click(screen.getByRole('button', {name: 'Accept Pay rent'}));
+      await waitFor(() => expect(calls.some(c => c.method === 'POST' && c.url.includes('/api/jobs/proposals/p-1'))).toBe(true));
+      expect(calls.find(c => c.method === 'POST').body).toEqual({decision: 'accept'});
+      expect(calls.find(c => c.method === 'POST').headers).toHaveProperty('X-Admin-Token');
+      expect((await screen.findByRole('status')).textContent).toContain('Scheduled on its cadence');
+    } finally { confirm.mockRestore(); }
+  });
+
+  it('offers Romanian review and dismisses without accepting', async () => {
+    const previousLang = document.documentElement.lang;
+    document.documentElement.lang = 'ro';
+    const calls = mockFetch({
+      'POST /api/jobs/proposals/p-1': {ok: true, dismissed: true},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [], proposals: [{...proposal, action: {type: 'ask', agent: 'jarvis', prompt: 'Review my notes'}}], scheduler: {alive: true}},
+    });
+    try {
+      render(<JobsPanel />);
+      const region = await screen.findByRole('region', {name: 'Verificarea automatizărilor propuse'});
+      expect(region.textContent).toContain('fără o primă rulare imediată');
+      expect(region.textContent).toContain('Propusă de friday');
+      expect(region.textContent).toContain('Agentul care va executa sarcina jarvis');
+      expect(region.textContent).toContain('Review my notes');
+      fireEvent.click(screen.getByRole('button', {name: 'Respinge Pay rent'}));
+      await waitFor(() => expect(calls.find(c => c.method === 'POST')?.body).toEqual({decision: 'dismiss'}));
+      expect(screen.queryByRole('button', {name: 'Acceptă Pay rent'})).toBeNull();
+    } finally { document.documentElement.lang = previousLang; }
+  });
+
+  it('refreshes after a conflict and never silently retries acceptance', async () => {
+    const calls = mockFetch({
+      'POST /api/jobs/proposals/p-1': {__status: 409, body: {error: 'proposal_conflict'}},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [], proposals: [proposal], scheduler: {alive: true}},
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      render(<JobsPanel />);
+      fireEvent.click(await screen.findByRole('button', {name: 'Accept Pay rent'}));
+      await waitFor(() => expect(calls.filter(c => c.method === 'GET' && c.url.endsWith('/api/jobs')).length).toBeGreaterThan(1));
+      expect(calls.filter(c => c.method === 'POST')).toHaveLength(1);
+      expect(screen.getByRole('status').textContent).toContain('proposal_conflict');
+    } finally { confirm.mockRestore(); }
+  });
+
+  it('keeps an uncertain result explicit and requires a fresh click to retry', async () => {
+    const calls = mockFetch({
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [], proposals: [proposal], scheduler: {alive: true}},
+    });
+    const originalFetch = global.fetch;
+    let attempts = 0;
+    global.fetch = vi.fn((url, init) => {
+      if (init?.method === 'POST' && String(url).includes('/api/jobs/proposals/p-1')) {
+        attempts++;
+        return Promise.reject(new Error('connection lost'));
+      }
+      return originalFetch(url, init);
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      render(<JobsPanel />);
+      fireEvent.click(await screen.findByRole('button', {name: 'Accept Pay rent'}));
+      await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Outcome unknown'));
+      await waitFor(() => expect(calls.filter(c => c.method === 'GET' && c.url.endsWith('/api/jobs')).length).toBeGreaterThan(1));
+      expect(attempts).toBe(1);
+      fireEvent.click(screen.getByRole('button', {name: 'Accept Pay rent'}));
+      await waitFor(() => expect(attempts).toBe(2));
+    } finally { confirm.mockRestore(); }
+  });
+
+  it('distinguishes a server refusal from an uncertain network result', async () => {
+    mockFetch({
+      'POST /api/jobs/proposals/p-1': {__status: 422, body: {error: 'schedule no longer valid'}},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [], proposals: [proposal], scheduler: {alive: true}},
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      render(<JobsPanel />);
+      fireEvent.click(await screen.findByRole('button', {name: 'Accept Pay rent'}));
+      await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Decision refused'));
+      expect(screen.getByRole('status').textContent).toContain('schedule no longer valid');
+    } finally { confirm.mockRestore(); }
+  });
+
   it('reviews unresolved deliveries first, pages, and can include closed records', async () => {
     const first = {id: 7, job_id: JOB.id, run_id: 12, target: 'owner-chat', status: 'held',
       revision: 'r1', attempts: 0, created_at: '2026-12-09T08:00:00Z', can_retry: false, can_acknowledge: true};

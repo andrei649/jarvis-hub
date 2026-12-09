@@ -683,6 +683,7 @@
   "POST /api/jobs/inbox/{run_id}/continue": "jobs_inbox_continue_api_jobs_inbox__run_id__continue_post",
   "POST /api/jobs/inbox/{run_id}/read": "jobs_inbox_mark_read_api_jobs_inbox__run_id__read_post",
   "POST /api/jobs/incidents/{incident_id}/ack": "jobs_incident_ack_api_jobs_incidents__incident_id__ack_post",
+  "POST /api/jobs/proposals/{proposal_id}": "decide_job_proposal_api_jobs_proposals__proposal_id__post",
   "POST /api/jobs/tick": "jobs_tick_api_jobs_tick_post",
   "POST /api/jobs/{job_id}/pause": "jobs_pause_api_jobs__job_id__pause_post",
   "POST /api/jobs/{job_id}/resume": "jobs_resume_api_jobs__job_id__resume_post",

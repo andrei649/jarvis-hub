@@ -247,6 +247,84 @@ function DeliveryReview({ro, jobs}: {ro: boolean; jobs: any[]}) {
   </section>;
 }
 
+type JobProposal = {id: string; blueprint: string; name: string; agent: string; schedule_text: string;
+  cron: string; timezone: string; action: Record<string, unknown>; created_at: string};
+
+function ProposalReview({ro, proposals, loading, unavailable, reload}: {
+  ro: boolean; proposals: JobProposal[]; loading: boolean; unavailable: boolean; reload: () => void;
+}) {
+  const label = (english: string, romanian: string) => ro ? romanian : english;
+  const [busy, setBusy] = useState<string | null>(null);
+  const [resolved, setResolved] = useState<string[]>([]);
+  const [message, setMessage] = useState('');
+  const visible = proposals.filter(proposal => !resolved.includes(proposal.id));
+  const decide = async (proposal: JobProposal, decision: 'accept' | 'dismiss') => {
+    if (busy || loading || unavailable) return;
+    if (decision === 'accept' && !window.confirm(label(
+      `Schedule “${proposal.name}” · ${proposal.schedule_text} (${proposal.timezone})? No immediate first run.`,
+      `Programezi „${proposal.name}” · ${proposal.schedule_text} (${proposal.timezone})? Prima rulare va avea loc conform programului.`))) return;
+    setBusy(proposal.id);
+    setMessage('');
+    try {
+      const reply = await apiPost(`${JOBS_PATH}/proposals/${encodeURIComponent(proposal.id)}`,
+        {decision}, {admin: true}) as any;
+      if (reply?.ok === true && (decision === 'accept' ? reply.job : reply.dismissed === true)) {
+        setResolved(old => [...old, proposal.id]);
+        setMessage(decision === 'accept'
+          ? label(`${reply.replayed ? 'Already scheduled' : 'Scheduled'} “${proposal.name}” · ${reply.confirmation || `${reply.job.schedule_text || ''} (${reply.job.cron || ''})`}`,
+            `${reply.replayed ? 'Deja programată' : 'Programată'} „${proposal.name}” · ${reply.confirmation || `${reply.job.schedule_text || ''} (${reply.job.cron || ''})`}`)
+          : label(`Dismissed “${proposal.name}”. No job was scheduled.`, `Propunerea „${proposal.name}” a fost respinsă. Nu s-a programat nicio sarcină.`));
+      } else {
+        setMessage(label('Outcome unknown. Review the refreshed proposals and jobs before deciding whether to retry.',
+          'Rezultat necunoscut. Verifică propunerile și sarcinile actualizate înainte de a decide dacă reîncerci.'));
+      }
+    } catch (error: any) {
+      setMessage(error?.status === 404 || error?.status === 409
+        ? label(`Proposal changed or disappeared · ${refusalReason(error)}. Review the refreshed list before deciding again.`,
+          `Propunerea s-a schimbat sau a dispărut · ${refusalReason(error)}. Verifică lista actualizată înainte de a decide din nou.`)
+        : error?.status && error.status < 500
+          ? label(`Decision refused · ${refusalReason(error)}. Review the refreshed list before deciding again.`,
+            `Decizie refuzată · ${refusalReason(error)}. Verifică lista actualizată înainte de a decide din nou.`)
+        : label(`Outcome unknown · ${refusalReason(error)}. Review the refreshed proposals and jobs before deciding whether to retry.`,
+          `Rezultat necunoscut · ${refusalReason(error)}. Verifică propunerile și sarcinile actualizate înainte de a decide dacă reîncerci.`));
+    } finally {
+      reload();
+      setBusy(null);
+    }
+  };
+  return <section role="region" aria-label={label('Pending automation review', 'Verificarea automatizărilor propuse')}
+    style={{border: '1px solid var(--panel-line)', borderRadius: 4, padding: '8px', marginBottom: 8}}>
+    <Row><strong>{label('Pending automation review', 'Verificarea automatizărilor propuse')}</strong>
+      <button type="button" className="tool-btn" onClick={reload} disabled={loading || busy !== null}>{label('Refresh proposals', 'Actualizează propunerile')}</button></Row>
+    {message && <Note c="var(--amber)"><span role="status">{message}</span></Note>}
+    {!loading && !unavailable && !visible.length && <Note>{label(
+      'No pending proposals. In Chat with tools enabled, try “Propose a reminder to take a break every day at 15:00.” Then refresh this list.',
+      'Nu ai propuneri de verificat. În Chat, cu instrumentele activate, încearcă „Propune-mi un memento pentru o pauză în fiecare zi la ora 15.” Apoi actualizează lista.')}</Note>}
+    {visible.map(proposal => <div key={proposal.id} style={{borderTop: '1px solid var(--panel-line)', paddingTop: 6, marginTop: 6, overflowWrap: 'anywhere'}}>
+      <strong>{proposal.name}</strong> · {label('Proposed by', 'Propusă de')} {proposal.agent}
+      <div>{proposal.schedule_text} · {proposal.timezone}</div>
+      <code>{proposal.cron}</code>
+      {proposal.action.type === 'ask' && <div>{label('Run with', 'Agentul care va executa sarcina')} <strong>{String(proposal.action.agent)}</strong></div>}
+      <pre aria-label={label(`Action for ${proposal.name}`, `Acțiunea pentru ${proposal.name}`)}
+        style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'inherit', borderLeft: '2px solid currentColor', paddingLeft: 8, margin: '6px 0'}}>
+        {proposal.action.type === 'brief'
+          ? (proposal.action.kind === 'morning' ? label('Prepare the morning brief', 'Pregătește rezumatul de dimineață') : label('Review the day', 'Pregătește bilanțul zilei'))
+          : String(proposal.action.message ?? proposal.action.prompt)}
+      </pre>
+      <details>
+        <summary>{label('Template and reference', 'Șablon și identificator')}</summary>
+        <div>{proposal.blueprint} · {proposal.created_at} · {proposal.id}</div>
+      </details>
+      <Note>{label('Accepting schedules this task with no immediate first run. Results stay in Jobs. Agent tasks can use enabled models and tools.',
+        'Acceptarea programează sarcina fără o primă rulare imediată. Rezultatele rămân în Nerva. Agentul poate folosi modelele și instrumentele activate.')}</Note>
+      <Row>
+        <button type="button" className="tool-btn" disabled={loading || unavailable || busy !== null} onClick={() => void decide(proposal, 'accept')}>{label(`Accept ${proposal.name}`, `Acceptă ${proposal.name}`)}</button>
+        <button type="button" className="tool-btn" disabled={loading || unavailable || busy !== null} onClick={() => void decide(proposal, 'dismiss')}>{label(`Dismiss ${proposal.name}`, `Respinge ${proposal.name}`)}</button>
+      </Row>
+    </div>)}
+  </section>;
+}
+
 export function JobsPanel() {
   const appearance = useAppearanceContext();
   const ro = (appearance?.preferences?.language || (typeof document !== 'undefined' ? document.documentElement.lang : '')) === 'ro';
@@ -254,6 +332,7 @@ export function JobsPanel() {
   const bp = useApi(BLUEPRINTS_PATH, true, true);
   const toolCatalog = useApi('/api/jobs/doctor', true, true);
   const jobs: any[] = arr(d, 'jobs');
+  const proposals = arr(d, 'proposals') as JobProposal[];
   const scheduler: any = (d && (d as any).scheduler) || null;
   const blueprints: any[] = arr(bp.d, 'blueprints');
 
@@ -477,7 +556,8 @@ export function JobsPanel() {
 
   return (
     <Card title="SCHEDULED JOBS" live={asLive(d)} sub={jobs.length} onReload={reload}>
-      <State e={e} loading={loading} n={jobs.length} />
+      <State e={e} loading={loading} n={jobs.length + proposals.length} />
+      {(d || loading) && <ProposalReview ro={ro} proposals={proposals} loading={loading} unavailable={!!e} reload={reload} />}
       <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
         <button className="tool-btn" onClick={()=>apiGet('/api/jobs/doctor',{admin:true}).then(r=>{setIncidentRows(null);setDiagnostic(JSON.stringify(r,null,2),true);}).catch(e=>setDiagnostic(refusalReason(e)))}>doctor</button>
         <button className="tool-btn" onClick={()=>apiGet('/api/jobs/incidents',{admin:true}).then((r:any)=>{const rows=arr(r,'incidents');setIncidentRows(rows);setDiagnostic(rows.length?'':'no open or recorded incidents');}).catch(e=>setDiagnostic(refusalReason(e)))}>incidents</button>

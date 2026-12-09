@@ -2069,6 +2069,78 @@ test('a Workshop correction returns to its saved Chat for explicit editing witho
   expect(outgoing).toEqual([]);
 });
 
+test('review model proposals in Chat and accept once across two windows', async ({page}) => {
+  await page.context().route('**/*', route =>
+    new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
+  await page.goto('/v2/chat');
+  await ask(page, '/new');
+  await to(page).selectOption('frigga');
+  const settings = '/api/admin/settings/llm';
+  const {llm} = await (await page.request.get(settings, {headers: adminHeaders})).json();
+  const previous = llm.find((row: {key: string}) => row.key === 'tool_loop_enabled').value;
+  expect(typeof previous).toBe('boolean');
+  const enableTools = async (enabled: boolean) => {
+    expect((await page.request.put(settings, {
+      headers: adminHeaders, data: {values: {tool_loop_enabled: enabled}},
+    })).ok()).toBe(true);
+  };
+  const month = (new Date().getUTCMonth() + 6) % 12 + 1;
+  const jobs = async () => {
+    const reply = await page.request.get('/api/jobs', {headers: adminHeaders});
+    expect(reply.ok()).toBeTruthy();
+    return reply.json();
+  };
+  const before = await jobs();
+  const cloud = (await routing(page)).cloud.count;
+  try {
+    await enableTools(true);
+    for (const blueprint of ['reminder', 'habit_reminder']) {
+      const reply = await ask(page, `Propose the trial ${blueprint} for month ${month}. Use propose_job for owner review.`);
+      expect(reply.end.text).toContain('Review the pending suggestion');
+    }
+  } finally {
+    await enableTools(previous);
+  }
+  expect((await routing(page)).cloud.count).toBe(cloud);
+  const pending = await jobs();
+  expect(pending.jobs).toHaveLength(before.jobs.length);
+  expect(pending.proposals).toHaveLength(2);
+  const open = async (target: Page) => {
+    await target.getByRole('button', {name: 'Options', exact: true}).click();
+    await target.getByRole('button', {name: 'Scheduled jobs', exact: true}).click();
+    const region = target.getByRole('region', {name: 'Pending automation review'});
+    await expect(region).toContainText('Stretch after lunch');
+    await expect(region).toContainText(`0 12 1 ${month} *`);
+    await expect(region).toContainText('frigga');
+    return region;
+  };
+  await page.reload();
+  const panel = await open(page);
+  await panel.getByRole('button', {name: 'Dismiss Habit reminder'}).click();
+  await expect.poll(async () => (await jobs()).proposals.length).toBe(1);
+  const second = await page.context().newPage();
+  await second.goto('/v2/chat');
+  const stale = await open(second);
+  const accept = panel.getByRole('button', {name: 'Accept Reminder', exact: true});
+  page.once('dialog', dialog => dialog.dismiss());
+  await accept.click();
+  expect((await jobs()).jobs).toHaveLength(before.jobs.length);
+  page.once('dialog', dialog => dialog.accept());
+  await accept.click();
+  await expect.poll(async () => (await jobs()).proposals.length).toBe(0);
+  second.once('dialog', dialog => dialog.accept());
+  await stale.getByRole('button', {name: 'Accept Reminder', exact: true}).click();
+  await expect(stale.getByRole('status')).toContainText('Already scheduled');
+  const after = await jobs();
+  expect(after.jobs).toHaveLength(before.jobs.length + 1);
+  const job = after.jobs.find((j: {action: {message?: string}}) => j.action.message === 'Stretch after lunch');
+  expect(job.options.deliver).toEqual([]);
+  expect(job.attempts).toBe(0);
+  expect(after.requests.some((r: {job_id: string}) => r.job_id === job.id)).toBe(false);
+  await second.close();
+  expect((await page.request.delete('/api/jobs/' + job.id, {headers: adminHeaders})).ok()).toBeTruthy();
+});
+
 test('scheduled jobs in Chat preserve the draft through a reminder lifecycle', async ({page}) => {
   await page.context().route('**/*', route =>
     new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
