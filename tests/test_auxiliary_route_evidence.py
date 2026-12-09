@@ -8,13 +8,16 @@ import pytest
 
 from agents.core import settings_db
 from agents.core.llm import egress
-from agents.core.llm.base import LMStudioBackend, is_backend_failure_reply
+from agents.core.llm.auxiliary_text import prepare_local_auxiliary
+from agents.core.llm.base import LMStudioBackend, OllamaBackend, is_backend_failure_reply
 from agents.core.observability.egress_monitor import EgressMonitor
 from agents.core.orchestrator import Orchestrator
 
 
 @pytest.mark.asyncio
-async def test_profile_auxiliary_routes_and_failed_attempt_are_local_and_ledgered(monkeypatch, tmp_path):
+@pytest.mark.parametrize("provider", ["lm-studio", "ollama"])
+async def test_profile_auxiliary_routes_and_failed_attempt_are_local_and_ledgered(monkeypatch, tmp_path, provider):
+    ollama = provider == "ollama"
     monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
     monkeypatch.setattr(settings_db, "_initialized", False)
     monkeypatch.setattr(settings_db, "_initialized_for_path", None)
@@ -35,8 +38,10 @@ async def test_profile_auxiliary_routes_and_failed_attempt_are_local_and_ledgere
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append((self.path, body))
-            failed = body["messages"][-1]["content"] == "synthetic failed review"
-            answer = {"choices": [{"message": {"content": "local answer"}, "finish_reason": "stop"}]}
+            prompt = body["prompt"] if ollama else body["messages"][-1]["content"]
+            failed = prompt == "synthetic failed review"
+            answer = ({"response": "local answer", "done": True} if ollama else
+                      {"choices": [{"message": {"content": "local answer"}, "finish_reason": "stop"}]})
             encoded = json.dumps(answer if not failed else {"error": "synthetic failure"}).encode()
             self.send_response(503 if failed else 200)
             self.send_header("Content-Type", "application/json")
@@ -47,7 +52,10 @@ async def test_profile_auxiliary_routes_and_failed_attempt_are_local_and_ledgere
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    backend = LMStudioBackend(f"http://127.0.0.1:{server.server_port}", trust_env=False)
+    backend_type = OllamaBackend if ollama else LMStudioBackend
+    backend = backend_type(f"http://127.0.0.1:{server.server_port}", trust_env=False)
+    if ollama:
+        backend._context_windows["synthetic-review-model"] = 8192
 
     class Router:
         active_model = "synthetic-primary-model"
@@ -55,7 +63,7 @@ async def test_profile_auxiliary_routes_and_failed_attempt_are_local_and_ledgere
         def __init__(self, local_backend):
             self.local_backend = local_backend
             self._backend = local_backend
-            self._backend_name = "lm-studio"
+            self._backend_name = provider
 
         @property
         def backend(self):
@@ -69,9 +77,10 @@ async def test_profile_auxiliary_routes_and_failed_attempt_are_local_and_ledgere
         assert await orch._review_llm("synthetic private review") == "local answer"
         assert is_backend_failure_reply(await orch._review_llm("synthetic failed review"))
 
-        assert [path for path, _ in seen] == ["/v1/chat/completions"] * 3
+        assert [path for path, _ in seen] == ["/api/generate" if ollama else "/v1/chat/completions"] * 3
+        suffix = ":latest:local" if ollama else ""
         assert [body["model"] for _, body in seen] == [
-            "synthetic-title-model", "synthetic-review-model", "synthetic-review-model",
+            "synthetic-title-model" + suffix, "synthetic-review-model" + suffix, "synthetic-review-model" + suffix,
         ]
         assert all(body["stream"] is False for _, body in seen)
         assert orch.llm_router.active_model == "synthetic-primary-model"
@@ -79,9 +88,19 @@ async def test_profile_auxiliary_routes_and_failed_attempt_are_local_and_ledgere
         assert len(rows) == 3
         assert [row["task"] for row in rows] == ["review", "review", "session_title"]
         assert all((row["plugin"], row["host"], row["port"], row["allowed"], row["local"])
-                   == ("llm:lm-studio", "127.0.0.1", server.server_port, True, True)
+                   == ("llm:" + provider, "127.0.0.1", server.server_port, True, True)
                    for row in rows)
         assert ledger.snapshot()["external_egress_total"] == 0
+        if ollama:
+            assert seen[1][1]["options"]["num_ctx"] == 8192
+            monkeypatch.setenv("JARVIS_AUX_COMPRESSION_MODEL", "summary:q4")
+            compress = prepare_local_auxiliary(orch.llm_router, "compression")
+            await compress(system="summary", prompt="shorten", max_tokens=60, temperature=0)
+            assert seen[-1][1]["stream"] and seen[-1][1]["model"] == "summary:q4:local"
+            assert ledger.snapshot()["recent"][0]["task"] == "compression"
+            await backend.generate(model="ordinary", prompt="unrelated")
+            assert seen[-1][1]["model"] == "ordinary"
+            assert ledger.snapshot()["recent"][0]["task"] is None
     finally:
         await backend.aclose()
         server.shutdown()

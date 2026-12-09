@@ -263,7 +263,7 @@ def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False):
     model = resolve_auxiliary_model(task, active_model)
     backend = router.local_backend
     wire_model = model
-    if private_direct and type(backend) is OllamaBackend:
+    if type(backend) is OllamaBackend:
         from .physical_local import ollama_local_selector
         wire_model = ollama_local_selector(model)
 
@@ -294,7 +294,9 @@ def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False):
                 )
             # H414: a one-shot caller's stream hook rides the same guarded scope — the
             # whole-call guard covers a streamed request exactly as a whole one.
-            kwargs = {"model": wire_model, "prompt": prompt, "system": system,
+            # The native Ollama adapter applies the local selector at dispatch.
+            # Policy, model metadata and context limits use the original ID.
+            kwargs = {"model": model, "prompt": prompt, "system": system,
                       "max_tokens": max_tokens, "temperature": temperature}
             if on_token is not None:
                 kwargs["on_token"] = on_token
