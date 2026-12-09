@@ -1406,7 +1406,7 @@
 - agents/cli/import_cmd.py (353L) by:1 sym:register_parser:41,run:170 tst:test_cli_compatibility_repairs — `nerva import` — H012 CLI tree verb for gover
 - agents/cli/mcp_catalog.py (268L) by:1 sym:register_parser:33,run:67 — ``nerva mcp`` — the MCP server catalog and si
 - agents/cli/moa.py (257L) by:1 sym:register_parser:12,run:175 — `nerva moa` — Mixture-of-Agents committee pre
-- agents/cli/model_picker.py (267L) by:1 sym:run:175 — Review one exact model choice on the connecte
+- agents/cli/model_picker.py (267L) by:1 sym:run:175 tst:test_h652_developer_docs — Review one exact model choice on the connecte
 - agents/cli/nerva.py (8741L) by:11 sym:Context:65,build_parser:186 env:NERVA_ACP_PERMISSION_TIMEOUT tst:test_agent_roster_routes+133 — `nerva` — the command tree. See the package d
 - agents/cli/nous_auth.py (107L) by:1 sym:configure_parser:19,run:52 — Owner-side Nous device login; access and refr
 - agents/cli/pets.py (241L) by:1 sym:register_parser:16,run:122 — `nerva pets` — H214 + H238 + H590 Petdex, Hat
@@ -2026,7 +2026,7 @@
 - openrouter_image.py (270L) by:2 sym:model_capabilities:67,normalize_request:73 tst:test_openrouter_image — Fixed OpenRouter image catalog and bounded na
 - registry.py (220L) by:3 sym:strict_json:20,registry_fingerprint:32 tst:test_h517_local_provider+3 — Data-only local image protocols. Reading conf
 - xai_image.py (187L) by:2 sym:model_capabilities:36,normalize_request:41 tst:test_xai_image — Fixed xAI Imagine image request and result co
-### Domain: memory [agents/core/memory/*] (44 modules, 14,019 LOC)
+### Domain: memory [agents/core/memory/*] (44 modules, 14,020 LOC)
 - __init__.py (4L) by:23 tst:test_action_auth_matrix+73
 - _episode_operations.py (1267L) by:2 sym:EpisodeAuditEvent:66,EpisodeMutation:264 caps:_MAX_AUDIT_REASON_CHARS=1024 — Deterministic manual operations for the bound
 - _episode_retrieval.py (61L) by:1 sym:retrieve_episodes:14 — Current-revision selection for the bounded Ep
@@ -2049,7 +2049,7 @@
 - incremental.py (99L) sym:extract_triples:45,IncrementalKGUpdater:71 tst:test_h12_6_incremental_kg+5 — incremental.py — H12.6 Incremental KG updates
 - interrupted.py (220L) by:6 sym:initialize:17,clear:33 tst:test_interrupted_reply_store — Opt-in desktop display fragments. Never appen
 - living_recall.py (154L) by:1 sym:rerank_with_living_memory:94 tst:test_living_memory_recall_eval — Post-fusion LivingMemory recall helpers.
-- manager.py (937L) by:8 sym:RewindRefused:32,untrusted_embeddings:42 env:MEMORY_EMBED_TURNS,VECTOR_DIMENSION tst:test_admin_knobs_wiring+49 — memory/manager.py — Memory manager integratin
+- manager.py (938L) by:8 sym:RewindRefused:32,untrusted_embeddings:42 env:MEMORY_EMBED_TURNS,VECTOR_BACKEND,VECTOR_DIMENSION tst:test_admin_knobs_wiring+49 — memory/manager.py — Memory manager integratin
 - persistence.py (366L) by:14 sym:memory_dir:28,RewindPersistenceError:62 tst:test_atomic_json_writes+60 — persistence.py — Memory persistence: saves/lo
 - precompress.py (281L) by:4 sym:CheckpointAborted:55,provider_name:59 tst:test_h218_archived_chats+2 — H427 — a fail-closed checkpoint before compac
 - private_db.py (68L) by:6 sym:ensure_private:24 tst:test_h381_egress_ledger_persistence — private_db.py — owner-only SQLite files for t
