@@ -1237,7 +1237,7 @@
 - registry.py (71L) by:4 sym:MonitorRegistry:11 tst:test_h33_ambient_adapters+4 — Versioned owner-managed registry for declarat
 - runtime.py (233L) by:5 sym:AmbientRuntime:27,build_ambient_runtime:91 tst:test_h33_ambient_engine+2 — Default-off composition root for the H33 ambi
 - store.py (798L) by:6 sym:AmbientStoreError:24,AmbientStore:41 caps:_MAX_BYTES=67108864,_MAX_ROWS=100000 tst:test_h33_ambient_adapters+4 — Fail-closed SQLite state for H33 monitors, de
-### Domain: autonomy [agents/core/autonomy/*] (82 modules, 39,115 LOC)
+### Domain: autonomy [agents/core/autonomy/*] (82 modules, 39,161 LOC)
 - __init__.py (108L) by:23 tst:test_action_audit_sink+84 — autonomy — Proactive Cortex (ORIZONT 6).
 - action_approvals.py (426L) sym:ActionApprovalQueue:52 tst:test_action_approvals_persist+27 — action_approvals.py — H10.18 Action-Level App
 - advisory_judgements.py (340L) by:3 sym:JudgementCapacity:39,AdvisoryJudgements:65 tst:test_h277_task_judge+1 — Bounded, optional advisory work shared by act
@@ -1247,7 +1247,7 @@
 - call_broker.py (449L) by:3 sym:live_rail_enabled:57,missing_config:69 tst:test_action_auth_matrix+9 — call_broker.py — H12.22 Governed outbound voi
 - company_planner.py (345L) by:2 sym:PlanStep:92,PlanDecision:108 tst:test_company_planner+5 — company_planner.py — what should this work ru
 - company_report.py (347L) by:1 sym:build_run_summary:221,build_company_brief:266 tst:test_company_report+3 — company_report.py — what the night shift actu
-- company_runtime.py (519L) by:2 sym:flag_enabled:88,RuntimeParts:95 tst:test_company_runtime+5 — company_runtime.py — the wiring that makes co
+- company_runtime.py (539L) by:2 sym:flag_enabled:88,RuntimeParts:95 tst:test_company_runtime+5 — company_runtime.py — the wiring that makes co
 - company_supervisor.py (666L) by:2 sym:Action:121,Hold:165 tst:test_company_planner+4 — company_supervisor.py — the loop that keeps o
 - consent_authority.py (81L) by:3 sym:make_telegram_consent_actor:40,telegram_actor_current:52 tst:test_h487_telegram_consent_authority — Process-local Telegram callback authority for
 - consent_execution.py (175L) by:5 sym:consent_scope_present:134,authorize_consent_handler:139 tst:test_h011_terminal_group_checkpoint+2 — Private worker authority for an exact reusabl
@@ -1264,8 +1264,8 @@
 - escalation.py (217L) by:2 sym:render_escalation:81,EscalationRouter:96 tst:test_audit_microbugs+3 — escalation.py — H12.11 Extended escalation ch
 - executor.py (222L) by:9 sym:resolve_task_budget:39,ExecutionGuardDeclined:58 env:NERVA_TASK_MAX_SECONDS caps:DEFAULT_TASK_MAX_SECONDS=1800,MAX_TASK_MAX_SECONDS=86400 tst:test_action_auth_matrix+44 — executor.py — Task executor registry (H6 foll
 - followups.py (126L) by:2 sym:build_caring_followups:69 — Caring follow-up extraction for briefs and un
-- goal_contract.py (526L) by:6 sym:GoalContractError:72,task_kind_in_scope:91 tst:test_action_auth_matrix+7 — goal_contract.py — the front door of company
-- goal_intake.py (453L) by:2 sym:refusal_text:174,ParsedGoal:183 caps:DEFAULT_DEADLINE_SECONDS=86400.0 tst:test_company_supervisor+2 — goal_intake.py — how the owner says "goal: …"
+- goal_contract.py (527L) by:6 sym:GoalContractError:73,task_kind_in_scope:92 tst:test_action_auth_matrix+7 — goal_contract.py — the front door of company
+- goal_intake.py (466L) by:2 sym:refusal_text:175,ParsedGoal:184 caps:DEFAULT_DEADLINE_SECONDS=86400.0 tst:test_company_supervisor+3 — goal_intake.py — how the owner says "goal: …"
 - hermes_command_detection.py (1577L) by:1 sym:classification_context:52,detect_hardline_command:232 — Pinned Hermes command classifier, adapted for
 - inbox.py (269L) by:8 sym:parse_consent_callback_data:36,build_consent_card:44 tst:test_autonomy_inbox+10 — inbox.py — Decision Inbox helpers (H6.2).
 - irreversible.py (187L) by:15 sym:register:76,kinds:81 tst:test_backup_h010_review6+18 — irreversible.py — the approval queue's irreve
@@ -1305,7 +1305,7 @@
 - remediation.py (253L) by:6 sym:ExecResult:50,ServiceCommand:62 tst:test_autonomy_remediation+5 — remediation.py — executes APPROVED autonomy r
 - restart_records.py (690L) by:4 sym:RestartStateUnavailable:29,digest:33 caps:MAX_RESTART_ROWS=20000 tst:test_h084_restart_authority+4 — Exact, bounded records for one owner-authored
 - run_barriers.py (778L) by:5 sym:grade_margin:142,RunBarriersError:149 caps:DEFAULT_WAIT_SECONDS=21600,MAX_BARRIER_SECONDS=604800 tst:test_company_report+8 — run_barriers.py — park a work run on real asy
-- schedule_runtime.py (409L) by:3 sym:ScheduleConfig:88,due_slack:110 tst:test_company_runtime+4 — schedule_runtime.py — what makes a work run c
+- schedule_runtime.py (412L) by:3 sym:ScheduleConfig:88,due_slack:110 tst:test_company_runtime+4 — schedule_runtime.py — what makes a work run c
 - schedule_timezone.py (35L) by:2 sym:app_schedule_timezone:18 tst:test_h153c_webhook_sends+2 — Validated application timezone for schedule a
 - smart_approvals.py (186L) by:7 sym:SmartPolicy:31,SmartApprovalResult:64 tst:test_h084_restart_worker_admission+12 — Owner-configured, one-operation terminal revi
 - smart_observers.py (151L) by:2 sym:SmartObservation:21,judgement_scope:65 tst:test_h277_auxiliary_active_route_recovery+1 — Best-effort, non-authoritative observations o
@@ -1318,8 +1318,8 @@
 - watchers.py (509L) by:2 sym:EmailProbe:38,CalendarProbe:110 tst:test_autonomy_settings_wiring+4 — watchers.py — Proactive Personal Event Watche
 - work_judge.py (321L) by:2 sym:GoalTerms:56,Judgement:77 tst:test_company_supervisor+3 — work_judge.py — did the run actually meet the
 - work_runs.py (2050L) by:11 sym:WorkRunError:188,Budget:223 caps:MAX_SUBGOAL_CHARS=500,_MAX_BARRIER_BYTES=2048 tst:test_action_auth_matrix+22 — work_runs.py — the durable ledger a company-m
-- work_verifier.py (306L) by:1 sym:Check:67,CheckOutcome:88 tst:test_company_supervisor+4 — work_verifier.py — does the evidence a work r
-- worker.py (2927L) by:8 sym:decision_push_loop:72,is_refusal_reason:468 tst:test_action_auth_matrix+92 — worker.py — Autonomy Worker (H6.1 glue + H6.2
+- work_verifier.py (306L) by:2 sym:Check:67,CheckOutcome:88 tst:test_company_supervisor+4 — work_verifier.py — does the evidence a work r
+- worker.py (2936L) by:9 sym:decision_push_loop:72,is_refusal_reason:468 tst:test_action_auth_matrix+92 — worker.py — Autonomy Worker (H6.1 glue + H6.2
 ### Domain: blender-office (7 modules, 3,470 LOC)
 - _blender_export_child.py (39L) sym:main:9 — Fixed Blender-side writer for validated mesh
 - _blender_preview_child.py (25L) sym:main:11 — Fixed Blender-side inventory; never link or l
@@ -2492,7 +2492,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (456 files, 105,179 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (456 files, 105,192 LOC)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
 - frontend/src/api/actions.ts (237L) apis:/api/agents,/api/channels/inbox,/api/ops/estop+8
@@ -2679,7 +2679,7 @@
 - frontend/src/panels/coach.tsx (535L) apis:/api/coach/curriculum,/api/coach/review,/api/coach/session
 - frontend/src/panels/code-review.tsx (566L) apis:/api/code-review/sessions
 - frontend/src/panels/codeintel.tsx (272L) apis:/api/codeintel/reindex,/api/codeintel/search,/api/codeintel/stats
-- frontend/src/panels/company-room.tsx (418L) apis:/api/company/goals,/api/company/runs,/api/company/runs/{}+4
+- frontend/src/panels/company-room.tsx (431L) apis:/api/company/goals,/api/company/runs,/api/company/runs/{}+4
 - frontend/src/panels/context-meter.tsx (98L)
 - frontend/src/panels/creative.tsx (713L) apis:/api/creative/export-packs,/api/creative/plan,/api/creative/subtitles+2
 - frontend/src/panels/credential-shares.tsx (66L) apis:/api/security/credential-shares
