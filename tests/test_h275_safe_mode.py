@@ -691,6 +691,9 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         # H507: an owner's off for the code-pattern warnings reads as on in safe mode.
         "agents/core/code_guidance.py",
         "agents/core/heartbeat.py",
+        # Saved Chat work stays dormant. The owner can still inspect or clear it.
+        "agents/core/session_background.py",
+        "agents/core/session_heartbeat.py",
         # G17: no owner hook runs in safe mode (a guard does not block either).
         "agents/core/hooks/runner.py",
         # The managed Hermes service only refuses enablement while safe mode is on.
