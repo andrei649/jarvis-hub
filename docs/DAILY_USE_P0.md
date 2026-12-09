@@ -13,11 +13,16 @@ The base version can stop a single text reply and [transfer selected short chats
 | [Sessions](hermes-preview.md) | Review a local transfer report, select chats and optionally [file them in a Workshop project](hermes-preview.md#file-conversations-in-a-workshop-project). [Long conversations](hermes-preview.md#continue-a-long-conversation) become numbered parts. [Page through earlier messages](hermes-preview.md#find-an-older-message) in Chat or Workshop and continue the part you choose. You can also [ask a strictly local model to search](hermes-preview.md#ask-a-local-model-to-search) in an owner desktop turn. If a board disappears, [review and repair the project link](hermes-preview.md#recover-a-missing-workshop-project). Apply, repair and undo run offline. |
 | [Backups](backup-rehearsal.md) | Verify the exact archive, download it and restore a copy into an empty directory. If search misses a saved message, [check or rebuild the index offline](backup-rehearsal.md#repair-chat-search-offline). Check a conversation and its Workshop project before moving more work. |
 | [Saved facts, approval](memory-write-review.md) and [removal](memory-removal.md) | Use **Memory Write → Keep an editable fact** for a preference that survives restart. Start a new local chat with `/new`. Search memory is temporary by default. [Enable local SQLite search](memory-write-review.md#local-search-after-restart) to keep indexed text across restarts. Review proposed edits and the IDs affected by a tracked removal. |
+| [Skill versions](skill-versions.md) | Compare a local procedure with a published package, select an older revision and review files before replacing your copy. |
 | [Scheduled text](automations-operations.md#recover-one-text-delivery) | In Jobs, open Deliveries. Inspect an interrupted result. Retry only a known unsent destination. Acknowledge an uncertain result only after checking the destination. |
 | [External tools](mcp-negotiation.md) | Update HTTP approval clients to supply the reviewed `definition_digest`. Review again if a definition changes. |
 | [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
 
 ### Checks on the combined preview
+
+For [skill versions](skill-versions.md), four separate processes published three packages under the same label, restored the first and then returned to the third. Fresh owner turns contained the selected instructions. With signature enforcement enabled, changing the verification key refused installation and preserved the local copy. The desktop trial also changed a file after comparison, saw the conflict, reviewed again and verified the restored text in the live loader. It passed at a width of 390 pixels in English and Romanian.
+
+All 5,390 frontend tests, both TypeScript checks and 16 browser scenarios passed. The focused Linux run passed 861 tests with one configuration-specific skip. A broader Windows run during development passed 851, skipped two and stopped in seven fixtures that needed symbolic-link privileges. The Linux run covered those cases. A separate Windows run passed all ten version and comparison tests, including a real NTFS directory junction. These trials used disposable profiles. The full backend suite, personal skill migration and native mobile remain unverified.
 
 For [scheduled text delivery](automations-operations.md#recover-one-text-delivery), a forced interruption during the second of three simulated sends left only the third eligible for retry. A separate narrow desktop trial in English and Romanian cancelled a retry, then confirmed it, reloaded and checked both destinations. The job did not run again. These trials used disposable profiles and sent no external messages.
 
@@ -101,7 +106,7 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 
 ### Evidence after the review
 
-As of December 9 the preview has specific progress notes for **28 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
+As of December 9 the preview has specific progress notes for **33 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
 
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
@@ -111,12 +116,12 @@ The table groups each requirement by its original backlog family. A zero means t
 | HM-07 · Model selection | 36 | 3 | [H031, H261](#model-selection), [H381](prompt-attribution.md) |
 | HM-04 · Chat continuity | 30 | 8 | [H060, H395, H678, H697](chat-reconnect.md), [H141, H436, H437, H439](hermes-preview.md) |
 | HM-13 · Scheduled work | 23 | 5 | [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
-| HM-10 · Skills | 22 | 0 | Rehearse one trusted skill and its rollback. |
+| HM-10 · Skills | 22 | 5 | [H024, H147, H346, H352, H647](skill-versions.md) |
 | HM-16 · External tools | 21 | 2 | [H300](chat-reconnect.md#check-what-an-interrupted-tool-did), [H554](mcp-independent-consent.md) |
 | HM-06 · Profiles | 16 | 1 | [H269](credential-readiness.md) |
 | HM-09 · Memory | 15 | 4 | [H045](memory-write-review.md#local-search-after-restart), [H424, H605](memory-write-review.md), [H425](memory-removal.md) |
 | HM-25 · Migration and recovery | 11 | 3 | [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
-| **Total** | **220** | **28** | |
+| **Total** | **220** | **33** | |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 
@@ -248,6 +253,10 @@ separately before repeating an action.
 | 10 | Recover an interrupted install or update | Simulate a missing dependency and an interrupted upgrade in a disposable install. Preview worktree cleanup, preserve untracked files, show the failed step, recover the intended build and verify startup and queued state. | H053, H082, H084, H089, H160, H210, H624, H695 |
 
 ## Trust one skill and one external tool
+
+Start with the [local skill update and recovery exercise](skill-versions.md). Then repeat with your own representative procedures and check their individual permissions.
+
+For H338, the owner can already type several skill names before one instruction, for example `/first /second summarize this note` when both names are available. The [slash tests](../tests/test_h079_skill_slash.py) cover order and refusals. The [desktop picker](../frontend/src/composer-skills.tsx) currently stops at a draft that starts with `/`. Let it add up to five available skills in order, keep the instruction and recheck the recipient before sending. Verify session preload separately.
 
 | Order | Work | First proof | Audit IDs |
 | --- | --- | --- | --- |
