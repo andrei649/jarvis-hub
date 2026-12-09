@@ -29,13 +29,27 @@ async def remember(orch, body, *, origin):
     text = text.strip()
     metadata = body.get("metadata")
     metadata = metadata if isinstance(metadata, dict) else {}
-    if not await asyncio.to_thread(proposals.write_approval_required):
-        rid = await orch.memory.remember(text, metadata=metadata)
-        return 200, {"ok": rid is not None, "id": rid}
-
-    # The recall store otherwise permits metadata.text to replace the reviewed fact.
+    # The recall store otherwise permits metadata.text to replace the fact.
     if metadata.get("text", text) != text or "_record_id" in metadata:
         return 400, {"error": "metadata cannot override the reviewed text or record ID"}
+    try:
+        before, destination = await asyncio.to_thread(orch.memory.vector_review_destination)
+    except Exception:
+        return 503, {"error": "Cannot identify the memory destination"}
+    if "destination_revision" in body and body["destination_revision"] != before:
+        return 409, {"error": "memory destination changed"}
+    if not await asyncio.to_thread(proposals.write_approval_required):
+        try:
+            rid = await orch.memory.remember(text, metadata=metadata)
+        except Exception:
+            return 503, {"ok": False, "id": None, "verified": False, **destination,
+                         "error": "Memory write outcome uncertain; check before retrying."}
+        try:
+            verified = bool(rid and await orch.memory.remembered_matches(rid, text, metadata))
+        except Exception:
+            verified = False
+        return 200, {"ok": verified, "id": rid, "verified": verified, **destination}
+
     op = {"target": "vector", "action": "add", "text": text, "metadata": metadata}
     try:
         # Keep the private review ledger bounded, including nested metadata.
@@ -43,15 +57,11 @@ async def remember(orch, body, *, origin):
             return 413, {"error": "memory review exceeds 64 KiB of JSON"}
     except (ValueError, TypeError, RecursionError):
         return 400, {"error": "invalid memory metadata"}
-    try:
-        before, destination = await asyncio.to_thread(orch.memory.vector_review_destination)
-    except Exception:
-        return 503, {"error": "Cannot identify the memory destination"}
     op.update(destination)
     result = await asyncio.to_thread(proposals.stage_direct, orch, origin=origin, operations=[op], before=before)
     if not result.get("pending"):
         return 503, {**result, "error": "Memory review unavailable. Nothing was saved."}
-    return 202, {**result, "id": None}
+    return 202, {**result, "id": None, **destination}
 
 
 def _mcp_still_allowed(orch, arguments):

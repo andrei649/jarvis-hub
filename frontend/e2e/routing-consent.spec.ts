@@ -881,7 +881,7 @@ test('gated vector remember waits for desktop review before storing', async ({pa
       await page.getByRole('button', {name: 'remember', exact: true}).click();
       const response = await request;
       expect(response.status(), await response.text()).toBe(202);
-      expect(response.request().postDataJSON()).toEqual({text, metadata: {source}});
+      expect(response.request().postDataJSON()).toEqual({text, metadata: {source}, destination_revision: expect.stringMatching(/^[a-f0-9]{64}$/)});
       const receipt = await response.json() as {ok: boolean; pending: boolean; applied: boolean;
         id: null; proposal_id: string};
       expect(receipt).toMatchObject({ok: true, pending: true, applied: false, id: null,
@@ -944,5 +944,50 @@ test('gated vector remember waits for desktop review before storing', async ({pa
       headers: adminHeaders, data: {enabled: initial},
     });
     expect(restore.status(), await restore.text()).toBe(200);
+  }
+});
+
+test('distinguish temporary recall from editable profile facts across reload', async ({page}) => {
+  const marker = randomUUID().slice(0, 8);
+  const title = `Synthetic notebook ${marker}`;
+  const updated = `Revised notebook ${marker}`;
+  const cognition = async (enabled: boolean) => {
+    const response = await page.request.put('/api/admin/settings/cognition', {
+      headers: adminHeaders, data: {values: {enabled}},
+    });
+    expect(response.status(), await response.text()).toBe(200);
+  };
+  await page.goto('/v2/console/memory-write');
+  await expect(page.getByText(/Storage · temporary memory/)).toBeVisible();
+  await page.getByPlaceholder(/fact to remember/).fill(`Search ${marker}`);
+  const write = page.waitForResponse(r => new URL(r.url()).pathname === '/api/memory/remember');
+  await page.getByRole('button', {name: 'remember', exact: true}).click();
+  expect(await (await write).json()).toMatchObject({ok: true, verified: true, store: expect.stringMatching(/^temporary memory/)});
+  await expect(page.getByRole('status').filter({hasText: /^stored · mem-.*temporary memory/})).toBeVisible();
+  const open = page.getByText(/Keep an editable fact/);
+  await open.click();
+  const facts = page.getByRole('region', {name: 'Saved facts'});
+  await expect(facts.getByText(/Cognition master switch/)).toBeVisible();
+  await expect(facts.getByRole('button', {name: 'Save fact'})).toBeDisabled();
+  try {
+    await cognition(true);
+    await facts.getByRole('button', {name: 'Check again'}).click();
+    await facts.getByLabel('Save in').selectOption('user');
+    await facts.getByLabel('Fact to save').fill(title);
+    await facts.getByRole('button', {name: 'Save fact'}).click();
+    await expect(facts.getByText(title, {exact: true})).toBeVisible();
+    await page.reload();
+    await open.click();
+    await facts.getByRole('button', {name: 'Correct fact: ' + title}).click();
+    await facts.getByLabel('Corrected fact').fill(updated);
+    await facts.getByRole('button', {name: 'Save correction'}).click();
+    await facts.getByRole('button', {name: 'Forget fact: ' + updated}).click();
+    await facts.getByText('Confirm forget', {exact: true}).click();
+    await expect(facts.getByText(/Removed this User profile fact/)).toBeVisible();
+    await page.reload();
+    await open.click();
+    await expect(facts.getByText('No saved facts.')).toBeVisible();
+  } finally {
+    await cognition(false);
   }
 });

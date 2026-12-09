@@ -1132,11 +1132,18 @@ async def _memory_status_body(orch) -> dict:
     from agents.core.learning.core_block import CORE_BLOCK_MAX_CHARS
     from agents.core.memory_tool import switched_on
 
+    try:
+        revision, destination = await asyncio.to_thread(orch.memory.vector_review_destination)
+        vector_destination = {**destination, "revision": revision}
+    except Exception:
+        # Curated facts remain available even if the separate recall store is offline.
+        vector_destination = None
     living = _memory_module(orch)
     switch = switched_on(getattr(orch, "get_setting", None))
     if living is None:
         return {"available": False, "enabled": False, "switch": switch, "cognition": False,
-                "injected": False, "tool": False, "stores": {}, "builtin_files": {}}
+                "injected": False, "tool": False, "stores": {}, "builtin_files": {},
+                "vector_destination": vector_destination}
     cog = getattr(orch, "cognition", None)
     cognition_on = bool(cog.sub_enabled("memory_enabled"))
     enabled = cognition_on and switch
@@ -1148,6 +1155,7 @@ async def _memory_status_body(orch) -> dict:
         "safe_mode": safe, "injected": enabled and not safe,
         "tool": enabled and not safe and _memory_tool_offered(orch),
         "stores": stores,
+        "vector_destination": vector_destination,
         "builtin_files": {target: stores[target]["bytes"] for target in stores},
         "block_max_chars": CORE_BLOCK_MAX_CHARS,
     }

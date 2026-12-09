@@ -5,6 +5,8 @@ import { historyOwnerKey, historySourceLabel } from '../chat-history-search';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { inpS, taS } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { routeHref } from '../hud-routing';
+import { useRomanian } from './memory-removal';
 
 type Store = 'memory' | 'user';
 type Fact = { entry_id: string; store: Store; value: string; source?: { session_id: string; turn: number; revision: string; role: 'user' | 'assistant' } | null };
@@ -147,9 +149,11 @@ export function SaveFactForm({ initialDraft = '', memoryView, chatState, chatSou
 
 /** Owner-selected, curated facts. This list never reads skills or the broader search index. */
 export function SavedFacts() {
+  const ro = useRomanian();
   const [facts, setFacts] = useState<Fact[]>([]);
   const [sourceOwnerKey, setSourceOwnerKey] = useState<string | null>(null);
-  const [injected, setInjected] = useState<boolean | null>(null);
+  type Status = { injected?: boolean; available?: boolean; safe_mode?: boolean; cognition?: boolean; switch?: boolean };
+  const [status, setStatus] = useState<Status | null>(null);
   const [loading, setLoading] = useState(true);
   const [readError, setReadError] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -178,13 +182,13 @@ export function SavedFacts() {
     const ownerKey = historyOwnerKey();
     const factPath = (store: Store) => `${PATH}?store=${store}${references ? '&references=true' : ''}`;
     Promise.all([
-      apiGet<{ injected?: boolean }>('/api/memory'),
+      apiGet<Status>('/api/memory'),
       apiGet<{ entries: Fact[] }>(factPath('memory'), { admin: references }),
       apiGet<{ entries: Fact[] }>(factPath('user'), { admin: references }),
     ]).then(([status, notes, profile]) => {
       if (!live) return;
       if (!Array.isArray(notes?.entries) || !Array.isArray(profile?.entries)) throw new Error('invalid fact list');
-      setInjected(status?.injected === true);
+      setStatus(status);
       setFacts([...notes.entries, ...profile.entries]);
       setSourceOwnerKey(references && ownerKey === historyOwnerKey() ? ownerKey : null);
       setReadError(false);
@@ -257,8 +261,20 @@ export function SavedFacts() {
 
   return <section aria-label="Saved facts" style={{ border: '1px solid var(--panel-line)', borderRadius: 'var(--radius)', padding: 14, background: 'var(--surface-2)', marginBottom: 'var(--gap)' }}>
     <div className="dl" style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 8 }}>Saved facts</div>
-    {injected === false && <p role="status" style={{ fontSize: 'var(--n-fs-label)', color: 'var(--amber)', margin: '0 0 8px' }}>Automatic memory is off; new saves are unavailable. Existing facts remain stored.</p>}
-    <SaveFactForm memoryView={{ busy, canSave: !loading && !readError && injected === true, setBusy, setMessage,
+    {!loading && !readError && !status?.injected && <div role="status" style={{ fontSize: 'var(--n-fs-label)', marginBottom: 8 }}>
+      {ro ? 'Salvarea este oprită. Informațiile existente rămân pe disc.' : 'New saves are unavailable. Existing facts remain on disk.'}
+      {status?.available === false ? <p>{ro ? 'Modulul de memorie nu este disponibil.' : 'The memory module is unavailable.'}</p>
+        : status?.safe_mode ? <p>{ro ? 'Modul de siguranță suspendă memoria.' : 'Safe mode suspends memory.'}</p>
+        : <>
+          {status?.cognition === false && <p><a href={routeHref('/v2/console/settings')}>Settings</a>
+            {ro ? ' · Verifică Cognition master switch și Living memory. Înainte de activare, verifică și celelalte opțiuni Cognition care vor porni.'
+              : ' · Check Cognition master switch and Living memory. Review the other Cognition options that the master switch will activate.'}</p>}
+          {status?.switch === false && <p><a href={routeHref('/v2/console/long-term-memory')}>Long-Term Memory</a>
+            {ro ? ' · Memoria profilului este oprită.' : ' · The profile memory switch is off.'}</p>}
+        </>}
+      <button className="tool-btn" disabled={busy} onClick={() => setRefresh(n => n + 1)}>{ro ? 'Verifică din nou' : 'Check again'}</button>
+    </div>}
+    <SaveFactForm memoryView={{ busy, canSave: !loading && !readError && status?.injected === true, setBusy, setMessage,
       onSaved: entry => {
         if (!entry) { setRefresh(n => n + 1); return; }
         setFacts(current => [...current.filter(f => f.entry_id !== entry.entry_id), entry]);
@@ -281,6 +297,9 @@ export function SavedFacts() {
         {(mayShowSource ? historySourceLabel(fact.source) : null) ?? `Source: saved fact · ${label(fact.store)}`}
       </div>
       {editing?.entry_id === fact.entry_id && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+        {mayShowSource && fact.source && <span style={{ flexBasis: '100%' }}>{ro
+          ? 'Corectarea elimină legătura cu mesajul inițial. Mesajul rămâne în conversație.'
+          : 'Correcting this fact removes its source link. The original message stays in the chat.'}</span>}
         <input aria-label="Corrected fact" value={correction} disabled={busy} onChange={e => setCorrection(e.target.value)} style={{ ...inpS, flex: '1 1 220px', minWidth: 0 }} />
         <button className="tool-btn" disabled={busy || correctionLength === 0 || correctionLength > 300 || editing.value !== fact.value} onClick={() => correct(fact)}>Save correction</button>
         <button className="tool-btn" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>

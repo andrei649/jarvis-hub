@@ -21,6 +21,7 @@ import { DocsPanel, docHref, sectionIndex } from './panels/docs';
 import { AppearancePanel } from './panels/appearance';
 import { WebhooksPanel } from './panels/webhooks';
 import { McpPanel } from './panels/mcp';
+import { SavedFacts } from './panels/saved-facts';
 import { LongTermMemoryPanel } from './panels/long-term-memory';
 import { MemoryApprovalScope, MemoryRemovalReview, memoryApprovalScope, useRomanian } from './panels/memory-removal';
 import { SessionUsage } from './panels/session-usage';
@@ -306,48 +307,71 @@ export function KgPanel() {
     </Card>
   );
 }
-/* DRA-27 (write legs) — `POST /api/memory/remember` had no client caller anywhere, so the
-   HUD could request removal of a memory but never make one. Placed beside MEMORY HYGIENE on purpose:
-   they are the two halves of the same loop.
-
-   A 202 pending proposal is not stored. The route can also answer 200 `{ok:false, id:null}`
-   when no embedding was produced; only a confirmed id is reported as stored. */
 export function MemoryWritePanel() {
+  const ro = useRomanian();
+  const { d, e, loading, reload } = useApi('/api/memory');
+  const dest = d?.vector_destination;
+  const ready = !loading && !e && !!dest?.store && !!dest?.embedding && /^[a-f0-9]{64}$/.test(dest?.revision);
+  const storeLabel = (store: string) => ro && store === 'temporary memory (cleared when the hub stops)'
+    ? 'memorie temporară, se pierde când oprești Nerva' : store;
+  const [showFacts, setShowFacts] = useState(false);
   const [text, setText] = useState('');
   const [source, setSource] = useState('');
-  const [msg, setMsg] = useState(null);
-  const [last, setLast] = useState(null);
-  const remember = () => {
-    const t = text.trim();
-    if (!t) return;
-    setMsg(null);
-    act('/api/memory/remember', { text: t, metadata: { source: source.trim() || 'hud' } },
-      (r) => {
-        setLast(r);
-        if (r?.pending === true && r?.proposal_id && r?.applied === false) {
-          setMsg(`pending approval · ${r.proposal_id}`);
-          setText('');
-        }
-        else if (r?.ok && r?.id && r?.applied !== false) { setMsg(`stored · ${r.id}`); setText(''); }
-        else setMsg('not stored — no record or pending proposal was confirmed');
-      },
-      (err) => { setLast(null); setMsg(`refused · ${err?.status || 'error'}`); });
+  const [msg, setMsg] = useState('');
+  const [pending, setPending] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const remember = async () => {
+    if (!ready || busy || !text.trim()) return;
+    setBusy(true);
+    setMsg('');
+    setPending(false);
+    try {
+      const r = await apiPost<any>('/api/memory/remember', {
+        text: text.trim(), metadata: { source: source.trim() || 'hud' }, destination_revision: dest.revision,
+      });
+      if (r?.pending === true && r.proposal_id && r.applied === false) {
+        setPending(true);
+        setMsg((ro ? 'așteaptă aprobarea' : 'pending approval') + ' · ' + r.proposal_id);
+        setText('');
+      } else if (r?.ok === true && r.verified === true && r.id && r.applied !== false && !r.pending) {
+        setMsg((ro ? 'salvat și verificat' : 'stored') + ' · ' + r.id + ' · ' + storeLabel(r.store));
+        setText('');
+      } else {
+        setMsg((ro ? 'Salvare neconfirmată. Verifică înainte să încerci din nou.' : 'No write confirmed. Check before retrying.')
+          + (r?.id ? ' · ' + r.id : ''));
+      }
+    } catch (err) {
+      if (err?.status === 409) {
+        setMsg(ro ? 'Destinația s-a schimbat. Verifică din nou înainte de trimitere.' : 'Destination changed. Review it before sending again.');
+        reload();
+      } else {
+        setMsg((ro ? 'Salvare neconfirmată. Verifică înainte să încerci din nou.' : 'Could not confirm the write. Check before retrying.') + ' · ' + (err?.status || 'offline'));
+      }
+    } finally { setBusy(false); }
   };
-  return (
-    <Card title="REMEMBER" live={asLive(last)} sub={last ? (last.pending ? 'pending approval' : last.ok && last.id && last.applied !== false ? 'stored' : 'not stored') : null}>
-      <textarea value={text} onChange={(ev) => setText(ev.target.value)} placeholder="fact to remember, in plain language…" style={taS} />
-      <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-        <input value={source} onChange={(ev) => setSource(ev.target.value)} placeholder="source (optional)" style={{ ...inpS, flex: 1 }} />
-        <button className="tool-btn" onClick={remember}>remember</button>
+  return <>
+    <details onToggle={ev => { if (ev.currentTarget.open) setShowFacts(true); }}>
+      <summary style={{ cursor: 'pointer', padding: '12px 0' }}>{ro ? 'Păstrează o informație editabilă pentru conversații noi, inclusiv după repornire' : 'Keep an editable fact for new chats, even after restart'}</summary>
+      <p>{ro ? 'Completează separat formularul de mai jos. Salvezi direct în profil. Conversațiile noi pot include informația și când alegi un model cloud.' : 'Enter the fact separately below. Saving here writes directly to this profile. New chats can include it even when you choose a cloud model.'}</p>
+      {showFacts && <SavedFacts />}
+    </details>
+    <Card title={ro ? 'MEMORIE PENTRU CĂUTARE' : 'REMEMBER FOR SEARCH'} live={asLive(d)} onReload={reload}>
+      <p style={{ overflowWrap: 'anywhere' }}>{ready
+        ? <>{ro ? 'Stocare' : 'Storage'} · {storeLabel(dest.store)}<br />{ro ? 'Serviciu configurat pentru căutare' : 'Configured embedding provider'} · {dest.embedding}</>
+        : loading ? (ro ? 'Verific destinația…' : 'Checking destination…')
+          : (ro ? 'Destinație indisponibilă. Reîncarcă înainte de trimitere.' : 'Destination unavailable. Reload before sending.')}</p>
+      <p>{ro ? 'Dacă aprobarea este activă, verifică propunerea în Long-Term Memory.' : 'If approval is on, review the proposal in Long-Term Memory.'}</p>
+      <textarea disabled={busy} aria-label={ro ? 'Text pentru căutare' : 'Fact to remember'} value={text}
+        onChange={ev => setText(ev.target.value)} placeholder={ro ? 'Ce vrei să găsești mai târziu?' : 'fact to remember, in plain language…'} style={taS} />
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+        <input disabled={busy} aria-label={ro ? 'Sursă' : 'Source'} value={source} onChange={ev => setSource(ev.target.value)}
+          placeholder={ro ? 'sursă (opțional)' : 'source (optional)'} style={{ ...inpS, flex: 1, minWidth: 0 }} />
+        <button className="tool-btn" disabled={!ready || busy || !text.trim()} onClick={remember}>{ro ? 'memorează' : 'remember'}</button>
       </div>
-      {msg && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
-      {last?.pending === true && <a className="tool-btn" href={routeHref('/v2/console/long-term-memory')} style={{ display: 'inline-block', marginTop: 6 }}>Review held memory writes</a>}
-      <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
-        Long-term vector memory. When write approval is on, review the proposal in Long-Term Memory.
-        A missing record ID is never reported as stored.
-      </div>
+      {msg && <p role="status" style={{ overflowWrap: 'anywhere' }}>{msg}</p>}
+      {pending && <a className="tool-btn" href={routeHref('/v2/console/long-term-memory')}>{ro ? 'Verifică propunerile' : 'Review held memory writes'}</a>}
     </Card>
-  );
+  </>;
 }
 /* DRA-27 (hygiene cut) — `GET /api/memory/decay/candidates` had no client caller, which left
    removal loop half-built: KgPanel could request removal by ID, but nothing told the

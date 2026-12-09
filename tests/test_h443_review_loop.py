@@ -1240,6 +1240,8 @@ def test_direct_vector_requires_owner_and_preserves_exact_destination_after_rest
         assert response.status_code == 202, response.text
         reply = response.json()
         assert reply["ok"] and reply["pending"] and not reply["applied"] and reply["id"] is None
+        assert reply["store"] == "temporary memory (cleared when the hub stops)"
+        assert reply["embedding"] == "hash"
         return reply["proposal_id"]
 
     first = stage()
@@ -1276,6 +1278,8 @@ def test_direct_staging_never_falls_through_to_embedding(hub):
     remember = _review_vector(hub)
     body = {"text": "original", "metadata": {"text": "different"}}
     assert hub.client.post("/api/memory/remember", headers=ADMIN, json=body).status_code == 400
+    assert hub.client.post("/api/memory/remember", headers=ADMIN,
+                           json={"text": "hold", "destination_revision": "stale"}).status_code == 409
     hub.orch.memory_proposals = None
     assert hub.client.post("/api/memory/remember", headers=ADMIN, json={"text": "hold"}).status_code == 503
     remember.assert_not_awaited()
