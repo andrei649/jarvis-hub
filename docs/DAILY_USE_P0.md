@@ -15,12 +15,31 @@ The base version can stop a single text reply and [transfer selected short chats
 | [Saved facts, approval](memory-write-review.md) and [removal](memory-removal.md) | Use **Memory Write → Keep an editable fact** for a preference that survives restart. Start a new local chat with `/new`. Search memory is temporary by default. [Enable local SQLite search](memory-write-review.md#local-search-after-restart) to keep indexed text across restarts. Review proposed edits and the IDs affected by a tracked removal. |
 | [Combine skills](chat-skills.md) | Choose and reorder up to five procedures in Chat. In the terminal, repeat a selection on ordinary text turns and clear it with `/preload clear`. |
 | [Skill versions](skill-versions.md) | Compare a local procedure with a published package, select an older revision and review files before replacing your copy. |
-| [Scheduled jobs in Chat](automations-operations.md#manage-a-reminder-from-chat) | Keep a draft open while you set up a reminder, change its time or cancel it. Check the list before retrying a creation whose result is uncertain. |
+| [Scheduled jobs in Chat](automations-operations.md#manage-a-reminder-from-chat) | Keep a draft open while you set up a reminder, change its time or cancel it. [Recover a lost reply](automations-operations.md#recover-a-missing-creation-reply) from the same tab. |
 | [Scheduled text](automations-operations.md#recover-one-text-delivery) | In Jobs, open Deliveries. Inspect an interrupted result. Retry only a known unsent destination. Acknowledge an uncertain result only after checking the destination. |
 | [External tools](mcp-negotiation.md) | Update HTTP approval clients to supply the reviewed `definition_digest`. Review again if a definition changes. |
 | [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
 
 ### Checks on the combined preview
+
+The [retry trial](automations-operations.md#recover-a-missing-creation-reply)
+discarded a committed creation reply. Reloading and submitting the same
+details in that tab returned the original job. Deleting it before retry
+required a separate decision to create another. For H146 and H620,
+[restart checks](automations-operations.md#recover-after-downtime) interrupted
+both queue and history writes, reopened the database and recovered each
+slot once. Bucharest tests distinguish both occurrences of 03:30 and
+reject a one-time reminder in the skipped hour. In a separate Windows
+trial, one process exited during the queue write and a second exited
+just after recovery. A third opened the same database and found exactly
+one queued request. The trial stopped before delivery.
+
+The scheduling and integration checks passed 1,089 tests on Linux.
+The one skipped NTFS check passed on Windows, where the focused runs
+passed 468 tests in total. The production build, both TypeScript checks,
+all 5,496 frontend tests and three isolated desktop browser trials passed.
+The deletion trial also exercised a browser without a secure digest.
+These results add evidence to existing rows. The count stays at 52.
 
 For H074 and H458, the [Chat reminder trial](automations-operations.md#manage-a-reminder-from-chat)
 used a disposable profile. The scheduled job stayed deleted after reload.
@@ -449,12 +468,12 @@ For H338, [combine skills](chat-skills.md) in the desktop picker or preload them
 
 ## Run a recurring task without duplicate effects
 
-The desktop [Chat reminder trial](automations-operations.md#manage-a-reminder-from-chat) covers manual template selection and job controls for step 17. Suggested automations, duplicate submissions and recovery across a missed run still need separate checks.
+The desktop [Chat reminder trial](automations-operations.md#manage-a-reminder-from-chat) covers manual template selection and job controls for step 17. A lost creation reply now survives a same-tab retry. A deleted job stays deleted. Suggested automations and recovery across tabs remain open.
 
 | Order | Work | First proof | Audit IDs |
 | --- | --- | --- | --- |
 | 16 | [Recover delivery per destination](automations-operations.md#recover-one-text-delivery) | Run one synthetic job, interrupt delivery to one destination, restart and inspect both outcomes. Retry the failed delivery only. Keep an ambiguous delivery open and a paused job paused. | H062, H081, H146, H199, H449, H451, H452, H455, H457, H620, H648 |
-| 17 | Control jobs from the conversation | Create, review, pause, edit and cancel from chat. Deduplicate acceptance, handle a missed wake and check Romanian dates across daylight saving time. | H072, H073, H074, H284, H319, H458, H460, H461, H577 |
+| 17 | Control jobs from the conversation | Create, review, pause, edit and cancel from chat. Check suggested automations, retries across tabs, missed runs and Romanian dates when clocks change. | H072, H073, H074, H284, H319, H458, H460, H461, H577 |
 | 18 | Preserve the agreed goal and its evidence | Freeze acceptance inputs before execution. Change a check mid-run and require review. Park on external work, resume once and distinguish failed evidence from completion. | H462, H463, H464, H593 |
 | 19 | Constrain unattended hooks and external triggers | Prove denial without an operator, reject unauthorized hooks even with optional features off and demonstrate off-process firing using a disposable target. | H021, H459, H514 |
 

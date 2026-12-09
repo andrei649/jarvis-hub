@@ -8,9 +8,17 @@ In desktop Chat, open **Options → Scheduled jobs** (Romanian **Opțiuni → Sa
 2. Pause it before changing the time. Select **edit**, save, check the next run and resume when ready. Check the scheduler status and time zone before relying on delivery.
 3. To remove it, select the delete button and check the name and ID in the confirmation. Close the panel to return to the draft.
 
-If creation appears to time out, reopen the list and check for the job before submitting again. A repeated submission can create a second job.
+## Recover a missing creation reply
 
-The isolated browser test in `frontend/e2e/routing-consent.spec.ts` creates a future reminder, pauses it, changes its name and schedule, resumes it and confirms deletion. It checks that the draft survives and no chat turn is sent. Actual delivery, automatic suggestions and safe retries after a lost creation receipt remain separate checks.
+If **arm** or **create job** loses its reply, check the list first. In the **same tab and profile**, submit the **same details** again. This also works after reloading the page. A successful retry identifies the existing job and reports its current schedule. It does not enqueue another first run.
+
+If the job was deleted or setup stopped halfway, inspect the reported job ID. Use **start a new creation** only if you really want another job. This clears the old attempt. Review the form and submit separately. A new submission after a confirmed success also creates a fresh job.
+
+The desktop keeps a hash of the submitted fields and a random retry key in tab storage. The retry record contains no copy of the message. Keep the tab open. Changing fields, clearing storage, opening another tab, switching profiles or using an older server can lose this protection. On a browser without secure hashing, the tab keeps one pending key shared across forms. The hub checks the fields and refuses a different request until you explicitly start a new creation. If tab storage is unavailable, the desktop stops before sending.
+
+API clients can send an `Idempotency-Key` on `POST /api/jobs`. Keep the same key until the outcome is known. A new creation returns 201. A confirmed retry returns 200 with `replayed: true`. A conflicting payload, deleted job or unconfirmed setup returns 409. The profile database keeps a small receipt even after deletion so a late retry cannot recreate the job. Callers without a key, including separate chat reminder commands, can still create duplicates.
+
+The isolated browser test in `frontend/e2e/routing-consent.spec.ts` creates a future reminder, pauses it, changes its name and schedule, resumes it and confirms deletion. It checks that the draft survives and no chat turn is sent. Two further trials discard a real creation reply and retry after reload or deletion. Actual delivery and automatic suggestions need separate checks.
 
 ## Choose a time when clocks change
 
@@ -20,6 +28,19 @@ On October 25 the clock shows 03:30 twice. For `mâine la 03:30` the day before,
 the editor asks you to choose `2026-10-25T03:30+03:00` (first) or
 `2026-10-25T03:30+02:00` (second). A delay such as `peste 45 minute`
 always counts elapsed time. Recurring schedules use the scheduler’s cron rules.
+
+## Recover after downtime
+
+On startup Nerva considers the newest missed slot for each eligible job. It measures
+lateness in elapsed seconds, even when the local clock repeats an hour. It queues
+eligible recent work or records a skipped run when the window or startup limit
+has passed. Frequent jobs wait for their next slot. A paused job stays paused.
+
+The slot and its queue entry or skipped-run record now commit together. If that
+write is interrupted, the next startup can reconsider the slot. This does not
+repair claims left by older versions or guarantee an external recipient received
+a message. For uncertain sends, [review delivery](#recover-one-text-delivery).
+The local scheduler still needs a running hub to fire on time.
 
 ## Inspect jobs from the terminal
 

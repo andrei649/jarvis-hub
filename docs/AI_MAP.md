@@ -28,8 +28,8 @@
 | Domain | Mods | LOC | Routes | Top Hub Modules (used_by) |
 |---|---:|---:|---:|---|
 | core | 250 | 101,418 | 0 | __init__.py(223), paths.py(212), web_helpers.py(106) |
-| routers | 121 | 39,015 | 957 | _deps.py(108), _component.py(21), integrations_setup.py(7) |
-| autonomy | 81 | 38,518 | 0 | queue.py(28), __init__.py(23), policy.py(18) |
+| routers | 121 | 39,067 | 957 | _deps.py(108), _component.py(21), integrations_setup.py(7) |
+| autonomy | 81 | 38,603 | 0 | queue.py(28), __init__.py(23), policy.py(18) |
 | llm | 106 | 33,218 | 0 | __init__.py(47), data_handling.py(37), base.py(36) |
 | kanban | 49 | 22,578 | 46 | kanban_db.py(28), __init__.py(28), context.py(27) |
 | scripts | 57 | 22,465 | 0 | nerva_import.py(3), doctor.py(2), query_output.py(2) |
