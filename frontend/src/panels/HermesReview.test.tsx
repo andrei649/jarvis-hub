@@ -4,6 +4,8 @@ import { expect, it, vi } from 'vitest';
 import { HermesReview } from './HermesReview';
 
 const hash = 'a'.repeat(64);
+const projectHash = 'b'.repeat(64);
+const projects = [{id: 'work_1', title: 'Private Workshop', review_sha256: projectHash}];
 const row = { id: 'one', title: 'Private $(ignore)', status: 'selectable', conflict: null,
   text_turns: 3, omitted_rows: 2, rows_with_tool_metadata_removed: 1, redacted_turns: 1 };
 const report = { mode: 'review', scope: 'page', page: 2, total_pages: 2, total_sessions: 52,
@@ -88,6 +90,85 @@ it('keeps legacy rows as one conversation without a split count', async () => {
   load(report);
   expect(await screen.findByRole('checkbox', {name: /one/})).toBeTruthy();
   expect(screen.queryByText(/parts.*remaining/)).toBeNull();
+  expect(screen.queryByLabelText('Workshop project')).toBeNull();
+});
+
+it('uses only a reviewed project and its hash for the offline apply command', async () => {
+  const request = vi.spyOn(globalThis, 'fetch');
+  try {
+    render(<HermesReview />);
+    fireEvent.click(screen.getByText('Move chats from Hermes'));
+    load({...report, shown: 1, sessions: [row], projects});
+    expect(await screen.findByRole('option', {name: 'Private Workshop (work_1)'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', {name: /one/}));
+    expect(command()).toContain('--confirm ' + hash);
+    expect(command()).not.toContain('--project=');
+    fireEvent.change(screen.getByLabelText('Workshop project'), {target: {value: 'work_1'}});
+    expect(command()).toContain('--session=one --project=work_1 --confirm ' + projectHash);
+    expect(command()).not.toContain('--confirm ' + hash);
+    expect(command()).not.toContain('Private Workshop');
+    expect(request).not.toHaveBeenCalled();
+  } finally { request.mockRestore(); }
+});
+
+it('keeps a partial retry only in its original project and clears incompatible choices', async () => {
+  render(<HermesReview />);
+  fireEvent.click(screen.getByText('Move chats from Hermes'));
+  load({...report, shown: 3, sessions: [
+    {...row, parts: 2, imported_parts: 1, existing_project_id: 'work_1'},
+    {...row, id: 'plain', parts: 2, imported_parts: 1, existing_project_id: null},
+    {...row, id: 'fresh'},
+  ], projects});
+  expect(await screen.findByRole('checkbox', {name: /plain/})).toBeTruthy();
+  expect(screen.queryByRole('checkbox', {name: /one/})).toBeNull();
+  fireEvent.click(screen.getByRole('checkbox', {name: /plain/}));
+  fireEvent.click(screen.getByRole('checkbox', {name: /fresh/}));
+  fireEvent.change(screen.getByLabelText('Workshop project'), {target: {value: 'work_1'}});
+  expect(screen.queryByRole('checkbox', {name: /plain/})).toBeNull();
+  expect(screen.getByRole('checkbox', {name: /one/})).toBeTruthy();
+  expect(screen.getByRole('checkbox', {name: /fresh/})).toHaveProperty('checked', true);
+  expect(command()).not.toContain('--session=plain');
+  fireEvent.click(screen.getByRole('checkbox', {name: /one/}));
+  fireEvent.change(screen.getByLabelText('Workshop project'), {target: {value: ''}});
+  expect(screen.queryByRole('checkbox', {name: /one/})).toBeNull();
+  expect(command()).not.toContain('--session=one');
+});
+
+it('retains the project list in a narrowed exact review and resets the project on replacement', async () => {
+  render(<HermesReview />);
+  fireEvent.click(screen.getByText('Move chats from Hermes'));
+  load({...report, scope: 'selected', page: null, projects});
+  fireEvent.change(await screen.findByLabelText('Workshop project'), {target: {value: 'work_1'}});
+  fireEvent.click(screen.getByRole('checkbox', {name: /one/}));
+  expect(command()).toContain('--with-projects --json');
+  expect(command()).not.toContain('--project=work_1');
+  expect(screen.getByText(/Choose the project again/)).toBeTruthy();
+  load({...report, shown: 1, sessions: [row], projects});
+  await waitFor(() => expect(screen.getByLabelText('Workshop project')).toHaveProperty('value', ''));
+  expect(screen.queryByLabelText('Next command')).toBeNull();
+});
+
+it('shows mixed project placement as a conflict', async () => {
+  render(<HermesReview />);
+  fireEvent.click(screen.getByText('Move chats from Hermes'));
+  load({...report, shown: 1, sessions: [{...row, status: 'conflict', conflict: 'project_conflict'}], projects});
+  expect(await screen.findByText(/Mixed project placement/)).toBeTruthy();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+});
+
+it.each([
+  null, {}, Array(51).fill(projects[0]),
+  [{...projects[0], id: 'bad;id'}],
+  [{...projects[0], title: '  '}],
+  [{...projects[0], review_sha256: hash.toUpperCase()}],
+  [projects[0], {...projects[0]}],
+])('rejects malformed project lists: %j', async bad => {
+  render(<HermesReview />);
+  fireEvent.click(screen.getByText('Move chats from Hermes'));
+  load({...report, projects: bad});
+  await screen.findByRole('alert');
+  expect(screen.queryByLabelText('Workshop project')).toBeNull();
+  expect(screen.queryByRole('checkbox')).toBeNull();
 });
 
 it.each([

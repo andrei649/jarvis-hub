@@ -45,14 +45,20 @@ def _canonical(source: str, turns: list[dict]) -> str:
 
 def import_turns(checkpoints, *, source: str, external_id: str, turns: list[dict],
                  request_id: str, source_sha256: str | None = None,
-                 hermes_part: tuple[str | None, int, int, str] | None = None) -> dict:
+                 hermes_part: tuple[str | None, int, int, str] | None = None,
+                 hermes_project: str | None = None) -> dict:
     if source == "nerva":
         raise ForeignHistoryRefused("preview_required", 422)
-    if hermes_part and source != "hermes":
+    if hermes_project is not None:
+        from .session_document import PROJECT_ID_RE
+
+        if not isinstance(hermes_project, str) or not PROJECT_ID_RE.fullmatch(hermes_project):
+            raise ForeignHistoryRefused("invalid_import", 422)
+    if (hermes_part or hermes_project) and source != "hermes":
         raise ForeignHistoryRefused("invalid_import", 422)
     return _commit(checkpoints, source=source, external_id=external_id, request_id=request_id,
                    source_sha256=source_sha256, value=_canonical(source, turns), count=len(turns),
-                   hermes_part=hermes_part)
+                   hermes_part=hermes_part, hermes_project=hermes_project)
 
 
 def _metadata_digest(meta: dict) -> str:
@@ -111,7 +117,7 @@ def undo_untouched_import(checkpoints, session_id: str, source: str, content_sha
 
 
 def _commit(checkpoints, *, source, external_id, request_id, source_sha256, value, count, placement=None,
-            hermes_part=None):
+            hermes_part=None, hermes_project=None):
     """Commit record, identity, clock and immutable seed together. Replay after lost replies."""
     try:
         if (not isinstance(external_id, str) or not 0 < len(external_id) <= 128
@@ -147,10 +153,16 @@ def _commit(checkpoints, *, source, external_id, request_id, source_sha256, valu
                 if existing[1:] != (source, external_id, digest):
                     raise ForeignHistoryRefused("request_id_conflict", 409)
                 sid = existing[0]
+                if source == "hermes":
+                    row = conn.execute("SELECT metadata FROM sessions WHERE id=?", (sid,)).fetchone()
+                    if not row or placement_fields(json.loads(row[0])).get("project_id") != hermes_project:
+                        raise ForeignHistoryRefused("project_conflict", 409)
             else:
                 sid, instance, now = ("session_" + uuid.uuid4().hex,
                                       uuid.uuid4().hex, datetime.now(UTC).isoformat())
                 meta = {MARKER: {"kind": "imported", "source": source, "instance_id": instance}}
+                if hermes_project:
+                    meta["project_id"] = hermes_project
                 if placement:
                     for key in ("archived", "pinned"):
                         if placement[key]:
@@ -184,9 +196,10 @@ def _commit(checkpoints, *, source, external_id, request_id, source_sha256, valu
                     raise ForeignHistoryRefused("import_identity_changed")
                 if placement and placement["title"]:
                     checkpoints.set_import_title_locked(sid, meta, placement["title"])
-                if hermes_part:
-                    group, part, total, title = hermes_part
-                    checkpoints.set_import_title_locked(sid, meta, title)
+                if hermes_part or hermes_project:
+                    group, part, total, title = hermes_part or (None, 1, 1, None)
+                    if title:
+                        checkpoints.set_import_title_locked(sid, meta, title)
                     conn.execute("INSERT INTO hermes_import_parts VALUES (?,?,?,?,?)",
                                  (sid, group, part, total, _metadata_digest(meta)))
             if placement:
@@ -206,6 +219,7 @@ def _commit(checkpoints, *, source, external_id, request_id, source_sha256, valu
                 receipt["project_status"] = "attached" if current_proj else "absent"
             return receipt
         return {"session_id": sid, "source": source, "external_id": external_id,
+                **({"project_id": hermes_project} if hermes_project else {}),
                 "content_sha256": digest, "turn_count": count}
     except sqlite3.Error as exc:
         raise ForeignHistoryRefused() from exc

@@ -72,10 +72,68 @@ def _fetch(db: sqlite3.Connection, query: str, values: tuple = ()) -> list[tuple
         db.set_progress_handler(None, 0)
 
 
-def _token(destination: Path, digest: str, scope: str) -> str:
+def _token(destination: Path, digest: str, scope: str, project: str = "") -> str:
     # Older page reviews never offered split chats. Require a fresh review before
     # their previously unsupported IDs can authorize any writes.
+    if project:
+        scope += "\0project\0" + project
     return hashlib.sha256(("parts-v1\0" + str(destination) + "\0" + digest + "\0" + scope).encode()).hexdigest()
+
+
+def _projects(destination: Path) -> dict[str, tuple[str, str]]:
+    """Return display names and reviewed identities from this profile only."""
+    from agents.core.workshop_studio import MAX_BOARDS, WorkshopStudioStore
+    from scripts.nerva_import import _plain_kind, _preview_bytes
+
+    folder = destination / "workshop_studio"
+    if _plain_kind(folder) == "missing":
+        return {}
+    if _plain_kind(folder) != "dir":
+        raise ValueError("unsupported Workshop directory")
+    kind = _plain_kind(folder / "boards.json")
+    if kind == "missing":
+        return {}
+    if kind != "file":
+        raise ValueError("unsupported Workshop project file")
+    try:
+        boards = json.loads(_preview_bytes(destination, "workshop_studio/boards.json", _SOURCE_LIMIT))["boards"]
+        if not isinstance(boards, list) or len(boards) > MAX_BOARDS:
+            raise ValueError
+        result = {}
+        for board in boards:
+            if WorkshopStudioStore._is_pristine_starter(board):
+                continue
+            ident, title = board["id"], board["title"]
+            if not _ID.fullmatch(ident) or ident in result or not isinstance(title, str) or not title.strip():
+                raise ValueError
+            # Editing a card does not redirect an import. Renaming or replacing
+            # the selected board does require a new review, even for long titles.
+            identity = json.dumps([ident, title, board.get("created_at")], allow_nan=False)
+            result[ident] = (_safe_title(title) or "Workshop project", identity)
+        return result
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+        raise ValueError("cannot read destination Workshop projects") from exc
+
+
+def _project_identity(destination: Path, project_id: str | None) -> str:
+    if project_id is None:
+        return ""
+    if not isinstance(project_id, str) or not _ID.fullmatch(project_id):
+        raise ValueError("invalid project ID")
+    selected = _projects(destination).get(project_id)
+    if selected is None:
+        raise ValueError("destination project unavailable; review again")
+    return selected[1]
+
+
+def _stored_project(raw: str) -> str | None:
+    try:
+        project = json.loads(raw).get("project_id")
+        if project is None or _ID.fullmatch(project):
+            return project
+    except (AttributeError, TypeError, ValueError, RecursionError):
+        pass
+    raise ValueError("invalid destination conversation metadata")
 
 
 def _selected_scope(external_ids: list[str]) -> str:
@@ -127,7 +185,7 @@ def receipts(destination: Path, *, page: int = 1) -> dict:
         raise ValueError("choose a valid receipt page")
     rows = _import_rows(
         _preview_root(destination),
-        "SELECT i.external_id,i.session_id,i.content_sha256,p.part,p.parts FROM session_imports i "
+        "SELECT i.external_id,i.session_id,i.content_sha256,p.part,p.parts,s.metadata FROM session_imports i "
         "JOIN sessions s ON s.id=i.session_id AND s.instance_id=i.instance_id "
         "LEFT JOIN hermes_import_parts p ON p.session_id=i.session_id "
         "WHERE i.source='hermes' AND i.kind='imported' "
@@ -135,19 +193,22 @@ def receipts(destination: Path, *, page: int = 1) -> dict:
         (_PAGE_SIZE + 1, (page - 1) * _PAGE_SIZE),
     )
     items = []
-    for external, sid, digest, part, parts in rows[:_PAGE_SIZE]:
+    for external, sid, digest, part, parts, metadata in rows[:_PAGE_SIZE]:
         if (not all(isinstance(v, str) for v in (external, sid, digest))
                 or not _ID.fullmatch(external) or not re.fullmatch(r"session_[0-9a-f]{32}", sid)
                 or not re.fullmatch(r"[0-9a-f]{64}", digest)):
             raise ValueError("invalid stored Hermes receipt")
         items.append({"external_id": external, "session_id": sid, "content_sha256": digest})
+        if project := _stored_project(metadata):
+            items[-1]["project_id"] = project
         if parts and parts > 1:
             items[-1].update(part=part, parts=parts)
     return {"mode": "receipts", "page": page, "sessions": items, "truncated": len(rows) > _PAGE_SIZE}
 
 
 _PRIOR = (
-    "SELECT i.content_sha256,p.group_sha256,coalesce(p.part,1),coalesce(p.parts,1) FROM session_imports i "
+    "SELECT i.content_sha256,p.group_sha256,coalesce(p.part,1),coalesce(p.parts,1),s.metadata FROM session_imports i "
+    "LEFT JOIN sessions s ON s.id=i.session_id AND s.instance_id=i.instance_id "
     "LEFT JOIN hermes_import_parts p ON p.session_id=i.session_id "
     "WHERE i.source='hermes' AND i.kind='imported' AND i.external_id=?"
 )
@@ -186,11 +247,14 @@ def _parts(turns: list[dict]) -> tuple[list[list[dict]], list[tuple]]:
     return chunks, [(digest, group, i, len(chunks)) for i, digest in enumerate(hashes, 1)]
 
 
-def _existing(rows: list[tuple], expected: list[tuple]) -> tuple[str | None, int]:
-    found = set(rows)
+def _existing(rows: list[tuple], expected: list[tuple]) -> tuple[str | None, int, str | None]:
+    found = {row[:-1] for row in rows}
     if len(found) != len(rows) or not found.issubset(expected):
-        return "changed_source_conflict", 0
-    return ("already_imported" if len(found) == len(expected) else None), len(found)
+        return "changed_source_conflict", 0, None
+    projects = {_stored_project(row[-1]) for row in rows}
+    if len(projects) > 1:
+        return "project_conflict", len(found), None
+    return ("already_imported" if len(found) == len(expected) else None), len(found), next(iter(projects), None)
 
 
 def _safe_title(title) -> str | None:
@@ -250,7 +314,7 @@ def _turns(db: sqlite3.Connection, external_id: str) -> tuple[list[dict], dict]:
 
 
 def review(source: Path, destination: Path, *, page: int = 1,
-           external_ids: list[str] | None = None) -> dict:
+           external_ids: list[str] | None = None, with_projects: bool = False) -> dict:
     source, destination = _roots(source, destination)
     external_ids = external_ids or []
     if (type(page) is not int or page < 1 or page > 100000 or len(external_ids) > _PAGE_SIZE
@@ -285,13 +349,15 @@ def review(source: Path, destination: Path, *, page: int = 1,
                 turns, detail = _turns(db, external_id)
                 safe_title = _safe_title(title)
                 _, expected = _parts(turns)
-                conflict, imported = _existing(_import_rows(destination, _PRIOR, (external_id,)), expected)
+                conflict, imported, project = _existing(_import_rows(destination, _PRIOR, (external_id,)), expected)
                 started_at = (datetime.fromtimestamp(started, UTC).isoformat()
                               if isinstance(started, (int, float)) and 0 <= started <= 253402300799 else None)
-                items.append({"id": external_id, "status": "conflict" if conflict == "changed_source_conflict"
+                items.append({"id": external_id, "status": "conflict" if conflict in {"changed_source_conflict", "project_conflict"}
                               else "selectable", "title": safe_title, "started_at": started_at,
                               "conflict": conflict, "text_turns": len(turns),
                               "parts": len(expected), "imported_parts": imported, **detail})
+                if imported:
+                    items[-1]["existing_project_id"] = project
             except sqlite3.Error:
                 items.append({"id": external_id, "status": "unsupported", "reason": "source_query_failed"})
             except ValueError as exc:
@@ -299,12 +365,18 @@ def review(source: Path, destination: Path, *, page: int = 1,
     counts = {name: sum(item["status"] == name for item in items)
               for name in ("selectable", "unsupported", "conflict")}
     counts["already_imported"] = sum(item.get("conflict") == "already_imported" for item in items)
-    return {"mode": "review", "review_sha256": _token(destination, digest, scope),
+    report = {"mode": "review", "review_sha256": _token(destination, digest, scope),
             "scope": "selected" if external_ids else "page", "page": None if external_ids else page,
             "page_size": _PAGE_SIZE, "total_sessions": total, "total_pages": (total + _PAGE_SIZE - 1) // _PAGE_SIZE,
             "shown": len(items), "counts": counts, "sessions": items,
             "truncated": not external_ids and total > page * _PAGE_SIZE,
             "credentials_transferred": 0, "grants_transferred": 0, "jobs_transferred": 0}
+    if with_projects:
+        report["projects"] = [
+            {"id": ident, "title": title, "review_sha256": _token(destination, digest, scope, identity)}
+            for ident, (title, identity) in _projects(destination).items()
+        ]
+    return report
 
 
 @contextlib.contextmanager
@@ -338,7 +410,7 @@ def _destination(destination: Path):
 
 
 def apply(source: Path, destination: Path, external_ids: list[str], confirm_sha256: str,
-          *, page: int = 1) -> dict:
+          *, page: int = 1, project_id: str | None = None) -> dict:
     from agents.core.session_titles import MAX_HUMAN_TITLE_CHARS, human_title, with_suffix
 
     source, destination = _roots(source, destination)
@@ -352,9 +424,10 @@ def apply(source: Path, destination: Path, external_ids: list[str], confirm_sha2
             page_ids = {row[0] for row in _page_ids(db, page)}
         except sqlite3.Error as exc:
             raise ValueError("Hermes conversation query unavailable") from exc
-        page_review = (confirm_sha256 == _token(destination, digest, f"page:{page}")
+        project = _project_identity(destination, project_id)
+        page_review = (confirm_sha256 == _token(destination, digest, f"page:{page}", project)
                        and set(external_ids) <= page_ids)
-        selected_review = confirm_sha256 == _token(destination, digest, _selected_scope(external_ids))
+        selected_review = confirm_sha256 == _token(destination, digest, _selected_scope(external_ids), project)
         if not (page_review or selected_review):
             raise ValueError("review changed, selected IDs were not reviewed, or destination differs")
         prepared = []
@@ -377,8 +450,11 @@ def apply(source: Path, destination: Path, external_ids: list[str], confirm_sha2
         with cp._lock:
             for external_id, _, expected, _, _detail in prepared:
                 prior = cp._conn.execute(_PRIOR, (external_id,)).fetchall()
-                if _existing(prior, expected)[0] == "changed_source_conflict":
-                    raise ValueError("changed_source_conflict")
+                conflict, imported, existing_project = _existing(prior, expected)
+                if conflict in {"changed_source_conflict", "project_conflict"}:
+                    raise ValueError(conflict)
+                if imported and existing_project != project_id:
+                    raise ValueError("project_conflict: existing parts must stay in the same project")
         for external_id, chunks, expected, title, detail in prepared:
             for turns, (_, group, part, total) in zip(chunks, expected, strict=True):
                 identity = f"hermes:{external_id}:{digest}"
@@ -391,9 +467,11 @@ def apply(source: Path, destination: Path, external_ids: list[str], confirm_sha2
                                        "", MAX_HUMAN_TITLE_CHARS)
                     part_info = (group, part, total, name)
                 try:
+                    if _project_identity(destination, project_id) != project:
+                        raise ValueError("destination project changed; review again")
                     receipt = import_turns(cp, source="hermes", external_id=external_id, turns=turns,
                                            request_id=str(uuid.uuid5(uuid.NAMESPACE_URL, identity)),
-                                           source_sha256=digest, hermes_part=part_info)
+                                           source_sha256=digest, hermes_part=part_info, hermes_project=project_id)
                 except ForeignHistoryRefused as exc:
                     raise ValueError(f"import refused: {exc.reason}") from exc
                 if group:
