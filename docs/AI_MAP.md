@@ -28,14 +28,14 @@
 | Domain | Mods | LOC | Routes | Top Hub Modules (used_by) |
 |---|---:|---:|---:|---|
 | core | 256 | 102,422 | 0 | __init__.py(225), paths.py(212), web_helpers.py(106) |
-| routers | 121 | 39,214 | 962 | _deps.py(108), _component.py(21), integrations_setup.py(7) |
-| autonomy | 82 | 39,004 | 0 | queue.py(28), __init__.py(23), policy.py(18) |
+| routers | 121 | 39,217 | 962 | _deps.py(108), _component.py(21), integrations_setup.py(7) |
+| autonomy | 82 | 39,017 | 0 | queue.py(28), __init__.py(23), policy.py(18) |
 | llm | 106 | 33,218 | 0 | __init__.py(47), data_handling.py(37), base.py(36) |
 | kanban | 49 | 22,578 | 46 | kanban_db.py(28), __init__.py(28), context.py(27) |
 | scripts | 57 | 22,465 | 0 | nerva_import.py(3), doctor.py(2), query_output.py(2) |
 | skills | 30 | 18,886 | 0 | __init__.py(31), loader.py(19), signing.py(14) |
 | orchestration | 18 | 18,633 | 0 | env_config.py(185), app_state.py(99), orchestrator.py(32) |
-| cli | 30 | 17,122 | 0 | nerva.py(11), client.py(9), chat_prompts.py(3) |
+| cli | 30 | 17,134 | 0 | nerva.py(11), client.py(9), chat_prompts.py(3) |
 | channels | 48 | 14,638 | 0 | outbound_safety.py(19), __init__.py(10), outbound.py(9) |
 | memory | 44 | 14,040 | 0 | __init__.py(23), persistence.py(14), manager.py(9) |
 | observability | 29 | 13,592 | 0 | capability_registry.py(8), egress_monitor.py(6), tool_events.py(6) |
@@ -130,5 +130,5 @@
 - agents/core/routers/oauth.py (15): /api/oauth/auth-url, /api/oauth/callback
 - agents/core/routers/jarvis_os.py (15): /api/os/brain, /api/os/local-map
 - agents/core/routers/integrations.py (14): /api/channels/dead-targets, /api/channels/deliveries
-- Key UI API hubs: frontend/src/gap.tsx(6239L, apis:148), frontend/src/api/live.ts(621L, apis:19), frontend/src/workspace/api/account.ts(45L, apis:14), frontend/src/api/actions.ts(237L, apis:11), frontend/src/operator-panel.tsx(1122L, apis:10), apps/jarvis-os/public/js/api.js(198L, apis:10), frontend/src/workspace/api/admin.ts(85L, apis:10), frontend/src/panels/long-term-memory.tsx(351L, apis:8), frontend/src/signals/hooks.ts(205L, apis:8), frontend/src/panels/pets.tsx(822L, apis:7), frontend/src/panels/skills-import.tsx(727L, apis:7), frontend/src/panels/company-room.tsx(418L, apis:7)
+- Key UI API hubs: frontend/src/gap.tsx(6239L, apis:148), frontend/src/api/live.ts(621L, apis:19), frontend/src/workspace/api/account.ts(45L, apis:14), frontend/src/api/actions.ts(237L, apis:11), frontend/src/operator-panel.tsx(1122L, apis:10), apps/jarvis-os/public/js/api.js(198L, apis:10), frontend/src/workspace/api/admin.ts(85L, apis:10), frontend/src/panels/long-term-memory.tsx(351L, apis:8), frontend/src/signals/hooks.ts(205L, apis:8), frontend/src/panels/jobs.tsx(948L, apis:7), frontend/src/panels/pets.tsx(822L, apis:7), frontend/src/panels/skills-import.tsx(727L, apis:7)
 

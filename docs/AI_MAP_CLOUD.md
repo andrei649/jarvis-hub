@@ -501,30 +501,30 @@
 - GET /api/jobs :108 (jobs_list) [admin_guard]
 - POST /api/jobs :161 (jobs_create) [admin_guard]
 - GET /api/jobs/blueprints :123 (jobs_blueprints) [admin_guard]
-- GET /api/jobs/deliveries :294 (jobs_deliveries) [admin_guard]
-- GET /api/jobs/deliveries/{delivery_id} :307 (jobs_delivery_preview) [admin_guard]
-- POST /api/jobs/deliveries/{delivery_id} :319 (jobs_review_delivery) [admin_guard]
+- GET /api/jobs/deliveries :295 (jobs_deliveries) [admin_guard]
+- GET /api/jobs/deliveries/{delivery_id} :308 (jobs_delivery_preview) [admin_guard]
+- POST /api/jobs/deliveries/{delivery_id} :320 (jobs_review_delivery) [admin_guard]
 - GET /api/jobs/doctor :251 (jobs_doctor) [admin_guard]
-- GET /api/jobs/inbox :339 (jobs_inbox_list) [admin_guard]
-- POST /api/jobs/inbox/{run_id}/continue :375 (jobs_inbox_continue) [admin_guard]
-- POST /api/jobs/inbox/{run_id}/read :359 (jobs_inbox_mark_read) [admin_guard]
+- GET /api/jobs/inbox :340 (jobs_inbox_list) [admin_guard]
+- POST /api/jobs/inbox/{run_id}/continue :376 (jobs_inbox_continue) [admin_guard]
+- POST /api/jobs/inbox/{run_id}/read :360 (jobs_inbox_mark_read) [admin_guard]
 - GET /api/jobs/incidents :257 (jobs_incidents) [admin_guard]
 - POST /api/jobs/incidents/{incident_id}/ack :268 (jobs_incident_ack) [admin_guard]
 - POST /api/jobs/proposals/{proposal_id} :221 (decide_job_proposal) [admin_guard]
 - GET /api/jobs/runs :279 (jobs_runs_recent) [admin_guard]
-- POST /api/jobs/tick :467 (jobs_tick) [admin_guard]
-- DELETE /api/jobs/{job_id} :666 (jobs_delete) [admin_guard]
-- GET /api/jobs/{job_id} :549 (jobs_get) [admin_guard]
-- PATCH /api/jobs/{job_id} :560 (jobs_edit) [admin_guard]
-- PUT /api/jobs/{job_id}/notepad :538 (jobs_notepad) [admin_guard]
-- DELETE /api/jobs/{job_id}/notepad/keys :522 (jobs_notepad_key_delete) [admin_guard]
-- GET /api/jobs/{job_id}/notepad/keys :490 (jobs_notepad_keys) [admin_guard]
-- PUT /api/jobs/{job_id}/notepad/keys :508 (jobs_notepad_key_set) [admin_guard]
-- POST /api/jobs/{job_id}/pause :600 (jobs_pause) [admin_guard]
-- GET /api/jobs/{job_id}/requests/{request_id} :655 (jobs_request) [admin_guard]
-- POST /api/jobs/{job_id}/resume :612 (jobs_resume) [admin_guard]
-- POST /api/jobs/{job_id}/run :624 (jobs_run) [admin_guard]
-- GET /api/jobs/{job_id}/runs :590 (jobs_runs) [admin_guard]
+- POST /api/jobs/tick :468 (jobs_tick) [admin_guard]
+- DELETE /api/jobs/{job_id} :669 (jobs_delete) [admin_guard]
+- GET /api/jobs/{job_id} :550 (jobs_get) [admin_guard]
+- PATCH /api/jobs/{job_id} :561 (jobs_edit) [admin_guard]
+- PUT /api/jobs/{job_id}/notepad :539 (jobs_notepad) [admin_guard]
+- DELETE /api/jobs/{job_id}/notepad/keys :523 (jobs_notepad_key_delete) [admin_guard]
+- GET /api/jobs/{job_id}/notepad/keys :491 (jobs_notepad_keys) [admin_guard]
+- PUT /api/jobs/{job_id}/notepad/keys :509 (jobs_notepad_key_set) [admin_guard]
+- POST /api/jobs/{job_id}/pause :603 (jobs_pause) [admin_guard]
+- GET /api/jobs/{job_id}/requests/{request_id} :658 (jobs_request) [admin_guard]
+- POST /api/jobs/{job_id}/resume :615 (jobs_resume) [admin_guard]
+- POST /api/jobs/{job_id}/run :627 (jobs_run) [admin_guard]
+- GET /api/jobs/{job_id}/runs :591 (jobs_runs) [admin_guard]
 ### agents/core/routers/kanban.py (4) <- ui:composer-board-result.tsx
 - POST /api/kanban/board-note/preview :92 (board_note_preview)
 - POST /api/kanban/command :69 (command)
@@ -1237,7 +1237,7 @@
 - registry.py (71L) by:4 sym:MonitorRegistry:11 tst:test_h33_ambient_adapters+4 — Versioned owner-managed registry for declarat
 - runtime.py (233L) by:5 sym:AmbientRuntime:27,build_ambient_runtime:91 tst:test_h33_ambient_engine+2 — Default-off composition root for the H33 ambi
 - store.py (798L) by:6 sym:AmbientStoreError:24,AmbientStore:41 caps:_MAX_BYTES=67108864,_MAX_ROWS=100000 tst:test_h33_ambient_adapters+4 — Fail-closed SQLite state for H33 monitors, de
-### Domain: autonomy [agents/core/autonomy/*] (82 modules, 39,004 LOC)
+### Domain: autonomy [agents/core/autonomy/*] (82 modules, 39,017 LOC)
 - __init__.py (108L) by:23 tst:test_action_audit_sink+83 — autonomy — Proactive Cortex (ORIZONT 6).
 - action_approvals.py (426L) sym:ActionApprovalQueue:52 tst:test_action_approvals_persist+27 — action_approvals.py — H10.18 Action-Level App
 - advisory_judgements.py (340L) by:3 sym:JudgementCapacity:39,AdvisoryJudgements:65 tst:test_h277_task_judge+1 — Bounded, optional advisory work shared by act
@@ -1269,7 +1269,7 @@
 - hermes_command_detection.py (1577L) by:1 sym:classification_context:52,detect_hardline_command:232 — Pinned Hermes command classifier, adapted for
 - inbox.py (269L) by:8 sym:parse_consent_callback_data:36,build_consent_card:44 tst:test_autonomy_inbox+10 — inbox.py — Decision Inbox helpers (H6.2).
 - irreversible.py (187L) by:15 sym:register:76,kinds:81 tst:test_backup_h010_review6+18 — irreversible.py — the approval queue's irreve
-- jobs.py (2687L) by:9 sym:JobRunTimeout:76,valid_run_timeout:80 caps:DEFAULT_RUN_TIMEOUT_SECONDS=900,MAX_RUN_TIMEOUT_SECONDS=86400 tst:test_f53_jobs_inbox_continue+42 — jobs.py — owner-scheduled jobs (Hermes absorp
+- jobs.py (2700L) by:9 sym:JobRunTimeout:76,valid_run_timeout:80 caps:DEFAULT_RUN_TIMEOUT_SECONDS=900,MAX_RUN_TIMEOUT_SECONDS=86400 tst:test_f53_jobs_inbox_continue+42 — jobs.py — owner-scheduled jobs (Hermes absorp
 - jobs_blueprints.py (174L) by:1 sym:text:9,extend_catalog:111 — Typed automation forms. Prompts use only the
 - jobs_delivery.py (287L) by:2 sym:DeliveryCapacity:25,JobDeliveries:29 caps:MAX_PAYLOAD_BYTES=67108864,MAX_TEXT_BYTES=1048576 tst:test_jobs_delivery_store — Durable, per-target scheduled text delivery r
 - jobs_dispatch.py (323L) by:4 sym:IdempotencyKeyReused:15,identity:19 tst:test_job_model_pins — Durable manual requests; acceptance grants no
@@ -1402,7 +1402,7 @@
 - checkpoint_windows_fs.py (551L) by:8 sym:WindowsFsRefusal:24,WinFileId:33 tst:test_browser_windows_journal+1 — Isolated, read-only native Windows H011 files
 - checkpoint_windows_write.py (856L) by:10 sym:stored_file_ids:29,stat_file_ids:37 tst:test_h011_checkpoint_maintenance_executor+4 — Handle-relative Windows NTFS primitives for H
 - file_checkpoint_history.py (1675L) [posix_only] by:10 sym:CheckpointRefusal:65,CapturedPreimage:74 caps:MAX_CAPTURE_BYTES=16777216,MAX_SCAN_SECONDS=10 tst:test_file_mutation_receipt_execution+28 — Private checkpoint index over owned payloads
-### Domain: cli (30 modules, 17,122 LOC)
+### Domain: cli (30 modules, 17,134 LOC)
 - agents/cli/__init__.py (14L) by:3 tst:test_backup_h010_review6+57 — The `nerva` command — one discoverable comman
 - agents/cli/__main__.py (8L) — ``python -m agents.cli …`` — the `nerva` comm
 - agents/cli/acp_hub.py (296L) by:1 sym:HubBackend:48,serve_stdio:290 tst:test_g11_acp+1 — `nerva acp` (G11): the ACP agent on stdio, ba
@@ -1417,7 +1417,7 @@
 - agents/cli/mcp_catalog.py (268L) by:1 sym:register_parser:33,run:67 — ``nerva mcp`` — the MCP server catalog and si
 - agents/cli/moa.py (257L) by:1 sym:register_parser:12,run:175 — `nerva moa` — Mixture-of-Agents committee pre
 - agents/cli/model_picker.py (267L) by:1 sym:run:175 tst:test_h652_developer_docs — Review one exact model choice on the connecte
-- agents/cli/nerva.py (8786L) by:11 sym:Context:66,build_parser:187 env:NERVA_ACP_PERMISSION_TIMEOUT tst:test_agent_roster_routes+134 — `nerva` — the command tree. See the package d
+- agents/cli/nerva.py (8798L) by:11 sym:Context:66,build_parser:187 env:NERVA_ACP_PERMISSION_TIMEOUT tst:test_agent_roster_routes+134 — `nerva` — the command tree. See the package d
 - agents/cli/nous_auth.py (107L) by:1 sym:configure_parser:19,run:52 — Owner-side Nous device login; access and refr
 - agents/cli/pets.py (241L) by:1 sym:register_parser:16,run:122 — `nerva pets` — H214 + H238 + H590 Petdex, Hat
 - agents/cli/profiles.py (13L) by:2 sym:valid_port:10 — CLI profile commands share the hub inventory
@@ -2178,7 +2178,7 @@
 - weather.py (48L) sym:WeatherPlugin:9 tst:test_plugin_honesty+1
 - web_providers.py (725L) by:5 sym:PolicyBlock:98,ProviderFailure:104 env:SEARXNG_URL,TAVILY_API_KEY tst:test_h310_web_parity+5 — web_providers.py — the search backends behind
 - websearch.py (717L) by:3 sym:PageRead:127,SearchOutcome:158 caps:MAX_RESULT_URL_CHARS=2048 tst:test_first_run_command_center+10 — websearch.py — Web search plugin for Vision (
-### Domain: routers [agents/core/routers/*] (121 modules, 39,214 LOC)
+### Domain: routers [agents/core/routers/*] (121 modules, 39,217 LOC)
 - __init__.py (7L) by:7 tst:test_action_auth_matrix+289 — Per-domain FastAPI routers extracted from the
 - _component.py (81L) by:21 sym:ResolvedComponent:44,component_unavailable:52 tst:test_comfyui_history_outcome+17 — Shared `orch.<component>` → 503 guard for the
 - _deps.py (58L) by:108 sym:user_guard:28,admin_guard:32 tst:test_agent_opinions+83 — Lazy auth-guard dependencies for extracted ro
@@ -2226,7 +2226,7 @@
 - integrations.py (304L) by:1 sym:TranscriptIngestBody:16,transcript_ingest:23 tst:test_f41_writeback_mcp_and_kanban_adapters+1 — Integrations endpoints (transcripts / write-b
 - integrations_setup.py (666L) by:7 sym:same_origin_write:72,KeyBody:88 env:ANTHROPIC_API_KEY,GEMINI_API_KEY,TAVILY_API_KEY tst:test_hermes_video_generation+1 — The HUD's Integrations panel: one list, keys
 - jarvis_os.py (605L) by:3 sym:os_redirect:137,os_asset:143 env:NERVA_OS_INBOX_SUBDIR,NERVA_OS_INDEX_DB,NERVA_OS_MASK_VAULT_PATH tst:test_jarvis_os_chat_note+10 — ANDREI OS interface on the hub: the `/os` pag
-- jobs.py (672L) by:1 sym:JobCreateBody:25,JobEditBody:42 tst:test_h275_safe_mode+4 — Owner-scheduled jobs — the HTTP surface (Herm
+- jobs.py (675L) by:1 sym:JobCreateBody:25,JobEditBody:42 tst:test_h275_safe_mode+4 — Owner-scheduled jobs — the HTTP surface (Herm
 - kanban.py (176L) by:1 sym:owner_scope:41,reviewed_chat_sources:46 tst:test_board_chat_reference_api+3 — Authenticated Nerva host for the adapted Herm
 - learning.py (141L) by:1 sym:learning_propose:32,learning_evolve:42 — Learning-loop endpoints — extracted from web.
 - market.py (160L) by:1 sym:Watch:32,Position:39 — Market Intel + Finance pack (P3, Track P) — o
@@ -2492,7 +2492,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (456 files, 105,045 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (456 files, 105,079 LOC)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
 - frontend/src/api/actions.ts (237L) apis:/api/agents,/api/channels/inbox,/api/ops/estop+8
@@ -2700,7 +2700,7 @@
 - frontend/src/panels/integrations.tsx (323L) apis:/api/admin/integrations,/api/admin/integrations/search-choice,/api/admin/integrations/video-choice+3
 - frontend/src/panels/job-builder.tsx (104L)
 - frontend/src/panels/job-create-dialog.tsx (49L)
-- frontend/src/panels/jobs.tsx (914L) apis:/api/jobs,/api/jobs/blueprints,/api/jobs/deliveries/{}+3
+- frontend/src/panels/jobs.tsx (948L) apis:/api/jobs,/api/jobs/blueprints,/api/jobs/deliveries/{}+4
 - frontend/src/panels/kanban/api.ts (155L) apis:/api/kanban
 - frontend/src/panels/kanban/board-switcher.tsx (161L)
 - frontend/src/panels/kanban/board.tsx (316L)
