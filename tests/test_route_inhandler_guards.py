@@ -511,7 +511,11 @@ def _spy_guards(monkeypatch):
 
 _PREPARED = {"prompt": "what is this", "images": [PNG], "expected_destination": "local",
              "expected_binding": "0" * 64, "review_token": "r" * 24}
+_REVIEW = {"plan": [{"op": "DELETE", "target_id": "reviewed"}],
+           "existing": [{"id": "reviewed", "text": "old", "persistable": True, "vector_revision": "revision"}]}
 STEP_UP_PROBES = {
+    "POST /api/memory/consolidate/apply": (
+        "/api/memory/consolidate/apply", {**_REVIEW, "dry_run": False}, {**_REVIEW, "dry_run": True}),
     "POST /api/vlm/composer/prepare": (
         "/api/vlm/composer/prepare",
         {"prompt": "what is this", "selected_turn": True, "image_digests": ["0" * 64]},
@@ -525,10 +529,21 @@ STEP_UP_PROBES = {
 
 @pytest.mark.parametrize("route", sorted(STEP_UP_PROBES))
 def test_step_up_refuses_a_user_tier_caller(route, client, monkeypatch):
-    """The user tier passes (conftest admits it); selected_turn=true then demands the
-    admin credential in the handler — refused without it, admitted with it — and a
-    non-selected body never asks for it."""
+    """Only the higher-authority operation requires the extra admin credential."""
     path, selected, plain = STEP_UP_PROBES[route]
+    if path == "/api/memory/consolidate/apply":
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from agents.core import safe_mode
+        from agents.core.memory.consolidation import ConsolidationEngine
+        from agents.core.routers import memory_kg
+
+        change = AsyncMock(return_value=None)
+        memory = SimpleNamespace(vector_backend="sqlite", remember=AsyncMock(), change_local_vector=change)
+        orch = SimpleNamespace(memory=memory)
+        monkeypatch.setattr(memory_kg, "require_component", lambda *_: (orch, ConsolidationEngine(), None))
+        monkeypatch.setattr(safe_mode, "enabled", lambda: False)
     verdicts = _spy_guards(monkeypatch)
     denied = client.post(path, json=selected)
     assert denied.status_code == 401, f"{route} answered {denied.status_code} to a user-tier selected turn"
@@ -538,8 +553,14 @@ def test_step_up_refuses_a_user_tier_caller(route, client, monkeypatch):
     assert allowed.status_code not in (401, 403), allowed.text
     assert verdicts["admin"][0] == "ok", verdicts
     verdicts["admin"].clear()
-    client.post(path, json=plain)
-    assert verdicts["admin"] == [], f"{route} demanded the owner for a non-selected body"
+    preview = client.post(path, json=plain)
+    assert verdicts["admin"] == [], f"{route} demanded the owner for a lower-tier operation"
+    if path == "/api/memory/consolidate/apply":
+        assert allowed.json()["persisted"]["DELETE"] == 1
+        assert preview.json()["persistence"] == "dry_run"
+        monkeypatch.setattr(safe_mode, "enabled", lambda: True)
+        assert client.post(path, json=selected, headers={"x-admin-token": ADMIN}).status_code == 409
+        change.assert_awaited_once_with("reviewed", "revision", None)
 
 
 # ── WebSocket probes ──────────────────────────────────────────────────────────
