@@ -41,6 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 from agents.core import chat_cloud_history
 from agents.core.app_state import get_orch
 from agents.core.memory.session_search import CURSOR_PATTERN
+from agents.core.routers._component import component_unavailable
 from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
 from agents.core.validation import is_valid_session_id
 
@@ -784,7 +785,9 @@ async def view_session(session_id: str, req: Request, expected_session_instance:
         return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
     cp = getattr(orch, "checkpoints", None)
     if getattr(cp, "_conn", None) is None:
-        return JSONResponse({"error": "continuation_unavailable"}, status_code=503, headers=_NO_STORE)
+        error = component_unavailable("continuation_unavailable")
+        error.headers.update(_NO_STORE)
+        return error
     instance = current_instance(cp, session_id)
     if instance is None:
         return JSONResponse({"error": "session_not_found"}, status_code=404, headers=_NO_STORE)

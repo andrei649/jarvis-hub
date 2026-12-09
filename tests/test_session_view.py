@@ -3,6 +3,7 @@
 import asyncio
 import json
 from contextvars import Context
+from types import SimpleNamespace
 
 import pytest
 
@@ -44,11 +45,12 @@ async def test_view_two_sessions_cold_and_archived_without_selection(host, monke
 async def test_unavailable_store_never_means_the_window_lost_its_chat(host, monkeypatch):
     orch, _ = host
     http = client(monkeypatch, orch)
-    monkeypatch.setattr(orch, "checkpoints", None)
-    response = http.get("/sessions/chosen/view", headers=OWNER)
-    assert response.status_code == 503
-    assert response.json() == {"error": "continuation_unavailable"}
-    assert response.headers["cache-control"] == "no-store"
+    for store in (None, SimpleNamespace(_conn=None)):
+        monkeypatch.setattr(orch, "checkpoints", store)
+        response = http.get("/sessions/chosen/view", headers=OWNER)
+        assert response.status_code == 503
+        assert response.json() == {"error": "continuation_unavailable"}
+        assert response.headers["cache-control"] == "no-store"
 
 
 @pytest.mark.asyncio
