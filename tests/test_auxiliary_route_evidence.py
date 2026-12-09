@@ -3,12 +3,18 @@
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from agents.core import settings_db
 from agents.core.llm import egress
-from agents.core.llm.auxiliary_text import prepare_local_auxiliary
+from agents.core.llm.auxiliary_text import (
+    btw_fork_budget_chars,
+    prepare_local_auxiliary,
+    resolve_btw_fork_budget,
+)
 from agents.core.llm.base import LMStudioBackend, OllamaBackend, is_backend_failure_reply
 from agents.core.observability.egress_monitor import EgressMonitor
 from agents.core.orchestrator import Orchestrator
@@ -55,7 +61,7 @@ async def test_profile_auxiliary_routes_and_failed_attempt_are_local_and_ledgere
     backend_type = OllamaBackend if ollama else LMStudioBackend
     backend = backend_type(f"http://127.0.0.1:{server.server_port}", trust_env=False)
     if ollama:
-        backend._context_windows["synthetic-review-model"] = 8192
+        backend._context_windows["synthetic-review-model:latest:local"] = 8192
 
     class Router:
         active_model = "synthetic-primary-model"
@@ -106,3 +112,28 @@ async def test_profile_auxiliary_routes_and_failed_attempt_are_local_and_ledgere
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_side_question_probes_and_uses_the_same_ollama_context(monkeypatch):
+    monkeypatch.setenv("JARVIS_AUX_ONESHOT_MODEL", "example:q4")
+    backend = OllamaBackend(trust_env=False)
+    await backend.aclose()
+    router = SimpleNamespace(local_backend=backend, active_model="ordinary", _backend=backend, _backend_name="ollama")
+    backend._context_windows["example:q4"] = 32768
+    requests = []
+
+    def respond(request):
+        requests.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"parameters": "num_ctx 8192", "response": "ok"})
+
+    async with httpx.AsyncClient(base_url=backend.base_url, transport=httpx.MockTransport(respond)) as client:
+        backend.client = client
+        budget = await resolve_btw_fork_budget(router)
+        assert budget == btw_fork_budget_chars(router, window=8192)
+        generate = prepare_local_auxiliary(router, "oneshot")
+        await generate(system="", prompt="side question", max_tokens=20, temperature=0)
+        assert [path for path, _ in requests] == ["/api/show", "/api/generate"]
+        assert [body["model"] for _, body in requests] == ["example:q4:local"] * 2
+        assert requests[1][1]["options"]["num_ctx"] == 8192
+        assert backend.context_window("example:q4") == 32768

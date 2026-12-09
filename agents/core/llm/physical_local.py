@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from functools import wraps
 
 from ..env_config import env_flag
-from .data_handling import DataHandlingRefused, current_auxiliary_task
+from .data_handling import DataHandlingRefused
 
 
 class _Scope:
@@ -86,9 +86,7 @@ def physical_local_ollama(method):
     """Keep logical routing identity while accounting for the exact wire selector."""
     @wraps(method)
     async def call(self, model, *args, **kwargs):
-        # Side tasks also request local execution, even outside a strict-local
-        # agent turn. Keep the logical ID for the backend's context-window cache.
-        if not physical_local_required() and current_auxiliary_task() is None:
+        if not physical_local_required():
             return await method(self, model, *args, **kwargs)
         from agents.core.turn_usage import wire_model_usage_scope
 

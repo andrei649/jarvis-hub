@@ -293,14 +293,12 @@ def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False):
                     backend, model, role=task)} if isinstance(backend, LMStudioBackend) else {})
                 return await stream_summary(
                     backend, DEFAULT_IDLE if summary_idle is None else summary_idle,
-                    model=model, prompt=prompt, system=system,
+                    model=wire_model, prompt=prompt, system=system,
                     max_tokens=max_tokens, temperature=temperature, **recovery,
                 )
             # H414: a one-shot caller's stream hook rides the same guarded scope — the
             # whole-call guard covers a streamed request exactly as a whole one.
-            # The native Ollama adapter applies the local selector at dispatch.
-            # Policy, model metadata and context limits use the original ID.
-            kwargs = {"model": model, "prompt": prompt, "system": system,
+            kwargs = {"model": wire_model, "prompt": prompt, "system": system,
                       "max_tokens": max_tokens, "temperature": temperature}
             if on_token is not None:
                 kwargs["on_token"] = on_token
@@ -466,7 +464,7 @@ async def resolve_btw_fork_budget(router) -> int:
     try:
         resolve = getattr(backend, "resolve_context_window", None)
         if callable(resolve):
-            window = await resolve(model)
+            window = await resolve(_auxiliary_wire_model(backend, model))
         elif callable(getattr(backend, "context_window", None)):
             window = backend.context_window(model)
     except Exception:  # noqa: BLE001 — an unknown window takes the family table
