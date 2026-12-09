@@ -918,25 +918,25 @@
 - GET /api/self-improvement/status :106 (self_improvement_status) [admin_guard]
 ### agents/core/routers/sessions.py (20) <- ui:cockpit.tsx
 - POST /api/chat/cloud-history/preview :55 (preview_cloud_history)
-- GET /sessions :263 (get_sessions) [user_guard]
-- POST /sessions/continue :761 (continue_session) [admin_guard]
+- GET /sessions :273 (get_sessions) [user_guard]
+- POST /sessions/continue :771 (continue_session) [admin_guard]
 - POST /sessions/import :156 (import_session) [admin_guard]
 - GET /sessions/page :213 (get_sessions_page) [admin_guard]
 - POST /sessions/resolve :67 (resolve_session) [admin_guard]
-- POST /sessions/resume :676 (resume_session) [user_guard]
+- POST /sessions/resume :686 (resume_session) [user_guard]
 - POST /sessions/search :128 (search_session_messages) [admin_guard]
-- GET /sessions/todo :623 (get_recent_plans) [user_guard]
-- DELETE /sessions/{session_id} :458 (delete_session) [admin_guard]
-- POST /sessions/{session_id}/archive :381 (archive_session) [user_guard]
-- GET /sessions/{session_id}/context :658 (get_session_context) [admin_guard]
-- POST /sessions/{session_id}/pin :393 (pin_session) [user_guard]
-- GET /sessions/{session_id}/presence :533 (get_session_presence) [admin_guard]
-- PATCH /sessions/{session_id}/title :410 (rename_session) [user_guard]
-- GET /sessions/{session_id}/todo :643 (get_session_plan) [user_guard]
-- GET /sessions/{session_id}/trajectories :588 (get_session_trajectories) [admin_guard]
-- GET /sessions/{session_id}/transcript :560 (get_session_transcript) [admin_guard]
-- POST /sessions/{session_id}/unarchive :387 (unarchive_session) [user_guard]
-- POST /sessions/{session_id}/unpin :399 (unpin_session) [user_guard]
+- GET /sessions/todo :633 (get_recent_plans) [user_guard]
+- DELETE /sessions/{session_id} :468 (delete_session) [admin_guard]
+- POST /sessions/{session_id}/archive :391 (archive_session) [user_guard]
+- GET /sessions/{session_id}/context :668 (get_session_context) [admin_guard]
+- POST /sessions/{session_id}/pin :403 (pin_session) [user_guard]
+- GET /sessions/{session_id}/presence :543 (get_session_presence) [admin_guard]
+- PATCH /sessions/{session_id}/title :420 (rename_session) [user_guard]
+- GET /sessions/{session_id}/todo :653 (get_session_plan) [user_guard]
+- GET /sessions/{session_id}/trajectories :598 (get_session_trajectories) [admin_guard]
+- GET /sessions/{session_id}/transcript :570 (get_session_transcript) [admin_guard]
+- POST /sessions/{session_id}/unarchive :397 (unarchive_session) [user_guard]
+- POST /sessions/{session_id}/unpin :409 (unpin_session) [user_guard]
 ### agents/core/routers/skill_curator.py (8)
 - GET /api/curator/backups :180 (backups) [admin_guard]
 - GET /api/curator/ledger :173 (ledger) [admin_guard]
@@ -1388,7 +1388,7 @@
 - checkpoint_windows_fs.py (551L) by:8 sym:WindowsFsRefusal:24,WinFileId:33 tst:test_browser_windows_journal+1 — Isolated, read-only native Windows H011 files
 - checkpoint_windows_write.py (856L) by:10 sym:stored_file_ids:29,stat_file_ids:37 tst:test_h011_checkpoint_maintenance_executor+4 — Handle-relative Windows NTFS primitives for H
 - file_checkpoint_history.py (1675L) [posix_only] by:10 sym:CheckpointRefusal:65,CapturedPreimage:74 caps:MAX_CAPTURE_BYTES=16777216,MAX_SCAN_SECONDS=10 tst:test_file_mutation_receipt_execution+28 — Private checkpoint index over owned payloads
-### Domain: cli (29 modules, 16,792 LOC)
+### Domain: cli (29 modules, 16,913 LOC)
 - agents/cli/__init__.py (14L) by:3 tst:test_backup_h010_review6+56 — The `nerva` command — one discoverable comman
 - agents/cli/__main__.py (8L) — ``python -m agents.cli …`` — the `nerva` comm
 - agents/cli/acp_hub.py (293L) by:1 sym:HubBackend:48,serve_stdio:287 tst:test_g11_acp — `nerva acp` (G11): the ACP agent on stdio, ba
@@ -1403,7 +1403,7 @@
 - agents/cli/mcp_catalog.py (268L) by:1 sym:register_parser:33,run:67 — ``nerva mcp`` — the MCP server catalog and si
 - agents/cli/moa.py (257L) by:1 sym:register_parser:12,run:175 — `nerva moa` — Mixture-of-Agents committee pre
 - agents/cli/model_picker.py (267L) by:1 sym:run:175 — Review one exact model choice on the connecte
-- agents/cli/nerva.py (8647L) by:10 sym:Context:65,build_parser:186 env:NERVA_ACP_PERMISSION_TIMEOUT tst:test_agent_roster_routes+132 — `nerva` — the command tree. See the package d
+- agents/cli/nerva.py (8736L) by:10 sym:Context:65,build_parser:186 env:NERVA_ACP_PERMISSION_TIMEOUT tst:test_agent_roster_routes+132 — `nerva` — the command tree. See the package d
 - agents/cli/nous_auth.py (107L) by:1 sym:configure_parser:19,run:52 — Owner-side Nous device login; access and refr
 - agents/cli/pets.py (241L) by:1 sym:register_parser:16,run:122 — `nerva pets` — H214 + H238 + H590 Petdex, Hat
 - agents/cli/profiles.py (90L) by:1 sym:ProfileError:18,status:52 — Local named-profile discovery and creation; n
@@ -1411,7 +1411,7 @@
 - agents/cli/rooms.py (152L) by:1 sym:register_parser:35,run:89 — `nerva rooms` — remote room members (H658) &
 - agents/cli/secrets.py (229L) by:1 sym:register_parser:51,cmd_secrets:85 tst:test_external_secret_sources_h034+1 — Owner CLI for Bitwarden and 1Password sources
 - agents/cli/service_install.py (383L) by:1 sym:ServiceError:51,repo_root:55 caps:MAX_EXISTING_BYTES=65536 tst:test_h089_service_install_and_exit78 — H089 — ``nerva service install | uninstall |
-- agents/cli/session_history.py (172L) by:1 sym:valid_cursor:20,validate_options:24 caps:MAX_OUTPUT_BYTES=8388608,MAX_STRING_BYTES=16384 tst:test_cli_session_history — Bounded owner history scans over the existing
+- agents/cli/session_history.py (204L) by:1 sym:valid_cursor:21,validate_options:25 caps:MAX_OUTPUT_BYTES=8388608,MAX_STRING_BYTES=16384 tst:test_cli_session_history — Bounded owner history scans over the existing
 - agents/cli/session_organization.py (35L) by:1 sym:organization_title:11,organization_receipt:23 — Validation and public receipts for existing s
 - agents/cli/session_transcript.py (106L) by:1 sym:encode_transcript:29,read_transcript_file:33 tst:test_cli_session_transcript+1 — Strict CLI projection and create-only export
 - agents/cli/skill_sources.py (1347L) by:1 sym:register:93,run:174 caps:MAX_DIFF_FILES=200,MAX_DIFF_FILE_BYTES=262144 tst:test_h024_skill_lifecycle_cli+1 — H025 — ``nerva skills tap | snapshot | diff``
@@ -1448,8 +1448,8 @@
 - personality_presets.py (297L) by:2 sym:Preset:74,presets_dir:82 caps:MAX_PRESET_CHARS=4000,_MAX_KEY_CHARS=128 tst:test_personality_presets — H592 — named personality presets and a per-co
 - store.py (49L) by:1 sym:KeyedStore:16 — store.py — durable cognition state base (H21.
 - turn_context.py (52L) by:2 sym:TurnContext:21 — turn_context.py — per-request transient cogni
-### Domain: core (246 modules, 100,475 LOC)
-- __init__.py (10L) by:218 tst:test_a2a_outbound+592
+### Domain: core (246 modules, 100,511 LOC)
+- __init__.py (10L) by:218 tst:test_a2a_outbound+594
 - a2a.py (673L) by:4 sym:A2ARefused:84,context_of:94 env:NERVA_A2A_ENABLED caps:DEFAULT_OUTBOUND_TIMEOUT=60,MAX_OUTBOUND_TIMEOUT=90 tst:test_a2a_hf16_2+7 — a2a.py — H16.2 Agent-to-Agent (A2A) endpoint
 - a2a_outbound.py (518L) by:1 sym:A2AOutbound:134,outbound_enabled:478 caps:MAX_TEXT_CHARS=20000 tst:test_a2a_outbound+1 — a2a_outbound.py — G14 / H562: call the owner'
 - action_origin.py (62L) by:67 sym:origin_for_channel:36,bind_action_origin:44 tst:test_a2a_outbound+67 — Per-turn provenance for kernel-mediated actio
@@ -1624,10 +1624,10 @@
 - self_evolution.py (65L) by:1 sym:TrajectoryStore:18,propose_optimization:43 tst:test_self_evolution_h20_4 — self_evolution.py — H20.4 Self-evolution (DSP
 - service_status.py (352L) by:3 sym:systemctl_path:150,sc_path:157 tst:test_h019_service_status — H019 — is this hub running under a service ma
 - session_archive.py (629L) by:4 sym:watch_removal:64,unwatch_removal:74 env:NERVA_SESSION_BACKUP_KEEP tst:test_chat_reconnect+16 — H218 — archived chats: put a conversation awa
-- session_continuation.py (696L) by:19 sym:ContinuationRefused:24,initialize:30 caps:MAX_SEED_BYTES=524288 tst:test_chat_reconnect+34 — Explicit continuation: immutable seed and lin
+- session_continuation.py (732L) by:19 sym:ContinuationRefused:24,initialize:30 caps:MAX_SEED_BYTES=524288 tst:test_chat_reconnect+34 — Explicit continuation: immutable seed and lin
 - session_document.py (73L) by:4 sym:project_transcript:17,encode_document:68 caps:MAX_TRANSCRIPT_BYTES=2097152 — Bounded retained-text document shared by the
 - session_files.py (73L) by:7 sym:is_session_stem:48,looks_like_session_snapshot:53 tst:test_h218_archived_chats — One rule for "is this file in the data root a
-- session_import.py (352L) by:3 sym:import_turns:46,undo_untouched_import:68 tst:test_cli_session_organization+10 — Strict, owner-attested foreign conversation s
+- session_import.py (352L) by:3 sym:import_turns:46,undo_untouched_import:68 tst:test_cli_session_history+12 — Strict, owner-attested foreign conversation s
 - session_kernel_mailbox.py (108L) by:1 sym:SessionRPCStore:15 — Host-side session RPC I/O pinned to an opened
 - session_kernels.py (1384L) by:4 sym:KernelRefused:109,KernelStartupUnavailable:117 caps:DEFAULT_CELL_TIMEOUT_SECONDS=30.0,DEFAULT_IDLE_TTL_SECONDS=900.0 tst:test_code_tools+16 — K2: a resident interpreter per authorized ses
 - session_loops.py (565L) by:4 sym:loop_command:98,tick_decision:211 caps:DEFAULT_MAX_WALL_SECONDS=86400 tst:test_action_auth_matrix+2 — ``/loop`` — a repeating prompt inside the con
@@ -2020,7 +2020,7 @@
 - registry.py (220L) by:3 sym:strict_json:20,registry_fingerprint:32 tst:test_h517_local_provider+3 — Data-only local image protocols. Reading conf
 - xai_image.py (187L) by:2 sym:model_capabilities:36,normalize_request:41 tst:test_xai_image — Fixed xAI Imagine image request and result co
 ### Domain: memory [agents/core/memory/*] (44 modules, 14,019 LOC)
-- __init__.py (4L) by:23 tst:test_action_auth_matrix+72
+- __init__.py (4L) by:23 tst:test_action_auth_matrix+73
 - _episode_operations.py (1267L) by:2 sym:EpisodeAuditEvent:66,EpisodeMutation:264 caps:_MAX_AUDIT_REASON_CHARS=1024 — Deterministic manual operations for the bound
 - _episode_retrieval.py (61L) by:1 sym:retrieve_episodes:14 — Current-revision selection for the bounded Ep
 - _episode_values.py (868L) by:3 sym:EpisodeReference:50,EpisodeAssertion:185 caps:_MAX_ASSERTION_TEXT_CHARS=4096 — Immutable typed values for the bounded Nerva
@@ -2043,7 +2043,7 @@
 - interrupted.py (220L) by:6 sym:initialize:17,clear:33 tst:test_interrupted_reply_store — Opt-in desktop display fragments. Never appen
 - living_recall.py (154L) by:1 sym:rerank_with_living_memory:94 tst:test_living_memory_recall_eval — Post-fusion LivingMemory recall helpers.
 - manager.py (937L) by:8 sym:RewindRefused:32,untrusted_embeddings:42 env:MEMORY_EMBED_TURNS,VECTOR_DIMENSION tst:test_admin_knobs_wiring+47 — memory/manager.py — Memory manager integratin
-- persistence.py (366L) by:14 sym:memory_dir:28,RewindPersistenceError:62 tst:test_atomic_json_writes+59 — persistence.py — Memory persistence: saves/lo
+- persistence.py (366L) by:14 sym:memory_dir:28,RewindPersistenceError:62 tst:test_atomic_json_writes+60 — persistence.py — Memory persistence: saves/lo
 - precompress.py (281L) by:4 sym:CheckpointAborted:55,provider_name:59 tst:test_h218_archived_chats+2 — H427 — a fail-closed checkpoint before compac
 - private_db.py (68L) by:6 sym:ensure_private:24 tst:test_h381_egress_ledger_persistence — private_db.py — owner-only SQLite files for t
 - profile_extractor.py (72L) by:1 sym:legacy_status:12,ProfileFact:24 tst:test_memory_store+1 — Profile extractor — derives user facts/prefer
@@ -2152,7 +2152,7 @@
 - weather.py (48L) sym:WeatherPlugin:9 tst:test_plugin_honesty+1
 - web_providers.py (725L) by:5 sym:PolicyBlock:98,ProviderFailure:104 env:SEARXNG_URL,TAVILY_API_KEY tst:test_h310_web_parity+5 — web_providers.py — the search backends behind
 - websearch.py (717L) by:3 sym:PageRead:127,SearchOutcome:158 caps:MAX_RESULT_URL_CHARS=2048 tst:test_first_run_command_center+10 — websearch.py — Web search plugin for Vision (
-### Domain: routers [agents/core/routers/*] (121 modules, 38,705 LOC)
+### Domain: routers [agents/core/routers/*] (121 modules, 38,715 LOC)
 - __init__.py (7L) by:7 tst:test_action_auth_matrix+286 — Per-domain FastAPI routers extracted from the
 - _component.py (81L) by:20 sym:ResolvedComponent:44,component_unavailable:52 tst:test_comfyui_history_outcome+17 — Shared `orch.<component>` → 503 guard for the
 - _deps.py (57L) by:108 sym:user_guard:26,admin_guard:30 tst:test_agent_opinions+81 — Lazy auth-guard dependencies for extracted ro
@@ -2246,7 +2246,7 @@
 - security_hud.py (99L) by:1 sym:get_security:31,security_status:45 — Security HUD reads (bare /security + /securit
 - security_skills.py (77L) by:1 sym:MapBody:26,PlaybookBody:31 — Security Skills pack (0.42) — curated defensi
 - self_improvement.py (165L) by:1 sym:self_improvement_status:106,self_improvement_enable:141 tst:test_g1_managed_review+1 — Self-Improvement dashboard: read-only aggrega
-- sessions.py (770L) by:1 sym:preview_cloud_history:55,ResolveSessionRequest:60 tst:test_cli_session_history+16 — Session endpoints — extracted from web.py (CL
+- sessions.py (780L) by:1 sym:preview_cloud_history:55,ResolveSessionRequest:60 tst:test_cli_session_history+16 — Session endpoints — extracted from web.py (CL
 - skill_curator.py (229L) by:1 sym:CuratorArgs:36,PreviewBody:75 tst:test_h027_curator_route — Owner-only, review-bound HTTP surface for the
 - skill_setup.py (150L) by:2 sym:same_origin_write:50,skill_setup:93 — G20 skills distribution, H342: the values a s
 - skill_taps.py (237L) by:1 sym:taps_list:51,TapAddBody:60 tst:test_g20_skills_distribution — G20 skills distribution, H025/H335: skill tap
@@ -2466,7 +2466,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (446 files, 102,945 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (446 files, 103,026 LOC)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
 - frontend/src/api/actions.ts (237L) apis:/api/agents,/api/channels/inbox,/api/ops/estop+8
@@ -2708,7 +2708,7 @@
 - frontend/src/panels/security-skills-map.tsx (329L) apis:/api/security-skills/frameworks,/api/security-skills/map,/api/security-skills/playbook
 - frontend/src/panels/session-usage.tsx (65L) apis:/api/analytics/session-usage
 - frontend/src/panels/SessionRestore.tsx (164L)
-- frontend/src/panels/sessions.tsx (703L)
+- frontend/src/panels/sessions.tsx (784L)
 - frontend/src/panels/settings-tools.tsx (365L) apis:/api/admin/settings/export,/api/admin/settings/import,/api/admin/settings/reseed+2
 - frontend/src/panels/skill-batches.tsx (297L) apis:/api/skills/batch,/api/skills/batches,/api/skills/consolidation/analyze
 - frontend/src/panels/skill-changes.tsx (139L) apis:/api/skills/proposals

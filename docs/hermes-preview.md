@@ -62,6 +62,31 @@ Open the last part to continue the most recent exchange. Search older parts for 
 
 **Windows trial.** On disposable copies of both database layouts in the December audit, the importer process exited after committing part one. A new process recovered the receipt. Repeating the transfer preserved the same three destination IDs and all 205 eligible messages. The release-layout trial undid all three parts. On the development layout, the desktop showed one imported and two remaining in the saved partial report. Owner search found the first and last messages and omitted a model-only row. After restart, resuming the last part by title sent its final marker to a loopback test responder. The first part's marker stayed out of that request. Undo protected the continued chat and removed the other two. Both source database hashes stayed unchanged.
 
+### Browse by source and recorded calls
+
+Open **Sessions** as the owner. Select **Show source and tool counts** to inspect saved histories. Choose a source, an inclusive minimum or maximum, or **No recorded calls**. Combine these with the project, archive, date and agent controls. Select **Load older sessions** to search another page, even if the current page has no matches. Use **preview** to read the retained transcript without switching the active conversation.
+
+From an owner terminal, try these examples in the same profile.
+
+```text
+nerva sessions history --interactive --limit 10
+nerva sessions history --interactive --source hermes --archived
+nerva sessions history --min-tool-calls 2 --max-tool-calls 5 --json
+nerva sessions history --source native --max-tool-calls 0
+```
+
+In interactive mode, enter a row number to read its recap, `n` to scan further or `q` to leave. This selects the listed session for inspection. It leaves the active chat unchanged. Each scan respects the result and page limits. For scripts, check the stop reason and continue with the returned cursor when present. Concurrent edits can change later pages.
+
+**What the labels mean**
+
+- `native` means the session has no import lineage. `hermes`, `claude`, `codex` and `nerva` identify the recorded import source, including inherited provenance. A restored Nerva transcript can therefore differ from a native conversation. `unknown` means the source could not be established.
+- Counts include repeated tool names on retained, saved assistant turns in that session. A count of zero means no calls were recorded there. The offline Hermes text transfer strips tool metadata. Compaction, older formats, separate parts and unsaved turns also limit coverage. Check the original history before drawing conclusions about prior actions.
+- An unavailable count appears as unknown and fails numeric filters, including zero. A missing or inconsistent saved history can still have a known source. Reload after a turn finishes to inspect its saved state.
+
+If the desktop reports that counts are unavailable, you can still page through sessions on an older hub that supports pagination. Update the hub to enable the filters.
+
+The owner page reads saved histories only when requested. Browsing does not send their contents to a model or execute any listed tools.
+
 ### Find an older message
 
 As the owner, open **Chat → Options → Search chat history**. Enter words from a message. Use **Next page** to go beyond the first 20 matches. **Previous page** returns to the pages already displayed. Choose **Review source** to check the current message before continuing. Opening a result does not send it to a model.

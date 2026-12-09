@@ -10,7 +10,7 @@ The base version can stop a single text reply and [transfer selected short chats
 | --- | --- |
 | [Profiles](profile-lifecycle.md), [credential diagnostics](credential-readiness.md) and [model choice](#model-selection) | Identify the active profile and model. Set [local task models](#choose-the-local-model-for-a-side-task) in Model Setup. Compare the [recorded destination](prompt-attribution.md) with the server you intended. [Choose local alternatives](#try-another-model-on-the-same-local-server) if you want automatic retries. |
 | [Interrupted chats](chat-reconnect.md) | Stop a reply with two questions waiting. Reopen, inspect any saved fragment and check tool outcomes before repeating an action. Reconnect, holding, encrypted drafts and hub storage have separate controls. |
-| [Sessions](hermes-preview.md) | Review a local transfer report, select chats and optionally [file them in a Workshop project](hermes-preview.md#file-conversations-in-a-workshop-project). [Long conversations](hermes-preview.md#continue-a-long-conversation) become numbered parts. [Page through earlier messages](hermes-preview.md#find-an-older-message) in Chat or Workshop and continue the part you choose. You can also [ask a strictly local model to search](hermes-preview.md#ask-a-local-model-to-search) in an owner desktop turn. If a board disappears, [review and repair the project link](hermes-preview.md#recover-a-missing-workshop-project). Apply, repair and undo run offline. |
+| [Sessions](hermes-preview.md) | Review a local transfer report, select chats and optionally [file them in a Workshop project](hermes-preview.md#file-conversations-in-a-workshop-project). [Long conversations](hermes-preview.md#continue-a-long-conversation) become numbered parts. [Filter sessions by source and recorded calls](hermes-preview.md#browse-by-source-and-recorded-calls). [Page through earlier messages](hermes-preview.md#find-an-older-message) in Chat or Workshop and continue the part you choose. You can also [ask a strictly local model to search](hermes-preview.md#ask-a-local-model-to-search) in an owner desktop turn. If a board disappears, [review and repair the project link](hermes-preview.md#recover-a-missing-workshop-project). Apply, repair and undo run offline. |
 | [Backups](backup-rehearsal.md) | Verify the exact archive, download it and restore a copy into an empty directory. If search misses a saved message, [check or rebuild the index offline](backup-rehearsal.md#repair-chat-search-offline). Check a conversation and its Workshop project before moving more work. |
 | [Saved facts, approval](memory-write-review.md) and [removal](memory-removal.md) | Use **Memory Write → Keep an editable fact** for a preference that survives restart. Start a new local chat with `/new`. Search memory is temporary by default. [Enable local SQLite search](memory-write-review.md#local-search-after-restart) to keep indexed text across restarts. Review proposed edits and the IDs affected by a tracked removal. |
 | [Combine skills](chat-skills.md) | Choose and reorder up to five procedures in Chat. In the terminal, repeat a selection on ordinary text turns and clear it with `/preload clear`. |
@@ -20,6 +20,10 @@ The base version can stop a single text reply and [transfer selected short chats
 | [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
 
 ### Checks on the combined preview
+
+For [session browsing](hermes-preview.md#browse-by-source-and-recorded-calls), the desktop trial at 390 pixels found 24 synthetic imports across pages. It isolated two repeated calls, previewed the matching transcript and switched to conversations with no recorded calls. No resume request was sent. A Windows terminal connected to a separate disposable hub, selected two different imported recaps across pages and exited. A regression checks that the prompt appears before input. Other checks cover archived provenance after restart, a replaced session ID, inconsistent receipts and unavailable counts.
+
+The browsing change passed 766 focused tests on each of Windows and Linux, all 5,414 frontend tests, both TypeScript checks and 20 browser scenarios. The older-hub compatibility case uses a simulated response. The full backend suite, native mobile and real personal histories were outside the trial.
 
 For [ordered local alternatives](#try-another-model-on-the-same-local-server), a desktop trial saved two models, rejected an edit from an older view and sent a synthetic question. The primary returned 503, the first alternative returned 429 and the second answered. The recorded model order matched the requests received by the simulated server. A separate 401 stopped at the primary. After clearing the list, another 503 also stopped there.
 
@@ -119,7 +123,7 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 
 ### Evidence after the review
 
-As of December 9 the preview has specific progress notes for **40 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
+As of December 9 the preview has specific progress notes for **41 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
 
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
@@ -133,14 +137,16 @@ The table groups each requirement by its original backlog family. A zero means t
 | HM-16 · External tools | 21 | 2 | [H300](chat-reconnect.md#check-what-an-interrupted-tool-did), [H554](mcp-independent-consent.md) |
 | HM-06 · Profiles | 16 | 1 | [H269](credential-readiness.md) |
 | HM-09 · Memory | 15 | 4 | [H045](memory-write-review.md#local-search-after-restart), [H424, H605](memory-write-review.md), [H425](memory-removal.md) |
-| HM-25 · Migration and recovery | 11 | 3 | [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
-| **Total** | **220** | **40** | |
+| HM-25 · Migration and recovery | 11 | 4 | [H005](hermes-preview.md#browse-by-source-and-recorded-calls), [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
+| **Total** | **220** | **41** | |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 
 **Step 06.** The [H162 recovery rehearsal](backup-rehearsal.md) passed for a full encrypted backup with two browser authentication modes and offline restore. Live replacement and native mobile remain unverified.
 
-**Step 07.** H436 passed its [desktop paging trial](hermes-preview.md#find-an-older-message) with native and imported text. A separate restart trial returned 103 distinct matches across six pages. An empty profile could not reuse the previous cursor, and a guest could not fetch the next page. H437 now shares the same transcript checks with [paged local model search](hermes-preview.md#ask-a-local-model-to-search). In desktop Chat, a scripted loopback responder found an unopened imported message on page two without a session ID. The answer appeared on screen and stayed out of saved chat history. The question was retained. Guests could not use the tool. A real model's choice to follow a cursor and coverage across clients remain open. H693 passed the [offline desktop search recovery trial](backup-rehearsal.md#repair-chat-search-offline). A verified encrypted restore returned all 104 matches after index damage. Other derived stores remain outside this trial.
+**Step 07.** H005 now supports [interactive inspection and source and call filters](hermes-preview.md#browse-by-source-and-recorded-calls). The December browsing check covers saved history only. Keep full archival export, deletion review and historical completeness separate.
+
+H436 passed its [desktop paging trial](hermes-preview.md#find-an-older-message) with native and imported text. A separate restart trial returned 103 distinct matches across six pages. An empty profile could not reuse the previous cursor, and a guest could not fetch the next page. H437 now shares the same transcript checks with [paged local model search](hermes-preview.md#ask-a-local-model-to-search). In desktop Chat, a scripted loopback responder found an unopened imported message on page two without a session ID. The answer appeared on screen and stayed out of saved chat history. The question was retained. Guests could not use the tool. A real model's choice to follow a cursor and coverage across clients remain open. H693 passed the [offline desktop search recovery trial](backup-rehearsal.md#repair-chat-search-offline). A verified encrypted restore returned all 104 matches after index damage. Other derived stores remain outside this trial.
 
 **Steps 06 and 07.** H141, H439 and H642 now cover longer text conversations in the [offline transfer](hermes-preview.md). Owner search finds unopened parts in the active profile. You can file all parts in an existing Workshop project and filter active and archived chats by that project. [Missing-board recovery](hermes-preview.md#recover-a-missing-workshop-project) keeps surviving parts and continuations together. The H439 local text trial passed after a forced interruption and restart, including an older unfiled chat, owner search, guest visibility, origin and placement. Complete export, non-text history, broader profile transfer and a live migration remain open.
 

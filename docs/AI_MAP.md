@@ -27,15 +27,15 @@
 ## 3. Domain Clusters & Primary Entry Hubs
 | Domain | Mods | LOC | Routes | Top Hub Modules (used_by) |
 |---|---:|---:|---:|---|
-| core | 246 | 100,475 | 0 | __init__.py(218), paths.py(211), web_helpers.py(106) |
-| routers | 121 | 38,705 | 949 | _deps.py(108), _component.py(20), integrations_setup.py(7) |
+| core | 246 | 100,511 | 0 | __init__.py(218), paths.py(211), web_helpers.py(106) |
+| routers | 121 | 38,715 | 949 | _deps.py(108), _component.py(20), integrations_setup.py(7) |
 | autonomy | 81 | 38,518 | 0 | queue.py(28), __init__.py(23), policy.py(18) |
 | llm | 105 | 33,164 | 0 | __init__.py(47), data_handling.py(37), base.py(36) |
 | kanban | 49 | 22,578 | 46 | kanban_db.py(28), __init__.py(28), context.py(27) |
 | scripts | 57 | 22,451 | 0 | nerva_import.py(3), doctor.py(2), query_output.py(2) |
 | skills | 30 | 18,886 | 0 | __init__.py(31), loader.py(19), signing.py(14) |
 | orchestration | 18 | 18,609 | 0 | env_config.py(187), app_state.py(99), orchestrator.py(30) |
-| cli | 29 | 16,792 | 0 | nerva.py(10), client.py(8), chat_prompts.py(3) |
+| cli | 29 | 16,913 | 0 | nerva.py(10), client.py(8), chat_prompts.py(3) |
 | channels | 48 | 14,638 | 0 | outbound_safety.py(19), __init__.py(10), outbound.py(9) |
 | memory | 44 | 14,019 | 0 | __init__.py(23), persistence.py(14), store.py(9) |
 | observability | 29 | 13,592 | 0 | capability_registry.py(8), egress_monitor.py(6), tool_events.py(6) |
