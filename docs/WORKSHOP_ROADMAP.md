@@ -13,7 +13,7 @@ after the workspace opens still needs a separate trial.
 
 Follow the [implementation order for all 220 P0 contracts](DAILY_USE_P0.md). Begin with one local conversation, verify its actual model and recover it after interruption. Move individual workflows as they pass the trials below.
 
-For step 01, [start two named profiles](profile-lifecycle.md) and choose one for each CLI command. The preview checks the local destination before sending a question. Desktop switching, removal and checks with separate private accounts remain open under HM-06.
+For step 01, [start two profiles and open them from the desktop](profile-lifecycle.md#open-another-profile-from-the-desktop). Choose a destination from **Profiles** or select a profile for each CLI command. Check that the intended profile owns the session, skill or job before changing it. Starting hubs from the desktop, removal and checks with separate private accounts remain open under HM-06.
 
 For step 02, [resume a desktop text reply](chat-reconnect.md#resume-the-same-reply) after the first words appear. Check that the rest arrives once. A hub restart or a closed tab still needs separate recovery from history. Keep two-window recovery and Workshop corrections open.
 
