@@ -21,6 +21,10 @@ The base version can stop a single text reply and [transfer selected short chats
 
 ### Checks on the combined preview
 
+For [separate chat windows](chat-reconnect.md#open-the-same-chat-in-another-window), a browser opened a saved conversation, sent a follow-up in the second window and started a different chat in a third. At 390 pixels, refreshing the first window showed the follow-up once and kept the draft. The third chat remained the default. Refresh and reload sent no question or resume request.
+
+Windows and Linux each passed 247 focused backend tests. All 5,453 frontend tests, both TypeScript checks, 25 routing and consent scenarios and a separate refused-message browser check passed. These trials used disposable conversations and simulated models. Native mobile and live transfer of an unfinished reply remain outside this change.
+
 For [Steer during a local retry](chat-reconnect.md#correct-a-running-local-reply), a controlled server held the first request until the desktop accepted a correction. After HTTP 503, the next model received the original question followed by one copy of the correction. The local title request omitted it. Separate tests exercised streaming, ordinary text, a smaller input limit and a tool loop with earlier effects.
 
 For H395, try **Steer** again and press **Stop** before the next request. Open **Correction** and inspect the conversation. If the change is still needed, choose **Move to composer**, edit and send. A matching receipt clears a consumed copy, including when the stream ends before the separate queue confirmation arrives. The desktop preserves a newer draft. Optional encrypted recovery labels corrections separately. Returning guidance from Workshop tasks remains open under D37.
