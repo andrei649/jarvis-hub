@@ -244,7 +244,7 @@ def _scheduler_outcome_codes() -> set[str]:
 
 def test_every_jobs_doctor_problem_code_is_in_the_jobs_tree():
     source = (REPO / "agents" / "core" / "autonomy" / "jobs_health.py").read_text(encoding="utf-8")
-    codes = set(re.findall(r"problem\([^,]+,\s*[\"']([a-z_]+)[\"']\s*,", source))
+    codes = set(re.findall(r"\bproblem\([^,]+,\s*[\"']([a-z_]+)[\"']\s*,", source))
     codes |= set(re.findall(r'yield\s+"([a-z_]+)",', source))
     codes |= set(re.findall(r'"((?:scheduler_pulse|recovery)_[a-z]+)"', source))
     assert '"last_run_" + outcome["status"]' in source  # the derived codes below
