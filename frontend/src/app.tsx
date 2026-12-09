@@ -33,6 +33,7 @@ import { postStream, postReconnectStream, apiGet, apiFetchOnce, getToken, getAdm
 import type { CloudHistoryPreview, CloudHistorySend } from './cloud-history';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession } from './api/owner-session';
 import { pendingQuestion, PendingQuestion, type Question, type QuestionAnswer } from './pending-question';
+import type { ReturnChat } from './workshop-studio/chat-return';
 import type { WorkshopRef } from './workshop-projects';
 import { savedWorkshopCard, type WorkshopCardRef } from './workshop-card-ref';
 import type { BoardReference, BoardResultRef } from './composer-board-result';
@@ -1610,10 +1611,28 @@ function App({ floating = false }: {
     onDismiss: () => { setFirstRunDismissed(true); try { localStorage.setItem('hud.seen', '1'); } catch { /* ignore */ } },
     onDemo: () => setDemo(true),
   };
+  function workshopReturnChat(): ReturnChat | undefined {
+    const session = sessionId.current, instance = sessionInstance.current;
+    if (demo || recipientStatus !== 'ready' || !session || !instance || (missingChat && !missingChat.recovered)) return;
+    const principal = recipientPrincipal(), recipient = recipientGeneration.current, generation = sessionGeneration.current;
+    const samePrincipal = () => recipientPrincipal() === principal;
+    return {
+      session, instance, principal, agent: activeId,
+      current: () => samePrincipal() && recipientGeneration.current === recipient && sessionGeneration.current === generation &&
+        sessionId.current === session && sessionInstance.current === instance,
+      hold: text => {
+        const id = ++heldSerial.current;
+        updateHeld(items => [...items, { id, text, agent: activeId, session, instance, samePrincipal,
+          originTurn: -1, guidance: { workshop: true } }]);
+        navigatePage('/v2/chat');
+      },
+    };
+  }
   const modeBody = (id: string) => ledgerModeBody(id, t, {
     demo, lang, frameLang, agents, localPct, artifactsRefresh,
     onOpenAgent: (agentId: string) => setDossier(agentId),
     onChanged: () => refreshNow.current(),
+    returnChat: id === 'workshop' ? workshopReturnChat() : undefined,
     onDiscussCard: demo ? undefined : (ref: WorkshopCardRef) => { setWorkshopCard(ref); navigatePage('/v2/chat'); },
     onDiscussResult: demo ? undefined : discussBoardResult,
     // Saved replies goes to the conversation itself once the project is staged.
@@ -1766,6 +1785,7 @@ function CinemaWithClock(props: Record<string, unknown>) {
 type LedgerModeContext = {
   demo: boolean; lang: string; frameLang: Lang; agents: any[]; localPct: number | null; artifactsRefresh: number;
   onOpenAgent: (id: string) => void; onChanged: () => void;
+  returnChat?: ReturnChat;
   onDiscussCard?: (ref: WorkshopCardRef) => void;
   onDiscussResult?: (ref: BoardResultRef) => void; onDiscussProject: (project: WorkshopRef) => void;
   onInspectBlend: (file: File) => boolean;
@@ -1783,7 +1803,7 @@ function ledgerModeBody(mode: string, t: any, ctx: LedgerModeContext): React.Rea
     // Saved replies: the Artifacts panel as a page; "Discuss in chat" stages the project and goes Home.
     case 'artifacts': return <ArtifactsPage lang={ctx.frameLang} demo={ctx.demo} refreshKey={ctx.artifactsRefresh}
       onInspectBlend={ctx.onInspectBlend} onDiscussProject={ctx.onDiscussProject} />;
-    case 'workshop': return <WorkshopPage lang={ctx.frameLang} demo={ctx.demo} onDiscussCard={ctx.onDiscussCard} />;
+    case 'workshop': return <WorkshopPage lang={ctx.frameLang} demo={ctx.demo} onDiscussCard={ctx.onDiscussCard} returnChat={ctx.returnChat} />;
     case 'memory': return <MemoryMode t={t} demo={ctx.demo} />;
     // demo (§1.4) disables its mode control; lang words its looser-mode confirmation as the running head does
     case 'autonomy': return <AutonomyMode t={t} demo={ctx.demo} lang={ctx.frameLang} />;

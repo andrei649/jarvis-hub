@@ -910,6 +910,7 @@
   "POST /api/workshop/boards/{board_id}/tasks": "launch_board_task_api_workshop_boards__board_id__tasks_post",
   "POST /api/workshop/boards/{board_id}/tasks/{task_id}/approve": "approve_board_task_api_workshop_boards__board_id__tasks__task_id__approve_post",
   "POST /api/workshop/boards/{board_id}/tasks/{task_id}/cancel": "cancel_board_task_api_workshop_boards__board_id__tasks__task_id__cancel_post",
+  "POST /api/workshop/boards/{board_id}/tasks/{task_id}/correction": "change_board_task_correction_api_workshop_boards__board_id__tasks__task_id__correction_post",
   "POST /api/workshop/boards/{board_id}/tasks/{task_id}/execute": "execute_board_task_plan_api_workshop_boards__board_id__tasks__task_id__execute_post",
   "POST /api/workshop/handoff/import": "import_workshop_handoff_api_workshop_handoff_import_post",
   "POST /api/workshop/handoff/inspect": "inspect_workshop_handoff_api_workshop_handoff_inspect_post",

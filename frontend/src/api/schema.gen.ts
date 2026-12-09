@@ -16889,6 +16889,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workshop/boards/{board_id}/tasks/{task_id}/correction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Change Board Task Correction */
+        post: operations["change_board_task_correction_api_workshop_boards__board_id__tasks__task_id__correction_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workshop/boards/{board_id}/tasks/{task_id}/cancel": {
         parameters: {
             query?: never;
@@ -19482,6 +19499,20 @@ export interface components {
              */
             request_id: string;
         };
+        /** CorrectionBody */
+        CorrectionBody: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "save" | "return" | "discard";
+            /** Expected Revision */
+            expected_revision: number;
+            /** Text */
+            text?: string | null;
+            /** Return Key */
+            return_key?: string | null;
+        };
         /** CreateBody */
         CreateBody: {
             /** Key */
@@ -20549,6 +20580,8 @@ export interface components {
              * @enum {string}
              */
             mode: "immediate" | "plan_first";
+            /** Return Key */
+            return_key?: string | null;
         };
         /** LinkBody */
         LinkBody: {
@@ -49694,6 +49727,42 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_board_task_correction_api_workshop_boards__board_id__tasks__task_id__correction_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectionBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

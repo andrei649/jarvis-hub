@@ -223,6 +223,9 @@ export interface BoardTask {
   instruction: string;
   mode?: 'immediate' | 'plan_first';
   status: string;
+  return_key?: string | null;
+  retry_pending?: boolean;
+  correction?: { revision: number; text: string; status: 'empty' | 'held' | 'used' | 'returned' | 'discarded' };
   plan_revision?: number;
   approved_plan_revision?: number | null;
   steps?: BoardTaskPlanStep[];
@@ -246,9 +249,21 @@ export function listWorkshopBoardTasks(boardId: string): Promise<{ ok: boolean; 
 
 export function launchWorkshopBoardTask(
   boardId: string,
-  body: { card_id: string; instruction: string; mode?: 'immediate' | 'plan_first' },
+  body: { card_id: string; instruction: string; mode?: 'immediate' | 'plan_first'; return_key?: string },
 ): Promise<{ ok: boolean; task: BoardTask }> {
   return apiPost(`/api/workshop/boards/${encodeURIComponent(boardId)}/tasks`, body, { timeoutMs: 12000 });
+}
+
+export function changeWorkshopTaskCorrection(
+  boardId: string,
+  taskId: number,
+  body: { action: 'save' | 'return' | 'discard'; expected_revision: number; text?: string; return_key?: string },
+): Promise<{ ok: boolean; task: BoardTask }> {
+  return apiPost(
+    `/api/workshop/boards/${encodeURIComponent(boardId)}/tasks/${taskId}/correction`,
+    body,
+    { timeoutMs: 12000 },
+  );
 }
 
 export function updateWorkshopBoardTaskPlan(

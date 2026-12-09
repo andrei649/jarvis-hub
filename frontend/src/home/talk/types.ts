@@ -75,7 +75,7 @@ export interface Thinking { readonly label: string; readonly route: readonly str
 export type SubmitFn = (text: string, vision?: unknown, excerpts?: readonly unknown[], directReply?: boolean, options?: unknown) => boolean | Promise<boolean>;
 
 /** Ordinary text waiting in this tab for an explicit send. */
-export interface HeldFollowup { readonly id: number; readonly text: string; readonly agent: string; readonly session: string | null; readonly samePrincipal: () => boolean; readonly instance: string | null; readonly originTurn: number; readonly guidance?: { queue?: string; position?: number } }
+export interface HeldFollowup { readonly id: number; readonly text: string; readonly agent: string; readonly session: string | null; readonly samePrincipal: () => boolean; readonly instance: string | null; readonly originTurn: number; readonly guidance?: { queue?: string; position?: number; workshop?: boolean } }
 
 /** Today's Conversation props (cockpit.tsx), unchanged. */
 export interface ConversationProps {

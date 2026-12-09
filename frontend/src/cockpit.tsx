@@ -871,10 +871,10 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
         lang={lang} open={copiesOpen} onClose={() => { setCopiesOpen(false); if (copiesOpen) optionsButton.current?.focus(); }}/>}
       {!!heldFollowups?.length && <section className="n-composer__staged" data-staged="held-followups" aria-label={s.heldTitle}>
         {!!heldCount && <p role="status">{heldCount === 1 ? s.heldCountOne : fmt(s.heldCount, { n: heldCount })}</p>}
-        {heldFollowups.length > heldCount && <p role="status">{s.guidanceReview}</p>}
+        {heldFollowups.some(item => item.guidance && !item.guidance.workshop) && <p role="status">{s.guidanceReview}</p>}
         {heldFollowups.map(item => <div key={item.id} className="n-composer__held-item">
           <details key={heldReviewEpoch} data-held-guidance={item.guidance ? '' : undefined}>
-            <summary>{item.guidance ? s.guidanceCopy : s.heldReview} {item.id}</summary><pre>{item.text}</pre><small>{agentDisplayName(item.agent, agents)} · {item.session || s.heldNewSession}</small>
+            <summary>{item.guidance?.workshop ? s.workshopCorrection : item.guidance ? s.guidanceCopy : s.heldReview} {item.id}</summary><pre>{item.text}</pre><small>{agentDisplayName(item.agent, agents)} · {item.session || s.heldNewSession}</small>
             {item.guidance && <p>{s.guidanceHint}</p>}
             <div className="n-composer__held-actions">
               {item.guidance ? <button type="button" className="tool-btn" data-edit-guidance=""

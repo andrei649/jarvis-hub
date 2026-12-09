@@ -25,6 +25,7 @@ import { SaveCardToVault } from '../workshop-studio/SaveCardToVault';
 import { GalaxySource } from '../workshop-studio/GalaxySource';
 import { MeetingReview } from '../workshop-studio/MeetingReview';
 import { WorkshopHandoff } from '../workshop-studio/WorkshopHandoff';
+import { useChatReturn, type ReturnChat } from '../workshop-studio/chat-return';
 import { WorkshopBoardTasks } from '../workshop-studio/WorkshopBoardTasks';
 import { WorkshopDeepResearch } from '../workshop-studio/WorkshopDeepResearch';
 import { WorkshopSearch } from '../workshop-studio/WorkshopSearch';
@@ -52,6 +53,7 @@ import './WorkshopPage.css';
 export interface WorkshopPageProps {
   lang: Lang | string;
   demo?: boolean;
+  returnChat?: ReturnChat;
   onDiscussCard?: (ref: WorkshopCardRef) => void;
 }
 
@@ -95,7 +97,8 @@ function writePendingIds(entries: Record<string, PendingId>) {
   } catch { /* Session storage may be blocked; in-memory review still works. */ }
 }
 
-export function WorkshopPage({ lang, demo = false, onDiscussCard }: WorkshopPageProps) {
+export function WorkshopPage({ lang, demo = false, onDiscussCard, returnChat }: WorkshopPageProps) {
+  const chatReturn = useChatReturn(demo ? undefined : returnChat);
   const s = pick(WORKSHOP_STRINGS, lang);
   const isRo = lang === 'ro';
 
@@ -665,7 +668,7 @@ export function WorkshopPage({ lang, demo = false, onDiscussCard }: WorkshopPage
         {board && <details><summary>{isRo ? 'Fișiere Office' : 'Office files'}</summary>
           <OfficeFileEditor key={board.id} boardId={board.id} lang={lang} /></details>}
         {board && <details><summary>{isRo ? 'Sarcini pe planșă' : 'Board tasks'}</summary>
-          <WorkshopBoardTasks key={board.id} boardId={board.id} cards={board.cards} lang={lang}
+          <WorkshopBoardTasks {...chatReturn} key={board.id} boardId={board.id} cards={board.cards} lang={lang}
             onApplied={() => void loadBoardById(board.id)} /></details>}
         <details><summary>{s.deepResearchSummary}</summary>
           <WorkshopDeepResearch board={board} lang={lang}

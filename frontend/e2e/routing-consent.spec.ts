@@ -1939,3 +1939,132 @@ test('name, open and branch a saved conversation from Chat without another model
   const source = await page.request.get('/sessions/' + original + '/view',{headers:adminHeaders});
   expect((await source.json()).turns.map((t:{content:string})=>t.content)).not.toContain('Add a fourth shape');
 });
+
+async function correctionCard(page: Page) {
+  const title = 'Correction handoff ' + randomUUID().slice(0, 8);
+  const created = await page.request.post('/api/workshop/boards', {headers: adminHeaders, data: {title}});
+  expect(created.status(), await created.text()).toBe(201);
+  const boardId = (await created.json()).board.id as string;
+  const card = await page.request.post(`/api/workshop/boards/${boardId}/cards`, {headers: adminHeaders,
+    data: {title: 'Correction target', kind: 'markdown', content: 'Original synthetic text.'}});
+  expect(card.status(), await card.text()).toBe(201);
+  const cardId = (await card.json()).card.id as string;
+  return {boardId, cardId};
+}
+
+test('a Workshop correction reaches the local retry once after HTTP 503', async ({page}) => {
+  const {boardId, cardId} = await correctionCard(page);
+  const api = page.request, headers = adminHeaders, trial = '/__test/fallback-steer';
+  const base = `/api/workshop/boards/${boardId}/tasks`;
+  const status = async () => (await api.get(trial, {headers})).json();
+  const marker = 'fallback-trial-steer workshop ' + randomUUID();
+  expect((await api.post(trial, {headers})).ok()).toBe(true);
+  try {
+    const launch = await api.post(base, {headers, data: {card_id: cardId, instruction: marker}});
+    expect(launch.status(), await launch.text()).toBe(201);
+    const url = base + '/' + (await launch.json()).task.id;
+    const task = async () => (await (await api.get(url, {headers})).json()).task;
+    await expect.poll(async () => (await status()).waiting).toBe(true);
+    const text = 'Use the cobalt ending instead.';
+    const saved = await api.post(url + '/correction', {headers, data: {action:'save', expected_revision:0, text}});
+    expect(saved.ok(), await saved.text()).toBe(true);
+    // Release the already failing request and let subsequent calls answer normally.
+    await api.delete(trial, {headers});
+    await expect.poll(async () => (await task()).correction.status, {timeout: 30000}).toBe('used');
+    expect((await task()).result.source_receipt.correction_revision).toBe(1);
+    const calls = (await status()).calls.filter((c:{users:string[]}) => c.users.join('').includes(marker));
+    expect(calls.map((c:{users:string[]}) => c.users.join('').split(text).length - 1)).toEqual([0, 1]);
+  } finally { await api.delete(trial, {headers}); }
+});
+
+test('a Workshop correction returns to its saved Chat for explicit editing without sending', async ({page}) => {
+  await page.context().route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1'
+    ? route.continue() : route.abort());
+  const {boardId, cardId} = await correctionCard(page);
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  const session = (await ask(page, '/new')).end.session_id;
+  expect(session).toBeTruthy();
+  const snapshot = await (await page.request.get('/memory', {headers: adminHeaders})).json();
+  expect(snapshot.session_instance).toBeTruthy();
+  const outgoing: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/chat/stream') outgoing.push(request.postDataJSON().message);
+  });
+  await page.goto('/v2/workshop');
+  await page.getByLabel('Board', {exact: true}).selectOption(boardId);
+  await page.locator('summary').getByText('Board tasks', {exact: true}).click();
+  const tasks = page.locator('.n-ws-tasks');
+  await expect(tasks.getByText(/linked to the current conversation/)).toBeVisible();
+  await tasks.getByLabel('Target card').selectOption(cardId);
+  await tasks.getByLabel('Task instruction').fill('Review the synthetic card.');
+  await tasks.getByLabel('Plan before running').check();
+  const launch = page.waitForResponse(r => r.request().method() === 'POST' &&
+    new URL(r.url()).pathname === `/api/workshop/boards/${boardId}/tasks`);
+  await tasks.getByRole('button', {name: 'Create execution plan'}).click();
+  const launched = await launch;
+  expect(launched.status(), await launched.text()).toBe(201);
+  const task = (await launched.json()).task as {id: number; return_key: string; correction: {revision: number}};
+  expect(task.return_key).toMatch(/^[a-f0-9]{64}$/);
+  const row = tasks.locator('.n-ws-tasks__list > li').filter({hasText: `#${task.id} ·`});
+  await row.getByRole('button', {name: 'Cancel task'}).click();
+  await expect(row).toContainText('cancelled');
+  const correction = 'Please use the corrected synthetic title.';
+  await row.getByLabel(`Correction for task #${task.id}`).fill(correction);
+  await row.getByRole('button', {name: 'Save correction'}).click();
+  await expect(row.getByText(/Held for review/)).toBeVisible();
+  await row.getByRole('button', {name: 'Return to Chat'}).click();
+  await expect(page).toHaveURL(/\/v2\/chat/);
+  const held = page.locator('[data-staged="held-followups"] [data-held-guidance]');
+  await expect(held).toHaveCount(1);
+  await held.locator('summary').click();
+  await expect(held.getByText(correction, {exact: true})).toBeVisible();
+  expect(outgoing).toEqual([]);
+  await held.locator('[data-edit-guidance]').click();
+  await expect(held).toHaveCount(0);
+  await expect(field(page)).toHaveValue(correction);
+  expect(outgoing).toEqual([]);
+  await page.goto('/v2/workshop');
+  await page.getByLabel('Board', {exact: true}).selectOption(boardId);
+  await page.locator('summary').getByText('Board tasks', {exact: true}).click();
+  const returned = page.locator('.n-ws-tasks__list > li').filter({hasText: `#${task.id} ·`});
+  await expect(returned.getByText(/Returned to Chat/)).toBeVisible();
+  await expect(returned.getByLabel(`Correction for task #${task.id}`)).toHaveValue(correction);
+  await expect(returned.getByRole('button', {name: 'Return to Chat'})).toHaveCount(0);
+  expect(outgoing).toEqual([]);
+
+  // Two windows claim the same new revision. Lose the winning response after the hub commits it.
+  const next = correction + ' Second revision.';
+  await returned.getByLabel(`Correction for task #${task.id}`).fill(next);
+  await returned.getByRole('button', {name:'Save correction'}).click();
+  const claim = (p: Page) => p.getByRole('button', {name:'Return to Chat', exact:true});
+  await expect(claim(page)).toBeEnabled();
+  const popup = page.waitForEvent('popup');
+  await page.evaluate(() => { window.open('/v2/workshop', '_blank'); });
+  const other = await popup;
+  await other.getByLabel('Board', {exact:true}).selectOption(boardId);
+  await other.locator('summary').getByText('Board tasks', {exact:true}).click();
+  await expect(claim(other)).toBeEnabled();
+  const statuses: number[] = [];
+  let release!: () => void;
+  const both = new Promise<void>(resolve => { release = resolve; });
+  let waiting = 0;
+  await page.context().route('**/tasks/' + task.id + '/correction', async route => {
+    if (++waiting === 2) release();
+    await both;
+    const response = await route.fetch();
+    statuses.push(response.status());
+    if (response.ok()) await route.abort('failed');
+    else await route.fulfill({response});
+  });
+  await Promise.all([claim(page).click(), claim(other).click()]);
+  await expect.poll(() => [...statuses].sort()).toEqual([200, 409]);
+  for (const p of [page, other]) {
+    await expect(p).toHaveURL(/\/v2\/workshop/);
+    await expect(claim(p)).toHaveCount(0);
+    await expect(p.getByLabel(`Correction for task #${task.id}`)).toHaveValue(next);
+    await expect(p.getByText(/Returned to Chat/)).toBeVisible();
+  }
+  await other.close();
+  expect(outgoing).toEqual([]);
+});

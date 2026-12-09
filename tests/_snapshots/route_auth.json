@@ -918,6 +918,7 @@
   "POST /api/workshop/boards/{board_id}/tasks": "user",
   "POST /api/workshop/boards/{board_id}/tasks/{task_id}/approve": "user",
   "POST /api/workshop/boards/{board_id}/tasks/{task_id}/cancel": "user",
+  "POST /api/workshop/boards/{board_id}/tasks/{task_id}/correction": "user",
   "POST /api/workshop/boards/{board_id}/tasks/{task_id}/execute": "user",
   "POST /api/workshop/handoff/import": "admin",
   "POST /api/workshop/handoff/inspect": "admin",
