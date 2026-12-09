@@ -1,5 +1,17 @@
 # Inspect and maintain scheduled jobs
 
+## Run one task in the background
+
+In a saved desktop Chat, open **Background work** (**Activitate în fundal**) beside the message box. Choose a local agent, enter a plain instruction and select **Start background task**. Try “List the decisions in this conversation.” Leave the hub running. You can work in a different conversation while you wait.
+
+* In an idle Chat, `/bg List the decisions in this conversation` queues one turn with Jarvis. Use `/bg status` or `/bg cancel` there. Use the panel while the chat is busy.
+* Each saved conversation can have one queued or running task alongside its recurring instruction. The turn waits for an idle conversation and uses its history. The model runs locally. Tools can use the network and change files or external services.
+* The owner sees active tasks and notices beside the composer. Visible Chat windows check about every 15 seconds. The list shows up to 50 recent conversations plus the selected one. Refresh the list if a request was interrupted.
+* Choose **Refresh saved messages** to read the result in the current chat, or **Open conversation** to read another chat in a separate window. Your draft stays in the original window. Several results can share a notice. **Dismiss notice** clears that notice without deleting messages. A review stays visible even if a later reply succeeds.
+* **Cancel background task** targets the selected run. An in-flight tool can still finish. Check the conversation and any external effects before repeating work. Archiving cancels queued work. A turn already underway can finish.
+
+Queued tasks survive a restart. If the hub stopped during a turn, Nerva avoids replaying it automatically. Check what happened, cancel any stranded running task and decide whether to start again. Dismiss the review when done. Notices appear inside desktop Chat. Native mobile and other channels have no equivalent panel.
+
 ## Repeat an instruction in the same conversation
 
 Open a saved desktop Chat and choose **Options → Scheduled jobs → This conversation: recurring instruction**.
@@ -7,7 +19,7 @@ In Romanian, open **Opțiuni → Sarcini programate** and find **Această conver
 
 1. Try a short conversation about a project. Enter “Summarize what changed in this conversation since the last update.” Choose a local agent, one minute and one run for the first trial. Review and confirm.
 2. Keep the hub running. The first turn becomes due one interval after confirmation. A busy chat waits. Other work can delay dispatch. Missed intervals produce at most one catch-up turn.
-3. Use **Refresh recurring instruction** to check the next run, remaining attempts and any reason for a pause. Close the dialog and choose **Refresh saved messages** in Chat to read the reply. Your unsent draft stays in the composer.
+3. Use **Refresh recurring instruction** to check the next run, remaining attempts and any reason for a pause. Watch **Background work** for a saved reply or a review notice. Choose **Refresh saved messages** in Chat to read the reply. Your unsent draft stays in the composer.
 4. Pause or clear the instruction to prevent future runs. A claimed turn can still finish. Resume starts a fresh interval and keeps the count. To replace the prompt, clear it and review a new one.
 
 The owner can also type `/hb every 30m Rezumă deciziile noi din această conversație. --times 3` in a saved Chat or a private Telegram conversation. The command starts the instruction immediately with Jarvis selected. The first reply waits for the interval. Use `/heartbeat status`, `/hb pause`, `/hb resume` or `/hb clear` there. A Telegram instruction requires the original active direct conversation with separate channel sessions. It rechecks the owner and destination before sending text. A reset, expiry or unavailable adapter can pause delivery.

@@ -2,9 +2,11 @@
 
 ## December 9 · Compare daily work with Hermes 1.0
 
+Try [one background task](automations-operations.md#run-one-task-in-the-background) in desktop Chat. H072 now covers starting, checking and cancelling a local turn and finding its saved reply while working elsewhere. Broader delegation and notifications across clients remain open.
+
 Try [a recurring instruction in a saved conversation](automations-operations.md#repeat-an-instruction-in-the-same-conversation)
 with one local run. The desktop preview adds controls for H461 and H577. H460 has a simulated Telegram direct-message check.
-Before moving unattended work, verify delivery on the intended account, check pauses after an interruption and review how new replies surface while another conversation is open.
+Before moving unattended work, verify delivery on the intended account, check pauses after an interruption and confirm results after reconnecting.
 
 Read the [Olympus comparison](research/2026-12-09-hermes-olympus.md). The release includes the sources behind all 35 earlier comparisons. The next ten checks, D36–D45, cover subsequent development and overlap the existing work. The preview has persistent read marks and [correction recovery after Stop or disconnect](chat-reconnect.md#correct-a-running-local-reply). [Workshop corrections](chat-reconnect.md#return-a-workshop-correction-to-chat) can now reach a local retry or return to the original Chat for review. Two windows competing for the same revision produced one successful claim and one conflict. Next, check recovery after restart, background alerts, verify model destinations, restart jobs and reconnect tools. Keep the 220 daily priorities and the original ratings.
 

@@ -1,7 +1,7 @@
 # HUD v2 — Remaining work (next PR)
 
 Desktop Chat supports [one recurring instruction per saved conversation](../automations-operations.md#repeat-an-instruction-in-the-same-conversation).
-Use **Refresh saved messages** to see a scheduled reply. Automatic in-window notification and live Telegram delivery still need verification. Native mobile stays frozen.
+The [Background work panel](../automations-operations.md#run-one-task-in-the-background) reports saved replies and reviews for recurring and one-off work. Start or cancel one task per saved chat. Refresh saved messages or open another conversation from its notice. Live Telegram delivery and notifications outside desktop Chat remain open. Native mobile stays frozen.
 
 Desktop Chat and Jobs share [owner review of suggested schedules](../automations-operations.md#review-a-suggestion-from-chat). The Chat tool can propose creation, edits and pauses. Review the current and proposed settings and the delivery destination. Older clients receive only creation suggestions. Native mobile has no proposal review during the freeze.
 
