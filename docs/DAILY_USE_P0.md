@@ -10,6 +10,7 @@ The base version can stop a single text reply and [transfer selected short chats
 
 | Try | What to check |
 | --- | --- |
+| [Verify an approved goal](automations-operations.md#verify-an-approved-goal) | Compare the approval with the tasks that actually finished. Keep extra written requirements. Check a stop while waiting. |
 | [Check a job before it starts](automations-operations.md#check-a-job-before-it-starts) | Review the destination, repair missing configuration and recheck before resuming. Verify that a blocked one-time run remains available. |
 | [Review repeated failures](automations-operations.md#acknowledge-a-scheduled-incident) | Match the incident to its job. Acknowledge it, check the saved state and leave the job paused until you fix the cause. |
 | [Find an older run](automations-operations.md#find-an-older-run) | Match a run number from recovery to its history. Page back while a new attempt arrives. Check retained records for a deleted job. |
@@ -277,12 +278,14 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 | [01–05](#try-a-local-conversation-and-recover-it) | 57 | 19 | Know which model receives a conversation and recover it after an interruption. |
 | [06–10](#bring-work-across-without-losing-originals) | 40 | 16 | Move selected work, check omissions and undo the move with originals intact. |
 | [11–15](#trust-one-skill-and-one-external-tool) | 42 | 6 | Run a trusted procedure and an external tool within the permissions you chose. |
-| [16–19](#run-a-recurring-task-without-duplicate-effects) | 27 | 14 | Recover a scheduled job and confirm delivery without repeating an action. |
+| [16–19](#run-a-recurring-task-without-duplicate-effects) | 27 | 17 | Recover a scheduled job and confirm delivery without repeating an action. |
 | [20–26](#extend-the-workflows-that-passed) | 54 | 4 | Extend proven workflows across more models, memory stores, skills and clients. |
 
 ### Evidence after the review
 
-As of December 9 the preview has specific progress notes for **59 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
+For H462 and H463, [scheduled grading tests](../tests/test_h464d_company_run_grading.py) exercise a completed task before budget exhaustion, unsupported criteria, changed approval and reopened storage. The queue is real and the worker transitions are simulated. A desktop browser at two widths submitted approval cards with both a written requirement and the opt-in task check. For H593, [stop tests](../tests/test_schedule_runtime.py) cover ordinary, waiting, parked and spent runs. These results cover parts of each requirement.
+
+As of December 9 the preview has specific progress notes for **62 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
 
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
@@ -291,13 +294,13 @@ The table groups each requirement by its original backlog family. A zero means t
 | HM-22 · Approvals and network access | 46 | 2 | [H488](memory-write-review.md), [H555](mcp-catalog-change.md) |
 | HM-07 · Model selection | 36 | 10 | [H370](#check-daily-cloud-spending), [H031, H261](#model-selection), [H381](prompt-attribution.md), [H369, H377, H634](#compare-installed-local-models), [H374, H606, H635](#try-another-model-on-the-same-local-server) |
 | HM-04 · Chat continuity | 30 | 13 | [H210](chat-reconnect.md#when-a-chat-save-cannot-be-confirmed), [H064](chat-reconnect.md#find-name-or-copy-a-conversation-from-chat), [H180](chat-reconnect.md#open-the-same-chat-in-another-window), [H140](chat-reconnect.md#resume-the-same-reply), [H195](hermes-preview.md#branch-a-chat-or-move-it-to-a-project), [H060, H395, H678, H697](chat-reconnect.md), [H141, H436, H437, H439](hermes-preview.md) |
-| HM-13 · Scheduled work | 23 | 14 | [H452](automations-operations.md#check-a-job-before-it-starts), [H451](automations-operations.md#check-the-scheduler-and-missed-runs), [H072](automations-operations.md#run-one-task-in-the-background), [H460, H461, H577](automations-operations.md#repeat-an-instruction-in-the-same-conversation), [H319](automations-operations.md#review-a-suggestion-from-chat), [H074, H458](automations-operations.md#manage-a-reminder-from-chat), [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
+| HM-13 · Scheduled work | 23 | 17 | [H462, H463, H593](automations-operations.md#verify-an-approved-goal), [H452](automations-operations.md#check-a-job-before-it-starts), [H451](automations-operations.md#check-the-scheduler-and-missed-runs), [H072](automations-operations.md#run-one-task-in-the-background), [H460, H461, H577](automations-operations.md#repeat-an-instruction-in-the-same-conversation), [H319](automations-operations.md#review-a-suggestion-from-chat), [H074, H458](automations-operations.md#manage-a-reminder-from-chat), [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
 | HM-10 · Skills | 22 | 6 | [H024, H147, H346, H352, H647](skill-versions.md), [H338](chat-skills.md) |
 | HM-16 · External tools | 21 | 2 | [H300](chat-reconnect.md#check-what-an-interrupted-tool-did), [H554](mcp-independent-consent.md) |
 | HM-06 · Profiles | 16 | 4 | [H036, H250](profile-lifecycle.md), [H155](profile-lifecycle.md#open-another-profile-from-the-desktop), [H269](credential-readiness.md) |
 | HM-09 · Memory | 15 | 4 | [H045](memory-write-review.md#local-search-after-restart), [H424, H605](memory-write-review.md), [H425](memory-removal.md) |
 | HM-25 · Migration and recovery | 11 | 4 | [H005](hermes-preview.md#browse-by-source-and-recorded-calls), [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
-| **Total** | **220** | **59** | |
+| **Total** | **220** | **62** | |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 
@@ -520,7 +523,7 @@ The desktop [Chat reminder trial](automations-operations.md#manage-a-reminder-fr
 | --- | --- | --- | --- |
 | 16 | [Recover delivery per destination](automations-operations.md#recover-one-text-delivery) | Check the [scheduler and missed runs](automations-operations.md#check-the-scheduler-and-missed-runs). Run one synthetic job, interrupt delivery to one destination, restart and inspect both outcomes. Retry the failed delivery only. Keep an ambiguous delivery open. [Acknowledge the incident](automations-operations.md#acknowledge-a-scheduled-incident) and verify that the job stays paused. | H062, H081, H146, H199, H449, H451, H452, H455, H457, H620, H648 |
 | 17 | Control jobs from the conversation | Create, review, pause, edit and cancel from chat. Review a proposed edit and pause. Check retries across tabs, missed runs and Romanian dates when clocks change. Run [one background task](automations-operations.md#run-one-task-in-the-background), open its result from another chat and cancel a second run. Try one [recurring instruction](automations-operations.md#repeat-an-instruction-in-the-same-conversation) and check the same conversation after restart. | H072, H073, H074, H284, H319, H458, H460, H461, H577 |
-| 18 | Preserve the agreed goal and its evidence | Freeze acceptance inputs before execution. Change a check mid-run and require review. Park on external work, resume once and distinguish failed evidence from completion. | H462, H463, H464, H593 |
+| 18 | Preserve the agreed goal and its evidence | [Check an approved plan](automations-operations.md#verify-an-approved-goal) against the queue. Try a changed approval after verification and a stop during a wait. Still prove independent output checks and bounded replanning. Park on external work, resume once and distinguish failed evidence from completion. | H462, H463, H464, H593 |
 | 19 | Constrain unattended hooks and external triggers | Prove denial without an operator, reject unauthorized hooks even with optional features off and demonstrate off-process firing using a disposable target. | H021, H459, H514 |
 
 ## Extend the workflows that passed

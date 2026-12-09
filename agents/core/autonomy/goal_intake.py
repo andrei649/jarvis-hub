@@ -309,8 +309,11 @@ def draft_from_text(
     verification = parsed.get("verification")
     if verification:
         checks = tuple(
-            SuccessCheck(id=f"verify-{n}",
-                         describe=_fits(line, MAX_SENTENCE, "verification_too_long"))
+            SuccessCheck(
+                id=f"verify-{n}",
+                describe=_fits(line, MAX_SENTENCE, "verification_too_long"),
+                probe_ref=line if line == goal_contract.PLAN_TASKS_COMPLETED else "",
+            )
             for n, line in enumerate(verification, start=1)
         )
     else:
@@ -360,6 +363,10 @@ def card_lines(draft: GoalDraft) -> list[str]:
         f"deadline {deadline}",
     ]
     lines += [f"check {c.id}: {c.describe}" for c in draft.checks]
+    if any(c.probe_ref == goal_contract.PLAN_TASKS_COMPLETED for c in draft.checks):
+        lines.append("The scheduler checks that every listed queue task finished. Review output quality separately.")
+    if any(c.required and not c.probe_ref for c in draft.checks):
+        lines.append("A written requirement without a probe prevents automatic success.")
     lines += [f"stop when: {s}" for s in draft.stop_conditions]
     if draft.plan:
         lines += [f"step {n}: {row['kind']}: {row['summary']}" for n, row in enumerate(draft.plan, 1)]

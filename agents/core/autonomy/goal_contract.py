@@ -67,6 +67,7 @@ MAX_SCOPE_KINDS = 20
 # A plan the owner reads before approving. Bounded because a card nobody can
 # finish reading is a card nobody actually approved.
 MAX_PLAN_STEPS = 40
+PLAN_TASKS_COMPLETED = "plan tasks completed"
 
 
 class GoalContractError(ValueError):

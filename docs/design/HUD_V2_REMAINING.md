@@ -1,5 +1,7 @@
 # HUD v2 — Remaining work (next PR)
 
+Desktop Company Room offers an explicit [task completion check](../automations-operations.md#verify-an-approved-goal) before approval. Native mobile remains frozen. Independent output checks and replanning remain open.
+
 Desktop Chat and Jobs show [scheduled configuration problems](../automations-operations.md#check-a-job-before-it-starts) with an explicit recheck. Repair and resume are separate decisions.
 
 Desktop Chat and Jobs can [acknowledge a scheduled incident](../automations-operations.md#acknowledge-a-scheduled-incident) and check the recorded result. Native mobile remains outside this change during the freeze.

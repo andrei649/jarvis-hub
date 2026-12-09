@@ -238,8 +238,21 @@ export function CompanyRoomPanel() {
             <input aria-label="goal" style={{ ...inpS, width: '100%' }} value={fields.goal} onChange={setField('goal')} />
           </Field>
           <Field label="verify — how anyone would know it is done (one per line)">
-            <textarea aria-label="verify" style={{ ...taS, minHeight: 40 }} value={fields.verify} onChange={setField('verify')} />
+            <textarea aria-label="verify" aria-describedby="goal-verify-help" style={{ ...taS, minHeight: 40 }} value={fields.verify} onChange={setField('verify')} />
           </Field>
+          <div id="goal-verify-help" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
+            In the default scheduler, free text and missing checks cannot automatically pass.
+            {' '}“plan tasks completed” checks that every listed task finished. It requires at least one step
+            {' '}and cannot certify output quality.
+          </div>
+          <button
+            className="tool-btn" type="button" aria-describedby="goal-verify-help"
+            disabled={!linesOf(fields.steps).length || linesOf(fields.verify).includes('plan tasks completed')}
+            onClick={() => setFields((current) => ({
+              ...current,
+              verify: `${current.verify}${current.verify && !current.verify.endsWith('\n') ? '\n' : ''}plan tasks completed`,
+            }))}
+          >add task completion check</button>
           <Field label="scope — step kinds it may use, e.g. research, write — or unrestricted">
             <input aria-label="scope" style={{ ...inpS, width: '100%' }} value={fields.scope} onChange={setField('scope')} />
           </Field>

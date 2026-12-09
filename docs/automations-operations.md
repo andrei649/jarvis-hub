@@ -1,5 +1,17 @@
 # Inspect and maintain scheduled jobs
 
+## Verify an approved goal
+
+With Company mode enabled, open **Company Room** at `/v2/console/company-room` in the desktop app. Choose **propose a goal**, enter the goal and list each planned step. Use **add task completion check** only if finishing those tasks is itself the result you need. The same choice in a text goal is a separate line reading `verify: plan tasks completed`.
+
+Read the approval card before accepting it. The check requires a nonempty plan. For each row the scheduler looks up a distinct linked queue task and checks its identity and final status. Approval, a running task or an expired wait cannot certify completion. A failed, refused, extra or missing step prevents success. Verify the actual document, delivery or other output separately.
+
+Keep any stronger written requirements. The default scheduler cannot certify free text, an unspecified outcome or a later written subgoal. Those required checks prevent automatic success. Older approvals retain their original meaning. Use a new proposal to opt in.
+
+Nerva pins a fingerprint of the approved criteria at the start. The verifier and judge read the approval again. Changing it, even with a replacement fingerprint, prevents success. Keep the approval and task records available. After a restart a saved verifier pass alone cannot settle a goal. The judge checks the evidence again. Previously settled runs keep their original verdicts.
+
+An owner stop settles on an enabled scheduler sweep, including while a run waits for approval or a timer. Inspect work already sent to the queue separately. Stopping a goal cannot undo an effect. The scheduler still uses a bounded checklist. Automatic replanning, command checks and independent evaluation of output quality remain open.
+
 ## Run one task in the background
 
 In a saved desktop Chat, open **Background work** (**Activitate în fundal**) beside the message box. Choose a local agent, enter a plain instruction and select **Start background task**. Try “List the decisions in this conversation.” Leave the hub running. You can work in a different conversation while you wait.
