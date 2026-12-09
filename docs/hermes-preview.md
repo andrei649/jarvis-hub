@@ -87,6 +87,34 @@ If the desktop reports that counts are unavailable, you can still page through s
 
 The owner page reads saved histories only when requested. Browsing does not send their contents to a model or execute any listed tools.
 
+### Branch a chat or move it to a project
+
+Use a branch to try a different answer while keeping the original conversation. Open **Sessions** as the owner, preview the retained conversation and choose **branch or move to project**.
+
+1. Select the last message you want to keep. The copy includes that message. The numbers are saved turn indices, so hidden messages can leave gaps.
+2. Choose a Workshop project or **Unfiled**, then create the branch. This only files the chat. It does not send anything to a model or copy board content.
+3. Choose **resume new chat** when ready. Open Chat to continue. You can rename the copy in Sessions. Its initial name identifies the selected turn. Review the copy to see the immediate source ID, source type and cutoff.
+
+The branch is an independent Nerva text import, even for a native original. Renaming, continuing or deleting one leaves the other intact. Only the displayed redacted text, roles and timestamps through the cutoff are copied. Check the preview for sensitive text the scanner might miss. Hidden instructions, agent IDs, tool calls, attachments and permissions stay behind. Import restrictions still apply. The branch retains its source ID after deletion of the original.
+
+Review covers the retained history of the selected part, up to 100 turns including hidden messages. The transcript limit is 2 MiB. Each copied message needs nonempty text of at most 32,768 characters and a timestamp with a time zone. The encoded copy must fit within 512 KiB. Try an earlier cutoff if it is too large. Editor conversations keep their separate folder scope.
+
+**Move the original.** Choose the destination under **Original chat project** and check every listed ID before confirming. A move covers the continuation family and other saved parts of the same split Hermes import. Independent copies keep their own placement. Choose **Unfiled** to detach, including when a linked board is missing. Moving preserves titles, archive status, pins and messages. A placement change can prevent offline undo of an import. If a move loses its confirmation, review the current placements before trying again.
+
+**Recover a copy.** If the response is lost, retry the same request. The desktop keeps its ID, selection and review revision in this tab's session storage when available. Reopen the preview in the same tab. A matching retry returns the original receipt while the copy still exists, even after the original changes. The receipt gives the project at creation. Review the copy for its current location. If the tab or storage is gone, check Sessions for the copy before starting another one.
+
+The terminal takes the same actions. Substitute the actual session ID, revision, turn number, new request UUID and optional project ID. Keep the exact command for a retry. A fresh UUID starts a separate copy.
+
+```text
+nerva sessions branch ID
+nerva sessions branch ID --revision HASH --through-turn 3 --request-id UUID --project-id PROJECT
+nerva sessions move ID
+nerva sessions move ID --revision HASH --project-id PROJECT
+nerva sessions move ID --revision UPDATED_HASH --detach
+```
+
+Omit `--project-id` on a copy to leave it unfiled. Run the review again before another move. Add `--json` for structured output. An owner review prints the retained text, so keep its output private.
+
 ### Find an older message
 
 As the owner, open **Chat → Options → Search chat history**. Enter words from a message. Use **Next page** to go beyond the first 20 matches. **Previous page** returns to the pages already displayed. Choose **Review source** to check the current message before continuing. Opening a result does not send it to a model.
