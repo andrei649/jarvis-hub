@@ -1,0 +1,34 @@
+# Recover a conversation and its Workshop project
+
+Use a disposable profile for the first rehearsal. A full backup can contain private conversations, settings, credentials and hooks. Keep the archive private. Keep a separate protected copy of the key material and any required passphrase salt. A linked external folder needs its own backup.
+
+## Save a copy
+
+1. Finish edits and pause writes across the stores you want to compare. Note a conversation, a continuation, a project card and a search result you can recognize.
+2. Open **Backup** at `/v2/console/backup` as the owner. **Back up now** makes a full archive. A quick database snapshot can omit project files. Check the mode and encryption label on the exact row you plan to use.
+3. Desktop creation uses encryption when the hub has `JARVIS_BACKUP_KEY` configured. Otherwise the archive is plain. If you require encryption, configure it before creating the copy or run `python -m agents.core.backup create --encrypt` in the intended profile's environment. Check which key the environment uses. Preserve any generated key file separately.
+4. Choose **Verify** on that row. This checks archive contents and database integrity. Then choose **Download**, keep the tab open and check that the browser finished. Compare the file size and SHA-256 with the original if available.
+
+An owner session can download directly. With a custom authentication header, the desktop uses a file picker when available. Otherwise it can hand the authorized stream to the active worker for this installation on HTTPS or loopback. This requires transferable streams. Reload if the worker has just installed. If the browser cannot save the stream, copy the file from the profile's local backups folder. A start notice alone cannot confirm a completed download.
+
+## Rehearse offline
+
+Use the project's Python environment and an isolated staging profile. Check the selected data root and supply the matching decryption material securely. Place a trusted copy under that profile's `backups` directory with its original name. Avoid overwriting an existing file. Replace both placeholders below. Choose a new empty directory outside any live data root.
+
+```sh
+python -m agents.core.backup list
+python -m agents.core.backup verify "ARCHIVE_NAME"
+python -m agents.core.backup restore "ARCHIVE_NAME" "NEW_EMPTY_DIRECTORY"
+```
+
+Check the output after each command and stop on a mismatch. Leave overwrite protection on. Before starting any restored copy, isolate network access and review credentials, hooks, scheduled jobs and links to external files. With disposable inputs, open the recovered profile and check the same conversation, continuation, card and search result after startup. Keep the original until the comparison passes.
+
+The desktop upload path accepts encrypted archives with a matching key up to 512 MiB. Server encryption and decryption can still need memory for the whole archive. A live desktop restore requires approval and applies on a subsequent startup. It keeps current credentials and hooks by default. Offline extraction can include the archived copies.
+
+## What passed in the December 9 preview
+
+For H162, a named test profile created a full encrypted archive. Chromium and Firefox saved it with header authentication and no picker. Chromium also saved it with an owner session. All three files matched the original name and SHA-256. The trial found no archive entry in browser Cache Storage.
+
+The Firefox copy passed verification for 15 databases. A fresh restore preserved the imported text, continuation, project, project membership and search results after startup. Repeating into the populated directory was refused. A [regression test](../tests/test_h162_backup_transfer.py) also checks a Workshop card and import provenance.
+
+The trial used synthetic data. Live replacement, the operating system's native save dialog, large archives and native mobile remain outside this proof. See the [daily switch plan](DAILY_USE_P0.md).

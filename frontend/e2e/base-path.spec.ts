@@ -119,6 +119,7 @@ for (const prefix of ['', '/one', '/two/nerva']) {
 test('a header-auth backup saves through the scoped worker without a picker or network transport', async ({page}) => {
   const name = 'nerva-browser-fixture.tar.gz.enc';
   await page.addInitScript(() => {
+    localStorage.setItem('hud.firstrun.dismissed', '1');
     localStorage.setItem('hud.admin_token', 'h130-backup-fixture-token');
     Object.defineProperty(window, 'showSaveFilePicker', {configurable: true, value: undefined});
   });
@@ -129,7 +130,7 @@ test('a header-auth backup saves through the scoped worker without a picker or n
   const before = await (await page.request.get('/one/__test/backup-save-hits')).json();
   const [download] = await Promise.all([page.waitForEvent('download'), button.click()]);
   expect(download.suggestedFilename()).toBe(name);
-  expect(await readFile(await download.path())).toEqual(Buffer.from('backup-browser-fixture-'.repeat(256 * 32)));
+  expect((await readFile(await download.path())).equals(Buffer.from('backup-browser-fixture-'.repeat(256 * 32)))).toBe(true);
   const cached = await page.evaluate(async () => (await Promise.all((await caches.keys()).map(async key =>
     (await (await caches.open(key)).keys()).map(request => new URL(request.url).pathname)))).flat());
   expect(cached.filter(path => path.includes('/api/') || path.endsWith('/_backup-save'))).toEqual([]);

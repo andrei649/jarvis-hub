@@ -11,12 +11,15 @@ The base version can stop a single text reply and [transfer selected short chats
 | [Profiles](profile-lifecycle.md), [credential diagnostics](credential-readiness.md) and [model choice](#model-selection) | Identify the active profile and model. Set [local task models](#choose-the-local-model-for-a-side-task) in Model Setup. Compare the [recorded destination](prompt-attribution.md) with the server you intended. Local fallback needs explicit configuration. |
 | [Interrupted chats](chat-reconnect.md) | Stop a reply with two questions waiting. Reopen, inspect any saved fragment and check tool outcomes before repeating an action. Reconnect, holding, encrypted drafts and hub storage have separate controls. |
 | [Sessions](hermes-preview.md) | Review a local transfer report, select chats and optionally [file them in a Workshop project](hermes-preview.md#file-conversations-in-a-workshop-project). [Long conversations](hermes-preview.md#continue-a-long-conversation) become numbered parts. Search earlier messages and continue the part you choose. If a board disappears, [review and repair the project link](hermes-preview.md#recover-a-missing-workshop-project). Apply, repair and undo run offline. |
+| [Backups](backup-rehearsal.md) | Verify the exact archive, download it and restore a copy into an empty directory. Check a conversation and its Workshop project before moving more work. |
 | [External tools](mcp-negotiation.md) | Update HTTP approval clients to supply the reviewed `definition_digest`. Review again if a definition changes. |
 | [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
 
 ### Checks on the combined preview
 
-For [missing-board recovery](hermes-preview.md#recover-a-missing-workshop-project), focused backend runs passed on Windows (497) and Linux (517). Both TypeScript checks and all 5,343 frontend tests passed during development. After the final wording change, the 37 review tests, typecheck and built desktop browser test passed again. The recovery and older-chat trials used disposable profiles. Mobile remains unchanged. Full backend execution and a live transfer remain open.
+On the backup preview, all 5,350 frontend tests, both TypeScript checks and 18 browser cases passed. Focused backend runs passed 316 tests on Linux. On Windows, 296 passed, 11 were skipped and nine failed because this account lacked permission to create symbolic links. Those nine passed on Linux. Full backend execution remains open.
+
+On the preceding preview (`d6de13f62`), focused [missing-board recovery](hermes-preview.md#recover-a-missing-workshop-project) runs passed on Windows (497) and Linux (517). Both TypeScript checks and all 5,343 frontend tests passed during development. After the final wording change, the 37 review tests, typecheck and built desktop browser test passed again. The recovery and older-chat trials used disposable profiles. Mobile remains unchanged. Full backend execution and a live transfer remain open.
 
 On the project placement preview (`76e355bce`), all 5,331 frontend tests and both TypeScript checks passed. Focused backend tests passed on Windows (470) and Linux (490, including the additional foreign import suite). The built desktop passed the review test. A separate browser trial checked two same-name projects, older pages, archive filtering and profile isolation. The source copy and boards stayed unchanged. Tests used disposable data. Full backend execution, native mobile support for this workflow and live migration remain outstanding.
 
@@ -77,6 +80,8 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 | [20–26](#extend-the-workflows-that-passed) | 54 | Extend proven workflows across more models, memory stores, skills and clients. |
 
 ### Evidence after the review
+
+**Step 06.** The [H162 recovery rehearsal](backup-rehearsal.md) passed for a full encrypted backup with two browser authentication modes and offline restore. Live replacement and native mobile remain unverified.
 
 **Steps 06 and 07.** H141, H439 and H642 now cover longer text conversations in the [offline transfer](hermes-preview.md). Owner search finds unopened parts in the active profile. You can file all parts in an existing Workshop project and filter active and archived chats by that project. [Missing-board recovery](hermes-preview.md#recover-a-missing-workshop-project) keeps surviving parts and continuations together. The H439 local text trial passed after a forced interruption and restart, including an older unfiled chat, owner search, guest visibility, origin and placement. Complete export, non-text history, broader profile transfer and a live migration remain open.
 
@@ -189,7 +194,7 @@ separately before repeating an action.
 
 | Order | Work | First proof | Audit IDs |
 | --- | --- | --- | --- |
-| 06 | Move one conversation and undo the move | Choose a chat from an offline Hermes copy, review unsupported data and the target, then interrupt, repeat and restore. Verify unchanged source hashes, project placement, provenance and no duplicate turns. Leave grants and live jobs behind. | H141, H439, H642, H162 |
+| 06 | Move one conversation and undo the move | Choose a chat from an offline Hermes copy, review unsupported data and the target, then interrupt, repeat and [restore a backup](backup-rehearsal.md). Verify unchanged source hashes, project placement, provenance and no duplicate turns. Leave grants and live jobs behind. | H141, H439, H642, H162 |
 | 07 | Find and continue old work | Search native and imported chats across pages. Check guest isolation, archive, pin, fork, reset and recovery when the derived search index is corrupt. | H005, H064, H195, H218, H317, H435, H436, H437, H438, H693 |
 | 08 | Review, correct and forget memory | Keep visualization private. Propose a fact, decline it, approve a second, correct it and inspect every affected record before forgetting it. Restart and check recall, derived records and compaction checkpoints. | H045, H424, H425, H426, H427, H443, H447, H605, H488 |
 | 09 | Move settings without machine secrets | Preview profile and board conflicts, import to a fresh root and verify inherited values, projects, jobs and denial rules after restart. Invalid settings must roll back. | H203, H248, H258, H260, H266, H268, H632, H641, H685 |
