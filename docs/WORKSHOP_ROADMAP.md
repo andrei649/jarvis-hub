@@ -4,7 +4,7 @@
 
 Follow the [implementation order for all 220 P0 contracts](DAILY_USE_P0.md). Begin with one local conversation, verify its actual model and recover it after interruption. Move individual workflows as they pass the trials below.
 
-For step 11, [compare and restore a skill](skill-versions.md) in the desktop Marketplace. Verify which instructions load after restarting. Keep third-party imports and execution permissions separate.
+For step 11, [combine up to five skills](chat-skills.md) in Chat and try a repeated selection in the terminal. Check the order and clear it before switching tasks. Then [compare and restore a skill](skill-versions.md) in the desktop Marketplace. Verify which instructions load after restarting. Keep third-party imports and execution permissions separate.
 
 For step 16, [review scheduled text deliveries](automations-operations.md#recover-one-text-delivery) before enabling real schedules. Verify each destination, retry one confirmed refusal and leave ambiguous outcomes for inspection. Check missed runs, time changes and external delivery separately.
 
