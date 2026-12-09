@@ -875,6 +875,40 @@ def test_a_dead_server_answers_the_model_with_a_tool_error_not_an_empty_success(
     assert "mcp_no_response" in answer["error"]
 
 
+def test_missing_write_receipt_warns_the_model_and_preserves_the_spend_reservation():
+    mgr = MCPManager()
+    srv = _docs_server([{"name": "publish", "inputSchema": {}}])
+    srv.max_chat_spend_usd = 0.25
+    srv.tool_costs = {"publish": 0.25}
+    mgr.register(srv)
+    queued = []
+
+    def enqueue(agent, kind, title, **kwargs):
+        queued.append(type("Task", (), {"agent": agent, "payload": kwargs["payload"]})())
+        return len(queued)
+
+    rpc = ToolRPCServer(enqueue=enqueue)
+    asyncio.run(MCPModelBridge(rpc, lambda: mgr).sync())
+    sent = []
+
+    async def lost(message):
+        sent.append(message)
+        return {}
+
+    srv._send = lost
+    request = {"tool": "mcp__docs__publish", "args": {}}
+    asyncio.run(rpc.handle(request))
+    assert not sent
+    answer = asyncio.run(rpc.execute(queued[0]))
+    assert answer["status"] == "failed"
+    assert "mcp_write_outcome_unknown" in answer["error"]
+    assert "do not retry" in answer["error"].lower() and "policy" not in answer["error"]
+    asyncio.run(rpc.handle(request))
+    denied = asyncio.run(rpc.execute(queued[1]))
+    assert "spend_limit_exceeded" in denied["error"]
+    assert len(sent) == 1
+
+
 DRAFT07_SCHEMA = {
     "type": "object",
     "definitions": {"A": {"type": "string"}, "B": {"type": "integer"}},

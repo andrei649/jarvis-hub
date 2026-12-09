@@ -88,6 +88,7 @@ async def test_stdio_refuses_unimplemented_version_before_tool_discovery(version
 class Peer:
     def __init__(self):
         self.version = "2025-03-26"
+        self.pages = None
         self.requests = []
         self.preinit_request = False
 
@@ -110,6 +111,9 @@ class Peer:
                 return httpx.Response(200, headers={"content-type": "text/event-stream"},
                                       content=events.encode())
         elif method == "tools/list":
+            if self.pages is not None:
+                page = self.pages[body.get("params", {}).get("cursor")]
+                return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], **page})
             result = {"tools": [{"name": "read", "inputSchema": {"type": "object"},
                                  "annotations": {"readOnlyHint": True}},
                                 {"name": "write", "inputSchema": {"type": "object"}}]}
@@ -129,6 +133,47 @@ def _http(peer):
                                        transport_factory=lambda _: httpx.MockTransport(peer.handle))
     return MCPServer("local-test", transport="streamable-http", url="http://127.0.0.1:9/mcp",
                      http_transport_factory=factory)
+
+
+async def test_discovery_follows_opaque_cursors_and_accepts_empty_refresh(monkeypatch):
+    monkeypatch.setenv(HTTP_CLIENT_FLAG, "1")
+    peer = Peer()
+    peer.pages = {
+        None: {"result": {"tools": [], "nextCursor": "page +/="}},
+        "page +/=": {"result": {"tools": [{"name": "later", "inputSchema": {}}]}},
+    }
+    server = _http(peer)
+    try:
+        assert await server.connect()
+        assert [t.name for t in server.tools] == ["later"]
+        peer.pages = {None: {"result": {"tools": []}}}
+        assert await server.connect()
+        assert server.is_connected() and not server.tools
+    finally:
+        await server.close()
+
+
+@pytest.mark.parametrize("last", [
+    {"error": {"code": -32603, "message": "failed"}},
+    {"result": {}}, {"result": {"tools": [None]}}, {"result": {"tools": [{}]}},
+    {"result": {"tools": [], "nextCursor": "again"}},
+    {"result": {"tools": [], "nextCursor": 7}},
+])
+async def test_incomplete_discovery_never_offers_a_partial_catalog(monkeypatch, last):
+    monkeypatch.setenv(HTTP_CLIENT_FLAG, "1")
+    peer = Peer()
+    peer.pages = {
+        None: {"result": {"tools": [{"name": "first"}], "nextCursor": "again"}},
+        "again": last,
+    }
+    server = _http(peer)
+    try:
+        assert not await server.connect()
+        assert not server.is_connected() and not server.tools
+        assert server.last_error == "tool_discovery_failed"
+        assert peer.methods().count("tools/list") == 2
+    finally:
+        await server.close()
 
 
 async def test_http_preinitialize_request_cannot_reach_host(monkeypatch):

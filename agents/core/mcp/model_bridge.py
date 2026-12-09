@@ -169,7 +169,9 @@ class MCPModelBridge:
                 # a tool result; the model reads one bounded reason, not the payload.
                 error = result["error"]
                 reason = error if isinstance(error, str) else "mcp_error"
-                if result.get("retry") is False:
+                if reason == "mcp_write_outcome_unknown":
+                    reason += ": the action may have run. Do not retry. Ask the owner to check the destination."
+                elif result.get("retry") is False:
                     # H554: a policy refusal a retry cannot change says so, in the line the
                     # model reads (bounded by the loop at 240 characters).
                     reason = f"{reason[:60]}: refused by the owner's MCP policy; do not retry this call"

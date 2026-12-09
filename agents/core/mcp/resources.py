@@ -513,8 +513,9 @@ def _result(resp: Any) -> dict:
     return result
 
 
-async def list_all(request: Request, method: str, key: str) -> tuple[list[dict], bool]:
-    """Every item of a paginated listing, at most :data:`MAX_PAGES` pages; ``(items, cut)``."""
+async def list_all(request: Request, method: str, key: str, *,
+                   strict: bool = False) -> tuple[list[dict], bool]:
+    """Return bounded pages and a truncation flag. Tool discovery requires valid pages."""
     items: list[dict] = []
     cursor: str | None = None
     seen: set[str] = set()
@@ -522,11 +523,15 @@ async def list_all(request: Request, method: str, key: str) -> tuple[list[dict],
         params = {"cursor": cursor} if cursor else {}
         result = _result(await request(method, params))
         page = result.get(key)
+        if strict and (not isinstance(page, list) or not all(isinstance(x, dict) for x in page)):
+            raise ResourceError("bad_result")
         if isinstance(page, list):
             items.extend(x for x in page if isinstance(x, dict))
         nxt = result.get("nextCursor")
+        if strict and nxt is not None and (not isinstance(nxt, str) or not nxt or nxt in seen):
+            raise ResourceError("bad_cursor")
         if not isinstance(nxt, str) or not nxt or nxt in seen or len(items) >= MAX_LIST_ITEMS:
-            return items[:MAX_LIST_ITEMS], len(items) > MAX_LIST_ITEMS
+            return items[:MAX_LIST_ITEMS], len(items) > MAX_LIST_ITEMS or bool(nxt)
         seen.add(nxt)
         cursor = nxt
     logger.warning("MCP %s: stopped after %d pages", method, MAX_PAGES)

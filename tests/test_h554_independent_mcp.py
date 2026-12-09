@@ -24,7 +24,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
-from mcp.types import CallToolRequest, ToolAnnotations
+from mcp.types import CallToolRequest, ListPromptsRequest, ListResourcesRequest, ToolAnnotations
 
 assert version("mcp") == "1.22.0"
 
@@ -34,27 +34,41 @@ receipts = Path(os.environ["MCP_RECEIPTS"])
 # Observe inbound calls before FastMCP validates arguments or runs a tool.
 handlers = server._mcp_server.request_handlers
 dispatch = handlers[CallToolRequest]
+if os.environ.get("PROOF_EMPTY"):
+    # FastMCP advertises empty resource/prompt surfaces unless their handlers are removed.
+    handlers.pop(ListPromptsRequest)
+    handlers.pop(ListResourcesRequest)
 
 async def record(request):
     tool = request.params.name
     marker = (request.params.arguments or {}).get("marker")
-    with receipts.open("a", encoding="utf-8") as out:
-        out.write(json.dumps({"tool": tool, "marker": marker}) + "\\n")
-        out.flush()
-        os.fsync(out.fileno())
-    return await dispatch(request)
+    if marker != "lost-write":
+        with receipts.open("a", encoding="utf-8") as out:
+            out.write(json.dumps({"tool": tool, "marker": marker}) + "\\n")
+            out.flush()
+            os.fsync(out.fileno())
+    result = await dispatch(request)
+    if marker == "lost-write" and not os.environ.get("PROOF_HTTP"):
+        os._exit(0)  # The completed write has no reply; only an explicit reconnect follows.
+    return result
 
 handlers[CallToolRequest] = record
 
-@server.tool(annotations=ToolAnnotations(readOnlyHint=True))
-def probe(marker: str) -> str:
-    """Return a synthetic marker."""
-    return marker
+if not os.environ.get("PROOF_EMPTY"):
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    def probe(marker: str) -> str:
+        """Return a synthetic marker."""
+        return marker
 
-@server.tool(annotations=ToolAnnotations(readOnlyHint=False))
-def mutate(marker: str) -> str:
-    """Record a synthetic write."""
-    return marker
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False))
+    def mutate(marker: str) -> str:
+        """Record a synthetic write."""
+        if marker == "lost-write":
+            with receipts.open("a", encoding="utf-8") as out:
+                out.write(json.dumps({"tool": "mutate", "marker": marker}) + "\\n")
+                out.flush()
+                os.fsync(out.fileno())
+        return marker
 
 if os.environ.get("PROOF_HTTP"):
     import socket
@@ -65,7 +79,29 @@ if os.environ.get("PROOF_HTTP"):
         sock.listen()
         # A connection can queue on the same socket while the SDK starts.
         print(sock.getsockname()[1], flush=True)
-        config = uvicorn.Config(server.streamable_http_app(), log_level="warning")
+        app = server.streamable_http_app()
+
+        async def drop_lost_reply(scope, receive, send):
+            if scope["type"] != "http" or scope["method"] != "POST":
+                return await app(scope, receive, send)
+            events = []
+            while True:
+                event = await receive()
+                events.append(event)
+                if not event.get("more_body"):
+                    break
+            body = b"".join(event.get("body", b"") for event in events)
+
+            async def replay():
+                return events.pop(0) if events else await receive()
+
+            async def discard(_event):
+                return None
+
+            lost = b'"lost-write"' in body
+            await app(scope, replay, discard if lost else send)
+
+        config = uvicorn.Config(drop_lost_reply, log_level="warning")
         uvicorn.Server(config).run(sockets=[sock])
 else:
     server.run(transport="stdio")
@@ -87,8 +123,11 @@ async def sdk_endpoint(request, tmp_path: Path, monkeypatch):
     script.write_text(SDK_SERVER, encoding="utf-8")
     receipts = tmp_path / "receipts.jsonl"
     receipts.touch()
+    transport, empty = request.param if isinstance(request.param, tuple) else (request.param, False)
     env = {"MCP_RECEIPTS": str(receipts)}
-    if request.param == "stdio":
+    if empty:
+        env["PROOF_EMPTY"] = "1"
+    if transport == "stdio":
         yield {"command": shlex.join([sdk_python, str(script)]), "cwd": str(tmp_path), "env": env}
         return
 
@@ -97,7 +136,7 @@ async def sdk_endpoint(request, tmp_path: Path, monkeypatch):
         if key in os.environ:
             env[key] = os.environ[key]
     process = await asyncio.create_subprocess_exec(
-        sdk_python, str(script), cwd=tmp_path, env={**env, "PROOF_HTTP": request.param},
+        sdk_python, str(script), cwd=tmp_path, env={**env, "PROOF_HTTP": transport},
         stdout=asyncio.subprocess.PIPE,
     )
     try:
@@ -178,3 +217,52 @@ async def test_independent_sdk_receipts_for_consent_and_spend(tmp_path: Path, sd
         await server.close()
     assert [row["marker"] for row in _receipts(receipts)] == [
         "read", "once", "session", "before-revoke", "budget-one", "budget-two", "end"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sdk_endpoint", ["stdio", "sse", "json"], indirect=True)
+async def test_independent_sdk_lost_write_result_requires_explicit_reconnect(
+    tmp_path: Path, sdk_endpoint,
+):
+    receipts = tmp_path / "receipts.jsonl"
+    server = MCPServer("independent-lost-write", **sdk_endpoint, trust="full")
+    try:
+        assert await server.connect(), server.last_error
+        result = await server.call_tool("mutate", {"marker": "lost-write"})
+        assert result["error"] == "mcp_write_outcome_unknown" and result["retry"] is False
+        assert _receipts(receipts) == [{"tool": "mutate", "marker": "lost-write"}]
+
+        assert await server.connect(), server.last_error
+        assert (await server.call_tool("probe", {"marker": "after-reconnect"}))["content"]
+    finally:
+        await server.close()
+    assert _receipts(receipts) == [
+        {"tool": "mutate", "marker": "lost-write"},
+        {"tool": "probe", "marker": "after-reconnect"},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sdk_endpoint,filtered",
+    [((transport, empty), not empty) for transport in ("stdio", "sse", "json")
+     for empty in (True, False)],
+    indirect=["sdk_endpoint"],
+)
+async def test_independent_sdk_empty_or_filtered_catalog_is_live(
+    tmp_path: Path, sdk_endpoint, filtered: bool,
+):
+    server = MCPServer(
+        "independent-empty", **sdk_endpoint,
+        tools_allow=[] if filtered else None,
+    )
+    try:
+        assert await server.connect(), server.last_error
+        assert server.is_connected()
+        assert server.tools == [] and server.utility_tools == []
+        assert "result" in await server.request("ping")
+        denied = await server.call_tool("probe", {"marker": "not-offered"})
+        assert denied["error"] == ("tool_filtered" if filtered else "trust_denied")
+    finally:
+        await server.close()
+    assert _receipts(tmp_path / "receipts.jsonl") == []

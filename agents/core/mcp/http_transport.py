@@ -650,22 +650,23 @@ class StreamableHttpTransport:
 
     async def close(self) -> None:
         """Release the server session (``DELETE``), then the pooled connections."""
-        if self.session_id:
-            try:
+        try:
+            if self.session_id:
                 headers = {**self.headers, _SESSION_HEADER: self.session_id}
                 if self.protocol_version:
                     headers[_VERSION_HEADER] = self.protocol_version
                 resp = await self._client.delete(self.url, headers=headers)
                 await resp.aclose()
-            except Exception as exc:  # best effort — a 405 is spec-legal
-                logger.debug("MCP HTTP session release skipped (type=%s)", type(exc).__name__)
-        self.session_id = None
-        self.initialized = False
-        self.protocol_version = None
-        try:
-            await self._client.close()
-        except Exception as exc:  # pragma: no cover - teardown must not raise
-            logger.debug("MCP HTTP client close failed (type=%s)", type(exc).__name__)
+        except Exception as exc:  # best effort — a 405 is spec-legal
+            logger.debug("MCP HTTP session release skipped (type=%s)", type(exc).__name__)
+        finally:
+            self.session_id = None
+            self.initialized = False
+            self.protocol_version = None
+            try:
+                await self._client.close()
+            except Exception as exc:  # pragma: no cover - teardown must not raise
+                logger.debug("MCP HTTP client close failed (type=%s)", type(exc).__name__)
 
     def status(self) -> dict:
         return {

@@ -58,7 +58,7 @@ import shlex
 import threading
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import Any
 
@@ -102,6 +102,7 @@ from agents.core.mcp.resources import (
     ResourceError,
     bound_tool_result,
     cache_result_blocks,
+    list_all,
     run_utility,
     utility_ops_for,
     warm_cleaner,
@@ -887,12 +888,7 @@ class MCPServer:
                 return False
             logger.info(f"MCP server connected: {self.name} ({len(self.tools)} tools, "
                         f"{len(self.utility_tools)} resource/prompt tools)")
-            # Nothing offered → the handshake failed; report failure so the caller stops
-            # treating a dead server as available. A server that publishes only resources
-            # or prompts is a live server (H552).
-            if not (self.tools or self.utility_tools):
-                self.last_error = "handshake_failed"
-            return bool(self.tools or self.utility_tools)
+            return True
         elif self.transport != TRANSPORT_STDIO:
             # Anything that is not stdio or streamable-http (e.g. the deprecated
             # "sse" pair) is refused by name, loudly, rather than as a quiet False
@@ -907,7 +903,7 @@ class MCPServer:
         return False
 
     async def _connect_http(self) -> bool:
-        """Streamable HTTP handshake — owner-flag gated, SSRF-guarded, no tools → False."""
+        """Streamable HTTP handshake and catalog discovery, including empty catalogs."""
         if not http_client_enabled():
             logger.warning(
                 "MCP server %s uses streamable-http but %s is not set; staying disconnected",
@@ -955,14 +951,15 @@ class MCPServer:
             else:
                 caps = {}
             result = await (self._http.initialize(caps) if caps else self._http.initialize())
-            if result:
-                version = negotiated_version(result)
-                if version is None:
-                    raise MCPTransportError("unsupported_protocol_version")
-                self.protocol_version = version
-                self._record_capabilities(result)
-                await self._list_tools()
-                self._refresh_utilities()
+            if not result:
+                raise MCPTransportError("handshake_failed")
+            version = negotiated_version(result)
+            if version is None:
+                raise MCPTransportError("unsupported_protocol_version")
+            self.protocol_version = version
+            self._record_capabilities(result)
+            if not await self._list_tools():
+                return False
         except MCPTransportError as exc:
             logger.warning("MCP HTTP connect refused (%s): %s", self.name, exc.reason)
             self.last_error = exc.reason
@@ -975,16 +972,13 @@ class MCPServer:
             # Leave the allocated transport attached: _connect_guarded detects the
             # failed new connection and closes it, including any pooled HTTP client.
             return False
-        if not (self.tools or self.utility_tools):
-            self.last_error = "handshake_failed"
-            return False
         logger.info(f"MCP server connected: {self.name} ({len(self.tools)} tools, streamable-http)")
         return True
 
     def is_connected(self) -> bool:
         """Transport-aware liveness (the admin list used to read ``_proc`` directly)."""
         if self.transport == TRANSPORT_STREAMABLE_HTTP:
-            return self._http is not None and self._http.initialized and bool(self.tools or self.utility_tools)
+            return self._http is not None and self._http.initialized and not self._connect_lock.locked()
         return self._proc is not None and self._proc.returncode is None
 
     def config_findings(self) -> list[str]:
@@ -1110,9 +1104,7 @@ class MCPServer:
         self.protocol_version = version
         self._record_capabilities(result)
         await self._notify("notifications/initialized")
-        await self._list_tools()
-        self._refresh_utilities()
-        return True
+        return await self._list_tools()
 
     async def _notify(self, method: str, params: dict | None = None) -> None:
         if self._proc is None or self._proc.stdin.is_closing():
@@ -1185,15 +1177,28 @@ class MCPServer:
             self._session_grants = {k for k in self._session_grants if k[2] in keep}
             self.tools = listed
 
-    async def _list_tools(self):
-        resp = await self._send({"jsonrpc": "2.0", "method": "tools/list", "params": {}, "id": 2})
-        if resp and "result" in resp:
+    async def _list_tools(self) -> bool:
+        # Some older peers offer tools without advertising the capability.
+        async def page(method, params):
+            reply = await self.request(method, params)
+            error = reply.get("error") if isinstance(reply, dict) else None
+            if (not params and "tools" not in self.server_capabilities
+                    and isinstance(error, dict) and error.get("code") == -32601):
+                return {"result": {"tools": []}}
+            return reply
+
+        try:
+            tools, cut = await list_all(page, "tools/list", "tools", strict=True)
+            if cut:
+                raise ResourceError("incomplete_catalog")
             hidden = 0
             listed: list[MCPTool] = []
             seen_names: set[str] = set()
-            for t in resp["result"].get("tools", []):
+            for t in tools:
+                if not isinstance(t.get("name"), str) or not t["name"].strip():
+                    raise ResourceError("bad_tool_name")
                 tool = MCPTool(
-                    name=t.get("name", "unknown"),
+                    name=t["name"],
                     description=t.get("description", ""),
                     input_schema=t.get("inputSchema", {}),
                     server=self.name,
@@ -1213,6 +1218,12 @@ class MCPServer:
             self._refresh_utilities()
             if hidden:
                 logger.info("MCP server %s: %d tool(s) hidden by the owner's filter", self.name, hidden)
+            return True
+        except ResourceError:
+            self._replace_tools([])
+            self.utility_tools = []
+            self.last_error = "tool_discovery_failed"
+            return False
 
     def tool_visible(self, name: str) -> bool:
         """Does the owner's include / exclude filter let *name* through?"""
@@ -1453,6 +1464,14 @@ class MCPServer:
             self.record_audit_event(name, "consent_denied", "reason=tool_authorization_changed")
             return {"error": "tool_authorization_changed", "server": self.name, "tool": name, **DO_NOT_RETRY}
         if not resp:
+            if not listed.read_only:
+                # The peer may have committed the write. Keep its spend reservation.
+                self.record_audit_event(name, "write_outcome_unknown")
+                return {
+                    "error": "mcp_write_outcome_unknown", "retry": False,
+                    "server": self.name, "tool": name,
+                    "message": "No reply confirmed the action. Check the destination before trying again.",
+                }
             self._refund_chat_spend(spend_bucket, reserved_units)
             return resp
         if reserved_units > 0:
@@ -1551,10 +1570,8 @@ class MCPServer:
         if not self._proc or self._proc.stdin.is_closing():
             logger.warning(f"MCP server {self.name} not connected")
             return {}
-        if msg.get("method") in _CONTENT_METHODS:
-            async with _content_gate():
-                return await self._send_stdio(msg, STDIO_LINE_LIMIT)
-        return await self._send_stdio(msg, STDIO_CALL_LINE_LIMIT, guard)
+        limit = STDIO_LINE_LIMIT if msg.get("method") in _CONTENT_METHODS else STDIO_CALL_LINE_LIMIT
+        return await self._send_stdio(msg, limit, guard)
 
     async def _renew_bearer(self, sent: str) -> bool:
         """G9 — refresh this server's OAuth token after a 401 (one refresh per server at a
@@ -1576,7 +1593,9 @@ class MCPServer:
 
     async def _send_stdio(self, msg: dict, line_limit: int,
                           before_send: Callable[[], None] | None = None) -> dict:
-        async with self._io_lock:
+        # A second reader waiting on this pipe must leave shared slots for other peers.
+        gate = _content_gate() if msg.get("method") in _CONTENT_METHODS else nullcontext()
+        async with self._io_lock, gate:
             if before_send:
                 before_send()
             if self._proc is None:
@@ -1597,10 +1616,10 @@ class MCPServer:
                 self._next_id += 1
                 req_id = self._next_id
                 line = json.dumps({**msg, "id": req_id}) + "\n"
-                self._proc.stdin.write(line.encode())
-                await self._proc.stdin.drain()
                 loop = asyncio.get_running_loop()
                 deadline = loop.time() + self.request_timeout
+                self._proc.stdin.write(line.encode())
+                await asyncio.wait_for(self._proc.stdin.drain(), self.request_timeout)
                 # Read until the reply whose id matches ours, skipping
                 # notifications and any stale reply from a timed-out call.
                 # Bounded so a peer echoing a fixed id can't spin forever.
@@ -1707,7 +1726,9 @@ class MCPServer:
                 out = {"error": {"code": -32603, "message": "internal error"}}
         self._write_reply(req, out)
         try:
-            await self._proc.stdin.drain()
+            await asyncio.wait_for(self._proc.stdin.drain(), self.request_timeout)
+        except TimeoutError:
+            raise
         except Exception:
             logger.warning("MCP %s: reply to %s not written", self.name, method[:60])
 
@@ -1735,15 +1756,15 @@ class MCPServer:
         if self._proc:
             proc, self._proc = self._proc, None
             self._spawned_at = None
-            with suppress(TimeoutError, ProcessLookupError, AttributeError):
-                # H556 — the whole group (a launcher such as npx and the server it started).
-                await process_guard.terminate_group(proc)
-            # Close the pipes too: a reader paused by a full buffer never sees EOF, and
-            # its transport would otherwise outlive the process.
-            transport = getattr(proc, "_transport", None)
-            if transport is not None:
-                with suppress(Exception):
-                    transport.close()
+            try:
+                with suppress(TimeoutError, ProcessLookupError, AttributeError):
+                    await process_guard.terminate_group(proc)
+            finally:
+                # Even a cancelled shutdown must release pipes paused on a full buffer.
+                transport = getattr(proc, "_transport", None)
+                if transport is not None:
+                    with suppress(Exception):
+                        transport.close()
             logger.info(f"MCP server closed: {self.name}")
         if self._http is not None:
             http, self._http = self._http, None
@@ -2496,10 +2517,15 @@ class MCPManager:
         task, self._supervisor = self._supervisor, None
         if task is not None:
             task.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await task
-        for srv in self.servers.values():
-            await srv.close()
+        # The hub has one shutdown deadline for all peers. Start every close now.
+        servers = list(self.servers.values())
+        pending = [srv.close() for srv in servers]
+        if task is not None:
+            pending.append(task)
+        results = await asyncio.gather(*pending, return_exceptions=True)
+        for srv, result in zip(servers, results[:len(servers)], strict=True):
+            if isinstance(result, Exception):
+                logger.warning("MCP close failed (%s): %s", srv.name, type(result).__name__)
 
     def to_config(self) -> list[dict]:
         """Export the configured servers to config format for persistence. A server an
