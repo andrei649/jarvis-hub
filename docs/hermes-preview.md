@@ -79,6 +79,27 @@ After restarting, open **Sessions → Choose Workshop project**. Pick a board an
 
 In a disposable named profile, the built desktop generated the command for one 105-message chat. Running it twice returned the same two IDs. With 22 additional chats, two identically named boards held 24 sessions between them. The browser found the expected sessions across two pages, the archive and the other board. A second profile returned none for the first board. Undo removed an untouched part and refused the archived chat. The source database and board file hashes stayed unchanged.
 
+### Recover a missing Workshop project
+
+If a board disappears, its imported conversations stay in the profile. You can move one Hermes conversation, including its surviving parts and continuations, to an existing board or leave it outside projects. New continuations inherit the project. Recovery changes the project link and preserves the conversation IDs, history and origin. It cannot restore deleted boards or cards.
+
+Keep a backup. Select the destination profile as above. Use the **original Hermes ID** shown by receipts. No source copy is required for this repair.
+
+```text
+python -m agents.cli.nerva import transfer-hermes receipts --destination-root "NERVA_DATA" --with-projects
+python -m agents.cli.nerva import transfer-hermes repair-project --destination-root "NERVA_DATA" --session="HERMES_ID" --json
+```
+
+Open the private JSON in **Sessions → Move chats from Hermes**. Check every ID and choose a replacement or **Keep outside projects**. Copy the command, stop the destination hub and coordinator, and run it with the same profile. Keep the board store idle until it finishes. If the file exceeds the desktop limit, omit `--json` and use the choices printed by the CLI.
+
+For a replacement, append `--project="BOARD_ID" --confirm "PROJECT_HASH"` to the repair command. For no project, use `--detach --confirm "REVIEW_SHA256"`. The two choices have separate confirmations. Review again if the parts, placement or target identity change. Restoring the original board also invalidates repair. Conflicting placements require inspection. Session updates commit together. The board file is checked separately before commit, so avoid concurrent board edits.
+
+For an interrupted transfer, generate a fresh **import** review against the same Hermes copy and choose the repaired placement. Repeating the import keeps the IDs of surviving parts. Undo still refuses edited parts. There is no separate undo command for a placement change. Keep the backup if you may need the prior state.
+
+**Desktop recovery trial (H439, December 9).** A forced process exit left only the first 100 messages of a 105-message synthetic Hermes chat. We created a continuation, deleted the board and opened the private repair review in the built desktop. The command refused to write while the profile was running. Offline it moved the surviving part and continuation to a different board with the same title. A fresh import added the last five messages. Repeating it kept the same IDs.
+
+After restart, owner search and transcripts exposed the first, last and continuation markers. The project filter listed the continuation and the final part. A separate older chat from page two stayed outside projects and searchable. None appeared in the guest session list. The stored origins remained Hermes, including the derived continuation. The source copies and post-deletion board file kept their hashes. Regression tests also cover detach, stale choices, rollback on a failed child write and undo protection for earlier edits. This checks local text transfer. Other agents, complete export, deleted board contents and live migration need separate evidence.
+
 ### What stays behind
 
 The transfer brings only plain user and assistant text. Tool calls, tool results, system prompts, reasoning, structured or media content, model settings, credentials, approvals, skills, grants and jobs are not transferred. The importer requires the visibility fields present in Hermes v0.23.6. Hidden sessions stay out of listings and transfers. It skips marked display events, model-only rows, recognized summary carriers and malformed display metadata. Counts cover active rows only. Review each selected chat before relying on its history. Nerva marks imported turns as foreign history and keeps them inert. The built-in scanner redacts recognized credentials in text and titles. Arbitrary secrets written in ordinary prose may remain. Review the selected source conversations and restrict access to the destination profile.
