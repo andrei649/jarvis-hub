@@ -2398,6 +2398,68 @@ test('older job attempts stay reachable when another run arrives', async ({page}
   }
 });
 
+test('a lost incident acknowledgement leaves the real job paused until resume', async ({page}) => {
+  await page.context().route('**/*', route =>
+    new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
+  const name = 'Missing destination ' + randomUUID();
+  const created = await page.request.post('/api/jobs', {headers: adminHeaders, data: {
+    name, schedule_text: '0 12 1 1 *', first_run: false,
+    action: {type: 'remind', message: 'Synthetic incident trial', channel: 'unconfigured'},
+  }});
+  expect(created.status()).toBe(201);
+  const id = (await created.json()).job.id;
+  const path = '/api/jobs/' + id;
+  const read = async (url: string) => {
+    const response = await page.request.get(url, {headers: adminHeaders});
+    expect(response.ok()).toBeTruthy();
+    return response.json();
+  };
+  const incidents = async () => (await read('/api/jobs/incidents?job_id=' + id)).incidents;
+  try {
+    for (let n = 1; n <= 3; n++) {
+      expect((await page.request.post(path + '/run', {headers: adminHeaders})).ok()).toBeTruthy();
+      await expect.poll(incidents, {timeout: 30_000}).toMatchObject([{occurrences: n}]);
+    }
+    const [incident] = await incidents();
+    await page.goto('/v2/chat');
+    const open = async () => {
+      await page.getByRole('button', {name: 'Options', exact: true}).click();
+      await page.getByRole('button', {name: 'Scheduled jobs', exact: true}).click();
+      await page.getByRole('button', {name: 'incidents', exact: true}).click();
+    };
+    await open();
+    const job = page.getByRole('button', {name: 'Delete ' + name, exact: true}).locator('..');
+    await expect(job.getByTitle('resume')).toBeVisible();
+    const region = page.getByRole('region', {name: 'job incidents'});
+    await expect(region).toContainText(name);
+    await expect(region).toContainText(incident.safe_error);
+    await expect(region).toContainText('occurrences: 3');
+    const ack = region.getByRole('button', {name: 'ack incident #' + incident.id, exact: true});
+    let writes = 0;
+    await page.route('**/api/jobs/incidents/' + incident.id + '/ack', async route => {
+      writes++;
+      expect((await route.fetch()).ok()).toBeTruthy();
+      await route.abort('failed');
+    });
+    await ack.click();
+    await expect(region).toContainText('closed');
+    await expect(ack).toHaveCount(0);
+    expect(await incidents()).toMatchObject([{state: 'closed', occurrences: 3}]);
+    expect((await read('/api/jobs')).jobs).toContainEqual(expect.objectContaining({id, runnable: false}));
+    expect(writes).toBe(1);
+    await page.reload();
+    await open();
+    await expect(region).toContainText('closed');
+    await expect(ack).toHaveCount(0);
+    await job.getByTitle('resume').click();
+    await expect(ack).toBeVisible();
+    expect(await incidents()).toMatchObject([{state: 'detected', occurrences: 3}]);
+    expect((await read(path + '/runs')).runs).toHaveLength(3);
+  } finally {
+    expect((await page.request.delete(path, {headers: adminHeaders})).ok()).toBeTruthy();
+  }
+});
+
 test('scheduler diagnostics in Chat reflect actual callbacks and survive a reload', async ({page}) => {
   await page.context().route('**/*', route =>
     new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());

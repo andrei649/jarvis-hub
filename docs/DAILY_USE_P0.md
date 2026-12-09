@@ -10,6 +10,7 @@ The base version can stop a single text reply and [transfer selected short chats
 
 | Try | What to check |
 | --- | --- |
+| [Review repeated failures](automations-operations.md#acknowledge-a-scheduled-incident) | Match the incident to its job. Acknowledge it, check the saved state and leave the job paused until you fix the cause. |
 | [Find an older run](automations-operations.md#find-an-older-run) | Match a run number from recovery to its history. Page back while a new attempt arrives. Check retained records for a deleted job. |
 | [Check the scheduler and missed runs](automations-operations.md#check-the-scheduler-and-missed-runs) | Refresh after 15 seconds. Check the process, last callback, missed slot, request and run outcome before retrying. |
 | [Run one task in the background](automations-operations.md#run-one-task-in-the-background) | Switch chats, open the saved reply from the notice and keep your draft. Cancel a second task and inspect its history. |
@@ -28,6 +29,8 @@ The base version can stop a single text reply and [transfer selected short chats
 | [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
 
 ### Checks on the combined preview
+
+For H452, the [browser trial](../frontend/e2e/routing-consent.spec.ts) produced three failed deliveries to an unconfigured destination. The job paused with one incident. The browser discarded the acknowledgement reply after the server saved it. A fresh read confirmed closure. Only an explicit resume reopened the incident, with all three attempts still recorded and no extra attempt. [Lifecycle checks](../tests/test_h452_incident_lifecycle.py) cover duplicate acknowledgement and the next closure time. Checks for missing model and delivery configuration before execution remain open.
 
 For H451, the [history trial](../frontend/e2e/routing-consent.spec.ts) opened five attempts, added a seventh while browsing, found the remaining older record without duplication and refreshed to the newest. A separate disposable hub retained 135 attempts after deleting the job. The narrow browser and both CLI views each reached all 135 IDs in order, once per traversal. [API checks](../tests/test_h015_job_operations_api.py) cover owner access, identical timestamps and later inserts. Records outside retention remain unavailable.
 
@@ -262,21 +265,23 @@ The [December 8 review](research/2026-12-08-hermes-audit.md) found evidence for 
 | P1 | 178 | 4 | 182 |
 | P2 | 58 | 0 | 58 |
 
+Of the 646 requirements in scope, 186 had supporting evidence, 455 had a specific gap and five needed a decisive trial. The 220 daily priorities are part of those 460 open requirements. One requirement can cover multiple clients or recovery paths. Adding the later progress count to 186 would overstate coverage. [Newer Hermes changes](research/2026-12-09-hermes-olympus.md) are tracked separately so the original comparison stays reproducible.
+
 ### When to move each kind of work
 
-The 646 in-scope requirements include the 186 supported at review. Start with the workflows you use. Each P0 ID appears once in the five groups below. Counts describe the size of each group at review, regardless of later progress.
+The 646 in-scope requirements include the 186 supported at review. Start with the workflows you use. Each P0 ID appears once in the five groups below. The middle columns compare the original group size with the number of requirements that have new evidence in this preview. A trial may cover only one part of a requirement.
 
-| Steps | P0 requirements | What to establish before switching |
-| --- | ---: | --- |
-| [01–05](#try-a-local-conversation-and-recover-it) | 57 | Know which model receives a conversation and recover it after an interruption. |
-| [06–10](#bring-work-across-without-losing-originals) | 40 | Move selected work, check omissions and undo the move with originals intact. |
-| [11–15](#trust-one-skill-and-one-external-tool) | 42 | Run a trusted procedure and an external tool within the permissions you chose. |
-| [16–19](#run-a-recurring-task-without-duplicate-effects) | 27 | Recover a scheduled job and confirm delivery without repeating an action. |
-| [20–26](#extend-the-workflows-that-passed) | 54 | Extend proven workflows across more models, memory stores, skills and clients. |
+| Steps | P0 requirements | With new evidence | What to establish before switching |
+| --- | ---: | ---: | --- |
+| [01–05](#try-a-local-conversation-and-recover-it) | 57 | 19 | Know which model receives a conversation and recover it after an interruption. |
+| [06–10](#bring-work-across-without-losing-originals) | 40 | 16 | Move selected work, check omissions and undo the move with originals intact. |
+| [11–15](#trust-one-skill-and-one-external-tool) | 42 | 6 | Run a trusted procedure and an external tool within the permissions you chose. |
+| [16–19](#run-a-recurring-task-without-duplicate-effects) | 27 | 14 | Recover a scheduled job and confirm delivery without repeating an action. |
+| [20–26](#extend-the-workflows-that-passed) | 54 | 4 | Extend proven workflows across more models, memory stores, skills and clients. |
 
 ### Evidence after the review
 
-As of December 9 the preview has specific progress notes for **58 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
+As of December 9 the preview has specific progress notes for **59 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
 
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
@@ -285,13 +290,13 @@ The table groups each requirement by its original backlog family. A zero means t
 | HM-22 · Approvals and network access | 46 | 2 | [H488](memory-write-review.md), [H555](mcp-catalog-change.md) |
 | HM-07 · Model selection | 36 | 10 | [H370](#check-daily-cloud-spending), [H031, H261](#model-selection), [H381](prompt-attribution.md), [H369, H377, H634](#compare-installed-local-models), [H374, H606, H635](#try-another-model-on-the-same-local-server) |
 | HM-04 · Chat continuity | 30 | 13 | [H210](chat-reconnect.md#when-a-chat-save-cannot-be-confirmed), [H064](chat-reconnect.md#find-name-or-copy-a-conversation-from-chat), [H180](chat-reconnect.md#open-the-same-chat-in-another-window), [H140](chat-reconnect.md#resume-the-same-reply), [H195](hermes-preview.md#branch-a-chat-or-move-it-to-a-project), [H060, H395, H678, H697](chat-reconnect.md), [H141, H436, H437, H439](hermes-preview.md) |
-| HM-13 · Scheduled work | 23 | 13 | [H451](automations-operations.md#check-the-scheduler-and-missed-runs), [H072](automations-operations.md#run-one-task-in-the-background), [H460, H461, H577](automations-operations.md#repeat-an-instruction-in-the-same-conversation), [H319](automations-operations.md#review-a-suggestion-from-chat), [H074, H458](automations-operations.md#manage-a-reminder-from-chat), [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
+| HM-13 · Scheduled work | 23 | 14 | [H452](automations-operations.md#acknowledge-a-scheduled-incident), [H451](automations-operations.md#check-the-scheduler-and-missed-runs), [H072](automations-operations.md#run-one-task-in-the-background), [H460, H461, H577](automations-operations.md#repeat-an-instruction-in-the-same-conversation), [H319](automations-operations.md#review-a-suggestion-from-chat), [H074, H458](automations-operations.md#manage-a-reminder-from-chat), [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
 | HM-10 · Skills | 22 | 6 | [H024, H147, H346, H352, H647](skill-versions.md), [H338](chat-skills.md) |
 | HM-16 · External tools | 21 | 2 | [H300](chat-reconnect.md#check-what-an-interrupted-tool-did), [H554](mcp-independent-consent.md) |
 | HM-06 · Profiles | 16 | 4 | [H036, H250](profile-lifecycle.md), [H155](profile-lifecycle.md#open-another-profile-from-the-desktop), [H269](credential-readiness.md) |
 | HM-09 · Memory | 15 | 4 | [H045](memory-write-review.md#local-search-after-restart), [H424, H605](memory-write-review.md), [H425](memory-removal.md) |
 | HM-25 · Migration and recovery | 11 | 4 | [H005](hermes-preview.md#browse-by-source-and-recorded-calls), [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
-| **Total** | **220** | **58** | |
+| **Total** | **220** | **59** | |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 
@@ -512,7 +517,7 @@ The desktop [Chat reminder trial](automations-operations.md#manage-a-reminder-fr
 
 | Order | Work | First proof | Audit IDs |
 | --- | --- | --- | --- |
-| 16 | [Recover delivery per destination](automations-operations.md#recover-one-text-delivery) | Check the [scheduler and missed runs](automations-operations.md#check-the-scheduler-and-missed-runs). Run one synthetic job, interrupt delivery to one destination, restart and inspect both outcomes. Retry the failed delivery only. Keep an ambiguous delivery open and a paused job paused. | H062, H081, H146, H199, H449, H451, H452, H455, H457, H620, H648 |
+| 16 | [Recover delivery per destination](automations-operations.md#recover-one-text-delivery) | Check the [scheduler and missed runs](automations-operations.md#check-the-scheduler-and-missed-runs). Run one synthetic job, interrupt delivery to one destination, restart and inspect both outcomes. Retry the failed delivery only. Keep an ambiguous delivery open. [Acknowledge the incident](automations-operations.md#acknowledge-a-scheduled-incident) and verify that the job stays paused. | H062, H081, H146, H199, H449, H451, H452, H455, H457, H620, H648 |
 | 17 | Control jobs from the conversation | Create, review, pause, edit and cancel from chat. Review a proposed edit and pause. Check retries across tabs, missed runs and Romanian dates when clocks change. Run [one background task](automations-operations.md#run-one-task-in-the-background), open its result from another chat and cancel a second run. Try one [recurring instruction](automations-operations.md#repeat-an-instruction-in-the-same-conversation) and check the same conversation after restart. | H072, H073, H074, H284, H319, H458, H460, H461, H577 |
 | 18 | Preserve the agreed goal and its evidence | Freeze acceptance inputs before execution. Change a check mid-run and require review. Park on external work, resume once and distinguish failed evidence from completion. | H462, H463, H464, H593 |
 | 19 | Constrain unattended hooks and external triggers | Prove denial without an operator, reject unauthorized hooks even with optional features off and demonstrate off-process firing using a disposable target. | H021, H459, H514 |

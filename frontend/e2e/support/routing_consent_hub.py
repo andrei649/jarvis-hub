@@ -454,10 +454,13 @@ def main() -> None:
         cloud.start()
         try:
             from agents import web
+            from agents.core.autonomy import jobs
             from agents.core.llm import gemini as gemini_module
             from agents.core.llm.egress import llm_async_client as real_client
             from agents.core.memory import persistence as memory_persistence
 
+            # The missing-destination trial must attempt delivery even on overnight CI runs.
+            jobs.DEFAULT_QUIET_END = jobs.DEFAULT_QUIET_START
             disk_trial = {"session_id": None, "prompt": None, "armed": False, "failures": 0, "stream_start": 0}
             disk_trial_lock = threading.Lock()
             real_snapshot_write = memory_persistence.atomic_write_json

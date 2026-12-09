@@ -49,7 +49,7 @@ function mockFetch(routes) {
       const [m, p] = k.split(' ');
       return m === method && String(url).includes(p);
     });
-    const val = hit ? hit[1] : {};
+    const val = hit ? (typeof hit[1] === 'function' ? hit[1]() : hit[1]) : {};
     if (val && typeof val === 'object' && '__status' in val) {
       return Promise.resolve({ ok: false, status: val.__status, json: async () => val.body });
     }
@@ -1058,10 +1058,11 @@ it('loads and clears a saved reasoning pin when editing without dropping other o
 });
 
 it('acknowledges job incidents, reads cross-job recent runs, and edits structured notepad keys (H015)', async () => {
+  let incidentState = 'detected';
   const calls = mockFetch({
     'GET /api/jobs/doctor': { toolsets: [] },
-    'GET /api/jobs/incidents': { incidents: [{ id: 9, job_id: JOB.id, state: 'detected', summary: '3 failures' }] },
-    'POST /api/jobs/incidents/9/ack': { ok: true, incident: { id: 9, job_id: JOB.id, state: 'closed', summary: '3 failures' } },
+    'GET /api/jobs/incidents': () => ({ incidents: [{ id: 9, job_id: JOB.id, state: incidentState, summary: '3 failures' }] }),
+    'POST /api/jobs/incidents/9/ack': () => { incidentState = 'closed'; return { ok: true, incident: { id: 9, job_id: JOB.id, state: 'closed', summary: '3 failures' } }; },
     'GET /api/jobs/runs': { runs: [{ job_id: 'deleted-job-1', status: 'ok', started_at: '2026-11-14T08:00:00Z', summary: 'archived run' }] },
     'GET /api/jobs/abc123abc123/notepad/keys': { entries: [{ key: 'cursor', value: '41' }] },
     'PUT /api/jobs/abc123abc123/notepad/keys': { ok: true, entry: { key: 'cursor', value: '42' } },
@@ -1094,4 +1095,143 @@ it('acknowledges job incidents, reads cross-job recent runs, and edits structure
   fireEvent.click(screen.getByText('delete key cursor'));
   await screen.findByText(/deleted key cursor/);
   expect(calls.some((c) => c.method === 'DELETE' && c.url.includes('/notepad/keys?key=cursor'))).toBe(true);
+});
+
+it('names the affected job and confirms incident closure from a fresh read, not the ack reply', async () => {
+  let state = 'detected';
+  let ackReply: any = {ok: true};
+  const calls = mockFetch({
+    'GET /api/jobs/incidents': () => ({incidents: [{id: 9, job_id: JOB.id, state, failure_type: 'timeout', occurrences: 3, safe_error: 'request timed out'}]}),
+    'POST /api/jobs/incidents/9/ack': () => ackReply,
+    'GET /api/jobs/blueprints': BLUEPRINTS,
+    'GET /api/jobs': {jobs: [JOB], scheduler: {alive: true}},
+  });
+  render(<JobsPanel />);
+  fireEvent.click(screen.getByRole('button', {name: 'incidents'}));
+  const region = await screen.findByRole('region', {name: 'job incidents'});
+  expect(region.textContent).toContain(`stand-up (${JOB.id})`);
+  expect(region.textContent).toMatch(/acknowledg.*does not.*(fix|resume)/i);
+  expect(region.textContent).toContain('timeout · occurrences: 3 · request timed out');
+  expect(region.textContent).toContain('newest 100');
+  fireEvent.click(screen.getByRole('button', {name: 'ack incident #9'}));
+  await waitFor(() => expect(calls.filter(c => c.method === 'GET' && c.url.includes('/api/jobs/incidents')).length).toBe(2));
+  expect(region.textContent).toContain('detected');
+  expect(screen.queryByText(/acknowledged incident #9/)).toBeNull();
+  expect(screen.getByRole('button', {name: 'ack incident #9'})).toBeTruthy();
+  state = 'closed';
+  ackReply = {ok: true, incident: {id: 999, state: 'closed'}};
+  fireEvent.click(screen.getByRole('button', {name: 'ack incident #9'}));
+  await screen.findByText(/acknowledged incident #9/);
+  expect(region.textContent).toContain('closed');
+  expect(screen.queryByRole('button', {name: 'ack incident #9'})).toBeNull();
+});
+
+it('blocks duplicate acknowledgments and gives a refresh action when confirmation is unavailable', async () => {
+  let resolveAck: (value: any) => void = () => {};
+  let reads = 0;
+  const calls = mockFetch({
+    'GET /api/jobs/incidents': () => ++reads === 1
+      ? {incidents: [{id: 9, job_id: JOB.id, state: 'detected'}]}
+      : {__status: 503, body: {error: 'unavailable'}},
+    'GET /api/jobs/blueprints': BLUEPRINTS,
+    'GET /api/jobs': {jobs: [JOB], scheduler: {alive: true}},
+  });
+  const fetchOther = global.fetch;
+  global.fetch = vi.fn((url, init) => String(url).includes('/incidents/9/ack')
+    ? new Promise(resolve => { resolveAck = resolve; }) : fetchOther(url, init));
+  render(<JobsPanel />);
+  fireEvent.click(screen.getByRole('button', {name: 'incidents'}));
+  const ack = await screen.findByRole('button', {name: 'ack incident #9'});
+  fireEvent.click(ack);
+  fireEvent.click(ack);
+  expect(ack).toHaveProperty('disabled', true);
+  expect((global.fetch as any).mock.calls.filter(([url, init]) => String(url).includes('/incidents/9/ack') && init?.method === 'POST')).toHaveLength(1);
+  resolveAck({ok: true, status: 200, json: async () => ({ok: true})});
+  await screen.findByText(/refresh incidents/i);
+  expect(screen.queryByText(/acknowledged incident #9/)).toBeNull();
+  expect(calls.filter(c => c.method === 'GET' && c.url.includes('/api/jobs/incidents'))).toHaveLength(2);
+});
+
+it('refreshes visible incidents after a job is resumed', async () => {
+  let incidentState = 'closed';
+  mockFetch({
+    'GET /api/jobs/incidents': () => ({incidents: [{id: 9, job_id: PAUSED.id, state: incidentState}]}),
+    [`POST /api/jobs/${PAUSED.id}/resume`]: () => { incidentState = 'detected'; return {ok: true}; },
+    'GET /api/jobs/blueprints': BLUEPRINTS,
+    'GET /api/jobs': {jobs: [PAUSED], scheduler: {alive: true}},
+  });
+  render(<JobsPanel />);
+  fireEvent.click(screen.getByRole('button', {name: 'incidents'}));
+  const region = await screen.findByRole('region', {name: 'job incidents'});
+  expect(region.textContent).toContain('closed');
+  fireEvent.click(screen.getByTitle('resume'));
+  await waitFor(() => expect(region.textContent).toContain('detected'));
+  expect(screen.getByRole('button', {name: 'ack incident #9'})).toBeTruthy();
+});
+
+it('uses current state instead of historical acknowledgment in Romanian', async () => {
+  const previousLang = document.documentElement.lang;
+  document.documentElement.lang = 'ro';
+  try {
+    mockFetch({
+      'GET /api/jobs/incidents': {incidents: [{id: 9, job_id: PAUSED.id, state: 'detected', acknowledged_at: '2026-12-01T10:00:00Z', failure_type: 'delivery', occurrences: 2, safe_error: 'livrare eșuată'}]},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [PAUSED], scheduler: {alive: true}},
+    });
+    render(<JobsPanel />);
+    fireEvent.click(screen.getByRole('button', {name: 'incidente'}));
+    const region = await screen.findByRole('region', {name: 'incidentele sarcinilor'});
+    expect(region.textContent).toContain(`inbox (${PAUSED.id}) · detectat · neconfirmat`);
+    expect(region.textContent).toContain('apariții: 2 · livrare eșuată');
+    expect(region.textContent).toMatch(/nu repară.*nu reia sarcina/i);
+    expect(screen.getByRole('button', {name: 'confirmă incidentul #9'})).toBeTruthy();
+  } finally { document.documentElement.lang = previousLang; }
+});
+
+it('does not report stale acknowledgment success when resume reopens an incident', async () => {
+  let state = 'detected';
+  let reads = 0;
+  let resolveStale: (value: any) => void = () => {};
+  mockFetch({
+    'GET /api/jobs/incidents': () => ({incidents: [{id: 9, job_id: PAUSED.id, state}]}),
+    'POST /api/jobs/incidents/9/ack': () => { state = 'closed'; return {ok: true}; },
+    [`POST /api/jobs/${PAUSED.id}/resume`]: () => { state = 'detected'; return {ok: true}; },
+    'GET /api/jobs/blueprints': BLUEPRINTS,
+    'GET /api/jobs': {jobs: [PAUSED], scheduler: {alive: true}},
+  });
+  const fetchOther = global.fetch;
+  global.fetch = vi.fn((url, init) => {
+    if (String(url).includes('/api/jobs/incidents') && (!init?.method || init.method === 'GET') && ++reads === 2)
+      return new Promise(resolve => { resolveStale = resolve; });
+    return fetchOther(url, init);
+  });
+  render(<JobsPanel />);
+  fireEvent.click(screen.getByRole('button', {name: 'incidents'}));
+  fireEvent.click(await screen.findByRole('button', {name: 'ack incident #9'}));
+  await waitFor(() => expect(reads).toBe(2));
+  fireEvent.click(screen.getByTitle('resume'));
+  const region = await screen.findByRole('region', {name: 'job incidents'});
+  await waitFor(() => expect(region.textContent).toContain('detected'));
+  resolveStale({ok: true, status: 200, json: async () => ({incidents: [{id: 9, job_id: PAUSED.id, state: 'closed'}]})});
+  await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/refresh incidents/i));
+  expect(region.textContent).toContain('detected');
+  expect(screen.queryByText(/acknowledged incident #9/)).toBeNull();
+});
+
+it('does not retain a closed incident view when the post-resume read fails', async () => {
+  let reads = 0;
+  mockFetch({
+    'GET /api/jobs/incidents': () => ++reads === 1
+      ? {incidents: [{id: 9, job_id: PAUSED.id, state: 'closed'}]}
+      : {__status: 503, body: {error: 'unavailable'}},
+    [`POST /api/jobs/${PAUSED.id}/resume`]: {ok: true},
+    'GET /api/jobs/blueprints': BLUEPRINTS,
+    'GET /api/jobs': {jobs: [PAUSED], scheduler: {alive: true}},
+  });
+  render(<JobsPanel />);
+  fireEvent.click(screen.getByRole('button', {name: 'incidents'}));
+  await screen.findByRole('region', {name: 'job incidents'});
+  fireEvent.click(screen.getByTitle('resume'));
+  await screen.findByText(/incident status after resume is unavailable.*refresh incidents/i);
+  expect(screen.queryByRole('region', {name: 'job incidents'})).toBeNull();
 });

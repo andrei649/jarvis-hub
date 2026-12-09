@@ -231,6 +231,15 @@ Resolve pending deliveries before downgrading. Older versions do not understand
 these decisions. A restored backup also reflects the delivery state at backup time,
 so check the destination before allowing restored work to send.
 
+## Acknowledge a scheduled incident
+
+1. Open **Chat → Options → Scheduled jobs → incidents**. Match the job name and ID. Repeated matching failures share one incident. The list shows up to 100 records by newest ID. An older incident may be absent even if it recurred recently.
+2. Check attempts and deliveries before acting. Acknowledge the incident once. If the reply is lost, check the saved state again. A missing record cannot confirm closure.
+3. Leave the job paused until you repair the cause. Closing the incident sends nothing, approves nothing and leaves the schedule unchanged. Coordinate with anyone else managing the same job. Acknowledgement addresses an incident ID that can be reused after resume.
+4. Resume deliberately. Previously alerted or closed signatures return to `detected`. Use the state to check whether an incident is closed. The timestamp records its most recent acknowledgement, including one from a prior episode. Repeating acknowledgement while closed preserves that time.
+
+A model or destination can still fail during execution. Check configuration and try a disposable job before relying on unattended work.
+
 ## Runs and incidents
 
 ```bash

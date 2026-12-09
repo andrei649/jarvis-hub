@@ -506,6 +506,43 @@ export function JobsPanel() {
   const [diagnosticJson,setDiagnosticJson] = useState(false);
   const setDiagnostic = (text: string, json = false) => { setDiagnosticText(text); setDiagnosticJson(json); };
   const [incidentRows, setIncidentRows] = useState<any[] | null>(null);
+  const [incidentBusy, setIncidentBusy] = useState(false);
+  const incidentBusyRef = useRef(false);
+  const incidentReadRef = useRef(0);
+  const refreshIncidents = async () => {
+    const read = ++incidentReadRef.current;
+    const reply = await apiGet('/api/jobs/incidents', {admin:true}) as {incidents?: unknown};
+    if (!Array.isArray(reply?.incidents)) throw new Error('Incident list unavailable');
+    if (read !== incidentReadRef.current) return null;
+    setIncidentRows(reply.incidents);
+    return reply.incidents as any[];
+  };
+  const acknowledgeIncident = async (inc: any) => {
+    if (incidentBusyRef.current) return;
+    incidentBusyRef.current = true;
+    setIncidentBusy(true);
+    let refusal = '';
+    try {
+      try {
+        await apiPost(`/api/jobs/incidents/${encodeURIComponent(String(inc.id))}/ack`, {}, {admin:true});
+      } catch (error) {
+        refusal = refusalReason(error);
+      }
+      const rows = await refreshIncidents();
+      const current = rows?.find(row => String(row?.id) === String(inc.id) && String(row?.job_id) === String(inc.job_id));
+      setDiagnostic(current?.state === 'closed'
+        ? (ro ? `Incidentul #${inc.id} a fost confirmat ca închis. Confirmarea nu repară și nu reia sarcina.`
+          : `acknowledged incident #${inc.id}. Acknowledgment does not fix or resume the job.`)
+        : (ro ? `Incidentul #${inc.id} ${current ? 'este încă deschis' : 'nu a putut fi confirmat în lista curentă'}. ${refusal ? `Refuz: ${refusal}. ` : ''}Actualizează incidentele pentru a verifica starea.`
+          : `Incident #${inc.id} ${current ? 'is still open' : 'could not be confirmed in the current list'}. ${refusal ? `Refused: ${refusal}. ` : ''}Refresh incidents to check its state.`));
+    } catch (error) {
+      setDiagnostic(ro ? `Starea incidentului #${inc.id} nu a putut fi confirmată (${refusal || refusalReason(error)}). Actualizează incidentele pentru a verifica starea.`
+        : `Incident #${inc.id} outcome could not be confirmed (${refusal || refusalReason(error)}). Refresh incidents to check its state.`);
+    } finally {
+      incidentBusyRef.current = false;
+      setIncidentBusy(false);
+    }
+  };
   const [recentRuns, setRecentRuns] = useState(false);
   const [showDeliveries, setShowDeliveries] = useState(false);
   const [inboxRows, setInboxRows] = useState<any[] | null>(null);
@@ -660,6 +697,14 @@ export function JobsPanel() {
           const run = r?.run || {};
           if (!r?.request) setRunNote((m) => ({ ...m, [id]: `${run.status || '?'} · ${run.summary || ''}` }));
         }
+        if (op === 'resume' && incidentReadRef.current > 0) {
+          setIncidentRows(null);
+          setDiagnostic(ro ? 'Se actualizează incidentele după reluare…' : 'Refreshing incidents after resume…');
+          void refreshIncidents().then(rows => { if (rows) setDiagnostic(ro ? 'Incidentele au fost actualizate după reluare.' : 'Incidents refreshed after resume.'); })
+            .catch(error => setDiagnostic(ro
+              ? `Starea incidentelor după reluare nu este disponibilă (${refusalReason(error)}). Actualizează incidentele.`
+              : `Incident status after resume is unavailable (${refusalReason(error)}). Refresh incidents.`));
+        }
         reload();
       },
       (err: any) => setRunNote((m) => ({ ...m, [id]: `refused · ${refusalReason(err)}` })));
@@ -719,8 +764,8 @@ export function JobsPanel() {
       <SchedulerDiagnostics scheduler={scheduler} jobs={jobs} ro={ro} error={e} loading={loading} reload={reload} />
       {(d || loading) && <ProposalReview ro={ro} proposals={proposals} loading={loading} unavailable={!!e} reload={reload} />}
       <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
-        <button className="tool-btn" onClick={()=>apiGet('/api/jobs/doctor',{admin:true}).then(r=>{setIncidentRows(null);setDiagnostic(JSON.stringify(r,null,2),true);}).catch(e=>setDiagnostic(refusalReason(e)))}>doctor</button>
-        <button className="tool-btn" onClick={()=>apiGet('/api/jobs/incidents',{admin:true}).then((r:any)=>{const rows=arr(r,'incidents');setIncidentRows(rows);setDiagnostic(rows.length?'':'no open or recorded incidents');}).catch(e=>setDiagnostic(refusalReason(e)))}>incidents</button>
+        <button className="tool-btn" onClick={()=>apiGet('/api/jobs/doctor',{admin:true}).then(r=>{incidentReadRef.current++;setIncidentRows(null);setDiagnostic(JSON.stringify(r,null,2),true);}).catch(e=>setDiagnostic(refusalReason(e)))}>doctor</button>
+        <button type="button" className="tool-btn" aria-busy={incidentBusy} disabled={incidentBusy} onClick={()=>void refreshIncidents().then(rows=>{if (rows) setDiagnostic(rows.length?'':(ro?'niciun incident înregistrat':'no recorded incidents'));}).catch(error=>setDiagnostic(ro?`Nu s-au putut actualiza incidentele: ${refusalReason(error)}`:`Could not refresh incidents: ${refusalReason(error)}`))}>{ro?'incidente':'incidents'}</button>
         <button className="tool-btn" aria-expanded={recentRuns} onClick={() => setRecentRuns(value => !value)}>recent runs</button>
         <button type="button" className="tool-btn" aria-expanded={showDeliveries} onClick={() => setShowDeliveries(value => !value)}>{ro ? 'livrări' : 'deliveries'}</button>
         <button type="button" className="tool-btn" onClick={()=>inboxRows?setInboxRows(null):apiGet('/api/jobs/inbox?limit=50',{admin:true}).then((r:any)=>{const rows=arr(r,'items');setInboxRows(rows);if(typeof r?.unread_count==='number')setInboxUnreadCount(r.unread_count);setDiagnostic(rows.length?'':(ro?'niciun rezultat programat înregistrat':'no scheduled results recorded yet'));}).catch(err=>setDiagnostic(refusalReason(err)))}>
@@ -730,7 +775,7 @@ export function JobsPanel() {
           <button className="tool-btn" onClick={()=>actA('/api/jobs/tick',{},r=>{setDiagnostic(JSON.stringify(r,null,2),true);reload();},e=>setDiagnostic(refusalReason(e)))}>tick due jobs ({scheduler?.timezone || 'hub time'})</button>}
       </div>
       {/* A <pre> defaults to the browser's monospace: JSON takes the theme's mono, a sentence inherits the interface face. */}
-      {diagnostic && <pre style={{...(diagnosticJson ? mono : { ...noteS, fontFamily: 'inherit' }),fontSize:'var(--n-fs-meta)',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{diagnostic}</pre>}
+      {diagnostic && <pre role={diagnosticJson ? undefined : 'status'} style={{...(diagnosticJson ? mono : { ...noteS, fontFamily: 'inherit' }),fontSize:'var(--n-fs-meta)',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{diagnostic}</pre>}
       {showDeliveries && <DeliveryReview ro={ro} jobs={jobs} />}
       {inboxRows && inboxRows.length > 0 && (
         <div role="region" aria-label={ro ? 'Rezultate programate necitite' : 'Unread scheduled results'} style={{ padding: '4px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -800,13 +845,23 @@ export function JobsPanel() {
         </div>
       )}
       {incidentRows && incidentRows.length > 0 && (
-        <div role="region" aria-label="job incidents" style={{ padding: '4px 0' }}>
+        <div role="region" aria-label={ro ? 'incidentele sarcinilor' : 'job incidents'} style={{ padding: '4px 0' }}>
+          <Note>{ro ? 'Confirmarea închide doar incidentul. Nu repară cauza și nu reia sarcina. Verifică eroarea și starea sarcinii înainte de reluare.'
+            : 'Acknowledgment closes only the incident. It does not fix the cause or resume the job. Check the error and job state before resuming.'}</Note>
+          <Note>{ro ? 'Lista cuprinde până la 100 de incidente, în ordinea înregistrării, de la cel mai nou.' : 'Showing at most the newest 100 incidents.'}</Note>
           {incidentRows.map((inc: any) => (
             <Row key={String(inc.id)}>
               <span style={mono}>#{inc.id}</span>
-              <span style={{ fontSize: 'var(--n-fs-meta)' }}>{inc.job_id} · {inc.state || 'detected'} · {String(inc.summary || inc.reason || inc.kind || '').slice(0, 120)}</span>
-              {inc.state !== 'closed' && (
-                <button className="tool-btn" style={{ marginLeft: 'auto' }} onClick={() => actA(`/api/jobs/incidents/${encodeURIComponent(String(inc.id))}/ack`, {}, (r: any) => { setIncidentRows((prev) => (prev || []).map((x) => (x.id === inc.id ? (r?.incident || { ...x, state: 'closed' }) : x))); setDiagnostic(`acknowledged incident #${inc.id}`); }, (err: any) => setDiagnostic(`refused · ${refusalReason(err)}`))}>ack incident #{inc.id}</button>
+              <span style={{ fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere', minWidth: 0 }}>
+                {jobs.find(job => String(job.id) === String(inc.job_id))?.name || (ro ? 'Sarcină absentă din lista curentă' : 'Job not in current list')} ({inc.job_id}){' · '}
+                {ro ? ({detected:'detectat', alerted:'notificat', closed:'închis'} as Record<string,string>)[inc.state] || 'stare indisponibilă' : inc.state || 'state unavailable'}{' · '}
+                {inc.state === 'closed' ? (ro ? 'confirmat' : 'acknowledged') : (ro ? 'neconfirmat' : 'not acknowledged')}{' · '}
+                {inc.failure_type || (ro ? 'tip necunoscut' : 'unknown type')}{' · '}
+                {ro ? 'apariții' : 'occurrences'}: {inc.occurrences ?? '?'}{' · '}
+                {String(inc.safe_error || (ro ? 'diagnostic indisponibil' : 'diagnostic unavailable')).slice(0, 512)}
+              </span>
+              {['detected','alerted'].includes(inc.state) && (
+                <button type="button" className="tool-btn" disabled={incidentBusy} style={{ marginLeft: 'auto' }} onClick={() => void acknowledgeIncident(inc)}>{ro ? `confirmă incidentul #${inc.id}` : `ack incident #${inc.id}`}</button>
               )}
             </Row>
           ))}
