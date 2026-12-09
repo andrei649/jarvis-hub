@@ -280,7 +280,10 @@ async def test_http_404_drops_session_and_reports_failure(monkeypatch):
     assert await srv.connect() is True
     assert srv._http.session_id == "sess-1"
     resp = await srv.call_tool("echo", {"text": "gone"})
-    assert resp == {}
+    # The peer did not declare this tool read-only. Never suggest replaying it.
+    assert resp["error"] == "mcp_write_outcome_unknown"
+    assert resp["retry"] is False
+    assert resp["server"] == "forgetful" and resp["tool"] == "echo"
     assert srv._http.session_id is None
     assert srv.is_connected() is False
 
