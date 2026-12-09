@@ -1169,7 +1169,7 @@ class AgentToolRuntime:
                                         metadata=metadata, backend=backend), messages)
                 messages[0] = {**messages[0], "content": rebuilt}
                 trajectory.note_system(rebuilt)
-            if local_order is None:
+            if local_order is None and model_succeeded:
                 steering.acknowledge()
             self._report_usage(usage_sink, turn, observe_context=not switched)
             if not turn.tool_calls:
@@ -1187,18 +1187,6 @@ class AgentToolRuntime:
                             assistant_draft = {"role": "assistant", "content": turn.content}
                             messages.append(assistant_draft)
                             trajectory.note_message(assistant_draft)
-                            messages.extend(late_steer.rows)
-                            for row in late_steer.rows:
-                                trajectory.note_message(row)
-                            late_steer.acknowledge()
-                            await self._emit(
-                                event_sink,
-                                {
-                                    "event": "tool_loop_steered",
-                                    "agent_id": _bounded_identity(agent_id),
-                                    "count": len(late_steer.rows),
-                                },
-                            )
                             continue
                     # G5 verify-on-stop (H405): edited code with no fresh passing check
                     # gets one nudge and one more round; the answer is held as fallback.

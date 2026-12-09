@@ -20,11 +20,12 @@ runtime-owned steering inbox to live interactive conversation turns (``POST /cha
 from __future__ import annotations
 
 import itertools
+import secrets
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .steering import steering_available, steering_scope
 from .subagents import SteerChannel, SteerMessage
@@ -44,6 +45,13 @@ class LiveSteerTurn:
     owner: bool
     channel: SteerChannel
     active: bool = True
+    queue: str = field(default_factory=lambda: secrets.token_urlsafe(18))
+    issued: int = 0
+
+    def receipt(self) -> dict[str, str | int] | None:
+        if not self.issued:
+            return None
+        return {"queue": self.queue, "consumed": len(self.channel.delivered)}
 
 
 _live: set[LiveSteerTurn] = set()
@@ -101,9 +109,9 @@ def track_turn_steer(
         with steering_scope(chan):
             yield entry
     finally:
-        entry.active = False
         _current.reset(token)
         with _lock:
+            entry.active = False
             _live.discard(entry)
 
 
@@ -115,12 +123,13 @@ def update_session_id(session_id: str | None) -> None:
             entry.session_id = str(session_id)
 
 
-def _deliver(entry: LiveSteerTurn, message: str) -> tuple[str, int]:
+def _deliver(entry: LiveSteerTurn, message: str) -> tuple[str, int, dict[str, str | int] | None]:
     pending_now = len(entry.channel._pending)
     if pending_now >= MAX_STEER_PENDING:
-        return "queue_full", pending_now
+        return "queue_full", pending_now, None
     entry.channel.push(SteerMessage(entry.channel.spawn_id, message, origin="user"))
-    return "queued", len(entry.channel._pending)
+    entry.issued += 1
+    return "queued", len(entry.channel._pending), {"queue": entry.queue, "position": entry.issued}
 
 
 def steer_http(
@@ -131,14 +140,27 @@ def steer_http(
     turn_id: str | None = None,
 ) -> tuple[str, int]:
     """Deliver mid-turn user guidance to *actor*'s own matching HTTP turn."""
+    status, pending, _ = steer_http_receipt(
+        actor, message, session_id=session_id, turn_id=turn_id)
+    return status, pending
+
+
+def steer_http_receipt(
+    actor: str | None,
+    message: str,
+    *,
+    session_id: str | None = None,
+    turn_id: str | None = None,
+) -> tuple[str, int, dict[str, str | int] | None]:
+    """Atomically deliver guidance and return its anonymous FIFO position."""
     cleaned = _clean_message(message)
     if cleaned is None:
-        return "invalid", 0
+        return "invalid", 0, None
     valid_turn = turn_id_from(turn_id) if turn_id is not None else None
     if turn_id is not None and valid_turn is None:
-        return "invalid", 0
+        return "invalid", 0, None
     if not actor or (session_id is None and valid_turn is None):
-        return "no_active_turn", 0
+        return "no_active_turn", 0, None
     with _lock:
         candidates = [
             entry for entry in _live
@@ -147,9 +169,9 @@ def steer_http(
             and (session_id is None or entry.session_id == session_id)
             and (valid_turn is None or entry.turn_id == valid_turn)
         ]
-    if not candidates:
-        return "no_active_turn", 0
-    return _deliver(candidates[-1], cleaned)
+        if len(candidates) != 1:
+            return "no_active_turn", 0, None
+        return _deliver(candidates[0], cleaned)
 
 
 def steer_owner_session(session_id: str | None, message: str) -> tuple[str, int]:
@@ -165,9 +187,10 @@ def steer_owner_session(session_id: str | None, message: str) -> tuple[str, int]
             entry for entry in _live
             if entry.active and entry.owner and entry.session_id == sid
         ]
-    if not candidates:
-        return "no_active_turn", 0
-    return _deliver(candidates[-1], cleaned)
+        if len(candidates) != 1:
+            return "no_active_turn", 0
+        status, pending, _ = _deliver(candidates[0], cleaned)
+        return status, pending
 
 
 def active_steer_turns() -> int:

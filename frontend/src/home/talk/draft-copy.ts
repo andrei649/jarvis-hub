@@ -2,7 +2,7 @@ export type DraftCopy = {
   draft: string;
   agent: string;
   session: string;
-  held: { text: string; agent: string; session: string | null }[];
+  held: { text: string; agent: string; session: string | null; correction?: true }[];
 };
 
 const MAX_BYTES = 1_000_000;
@@ -22,10 +22,12 @@ function validCopy(value: unknown): DraftCopy {
   if (typeof value.draft !== 'string' || typeof value.agent !== 'string' || typeof value.session !== 'string'
     || !Array.isArray(value.held) || value.held.length > 1000) return invalidCopy();
   const held = value.held.map((item: unknown) => {
-    if (!object(item, ['text', 'agent', 'session'])) return invalidCopy();
+    const correction = object(item, ['text', 'agent', 'session', 'correction']) && item.correction === true;
+    if (!object(item, ['text', 'agent', 'session']) && !correction) return invalidCopy();
     if (typeof item.text !== 'string' || typeof item.agent !== 'string'
       || (item.session !== null && typeof item.session !== 'string')) return invalidCopy();
-    return { text: item.text, agent: item.agent, session: item.session as string | null };
+    return { text: item.text, agent: item.agent, session: item.session as string | null,
+      ...(correction ? { correction: true as const } : {}) };
   });
   return { draft: value.draft, agent: value.agent, session: value.session, held };
 }

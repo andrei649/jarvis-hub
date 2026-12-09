@@ -26,6 +26,16 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); localStorage.clear(); Reflect.deleteProperty(navigator, 'locks'); vi.restoreAllMocks(); });
 
+it('saves an unconfirmed correction only by choice and omits the live receipt', async () => {
+  const held = [{text:'revise dates', agent:'local', session:'one', guidance:{queue:'private', position:1}}];
+  render(<UnsentCopies {...props} draft="" held={held}/>);
+  expect(localStorage.length).toBe(0);
+  start();
+  await screen.findByText('Unsent text saved');
+  const copy = JSON.parse(localStorage.getItem(localStorage.key(0)!)!);
+  expect(copy.held).toEqual([{text:'revise dates', agent:'local', session:'one', correction:true}]);
+});
+
 it('writes only after opt-in and drops cleared text without keeping a sent history', async () => {
   const view = render(<UnsentCopies {...props} draft="draft" />);
   expect(localStorage.length).toBe(0);

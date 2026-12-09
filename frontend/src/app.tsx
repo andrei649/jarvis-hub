@@ -162,6 +162,18 @@ export function visibleTurns(turns: any[]): any[] {
   });
 }
 
+type GuidanceTurn = {
+  id: number; agent: string; session: string | null; instance: string | null; samePrincipal: () => boolean;
+  end?: { queue?: string; consumed?: number };
+};
+
+function consumedGuidance(turn: GuidanceTurn, item: HeldFollowup) {
+  const { queue, position = 0 } = item.guidance || {};
+  const consumed = turn.end?.consumed ?? 0;
+  return item.originTurn === turn.id && typeof queue === 'string' && !!queue && turn.end?.queue === queue &&
+    Number.isSafeInteger(position) && Number.isSafeInteger(consumed) && position > 0 && position <= consumed;
+}
+
 function App({ floating = false }: {
   /** The 420 × 620 desktop window (main.tsx, `?desktop=floating` with the native bridge). */
   floating?: boolean;
@@ -667,7 +679,7 @@ function App({ floating = false }: {
   const timers = useRef([]);
   const turnBusy=useRef(false), turnEpoch=useRef(0);
   const abortRef = useRef<AbortController|null>(null); // vision turn
-  const textTurns=useRef(new Map<number,{controller:AbortController;settle:(text:string)=>void;wireTurnId:string;admin:boolean;stopping?:boolean;stopConfirmed?:boolean;stopTimeout?:number;markStop:(confirmed:boolean)=>void}>());
+  const textTurns=useRef(new Map<number,{controller:AbortController;settle:(text:string)=>void;wireTurnId:string;guidance:GuidanceTurn;admin:boolean;stopping?:boolean;stopConfirmed?:boolean;stopTimeout?:number;markStop:(confirmed:boolean)=>void}>());
   // A state copy of the in-flight turns (textTurns is a ref), so the pages re-render; the agent
   // asked and the time are kept from the moment the reply bubble is reserved.
   const [inflight, setInflight] = useState<readonly { turnId: number; agent: string; askedAt: number }[]>([]);
@@ -766,7 +778,8 @@ function App({ floating = false }: {
           : 'Stop could not be confirmed. An already running step may still finish; check activity before sending again.';
       markIncomplete(notice);
     };
-    textTurns.current.set(id,{controller:ctl,settle,wireTurnId,admin:streamAdmin,markStop});
+    const guidance: GuidanceTurn = { id, agent: activeId, session: requestedSession, instance: requestedInstance, samePrincipal };
+    textTurns.current.set(id,{controller:ctl,settle,wireTurnId,guidance,admin:streamAdmin,markStop});
     // Reserve the reply bubble now: a queued request may emit start after a newer one.
     // Phase B stamps (home/talk/types.ts ReplyStamps, epoch ms): _askedAt here, _startedAt on the
     // first `start` frame, _firstTokenAt on the first `token` frame.
@@ -853,6 +866,13 @@ function App({ floating = false }: {
       } else if (evt.type === 'outcome_progress') {
         if (id === latestTextTurn.current) setCurrentOutcome(turnOutcome(evt.outcome));
       } else if (evt.type === 'end') {
+        // The stream can finish before the separate Steer request returns.
+        guidance.end = evt.steering;
+        if (!requestedSession && typeof evt.session_id === 'string') {
+          guidance.session = evt.session_id;
+          guidance.instance = evt.session_instance || null;
+        }
+        if (guidance.end) updateHeld(items => items.filter(item => !consumedGuidance(guidance, item)));
         if (board) {
           const recorded = boardSources(evt.board_sources);
           const used = Array.isArray(evt.board_sources) && recorded.length === board.boardReferences.length &&
@@ -1101,7 +1121,7 @@ function App({ floating = false }: {
       return false;
     }
     if (holdFollowups && !releasing && (turnBusy.current || textTurns.current.size > 0 || thinking ||
-        reconnectingTurns.size || holdAfterStop.current || heldNow.current.length)) {
+        reconnectingTurns.size || holdAfterStop.current || heldNow.current.some(item => !item.guidance))) {
       const ordinary = !vision && !excerpts?.length && !options && !directReply && !text.trim().startsWith('/') && !/@file:/.test(text);
       if (!ordinary) { setHeldProblem('unsupported'); return false; }
       if (text.trim()) {
@@ -1163,7 +1183,7 @@ function App({ floating = false }: {
   },[runTurn,runVision,thinking,activeId,agents,demo,recipientReady,clearRecipient,holdFollowups,reconnectingTurns,updateHeld,warnReplacement]);
   const releaseHeld = useCallback(async (id: number): Promise<boolean> => {
     const item = heldNow.current.find(entry => entry.id === id);
-    if (!item || releasingHeld.current) return false;
+    if (!item || item.guidance || releasingHeld.current) return false;
     releasingHeld.current = true;
     const recipient = recipientGeneration.current, session = sessionGeneration.current;
     try {
@@ -1391,21 +1411,38 @@ function App({ floating = false }: {
     </AppearanceProvider>
   );
 
-  const steerTurn = useCallback(async (text: string): Promise<boolean> => {
+  const steerTurn = useCallback(async (text: string, stillInComposer: () => boolean): Promise<boolean> => {
     const trimmed = text.trim();
     if (demo || !trimmed || textTurns.current.size === 0) return false;
     const entries = Array.from(textTurns.current.values()).filter(turn=>!turn.stopping);
     const activeTurn = (textTurns.current.get(latestTextTurn.current)?.stopping ? null : textTurns.current.get(latestTextTurn.current))
       ?? entries[entries.length - 1];
-    if (!activeTurn?.wireTurnId && !sessionId.current) return false;
+    if (!activeTurn || activeTurn.stopping || !activeTurn.guidance.samePrincipal()) return false;
+    const turn = activeTurn.guidance;
+    const id = ++heldSerial.current;
+    // Keep a copy even if the request reached the hub but its response was lost.
+    updateHeld(items => [...items, { id, text: trimmed, originTurn: turn.id, agent: turn.agent,
+      session: turn.session, instance: turn.instance, samePrincipal: turn.samePrincipal, guidance: {} }]);
     try {
-      const res: any = await apiPost('/chat/steer', {
-        message: trimmed,
-        ...(activeTurn?.wireTurnId ? { turn_id: activeTurn.wireTurnId } : {}),
-        ...(sessionId.current ? { session_id: sessionId.current } : {}),
+      const response = await apiFetchOnce('/chat/steer', {
+        method: 'POST', admin: activeTurn.admin,
+        body: { message: trimmed, turn_id: activeTurn.wireTurnId, ...(turn.session ? { session_id: turn.session } : {}) },
       });
-      if (res?.ok !== true) return false;
-      setMessages((m) => [...m, {
+      const res = await response.json();
+      if (!turn.samePrincipal()) return false;
+      if (!response.ok || res?.ok !== true) {
+        if ((res?.ok === false || response.status === 422) && stillInComposer()) {
+          updateHeld(items => items.filter(item => item.id !== id));
+        }
+        return false;
+      }
+      if (!heldNow.current.some(item => item.id === id)) return false;
+      updateHeld(items => items.flatMap(item => {
+        if (item.id !== id) return [item];
+        const queued = { ...item, guidance: { queue: res.steering?.queue, position: res.steering?.position } };
+        return consumedGuidance(turn, queued) ? [] : [queued];
+      }));
+      if (sessionId.current === turn.session && sessionInstance.current === turn.instance) setMessages((m) => [...m, {
         role: 'user',
         text: `[Steer] ${trimmed}`,
         ts: fmtTimeShort(new Date()),
@@ -1414,7 +1451,7 @@ function App({ floating = false }: {
     } catch {
       return false;
     }
-  }, [demo]);
+  }, [demo, updateHeld]);
 
   // What App owns for the conversation, handed to the pages as `talk` (home/talk/types.ts).
   const openCurrentChat = async () => {

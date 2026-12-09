@@ -37,6 +37,15 @@ describe('encrypted draft copies', () => {
     }
   });
 
+  it('round trips a correction label and refuses live receipt metadata', async () => {
+    const seal = await createDraftCipher(passphrase);
+    const row = {text:'check the date', agent:'local', session:'one', correction:true as const};
+    const saved = {...copy, held:[row]};
+    expect(await openDraftCopy(passphrase, await seal(saved))).toEqual(saved);
+    const live = {...row, queue:'private'};
+    await expect(seal({...copy, held:[live]})).rejects.toThrow();
+  });
+
   it('validates primitive types and sizes before sealing', async () => {
     const seal = await createDraftCipher(passphrase);
     for (const bad of [null, 42, { ...copy, draft: null }, { ...copy, held: 'not an array' },

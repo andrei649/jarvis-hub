@@ -4,7 +4,8 @@ import { expect, test, type Page, type Response } from '@playwright/test';
 import { createHash, randomUUID } from 'node:crypto';
 
 type ModelCall = { provider: string; model: string };
-type End = { type: 'end'; agent: string; text: string; session_id: string | null; model_calls?: ModelCall[] };
+type End = { type: string; agent: string; text: string; session_id: string | null; model_calls?: ModelCall[];
+  steering?: {queue: string; consumed: number} };
 type CloudObservation = { current_turn_seen: boolean; prior_user_seen: boolean; prior_reply_seen: boolean; unrelated_session_seen: boolean };
 type Routing = { local: { count: number; model: string | null; recovered: number; waiting: boolean; tool_returned: boolean; fragment_in_followup: boolean }; cloud: { count: number; model: string | null; paths: string[]; requests: CloudObservation[] } };
 type HistoryProof = Routing & { local: Routing['local'] & { history_models: string[]; history_calls: Array<{query: string; limit: number; cursor?: string}>; history_results: Array<{ok: boolean; result: {hits: Array<{snippet: string; untrusted_source?: boolean}>; next_cursor?: string; tainted?: boolean; private?: boolean}}> } };
@@ -1187,7 +1188,7 @@ test('reviewed fallback order survives reload, handles two refusals and stops on
   }
 });
 
-test('a mid-turn Steer reaches the next local fallback once after a held 503', async ({page}) => {
+test('Steer is consumed by a local fallback, and unconsumed guidance stays editable after Stop or a normal answer', async ({page}) => {
   const path = '/api/admin/local-fallbacks';
   const trial = '/__test/fallback-steer';
   const correction = 'Use the cobalt ending instead.';
@@ -1199,6 +1200,10 @@ test('a mid-turn Steer reaches the next local fallback once after a held 503', a
   };
   const initial = await (await page.request.get(path, {headers: adminHeaders})).json();
   const cloudBefore = (await routing(page)).cloud.count;
+  const outgoing: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/chat/stream') outgoing.push(request.postDataJSON().message);
+  });
   const mainCalls = (calls: Array<{model: string; title: boolean; users: string[]}>) => calls.filter(call =>
     !call.title && [initial.primary, 'trial-ready'].includes(call.model)
     && call.users.some(row => row.includes(original)));
@@ -1227,18 +1232,27 @@ test('a mid-turn Steer reaches the next local fallback once after a held 503', a
     const steerResponse = await steered;
     expect(steerResponse.request().postDataJSON().message).toBe(correction);
     expect(steerResponse.status(), await steerResponse.text()).toBe(200);
-    expect(await steerResponse.json()).toMatchObject({ok: true, status: 'queued'});
+    const queued = await steerResponse.json() as {ok: boolean; status: string;
+      steering: {queue: string; position: number}};
+    expect(queued).toMatchObject({ok: true, status: 'queued'});
+    expect(queued.steering.queue).toEqual(expect.any(String));
+    expect(queued.steering.queue.length).toBeGreaterThan(0);
+    expect(queued.steering.position).toBeGreaterThan(0);
     await expect(field(page)).toHaveValue('');
+    await expect(page.locator('[data-staged="held-followups"] [data-held-guidance]')).toHaveCount(1);
     expect(mainCalls((await read()).calls).map(call => call.model)).toEqual([initial.primary]);
     expect((await page.request.put(trial, {headers: adminHeaders})).ok()).toBe(true);
     const response = await incoming;
     expect(response.status()).toBe(200);
     const frames = (await response.text()).split(/\r?\n/)
-      .filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)) as {type: string; text?: string});
+      .filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)) as End);
     expect(frames.some(frame => frame.type === 'error')).toBe(false);
     const end = frames.find(frame => frame.type === 'end');
     expect(end?.text).toBe('The cobalt ending was used.');
+    expect(end?.steering?.queue).toBe(queued.steering.queue);
+    expect(end?.steering?.consumed).toBeGreaterThanOrEqual(queued.steering.position);
     await expect(page.getByText('The cobalt ending was used.', {exact: true})).toBeVisible();
+    await expect(page.locator('[data-staged="held-followups"] [data-held-guidance]')).toHaveCount(0);
     await expect.poll(async () => (await read()).calls.some(call =>
       call.title && call.users.some(row => row.includes(original))), {timeout: 15000}).toBe(true);
     const proof = await read();
@@ -1250,6 +1264,123 @@ test('a mid-turn Steer reaches the next local fallback once after a held 503', a
     expect(users.split(correction)).toHaveLength(2);
     expect(users.indexOf(original)).toBeLessThan(users.indexOf(correction));
     expect(proof.calls.filter(call => !main.includes(call)).every(call => !call.correction_seen)).toBe(true);
+    expect((await routing(page)).cloud.count).toBe(cloudBefore);
+
+    // The next correction is acknowledged, then Stop wins before any fallback can read it.
+    const stoppedOriginal = original + ' stop';
+    expect((await page.request.post(trial, {headers: adminHeaders})).ok()).toBe(true);
+    await field(page).fill(stoppedOriginal);
+    await send(page).click();
+    await expect.poll(async () => (await read()).waiting, {timeout: 8000}).toBe(true);
+    await field(page).fill(correction);
+    const stoppedSteer = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/steer');
+    await page.locator('[data-composer-steer]').click();
+    const stoppedAck = await stoppedSteer;
+    expect(stoppedAck.status()).toBe(200);
+    const stoppedQueue = (await stoppedAck.json() as {steering: {queue: string; position: number}}).steering;
+    expect(stoppedQueue.queue).toEqual(expect.any(String));
+    expect(stoppedQueue.position).toBeGreaterThan(0);
+    const sendsBeforeStop = outgoing.length;
+    const interrupted = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/interrupt');
+    await page.getByRole('button', {name: 'Stop this reply'}).click();
+    expect((await (await interrupted).json()).interrupted).toBe(1);
+    expect((await page.request.delete(trial, {headers: adminHeaders})).ok()).toBe(true);
+    const heldGuidance = page.locator('[data-staged="held-followups"] [data-held-guidance]');
+    await expect(heldGuidance).toHaveCount(1);
+    await heldGuidance.locator('summary').click();
+    await expect(heldGuidance.getByText(correction, {exact: true})).toBeVisible();
+    expect(outgoing).toHaveLength(sendsBeforeStop);
+    expect((await read()).calls.filter(call => call.model === 'trial-ready' && !call.title)).toHaveLength(0);
+    await heldGuidance.locator('[data-edit-guidance]').click();
+    await expect(heldGuidance).toHaveCount(0);
+    await expect(field(page)).toHaveValue(correction);
+    const edited = 'Use the amber ending instead.';
+    await field(page).fill(edited);
+    const sentEdited = await streamAfter(page, () => send(page).click());
+    expect(sentEdited.request).toMatchObject({agent: 'frigga'});
+    expect(outgoing.filter(message => message === edited)).toHaveLength(1);
+
+    // A successful primary reply has no later model call to consume its guidance.
+    await ask(page, '/new');
+    await to(page).selectOption('frigga');
+    await expect(to(page)).toHaveValue('frigga');
+    const options = page.getByRole('button', {name: 'Options', exact: true});
+    await options.click();
+    const reconnect = page.getByRole('button', {name: 'Reconnect text replies'});
+    await expect(reconnect).toHaveAttribute('aria-pressed', 'false');
+    await reconnect.click();
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => {
+      const originalFetch = window.fetch.bind(window);
+      let cut = false;
+      window.fetch = async (...args) => {
+        const response = await originalFetch(...args);
+        if (new URL(response.url).pathname === '/chat/stream/resume') {
+          (window as Window & { guidanceFrames?: Promise<string> }).guidanceFrames = response.clone().text();
+        }
+        if (cut || new URL(response.url).pathname !== '/chat/stream' ||
+            response.headers.get('X-Nerva-Reconnect') !== '1') return response;
+        cut = true;
+        const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+        let prefix = '';
+        while (!prefix.includes('\n\n')) {
+          const {done, value} = await reader.read();
+          if (done) throw new Error('No complete start frame');
+          prefix += value;
+        }
+        void reader.cancel().catch(() => {});
+        return new Response(prefix.slice(0, prefix.indexOf('\n\n') + 2), {headers: response.headers});
+      };
+    });
+    expect((await page.request.post(`${trial}?primary=success`, {headers: adminHeaders})).ok()).toBe(true);
+    const normalOriginal = original + ' primary-success';
+    const normalResume = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/stream/resume', {timeout: 20000});
+    await field(page).fill(normalOriginal);
+    await expect(send(page)).toBeEnabled();
+    await send(page).click();
+    await expect.poll(async () => (await read()).waiting, {timeout: 8000}).toBe(true);
+    await field(page).fill(correction);
+    const normalSteer = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/steer');
+    await page.locator('[data-composer-steer]').click();
+    const normalAck = await normalSteer;
+    expect(normalAck.status()).toBe(200);
+    const normalQueue = (await normalAck.json() as {steering: {queue: string; position: number}}).steering;
+    expect((await page.request.put(trial, {headers: adminHeaders})).ok()).toBe(true);
+    const normalResponse = await normalResume;
+    expect(normalResponse.status()).toBe(200);
+    const resumedText = await page.evaluate(() => (window as Window & { guidanceFrames?: Promise<string> }).guidanceFrames!);
+    const normalFrames = resumedText.split(/\r?\n/)
+      .filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)) as End);
+    const normalEnd = normalFrames.find(frame => frame.type === 'end');
+    expect(normalFrames.some(frame => frame.type === 'error')).toBe(false);
+    expect(normalEnd?.steering).toEqual({queue: normalQueue.queue, consumed: 0});
+    await expect(heldGuidance).toHaveCount(1);
+    await heldGuidance.locator('summary').click();
+    await expect(heldGuidance.getByText(correction, {exact: true})).toBeVisible();
+    expect(outgoing.filter(message => message === normalOriginal)).toHaveLength(1);
+    expect(outgoing.filter(message => message === correction)).toHaveLength(0);
+    const recovery = page.getByRole('dialog', {name: 'Recover unsent text'});
+    const unlockText = 'synthetic local draft example';
+    const openRecovery = async () => {
+      await options.click();
+      await page.getByRole('button', {name: 'Recover unsent text', exact: true}).click();
+      await recovery.getByLabel('Local passphrase').fill(unlockText);
+    };
+    await openRecovery();
+    await recovery.getByRole('button', {name: 'Start saving'}).click();
+    await expect(recovery.getByRole('button', {name: 'Stop saving and keep copy'})).toBeVisible();
+    await recovery.getByRole('button', {name: 'Close'}).click();
+    await expect(page.getByText('Unsent text saved', {exact: true})).toBeVisible();
+    const encrypted = await page.evaluate(() => Object.keys(localStorage)
+      .filter(k => k.startsWith('nerva.chat.unsent.')).map(k => localStorage.getItem(k)));
+    expect(encrypted).toHaveLength(1);
+    expect(JSON.stringify(encrypted)).not.toContain(correction);
+    const beforeReload = outgoing.length;
+    await page.reload();
+    await openRecovery();
+    await recovery.getByRole('button', {name: 'Unlock'}).click();
+    await expect(recovery.getByLabel('Unconfirmed correction 1')).toHaveValue(correction);
+    expect(outgoing).toHaveLength(beforeReload);
     expect((await routing(page)).cloud.count).toBe(cloudBefore);
   } finally {
     await page.request.delete(trial, {headers: adminHeaders});

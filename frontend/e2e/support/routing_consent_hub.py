@@ -195,6 +195,7 @@ class InterruptibleModel(FakeOpenAIServer):
         self.steer_started = threading.Event()
         self.steer_release = threading.Event()
         self.steer_trial_active = False
+        self.steer_primary_status = 503
         self.steer_trial_start_at = 0
 
     def failure_status(self, payload):
@@ -208,7 +209,7 @@ class InterruptibleModel(FakeOpenAIServer):
             if active and model == LOCAL_MODEL:
                 self.steer_started.set()
                 self.steer_release.wait(15)
-                return 503
+                return self.steer_primary_status
             return None
         markers = re.findall(r"fallback-trial-(busy|denied|cleared)", text)
         if not markers:
@@ -433,6 +434,7 @@ def main() -> None:
                 if request.method == "POST":
                     with local._lock:
                         local.steer_trial_active = True
+                        local.steer_primary_status = (None if request.query_params.get("primary") == "success" else 503)
                         local.steer_trial_start_at = len(local.requests)
                         local.steer_started.clear()
                         local.steer_release.clear()

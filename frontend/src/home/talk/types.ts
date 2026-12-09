@@ -75,7 +75,7 @@ export interface Thinking { readonly label: string; readonly route: readonly str
 export type SubmitFn = (text: string, vision?: unknown, excerpts?: readonly unknown[], directReply?: boolean, options?: unknown) => boolean | Promise<boolean>;
 
 /** Ordinary text waiting in this tab for an explicit send. */
-export interface HeldFollowup { readonly id: number; readonly text: string; readonly agent: string; readonly session: string | null; readonly samePrincipal: () => boolean; readonly instance: string | null; readonly originTurn: number }
+export interface HeldFollowup { readonly id: number; readonly text: string; readonly agent: string; readonly session: string | null; readonly samePrincipal: () => boolean; readonly instance: string | null; readonly originTurn: number; readonly guidance?: { queue?: string; position?: number } }
 
 /** Today's Conversation props (cockpit.tsx), unchanged. */
 export interface ConversationProps {
@@ -147,7 +147,7 @@ export interface InputBarProps {
   readonly turnActive?: boolean;
   readonly canContinue?: () => boolean;
   /** H395: deliver mid-turn guidance to the active turn without stopping it (`POST /chat/steer`). */
-  readonly onSteer?: (text: string) => Promise<boolean>;
+  readonly onSteer?: (text: string, stillInComposer: () => boolean) => Promise<boolean>;
 }
 
 /** home: Home's conversation register · chat: /v2/chat at full width · floating: the 420 × 620

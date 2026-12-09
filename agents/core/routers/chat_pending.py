@@ -219,17 +219,18 @@ async def steer_turn(request: Request, body: TurnSteer):
     ``ActionKernel`` approval.
     """
     from ..session_continuation import is_valid_session_id
-    from ..turn_steer import steer_http
+    from ..turn_steer import steer_http_receipt
 
     if body.session_id is not None and not is_valid_session_id(body.session_id):
         return JSONResponse({"error": "invalid_session_id"}, status_code=422,
                             headers={"Cache-Control": "no-store"})
-    status, pending = steer_http(
+    status, pending, receipt = steer_http_receipt(
         http_actor(request), body.message, session_id=body.session_id, turn_id=body.turn_id,
     )
     code = {"queued": 200, "queue_full": 409, "invalid": 422, "no_active_turn": 404}[status]
     return JSONResponse(
-        {"ok": status == "queued", "status": status, "pending": pending},
+        {"ok": status == "queued", "status": status, "pending": pending,
+         **({"steering": receipt} if receipt is not None else {})},
         status_code=code,
         headers={"Cache-Control": "no-store"},
     )

@@ -2262,6 +2262,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
         # A queued stop or refusal can finish before the handler binds the requested chat.
         session = session_id or getattr(orch, "session_id", None)
         bound_session = bound_instance = None
+        steer_entry = None
 
         async def end(text: str, *, queued_stop: bool = False) -> None:
             from agents.core.turn_outcome import record_visible_output
@@ -2282,7 +2283,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                      _selected_turn_outcome(orch, measured, usage=collector.snapshot(),
                                                             session_id=session), collector.snapshot(),
                                      stops.snapshot(), transition_sink.finish(session),
-                                     collector.reply_model_calls(session), collector.reply_usage(session))))
+                                     collector.reply_model_calls(session), collector.reply_usage(session),
+                                     steer_entry.receipt() if steer_entry is not None else None)))
 
         from agents.core import turn_interrupts
         from agents.core import turn_notices as turn_notices_mod
@@ -2348,7 +2350,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                 from agents.core.memory.interrupted import Capture
                                 draft = Capture(orch.checkpoints, bound_session, bound_instance,
                                                 tools=save_tool_outcomes)
-                            with steer_ctx, draft or nullcontext():
+                            with steer_ctx as steer_entry, draft or nullcontext():
                                 try:
                                     if not _instance_matches(session_id, expected_session_instance):
                                         await queue.put(("session_replaced", None))
@@ -2442,9 +2444,11 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 if not acknowledged.done():
                     acknowledged.set_result(True)
             elif kind == "end":
-                full, actual_session, session_instance, outcome, usage, stops, transition, model_calls, reply_usage = data
+                full, actual_session, session_instance, outcome, usage, stops, transition, model_calls, reply_usage, steering = data
                 turn_notices[:] = safe_notices(turn_notices)
                 extra = {"session_transition": transition} if transition is not None else {}
+                if steering is not None:
+                    extra["steering"] = steering
                 if model_calls:
                     extra["model_calls"] = model_calls
                     if reply_usage is not None:
