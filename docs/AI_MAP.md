@@ -28,7 +28,7 @@
 | Domain | Mods | LOC | Routes | Top Hub Modules (used_by) |
 |---|---:|---:|---:|---|
 | core | 246 | 100,460 | 0 | __init__.py(216), paths.py(210), web_helpers.py(106) |
-| routers | 121 | 38,388 | 942 | _deps.py(108), _component.py(20), integrations_setup.py(7) |
+| routers | 121 | 38,396 | 942 | _deps.py(108), _component.py(20), integrations_setup.py(7) |
 | autonomy | 79 | 38,024 | 0 | queue.py(28), __init__.py(22), policy.py(18) |
 | llm | 105 | 33,166 | 0 | __init__.py(47), data_handling.py(37), base.py(36) |
 | kanban | 49 | 22,578 | 46 | kanban_db.py(28), __init__.py(28), context.py(27) |
@@ -54,7 +54,7 @@
 | extensions | 15 | 4,266 | 0 | manifest.py(15), consent.py(9), events.py(5) |
 | entry | 4 | 4,258 | 13 | __init__.py(16), web.py(6), serve.py(0) |
 | ambient | 12 | 3,785 | 0 | contracts.py(9), policy.py(8), store.py(6) |
-| learning | 9 | 3,512 | 0 | memory_proposals.py(9), core_block.py(4), review_policy.py(3) |
+| learning | 9 | 3,522 | 0 | memory_proposals.py(9), core_block.py(4), review_policy.py(3) |
 | blender-office | 7 | 3,470 | 0 | local_docs.py(5), document_formats.py(3), office_export.py(2) |
 | media | 7 | 3,106 | 0 | image_generation_runtime.py(5), cloud_image_runtime.py(3), image_generation_view.py(2) |
 | media_backends | 14 | 2,881 | 0 | comfyui.py(13), fal_image.py(5), krea_image.py(4) |
@@ -130,5 +130,5 @@
 - agents/core/routers/oauth.py (15): /api/oauth/auth-url, /api/oauth/callback
 - agents/core/routers/jarvis_os.py (15): /api/os/brain, /api/os/local-map
 - agents/core/routers/integrations.py (14): /api/channels/dead-targets, /api/channels/deliveries
-- Key UI API hubs: frontend/src/gap.tsx(6174L, apis:149), frontend/src/api/live.ts(621L, apis:19), frontend/src/workspace/api/account.ts(45L, apis:14), frontend/src/api/actions.ts(237L, apis:11), frontend/src/operator-panel.tsx(1122L, apis:10), apps/jarvis-os/public/js/api.js(198L, apis:10), frontend/src/workspace/api/admin.ts(85L, apis:10), frontend/src/panels/long-term-memory.tsx(351L, apis:8), frontend/src/signals/hooks.ts(205L, apis:8), frontend/src/panels/pets.tsx(822L, apis:7), frontend/src/panels/skills-import.tsx(727L, apis:7), frontend/src/panels/company-room.tsx(418L, apis:7)
+- Key UI API hubs: frontend/src/gap.tsx(6198L, apis:150), frontend/src/api/live.ts(621L, apis:19), frontend/src/workspace/api/account.ts(45L, apis:14), frontend/src/api/actions.ts(237L, apis:11), frontend/src/operator-panel.tsx(1122L, apis:10), apps/jarvis-os/public/js/api.js(198L, apis:10), frontend/src/workspace/api/admin.ts(85L, apis:10), frontend/src/panels/long-term-memory.tsx(351L, apis:8), frontend/src/signals/hooks.ts(205L, apis:8), frontend/src/panels/pets.tsx(822L, apis:7), frontend/src/panels/skills-import.tsx(727L, apis:7), frontend/src/panels/company-room.tsx(418L, apis:7)
 

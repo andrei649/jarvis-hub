@@ -12,11 +12,13 @@ The base version can stop a single text reply and [transfer selected short chats
 | [Interrupted chats](chat-reconnect.md) | Stop a reply with two questions waiting. Reopen, inspect any saved fragment and check tool outcomes before repeating an action. Reconnect, holding, encrypted drafts and hub storage have separate controls. |
 | [Sessions](hermes-preview.md) | Review a local transfer report, select chats and optionally [file them in a Workshop project](hermes-preview.md#file-conversations-in-a-workshop-project). [Long conversations](hermes-preview.md#continue-a-long-conversation) become numbered parts. [Page through earlier messages](hermes-preview.md#find-an-older-message) in Chat or Workshop and continue the part you choose. You can also [ask a strictly local model to search](hermes-preview.md#ask-a-local-model-to-search) in an owner desktop turn. If a board disappears, [review and repair the project link](hermes-preview.md#recover-a-missing-workshop-project). Apply, repair and undo run offline. |
 | [Backups](backup-rehearsal.md) | Verify the exact archive, download it and restore a copy into an empty directory. If search misses a saved message, [check or rebuild the index offline](backup-rehearsal.md#repair-chat-search-offline). Check a conversation and its Workshop project before moving more work. |
-| [Memory approval](memory-write-review.md) and [removal](memory-removal.md) | Inspect model edits and the destination of a remember request. Try rejection before accepting one. For tracked removal, review the dependent IDs in the Decision Inbox. Other sources remain. |
+| [Saved facts, approval](memory-write-review.md) and [removal](memory-removal.md) | Use **Memory Write → Keep an editable fact** for a preference that survives restart. Start a new local chat with `/new`. Search memory is temporary by default. Review proposed edits and the IDs affected by a tracked removal. |
 | [External tools](mcp-negotiation.md) | Update HTTP approval clients to supply the reviewed `definition_digest`. Review again if a definition changes. |
 | [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
 
 ### Checks on the combined preview
+
+For [saved facts and verified search writes](memory-write-review.md), 731 focused backend tests passed on each of Windows and Linux. The full frontend run passed 5,370 tests. Both TypeScript checks and 15 desktop browser scenarios passed during development. After clarifying cloud behavior, the rebuilt client passed 38 affected tests and both memory scenarios at 390 pixels with fresh reloads. Separate process trials checked what local and simulated cloud responders actually received. The full backend suite, external services and native mobile remain unverified.
 
 For [direct memory review](memory-write-review.md), 721 focused backend tests passed on Windows and Linux. After the final tool description changes, 202 affected tests also passed again on Windows. The desktop passed 5,368 frontend tests, both TypeScript checks and 14 browser scenarios. A second approval trial passed at 390 pixels with a fresh reload. A loopback responder received zero embedding requests for a rejected fact and one for the approved fact. Model batch tests covered correction, removal, stale sources, restart and undo. These trials used disposable profiles. Full backend execution, native mobile and live external providers remain unverified.
 
@@ -92,15 +94,22 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 
 ### Evidence after the review
 
-As of December 9 the preview has specific progress notes for **21 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
+As of December 9 the preview has specific progress notes for **22 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
 
-| Where to try it | IDs with new evidence |
-| --- | --- |
-| [Model choice](#model-selection) and [destination](prompt-attribution.md) | H031, H261, H269, H381 |
-| [Conversation recovery](chat-reconnect.md) | H060, H300, H395, H678, H697 |
-| [Transfer and search](hermes-preview.md), [backup and repair](backup-rehearsal.md) | H141, H162, H436, H437, H439, H642, H693 |
-| [Direct memory approval](memory-write-review.md) and [reviewed removal](memory-removal.md) | H424, H425, H488 |
-| [External tool consent](mcp-independent-consent.md) and [catalog changes](mcp-catalog-change.md) | H554, H555 |
+The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
+
+| Backlog family | P0 at review | With new evidence | IDs and trials |
+| --- | ---: | ---: | --- |
+| HM-22 · Approvals and network access | 46 | 2 | [H488](memory-write-review.md), [H555](mcp-catalog-change.md) |
+| HM-07 · Model selection | 36 | 3 | [H031, H261](#model-selection), [H381](prompt-attribution.md) |
+| HM-04 · Chat continuity | 30 | 8 | [H060, H395, H678, H697](chat-reconnect.md), [H141, H436, H437, H439](hermes-preview.md) |
+| HM-13 · Scheduled work | 23 | 0 | Check recovery and duplicate delivery before transferring jobs. |
+| HM-10 · Skills | 22 | 0 | Rehearse one trusted skill and its rollback. |
+| HM-16 · External tools | 21 | 2 | [H300](chat-reconnect.md#check-what-an-interrupted-tool-did), [H554](mcp-independent-consent.md) |
+| HM-06 · Profiles | 16 | 1 | [H269](credential-readiness.md) |
+| HM-09 · Memory | 15 | 3 | [H424, H605](memory-write-review.md), [H425](memory-removal.md) |
+| HM-25 · Migration and recovery | 11 | 3 | [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
+| **Total** | **220** | **22** | |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 
@@ -112,11 +121,13 @@ For a first switch, try text chat and a copy of one project. Keep the original h
 
 **Step 08.** [H424 and H488](memory-write-review.md) now cover an opt-in approval path for model batches and vector remember requests. In three separate hub processes sharing a disposable profile, a pending request survived restart, approval caused one embedding, and a second restart preserved the receipt without replaying the write. The default temporary vector record disappeared on that restart. Use Saved facts for a preference that should survive. Broader coverage of other writers, skills and external stores remains open.
 
+**Step 08.** [H605](memory-write-review.md#keep-a-preference-across-restarts) passed the local saved-fact trial across four hub starts. The desktop now offers the persistent editor alongside search memory, shows the configured destination and checks immediate writes by reading them back. Live provider checks remain open.
+
 **Step 08.** [H425](memory-removal.md) now lists the tracking records and matching living tiers before a separate owner decision. Recheck the task result after approval. Recall from other sources and removal across independent stores remain open.
 
 **Step 13.** H554 and H555 passed their listed checks locally. The [consent trial](mcp-independent-consent.md) used a new session instance for expiry. Only permitted calls reached the independent server. The [catalog tests](mcp-catalog-change.md) refused an unsafe installation and rejected stale approvals when a tool changed, including after restart. The consent trial passed over stdio and loopback Streamable HTTP with event and JSON replies. The catalog trial used stdio. Remote transport checks and the rest of step 13 remain open. The table preserves the original review counts.
 
-The 220 P0 entries span 26 steps. They cover approvals and network access (46), model selection (36), chat continuity (30), scheduled work (23), skills (22), MCP tools (21), profiles (16), memory (15) and migration (11). The [full inventory](research/2026-12-08-hermes-audit.csv) retains the original ratings and acceptance criteria. The [35 newer comparisons](research/2026-12-08-hermes-changes.csv) overlap this inventory. Eleven call for development, thirteen need verification, five can wait and six are outside scope.
+The 220 P0 entries span 26 steps. The [full inventory](research/2026-12-08-hermes-audit.csv) retains the original ratings and acceptance criteria. The [35 newer comparisons](research/2026-12-08-hermes-changes.csv) overlap this inventory. Eleven call for development, thirteen need verification, five can wait and six are outside scope.
 
 **Desktop evidence since the review, step 02.** The [browser trials](../frontend/e2e/routing-consent.spec.ts) passed on this combined build with disposable conversations and local model responders.
 

@@ -581,8 +581,8 @@
 - GET /api/kg/map :670 (kg_map) [user_guard]
 - DELETE /api/kg/relations :832 (kg_delete_relation) [user_guard]
 - POST /api/kg/relations :802 (kg_add_relation) [user_guard]
-- GET /api/memory :1160 (memory_status) [user_guard]
-- POST /api/memory/approval :1290 (memory_write_approval) [admin_guard]
+- GET /api/memory :1168 (memory_status) [user_guard]
+- POST /api/memory/approval :1298 (memory_write_approval) [admin_guard]
 - POST /api/memory/consolidate :257 (memory_consolidate) [user_guard]
 - POST /api/memory/consolidate/apply :409 (memory_consolidate_apply) [user_guard]
 - GET /api/memory/consolidate/preview :290 (memory_consolidate_preview) [user_guard]
@@ -595,14 +595,14 @@
 - GET /api/memory/entities :479 (memory_entities) [user_guard]
 - GET /api/memory/eval/corpus :982 (memory_eval_corpus)
 - POST /api/memory/eval/run :992 (memory_eval_run) [user_guard]
-- GET /api/memory/proposals :1253 (memory_proposals) [admin_guard]
-- POST /api/memory/proposals/{proposal_id}/decide :1263 (memory_proposal_decide) [admin_guard]
-- GET /api/memory/recall :1373 (recall_memory) [user_guard]
-- POST /api/memory/remember :1360 (memory_remember) [user_guard]
-- POST /api/memory/reset :1315 (memory_reset) [admin_guard]
+- GET /api/memory/proposals :1261 (memory_proposals) [admin_guard]
+- POST /api/memory/proposals/{proposal_id}/decide :1271 (memory_proposal_decide) [admin_guard]
+- GET /api/memory/recall :1381 (recall_memory) [user_guard]
+- POST /api/memory/remember :1368 (memory_remember) [user_guard]
+- POST /api/memory/reset :1323 (memory_reset) [admin_guard]
 - GET /api/memory/search :450 (memory_search) [user_guard]
 - POST /api/memory/search-tool :523 (memory_search_tool) [user_guard]
-- POST /api/memory/switch :1180 (memory_switch) [admin_guard]
+- POST /api/memory/switch :1188 (memory_switch) [admin_guard]
 - GET /api/memory/tool-spec :516 (memory_tool_spec)
 ### agents/core/routers/mesh.py (31) <- ui:device-sync.tsx,gap.tsx,hooks.ts,operator-panel.tsx,sources.ts
 - GET /api/nodes :231 (nodes_list) [user_guard]
@@ -1847,11 +1847,11 @@
 - plan_mode.py (337L) by:11 sym:PlanModeUnreadable:58,PlanModeRefused:62 tst:test_g18_worktrees_delegation+4 — Plan mode (H668) — a per-session floor that l
 - registry.py (244L) by:4 sym:Mediation:23,known_broker_action_kinds:196 tst:test_action_auth_matrix+11 — registry.py — the action-auth mediation regis
 - syscalls.py (67L) sym:halt:29,release:37 tst:test_external_secret_sources_integration_h034+2 — syscalls.py — ORIZONT-24 Track K4: kill-switc
-### Domain: learning [agents/core/learning/*] (9 modules, 3,512 LOC)
+### Domain: learning [agents/core/learning/*] (9 modules, 3,522 LOC)
 - __init__.py (0L) by:2 tst:test_background_review_lifecycle+10
 - background_review.py (889L) by:2 sym:conversation_snapshot:102,parse_review_json:186 tst:test_background_review+15 — background_review.py — H20 per-turn learning
 - core_block.py (325L) by:4 sym:usage_figure:73,blocked_stub:127 tst:test_core_block_injection+2 — core_block.py — render the bounded memory cor
-- direct_memory.py (113L) by:3 sym:settle_off_loop:17,remember:22 — Owner review for direct memory writes, preser
+- direct_memory.py (123L) by:3 sym:settle_off_loop:17,remember:22 — Owner review for direct memory writes, preser
 - evolution.py (144L) by:1 sym:capture_trajectories:46,propose_prompt_optimizations:68 tst:test_self_evolution_wiring — evolution.py — DRA-41: the production caller
 - loop.py (273L) by:1 sym:InteractionRecord:21,LearningLoop:33 tst:test_h7_11_learning_loop_schedule+4 — loop.py — DSPy-style learning loop for Jarvis
 - memory_proposals.py (1332L) by:9 sym:stage_direct:128,write_approval_required:153 tst:test_background_review_lifecycle+7 — Private review of background facts, model edi
@@ -2141,7 +2141,7 @@
 - weather.py (48L) sym:WeatherPlugin:9 tst:test_plugin_honesty+1
 - web_providers.py (725L) by:5 sym:PolicyBlock:98,ProviderFailure:104 env:SEARXNG_URL,TAVILY_API_KEY tst:test_h310_web_parity+5 — web_providers.py — the search backends behind
 - websearch.py (717L) by:3 sym:PageRead:127,SearchOutcome:158 caps:MAX_RESULT_URL_CHARS=2048 tst:test_first_run_command_center+10 — websearch.py — Web search plugin for Vision (
-### Domain: routers [agents/core/routers/*] (121 modules, 38,388 LOC)
+### Domain: routers [agents/core/routers/*] (121 modules, 38,396 LOC)
 - __init__.py (7L) by:7 tst:test_action_auth_matrix+284 — Per-domain FastAPI routers extracted from the
 - _component.py (81L) by:20 sym:ResolvedComponent:44,component_unavailable:52 tst:test_comfyui_history_outcome+17 — Shared `orch.<component>` → 503 guard for the
 - _deps.py (57L) by:108 sym:user_guard:26,admin_guard:30 tst:test_agent_opinions+80 — Lazy auth-guard dependencies for extracted ro
@@ -2197,7 +2197,7 @@
 - mcp.py (1205L) by:3 sym:admin_mcp_list:71,MCPServerConfig:242 tst:test_f41_writeback_mcp_and_kanban_adapters+9 — MCP (Model Context Protocol) endpoints — extr
 - media_director.py (276L) by:2 sym:DeviceBody:139,PresentBody:147 env:NERVA_MEDIA_DRIVERS,NERVA_MEDIA_ROOTS,NERVA_MEDIA_URL_ALLOWLIST tst:test_action_auth_matrix+2 — Media Director endpoints (ORIZONT 29 wave 1)
 - memory_hud.py (189L) by:1 sym:memory:42,clear_memory:77 tst:test_h326_skill_discovery+1 — Memory HUD endpoints — extracted from web.py
-- memory_kg.py (1388L) by:2 sym:memory_consolidate:257,memory_consolidate_preview:290 tst:test_action_auth_matrix+14 — Memory + Knowledge-Graph endpoints — extracte
+- memory_kg.py (1396L) by:2 sym:memory_consolidate:257,memory_consolidate_preview:290 tst:test_action_auth_matrix+14 — Memory + Knowledge-Graph endpoints — extracte
 - mesh.py (583L) by:1 sym:sync_status:29,SyncPushBody:38 tst:test_h040_device_sync+6 — Distributed-mesh endpoints — extracted from w
 - missions.py (183L) by:1 sym:missions_list:41,missions_create:50 — Mission Workspaces endpoints (roadmap 0.32) —
 - moa.py (163L) by:1 sym:MoAPresetBody:32,MoAActiveBody:42 tst:test_h032_moa_presets — Mixture-of-Agents (MoA) committee presets & r
@@ -2454,7 +2454,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (444 files, 102,200 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (444 files, 102,243 LOC)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
 - frontend/src/api/actions.ts (237L) apis:/api/agents,/api/channels/inbox,/api/ops/estop+8
@@ -2543,7 +2543,7 @@
 - frontend/src/frame/test-support.ts (34L)
 - frontend/src/frame/types.ts (238L)
 - frontend/src/frame/useKillSwitch.ts (130L) apis:/api/security/kill-switch
-- frontend/src/gap.tsx (6174L) apis:/api/a2a/inbox,/api/a2a/peers,/api/acquisition/ledger/export+146
+- frontend/src/gap.tsx (6198L) apis:/api/a2a/inbox,/api/a2a/peers,/api/acquisition/ledger/export+147
 - frontend/src/godot-download.tsx (27L)
 - frontend/src/hermes-runtime-panel.tsx (363L) apis:/api/hermes/approvals,/api/hermes/approvals/{}/decision,/api/hermes/catalog+4
 - frontend/src/home/ChatPage.tsx (67L)
@@ -2690,7 +2690,7 @@
 - frontend/src/panels/retention.tsx (143L) apis:/api/admin/retention,/api/admin/settings/retention
 - frontend/src/panels/review-quality.tsx (490L) apis:/api/quality,/api/quality/scores,/api/review/flag+1
 - frontend/src/panels/room-peers.tsx (167L) apis:/api/room-peers,/api/room-peers/invitations,/api/room-peers/links
-- frontend/src/panels/saved-facts.tsx (297L) apis:/api/dashboard/today/entries,/api/memory,/api/memory/core/undo
+- frontend/src/panels/saved-facts.tsx (316L) apis:/api/dashboard/today/entries,/api/memory,/api/memory/core/undo
 - frontend/src/panels/security-skills-map.tsx (329L) apis:/api/security-skills/frameworks,/api/security-skills/map,/api/security-skills/playbook
 - frontend/src/panels/session-usage.tsx (65L) apis:/api/analytics/session-usage
 - frontend/src/panels/SessionRestore.tsx (164L)
