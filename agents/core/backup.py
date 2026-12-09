@@ -324,9 +324,10 @@ def is_state_db(path: Path) -> bool:
     quick snapshot, integrity-checked by the drill, and stripped of stale sidecars on
     restore (H010 review: ``*.sqlite`` / ``*.sqlite3`` stores were left out)."""
     path = Path(path)
-    if path.suffix not in _DB_SUFFIXES:
+    suffix = os.path.normcase(path.suffix)
+    if suffix not in _DB_SUFFIXES:
         return False
-    if path.suffix == ".db":
+    if suffix == ".db":
         return True
     try:
         with open(path, "rb") as fh:

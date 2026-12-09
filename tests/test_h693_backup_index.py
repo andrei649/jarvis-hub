@@ -169,7 +169,13 @@ def test_refused_restore_keeps_the_live_index(root, tmp_path):
     assert index.read_bytes() == b"live cache"
 
 
-def test_exact_root_cache_names_only(root):
+def test_exact_root_cache_names_only(root, tmp_path):
+    if os.name == "nt":
+        archive = backup.create_backup(str(root))
+        older = _legacy_archive(archive["archive"], b"not a database" * 100,
+                                tmp_path / "uppercase.tar.gz", "SESSION_INDEX.DB")
+        assert backup.verify_backup(str(older))["ok"] is False
+        assert backup.restore_backup(str(older), str(tmp_path / "upper-copy"))["ok"] is False
     assert backup._is_session_index_cache(root / "SESSION_INDEX.DB", root) is (os.name == "nt")
     assert backup._is_session_index_cache(root / "session_index.forget.123.456", root)
     assert not backup._is_session_index_cache(root / "session_index.forget.notes", root)
