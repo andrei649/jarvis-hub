@@ -7,6 +7,7 @@ import pytest
 
 from agents.cli import nerva
 from agents.cli.client import HubError
+from agents.model_details import clean_details
 
 SIGNED = "/api/admin/llm/provider-selection"
 CUSTOM = "/api/admin/llm/custom-endpoints"
@@ -95,6 +96,84 @@ def test_list_distinguishes_same_model_and_keeps_secrets_out():
     assert json.loads(out)["scope"] == "named" and "private-path" not in out
     assert [row["kind"] for row in json.loads(out)["choices"]] == ["local", "custom", "signed"]
     assert "never-display" not in out and "missing" not in out and not hub.writes
+
+
+def test_local_details_are_shown_in_list_review_and_json_without_extra_fields():
+    hub = Hub()
+    hub.data["/api/models/local"]["models"][0]["details"] = {
+        "context_tokens": 4096,
+        "max_context_tokens": 32768,
+        "size_bytes": 7340032,
+        "vram_bytes": 0,
+        "parameters": "7B",
+        "quantization": "Q4_K_M",
+        "vision": False,
+        "tool_use": True,
+        "private_path": "never-display",
+    }
+    code, out, err = run(hub, "--json")
+    assert code == 0, err
+    local = json.loads(out)["choices"][0]
+    assert local["details"] == {
+        "context_tokens": 4096,
+        "max_context_tokens": 32768,
+        "size_bytes": 7340032,
+        "vram_bytes": 0,
+        "parameters": "7B",
+        "quantization": "Q4_K_M",
+        "vision": False,
+        "tool_use": True,
+    }
+    assert "never-display" not in out
+    code, out, err = run(hub, "--pick", answers="1\nno\n")
+    assert code == 0, err
+    assert "loaded context 4096 tokens" in out and "max context 32768 tokens" in out
+    assert "7.00 MiB (7340032 bytes)" in out
+    assert "VRAM 0 bytes" in out and "vision no" in out and "tool training yes" in out
+    assert json.dumps(local, ensure_ascii=False) in out
+    assert "never-display" not in out and not hub.writes
+
+
+def test_partial_or_invalid_local_details_do_not_invent_values_or_print_controls():
+    hub = Hub()
+    row = hub.data["/api/models/local"]["models"][0]
+    row["details"] = {
+        "max_context_tokens": 8192,
+        "context_tokens": True,
+        "size_bytes": -1,
+        "vram_bytes": "0",
+        "parameters": "bad\x1b[2J",
+        "quantization": "Q8",
+        "vision": "false",
+        "tool_use": False,
+    }
+    code, out, err = run(hub, "--json")
+    assert code == 0, err
+    assert json.loads(out)["choices"][0]["details"] == {
+        "max_context_tokens": 8192, "quantization": "Q8", "tool_use": False
+    }
+    code, out, err = run(hub)
+    assert code == 0, err
+    assert "max context 8192 tokens" in out and "tool training no" in out
+    assert "context True" not in out and "\x1b" not in out
+    del row["details"]
+    code, out, err = run(hub, "--json")
+    assert code == 0, err
+    assert "details" not in json.loads(out)["choices"][0]
+
+
+def test_local_details_bounds_and_short_labels():
+    assert clean_details({
+        "context_tokens": 0,
+        "max_context_tokens": 2**53,
+        "size_bytes": 2**53 - 1,
+        "vram_bytes": 0,
+        "parameters": "https://example.test/7B",
+        "quantization": "Q" * 33,
+        "vision": 1,
+        "tool_use": False,
+    }) == {"size_bytes": 2**53 - 1, "vram_bytes": 0, "tool_use": False}
+    assert clean_details(None) == {}
 
 
 @pytest.mark.parametrize("answers", ["", "1\n", "2\nno\n", "3\nyes\n"])

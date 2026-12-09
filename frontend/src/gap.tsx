@@ -3217,12 +3217,33 @@ export function LearningPanel() {
 /* ── Admin ─────────────────────────────────────────────── */
 export function LMStudioPanel() {
   const { d, e, loading, reload } = useApi('/api/models/local', true, true);
+  const ro = useRomanian();
   /* VLM leg of the local-model surface: user-guarded GET /api/vlm/status. The
      backend deliberately reports reachable:null (no probe) — render "not probed",
      never up/down. */
   const vlm = useApi('/api/vlm/status');
   const vlmD = vlm.d;
-  const models = arr(d, 'models');
+  const models = e ? [] : arr(d, 'models');
+  const [providerFilter, setProviderFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const providers = [...new Set(models.map((m) => String(m.provider || 'unknown')))].sort();
+  const shown = models.filter((m) => (!providerFilter || String(m.provider || 'unknown') === providerFilter)
+    && `${m.name || ''} ${m.id || ''}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const unknown = ro ? 'necunoscut' : 'unknown';
+  const count = (value, zero = false) => Number.isSafeInteger(value) && (zero ? value >= 0 : value > 0)
+    ? value.toLocaleString(ro ? 'ro-RO' : 'en-US') : unknown;
+  const bytes = (value) => {
+    if (!Number.isSafeInteger(value) || value < 0) return unknown;
+    const exact = `${count(value, true)} bytes`;
+    if (value < 1024 ** 2) return exact;
+    const gib = value >= 1024 ** 3;
+    const size = (value / (gib ? 1024 ** 3 : 1024 ** 2))
+      .toLocaleString(ro ? 'ro-RO' : 'en-US', { maximumFractionDigits: 1 });
+    return `${size} ${gib ? 'GiB' : 'MiB'} (${exact})`;
+  };
+  const named = (value) => typeof value === 'string' && value.trim() ? value : unknown;
+  const reported = (value) => typeof value === 'boolean'
+    ? (value ? (ro ? 'da' : 'yes') : (ro ? 'nu' : 'no')) : unknown;
   const [note, setNote] = useState('');
   const say = (r) => { setNote(typeof r === 'object' ? (r.detail || r.status || (r.ok ? 'ok' : JSON.stringify(r).slice(0, 60))) : String(r)); reload(); };
   const runAction = (label, path, id, provider = '') => {
@@ -3234,9 +3255,21 @@ export function LMStudioPanel() {
       reload();
     });
   };
-  return <Card title="LOCAL MODELS" live={asLive(d)} sub={models.length + ' models'} onReload={reload}>
+  return <Card title="LOCAL MODELS" live={asLive(e ? null : d)} sub={models.length + ' models'} onReload={reload}>
     <State e={e} loading={loading} n={models.length} />
-    {models.slice(0, 20).map((m) => {
+    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+      <label>{ro ? 'Furnizor' : 'Provider'}{' '}<select aria-label={ro ? 'Furnizor' : 'Provider'} value={providerFilter}
+        onChange={(ev) => setProviderFilter(ev.target.value)}>
+        <option value="">{ro ? 'Toți furnizorii' : 'All providers'}</option>
+        {providers.map((provider) => <option key={provider} value={provider}>{provider}</option>)}
+      </select></label>
+      <label>{ro ? 'Caută modele' : 'Search models'}{' '}<input type="search" aria-label={ro ? 'Caută modele' : 'Search models'}
+        value={search} onChange={(ev) => setSearch(ev.target.value)} style={inpS} /></label>
+    </div>
+    {models.length > 0 && <div style={{ ...noteS, color: 'var(--ink-2)', marginBottom: 6 }}>
+      {ro ? `${shown.length} din ${models.length} modele` : `${shown.length} of ${models.length} models`}
+    </div>}
+    {shown.map((m) => {
       const id = String(m.id || m.name || '');
       const provider = String(m.provider || 'unknown');
       const lmStudioLifecycle = provider.trim().toLowerCase() === 'lm-studio';
@@ -3246,8 +3279,20 @@ export function LMStudioPanel() {
         : status.includes('unknown') ? 'var(--amber)'
           : 'var(--ink-2)';
       const controls = m.controls || {};
-      return <Row key={key}>
+      const details = m.details && typeof m.details === 'object' && !Array.isArray(m.details) ? m.details : {};
+      const facts = [
+        [ro ? 'Context încărcat (runtime)' : 'Loaded context (runtime)', count(details.context_tokens)],
+        [ro ? 'Context maxim din catalog' : 'Catalog maximum context', count(details.max_context_tokens)],
+        [ro ? 'Dimensiune în catalog' : 'Catalog size', bytes(details.size_bytes)],
+        [ro ? 'VRAM rezident (runtime)' : 'Resident VRAM (runtime)', bytes(details.vram_bytes)],
+        [ro ? 'Parametri' : 'Parameters', named(details.parameters)],
+        [ro ? 'Cuantizare' : 'Quantization', named(details.quantization)],
+        [ro ? 'Viziune' : 'Vision', reported(details.vision)],
+        [ro ? 'Antrenat pentru folosirea instrumentelor (raportat de furnizor)' : 'Tool-use training (provider-reported)', reported(details.tool_use)],
+      ];
+      return <div key={key}><Row>
         <span style={{ ...mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{id}</span>
+        {m.name && m.name !== id && <span style={{ ...noteS, color: 'var(--ink-2)' }}>{m.name}</span>}
         <Tag>{provider}</Tag>
         <Tag c={statusColor}>{status}</Tag>
         {m.configured === true && <Tag c="var(--accent-light)">configured</Tag>}
@@ -3268,7 +3313,15 @@ export function LMStudioPanel() {
             onClick={() => runAction('unload', '/api/llm/unload', id)}
           >⏏</button>}
         </span>
-      </Row>;
+      </Row>
+        <details style={{ margin: '0 0 8px 8px' }}>
+          <summary>{ro ? 'Detalii' : 'Details'}</summary>
+          <div style={{ ...mono, overflowWrap: 'anywhere', whiteSpace: 'normal' }}>
+            {ro ? 'ID exact al modelului' : 'Exact model ID'}: {id}
+          </div>
+          {facts.map(([label, value]) => <div key={label} style={{ ...noteS, color: 'var(--ink-2)' }}>{label}: {value}</div>)}
+        </details>
+      </div>;
     })}
     {note && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>{note}</div>}
     {vlmD && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: vlmD.configured ? 'var(--ink-2)' : 'var(--ink-2)', marginTop: 6 }}>

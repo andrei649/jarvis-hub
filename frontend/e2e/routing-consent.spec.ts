@@ -52,6 +52,25 @@ test.beforeEach(async ({ page }, testInfo) => {
   });
 });
 
+test('Model Setup opens the live local catalog and distinguishes loaded context from the maximum', async ({page}) => {
+  await page.goto('/v2/console/model-setup');
+  await page.getByRole('link', {name: /Browse local models/}).click();
+  await expect(page).toHaveURL(/\/v2\/console\/lm-studio/);
+  await expect(page.getByRole('heading', {name: 'Local models', exact: true}).first()).toBeVisible();
+  const search = page.getByRole('searchbox', {name: 'Search models'});
+  await page.getByRole('combobox', {name: 'Provider', exact: true}).selectOption('lm-studio');
+  await search.fill('absent-model');
+  await expect(page.getByText('Q4_K_M', {exact: false})).toHaveCount(0);
+  await search.fill('ROUTING-LOCAL');
+  await page.locator('summary').filter({hasText: /^Details$/}).click();
+  await expect(page.getByText('Q4_K_M', {exact: false})).toBeVisible();
+  await expect(page.getByText('8,192', {exact: false})).toBeVisible();
+  await expect(page.getByText('131,072', {exact: false})).toBeVisible();
+  await page.reload();
+  await page.locator('summary').filter({hasText: /^Details$/}).click();
+  await expect(page.getByText('Q4_K_M', {exact: false})).toBeVisible();
+});
+
 test('ordered skill picker sends the edited stack once and loads only its selected skills in order', async ({page}) => {
   const fixture = '/__test/skill-stack';
   const installed = await page.request.post(fixture, {headers: adminHeaders});

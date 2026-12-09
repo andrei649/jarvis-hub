@@ -127,7 +127,7 @@ export const CONSOLE_PANELS = [
   {"id": "prompts", "label": "Prompts", "group": "Admin", "component": "PromptsPanel"},
   {"id": "rooms", "label": "Rooms", "group": "Admin", "component": "RoomsPanel"},
   {"id": "remote-members", "label": "Remote Members", "group": "Admin", "component": "RoomPeersPanel"},
-  {"id": "lm-studio", "label": "LM Studio", "group": "Admin", "component": "LMStudioPanel"},
+  {"id": "lm-studio", "label": "Local models", "group": "Admin", "component": "LMStudioPanel"},
   {"id": "vlm-describe", "label": "Vlm Describe", "group": "Admin", "component": "VlmDescribePanel"},
   {"id": "auth-profiles", "label": "Auth Profiles", "group": "Admin", "component": "AuthProfilesPanel"},
   {"id": "provider-check", "label": "Provider Check", "group": "Admin", "component": "ProviderCheckPanel"},

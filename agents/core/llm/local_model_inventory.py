@@ -11,12 +11,12 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Callable
 from typing import Any
 
 import httpx
 
 from agents.core.app_state import get_orch
+from agents.model_details import clean_details
 
 _CACHE_TTL_SECONDS = 8.0
 _DEFAULT_LM_STUDIO_URL = "http://localhost:1234"
@@ -48,139 +48,133 @@ def _url(router: Any, attribute: str, default: str) -> str:
     return value.strip().rstrip("/")
 
 
-def _ids(items: Any, key: str) -> set[str]:
-    if not isinstance(items, list):
-        raise ValueError("provider payload items must be a list")
-    result: set[str] = set()
-    for item in items:
-        if isinstance(item, dict):
-            model_id = _trim_id(item.get(key))
-            if model_id is not None:
-                result.add(model_id)
-    return result
+def _object(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
 
 
-def _parse_lm_catalog(payload: Any) -> set[str]:
-    if not isinstance(payload, dict):
-        raise ValueError("LM Studio catalog must be an object")
-    return _ids(payload.get("data"), "id")
-
-
-def _parse_lm_runtime(payload: Any) -> tuple[set[str], set[str]]:
-    if not isinstance(payload, dict):
-        raise ValueError("LM Studio residency must be an object")
-    items = payload.get("data")
-    if not isinstance(items, list):
-        raise ValueError("LM Studio residency data must be a list")
-    residents: set[str] = set()
-    excluded: set[str] = set()
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        model_id = _trim_id(item.get("id"))
-        if model_id is None:
-            continue
-        state = item.get("state")
-        model_type = item.get("type")
-        if (
-            isinstance(model_type, str)
-            and model_type.strip()
-            and model_type.strip().lower() not in _CONVERSATIONAL_LM_STUDIO_TYPES
-        ):
-            excluded.add(model_id)
-            continue
-        if isinstance(state, str) and state.lower() == "loaded":
-            residents.add(model_id)
-    return residents, excluded
-
-
-def _parse_ollama_catalog(payload: Any) -> set[str]:
-    if not isinstance(payload, dict):
-        raise ValueError("Ollama catalog must be an object")
-    return _ids(payload.get("models"), "name")
-
-
-def _parse_ollama_residents(payload: Any) -> set[str]:
-    if not isinstance(payload, dict):
-        raise ValueError("Ollama residency must be an object")
-    items = payload.get("models")
-    if not isinstance(items, list):
-        raise ValueError("Ollama residency models must be a list")
-    result: set[str] = set()
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        model_id = _trim_id(item.get("name") or item.get("model"))
-        if model_id is not None:
-            result.add(model_id)
-    return result
-
-
-async def _probe(
-    client: httpx.AsyncClient,
-    url: str,
-    parser: Callable[[Any], set[str]],
-) -> tuple[bool, set[str]]:
+async def _probe(client: httpx.AsyncClient, url: str, field: str) -> list[dict] | None:
     try:
         response = await client.get(url)
-        if not response.is_success:
-            return False, set()
-        return True, parser(response.json())
+        items = _object(response.json()).get(field) if response.is_success else None
+        if isinstance(items, list):
+            return [item for item in items if isinstance(item, dict)]
     except Exception:
-        # Public status is intentionally bounded: probe exception text can
-        # contain host paths, credentials, or details from a local runtime.
-        return False, set()
+        # Probe errors can contain private endpoint details.
+        return None
+    return None
 
 
-async def _probe_lm_runtime(
-    client: httpx.AsyncClient,
-    url: str,
-) -> tuple[bool, set[str], set[str]]:
-    try:
-        response = await client.get(url)
-        if not response.is_success:
-            return False, set(), set()
-        residents, excluded = _parse_lm_runtime(response.json())
-        return True, residents, excluded
-    except Exception:
-        return False, set(), set()
+def _index(items: list[dict], key: str, fallback: str = "") -> dict[str, dict]:
+    """Preserve membership but withhold details when a name is ambiguous."""
+    rows: dict[str, dict] = {}
+    for item in items:
+        name = _trim_id(item.get(key) or (item.get(fallback) if fallback else None))
+        if name:
+            rows[name] = {} if name in rows else item
+    return rows
+
+
+def _lm_details(runtime: list[dict] | None, catalog: list[dict], residents: set[str]) -> dict[str, dict]:
+    # The native catalog uses model keys and distinct loaded instance IDs. A
+    # context setting belongs only to the exact instance reporting it.
+    records = []
+    for model in catalog:
+        if model.get("type") != "llm":
+            continue
+        caps = _object(model.get("capabilities"))
+        common = {
+            "max_context_tokens": model.get("max_context_length"),
+            "size_bytes": model.get("size_bytes"),
+            "parameters": model.get("params_string"),
+            "quantization": _object(model.get("quantization")).get("name"),
+            "vision": caps.get("vision"),
+            "tool_use": caps.get("trained_for_tool_use"),
+        }
+        key = _trim_id(model.get("key"))
+        instances = model.get("loaded_instances")
+        matched_key = False
+        for instance in instances if isinstance(instances, list) else ():
+            name = _trim_id(_object(instance).get("id"))
+            if not name:
+                continue
+            matched_key = matched_key or name == key
+            context = _object(instance.get("config")).get("context_length")
+            if runtime is not None and name not in residents:
+                context = None
+            records.append(dict(common, id=name, context_tokens=context))
+        if key and not matched_key:
+            records.append(dict(common, id=key))
+    details = {name: clean_details(row) for name, row in _index(records, "id").items()}
+    for name, row in _index(runtime or [], "id").items():
+        legacy = clean_details({
+            "max_context_tokens": row.get("max_context_length"),
+            "quantization": row.get("quantization"),
+            "context_tokens": row.get("loaded_context_length") if name in residents else None,
+        })
+        details[name] = legacy | details.get(name, {})
+    return details
+
+
+def _ollama_details(catalog: dict[str, dict], running: dict[str, dict]) -> dict[str, dict]:
+    result = {}
+    for name in catalog.keys() | running.keys():
+        item, live = catalog.get(name, {}), running.get(name, {})
+        if item.get("digest") and live.get("digest") and item["digest"] != live["digest"]:
+            live = {}
+        labels = _object(item.get("details")) or _object(live.get("details"))
+        result[name] = clean_details({
+            "size_bytes": item.get("size"),
+            "parameters": labels.get("parameter_size"),
+            "quantization": labels.get("quantization_level"),
+            "context_tokens": live.get("context_length"),
+            "vram_bytes": live.get("size_vram"),
+        })
+    return result
 
 
 async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, Any]]:
-    offline = {
-        "catalog_ok": False,
-        "catalog_ids": set(),
-        "residency_ok": False,
-        "resident_ids": set(),
-    }
-    raw: dict[str, dict[str, Any]] = {
-        "lm-studio": dict(offline),
-        "ollama": dict(offline),
-    }
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            lm_catalog, lm_resident, ollama_catalog, ollama_resident = await asyncio.gather(
-                _probe(client, f"{lm_url}/v1/models", _parse_lm_catalog),
-                _probe_lm_runtime(client, f"{lm_url}/api/v0/models"),
-                _probe(client, f"{ollama_url}/api/tags", _parse_ollama_catalog),
-                _probe(client, f"{ollama_url}/api/ps", _parse_ollama_residents),
+            lm, runtime, native, tags, running = await asyncio.gather(
+                _probe(client, f"{lm_url}/v1/models", "data"),
+                _probe(client, f"{lm_url}/api/v0/models", "data"),
+                _probe(client, f"{lm_url}/api/v1/models", "models"),
+                _probe(client, f"{ollama_url}/api/tags", "models"),
+                _probe(client, f"{ollama_url}/api/ps", "models"),
             )
     except Exception:
-        return raw
+        lm = runtime = native = tags = running = None
 
-    raw["lm-studio"] = {
-        "catalog_ok": lm_catalog[0],
-        "catalog_ids": lm_catalog[1] - lm_resident[2],
-        "residency_ok": lm_resident[0],
-        "resident_ids": lm_resident[1],
+    # Native details never grant availability, residency or lifecycle controls.
+    residents: set[str] = set()
+    excluded: set[str] = set()
+    for item in runtime or []:
+        name = _trim_id(item.get("id"))
+        if not name:
+            continue
+        kind = item.get("type")
+        if isinstance(kind, str) and kind.strip() and kind.strip().lower() not in _CONVERSATIONAL_LM_STUDIO_TYPES:
+            excluded.add(name)
+        elif isinstance(item.get("state"), str) and item["state"].lower() == "loaded":
+            residents.add(name)
+    installed = _index(tags or [], "name")
+    loaded = _index(running or [], "name", "model")
+    return {
+        "lm-studio": {
+            "catalog_ok": lm is not None,
+            "catalog_ids": set(_index(lm or [], "id")) - excluded,
+            "residency_ok": runtime is not None,
+            "resident_ids": residents,
+            "details": _lm_details(runtime, native or [], residents),
+        },
+        "ollama": {
+            "catalog_ok": tags is not None,
+            "catalog_ids": set(installed),
+            "residency_ok": running is not None,
+            "resident_ids": set(loaded),
+            "details": _ollama_details(installed, loaded),
+        },
     }
-    raw["ollama"] = {
-        "catalog_ok": ollama_catalog[0],
-        "catalog_ids": ollama_catalog[1],
-        "residency_ok": ollama_resident[0],
-        "resident_ids": ollama_resident[1],
-    }
-    return raw
 
 
 def _raw_cache_is_fresh_locked(cache_key: tuple[str, str]) -> bool:
@@ -401,6 +395,9 @@ async def get_local_model_inventory(
                     ),
                 }
             )
+            details = raw.get("details", {}).get(model_id)
+            if details:
+                rows[-1]["details"] = dict(details)
             if resident is True:
                 resident_models.append({"provider": provider, "id": model_id})
 

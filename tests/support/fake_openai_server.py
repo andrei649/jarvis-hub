@@ -331,7 +331,9 @@ class _Handler(BaseHTTPRequestHandler):
     # ── routes ──
     def do_GET(self) -> None:
         owner = self.server.owner
-        if self.path.split("?", 1)[0] == "/v1/models":
+        if self.path in owner.catalog_responses:
+            self._send_json(200, owner.catalog_responses[self.path])
+        elif self.path.split("?", 1)[0] == "/v1/models":
             self._send_json(200, {"object": "list",
                                   "data": [{"id": owner.model, "object": "model"}]})
         elif self.path in ("/", "/health"):
@@ -439,6 +441,7 @@ class FakeOpenAIServer:
         self.stopping = threading.Event()
         self._lock = threading.Lock()
         self._counter = 0
+        self.catalog_responses: dict[str, dict] = {}
         self._port = port
         self._server: _Server | None = None
         self._thread: threading.Thread | None = None

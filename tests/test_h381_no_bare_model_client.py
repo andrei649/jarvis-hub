@@ -142,7 +142,7 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
         "to resolve a model id; no prompt, image or credential (control-plane poller — "
         "the scope note in egress.py keeps these out of the ledger on purpose)",
     ("agents/core/llm/local_model_inventory.py", "_probe_providers"):
-        "header-less GETs of catalog/residency (/v1/models, /api/v0/models, /api/tags, "
+        "header-less GETs of catalog/residency (/v1/models, /api/v0/models, /api/v1/models, /api/tags, "
         "/api/ps) on the configured LM Studio/Ollama servers; no prompt, image or credential",
     ("agents/core/llm/model_setup.py", "_client"):
         "the loopback Ollama client for tags/pull/delete, loopback enforced in code at the "

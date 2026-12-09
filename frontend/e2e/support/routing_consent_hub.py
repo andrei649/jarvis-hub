@@ -177,6 +177,15 @@ class InterruptibleModel(FakeOpenAIServer):
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        self.catalog_responses.update({
+            "/api/v0/models": {"data": [{"id": LOCAL_MODEL, "type": "llm", "state": "loaded"}]},
+            "/api/v1/models": {"models": [{
+                "type": "llm", "key": LOCAL_MODEL, "max_context_length": 131072,
+                "quantization": {"name": "Q4_K_M"}, "params_string": "8B",
+                "capabilities": {"vision": False, "trained_for_tool_use": True},
+                "loaded_instances": [{"id": LOCAL_MODEL, "config": {"context_length": 8192}}],
+            }]},
+        })
         self.started = threading.Event()
         self.release = threading.Event()
         self.tool_returned = threading.Event()

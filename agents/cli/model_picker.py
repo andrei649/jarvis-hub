@@ -5,6 +5,8 @@ import json
 import re
 from urllib.parse import quote, urlsplit
 
+from agents.model_details import clean_details
+
 from .client import HubError
 from .custom_endpoints import BASE as CUSTOM
 
@@ -76,6 +78,10 @@ def _catalog(client):
                 "model": _label(row["model" if kind != "local" else "id"]),
                 "active": row.get("active") is True,
             }
+            if kind == "local":
+                details = clean_details(row.get("details"))
+                if details:
+                    item["details"] = details
             if kind != "local":
                 item.update(host=_label(row["host"]), data_policy=_label(row["data_policy"]))
                 if item["data_policy"] not in (
@@ -103,6 +109,31 @@ def _catalog(client):
                 )
             choices.append(item)
     return choices, unavailable
+
+
+def _details_line(details):
+    parts = []
+    context = details.get("context_tokens")
+    maximum = details.get("max_context_tokens")
+    if context is not None:
+        parts.append(f"loaded context {context} tokens")
+    if maximum is not None:
+        parts.append(f"max context {maximum} tokens")
+    for key, label in (("size_bytes", "size"), ("vram_bytes", "VRAM")):
+        if key in details:
+            size = details[key]
+            amount = f"{size} bytes"
+            if size >= 2**20:
+                divisor, unit = (2**30, "GiB") if size >= 2**30 else (2**20, "MiB")
+                amount = f"{size / divisor:.2f} {unit} ({amount})"
+            parts.append(f"{label} {amount}")
+    for key in ("parameters", "quantization"):
+        if key in details:
+            parts.append(f"{key} {details[key]}")
+    for key, label in (("vision", "vision"), ("tool_use", "tool training")):
+        if key in details:
+            parts.append(f"{label} {'yes' if details[key] else 'no'}")
+    return ", ".join(parts)
 
 
 def _select(client, item):
@@ -189,6 +220,8 @@ def run(ns, ctx):
                 f"{n}. {'*' if item['active'] else ' '} {item['kind']}  {item['provider']}  "
                 f"{item['model']}  {item.get('host', '')}"
             )
+            if item.get("details"):
+                ctx.say("   " + _details_line(item["details"]))
         if not ns.pick or not choices:
             return EXIT_OK
         if ctx.inp is None:
