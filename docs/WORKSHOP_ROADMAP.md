@@ -13,6 +13,8 @@ after the workspace opens still needs a separate trial.
 
 Follow the [implementation order for all 220 P0 contracts](DAILY_USE_P0.md). Begin with one local conversation, verify its actual model and recover it after interruption. Move individual workflows as they pass the trials below.
 
+For step 01, [start two named profiles](profile-lifecycle.md) and choose one for each CLI command. The preview checks the local destination before sending a question. Desktop switching, removal and checks with separate private accounts remain open under HM-06.
+
 For step 02, [resume a desktop text reply](chat-reconnect.md#resume-the-same-reply) after the first words appear. Check that the rest arrives once. A hub restart or a closed tab still needs separate recovery from history. Keep two-window recovery and Workshop corrections open.
 
 For step 26, [open a second browser window](chat-reconnect.md#open-the-same-chat-in-another-window) and refresh a saved reply while keeping a draft in the first. Verify that a third conversation stays selected on the hub. Moving a live reply between windows and running on another machine remain separate checks.

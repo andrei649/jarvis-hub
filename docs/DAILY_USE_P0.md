@@ -21,6 +21,23 @@ The base version can stop a single text reply and [transfer selected short chats
 
 ### Checks on the combined preview
 
+For [named profiles](profile-lifecycle.md), two Windows hubs started in safe mode,
+imported synthetic chats with the same title and restarted with their ports
+exchanged. Each CLI selection found its own history and retained its settings.
+In a separate trial, two simulated local servers advertised the same model name.
+Each received only its own question. Both deliberate wrong destinations were
+refused. These trials left personal credentials, vaults and scheduled work alone.
+Desktop switching and safe profile removal remain open.
+
+On Windows the first wider run had 815 passes, 35 skips and 38 failures.
+After correcting the command inventory, using the shared environment aliases
+and allowing the test fixtures to load their own settings, 36 of those failures
+passed in focused reruns. Two existing identity fixtures could not create
+symbolic links on this machine (Windows error 1314). No system permissions
+changed. The final Windows CLI selection passed 274 tests with one skip.
+The wider Linux rerun passed 899 tests, including the two identity cases,
+and skipped 19. These were focused suites.
+
 For [desktop startup](../desktop/README.md#if-the-desktop-cannot-start), an
 isolated Windows build used a different app identity, loopback port and shorter
 wait. The test drove hidden native WebViews against disposable services. It
@@ -170,7 +187,7 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 
 ### Evidence after the review
 
-As of December 9 the preview has specific progress notes for **46 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
+As of December 9 the preview has specific progress notes for **48 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
 
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
@@ -182,10 +199,10 @@ The table groups each requirement by its original backlog family. A zero means t
 | HM-13 · Scheduled work | 23 | 5 | [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
 | HM-10 · Skills | 22 | 6 | [H024, H147, H346, H352, H647](skill-versions.md), [H338](chat-skills.md) |
 | HM-16 · External tools | 21 | 2 | [H300](chat-reconnect.md#check-what-an-interrupted-tool-did), [H554](mcp-independent-consent.md) |
-| HM-06 · Profiles | 16 | 1 | [H269](credential-readiness.md) |
+| HM-06 · Profiles | 16 | 3 | [H036, H250](profile-lifecycle.md), [H269](credential-readiness.md) |
 | HM-09 · Memory | 15 | 4 | [H045](memory-write-review.md#local-search-after-restart), [H424, H605](memory-write-review.md), [H425](memory-removal.md) |
 | HM-25 · Migration and recovery | 11 | 4 | [H005](hermes-preview.md#browse-by-source-and-recorded-calls), [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
-| **Total** | **220** | **46** | |
+| **Total** | **220** | **48** | |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 

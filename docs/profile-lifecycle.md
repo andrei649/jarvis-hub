@@ -2,17 +2,36 @@
 
 Named profiles give separate local data roots to separate Nerva processes. The default installation stays at its existing data root. A named profile lives beside it, at `<install-root>-profiles/<name>`. Each root has its own settings, memory, credentials, audit trail, and hub lock. The install identity and emergency stop remain shared.
 
+In a source checkout, use `python scripts/nerva.py` wherever the examples say `nerva`. Run it from the repository root with the project environment active.
+
 ```text
 nerva profile list
 nerva profile create demo
+nerva profile create house
 nerva -p demo profile status
 nerva -p demo config path
 nerva -p demo config set llm.tool_loop_max_iterations 12
+nerva profile start demo --port 8123 --check
 ```
 
 `profile create` makes an empty directory. It does not copy settings, secrets, `.env`, or data from another profile. Names are 1–32 lowercase letters, digits, `-`, or `_`, beginning with a letter or digit. `default` is reserved. Existing and linked profile paths are refused.
 
-`-p NAME` selects a profile for that command, before its stores are imported. `JARVIS_PROFILE=NAME` selects it for a process launched with that environment. `profile status` identifies the selection and whether its root exists; `profile list` marks the selection for the current command. There is no stored active-profile marker, implicit fallback, or change to the default. Start each hub with its intended profile environment and a distinct listen address when running several hubs.
+`-p NAME` selects a profile for that command, before its stores are imported. `JARVIS_PROFILE=NAME` (or its `NERVA_PROFILE` alias) selects it for a process launched with that environment. `profile status` identifies the selection and whether its root exists; `profile list` marks the selection for the current command. There is no stored active-profile marker, implicit fallback, or change to the default.
+
+## Start two profiles
+
+After creating both profiles, run each foreground command in its own terminal.
+
+```text
+nerva profile start demo --port 8123
+nerva profile start house --port 8124
+```
+
+`profile start NAME --port PORT [--safe-mode] [--check]` requires an existing named profile and an explicit numeric port from 1 to 65535. It binds the hub to `127.0.0.1`, shows the checkout, profile root and URL, and starts with a clean system-only child environment; the selected profile's `.env` supplies its own settings and credentials. `--safe-mode` forwards the recovery switch. `--check` reports the target without reading `.env`, writing profile state or starting a hub. A contradictory explicit `-p`, `JARVIS_PROFILE` or `NERVA_PROFILE` is refused. The standalone `scripts/start_profile.py` also accepts `--port`; without it, the script preserves the profile's port setting or the hub default and does not claim a URL.
+
+With both hubs running, `nerva -p demo status` and `nerva -p house status` discover their local ports independently. Commands using the shared CLI client read its live `hub.endpoint.json` record, probe `/healthz` without a credential, and require the hub's run identity to match. The command carries that identity too, so a change of hub between the probe and command is refused by a compatible receiving hub. A stale record after a crash, an explicit `NERVA_HUB_URL` pointing to the wrong hub, a missing record, and an older hub without this check fail closed. An explicit URL for a selected profile must be loopback. `-p default` checks that the configured URL serves an unnamed hub. It cannot distinguish two installations that both use their default profile. With no profile selection, online verbs retain their existing URL behavior. Standalone scripts and direct HTTP clients that bypass the CLI client do not inherit this routing check.
+
+This is a trusted-local-loopback guard against accidental cross-profile routing. The probe and command use separate connections. An unrelated listener that takes over the port between them could receive the command. Use direct local connections on a trusted machine. Profile deletion and desktop profile switching remain open. Native mobile stays frozen.
 
 Every named-profile data-root lookup refuses a symbolic link or Windows junction at
 the selected profile or `<install-root>-profiles` directory. The check
