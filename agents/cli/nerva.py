@@ -1017,6 +1017,7 @@ def build_parser() -> argparse.ArgumentParser:
     runs = jobs_verbs.add_parser("runs", help="recent attempts, including deleted jobs")
     runs.add_argument("job_id", nargs="?")
     runs.add_argument("--limit", type=int)
+    runs.add_argument("--before", type=int, help="show retained runs older than this run ID")
     runs.add_argument("--json", action="store_true")
 
     todo = verbs.add_parser("todo", help="the checklists the agent keeps while it works")
@@ -6415,17 +6416,28 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
         if ns.limit is not None and not 1 <= ns.limit <= 100:
             ctx.err.write("run limit must be 1-100\n")
             return EXIT_USAGE
+        if ns.before is not None and not 1 <= ns.before < 2**63:
+            ctx.err.write("--before must be a positive run ID within the signed 64-bit range\n")
+            return EXIT_USAGE
         path = (f"/api/jobs/{quote(ns.job_id, safe='')}/runs" if ns.job_id else "/api/jobs/runs")
-        reply = client.get(path + ("?" + urlencode({"limit": ns.limit}) if ns.limit is not None else "")) or {}
+        params = {k: v for k, v in (("limit", ns.limit), ("before", ns.before)) if v is not None}
+        reply = client.get(path + ("?" + urlencode(params) if params else "")) or {}
         if ns.json:
             machine(reply)
             return EXIT_OK
         runs = reply.get("runs") or []
         if not runs:
-            ctx.say("no runs yet")
+            ctx.say("no older runs retained" if ns.before is not None else "no runs retained")
         for run in runs:
-            ctx.say(f"{_log_display(run.get('job_id'), 80)}  {_log_display(run.get('started_at'), 40)}  "
+            number = f"#{run['id']}  " if type(run.get("id")) is int else ""
+            end = f" → {_log_display(run['finished_at'], 40)}" if run.get("finished_at") else ""
+            ctx.say(f"{number}{_log_display(run.get('job_id'), 80)}  {_log_display(run.get('started_at'), 40)}{end}  "
                     f"{_log_display(run.get('status'), 20):7s} {_log_display(run.get('summary'), 100)}")
+            if run.get("error") and run["error"] != run.get("summary"):
+                ctx.say(f"  {_log_display(run['error'])}")
+        before = reply.get("next_before")
+        if type(before) is int and before > 0:
+            ctx.say(f"Use --before {before} with the same filters for older runs.")
         return EXIT_OK
     if ns.action in ("delete", "remove"):
         reply = client.request("DELETE", f"/api/jobs/{ns.job_id}") or {}

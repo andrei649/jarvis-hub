@@ -37,6 +37,24 @@ from agents.core import settings_db
 from tests.private_file_permissions import assert_private_file
 
 
+def test_jobs_runs_follows_retained_ids_and_keeps_raw_json_separate():
+    row = {"id": 19, "job_id": "demo", "started_at": "start", "finished_at": "finish",
+           "status": "failed", "summary": "attempt", "error": "details\x1b[31m"}
+    older = {"runs": [row], "next_before": 19}
+    hub = _FakeHub({"GET /api/jobs/runs?limit=1&before=27": older,
+                    "GET /api/jobs/demo/runs?before=19": {"runs": [], "next_before": None}})
+    args = ["jobs", "runs", "--limit", "1", "--before", "27"]
+    code, out, _, _ = _run(args, hub)
+    assert code == EXIT_OK and "#19" in out and "finish" in out and "--before 19" in out
+    assert "details" in out and "\x1b" not in out
+    assert json.loads(_run([*args, "--json"], hub)[1]) == older
+    code, out, _, _ = _run(["jobs", "runs", "demo", "--before", "19"], hub)
+    assert code == EXIT_OK and "no older" in out and "--before" not in out
+    for bad in ("0", "-1", str(2**63)):
+        code, _, err, unused = _run(["jobs", "runs", "--before", bad], _FakeHub())
+        assert code == EXIT_USAGE and "--before" in err and not unused.calls
+
+
 def test_jobs_list_distinguishes_paused_engine_and_merged_catch_up():
     scheduler = {"alive": True, "pulse": {"state": "paused", "pid": 42, "last_at": "2026-03-04T10:00:00Z",
                                           "age_s": 62, "observed_at": "2026-03-04T10:01:02Z"},

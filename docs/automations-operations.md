@@ -155,6 +155,16 @@ repair claims left by older versions or guarantee an external recipient received
 a message. For uncertain sends, [review delivery](#recover-one-text-delivery).
 The local scheduler still needs a running hub to fire on time.
 
+## Find an older run
+
+Open **Chat → Options → Scheduled jobs** or the Jobs page. Choose **runs** beside one job to see its five newest retained attempts. Choose **recent runs** to see twenty across jobs, including jobs you deleted. Match the run number to the one in [scheduler diagnostics](#check-the-scheduler-and-missed-runs). Expand a long entry for its full summary and any separate error.
+
+* **Older attempts** or **Older recent runs** appends the next page. In Romanian choose **Rulări mai vechi**. If loading fails, keep the current page open and retry.
+* **Refresh attempts** or **Refresh recent runs** returns to the newest page. A new run can arrive while you browse. Older pages continue below the last run number already shown.
+* History is bounded. An expired record cannot be reconstructed from its number. Pending work and protected results can outlive the usual retention limit.
+
+From the terminal, use `nerva jobs runs --limit 20`, optionally adding the job ID after `runs`. Copy the suggested `--before` value to continue with the same filters. Add `--json` for the full recorded fields. Both owner run-list endpoints accept `before` and return `next_before`. A null value means there are no older retained matches at the time of the read. Older hubs without this field can show only the first page.
+
 ## Inspect jobs from the terminal
 
 Use `nerva jobs list` for saved jobs and scheduler status, and `nerva jobs doctor`

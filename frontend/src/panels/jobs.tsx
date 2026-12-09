@@ -116,21 +116,69 @@ const STATUS_COLOR: Record<string, string> = {
   skipped: 'var(--amber)',
 };
 
-type RecordedRun = { id: number; job_id: string; status: string; started_at: string; summary?: string; error?: string | null };
+type RecordedRun = { id: number; job_id: string; status: string; started_at: string; finished_at?: string; summary?: string; error?: string | null };
 
 function RunHistoryRow({ run, showJob = false }: { run: RecordedRun; showJob?: boolean }) {
   const text = run.summary || run.error || '';
   const separateError = run.error && run.error !== text ? run.error : null;
   const long = text.length > 140;
   const preview = <>
+    {Number.isInteger(run.id) && run.id > 0 && <><code>#{run.id}</code> · </>}
     {showJob && <><span style={mono}>{run.job_id}</span> · </>}
-    <span style={{ color: STATUS_COLOR[run.status] || 'var(--ink-2)' }}>{run.status}</span> · {run.started_at} · {long ? text.slice(0, 140) + '…' : text}
+    <span style={{ color: STATUS_COLOR[run.status] || 'var(--ink-2)' }}>{run.status}</span> · {run.started_at}{run.finished_at && ` → ${run.finished_at}`} · {long ? text.slice(0, 140) + '…' : text}
   </>;
   return <Note>{long || separateError ? <details style={{ overflowWrap: 'anywhere' }}>
     <summary>{preview}</summary>
     {long && <p style={{ whiteSpace: 'pre-wrap' }}>{text}</p>}
     {separateError && <p style={{ whiteSpace: 'pre-wrap' }}>Error · {separateError}</p>}
   </details> : preview}</Note>;
+}
+
+function RunHistory({path, limit, jobId, ro}: {path: string; limit: number; jobId?: string; ro: boolean}) {
+  const [rows, setRows] = useState<RecordedRun[]>([]);
+  const [before, setBefore] = useState<number | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const busy = useRef(false);
+  const generation = useRef(0);
+  const label = (en: string, romanian: string) => ro ? romanian : en;
+  const subject = jobId ? 'attempts' : 'recent runs';
+  const load = async (cursor?: number) => {
+    if (busy.current) return;
+    busy.current = true;
+    const request = ++generation.current;
+    setLoading(true);
+    setError('');
+    try {
+      const reply: any = await apiGet(`${path}?limit=${limit}${cursor ? `&before=${cursor}` : ''}`, {admin: true});
+      if (request !== generation.current) return;
+      const incoming = arr(reply, 'runs') as RecordedRun[];
+      setRows(current => cursor
+        ? [...current, ...incoming.filter(run => !current.some(row => row.id === run.id))]
+        : incoming);
+      setBefore(Number.isInteger(reply?.next_before) && reply.next_before > 0 ? reply.next_before : null);
+    } catch (reason) {
+      if (request === generation.current) setError(refusalReason(reason));
+    } finally {
+      if (request === generation.current) { busy.current = false; setLoading(false); }
+    }
+  };
+  useEffect(() => {
+    void load();
+    return () => { generation.current++; busy.current = false; };
+  }, [path]);
+  return <div role="region" aria-label={jobId ? `job attempts ${jobId}` : 'cross-job recent runs'} style={{padding: '4px 0'}}>
+    <div style={{display: 'flex', gap: 6, flexWrap: 'wrap'}}>
+      <button type="button" className="tool-btn" disabled={loading} onClick={() => void load()} aria-label={label(`Refresh ${subject}`, 'Actualizează istoricul')}>
+        {label(`Refresh ${subject}`, 'Actualizează istoricul')}</button>
+      {before != null && <button type="button" className="tool-btn" disabled={loading} onClick={() => void load(before)} aria-label={label(`Older ${subject}`, 'Rulări mai vechi')}>
+        {label(`Older ${subject}`, 'Rulări mai vechi')}</button>}
+    </div>
+    {loading && <Note>{label('Loading runs…', 'Se încarcă rulările…')}</Note>}
+    {error && <div role="alert"><Note c="var(--red)">{label('Could not load runs', 'Nu s-au putut încărca rulările')} · {error}</Note></div>}
+    {!loading && rows.length === 0 && !error && <Note>{jobId ? label('no attempts recorded yet', 'nicio rulare înregistrată') : label('no cross-job runs recorded yet', 'nicio rulare înregistrată')}</Note>}
+    {rows.map((run, index) => <RunHistoryRow key={run.id ?? `${run.job_id}-${run.started_at}-${index}`} run={run} showJob={!jobId} />)}
+  </div>;
 }
 
 function SchedulerDiagnostics({scheduler, jobs, ro, error, loading, reload}: {
@@ -458,7 +506,7 @@ export function JobsPanel() {
   const [diagnosticJson,setDiagnosticJson] = useState(false);
   const setDiagnostic = (text: string, json = false) => { setDiagnosticText(text); setDiagnosticJson(json); };
   const [incidentRows, setIncidentRows] = useState<any[] | null>(null);
-  const [recentRuns, setRecentRuns] = useState<any[] | null>(null);
+  const [recentRuns, setRecentRuns] = useState(false);
   const [showDeliveries, setShowDeliveries] = useState(false);
   const [inboxRows, setInboxRows] = useState<any[] | null>(null);
   const [inboxUnreadCount, setInboxUnreadCount] = useState<number | null>(null);
@@ -523,7 +571,7 @@ export function JobsPanel() {
   useEffect(() => {
     setRunNote(old => ({...old,...Object.fromEntries(Object.values(receipts).map(r => [r.job_id,receiptText(r)]))}));
   }, [receipts]);
-  const [runs, setRuns] = useState<Record<string, any[] | null>>({});
+  const [runs, setRuns] = useState<Record<string, boolean>>({});
   // H378 — a model pin the hub's selection guards ask about opens a confirmation; confirming
   // sends the same request again with the owner's flags.
   const guard = useSelectionGuard();
@@ -650,12 +698,7 @@ export function JobsPanel() {
     send();
   };
 
-  const showRuns = (id: string) => {
-    if (runs[id]) { setRuns((m) => ({ ...m, [id]: null })); return; }
-    apiGet(`${JOBS_PATH}/${encodeURIComponent(id)}/runs?limit=5`, { admin: true })
-      .then((r: any) => setRuns((m) => ({ ...m, [id]: arr(r, 'runs') })))
-      .catch((err: any) => setRunNote((m) => ({ ...m, [id]: `refused · ${refusalReason(err)}` })));
-  };
+  const showRuns = (id: string) => setRuns(current => ({...current, [id]: !current[id]}));
 
   const alive = scheduler ? scheduler.alive === true : null;
   const nextRuns = alive && !e && (!scheduler?.pulse || scheduler.pulse.state === 'fresh') ? scheduler.next_runs : null;
@@ -678,7 +721,7 @@ export function JobsPanel() {
       <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
         <button className="tool-btn" onClick={()=>apiGet('/api/jobs/doctor',{admin:true}).then(r=>{setIncidentRows(null);setDiagnostic(JSON.stringify(r,null,2),true);}).catch(e=>setDiagnostic(refusalReason(e)))}>doctor</button>
         <button className="tool-btn" onClick={()=>apiGet('/api/jobs/incidents',{admin:true}).then((r:any)=>{const rows=arr(r,'incidents');setIncidentRows(rows);setDiagnostic(rows.length?'':'no open or recorded incidents');}).catch(e=>setDiagnostic(refusalReason(e)))}>incidents</button>
-        <button className="tool-btn" onClick={()=>recentRuns?setRecentRuns(null):apiGet('/api/jobs/runs?limit=20',{admin:true}).then((r:any)=>setRecentRuns(arr(r,'runs'))).catch(e=>setDiagnostic(refusalReason(e)))}>recent runs</button>
+        <button className="tool-btn" aria-expanded={recentRuns} onClick={() => setRecentRuns(value => !value)}>recent runs</button>
         <button type="button" className="tool-btn" aria-expanded={showDeliveries} onClick={() => setShowDeliveries(value => !value)}>{ro ? 'livrări' : 'deliveries'}</button>
         <button type="button" className="tool-btn" onClick={()=>inboxRows?setInboxRows(null):apiGet('/api/jobs/inbox?limit=50',{admin:true}).then((r:any)=>{const rows=arr(r,'items');setInboxRows(rows);if(typeof r?.unread_count==='number')setInboxUnreadCount(r.unread_count);setDiagnostic(rows.length?'':(ro?'niciun rezultat programat înregistrat':'no scheduled results recorded yet'));}).catch(err=>setDiagnostic(refusalReason(err)))}>
           {ro?'rezultate necitite':'unread results'}{unreadCount>0?` (${unreadCount})`:''}
@@ -769,13 +812,7 @@ export function JobsPanel() {
           ))}
         </div>
       )}
-      {recentRuns && (
-        <div role="region" aria-label="cross-job recent runs" style={{ padding: '4px 0' }}>
-          {recentRuns.length === 0 ? <Note>no cross-job runs recorded yet</Note> : recentRuns.map((run: RecordedRun) => (
-            <RunHistoryRow key={run.id ?? `${run.job_id}-${run.started_at}`} run={run} showJob />
-          ))}
-        </div>
-      )}
+      {recentRuns && <RunHistory path="/api/jobs/runs" limit={20} ro={ro} />}
       {scheduler && !scheduler.pulse && alive === false && (
         <Note c="var(--amber)">scheduler not running — nothing will fire until the hub restarts its heartbeat scheduler</Note>
       )}
@@ -801,7 +838,7 @@ export function JobsPanel() {
                   ? <button className="tool-btn" title="resume" onClick={() => drive(id, 'resume')}>⏵</button>
                   : <button className="tool-btn" title="pause" onClick={() => drive(id, 'pause')}>⏸</button>}
                 <button className="tool-btn" title="edit name or schedule" onClick={() => openEdit(job)}>edit</button>
-                <button className="tool-btn" title="attempts" onClick={() => showRuns(id)}>runs</button>
+                <button className="tool-btn" title="attempts" aria-expanded={!!runs[id]} onClick={() => showRuns(id)}>runs</button>
                 <button className="tool-btn" title="delete" aria-label={ro ? `Șterge ${job.name}` : `Delete ${job.name}`} onClick={() => remove(id, job.name)}>✕</button>
               </span>
             </Row>
@@ -856,10 +893,7 @@ export function JobsPanel() {
               </Note>
             )}
             {runNote[id] && <Note c={runNote[id].startsWith('refused') ? 'var(--red)' : 'var(--accent-light)'}>{runNote[id]}</Note>}
-            {runs[id] && runs[id]!.map((run: RecordedRun) => (
-              <RunHistoryRow key={run.id ?? run.started_at} run={run} />
-            ))}
-            {runs[id] && runs[id]!.length === 0 && <Note>no attempts recorded yet</Note>}
+            {runs[id] && <RunHistory path={`${JOBS_PATH}/${encodeURIComponent(id)}/runs`} limit={5} jobId={id} ro={ro} />}
           </div>
         );
       })}

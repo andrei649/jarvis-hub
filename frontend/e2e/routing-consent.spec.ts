@@ -2353,6 +2353,51 @@ test('review model proposals in Chat and accept once across two windows', async 
   expect((await page.request.delete('/api/jobs/' + job.id, {headers: adminHeaders})).ok()).toBeTruthy();
 });
 
+test('older job attempts stay reachable when another run arrives', async ({page}) => {
+  test.setTimeout(180_000);
+  await page.context().route('**/*', route =>
+    new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
+  const name = 'History ' + randomUUID();
+  const created = await page.request.post('/api/jobs', {headers: adminHeaders, data: {
+    name, schedule_text: '0 12 1 1 *', action: {type: 'remind', message: 'Synthetic history trial'},
+    options: {deliver: []}, first_run: false,
+  }});
+  expect(created.status()).toBe(201);
+  const id = (await created.json()).job.id;
+  const path = '/api/jobs/' + id;
+  const read = async () => {
+    const response = await page.request.get(path + '/runs', {headers: adminHeaders});
+    expect(response.ok()).toBeTruthy();
+    return (await response.json()).runs as {id: number; status: string}[];
+  };
+  const run = async (count: number) => {
+    const submitted = await page.request.post(path + '/run', {headers: adminHeaders});
+    expect(submitted.ok()).toBeTruthy();
+    await expect.poll(async () => {
+      const rows = await read();
+      return rows.length === count && rows[0].status === 'ok';
+    }, {timeout: 30_000}).toBe(true);
+  };
+  try {
+    for (let n = 1; n <= 6; n++) await run(n);
+    const first = await read();
+    await page.goto('/v2/chat');
+    await page.getByRole('button', {name: 'Options', exact: true}).click();
+    await page.getByRole('button', {name: 'Scheduled jobs', exact: true}).click();
+    await page.getByRole('button', {name: 'Delete ' + name, exact: true}).locator('..').getByTitle('attempts').click();
+    const region = page.getByRole('region', {name: 'job attempts ' + id});
+    const ids = async () => ((await region.innerText()).match(/#\d+/g) || []).map(s => Number(s.slice(1)));
+    await expect.poll(ids).toEqual(first.slice(0, 5).map(r => r.id));
+    await run(7);
+    await region.getByRole('button', {name: 'Older attempts'}).click();
+    await expect.poll(ids).toEqual(first.map(r => r.id));
+    await region.getByRole('button', {name: 'Refresh attempts'}).click();
+    await expect.poll(async () => (await ids())[0]).toBe((await read())[0].id);
+  } finally {
+    expect((await page.request.delete(path, {headers: adminHeaders})).ok()).toBeTruthy();
+  }
+});
+
 test('scheduler diagnostics in Chat reflect actual callbacks and survive a reload', async ({page}) => {
   await page.context().route('**/*', route =>
     new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());

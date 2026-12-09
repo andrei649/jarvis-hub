@@ -25045,6 +25045,7 @@ export interface operations {
             query?: {
                 job_id?: string | null;
                 limit?: number;
+                before?: number | null;
             };
             header?: never;
             path?: never;
@@ -25528,6 +25529,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                before?: number | null;
             };
             header?: never;
             path: {

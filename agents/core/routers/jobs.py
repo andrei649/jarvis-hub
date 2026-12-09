@@ -276,12 +276,13 @@ async def jobs_incident_ack(incident_id: int):
 
 
 @router.get("/api/jobs/runs", dependencies=[Depends(admin_guard)])
-async def jobs_runs_recent(job_id: str | None = None, limit: int = Query(default=100, ge=1, le=100)):
+async def jobs_runs_recent(job_id: str | None = None, limit: int = Query(default=100, ge=1, le=100),
+                           before: int | None = Query(None, ge=1, le=2**63 - 1)):
     runner = _runner()
     if runner is None:
         return _unavailable()
-    return nocache_json({"runs": [run.as_dict() for run in runner.store.runs_recent(limit=limit,
-                                                                                       job_id=job_id)]})
+    runs, next_before = runner.store.runs_page(limit=limit, job_id=job_id, before=before)
+    return nocache_json({"runs": [run.as_dict() for run in runs], "next_before": next_before})
 
 
 class JobDeliveryReview(BaseModel):
@@ -587,13 +588,15 @@ async def jobs_edit(job_id: str, body: JobEditBody):
 
 
 @router.get("/api/jobs/{job_id}/runs", dependencies=[Depends(admin_guard)])
-async def jobs_runs(job_id: str, limit: int = 20):
+async def jobs_runs(job_id: str, limit: int = 20,
+                    before: int | None = Query(None, ge=1, le=2**63 - 1)):
     runner = _runner()
     if runner is None:
         return _unavailable()
     if not 1 <= limit <= 100:
         return _refused("run limit must be 1-100")
-    return nocache_json({"runs": [run.as_dict() for run in runner.store.runs(job_id, limit=limit)]})
+    runs, next_before = runner.store.runs_page(limit=limit, job_id=job_id, before=before)
+    return nocache_json({"runs": [run.as_dict() for run in runs], "next_before": next_before})
 
 
 @router.post("/api/jobs/{job_id}/pause", dependencies=[Depends(admin_guard)])

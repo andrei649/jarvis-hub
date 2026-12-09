@@ -716,6 +716,94 @@ it('expands the recorded summary and failure detail in both job histories withou
   }
 });
 
+it.each([
+  ['attempts', 'job attempts abc123abc123', '/api/jobs/abc123abc123/runs?limit=5', 5],
+  ['recent runs', 'cross-job recent runs', '/api/jobs/runs?limit=20', 20],
+])('pages %s, retries a failed page, and refreshes from the latest', async (trigger, regionName, path, limit) => {
+  let latest = [{id: 42, job_id: JOB.id, status: 'ok', started_at: 'newest', summary: 'newest summary'}];
+  let failOlder = true;
+  const calls = [];
+  global.fetch = vi.fn(async (url, init) => {
+    const request = String(url);
+    calls.push(request);
+    if (request.includes('/api/jobs/blueprints')) return {ok: true, status: 200, json: async () => BLUEPRINTS};
+    if (request.includes(path + '&before=42')) {
+      if (failOlder) { failOlder = false; return {ok: false, status: 503, json: async () => ({detail: 'temporarily unavailable'})}; }
+      return {ok: true, status: 200, json: async () => ({runs: [{id: 41, job_id: 'deleted-job', status: 'failed', started_at: 'older', finished_at: 'later', summary: 'older summary'}], next_before: null})};
+    }
+    if (request.includes(path)) return {ok: true, status: 200, json: async () => ({runs: latest, next_before: 42})};
+    return {ok: true, status: 200, json: async () => ({jobs: [JOB], scheduler: {alive: true}})};
+  });
+  render(<JobsPanel />);
+  await screen.findByText('stand-up');
+  fireEvent.click(trigger === 'attempts' ? screen.getByTitle('attempts') : screen.getByText('recent runs'));
+  const region = await screen.findByRole('region', {name: regionName});
+  await waitFor(() => expect(region.textContent).toContain('#42'));
+  fireEvent.click(screen.getByRole('button', {name: `Older ${trigger}`}));
+  await waitFor(() => expect(region.textContent).toContain('temporarily unavailable'));
+  expect(region.textContent).toContain('#42');
+  fireEvent.click(screen.getByRole('button', {name: `Older ${trigger}`}));
+  await waitFor(() => expect(region.textContent).toContain('#41'));
+  expect(region.textContent).toContain('older → later');
+  if (trigger === 'recent runs') expect(region.textContent).toContain('deleted-job');
+  expect(screen.queryByRole('button', {name: `Older ${trigger}`})).toBeNull();
+  latest = [{id: 43, job_id: JOB.id, status: 'skipped', started_at: 'latest', summary: 'latest summary'},
+    {...latest[0], status: 'failed', summary: 'updated outcome'}];
+  fireEvent.click(screen.getByRole('button', {name: `Refresh ${trigger}`}));
+  await waitFor(() => expect(region.textContent).toContain('#43'));
+  expect(region.textContent).not.toContain('#41');
+  expect(region.textContent).toContain('updated outcome');
+  expect(region.textContent.match(/#42/g)).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', {name: `Older ${trigger}`}));
+  await waitFor(() => expect(region.textContent).toContain('#41'));
+  expect(calls.filter(url => url.includes(path + '&before=42'))).toHaveLength(3);
+});
+
+it('guards duplicate page requests and uses concise Romanian history controls', async () => {
+  const previousLang = document.documentElement.lang;
+  document.documentElement.lang = 'ro';
+  let release;
+  const calls = [];
+  global.fetch = vi.fn(async url => {
+    const request = String(url);
+    calls.push(request);
+    if (request.includes('/api/jobs/abc123abc123/runs?limit=5&before=8')) return new Promise(resolve => {
+      release = () => resolve({ok: true, status: 200, json: async () => ({runs: [{id: 7, job_id: JOB.id, status: 'ok', started_at: 'older'}], next_before: null})});
+    });
+    if (request.includes('/api/jobs/abc123abc123/runs')) return {ok: true, status: 200, json: async () => ({runs: [{id: 8, job_id: JOB.id, status: 'ok', started_at: 'latest'}], next_before: 8})};
+    if (request.includes('/api/jobs/blueprints')) return {ok: true, status: 200, json: async () => BLUEPRINTS};
+    return {ok: true, status: 200, json: async () => ({jobs: [JOB], scheduler: {alive: true}})};
+  });
+  try {
+    render(<JobsPanel />);
+    fireEvent.click(await screen.findByTitle('attempts'));
+    const region = await screen.findByRole('region', {name: 'job attempts abc123abc123'});
+    await waitFor(() => expect(region.textContent).toContain('#8'));
+    const older = screen.getByRole('button', {name: 'Rulări mai vechi'});
+    expect(older.textContent).toBe('Rulări mai vechi');
+    expect(screen.getByRole('button', {name: 'Actualizează istoricul'})).toBeTruthy();
+    fireEvent.click(older);
+    fireEvent.click(older);
+    expect(older.disabled).toBe(true);
+    expect(calls.filter(url => url.includes('&before=8'))).toHaveLength(1);
+    release();
+    await waitFor(() => expect(region.textContent).toContain('#7'));
+  } finally { document.documentElement.lang = previousLang; }
+});
+
+it('keeps a legacy history response browsable without offering an unusable cursor', async () => {
+  mockFetch({
+    'GET /api/jobs/abc123abc123/runs': {runs: [{id: 4, job_id: JOB.id, status: 'ok', started_at: 'then'}]},
+    'GET /api/jobs/blueprints': BLUEPRINTS,
+    'GET /api/jobs': {jobs: [JOB], scheduler: {alive: true}},
+  });
+  render(<JobsPanel />);
+  fireEvent.click(await screen.findByTitle('attempts'));
+  const region = await screen.findByRole('region', {name: 'job attempts abc123abc123'});
+  await waitFor(() => expect(region.textContent).toContain('#4'));
+  expect(screen.queryByRole('button', {name: 'Older attempts'})).toBeNull();
+});
+
 describe('advanced job builder', () => {
   it('reuses the custom creation key after closing the dialog without storing its input', async () => {
     const calls = mockFetch({'GET /api/jobs/blueprints':BLUEPRINTS,'GET /api/jobs':{jobs:[]}});

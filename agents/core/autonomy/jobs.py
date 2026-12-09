@@ -1597,10 +1597,21 @@ class JobStore:
 
     def runs(self, job_id: str, limit: int = 20) -> list[JobRun]:
         limit = max(1, min(int(limit), MAX_RUNS_KEPT))
+        return self._query_runs(limit=limit, job_id=str(job_id))
+
+    def _query_runs(self, *, limit: int, job_id: str | None = None,
+                    before: int | None = None) -> list[JobRun]:
+        query = "SELECT * FROM job_runs WHERE 1=1"
+        params: list[Any] = []
+        if job_id is not None:
+            query += " AND job_id = ?"
+            params.append(str(job_id))
+        if before is not None:
+            query += " AND id < ?"
+            params.append(before)
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM job_runs WHERE job_id = ? ORDER BY id DESC LIMIT ?",
-                (str(job_id), limit),
+                query + " ORDER BY id DESC LIMIT ?", (*params, limit),  # nosec B608 - fixed clauses, bound values
             ).fetchall()
         return [
             JobRun(int(r["id"]), r["job_id"], r["started_at"], r["finished_at"], r["status"], r["summary"] or "", r["error"])
@@ -1610,15 +1621,17 @@ class JobStore:
     def runs_recent(self, limit: int = 100, job_id: str | None = None) -> list[JobRun]:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("run limit must be 1-100")
-        with self._lock:
-            if job_id is None:
-                rows = self._conn.execute("SELECT * FROM job_runs ORDER BY id DESC LIMIT ?",
-                                          (limit,)).fetchall()
-            else:
-                rows = self._conn.execute("SELECT * FROM job_runs WHERE job_id=? ORDER BY id DESC LIMIT ?",
-                                          (str(job_id), limit)).fetchall()
-        return [JobRun(int(r["id"]), r["job_id"], r["started_at"], r["finished_at"],
-                       r["status"], r["summary"] or "", r["error"]) for r in rows]
+        return self._query_runs(limit=limit, job_id=job_id)
+
+    def runs_page(self, *, limit: int, job_id: str | None = None,
+                  before: int | None = None) -> tuple[list[JobRun], int | None]:
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("run limit must be 1-100")
+        if before is not None and (type(before) is not int or not 1 <= before <= 2**63 - 1):
+            raise ValueError("before must be a positive SQLite run ID")
+        rows = self._query_runs(limit=limit + 1, job_id=job_id, before=before)
+        page = rows[:limit]
+        return page, page[-1].id if len(rows) > limit else None
 
 
 # ── the runner ───────────────────────────────────────────────────────────────

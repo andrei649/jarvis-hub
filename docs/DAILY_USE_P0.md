@@ -10,6 +10,7 @@ The base version can stop a single text reply and [transfer selected short chats
 
 | Try | What to check |
 | --- | --- |
+| [Find an older run](automations-operations.md#find-an-older-run) | Match a run number from recovery to its history. Page back while a new attempt arrives. Check retained records for a deleted job. |
 | [Check the scheduler and missed runs](automations-operations.md#check-the-scheduler-and-missed-runs) | Refresh after 15 seconds. Check the process, last callback, missed slot, request and run outcome before retrying. |
 | [Run one task in the background](automations-operations.md#run-one-task-in-the-background) | Switch chats, open the saved reply from the notice and keep your draft. Cancel a second task and inspect its history. |
 | [Repeat an instruction in the same Chat](automations-operations.md#repeat-an-instruction-in-the-same-conversation) | Try a single local run. Check the saved reply, pause future runs and keep the draft. |
@@ -27,6 +28,8 @@ The base version can stop a single text reply and [transfer selected short chats
 | [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
 
 ### Checks on the combined preview
+
+For H451, the [history trial](../frontend/e2e/routing-consent.spec.ts) opened five attempts, added a seventh while browsing, found the remaining older record without duplication and refreshed to the newest. A separate disposable hub retained 135 attempts after deleting the job. The narrow browser and both CLI views each reached all 135 IDs in order, once per traversal. [API checks](../tests/test_h015_job_operations_api.py) cover owner access, identical timestamps and later inserts. Records outside retention remain unavailable.
 
 For H451, the [desktop trial](../frontend/e2e/routing-consent.spec.ts) saw a second actual callback and retained the process ID across reload. A separate local trial started the full hub twice with one disposable profile. A recent reminder produced one completed request and a successful run. An expired reminder produced a skipped run. Both records survived the forced restart, the displayed PID matched the new process and neither slot ran twice. The narrow browser showed both outcomes. [Recovery tests](../tests/test_jobs_recovery.py) cover concurrent migration, merged requests and missing history. Check external delivery separately. A pulse cannot rule out another process using the same profile. Broader autonomous attempt history remains open.
 

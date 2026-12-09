@@ -2,7 +2,7 @@
 
 ## December 9 · Compare daily work with Hermes 1.0
 
-Check the [scheduler and missed runs](automations-operations.md#check-the-scheduler-and-missed-runs) before moving unattended work. H451 now shows the serving process, recent callbacks and what happened to missed slots. Compare the request, run and delivery before retrying. Confirm the intended profile and keep one hub per profile.
+Check the [scheduler and missed runs](automations-operations.md#check-the-scheduler-and-missed-runs) before moving unattended work. H451 now shows the serving process, recent callbacks and what happened to missed slots. Use [retained run history](automations-operations.md#find-an-older-run) to match the run number, including after a job is deleted. Compare the request, run and delivery before retrying. Confirm the intended profile and keep one hub per profile.
 
 Try [one background task](automations-operations.md#run-one-task-in-the-background) in desktop Chat. H072 now covers starting, checking and cancelling a local turn and finding its saved reply while working elsewhere. Broader delegation and notifications across clients remain open.
 
