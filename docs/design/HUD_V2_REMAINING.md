@@ -1,5 +1,7 @@
 # HUD v2 — Remaining work (next PR)
 
+Desktop Chat opens the [scheduled jobs panel](../automations-operations.md#manage-a-reminder-from-chat) from Options. It shares the existing administrator checks and template editor. The entry and delete confirmation support English and Romanian. Some editor controls remain English. Native mobile stays frozen.
+
 Desktop Provider Quota now shows [daily estimates and a private comparison](../DAILY_USE_P0.md#check-daily-cloud-spending).
 The limit link filters Settings to the relevant field. Native mobile stays frozen.
 

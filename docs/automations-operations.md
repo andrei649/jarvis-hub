@@ -1,5 +1,19 @@
 # Inspect and maintain scheduled jobs
 
+## Manage a reminder from Chat
+
+In desktop Chat, open **Options → Scheduled jobs** (Romanian **Opțiuni → Sarcini programate**). This opens the active profile’s jobs. Your draft stays in the composer. Opening the panel does not submit the message or schedule anything.
+
+1. Choose **Habit reminder**, fill in the habit and check the schedule before pressing **arm**. This creates a recurring reminder. Use **custom job** for a different action.
+2. Pause it before changing the time. Select **edit**, save, check the next run and resume when ready. Check the scheduler status and time zone before relying on delivery.
+3. To remove it, select the delete button and check the name and ID in the confirmation. Close the panel to return to the draft.
+
+If creation appears to time out, reopen the list and check for the job before submitting again. A repeated submission can create a second job.
+
+The isolated browser test in `frontend/e2e/routing-consent.spec.ts` creates a future reminder, pauses it, changes its name and schedule, resumes it and confirms deletion. It checks that the draft survives and no chat turn is sent. Actual delivery, automatic suggestions and safe retries after a lost creation receipt remain separate checks.
+
+## Inspect jobs from the terminal
+
 Use `nerva jobs list` for saved jobs and scheduler status, and `nerva jobs doctor`
 for a health check. Doctor is read-only and exits nonzero when it finds a problem.
 `nerva jobs status JOB_ID` shows one job and its recent runs.

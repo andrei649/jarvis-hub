@@ -15,11 +15,17 @@ The base version can stop a single text reply and [transfer selected short chats
 | [Saved facts, approval](memory-write-review.md) and [removal](memory-removal.md) | Use **Memory Write → Keep an editable fact** for a preference that survives restart. Start a new local chat with `/new`. Search memory is temporary by default. [Enable local SQLite search](memory-write-review.md#local-search-after-restart) to keep indexed text across restarts. Review proposed edits and the IDs affected by a tracked removal. |
 | [Combine skills](chat-skills.md) | Choose and reorder up to five procedures in Chat. In the terminal, repeat a selection on ordinary text turns and clear it with `/preload clear`. |
 | [Skill versions](skill-versions.md) | Compare a local procedure with a published package, select an older revision and review files before replacing your copy. |
+| [Scheduled jobs in Chat](automations-operations.md#manage-a-reminder-from-chat) | Keep a draft open while you set up a reminder, change its time or cancel it. Check the list before retrying a creation whose result is uncertain. |
 | [Scheduled text](automations-operations.md#recover-one-text-delivery) | In Jobs, open Deliveries. Inspect an interrupted result. Retry only a known unsent destination. Acknowledge an uncertain result only after checking the destination. |
 | [External tools](mcp-negotiation.md) | Update HTTP approval clients to supply the reviewed `definition_digest`. Review again if a definition changes. |
 | [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
 
 ### Checks on the combined preview
+
+For H074 and H458, the [Chat reminder trial](automations-operations.md#manage-a-reminder-from-chat)
+used a disposable profile. The scheduled job stayed deleted after reload.
+The composer kept the unsent draft when the dialog closed. Both TypeScript
+checks, the production build and all 5,486 frontend tests passed.
 
 For H370, [check daily cloud spending](#check-daily-cloud-spending). In an
 isolated browser trial a simulated provider reported 18 input and 10 output
@@ -211,7 +217,7 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 
 ### Evidence after the review
 
-As of December 9 the preview has specific progress notes for **50 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
+As of December 9 the preview has specific progress notes for **52 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
 
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
@@ -220,13 +226,13 @@ The table groups each requirement by its original backlog family. A zero means t
 | HM-22 · Approvals and network access | 46 | 2 | [H488](memory-write-review.md), [H555](mcp-catalog-change.md) |
 | HM-07 · Model selection | 36 | 10 | [H370](#check-daily-cloud-spending), [H031, H261](#model-selection), [H381](prompt-attribution.md), [H369, H377, H634](#compare-installed-local-models), [H374, H606, H635](#try-another-model-on-the-same-local-server) |
 | HM-04 · Chat continuity | 30 | 13 | [H210](chat-reconnect.md#when-a-chat-save-cannot-be-confirmed), [H064](chat-reconnect.md#find-name-or-copy-a-conversation-from-chat), [H180](chat-reconnect.md#open-the-same-chat-in-another-window), [H140](chat-reconnect.md#resume-the-same-reply), [H195](hermes-preview.md#branch-a-chat-or-move-it-to-a-project), [H060, H395, H678, H697](chat-reconnect.md), [H141, H436, H437, H439](hermes-preview.md) |
-| HM-13 · Scheduled work | 23 | 5 | [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
+| HM-13 · Scheduled work | 23 | 7 | [H074, H458](automations-operations.md#manage-a-reminder-from-chat), [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
 | HM-10 · Skills | 22 | 6 | [H024, H147, H346, H352, H647](skill-versions.md), [H338](chat-skills.md) |
 | HM-16 · External tools | 21 | 2 | [H300](chat-reconnect.md#check-what-an-interrupted-tool-did), [H554](mcp-independent-consent.md) |
 | HM-06 · Profiles | 16 | 4 | [H036, H250](profile-lifecycle.md), [H155](profile-lifecycle.md#open-another-profile-from-the-desktop), [H269](credential-readiness.md) |
 | HM-09 · Memory | 15 | 4 | [H045](memory-write-review.md#local-search-after-restart), [H424, H605](memory-write-review.md), [H425](memory-removal.md) |
 | HM-25 · Migration and recovery | 11 | 4 | [H005](hermes-preview.md#browse-by-source-and-recorded-calls), [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
-| **Total** | **220** | **50** | |
+| **Total** | **220** | **52** | |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 
@@ -442,6 +448,8 @@ For H338, [combine skills](chat-skills.md) in the desktop picker or preload them
 | 15 | Manage credentials and remote tool identities | Rotate, expire and revoke references. Verify callbacks, tool discovery and refusal when a secret is absent. Exercise independent requests without leaking credentials or enabling unapproved sampling. | H187, H254, H271, H272, H494, H550, H553 |
 
 ## Run a recurring task without duplicate effects
+
+The desktop [Chat reminder trial](automations-operations.md#manage-a-reminder-from-chat) covers manual template selection and job controls for step 17. Suggested automations, duplicate submissions and recovery across a missed run still need separate checks.
 
 | Order | Work | First proof | Audit IDs |
 | --- | --- | --- | --- |
