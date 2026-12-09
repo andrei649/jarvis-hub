@@ -417,11 +417,7 @@ def main() -> None:
                                 or set(payload.get("tier_ids", [])) != (affected if tiers is not None else set())):
                             raise HTTPException(400, "not this synthetic removal task")
                         if task.status == "approved":
-                            approved = [item.id for item in queue.list(status="approved", limit=100000)]
-                            if approved == [task.id]:
-                                await web.orch.autonomy.tick(limit=1)
-                            elif queue.get(task.id).status not in ("running", "done"):
-                                raise HTTPException(409, "another task is approved")
+                            await web.orch.autonomy.tick(limit=1, task_id=task.id)
                         elif task.status not in ("running", "done"):
                             raise HTTPException(409, "synthetic removal is not approved")
                         return {"task": queue.get(task.id).to_dict()}

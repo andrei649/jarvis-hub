@@ -18,6 +18,8 @@ The base version can stop a single text reply and [transfer selected short chats
 
 ### Checks on the combined preview
 
+For [reviewed memory removal](memory-removal.md), 557 focused backend tests passed on each of Windows and Linux. The full frontend run passed 5,364 tests during development. After the final accessibility and navigation edits, the 15 panel tests, both TypeScript checks and all 13 browser scenarios passed. The removal trial also passed at 390 pixels with a fresh reload. It used synthetic records and targeted the approved task in the test hub. Store tests reopened both files and checked that unrelated records survived. Full backend execution, native mobile and erasure across separate sources remain open.
+
 For [offline search recovery](backup-rehearsal.md#repair-chat-search-offline), 76 focused Windows tests and 187 focused Linux tests passed, including the final archive filename checks on their respective platforms. Windows now recognizes the same database under different filename casing. Earlier broader runs passed 905 Linux tests and 884 Windows tests. Windows skipped 11 and failed nine because this account could not create symbolic links. Those nine passed on Linux. No live profile was restored. The repair command runs locally from the repository. Desktop and mobile clients are unchanged in this step.
 
 For model search, all 12 desktop browser scenarios, the browser test typecheck, 223 focused Windows tests and 417 focused Linux tests passed. During development, broader runs passed 910 tests on Linux and 908 on Windows. One additional Windows test lacked permission to create a symbolic link. That case passed on Linux. Full backend execution remains open. The browser trial used synthetic chats and local responders. An early trial exposed an automatic web lookup for a history question. The fixture blocked the connection. Explicit `session_search` requests and recognized history phrases now skip automatic plugin lookups. Other wording, model choices and explicit tool calls still matter. The native mobile client is unchanged.
@@ -87,6 +89,18 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 | [20–26](#extend-the-workflows-that-passed) | 54 | Extend proven workflows across more models, memory stores, skills and clients. |
 
 ### Evidence after the review
+
+As of December 9 the preview has specific progress notes for **19 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
+
+| Where to try it | IDs with new evidence |
+| --- | --- |
+| [Model choice](#model-selection) and [destination](prompt-attribution.md) | H031, H261, H269, H381 |
+| [Conversation recovery](chat-reconnect.md) | H060, H300, H395, H678, H697 |
+| [Transfer and search](hermes-preview.md), [backup and repair](backup-rehearsal.md) | H141, H162, H436, H437, H439, H642, H693 |
+| [Reviewed memory removal](memory-removal.md) | H425 |
+| [External tool consent](mcp-independent-consent.md) and [catalog changes](mcp-catalog-change.md) | H554, H555 |
+
+For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 
 **Step 06.** The [H162 recovery rehearsal](backup-rehearsal.md) passed for a full encrypted backup with two browser authentication modes and offline restore. Live replacement and native mobile remain unverified.
 
