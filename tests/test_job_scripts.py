@@ -415,6 +415,39 @@ async def test_approved_literal_source_runs_after_original_file_changes(tmp_path
 
 @scheduled_scripts_posix
 @pytest.mark.asyncio
+async def test_retry_uses_complete_script_output_without_another_task(tmp_path, scripts):
+    from agents.core.channels.delivery_ledger import note_send_failure
+
+    store, runner, job, tasks, outputs, prompts = make_runtime(
+        tmp_path, scripts, delivery=['ntfy', 'second'])
+    attempted = []
+
+    async def second(text):
+        attempted.append(text)
+        if len(attempted) == 1:
+            note_send_failure(status=429)
+            return False
+        return True
+
+    runner._orch.channels['second'] = SimpleNamespace(send=second)
+    original = 'daily report ' + 'x' * 3100 + ' final line'
+    try:
+        run = await runner.fire(job.id)
+        complete(tasks[1], stdout=original)
+        await runner.reconcile_scripts()
+        [row] = store.deliveries.list(open_only=True)
+        assert row['run_id'] == run.id and row['target'] == 'second'
+        assert store.deliveries.preview(row['id'])['text'] == original
+        assert (await runner.text_delivery.review(row['id'], row['revision'], 'retry'))['status'] == 'sent'
+        await runner.reconcile_scripts()
+        assert outputs == [original] and attempted == [original, original]
+        assert len(tasks) == 1 and not prompts and store.get(job.id).attempts == 1
+    finally:
+        store.close()
+
+
+@scheduled_scripts_posix
+@pytest.mark.asyncio
 @pytest.mark.parametrize('change', ['delete', 'stop'])
 async def test_model_wait_rechecks_job_and_estop_before_delivery(tmp_path, scripts, monkeypatch, change):
     from agents.core import estop
@@ -433,7 +466,7 @@ async def test_model_wait_rechecks_job_and_estop_before_delivery(tmp_path, scrip
         await runner.fire(job.id)
         complete(tasks[1])
         running = asyncio.create_task(runner.reconcile_scripts())
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), 10)
         if change == 'delete':
             runner.delete(job.id)
         else:

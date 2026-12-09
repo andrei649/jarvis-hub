@@ -201,6 +201,10 @@ def test_capacity_counts_rows_and_payload_bytes_without_pruning(tmp_path, monkey
             other.prepare(job, next_run.id, "later", {"telegram": targets["telegram"]})
         assert len(other.list(job_id=job.id, open_only=True)) == 2
         monkeypatch.setattr(jobs_delivery, "MAX_OPEN_PER_JOB", 2_048)
+        monkeypatch.setattr(jobs_delivery, "MAX_OPEN", 2)
+        with pytest.raises(DeliveryCapacity, match="capacity"):
+            other.prepare(job, next_run.id, "later", {"telegram": targets["telegram"]})
+        monkeypatch.setattr(jobs_delivery, "MAX_OPEN", 8_192)
         monkeypatch.setattr(jobs_delivery, "MAX_PAYLOAD_BYTES", 10)
         with pytest.raises(DeliveryCapacity, match="payload capacity"):
             other.prepare(job, next_run.id, "éé", {"telegram": targets["telegram"]})
