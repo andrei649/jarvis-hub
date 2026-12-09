@@ -37,6 +37,20 @@ from agents.core import settings_db
 from tests.private_file_permissions import assert_private_file
 
 
+def test_jobs_list_distinguishes_paused_engine_and_merged_catch_up():
+    scheduler = {"alive": True, "pulse": {"state": "paused", "pid": 42, "last_at": "2026-03-04T10:00:00Z",
+                                          "age_s": 62, "observed_at": "2026-03-04T10:01:02Z"},
+                 "recovery": {"scan": "incomplete", "failures": 1, "recent": [
+                     {"job_id": "demo", "slot": "2026-03-04T09:00:00Z", "action": "merged",
+                      "request_id": "req1", "status": "completed", "run_id": "7", "run_status": "failed"}]}}
+    hub = _FakeHub({"GET /api/jobs": {"scheduler": scheduler, "jobs": []}})
+    code, out, _, _ = _run(["jobs", "list"], hub)
+    assert code == EXIT_OK and "scheduler paused" in out and "scheduler alive" not in out
+    assert "PID 42" in out and "62s" in out and "incomplete" in out
+    assert "demo" in out and "merged" in out and "completed" in out and "req1" in out
+    assert "run 7 · failed" in out
+
+
 class _FakeHub:
     """Records every request; answers from a route table; raises what it is told to."""
 

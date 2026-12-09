@@ -1,11 +1,14 @@
 """Read-only owner-job health, including silent schedule and held-delivery failures."""
 
+import asyncio
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
+from agents.core import scheduler_health
 from agents.core.autonomy.jobs import JobRunner, JobStore
 
 NOW = datetime(2026, 9, 15, 12, tzinfo=UTC)
@@ -24,11 +27,17 @@ class Scheduler:
         self.reads += 1
         return self.jobs
 
+    def add_job(self, callback, trigger, **options):
+        assert trigger == "interval" and options["seconds"] == 15
+        self.beat = callback
+
 
 @pytest.fixture
 def setup(tmp_path):
     store = JobStore(tmp_path / "jobs.db")
     scheduler = Scheduler()
+    scheduler_health.install_pulse(scheduler)
+    asyncio.run(scheduler.beat())
     orch = SimpleNamespace(channels={})
     runner = JobRunner(store, orch=orch, scheduler=lambda: scheduler,
                        now=lambda: NOW.timestamp(), quiet=lambda: False)
@@ -42,6 +51,49 @@ def setup(tmp_path):
 
 def codes(report):
     return {problem["code"] for problem in report["problems"]}
+
+
+def test_pulse_requires_a_recent_callback_in_the_serving_process(setup, monkeypatch):
+    _, scheduler, _, runner, _ = setup
+    clock = [100.0]
+    monkeypatch.setattr(scheduler_health, "monotonic", lambda: clock[0])
+    scheduler_health.install_pulse(scheduler)
+    pending = runner.snapshot()["pulse"]
+    assert pending["state"] == "waiting" and pending["pid"] is None
+    clock[0] += 46
+    assert "scheduler_pulse_stale" in codes(runner.doctor())
+    asyncio.run(scheduler.beat())
+    pulse = runner.doctor()["scheduler"]["pulse"]
+    assert pulse["state"] == "fresh" and pulse["pid"] == os.getpid()
+    assert pulse["age_s"] == 0 and pulse["last_at"]
+    clock[0] += 46
+    assert runner.snapshot()["pulse"]["state"] == "stale"
+    asyncio.run(scheduler.beat())
+    scheduler.state = 2
+    assert runner.snapshot()["alive"]  # still owns scheduling, no competing manual tick
+    assert runner.snapshot()["pulse"]["state"] == "paused"
+    scheduler.state = 1
+    monkeypatch.setattr(scheduler_health, "getpid", lambda: -1)
+    foreign = runner.snapshot()["pulse"]
+    assert foreign["state"] == "unavailable" and foreign["pid"] is None
+    assert "scheduler_pulse_unavailable" in codes(runner.doctor())
+
+
+def test_missing_probe_and_failed_recovery_are_visible_without_disclosing_errors(setup, monkeypatch):
+    _, scheduler, _, runner, _ = setup
+    monkeypatch.setattr(runner, "_scheduler", lambda: Scheduler())
+    monkeypatch.setattr(runner, "recovery_report", lambda: 1 / 0)
+    report = runner.doctor()
+    assert {"scheduler_pulse_unavailable", "recovery_unavailable"} <= codes(report)
+    assert "division" not in json.dumps(report)
+    assert runner.snapshot()["recovery"]["scan"] == "unavailable"
+
+
+def test_current_pulse_supersedes_a_past_misfire(setup):
+    store, scheduler, _, runner, _ = setup
+    scheduler.jobs.append(SimpleNamespace(id="scheduler-pulse", next_run_time=NOW + timedelta(seconds=15)))
+    store.record_scheduler_result("scheduler-pulse", "missed")
+    assert runner.doctor()["ok"] is True
 
 
 def test_healthy_snapshot_is_read_only_and_contains_no_message(setup):
@@ -244,14 +296,20 @@ def test_existing_database_migrates_without_losing_job_state(setup):
 
 @pytest.mark.asyncio
 async def test_real_scheduler_registration_and_pause_are_observed(tmp_path):
+    from apscheduler.events import EVENT_JOB_EXECUTED
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
     scheduler = AsyncIOScheduler(timezone="UTC")
     store = JobStore(tmp_path / "real-scheduler.db")
     runner = JobRunner(store, orch=SimpleNamespace(channels={}),
                        scheduler=lambda: scheduler, quiet=lambda: False)
+    fired = asyncio.Event()
+    scheduler.add_listener(lambda event: fired.set(), EVENT_JOB_EXECUTED)
+    scheduler_health.install_pulse(scheduler)
     scheduler.start()
     try:
+        await asyncio.wait_for(fired.wait(), timeout=10)
+        assert runner.snapshot()["pulse"]["pid"] == os.getpid()
         runner.create(name="hourly", schedule_text="0 * * * *",
                       action={"type": "remind", "message": "never sent"},
                       options={"deliver": []})

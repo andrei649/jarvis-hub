@@ -438,9 +438,10 @@ class HeartbeatScheduler:
 
         jobs = getattr(orchestrator, "jobs", None)
         if jobs is not None:
-            from .scheduler_health import install_scheduler_health
+            from .scheduler_health import install_pulse, install_scheduler_health
 
             install_scheduler_health(self.scheduler, jobs.store)
+            install_pulse(self.scheduler)
 
         for agent_id, config in self._heartbeat_configs.items():
             if agent_id in self._blocked:

@@ -2353,6 +2353,38 @@ test('review model proposals in Chat and accept once across two windows', async 
   expect((await page.request.delete('/api/jobs/' + job.id, {headers: adminHeaders})).ok()).toBeTruthy();
 });
 
+test('scheduler diagnostics in Chat reflect actual callbacks and survive a reload', async ({page}) => {
+  await page.context().route('**/*', route =>
+    new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
+  await page.goto('/v2/chat');
+  const open = async () => {
+    await page.getByRole('button', {name: 'Options', exact: true}).click();
+    await page.getByRole('button', {name: 'Scheduled jobs', exact: true}).click();
+  };
+  const read = async () => {
+    const response = await page.request.get('/api/jobs', {headers: adminHeaders});
+    expect(response.ok()).toBeTruthy();
+    return (await response.json()).scheduler;
+  };
+  await expect.poll(async () => (await read()).pulse.state).toBe('fresh');
+  const first = await read();
+  expect(first.pulse.pid).toBeGreaterThan(0);
+  expect(first.recovery.scan).toBe('complete');
+  await open();
+  const panel = page.getByRole('region', {name: 'Scheduler diagnostics'});
+  await expect(panel).toContainText(String(first.pulse.pid));
+  await expect.poll(async () => Date.parse((await read()).pulse.last_at),
+    {timeout: 45_000, intervals: [1000]}).toBeGreaterThan(Date.parse(first.pulse.last_at));
+  const refresh = page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/jobs');
+  await panel.getByRole('button', {name: 'Refresh scheduler status'}).click();
+  const {scheduler} = await (await refresh).json();
+  await expect(panel).toContainText(scheduler.pulse.last_at);
+  await page.reload();
+  await open();
+  await expect(panel).toContainText(String(first.pulse.pid));
+  await expect(panel).toContainText('Recovery scan complete');
+});
+
 test('scheduled jobs in Chat preserve the draft through a reminder lifecycle', async ({page}) => {
   await page.context().route('**/*', route =>
     new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());

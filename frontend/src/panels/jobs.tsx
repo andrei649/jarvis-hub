@@ -24,7 +24,7 @@ import { OptionsEditor, ScheduleBuilder, JobOptions } from './job-builder';
 import { JobCreateDialog } from './job-create-dialog';
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
-import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, actA, refusalReason, inpS } from '../panel-kit';
+import { useApi, arr, mono, note as noteS, Card, State, Row, Tag, actA, refusalReason, inpS } from '../panel-kit';
 import { useSelectionGuard, guardRefusal, type GuardFlags } from '../selection-guard';
 import { usePageHeader } from '../page-header';
 import { navigateHud } from '../hud-routing';
@@ -131,6 +131,68 @@ function RunHistoryRow({ run, showJob = false }: { run: RecordedRun; showJob?: b
     {long && <p style={{ whiteSpace: 'pre-wrap' }}>{text}</p>}
     {separateError && <p style={{ whiteSpace: 'pre-wrap' }}>Error · {separateError}</p>}
   </details> : preview}</Note>;
+}
+
+function SchedulerDiagnostics({scheduler, jobs, ro, error, loading, reload}: {
+  scheduler: any; jobs: any[]; ro: boolean; error: any; loading: boolean; reload: () => void;
+}) {
+  const pulse = scheduler?.pulse;
+  if (!pulse) return null;
+  const label = (en: string, romanian: string) => ro ? romanian : en;
+  const state = ({fresh: label('fresh', 'recentă'), waiting: label('waiting for first callback', 'așteaptă primul apel'),
+    stale: label('stale', 'învechită'), paused: label('paused', 'în pauză'),
+    stopped: label('stopped', 'oprită'), unavailable: label('unavailable', 'indisponibilă')} as Record<string, string>)[pulse.state] || pulse.state;
+  const recovery = scheduler.recovery;
+  const scan = ({not_run: label('not run', 'neefectuată'), running: label('running', 'în curs'),
+    complete: label('complete', 'completă'), incomplete: label('incomplete', 'incompletă'),
+    skipped: label('skipped', 'omisă'), failed: label('failed', 'eșuată'),
+    unavailable: label('unavailable', 'indisponibilă')} as Record<string, string>)[recovery?.scan] || label('unavailable', 'indisponibilă');
+  const action = (row: any) => {
+    if (row.action === 'merged') return label('merged with existing request. The merge alone does not prove a run or delivery',
+      'asociată unei cereri existente. Asocierea singură nu dovedește rularea sau livrarea');
+    if (row.action === 'queued') return label('queued', 'pusă în coadă');
+    if (row.action === 'legacy') return label('legacy record. Slot outcome unknown', 'înregistrare veche. Rezultatul intervalului este necunoscut');
+    if (row.reason === 'outside_window') return label('missed: outside recovery window', 'ratată: în afara ferestrei de recuperare');
+    if (row.reason === 'boot_limit') return label('missed: startup recovery limit', 'ratată: limita de recuperare la pornire');
+    return label('missed', 'ratată');
+  };
+  const recent = [...arr(recovery, 'recent')].sort((a, b) => String(b.slot).localeCompare(String(a.slot)));
+  const renderRow = (row: any, index: number) => {
+    const job = jobs.find(item => String(item.id) === String(row.job_id));
+    return <li key={`${row.job_id}-${row.slot}-${index}`} style={{fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere'}}>
+      {job?.name || label('Unknown job', 'Sarcină necunoscută')} <code>{row.job_id}</code>
+      {' · '}<time dateTime={row.slot}>{row.slot}</time>{' · '}{action(row)}
+      {row.request_id && <> · {label('request', 'cerere')} <code>{row.request_id}</code></>}
+      {row.request_id && <> · {label('request status', 'starea cererii')} {row.status || label('unavailable', 'indisponibilă')}</>}
+      {row.run_id != null && <> · {label('run', 'rulare')} <code>#{row.run_id}</code> · {row.run_status
+        ? `${label('run outcome', 'rezultatul rulării')} ${row.run_status}`
+        : label('run outcome unavailable (history missing)', 'rezultatul rulării indisponibil (istoric lipsă)')}</>}
+    </li>;
+  };
+  return <section role="region" aria-label={label('Scheduler diagnostics', 'Diagnosticarea planificatorului')}
+    style={{border: '1px solid var(--panel-line)', borderRadius: 4, padding: 8, margin: '8px 0'}}>
+    <Row><strong>{label('Scheduler status', 'Starea planificatorului')}</strong>
+      <button type="button" className="tool-btn" disabled={loading} onClick={reload} style={{marginLeft: 'auto'}}>
+        {label('Refresh scheduler status', 'Actualizează starea planificatorului')}</button></Row>
+    {error && <Note c="var(--red)">{label('Refresh failed. Showing cached snapshot only', 'Actualizarea a eșuat. Se afișează doar ultima citire salvată')} · {String(error)}</Note>}
+    <Note c={pulse.state === 'fresh' && !error ? undefined : 'var(--amber)'}>
+      {label('At snapshot', 'La citire')}: {state}. {label('This panel does not update continuously.', 'Acest panou nu se actualizează continuu.')}
+      {' '}{label('Observed by hub', 'Observată de hub')} <time data-snapshot="" dateTime={pulse.observed_at}>{pulse.observed_at}</time>.
+    </Note>
+    <Note>{label('Last callback', 'Ultimul apel')} {pulse.last_at
+        ? <time dateTime={pulse.last_at}>{pulse.last_at}</time> : label('none recorded', 'niciunul înregistrat')}
+      {pulse.age_s != null ? ` · ${pulse.age_s}s` : ''}
+      {pulse.pid != null ? ` · PID ${pulse.pid}` : ''}</Note>
+    <Note>{label('Recovery scan', 'Verificare recuperare')} {scan}
+      {recovery?.checked_at ? <> · <time dateTime={recovery.checked_at}>{recovery.checked_at}</time></> : ''}
+      {recovery?.failures ? ` · ${recovery.failures} ${label('failures', 'erori')}` : ''}
+      {recovery?.more ? ` · ${label('more records not shown', 'există și alte înregistrări')}` : ''}</Note>
+    {recent.length > 0 && <ul style={{margin: '4px 0', paddingLeft: 20}}>{recent.slice(0, 3).map(renderRow)}</ul>}
+    {recent.length > 3 && <details><summary>{label(`${recent.length - 3} older outcomes`, `${recent.length - 3} rezultate mai vechi`)}</summary>
+      <ul style={{margin: '4px 0', paddingLeft: 20}}>{recent.slice(3).map((row, index) => renderRow(row, index + 3))}</ul>
+    </details>}
+    <Note>{label('Request status and run outcome do not prove delivery.', 'Starea cererii și rezultatul rulării nu dovedesc livrarea.')}</Note>
+  </section>;
 }
 
 type Delivery = { id: number; job_id: string; run_id: number; target: string; status: string;
@@ -596,7 +658,7 @@ export function JobsPanel() {
   };
 
   const alive = scheduler ? scheduler.alive === true : null;
-  const nextRuns = alive && !e ? scheduler.next_runs : null;
+  const nextRuns = alive && !e && (!scheduler?.pulse || scheduler.pulse.state === 'fresh') ? scheduler.next_runs : null;
   useEffect(() => {
     if (!nextRuns) return;
     const now = Date.now();
@@ -609,8 +671,9 @@ export function JobsPanel() {
   }, [nextRuns, reload]);
 
   return (
-    <Card title="SCHEDULED JOBS" live={asLive(d)} sub={jobs.length} onReload={reload}>
+    <Card title="SCHEDULED JOBS" sub={jobs.length} onReload={reload}>
       <State e={e} loading={loading} n={jobs.length + proposals.length} />
+      <SchedulerDiagnostics scheduler={scheduler} jobs={jobs} ro={ro} error={e} loading={loading} reload={reload} />
       {(d || loading) && <ProposalReview ro={ro} proposals={proposals} loading={loading} unavailable={!!e} reload={reload} />}
       <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
         <button className="tool-btn" onClick={()=>apiGet('/api/jobs/doctor',{admin:true}).then(r=>{setIncidentRows(null);setDiagnostic(JSON.stringify(r,null,2),true);}).catch(e=>setDiagnostic(refusalReason(e)))}>doctor</button>
@@ -620,7 +683,8 @@ export function JobsPanel() {
         <button type="button" className="tool-btn" onClick={()=>inboxRows?setInboxRows(null):apiGet('/api/jobs/inbox?limit=50',{admin:true}).then((r:any)=>{const rows=arr(r,'items');setInboxRows(rows);if(typeof r?.unread_count==='number')setInboxUnreadCount(r.unread_count);setDiagnostic(rows.length?'':(ro?'niciun rezultat programat înregistrat':'no scheduled results recorded yet'));}).catch(err=>setDiagnostic(refusalReason(err)))}>
           {ro?'rezultate necitite':'unread results'}{unreadCount>0?` (${unreadCount})`:''}
         </button>
-        {alive===false && <button className="tool-btn" onClick={()=>actA('/api/jobs/tick',{},r=>{setDiagnostic(JSON.stringify(r,null,2),true);reload();},e=>setDiagnostic(refusalReason(e)))}>tick due jobs ({scheduler?.timezone || 'hub time'})</button>}
+        {alive===false && !e && !loading && (!scheduler?.pulse || scheduler.pulse.state === 'stopped') &&
+          <button className="tool-btn" onClick={()=>actA('/api/jobs/tick',{},r=>{setDiagnostic(JSON.stringify(r,null,2),true);reload();},e=>setDiagnostic(refusalReason(e)))}>tick due jobs ({scheduler?.timezone || 'hub time'})</button>}
       </div>
       {/* A <pre> defaults to the browser's monospace: JSON takes the theme's mono, a sentence inherits the interface face. */}
       {diagnostic && <pre style={{...(diagnosticJson ? mono : { ...noteS, fontFamily: 'inherit' }),fontSize:'var(--n-fs-meta)',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{diagnostic}</pre>}
@@ -712,7 +776,7 @@ export function JobsPanel() {
           ))}
         </div>
       )}
-      {scheduler && alive === false && (
+      {scheduler && !scheduler.pulse && alive === false && (
         <Note c="var(--amber)">scheduler not running — nothing will fire until the hub restarts its heartbeat scheduler</Note>
       )}
       {d && jobs.length === 0 && !e && <Note>no jobs armed — pick a blueprint below, or say <span style={mono}>/remind every weekday at 7 | stand-up</span> in chat</Note>}
@@ -728,7 +792,7 @@ export function JobsPanel() {
               <Tag c={st.color}>{st.label}</Tag>
               <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{job.schedule_text || job.cron || ''}{job.one_shot ? ` · ${onceAt(job)}` : ''}</span>
               {typeof next === 'string' && <time dateTime={next} style={{ fontSize: 'var(--n-fs-meta)' }}>
-                Next scheduled {next.replace('T', ' ')} · {scheduler.timezone}
+                {scheduler.pulse ? (ro ? 'Programată la ultima citire' : 'Next scheduled at snapshot') : 'Next scheduled'} {next.replace('T', ' ')} · {scheduler.timezone}
               </time>}
               <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{job.action?.type || ''}</span>
               <span style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>

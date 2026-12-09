@@ -3,8 +3,20 @@
 from datetime import UTC, datetime
 
 
+def diagnostics(runner, scheduler) -> dict:
+    from ..scheduler_health import read_pulse
+
+    try:
+        recovery = runner.recovery_report()
+    except Exception:
+        # A failed history read must not hide the job controls or imply an empty scan.
+        recovery = {"scan": "unavailable", "checked_at": None, "failures": 0, "recent": [], "more": False}
+    return {"pulse": read_pulse(scheduler), "recovery": recovery}
+
+
 def inspect_jobs(runner) -> dict:
     from ..job_toolsets import catalog, resolve_job_policy
+    from ..scheduler_health import PULSE_ID
     from ..settings_db import SettingsUnreadable, read_job_tool_policy
     server = getattr(runner._orch, "tool_rpc", None)
     now = datetime.fromtimestamp(runner._now(), UTC)
@@ -37,6 +49,13 @@ def inspect_jobs(runner) -> dict:
         problem(None, "scheduler_not_running", "Scheduler is stopped or paused")
     if getattr(scheduler, "_nerva_health_error", False):
         problem(None, "health_recording_failed", "Scheduler outcomes could not be persisted")
+    evidence = diagnostics(runner, scheduler)
+    pulse = evidence["pulse"]["state"]
+    if pulse in {"waiting", "stale", "unavailable"}:
+        problem(None, "scheduler_pulse_" + pulse, "No recent scheduler callback confirmed in this hub process")
+    scan = evidence["recovery"]["scan"]
+    if scan in {"failed", "incomplete", "unavailable", "skipped"}:
+        problem(None, "recovery_" + scan, "Check missed slots and request history before repeating work")
 
     def next_run(job_id, entry):
         value = getattr(entry, "next_run_time", None)
@@ -110,7 +129,7 @@ def inspect_jobs(runner) -> dict:
             if target not in channels:
                 problem(job.id, "channel_unavailable", f"channel {target!r} is not connected")
     for job_id, entry in registered.items():
-        if job_id not in owner_ids:
+        if job_id not in owner_ids and job_id != PULSE_ID:
             outcome = outcomes.get(job_id)
             rows.append({"job_id": job_id, "active": True, "next_run_at": next_run(job_id, entry),
                          "last_outcome": outcome})
@@ -120,6 +139,7 @@ def inspect_jobs(runner) -> dict:
     return {
         "ok": not problems, "checked_at": now.isoformat(), "jobs": rows,
         "scheduler": {
+            **evidence,
             "alive": alive, "timezone": str(getattr(scheduler, "timezone", "unknown")),
             "registered": sorted(key[4:] for key in registered if key.startswith("job-")),
             "jobs": len(jobs), "runnable": sum(bool(job.runnable) for job in jobs),

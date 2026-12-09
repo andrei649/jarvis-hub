@@ -6280,18 +6280,37 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.dump(reply)
             return EXIT_OK
         scheduler = reply.get("scheduler") or {}
+        pulse = scheduler.get("pulse") or {}
+        state = pulse.get("state") or ("alive" if scheduler.get("alive") else "NOT RUNNING")
         ctx.say(
-            f"scheduler {'alive' if scheduler.get('alive') else 'NOT RUNNING'} — "
+            f"scheduler {state} — "
             f"{scheduler.get('runnable', 0)} runnable, {scheduler.get('paused', 0)} paused"
             + (f", {scheduler['held']} held for quiet hours" if scheduler.get("held") else "")
             + (" — quiet hours now" if scheduler.get("quiet_hours") else "")
         )
+        if pulse:
+            proof = (f"PID {pulse['pid']} at {pulse['last_at']} ({pulse['age_s']}s ago)"
+                     if pulse.get("pid") is not None else "no callback confirmed in this process")
+            ctx.say(f"  checked {pulse['observed_at']} · {proof}")
+        recovery = scheduler.get("recovery") or {}
+        if recovery:
+            ctx.say(f"  missed-slot scan {recovery['scan']} · {recovery.get('checked_at') or 'no timestamp'}"
+                    f" · {recovery.get('failures', 0)} known failures")
+            for item in recovery.get("recent", []):
+                detail = item.get("reason") or ""
+                if item.get("request_id"):
+                    detail = f"request {item['request_id']} · {item.get('status') or 'status unavailable'}"
+                if item.get("run_id") is not None:
+                    detail += f" · run {item['run_id']} · {item.get('run_status') or 'outcome unavailable'}"
+                ctx.say(f"    {item['slot']} {item['job_id']} {item['action']} {detail}".rstrip())
+            if recovery.get("more"):
+                ctx.say("    Older slots omitted. Check individual job histories.")
         for job in reply.get("jobs") or []:
             state = "paused" if job.get("paused_reason") else ("on" if job.get("enabled") else "off")
             last = f"{job.get('last_status')} {job.get('last_run_at') or ''}".strip() if job.get("last_status") else "never ran"
             ctx.say(f"{job.get('id')}  {state:6s} {job.get('schedule_text', ''):28s} {job.get('name', '')}  [{last}]")
             due = (scheduler.get("next_runs") or {}).get(job.get("id"))
-            if due and scheduler.get("alive") and state == "on":
+            if due and scheduler.get("alive") and pulse.get("state", "fresh") == "fresh" and state == "on":
                 ctx.say(f"  Next scheduled {due}  {scheduler.get('timezone', '')}")
         if not reply.get("jobs"):
             ctx.say("no jobs — `nerva jobs blueprints` shows what you can arm in one line")

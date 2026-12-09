@@ -878,9 +878,20 @@ class JobStore:
         # queue does — the WAL is shared by the gateway drain loop and cron firings.
         self._conn = sqlite3.connect(str(self._path), check_same_thread=False, timeout=30.0)
         self._conn.row_factory = sqlite3.Row
-        with self._lock:
+        with self._lock, self._conn:
             self._conn.execute("PRAGMA busy_timeout=30000")
-            self._conn.execute("PRAGMA journal_mode=WAL")
+            # SQLite can reject a simultaneous journal-mode change without waiting.
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    self._conn.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
+            # Inspect and migrate the old columns under the same writer lock.
+            self._conn.execute("BEGIN IMMEDIATE")
             self._conn.execute(
                 """CREATE TABLE IF NOT EXISTS jobs (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, schedule_text TEXT NOT NULL,
@@ -921,7 +932,12 @@ class JobStore:
                 "CREATE TABLE IF NOT EXISTS scheduler_results "
                 "(job_id TEXT PRIMARY KEY, status TEXT NOT NULL, recorded_at TEXT NOT NULL)"
             )
-            self._conn.commit()
+            self._conn.execute("CREATE TABLE IF NOT EXISTS job_catch_ups (job_id TEXT NOT NULL, "
+                               "slot TEXT NOT NULL, claimed_at TEXT NOT NULL, PRIMARY KEY(job_id, slot))")
+            columns = {row[1] for row in self._conn.execute("PRAGMA table_info(job_catch_ups)")}
+            for name in ("action", "reason", "request_id", "run_id"):
+                if name not in columns:
+                    self._conn.execute(f"ALTER TABLE job_catch_ups ADD COLUMN {name} TEXT")
         from .jobs_scripts import ScriptAttempts
         self.script_attempts = ScriptAttempts(self)
         from .jobs_dispatch import ManualDispatch
@@ -1258,11 +1274,22 @@ class JobStore:
         zone = getattr(self, "schedule_zone", None)
         return zone() if callable(zone) else app_schedule_timezone()
 
-    def ensure_catch_up_claims(self) -> None:
+    def catch_up_report(self) -> tuple[list[dict], bool]:
         with self._lock:
-            self._conn.execute("CREATE TABLE IF NOT EXISTS job_catch_ups (job_id TEXT NOT NULL, "
-                               "slot TEXT NOT NULL, claimed_at TEXT NOT NULL, PRIMARY KEY(job_id, slot))")
-            self._conn.commit()
+            rows = self._conn.execute("""SELECT c.job_id,c.slot,c.action,c.reason,c.request_id,
+                COALESCE(c.run_id,CAST(r.run_id AS TEXT)) AS run_id,h.status AS run_status,
+                CASE WHEN r.status='waiting' AND h.id IS NULL THEN 'unknown'
+                     WHEN r.status='waiting' AND h.status!='pending' THEN 'completed'
+                     ELSE r.status END AS status
+                FROM job_catch_ups c LEFT JOIN job_requests r ON r.id=c.request_id AND r.job_id=c.job_id
+                LEFT JOIN job_runs h ON h.id=CAST(COALESCE(c.run_id,CAST(r.run_id AS TEXT)) AS INTEGER)
+                    AND h.job_id=c.job_id
+                ORDER BY c.slot DESC,c.job_id DESC LIMIT 21""").fetchall()
+        return ([{"job_id": row["job_id"], "slot": row["slot"],
+                  "action": row["action"] or "legacy", "reason": row["reason"],
+                  "status": row["status"], "request_id": row["request_id"],
+                  "run_id": row["run_id"], "run_status": row["run_status"]}
+                 for row in rows[:20]], len(rows) > 20)
 
     def claim_catch_up_locked(self, job_id: str, slot: str) -> None:
         """Share the caller's transaction with the queued request or missed-run record."""
@@ -1307,8 +1334,6 @@ class JobStore:
                 self.deliveries.delete_locked(self._conn, str(job_id))
                 self._conn.execute("DELETE FROM job_held WHERE job_id = ?", (str(job_id),))
                 self._conn.execute("DELETE FROM job_ticks WHERE job_id = ?", (str(job_id),))
-                self._conn.execute("CREATE TABLE IF NOT EXISTS job_catch_ups (job_id TEXT NOT NULL, "
-                                   "slot TEXT NOT NULL, claimed_at TEXT NOT NULL, PRIMARY KEY(job_id, slot))")
                 self._conn.execute("DELETE FROM job_catch_ups WHERE job_id = ?", (str(job_id),))
                 self._prune_run_history_locked(self._conn, str(job_id))
                 self._conn.commit()
@@ -1506,6 +1531,7 @@ class JobStore:
         summary: str = "",
         error: str | None = None,
         catch_up_slot: str | None = None,
+        catch_up_reason: str | None = None,
     ) -> JobRun:
         summary = str(summary or "")[:MAX_TEXT]
         error = None if error is None else str(error)[:MAX_TEXT]
@@ -1520,6 +1546,10 @@ class JobStore:
                     (str(job_id), started_at, finished_at, status, summary, error),
                 )
                 run_id = int(cursor.lastrowid)
+                if catch_up_slot is not None:
+                    self._conn.execute("UPDATE job_catch_ups SET action='missed',reason=?,run_id=? "
+                                       "WHERE job_id=? AND slot=?",
+                                       (catch_up_reason, str(run_id), job_id, catch_up_slot))
                 self._prune_run_history_locked(self._conn, str(job_id))
                 self._conn.commit()
             except BaseException:
@@ -1623,6 +1653,14 @@ class JobRunner:
         self.media = ScheduledMedia(self)
         from .jobs_text import ScheduledText
         self.text_delivery = ScheduledText(self)
+        self._recovery_scan = "not_run"
+        self._recovery_checked_at = None
+        self._recovery_failures = 0
+
+    def recovery_report(self) -> dict:
+        recent, more = self.store.catch_up_report()
+        return {"scan": self._recovery_scan, "checked_at": self._recovery_checked_at,
+                "failures": self._recovery_failures, "recent": recent, "more": more}
 
     def bind_scripts(self, *, submit, get, find):
         self._script_runtime.bind(submit=submit, get=get, find=find)
@@ -1779,6 +1817,8 @@ class JobRunner:
         return sorted(self._registered_jobs())
 
     def snapshot(self) -> dict:
+        from .jobs_health import diagnostics
+
         jobs = self.store.list()
         alive = self.scheduler_alive()
         zone = self.scheduler_timezone()
@@ -1790,6 +1830,7 @@ class JobRunner:
             if alive and job.runnable and isinstance(due, datetime) and due.tzinfo is not None:
                 next_runs[job.id] = due.astimezone(zone).isoformat()
         return {
+            **diagnostics(self, self._scheduler()),
             "alive": alive,
             "timezone": str(zone),
             "registered": sorted(registered),
@@ -1848,6 +1889,23 @@ class JobRunner:
         return runs
 
     def fire_overdue_jobs(self, now: datetime | None = None) -> list[dict]:
+        """Run the boot catch-up scan and expose its latest outcome."""
+        self._recovery_scan = "running"
+        self._recovery_checked_at = datetime.now(UTC).isoformat()
+        self._recovery_failures = 0
+        try:
+            outcomes = self._scan_overdue_jobs(now)
+        except BaseException:
+            self._recovery_scan = "failed"
+            self._recovery_failures += 1
+            self._recovery_checked_at = datetime.now(UTC).isoformat()
+            raise
+        if self._recovery_scan == "running":
+            self._recovery_scan = "incomplete" if self._recovery_failures else "complete"
+        self._recovery_checked_at = datetime.now(UTC).isoformat()
+        return outcomes
+
+    def _scan_overdue_jobs(self, now: datetime | None = None) -> list[dict]:
         """Catch up the slots the hub was down for (H459), once, at boot.
 
         For each runnable job, the newest slot since it last did anything (created,
@@ -1863,6 +1921,7 @@ class JobRunner:
         window is caught up here too. Safe mode catches nothing up.
         """
         if self._held():
+            self._recovery_scan = "skipped"
             return []
         timezone = self.scheduler_timezone()
         wall = datetime.now(UTC)
@@ -1871,8 +1930,8 @@ class JobRunner:
             # Never catch up a slot that has not happened on the wall clock.
             logger.warning("missed-slot catch-up skipped: the clock given (%s) is ahead of the wall clock",
                            now.isoformat())
+            self._recovery_scan = "skipped"
             return []
-        self.store.ensure_catch_up_claims()
         live_scheduler = self.scheduler_alive()
         outcomes: list[dict] = []
         queued = 0
@@ -1885,11 +1944,13 @@ class JobRunner:
                 marks.append(_parse_utc(latest[0].started_at))
             known = [mark for mark in marks if mark is not None]
             if not known:
+                self._recovery_failures += 1
                 continue
             try:
                 slot, gap = last_missed_slot(job, now, timezone, max(known))
             except Exception:
-                logger.warning("job %s: missed slots could not be computed", job.id, exc_info=True)
+                self._recovery_failures += 1
+                logger.warning("job %s: missed slots could not be computed", job.id)
                 continue
             if slot is None or (gap is not None and gap <= CATCH_UP_MIN_GAP_S):
                 continue
@@ -1904,9 +1965,10 @@ class JobRunner:
                     receipt = self.store.dispatch.enqueue(job.id, origin="catch_up", catch_up_slot=slot_key)
                 except _SlotAlreadyClaimed:
                     continue
-                except (ValueError, sqlite3.Error) as exc:
+                except (ValueError, sqlite3.Error):
+                    self._recovery_failures += 1
                     # Not queued, so not consumed: a later boot may try this slot again.
-                    logger.warning("job %s: catch-up not queued: %s", job.id, exc)
+                    logger.warning("job %s: catch-up not queued", job.id)
                     continue
                 queued += 1
                 outcomes.append({**outcome, "action": "queued", "request": receipt})
@@ -1920,6 +1982,7 @@ class JobRunner:
                         summary=(f"missed while the hub was down: the {slot_key} slot {why}; "
                                  "the next slot runs as scheduled"),
                         catch_up_slot=slot_key,
+                        catch_up_reason="outside_window" if not within else "boot_limit",
                     )
                 except _SlotAlreadyClaimed:
                     continue

@@ -600,8 +600,13 @@ def _jobs(ctx: CommandContext) -> str:
         state = "paused" if job.paused_reason else ("on" if job.enabled else "off")
         last = f"last {job.last_status} {job.last_run_at}" if job.last_status else "never ran"
         lines.append(f"{job.id} · {state} · {job.schedule_text} · {job.name} ({last})")
-    alive = runner.scheduler_alive()
-    lines.append("scheduler: alive" if alive else "scheduler: NOT RUNNING — nothing will fire")
+    if runner.scheduler_alive():
+        from .scheduler_health import read_pulse
+
+        pulse = read_pulse(runner._scheduler())
+        lines.append(f"scheduler: {pulse['state']} · checked {pulse['observed_at']}")
+    else:
+        lines.append("scheduler: NOT RUNNING — nothing will fire")
     return "\n".join(lines)
 
 

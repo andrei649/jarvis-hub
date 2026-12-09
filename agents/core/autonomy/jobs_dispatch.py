@@ -135,6 +135,9 @@ class ManualDispatch:
                     (s.profile, key_hash, job_id, request_id),
                 )
             receipt = self._get_unlocked(request_id)
+            if catch_up_slot is not None:
+                s._conn.execute("UPDATE job_catch_ups SET action=?,request_id=? WHERE job_id=? AND slot=?",
+                                ("merged" if existing else "queued", request_id, job_id, catch_up_slot))
         return receipt
 
     def cancel_queued(self, job_id, *, origin, reason):
@@ -198,6 +201,9 @@ class ManualDispatch:
                     request_id,
                 ),
             )
+            if run and run.get("id") is not None:
+                s._conn.execute("UPDATE job_catch_ups SET run_id=? WHERE request_id=? AND run_id IS NULL",
+                                (str(run["id"]), request_id))
             old = s._conn.execute(
                 "SELECT id FROM job_requests WHERE status NOT IN ('queued','running','waiting') "
                 "ORDER BY created_at DESC,id DESC LIMIT -1 OFFSET 200"
