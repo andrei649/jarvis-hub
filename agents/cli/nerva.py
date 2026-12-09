@@ -1038,6 +1038,11 @@ def build_parser() -> argparse.ArgumentParser:
     history_agent.add_argument("--unassigned", action="store_true", help="missing, null or empty agent")
     history.add_argument("--older-than", dest="older_than_days", type=int, help="started at least DAYS ago, 0..36500")
     history.add_argument("--query", help="literal case-insensitive metadata text, 1..256 characters")
+    history.add_argument("--source", choices=("native", "hermes", "claude", "codex", "nerva", "unknown"),
+                         help="exact recorded session source")
+    history.add_argument("--min-tool-calls", type=int, help="minimum retained assistant tool calls (inclusive)")
+    history.add_argument("--max-tool-calls", type=int, help="maximum retained assistant tool calls (inclusive)")
+    history.add_argument("--interactive", action="store_true", help="browse pages and inspect a selected recap")
     history.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     renamed = session_verbs.add_parser("rename", help="set a human conversation title")
     renamed.add_argument("session_id")
@@ -6486,12 +6491,19 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
 
     options = {"archived": ns.history_archived, "limit": ns.limit, "max_pages": ns.max_pages,
                "cursor": ns.cursor, "agent": ns.agent, "unassigned": ns.unassigned,
-               "older_than_days": ns.older_than_days, "query": ns.query}
+               "older_than_days": ns.older_than_days, "query": ns.query,
+               "source": ns.source, "min_tool_calls": ns.min_tool_calls,
+               "max_tool_calls": ns.max_tool_calls}
+    if ns.interactive and (ns.json or not (_is_tty(ctx.inp) and _is_tty(ctx.out))):
+        ctx.err.write("Interactive history needs a terminal on stdin and stdout and cannot use --json.\n")
+        return EXIT_USAGE
     try:
         validate_options(**options)
     except ValueError:
         ctx.err.write("Invalid session history options; see sessions history --help.\n")
         return EXIT_USAGE
+    if ns.interactive:
+        return _browse_session_history(ctx, options)
     try:
         document = collect_history(ctx.client(), **options)
         encoded = encode_history(document)
@@ -6510,8 +6522,12 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
         lines = []
         for row in document["sessions"]:
             sid = row.get("resume_id") or row.get("session_id") or row.get("id")
-            lines.append("  ".join(display_text(value) for value in (
-                sid, row.get("started_at"), row.get("agent_id"), row.get("title") or row.get("summary"))).rstrip())
+            fields = (sid, row.get("started_at"), row.get("agent_id"),
+                      row.get("title") or row.get("summary"))
+            if "source" in row:
+                fields += (row["source"],
+                           row["tool_calls"] if row["tool_calls"] is not None else "unknown")
+            lines.append("  ".join(display_text(value) for value in fields).rstrip())
         ctx.say("\n".join(lines) if lines else "No matching sessions in this scan.")
         ctx.err.write(f"Bounded client-side metadata scan: {document['scanned_pages']} pages, "
                       f"{document['scanned_rows']} rows; stop_reason={document['stop_reason']}.\n")
@@ -6519,6 +6535,79 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.err.write(f"Resume with --cursor {document['next_cursor']} and the same filters; "
                           "this is not a fixed snapshot.\n")
     return EXIT_OK
+
+
+def _browse_session_history(ctx: Context, options: dict) -> int:
+    from .session_history import collect_history, display_text
+
+    try:
+        client = ctx.client()
+    except HubUnavailable:
+        ctx.err.write("Session history hub unavailable.\n")
+        return EXIT_NO_HUB
+    options["include_activity"] = True
+    seen_cursors = {options["cursor"]} if options["cursor"] is not None else set()
+    while True:
+        try:
+            document = collect_history(client, **options)
+        except HubUnavailable:
+            ctx.err.write("Session history hub unavailable.\n")
+            return EXIT_NO_HUB
+        except HubError as exc:
+            ctx.err.write("Session history request refused.\n")
+            return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+        except (ValueError, TypeError, RecursionError, UnicodeError, OverflowError):
+            ctx.err.write("Could not read session history.\n")
+            return EXIT_FAILED
+        rows = document["sessions"]
+        for number, row in enumerate(rows, 1):
+            sid = row.get("id") or row["session_id"]
+            title = display_text(row.get("title") or row.get("summary"))[:120]
+            calls = row["tool_calls"] if row["tool_calls"] is not None else "unknown"
+            ctx.say(f"{number}. {sid}  {display_text(row.get('started_at'))[:32]}  "
+                    f"{title}  [{row['source']} · {calls} retained tool call{'s' if calls != 1 else ''}]")
+        if not rows:
+            ctx.say("No matching sessions in this scan.")
+        pages = document["scanned_pages"]
+        more = "More history available." if document["next_cursor"] else "End of history."
+        ctx.say(f"Scanned {pages} page{'s' if pages != 1 else ''}. {more}")
+        while True:
+            ctx.out.write("Select a number, n for next page, or q to quit > ")
+            ctx.out.flush()
+            answer = ctx.inp.readline()
+            if not answer or answer.strip().lower() in ("q", "quit", ""):
+                return EXIT_OK
+            answer = answer.strip().lower()
+            if answer == "n":
+                if document["next_cursor"] is None:
+                    ctx.say("No more pages.")
+                    continue
+                if document["next_cursor"] in seen_cursors:
+                    ctx.err.write("Session history cursor repeated.\n")
+                    return EXIT_FAILED
+                seen_cursors.add(document["next_cursor"])
+                options["cursor"] = document["next_cursor"]
+                break
+            if (len(answer) > 4 or not answer.isascii() or not answer.isdecimal()
+                    or not 1 <= int(answer) <= len(rows)):
+                ctx.say("Choose a shown number, n, or q.")
+                continue
+            sid = rows[int(answer) - 1].get("id") or rows[int(answer) - 1]["session_id"]
+            try:
+                resolved = client.post("/sessions/resolve", {"selector": sid, "latest_mode": False})
+            except HubUnavailable:
+                ctx.err.write("Session recap hub unavailable.\n")
+                return EXIT_NO_HUB
+            except HubError as exc:
+                ctx.err.write("Session recap request refused.\n")
+                return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+            recap = resolved.get("recap") if isinstance(resolved, dict) else None
+            if (not isinstance(resolved, dict) or resolved.get("session_id") != sid
+                    or not isinstance(recap, dict) or not isinstance(recap.get("text"), str)):
+                ctx.err.write("Could not confirm selected session recap.\n")
+                return EXIT_FAILED
+            rendered = "\n".join(display_text(line) for line in recap["text"][:16000].splitlines())
+            ctx.say(rendered + ("\n[recap truncated]" if len(recap["text"]) > 16000 else ""))
 
 
 def _organize_session(ns: argparse.Namespace, ctx: Context) -> int:

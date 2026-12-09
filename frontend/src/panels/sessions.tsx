@@ -118,10 +118,11 @@ const SESSION_PAGE_SIZE = 20;
 
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
 
-function sessionPagePath(archived: boolean, cursor?: string, projectId = ''): string {
+function sessionPagePath(archived: boolean, cursor?: string, projectId = '', activity = false): string {
   const params = new URLSearchParams({ archived: String(archived), limit: String(SESSION_PAGE_SIZE) });
   if (cursor !== undefined) params.set('cursor', cursor);
   if (projectId) params.set('project_id', projectId);
+  if (activity) params.set('activity', 'true');
   return `/sessions/page?${params.toString()}`;
 }
 
@@ -129,13 +130,17 @@ function legacySessionPath(archived: boolean): string {
   return archived ? '/sessions?archived=true' : '/sessions';
 }
 
-function validSessionPage(value: any, projectId = ''): value is { sessions: any[]; next_cursor: string | null } {
+const SOURCES = ['native', 'hermes', 'claude', 'codex', 'nerva', 'unknown'];
+
+function validSessionPage(value: any, projectId = '', activity = false): value is { sessions: any[]; next_cursor: string | null } {
   return !!value && typeof value === 'object' && Array.isArray(value.sessions)
     && (!projectId || value.project_id === projectId)
     && value.sessions.length <= SESSION_PAGE_SIZE && value.sessions.every((row: any) => {
       if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
       const id = row.session_id ?? row.id;
-      return validId(id) && (!projectId || row.project_id === projectId);
+      return validId(id) && (!projectId || row.project_id === projectId)
+        && (!activity || (SOURCES.includes(row.source)
+          && (row.tool_calls === null || (Number.isSafeInteger(row.tool_calls) && row.tool_calls >= 0))));
     })
     && (value.next_cursor === null || (typeof value.next_cursor === 'string'
       && value.next_cursor.length > 0 && value.next_cursor.length <= (projectId ? 768 : 512)));
@@ -224,6 +229,12 @@ export function SessionsPanel() {
   const [query, setQuery] = useState('');
   const [agentFilter, setAgentFilter] = useState('all');
   const [dateFilter, setDateFilter] = useState<DateFilter>('all');
+  const [showActivity, setShowActivity] = useState(false);
+  const [activityUnavailable, setActivityUnavailable] = useState(false);
+  const [sourceFilter, setSourceFilter] = useState('all');
+  const [noTools, setNoTools] = useState(false);
+  const [minTools, setMinTools] = useState('');
+  const [maxTools, setMaxTools] = useState('');
   const [resumed, setResumed] = useState<any>(null);   // { session, recap }
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -261,10 +272,11 @@ export function SessionsPanel() {
     pageBusy.current = false;
     seenCursors.current.clear();
     setPaginationUnavailable(false);
+    setActivityUnavailable(false);
     try {
-      const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter), { admin: true });
+      const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter, showActivity), { admin: true });
       if (!current()) return;
-      if (!validSessionPage(result, projectFilter)) throw new Error('The hub returned an invalid session page');
+      if (!validSessionPage(result, projectFilter, showActivity)) throw new Error('The hub returned an invalid session page');
       setList(uniqueSessions(result.sessions));
       if (result.next_cursor !== null) seenCursors.current.add(result.next_cursor);
       setNextCursor(result.next_cursor);
@@ -281,13 +293,14 @@ export function SessionsPanel() {
         setList(uniqueSessions(legacy.sessions));
         setNextCursor(null);
         setPaginationUnavailable(true);
+        setActivityUnavailable(showActivity);
       } catch (fallbackError: any) {
         if (current()) setListError(fallbackError?.message || 'Failed to load sessions');
       }
     } finally {
       if (current()) setLoading(false);
     }
-  }, [archived, projectFilter, clearPreview]);
+  }, [archived, projectFilter, showActivity, clearPreview]);
 
   useEffect(() => {
     void loadInitialPage();
@@ -330,9 +343,9 @@ export function SessionsPanel() {
     setLoadingOlder(true);
     setOlderError('');
     try {
-      const result: any = await apiGet(sessionPagePath(archived, cursor, projectFilter), { admin: true });
+      const result: any = await apiGet(sessionPagePath(archived, cursor, projectFilter, showActivity), { admin: true });
       if (!current()) return;
-      if (!validSessionPage(result, projectFilter) || (result.next_cursor !== null && seenCursors.current.has(result.next_cursor))) {
+      if (!validSessionPage(result, projectFilter, showActivity) || (result.next_cursor !== null && seenCursors.current.has(result.next_cursor))) {
         throw new Error('The hub returned an invalid session page cursor');
       }
       setList((previous) => appendUniqueSessions(previous, result.sessions));
@@ -346,7 +359,7 @@ export function SessionsPanel() {
         setLoadingOlder(false);
       }
     }
-  }, [archived, projectFilter, loading, nextCursor]);
+  }, [archived, projectFilter, showActivity, loading, nextCursor]);
 
   const openPreview = async (sid: string) => {
     const generation = ++previewGeneration.current;
@@ -385,12 +398,22 @@ export function SessionsPanel() {
   const agentOptions = [...new Set(list.map(sessionAgent).filter((agent): agent is string => agent !== null))];
   // Retain a selected agent if a same-scope refresh removes its last loaded row.
   if (agentFilter.startsWith('agent:') && !agentOptions.includes(agentFilter.slice(6))) agentOptions.push(agentFilter.slice(6));
-  const filtersActive = agentFilter !== 'all' || dateFilter !== 'all' || !!projectFilter;
+  const activityReady = showActivity && !activityUnavailable;
+  const invalidRange = activityReady && minTools !== '' && maxTools !== '' && Number(minTools) > Number(maxTools);
+  const filtersActive = agentFilter !== 'all' || dateFilter !== 'all' || !!projectFilter
+    || (activityReady && (sourceFilter !== 'all' || noTools || minTools !== '' || maxTools !== ''));
   const now = Date.now();
   const visibleSessions = list.filter((session) => {
     if (normalizedQuery && !searchableSessionFields(session).some((value) => value.toLowerCase().includes(normalizedQuery))) return false;
     const agent = sessionAgent(session);
     if (agentFilter === 'unassigned' ? agent !== null : agentFilter !== 'all' && agent !== agentFilter.slice(6)) return false;
+    if (activityReady) {
+      if (sourceFilter !== 'all' && session.source !== sourceFilter) return false;
+      if (noTools && session.tool_calls !== 0) return false;
+      if ((minTools !== '' || maxTools !== '') && (session.tool_calls === null
+        || (minTools !== '' && session.tool_calls < Number(minTools))
+        || (maxTools !== '' && session.tool_calls > Number(maxTools)))) return false;
+    }
     const started = sessionStartedAt(session);
     return dateFilter === 'all' || (dateFilter === 'unknown' ? started === null
       : started !== null && started <= now && started >= now - Number(dateFilter) * 24 * 60 * 60 * 1000);
@@ -405,12 +428,29 @@ export function SessionsPanel() {
     clearFilterContext();
     setAgentFilter('all');
     setDateFilter('all');
+    setSourceFilter('all'); setNoTools(false); setMinTools(''); setMaxTools('');
   };
   const changeSearch = (value: string) => {
     clearPreview();
     setQuery(value);
     setConfirming('');
     setRenaming(null);
+  };
+  const changeActivity = () => {
+    clearFilterContext();
+    invalidateListRequests();
+    setList([]);
+    setListError('');
+    setPaginationUnavailable(false);
+    setActivityUnavailable(false);
+    setSourceFilter('all'); setNoTools(false); setMinTools(''); setMaxTools('');
+    setShowActivity(!showActivity);
+  };
+  const setToolBound = (value: string, setBound: (value: string) => void) => {
+    if (value !== '' && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))) return;
+    clearFilterContext();
+    setNoTools(false);
+    setBound(value);
   };
   const resume = (sid: string) => {
     const current = beginMutation();
@@ -490,12 +530,14 @@ export function SessionsPanel() {
     setNextCursor(null);
     setOlderError('');
     setPaginationUnavailable(false);
+    setActivityUnavailable(false);
     seenCursors.current.clear();
     setArchived(next);
     setProjectFilter(nextProject);
     setQuery('');
     setAgentFilter('all');
     setDateFilter('all');
+    setSourceFilter('all'); setNoTools(false); setMinTools(''); setMaxTools('');
     setConfirming('');
     setNote('');
     setError('');
@@ -526,6 +568,7 @@ export function SessionsPanel() {
     else {
       clearPreview();
       setQuery(''); setAgentFilter('all'); setDateFilter('all');
+      setSourceFilter('all'); setNoTools(false); setMinTools(''); setMaxTools('');
       reload();
     }
   };
@@ -560,6 +603,15 @@ export function SessionsPanel() {
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 5 }}>
       Searches the recent sessions loaded here, not message text.
     </div>
+    <label style={{ display: 'block', fontSize: 'var(--n-fs-meta)', marginBottom: 5 }}>
+      <input type="checkbox" aria-label="Show source and tool counts" checked={showActivity} onChange={changeActivity} /> Show source and tool counts
+    </label>
+    {showActivity && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 5 }}>
+      Reads saved chat histories. Counts cover recorded tool calls in retained assistant messages, not a session’s lifetime. Text-only imports may show no recorded calls even if tools were used.
+    </div>}
+    {activityUnavailable && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', marginBottom: 5 }}>
+      Source and tool counts are unavailable on this account or hub.
+    </div>}
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 5 }}>
       <label style={{ fontSize: 'var(--n-fs-meta)' }}>Agent <select aria-label="Filter loaded sessions by agent" value={agentFilter}
         onChange={(event) => { clearFilterContext(); setAgentFilter(event.target.value); }}>
@@ -574,13 +626,29 @@ export function SessionsPanel() {
         <option value="30">Last 30 days</option>
         <option value="unknown">Unknown date</option>
       </select></label>
+      {activityReady && <>
+        <label style={{ fontSize: 'var(--n-fs-meta)' }}>Source <select aria-label="Filter loaded sessions by source" value={sourceFilter}
+          onChange={event => { clearFilterContext(); setSourceFilter(event.target.value); }}>
+          <option value="all">All sources</option>
+          {SOURCES.map(source => <option key={source} value={source}>{source}</option>)}
+        </select></label>
+        <label style={{ fontSize: 'var(--n-fs-meta)' }}><input type="checkbox" aria-label="Only sessions with no recorded calls"
+          checked={noTools} onChange={event => { clearFilterContext(); setNoTools(event.target.checked); setMinTools(''); setMaxTools(''); }} /> No recorded calls</label>
+        <label style={{ fontSize: 'var(--n-fs-meta)' }}>Min tools <input aria-label="Minimum tool calls" type="number" min="0" step="1"
+          aria-invalid={invalidRange} value={minTools} onChange={event => setToolBound(event.target.value, setMinTools)}
+          style={{ width: '5em', maxWidth: '100%' }} /></label>
+        <label style={{ fontSize: 'var(--n-fs-meta)' }}>Max tools <input aria-label="Maximum tool calls" type="number" min="0" step="1"
+          aria-invalid={invalidRange} value={maxTools} onChange={event => setToolBound(event.target.value, setMaxTools)}
+          style={{ width: '5em', maxWidth: '100%' }} /></label>
+      </>}
       {filtersActive && <button className="tool-btn" aria-label="Reset filters for sessions" onClick={resetFilters}>reset filters</button>}
     </div>
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 5 }}>
-      Filters apply to all pages loaded here. Project filtering also reaches older saved pages. Search, agent and date use loaded pages. Date groups use your local calendar; recent ranges exclude future dates.
+      Filters apply to all pages loaded here. Project filtering also reaches older saved pages. Dates use your local calendar and recent ranges exclude future dates. Tool filters skip unknown counts.
     </div>
     <State e={listError || null} loading={loading} n={list.length} />
-    {!loading && !listError && list.length > 0 && (normalizedQuery || filtersActive) && visibleSessions.length === 0 &&
+    {invalidRange && <div role="alert">The minimum cannot exceed the maximum.</div>}
+    {!invalidRange && !loading && !listError && list.length > 0 && (normalizedQuery || filtersActive) && visibleSessions.length === 0 &&
       <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
         {filtersActive ? 'No loaded sessions match these filters' : 'No recent sessions match this search'}
       </div>}
@@ -624,6 +692,13 @@ export function SessionsPanel() {
         {s?.earlier_part === true && <span data-testid="earlier-part-badge"
           title="an earlier part of this conversation, used again after it was continued — its later turns are only here"
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>earlier part · in use</span>}
+        {activityReady && <>
+          <span data-testid="session-source" style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{s.source}</span>
+          <span data-testid="session-tool-count" style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
+            {s.tool_calls === null ? 'Unknown recorded calls' : s.tool_calls === 0 ? 'No recorded calls'
+              : `${s.tool_calls} recorded call${s.tool_calls === 1 ? '' : 's'}`}
+          </span>
+        </>}
         <span style={{ marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{s?.turns ?? s?.count ?? ''}</span>
         {sid && <button className="tool-btn" disabled={!!busy} aria-label={`preview retained conversation ${sid}`}
           aria-expanded={preview?.sid === sid} onClick={() => void openPreview(sid)}>preview</button>}

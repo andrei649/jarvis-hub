@@ -215,6 +215,7 @@ async def get_sessions_page(
     limit: int = Query(default=20, ge=1, le=100),
     cursor: str | None = None,
     project_id: str | None = None,
+    activity: bool = False,
 ):
     """Owner-only keyset page over the full saved-session list.
 
@@ -222,6 +223,8 @@ async def get_sessions_page(
     uses an explicit stable keyset so owners can page through older history without
     exposing a cursor through the user-guarded endpoint. An optional exact
     Workshop project ID filters before pagination and is echoed in the response.
+    Opt in to inspect each saved history for its origin and recorded assistant
+    tool calls. A null count means unavailable. Live chat selection is unchanged.
     """
     from ..session_document import PROJECT_ID_RE
 
@@ -251,6 +254,13 @@ async def get_sessions_page(
     enriched = [{**row, **title_fields(row.get("metadata")), **_stamp_fields(row),
                  **_lineage_fields(sid, others, continued)}
                 for sid, row in zip(ids, rows, strict=True)]
+    if activity:
+        import asyncio
+
+        from ..session_continuation import saved_activity
+
+        for row in enriched:
+            row.update(await asyncio.to_thread(saved_activity, orch, row["id"], row.get("instance_id")))
     next_cursor = None
     if has_more and rows:
         last = rows[-1]

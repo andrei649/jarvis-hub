@@ -100,6 +100,175 @@ def test_filters_intersect_and_remaining_match_limit_does_not_drop_rows(hub):
     assert (body["scanned_pages"], body["scanned_rows"]) == (3, 5)
 
 
+def test_activity_filters_scan_empty_matches_and_keep_unknown_out(hub):
+    hub.pages = [page(row("wrong-source", source="claude", tool_calls=3),
+                      row("unknown-count", source="codex", tool_calls=None), cursor="cursor-a"),
+                 page(row("too-many", source="codex", tool_calls=5),
+                      row("match", source="codex", tool_calls=3))]
+    code, out, err = run(hub, "--source", "codex", "--min-tool-calls", "2",
+                         "--max-tool-calls", "3", "--json")
+    assert code == EXIT_OK and not err
+    body = json.loads(out)
+    assert [r["id"] for r in body["sessions"]] == ["match"]
+    assert body["filters"]["source"] == "codex"
+    assert body["filters"]["min_tool_calls"] == 2
+    assert body["filters"]["max_tool_calls"] == 3
+    assert all(query(req)["activity"] == ["true"] for req in hub.calls)
+
+
+def test_activity_is_opt_in_and_response_fields_are_whitelisted(hub):
+    hub.pages = [page(row(source="native", tool_calls=0, raw_history=SECRET))]
+    code, out, err = run(hub, "--json")
+    assert code == EXIT_OK and not err
+    assert "source" not in json.loads(out)["sessions"][0]
+    assert "activity" not in query(hub.calls[0]) and SECRET not in out
+    hub.calls.clear()
+    code, out, err = run(hub, "--source", "native", "--json")
+    assert code == EXIT_OK and not err
+    assert json.loads(out)["sessions"][0]["tool_calls"] == 0
+
+
+def test_activity_human_output_distinguishes_zero_and_unknown(hub):
+    hub.pages = [page(row("zero", source="native", tool_calls=0),
+                      row("unknown", source="native", tool_calls=None))]
+    code, out, err = run(hub, "--source", "native")
+    assert code == EXIT_OK and "native  0" in out and "native  unknown" in out
+
+
+@pytest.mark.parametrize("args", [["--min-tool-calls", "-1"], ["--max-tool-calls", "-1"],
+                                    ["--min-tool-calls", "3", "--max-tool-calls", "2"]])
+def test_invalid_activity_options_fail_before_http(hub, args):
+    code, out, _err = run(hub, *args)
+    assert code == EXIT_USAGE and not out and hub.calls == []
+
+
+@pytest.mark.parametrize("bad", [page(row(source="else", tool_calls=1)),
+                                    page(row(source="native", tool_calls=True)),
+                                    page(row(source="native", tool_calls=-1))])
+def test_bad_activity_contract_fails_closed(hub, bad):
+    hub.pages = [bad]
+    code, out, err = run(hub, "--source", "native", "--json")
+    assert code == EXIT_FAILED and not out and err
+
+
+def test_interactive_browse_paginates_empty_match_and_inspects_exact_id():
+    class Tty(io.StringIO):
+        visible = ""
+
+        def isatty(self):
+            return True
+
+        def flush(self):
+            self.visible = self.getvalue()
+            return super().flush()
+
+        def readline(self, *args):
+            assert out.visible == out.getvalue() and "q to quit" in out.visible
+            return super().readline(*args)
+
+    class Client:
+        def __init__(self):
+            self.calls = []
+
+        def get(self, path):
+            self.calls.append(("GET", path))
+            return (page(row("other", source="native", tool_calls=0), cursor="cursor-a")
+                    if len([call for call in self.calls if call[0] == "GET"]) == 1
+                    else page(row("exact-id", resume_id="newer-id", source="codex", tool_calls=2)))
+
+        def post(self, path, body):
+            self.calls.append(("POST", path, body))
+            return {"session_id": "exact-id", "recap": {"text": "Previous conversation:\n● you: safe\x1b[31m"}}
+
+    client = Client()
+    out, err = Tty(), io.StringIO()
+    code = main(["sessions", "history", "--interactive", "--source", "codex", "--max-pages", "1"],
+                context=Context(environ={}, client_factory=lambda env: client,
+                                out=out, err=err, inp=Tty("n\n" + "9" * 5000 + "\n1\nq\n")))
+    assert code == EXIT_OK and not err.getvalue()
+    assert "No matching sessions" in out.getvalue()
+    assert "exact-id" in out.getvalue() and "safe" in out.getvalue()
+    assert "Choose a shown number" in out.getvalue()
+    assert "unknown" not in out.getvalue()
+    assert "2 retained tool calls" in out.getvalue()
+    assert "\x1b" not in out.getvalue()
+    assert client.calls[-1] == ("POST", "/sessions/resolve", {"selector": "exact-id", "latest_mode": False})
+    assert len(client.calls) == 3
+
+
+def test_interactive_browse_requires_terminal_and_refuses_wrong_identity(hub):
+    code, out, err = run(hub, "--interactive")
+    assert code == EXIT_USAGE and not out and err and not hub.calls
+
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+
+    class Client:
+        def get(self, path):
+            return page(row("exact-id", source="native", tool_calls=0))
+
+        def post(self, path, body):
+            return {"session_id": "another-id", "recap": {"text": SECRET}}
+
+    out, err = Tty(), io.StringIO()
+    code = main(["sessions", "history", "--interactive"],
+                context=Context(environ={}, client_factory=lambda env: Client(),
+                                out=out, err=err, inp=Tty("1\n")))
+    assert code == EXIT_FAILED and SECRET not in out.getvalue() + err.getvalue()
+    assert "0 retained tool calls" in out.getvalue()
+
+
+def test_real_route_interactive_browse_synthetic_import_and_recap(backend, monkeypatch):
+    from uuid import uuid4
+
+    from agents.core import session_continuation
+    from agents.core.routers import sessions
+    from agents.core.session_import import import_turns
+
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+
+    turns = [{"role": "user", "content": "synthetic request", "timestamp": "2026-10-25T10:00:00+00:00"},
+             {"role": "assistant", "content": "synthetic answer", "timestamp": "2026-10-25T10:01:00+00:00",
+              "tools": ["read", "search"]}]
+    sid = import_turns(backend.cp, source="codex", external_id="cli-smoke",
+                       turns=turns, request_id=str(uuid4()))["session_id"]
+    backend.cp._conn.execute("UPDATE sessions SET started_at=? WHERE id=?",
+                             ("2026-10-25T10:00:00+00:00", sid))
+    backend.cp._conn.commit()
+
+    class Memory:
+        async def get_history(self, wanted):
+            assert wanted == sid
+            return turns
+
+    async def prepared(_orch, wanted):
+        assert wanted == sid
+
+    monkeypatch.setattr(sessions, "get_orch", lambda: SimpleNamespace(checkpoints=backend.cp,
+                                                                      memory=Memory()))
+    monkeypatch.setattr(session_continuation, "prepare_session", prepared)
+    before = backend.cp._conn.total_changes
+    out, err = Tty(), io.StringIO()
+    code = main(["sessions", "history", "--interactive", "--source", "codex",
+                 "--min-tool-calls", "2", "--max-tool-calls", "2", "--limit", "1",
+                 "--max-pages", "1"], context=Context(
+        environ={"NERVA_HUB_URL": "http://127.0.0.1:8765", "JARVIS_ADMIN_TOKEN": "owner-token-69",
+                 "JARVIS_USER_TOKEN": "user-token-69"},
+        client_factory=backend.factory, out=out, err=err, inp=Tty("n\n1\nq\n")))
+    assert code == EXIT_OK and not err.getvalue()
+    assert "No matching sessions" in out.getvalue()
+    assert sid in out.getvalue() and "2 retained tool calls" in out.getvalue()
+    assert "synthetic answer" in out.getvalue()
+    assert len(backend.calls) == 3
+    assert all(query(req)["activity"] == ["true"] for req in backend.calls[:2])
+    assert urlsplit(backend.calls[-1].full_url).path == "/sessions/resolve"
+    assert json.loads(backend.calls[-1].data)["selector"] == sid
+    assert backend.cp._conn.total_changes == before
+
+
 def test_deduplication_preserves_first_seen_order_across_pages(hub):
     hub.pages = [page(row("first"), cursor="cursor-a"), page(row("first"), row("second"))]
     code, out, err = run(hub, "--json")

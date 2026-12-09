@@ -455,14 +455,14 @@ def _fresh_editor_session(sid) -> bool:
     return acp_sessions.get(sid) is not None
 
 
-def _load_locked(orch, sid):
-    """Caller holds manager then conversation lock; never switches current ID."""
+def _load_locked(orch, sid, *, saved_only=False):
+    """Normal callers hold both memory locks. Saved-only reads never touch live memory."""
     from .foreign_history import seed as foreign_seed
     from .foreign_history import status_locked, validate_turn_lineage
     from .memory import persistence
     from .memory.conversation import Turn, restored_media
 
-    conversation = orch.memory.conversation
+    conversation = None if saved_only else orch.memory.conversation
     with orch.checkpoints._lock:
         instance, legacy = history_identity(orch.checkpoints._conn, sid)
         head = rewind_head(orch.checkpoints._conn, sid)
@@ -488,7 +488,7 @@ def _load_locked(orch, sid):
             ).fetchone()
         return row == (0,)
 
-    if sid in conversation.sessions:
+    if conversation is not None and sid in conversation.sessions:
         if origin.tainted and conversation.foreign_origins.get(sid) != origin:
             raise ContinuationRefused("invalid_history")
         known = conversation.instances.get(sid)
@@ -528,6 +528,8 @@ def _load_locked(orch, sid):
             seed_json(turns)
         return turns
     path = persistence.memory_dir() / f"{sid}.json"
+    if saved_only and (path.is_symlink() or path.is_junction()):
+        raise ContinuationRefused("invalid_history")
     loaded_revision = 0
     if path.exists():
         # Never silently fall back to an old seed when a newer snapshot is corrupt.
@@ -577,6 +579,8 @@ def _load_locked(orch, sid):
             raise ContinuationRefused("session_not_found", 404)
     if origin.tainted:
         validate_turn_lineage(orch.checkpoints, sid, turns)
+    if saved_only:
+        return turns
     restored = []
     for value in turns:
         turn = Turn(
@@ -605,6 +609,38 @@ def _load_locked(orch, sid):
     if head is not None:
         conversation.rewound_sessions.add(sid)
     return turns
+
+
+def saved_activity(orch, sid, instance):
+    """Count recorded calls in the saved history, including repeated tool names."""
+    from .foreign_history import ForeignHistoryRefused, status
+
+    unknown = {"source": "unknown", "tool_calls": None}
+    if not instance or not is_valid_session_id(sid):
+        return unknown
+    cp = orch.checkpoints
+    try:
+        if current_instance(cp, sid) != instance:
+            return unknown
+        origin = status(cp, sid)
+        try:
+            turns = _load_locked(orch, sid, saved_only=True)
+            count = 0
+            for turn in turns:
+                if turn["role"] != "assistant":
+                    continue
+                names = turn.get("tools", [])
+                if not isinstance(names, list) or len(_tool_names(names)) != len(names):
+                    count = None
+                    break
+                count += len(names)
+        except (ContinuationRefused, ForeignHistoryRefused, OSError, ValueError, RecursionError):
+            count = None
+        if current_instance(cp, sid) != instance:
+            return unknown
+        return {"source": origin.source or "native", "tool_calls": count}
+    except (ForeignHistoryRefused, sqlite3.Error, RecursionError):
+        return unknown
 
 
 async def prepare_session(orch, sid):

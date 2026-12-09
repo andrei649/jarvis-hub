@@ -1186,3 +1186,70 @@ test('reviewed fallback order survives reload, handles two refusals and stops on
     await page.request.delete(trial, {headers});
   }
 });
+
+test('browse saved origins and repeated calls across pages without resuming a chat', async ({page}) => {
+  const examples = new Map<string, {count: number; answer: string}>();
+  for (let i = 0; i < 24; i++) {
+    const id = randomUUID();
+    const count = i % 2 ? 2 : 0;
+    const answer = 'Saved example answer ' + i;
+    const result = await page.request.post('/sessions/import', {headers: adminHeaders, data: {
+      source: 'hermes', external_id: id, request_id: id,
+      turns: [
+        {role: 'user', content: 'Saved example question ' + i, timestamp: '2026-01-01T00:00:00Z'},
+        {role: 'assistant', content: answer, timestamp: '2026-01-01T00:00:01Z',
+          tools: count ? ['time', 'time'] : []},
+      ],
+    }});
+    expect(result.status()).toBe(201);
+    examples.set((await result.json()).session_id, {count, answer});
+  }
+  await page.setViewportSize({width: 390, height: 844});
+  let resumes = 0;
+  page.on('request', request => { if (new URL(request.url()).pathname === '/sessions/resume') resumes++; });
+  await page.goto('/v2/console/sessions');
+  const response = page.waitForResponse(r => {
+    const url = new URL(r.url());
+    return url.pathname === '/sessions/page' && url.searchParams.get('activity') === 'true';
+  });
+  await page.getByLabel('Show source and tool counts').check();
+  const first = await (await response).json();
+  const firstIds = new Set(first.sessions.map((row: {id: string}) => row.id));
+  const later = [...examples.keys()].find(id => !firstIds.has(id))!;
+  expect(later).toBeTruthy();
+  const preview = (id: string) => page.getByRole('button', {name: 'preview retained conversation ' + id});
+  const source = page.getByLabel('Filter loaded sessions by source');
+  await source.selectOption('hermes');
+  const older = page.getByRole('button', {name: 'Load older sessions'});
+  const missing = new Set([...examples.keys()].filter(id => !firstIds.has(id)));
+  let cursor = first.next_cursor;
+  while (missing.size) {
+    expect(cursor).toBeTruthy();
+    const next = page.waitForResponse(r => {
+      const url = new URL(r.url());
+      return url.pathname === '/sessions/page' && url.searchParams.get('cursor') === cursor
+        && url.searchParams.get('activity') === 'true';
+    });
+    await older.click();
+    const data = await (await next).json();
+    expect(data.next_cursor).not.toBe(cursor);
+    cursor = data.next_cursor;
+    for (const row of data.sessions) if (missing.delete(row.id)) await expect(preview(row.id)).toBeVisible();
+  }
+  await expect(preview(later)).toBeVisible();
+  for (const [id] of examples) await expect(preview(id)).toBeVisible();
+  const withCalls = [...examples.keys()].find(id => examples.get(id)!.count === 2)!;
+  const plain = [...examples.keys()].find(id => examples.get(id)!.count === 0)!;
+  await page.getByLabel('Minimum tool calls').fill('2');
+  await page.getByLabel('Maximum tool calls').fill('2');
+  await expect(preview(plain)).toHaveCount(0);
+  await preview(withCalls).click();
+  await expect(page.getByText(examples.get(withCalls)!.answer, {exact: true})).toBeVisible();
+  await source.selectOption('native');
+  await expect(preview(withCalls)).toHaveCount(0);
+  await source.selectOption('hermes');
+  await page.getByLabel('Only sessions with no recorded calls').check();
+  await expect(preview(plain)).toBeVisible();
+  await expect(preview(withCalls)).toHaveCount(0);
+  expect(resumes).toBe(0);
+});

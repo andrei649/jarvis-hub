@@ -1,0 +1,115 @@
+import React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { SessionsPanel } from '../panels/sessions';
+const { apiGet } = vi.hoisted(() => ({ apiGet: vi.fn<(path: string) => Promise<unknown>>() }));
+
+vi.mock('../api/client', () => ({ apiGet, apiPost: vi.fn(), apiPatch: vi.fn(), apiDelete: vi.fn(), apiDownload: vi.fn() }));
+const rows = [
+  { id: 'zero', title: 'Zero', source: 'hermes', tool_calls: 0 },
+  { id: 'one', title: 'One', source: 'codex', tool_calls: 1 },
+  { id: 'three', title: 'Three', source: 'codex', tool_calls: 3 },
+  { id: 'unknown', title: 'Unknown', source: 'unknown', tool_calls: null },
+];
+const ids = () => screen.queryAllByRole('button', { name: /^resume / }).map(button => button.getAttribute('aria-label')!.slice(7));
+const choose = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+it('requests activity only after opt-in and combines source, no-tools and inclusive bounds on loaded pages', async () => {
+  apiGet.mockImplementation(async path => {
+    const url = new URL(path, 'http://test');
+    return { sessions: url.searchParams.has('activity') ? rows : rows.map(({source, tool_calls, ...row}) => row), next_cursor: null };
+  });
+  render(<SessionsPanel />);
+  await screen.findByText('Zero');
+  expect(apiGet.mock.calls[0][0]).not.toContain('activity=');
+  expect(screen.queryByTestId('session-tool-count')).toBeNull();
+  fireEvent.click(screen.getByLabelText('Show source and tool counts'));
+  await screen.findAllByText('No recorded calls');
+  expect(apiGet.mock.lastCall![0]).toContain('activity=true');
+  choose('Filter loaded sessions by source', 'codex');
+  expect(ids()).toEqual(['one', 'three']);
+  choose('Minimum tool calls', '1'); choose('Maximum tool calls', '1');
+  expect(ids()).toEqual(['one']);
+  choose('Filter loaded sessions by source', 'all');
+  expect(ids()).toEqual(['one']);
+  choose('Minimum tool calls', '2');
+  expect(screen.getByText('The minimum cannot exceed the maximum.')).toBeTruthy();
+  expect(screen.queryByText('No loaded sessions match these filters')).toBeNull();
+  choose('Minimum tool calls', ''); choose('Maximum tool calls', '0');
+  expect(ids()).toEqual(['zero']);
+  fireEvent.click(screen.getByLabelText('Only sessions with no recorded calls'));
+  expect(ids()).toEqual(['zero']);
+  fireEvent.click(screen.getByRole('button', { name: 'Reset filters for sessions' }));
+  expect(ids()).toEqual(['zero', 'one', 'three', 'unknown']);
+  expect(screen.getByText('Unknown recorded calls')).toBeTruthy();
+  choose('Filter loaded sessions by source', 'unknown');
+  expect(ids()).toEqual(['unknown']);
+});
+
+it('filters activity on older archived project pages without fetching again for local choices', async () => {
+  apiGet.mockImplementation(async path => {
+    const url = new URL(path, 'http://test');
+    const project = url.searchParams.get('project_id');
+    if (!project) return { sessions: [{ id: 'filed', title: 'Filed', project_id: 'board_1', source: 'hermes', tool_calls: 0 }], next_cursor: null };
+    return { project_id: project, sessions: url.searchParams.has('cursor')
+      ? [{ id: 'older', title: 'Older', project_id: project, source: 'codex', tool_calls: 4 }]
+      : [{ id: 'recent', title: 'Recent', project_id: project, source: 'hermes', tool_calls: 0 }],
+    next_cursor: url.searchParams.has('cursor') ? null : 'older' };
+  });
+  render(<SessionsPanel />);
+  await screen.findByText('Filed');
+  fireEvent.click(screen.getByLabelText('Show source and tool counts'));
+  await screen.findAllByText('No recorded calls');
+  fireEvent.click(screen.getByRole('tab', { name: 'archived' }));
+  await screen.findByText('Filed');
+  fireEvent.click(screen.getByLabelText('Filter sessions by project board_1'));
+  await screen.findByText('Recent');
+  fireEvent.click(screen.getByLabelText('Load older sessions'));
+  await screen.findByText('Older');
+  const reads = apiGet.mock.calls.length;
+  choose('Filter loaded sessions by source', 'codex');
+  choose('Minimum tool calls', '4'); choose('Maximum tool calls', '4');
+  expect(ids()).toEqual(['older']);
+  expect(apiGet.mock.calls.length).toBe(reads);
+  expect(apiGet.mock.lastCall![0]).toContain('activity=true');
+  expect(apiGet.mock.lastCall![0]).toContain('archived=true');
+  expect(apiGet.mock.lastCall![0]).toContain('project_id=board_1');
+});
+
+it('does not present invented activity values on a legacy guest list', async () => {
+  apiGet.mockImplementation(async path => {
+    if (path.startsWith('/sessions/page')) throw { status: 403 };
+    return { sessions: [{ id: 'legacy', title: 'Legacy' }] };
+  });
+  render(<SessionsPanel />);
+  await screen.findByText('Legacy');
+  fireEvent.click(screen.getByLabelText('Show source and tool counts'));
+  await screen.findByText('Source and tool counts are unavailable on this account or hub.');
+  expect(screen.getByText('Legacy')).toBeTruthy();
+  expect(screen.queryByTestId('session-tool-count')).toBeNull();
+  expect(screen.queryByLabelText('Filter loaded sessions by source')).toBeNull();
+});
+
+it('keeps activity on archive pages and discards a late activity page after turning it off', async () => {
+  let release!: (value: unknown) => void;
+  apiGet.mockImplementation(path => {
+    const url = new URL(path, 'http://test');
+    if (url.searchParams.has('cursor')) return new Promise(resolve => { release = resolve; });
+    return Promise.resolve({ sessions: url.searchParams.has('activity') ? rows : [{ id: 'plain', title: 'Plain' }], next_cursor: url.searchParams.has('activity') ? 'older' : null });
+  });
+  render(<SessionsPanel />);
+  await screen.findByText('Plain');
+  fireEvent.click(screen.getByLabelText('Show source and tool counts'));
+  await screen.findAllByText('No recorded calls');
+  fireEvent.click(screen.getByLabelText('Load older sessions'));
+  await waitFor(() => expect(release).toBeDefined());
+  fireEvent.click(screen.getByLabelText('Show source and tool counts'));
+  await screen.findByText('Plain');
+  await act(async () => release({ sessions: [{ id: 'stale', title: 'Stale', source: 'native', tool_calls: 4 }], next_cursor: null }));
+  expect(screen.queryByText('Stale')).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: 'archived' }));
+  await screen.findByText('Plain');
+  expect(apiGet.mock.lastCall![0]).toContain('archived=true');
+  expect(apiGet.mock.lastCall![0]).not.toContain('activity=true');
+});

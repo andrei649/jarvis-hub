@@ -14117,6 +14117,8 @@ export interface paths {
          *     uses an explicit stable keyset so owners can page through older history without
          *     exposing a cursor through the user-guarded endpoint. An optional exact
          *     Workshop project ID filters before pagination and is echoed in the response.
+         *     Opt in to inspect each saved history for its origin and recorded assistant
+         *     tool calls. A null count means unavailable. Live chat selection is unchanged.
          */
         get: operations["get_sessions_page_sessions_page_get"];
         put?: never;
@@ -45326,6 +45328,7 @@ export interface operations {
                 limit?: number;
                 cursor?: string | null;
                 project_id?: string | null;
+                activity?: boolean;
             };
             header?: never;
             path?: never;
