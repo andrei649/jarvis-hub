@@ -1021,7 +1021,7 @@ def test_jobs_verbs_ride_the_admin_routes():
 
 
 def test_jobs_is_in_the_tree_and_the_completion():
-    assert command_tree()["jobs"] == ["blueprints", "create", "delete", "doctor", "edit", "incidents", "list", "notepad", "pause", "remove", "resume", "run", "runs", "status", "tick"]
+    assert command_tree()["jobs"] == ["blueprints", "create", "delete", "deliveries", "doctor", "edit", "incidents", "list", "notepad", "pause", "remove", "resume", "run", "runs", "status", "tick"]
     assert "jobs) COMPREPLY" in completion_script("bash")
 
 

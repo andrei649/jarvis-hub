@@ -26,7 +26,7 @@ def test_prepare_is_atomic_idempotent_and_bound_to_live_job(tmp_path):
     first, deliveries, job, run_id = _setup(tmp_path / "jobs.db")
     second = JobStore(first._path)
     other = JobDeliveries(second)
-    targets = {"telegram": _binding("one"), "discord": _binding("two")}
+    targets = {"telegram": _binding("one"), "second": _binding("two")}
     try:
         rows = deliveries.prepare(job, run_id, "exact text", targets)
         assert len(rows) == 2
@@ -159,7 +159,7 @@ def test_missing_held_payload_cannot_be_claimed(tmp_path):
 def test_legacy_holds_quarantined_once_across_connections(tmp_path):
     first, deliveries, job, _run_id = _setup(tmp_path / "jobs.db")
     legacy_id = first.hold(job.id, "legacy private note", None)
-    named_id = first.hold(job.id, "other legacy note", "  Discord  ")
+    named_id = first.hold(job.id, "other legacy note", "  Second  ")
     legacy_date = next(row.created_at for row in first.held() if row.id == legacy_id)
     linked_run = first.record_run(job.id, started_at=utc_now(), finished_at=utc_now(), status="ok")
     linked = deliveries.prepare(job, linked_run.id, "tracked", {"telegram": _binding("one")}, held=True)[0]
@@ -172,7 +172,7 @@ def test_legacy_holds_quarantined_once_across_connections(tmp_path):
         assert legacy["target"] == "telegram"
         assert legacy["created_at"] == legacy_date
         assert other.preview(legacy["id"])["text"] == "legacy private note"
-        assert other.by_hold(named_id)["target"] == "discord"
+        assert other.by_hold(named_id)["target"] == "second"
         assert first.held_count() == 1
         assert other.by_hold(linked["held_id"])["status"] == "held"
         assert deliveries.quarantine_legacy() == 0
@@ -189,11 +189,12 @@ def test_capacity_counts_rows_and_payload_bytes_without_pruning(tmp_path, monkey
     first, deliveries, job, run_id = _setup(tmp_path / "jobs.db")
     second = JobStore(first._path)
     other = JobDeliveries(second)
-    targets = {"telegram": _binding("one"), "discord": _binding("two")}
+    targets = {"telegram": _binding("one"), "second": _binding("two")}
     try:
         plan = first._conn.execute("""EXPLAIN QUERY PLAN SELECT COALESCE(SUM(LENGTH(CAST(text AS BLOB))),0)
             FROM job_deliveries WHERE status IN ('unsent','held','sending','unknown')""").fetchall()
-        assert any("COVERING INDEX job_deliveries_payload" in row[3] for row in plan)
+        # SQLite 3.40 uses the expression index but omits the newer COVERING label.
+        assert any("INDEX job_deliveries_payload" in row[3] for row in plan)
         monkeypatch.setattr(jobs_delivery, "MAX_OPEN_PER_JOB", 2)
         rows = deliveries.prepare(job, run_id, "éé", targets)
         next_run = first.record_run(job.id, started_at=utc_now(), finished_at=utc_now(), status="ok")
