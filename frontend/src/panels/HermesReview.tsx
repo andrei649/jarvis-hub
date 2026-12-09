@@ -79,7 +79,7 @@ function ReviewFile() {
   const ids = chosen.map(id => '--session=' + id).join(' ');
   const selectedProject = report?.projects?.find(item => item.id === project);
   return <div style={{overflowWrap:'anywhere'}}>
-    <p>Use an offline copy. Set JARVIS_HOME to the destination profile. Replace both placeholders with absolute paths in each command. Run this in the Nerva project. Save the JSON output in a new private file outside the project.</p>
+    <p>Use an offline copy. Set JARVIS_HOME to the base home. For a named profile, set JARVIS_PROFILE to the same name for review and import. NERVA_DATA must point to its actual data directory. Replace both placeholders with absolute paths in each command. Run this in the Nerva project. Save the JSON output in a new private file outside the project.</p>
     <code>{cli} review {roots} --with-projects --json</code>
     <p>Keep this report private. Omit <code>--with-projects</code> to leave Workshop project names out of the report.</p>
     <p>Open your own JSON report here. This tab reads it locally. Closing this panel clears the selection. Nothing runs automatically.</p>

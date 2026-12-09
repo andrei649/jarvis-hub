@@ -4,10 +4,10 @@ import json
 import sqlite3
 
 import pytest
-from test_hermes_transfer import cli, fixture
 
 from agents.core.workshop_studio import WorkshopStudioStore
 from scripts import hermes_transfer
+from tests.test_hermes_transfer import cli, fixture
 
 
 def _board(destination, title="Project One"):

@@ -26,6 +26,7 @@ import { Card, Row, State, arr, asLive, mono, note as noteS, refusalReason } fro
 import { LABEL, MONO } from '../theme/type';
 import { HermesReview } from './HermesReview';
 import { SessionRestore } from './SessionRestore';
+import { listWorkshopBoards } from '../workshop-studio/api';
 
 export const RESUME_PATH = '/sessions/resume';
 /** H218 — archive, bring back, or delete a conversation for good (backup first, admin). */
@@ -115,9 +116,12 @@ function sessionDateGroup(session: any): string {
 
 const SESSION_PAGE_SIZE = 20;
 
-function sessionPagePath(archived: boolean, cursor?: string): string {
+const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+
+function sessionPagePath(archived: boolean, cursor?: string, projectId = ''): string {
   const params = new URLSearchParams({ archived: String(archived), limit: String(SESSION_PAGE_SIZE) });
   if (cursor !== undefined) params.set('cursor', cursor);
+  if (projectId) params.set('project_id', projectId);
   return `/sessions/page?${params.toString()}`;
 }
 
@@ -125,15 +129,16 @@ function legacySessionPath(archived: boolean): string {
   return archived ? '/sessions?archived=true' : '/sessions';
 }
 
-function validSessionPage(value: any): value is { sessions: any[]; next_cursor: string | null } {
+function validSessionPage(value: any, projectId = ''): value is { sessions: any[]; next_cursor: string | null } {
   return !!value && typeof value === 'object' && Array.isArray(value.sessions)
+    && (!projectId || value.project_id === projectId)
     && value.sessions.length <= SESSION_PAGE_SIZE && value.sessions.every((row: any) => {
       if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
       const id = row.session_id ?? row.id;
-      return typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+      return validId(id) && (!projectId || row.project_id === projectId);
     })
     && (value.next_cursor === null || (typeof value.next_cursor === 'string'
-      && value.next_cursor.length > 0 && value.next_cursor.length <= 512));
+      && value.next_cursor.length > 0 && value.next_cursor.length <= (projectId ? 768 : 512)));
 }
 
 function sessionIdentity(session: any): string {
@@ -205,6 +210,10 @@ export function partDeleted(err: any): string {
 
 export function SessionsPanel() {
   const [archived, setArchived] = useState(false);
+  const [projectFilter, setProjectFilter] = useState('');
+  const [projects, setProjects] = useState<{id: string; title: string}[] | null>(null);
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projectsError, setProjectsError] = useState('');
   const [list, setList] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [listError, setListError] = useState('');
@@ -232,10 +241,11 @@ export function SessionsPanel() {
   const pageBusy = useRef(false);
   const seenCursors = useRef(new Set<string>());
   const mounted = useRef(false);
+  const projectsRequest = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; ++previewGeneration.current; ++requestGeneration.current; ++pageRequest.current; };
+    return () => { mounted.current = false; ++previewGeneration.current; ++requestGeneration.current; ++pageRequest.current; ++projectsRequest.current; };
   }, []);
 
   const loadInitialPage = useCallback(async () => {
@@ -252,15 +262,15 @@ export function SessionsPanel() {
     seenCursors.current.clear();
     setPaginationUnavailable(false);
     try {
-      const result: any = await apiGet(sessionPagePath(archived), { admin: true });
+      const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter), { admin: true });
       if (!current()) return;
-      if (!validSessionPage(result)) throw new Error('The hub returned an invalid session page');
+      if (!validSessionPage(result, projectFilter)) throw new Error('The hub returned an invalid session page');
       setList(uniqueSessions(result.sessions));
       if (result.next_cursor !== null) seenCursors.current.add(result.next_cursor);
       setNextCursor(result.next_cursor);
     } catch (error: any) {
       if (!current()) return;
-      if (error?.status !== 401 && error?.status !== 403 && error?.status !== 404 && error?.status !== 405) {
+      if (projectFilter || (error?.status !== 401 && error?.status !== 403 && error?.status !== 404 && error?.status !== 405)) {
         setListError(error?.message || 'Failed to load sessions');
         return;
       }
@@ -277,7 +287,7 @@ export function SessionsPanel() {
     } finally {
       if (current()) setLoading(false);
     }
-  }, [archived, clearPreview]);
+  }, [archived, projectFilter, clearPreview]);
 
   useEffect(() => {
     void loadInitialPage();
@@ -320,9 +330,9 @@ export function SessionsPanel() {
     setLoadingOlder(true);
     setOlderError('');
     try {
-      const result: any = await apiGet(sessionPagePath(archived, cursor), { admin: true });
+      const result: any = await apiGet(sessionPagePath(archived, cursor, projectFilter), { admin: true });
       if (!current()) return;
-      if (!validSessionPage(result) || (result.next_cursor !== null && seenCursors.current.has(result.next_cursor))) {
+      if (!validSessionPage(result, projectFilter) || (result.next_cursor !== null && seenCursors.current.has(result.next_cursor))) {
         throw new Error('The hub returned an invalid session page cursor');
       }
       setList((previous) => appendUniqueSessions(previous, result.sessions));
@@ -336,7 +346,7 @@ export function SessionsPanel() {
         setLoadingOlder(false);
       }
     }
-  }, [archived, loading, nextCursor]);
+  }, [archived, projectFilter, loading, nextCursor]);
 
   const openPreview = async (sid: string) => {
     const generation = ++previewGeneration.current;
@@ -375,7 +385,7 @@ export function SessionsPanel() {
   const agentOptions = [...new Set(list.map(sessionAgent).filter((agent): agent is string => agent !== null))];
   // Retain a selected agent if a same-scope refresh removes its last loaded row.
   if (agentFilter.startsWith('agent:') && !agentOptions.includes(agentFilter.slice(6))) agentOptions.push(agentFilter.slice(6));
-  const filtersActive = agentFilter !== 'all' || dateFilter !== 'all';
+  const filtersActive = agentFilter !== 'all' || dateFilter !== 'all' || !!projectFilter;
   const now = Date.now();
   const visibleSessions = list.filter((session) => {
     if (normalizedQuery && !searchableSessionFields(session).some((value) => value.toLowerCase().includes(normalizedQuery))) return false;
@@ -391,6 +401,7 @@ export function SessionsPanel() {
     setRenaming(null);
   };
   const resetFilters = () => {
+    if (projectFilter) { flip(archived, ''); return; }
     clearFilterContext();
     setAgentFilter('all');
     setDateFilter('all');
@@ -463,8 +474,8 @@ export function SessionsPanel() {
       .finally(() => { if (current()) setBusy(''); });
   };
   const confirmingMore = Number(list.find((s: any) => (s?.session_id || s?.id) === confirming)?.continuations) || 0;
-  const flip = (next: boolean) => {
-    if (next === archived) return;
+  const flip = (next: boolean, nextProject = projectFilter) => {
+    if (next === archived && nextProject === projectFilter) return;
     clearPreview();
     ++scopeGeneration.current;
     ++mutationGeneration.current;
@@ -481,6 +492,7 @@ export function SessionsPanel() {
     setPaginationUnavailable(false);
     seenCursors.current.clear();
     setArchived(next);
+    setProjectFilter(nextProject);
     setQuery('');
     setAgentFilter('all');
     setDateFilter('all');
@@ -490,8 +502,27 @@ export function SessionsPanel() {
     setResumed(null);
     setRenaming(null);
   };
+  const loadProjects = async () => {
+    const request = ++projectsRequest.current;
+    setProjectsLoading(true); setProjectsError('');
+    try {
+      const result = await listWorkshopBoards();
+      if (!mounted.current || request !== projectsRequest.current) return;
+      if (!result.ok || !Array.isArray(result.boards)) throw Error();
+      const ids = new Set<string>();
+      setProjects(result.boards.filter(board => {
+        if (!validId(board?.id) || typeof board.title !== 'string' || !board.title.trim() || ids.has(board.id)) return false;
+        ids.add(board.id);
+        return true;
+      }).map(board => ({id: board.id, title: board.title})));
+    } catch {
+      if (mounted.current && request === projectsRequest.current) setProjectsError('Could not load Workshop projects');
+    } finally {
+      if (mounted.current && request === projectsRequest.current) setProjectsLoading(false);
+    }
+  };
   const afterRestore = (result: { archived: boolean }) => {
-    if (result.archived !== archived) flip(result.archived);
+    if (result.archived !== archived || projectFilter) flip(result.archived, '');
     else {
       clearPreview();
       setQuery(''); setAgentFilter('all'); setDateFilter('all');
@@ -505,6 +536,18 @@ export function SessionsPanel() {
     </div>
     <SessionRestore onImported={afterRestore} />
     <HermesReview />
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 6 }}>
+      <button className="tool-btn" disabled={projectsLoading} onClick={() => void loadProjects()}>Choose Workshop project</button>
+      {projectFilter && <span style={{ fontSize: 'var(--n-fs-meta)' }}>Project filter · {projectFilter}</span>}
+      {projects && <label style={{ fontSize: 'var(--n-fs-meta)', maxWidth: '100%', minWidth: 0 }}>Project <select aria-label="Filter sessions by project" style={{ maxWidth: '100%' }}
+        value={projectFilter} onChange={event => flip(archived, event.target.value)}>
+        <option value="">All projects</option>
+        {projects.map(board => <option key={board.id} value={board.id}>{board.title} ({board.id})</option>)}
+        {projectFilter && !projects.some(board => board.id === projectFilter) &&
+          <option value={projectFilter}>Missing Workshop board ({projectFilter})</option>}
+      </select></label>}
+      {projectsError && <span role="alert">{projectsError}</span>}
+    </div>
     <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
       <input aria-label="Search loaded recent sessions" type="search" maxLength={256}
         placeholder="Search loaded recent sessions" value={query}
@@ -534,7 +577,7 @@ export function SessionsPanel() {
       {filtersActive && <button className="tool-btn" aria-label="Reset filters for sessions" onClick={resetFilters}>reset filters</button>}
     </div>
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 5 }}>
-      Filters apply to all pages loaded here. Load older sessions to include more. Date groups use your local calendar; recent ranges exclude future dates.
+      Filters apply to all pages loaded here. Project filtering also reaches older saved pages. Search, agent and date use loaded pages. Date groups use your local calendar; recent ranges exclude future dates.
     </div>
     <State e={listError || null} loading={loading} n={list.length} />
     {!loading && !listError && list.length > 0 && (normalizedQuery || filtersActive) && visibleSessions.length === 0 &&
@@ -568,9 +611,10 @@ export function SessionsPanel() {
           : <span style={{ ...mono, color: 'var(--accent-light)' }}>{sid}</span>}
         {pinned && <span data-testid="pinned-badge" title={`pinned ${s.pinned_at}`}
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--amber)' }}>pinned</span>}
-        {typeof s?.project_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(s.project_id) && <span data-testid="project-badge"
+        {validId(s?.project_id) && <button className="tool-btn" data-testid="project-badge" aria-label={`Filter sessions by project ${s.project_id}`}
+          onClick={() => flip(archived, s.project_id)}
           title={`filed under project ${s.project_id}`}
-          style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>project · {s.project_id}</span>}
+          style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>project · {s.project_id}</button>}
         {archived && (s?.archived_reason === 'auto_idle' || s?.archived_reason === 'imported' || s?.archived_reason === 'manual') && <span data-testid="archive-origin-badge"
           title={`archive origin: ${s.archived_reason}`}
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>{s.archived_reason === 'auto_idle' ? 'auto-idle' : s.archived_reason}</span>}
