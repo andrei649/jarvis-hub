@@ -14,7 +14,8 @@ from pathlib import Path
 
 from agents.core.checkpoint import CheckpointManager
 from agents.core.foreign_history import ForeignHistoryRefused
-from agents.core.session_import import import_turns, undo_untouched_import
+from agents.core.session_continuation import MAX_SEED_BYTES, MAX_TURNS
+from agents.core.session_import import _canonical, import_turns, undo_untouched_import
 
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _SOURCE_LIMIT = 128 * 1024 * 1024
@@ -72,7 +73,9 @@ def _fetch(db: sqlite3.Connection, query: str, values: tuple = ()) -> list[tuple
 
 
 def _token(destination: Path, digest: str, scope: str) -> str:
-    return hashlib.sha256((str(destination) + "\0" + digest + "\0" + scope).encode("utf-8")).hexdigest()
+    # Older page reviews never offered split chats. Require a fresh review before
+    # their previously unsupported IDs can authorize any writes.
+    return hashlib.sha256(("parts-v1\0" + str(destination) + "\0" + digest + "\0" + scope).encode()).hexdigest()
 
 
 def _selected_scope(external_ids: list[str]) -> str:
@@ -102,6 +105,11 @@ def _import_rows(destination: Path, query: str, values: tuple = ()) -> list[tupl
     try:
         with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
+            # Review and receipt recovery must also work on pre-upgrade copies
+            # without migrating or writing the destination.
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hermes_import_parts'").fetchone():
+                query = ("WITH hermes_import_parts(session_id,group_sha256,part,parts) AS "
+                         "(SELECT NULL,NULL,NULL,NULL WHERE 0) " + query)
             return db.execute(query, values).fetchall()
     except sqlite3.OperationalError as exc:
         if "no such table: session_imports" in str(exc):
@@ -119,31 +127,77 @@ def receipts(destination: Path, *, page: int = 1) -> dict:
         raise ValueError("choose a valid receipt page")
     rows = _import_rows(
         _preview_root(destination),
-        "SELECT i.external_id,i.session_id,i.content_sha256 FROM session_imports i "
+        "SELECT i.external_id,i.session_id,i.content_sha256,p.part,p.parts FROM session_imports i "
         "JOIN sessions s ON s.id=i.session_id AND s.instance_id=i.instance_id "
+        "LEFT JOIN hermes_import_parts p ON p.session_id=i.session_id "
         "WHERE i.source='hermes' AND i.kind='imported' "
         "ORDER BY i.created_at DESC,i.session_id LIMIT ? OFFSET ?",
         (_PAGE_SIZE + 1, (page - 1) * _PAGE_SIZE),
     )
     items = []
-    for external, sid, digest in rows[:_PAGE_SIZE]:
+    for external, sid, digest, part, parts in rows[:_PAGE_SIZE]:
         if (not all(isinstance(v, str) for v in (external, sid, digest))
                 or not _ID.fullmatch(external) or not re.fullmatch(r"session_[0-9a-f]{32}", sid)
                 or not re.fullmatch(r"[0-9a-f]{64}", digest)):
             raise ValueError("invalid stored Hermes receipt")
         items.append({"external_id": external, "session_id": sid, "content_sha256": digest})
+        if parts and parts > 1:
+            items[-1].update(part=part, parts=parts)
     return {"mode": "receipts", "page": page, "sessions": items, "truncated": len(rows) > _PAGE_SIZE}
 
 
-def _existing(destination: Path, external_id: str, turns: list[dict]) -> str | None:
-    from agents.core.session_import import _canonical
+_PRIOR = (
+    "SELECT i.content_sha256,p.group_sha256,coalesce(p.part,1),coalesce(p.parts,1) FROM session_imports i "
+    "LEFT JOIN hermes_import_parts p ON p.session_id=i.session_id "
+    "WHERE i.source='hermes' AND i.kind='imported' AND i.external_id=?"
+)
 
-    digest = hashlib.sha256(_canonical("hermes", turns).encode()).hexdigest()
-    rows = _import_rows(destination, "SELECT content_sha256 FROM session_imports "
-                        "WHERE source='hermes' AND external_id=?", (external_id,))
-    if not rows:
-        return None
-    return "already_imported" if any(row[0] == digest for row in rows) else "changed_source_conflict"
+
+def _parts(turns: list[dict], title: str | None) -> tuple[list[list[dict]], list[tuple]]:
+    """Partition on complete messages, measuring the actual UTF-8 native seed.
+
+    Each unit includes both array brackets. Appending another unit
+    replaces those two bytes with one comma. Keep the final native validation.
+    """
+    chunks: list[list[dict]] = [[]]
+    size = 2
+    try:
+        index = 0
+        while index < len(turns):
+            # Keep a question with its answer across count and byte boundaries.
+            pair = (turns[index]["role"] == "user" and index + 1 < len(turns)
+                    and turns[index + 1]["role"] == "assistant")
+            unit = turns[index:index + (2 if pair else 1)]
+            index += len(unit)
+            length = len(_canonical("hermes", unit).encode()) - 2
+            separator = int(bool(chunks[-1]))
+            if len(chunks[-1]) + len(unit) > MAX_TURNS or size + length + separator > MAX_SEED_BYTES:
+                chunks.append([])
+                size = 2
+                separator = 0
+            size += length + separator
+            chunks[-1].extend(unit)
+        hashes = [hashlib.sha256(_canonical("hermes", chunk).encode()).hexdigest() for chunk in chunks]
+    except ForeignHistoryRefused as exc:
+        raise ValueError("invalid_text_turn") from exc
+    if len(chunks) == 1:
+        return chunks, [(hashes[0], None, 1, 1)]
+    group = hashlib.sha256(json.dumps([title, hashes]).encode()).hexdigest()
+    return chunks, [(digest, group, i, len(chunks)) for i, digest in enumerate(hashes, 1)]
+
+
+def _existing(rows: list[tuple], expected: list[tuple]) -> tuple[str | None, int]:
+    found = set(rows)
+    if len(found) != len(rows) or not found.issubset(expected):
+        return "changed_source_conflict", 0
+    return ("already_imported" if len(found) == len(expected) else None), len(found)
+
+
+def _safe_title(title) -> str | None:
+    from agents.core.security.scanner import SecretScanner
+
+    return (re.sub(r"[\x00-\x1f\x7f]", " ", SecretScanner().redact(title))[:100]
+            if isinstance(title, str) and len(title) <= 1000 else None)
 
 
 def _visible_text(content: str, metadata: str | None) -> bool:
@@ -182,8 +236,6 @@ def _turns(db: sqlite3.Connection, external_id: str) -> tuple[list[dict], dict]:
                 or not isinstance(stamp, (int, float)) or not 0 <= stamp <= 253402300799):
             omitted += 1
             continue
-        if len(turns) >= 100:
-            raise ValueError("over_100_text_turns")
         cleaned = scanner.redact(content)
         redacted += cleaned != content
         if len(cleaned) > 32768:
@@ -199,8 +251,6 @@ def _turns(db: sqlite3.Connection, external_id: str) -> tuple[list[dict], dict]:
 
 def review(source: Path, destination: Path, *, page: int = 1,
            external_ids: list[str] | None = None) -> dict:
-    from agents.core.security.scanner import SecretScanner
-
     source, destination = _roots(source, destination)
     external_ids = external_ids or []
     if (type(page) is not int or page < 1 or page > 100000 or len(external_ids) > _PAGE_SIZE
@@ -227,21 +277,21 @@ def review(source: Path, destination: Path, *, page: int = 1,
         except sqlite3.Error as exc:
             raise ValueError("Hermes conversation query unavailable") from exc
         items = []
-        scanner = SecretScanner()
         for external_id, started, title in rows:
             if not isinstance(external_id, str) or not _ID.fullmatch(external_id):
                 items.append({"status": "unsupported", "reason": "invalid_session_id"})
                 continue
             try:
                 turns, detail = _turns(db, external_id)
-                conflict = _existing(destination, external_id, turns)
-                safe_title = (re.sub(r"[\x00-\x1f\x7f]", " ", scanner.redact(title))[:100]
-                              if isinstance(title, str) and len(title) <= 1000 else None)
+                safe_title = _safe_title(title)
+                _, expected = _parts(turns, safe_title)
+                conflict, imported = _existing(_import_rows(destination, _PRIOR, (external_id,)), expected)
                 started_at = (datetime.fromtimestamp(started, UTC).isoformat()
                               if isinstance(started, (int, float)) and 0 <= started <= 253402300799 else None)
                 items.append({"id": external_id, "status": "conflict" if conflict == "changed_source_conflict"
                               else "selectable", "title": safe_title, "started_at": started_at,
-                              "conflict": conflict, "text_turns": len(turns), **detail})
+                              "conflict": conflict, "text_turns": len(turns),
+                              "parts": len(expected), "imported_parts": imported, **detail})
             except sqlite3.Error:
                 items.append({"id": external_id, "status": "unsupported", "reason": "source_query_failed"})
             except ValueError as exc:
@@ -289,6 +339,8 @@ def _destination(destination: Path):
 
 def apply(source: Path, destination: Path, external_ids: list[str], confirm_sha256: str,
           *, page: int = 1) -> dict:
+    from agents.core.session_titles import MAX_HUMAN_TITLE_CHARS, human_title, with_suffix
+
     source, destination = _roots(source, destination)
     if (not external_ids or len(external_ids) > _PAGE_SIZE or len(set(external_ids)) != len(external_ids)
             or any(not _ID.fullmatch(sid) for sid in external_ids)
@@ -308,7 +360,7 @@ def apply(source: Path, destination: Path, external_ids: list[str], confirm_sha2
         prepared = []
         for external_id in external_ids:
             try:
-                found = _fetch(db, "SELECT 1 FROM sessions WHERE hidden=0 AND id=?", (external_id,))
+                found = _fetch(db, "SELECT title FROM sessions WHERE hidden=0 AND id=?", (external_id,))
             except sqlite3.Error as exc:
                 raise ValueError("Hermes conversation query unavailable") from exc
             if not found:
@@ -317,26 +369,39 @@ def apply(source: Path, destination: Path, external_ids: list[str], confirm_sha2
                 turns, detail = _turns(db, external_id)
             except sqlite3.Error as exc:
                 raise ValueError("Hermes conversation query unavailable") from exc
-            prepared.append((external_id, turns, detail))
+            title = _safe_title(found[0][0])
+            chunks, expected = _parts(turns, title)
+            prepared.append((external_id, chunks, expected, title, detail))
     results = []
     with _destination(destination) as cp:
         with cp._lock:
-            for external_id, turns, _ in prepared:
-                from agents.core.session_import import _canonical
-
-                content_digest = hashlib.sha256(_canonical("hermes", turns).encode()).hexdigest()
-                prior = cp._conn.execute("SELECT content_sha256 FROM session_imports "
-                                         "WHERE source='hermes' AND external_id=?", (external_id,)).fetchall()
-                if prior and not any(row[0] == content_digest for row in prior):
+            for external_id, _, expected, _, _detail in prepared:
+                prior = cp._conn.execute(_PRIOR, (external_id,)).fetchall()
+                if _existing(prior, expected)[0] == "changed_source_conflict":
                     raise ValueError("changed_source_conflict")
-        for external_id, turns, detail in prepared:
-            request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"hermes:{external_id}:{digest}"))
-            try:
-                receipt = import_turns(cp, source="hermes", external_id=external_id,
-                                       turns=turns, request_id=request_id, source_sha256=digest)
-            except ForeignHistoryRefused as exc:
-                raise ValueError(f"import refused: {exc.reason}") from exc
-            results.append({**receipt, **detail})
+        for external_id, chunks, expected, title, detail in prepared:
+            for turns, (_, group, part, total) in zip(chunks, expected, strict=True):
+                identity = f"hermes:{external_id}:{digest}"
+                split = None
+                if group:
+                    identity = f"hermes:{external_id}:{group}:{part}"
+                if group or human_title(title):
+                    prefix = f"Hermes {part}/{total}" if group else "Hermes"
+                    name = with_suffix(f"{prefix} · {human_title(title) or 'Conversation'}",
+                                       "", MAX_HUMAN_TITLE_CHARS)
+                    split = (group, part, total, name)
+                try:
+                    receipt = import_turns(cp, source="hermes", external_id=external_id, turns=turns,
+                                           request_id=str(uuid.uuid5(uuid.NAMESPACE_URL, identity)),
+                                           source_sha256=digest, hermes_part=split)
+                except ForeignHistoryRefused as exc:
+                    raise ValueError(f"import refused: {exc.reason}") from exc
+                if group:
+                    receipt.update(part=part, parts=total)
+                # Omission and redaction counts describe the whole source conversation.
+                if part == 1:
+                    receipt.update(detail)
+                results.append(receipt)
     return {"mode": "applied", "sessions": results, "source_sha256": digest}
 
 

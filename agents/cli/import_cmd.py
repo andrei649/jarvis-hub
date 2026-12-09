@@ -208,6 +208,9 @@ def run(ns: argparse.Namespace, ctx) -> int:
                 ctx.say(f"{item.get('id', '?')}  {item['status']}  "
                         f"text={item.get('text_turns', 0)}  omitted={item.get('omitted_rows', 0)}"
                         f"  stripped_tool_rows={item.get('rows_with_tool_metadata_removed', 0)}"
+                        + (f"  {item['parts']} separate chats ({item['imported_parts']} already imported)"
+                           if item.get("parts", 0) > 1 else "")
+                        + (f"  {item['conflict']}" if item.get("conflict") else "")
                         + (f"  title={item['title']}" if item.get('title') else "")
                         + (f"  reason={item['reason']}" if item.get('reason') else ""))
             if report["truncated"]:
@@ -215,12 +218,14 @@ def run(ns: argparse.Namespace, ctx) -> int:
         elif ns.action == "receipts":
             ctx.say(f"Hermes receipts, page {report['page']}. Undo checks for edits separately.")
             for item in report["sessions"]:
-                ctx.say(f"{item['external_id']}  {item['session_id']}  {item['content_sha256']}")
+                part = f" (part {item['part']}/{item['parts']})" if "part" in item else ""
+                ctx.say(f"{item['external_id']}{part}  {item['session_id']}  {item['content_sha256']}")
             if report["truncated"]:
                 ctx.say("Use --page N for older receipts.")
         elif ns.action == "apply":
             for item in report["sessions"]:
-                ctx.say(f"Imported {item['external_id']} as {item['session_id']} "
+                part = f" (part {item['part']}/{item['parts']})" if "part" in item else ""
+                ctx.say(f"Imported {item['external_id']}{part} as {item['session_id']} "
                         f"(content SHA-256 {item['content_sha256']})")
         else:
             ctx.say("Removed untouched import." if report["undone"] else "Import already absent.")

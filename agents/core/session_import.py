@@ -44,11 +44,19 @@ def _canonical(source: str, turns: list[dict]) -> str:
 
 
 def import_turns(checkpoints, *, source: str, external_id: str, turns: list[dict],
-                 request_id: str, source_sha256: str | None = None) -> dict:
+                 request_id: str, source_sha256: str | None = None,
+                 hermes_part: tuple[str | None, int, int, str] | None = None) -> dict:
     if source == "nerva":
         raise ForeignHistoryRefused("preview_required", 422)
+    if hermes_part and source != "hermes":
+        raise ForeignHistoryRefused("invalid_import", 422)
     return _commit(checkpoints, source=source, external_id=external_id, request_id=request_id,
-                   source_sha256=source_sha256, value=_canonical(source, turns), count=len(turns))
+                   source_sha256=source_sha256, value=_canonical(source, turns), count=len(turns),
+                   hermes_part=hermes_part)
+
+
+def _metadata_digest(meta: dict) -> str:
+    return hashlib.sha256(json.dumps(meta, sort_keys=True).encode()).hexdigest()
 
 
 def undo_untouched_import(checkpoints, session_id: str, source: str, content_sha256: str,
@@ -77,7 +85,11 @@ def undo_untouched_import(checkpoints, session_id: str, source: str, content_sha
                 return False
             meta, count, ended, instance, digest, seed, revision, compacted, birth, rebuilt = row
             expected_meta = {MARKER: {"kind": "imported", "source": source, "instance_id": instance}}
-            if (digest != content_sha256 or json.loads(meta) != expected_meta
+            part = conn.execute("SELECT metadata_sha256 FROM hermes_import_parts WHERE session_id=?",
+                                (session_id,)).fetchone()
+            unchanged = (_metadata_digest(json.loads(meta)) == part[0] if part
+                         else json.loads(meta) == expected_meta)
+            if (digest != content_sha256 or not unchanged
                     or count != len(json.loads(seed)) or ended is not None
                     or revision != 0 or compacted or rebuilt != birth
                     or status_locked(conn, session_id).source != source
@@ -98,7 +110,8 @@ def undo_untouched_import(checkpoints, session_id: str, source: str, content_sha
         raise ForeignHistoryRefused("import_changed", 409) from exc
 
 
-def _commit(checkpoints, *, source, external_id, request_id, source_sha256, value, count, placement=None):
+def _commit(checkpoints, *, source, external_id, request_id, source_sha256, value, count, placement=None,
+            hermes_part=None):
     """Commit record, identity, clock and immutable seed together. Replay after lost replies."""
     try:
         if (not isinstance(external_id, str) or not 0 < len(external_id) <= 128
@@ -121,10 +134,13 @@ def _commit(checkpoints, *, source, external_id, request_id, source_sha256, valu
                 "SELECT session_id,source,external_id,content_sha256 FROM session_imports WHERE request_id=?",
                 (request_id,),
             ).fetchone()
-            if existing is None:
+            # Two parts can have byte-identical turns. Only their position-specific
+            # request IDs can distinguish them on retry.
+            if existing is None and not (hermes_part and hermes_part[0]):
                 existing = conn.execute(
                     "SELECT session_id,source,external_id,content_sha256 FROM session_imports "
-                    "WHERE source=? AND external_id=? AND content_sha256=?",
+                    "WHERE source=? AND external_id=? AND content_sha256=? "
+                    "AND session_id NOT IN (SELECT session_id FROM hermes_import_parts WHERE parts > 1)",
                     (source, external_id, digest),
                 ).fetchone()
             if existing is not None:
@@ -168,6 +184,11 @@ def _commit(checkpoints, *, source, external_id, request_id, source_sha256, valu
                     raise ForeignHistoryRefused("import_identity_changed")
                 if placement and placement["title"]:
                     checkpoints.set_import_title_locked(sid, meta, placement["title"])
+                if hermes_part:
+                    group, part, total, title = hermes_part
+                    checkpoints.set_import_title_locked(sid, meta, title)
+                    conn.execute("INSERT INTO hermes_import_parts VALUES (?,?,?,?,?)",
+                                 (sid, group, part, total, _metadata_digest(meta)))
             if placement:
                 row = conn.execute("SELECT metadata FROM sessions WHERE id=?", (sid,)).fetchone()
                 if row is None:

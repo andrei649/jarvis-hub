@@ -62,3 +62,42 @@ it('keeps conflicts, duplicates and unsupported rows out of the selection', asyn
   expect(screen.queryByRole('checkbox')).toBeNull();
   expect(screen.queryByLabelText('Next command')).toBeNull();
 });
+
+it('shows split parts and remaining work while keeping partial retries selectable', async () => {
+  render(<HermesReview />);
+  fireEvent.click(screen.getByText('Move chats from Hermes'));
+  load({...report, shown: 3, sessions: [
+    {...row, text_turns: 250, parts: 3, imported_parts: 1},
+    {...row, id: 'done', text_turns: 250, parts: 3, imported_parts: 3, conflict: 'already_imported'},
+    {...row, id: 'changed', text_turns: 250, parts: 3, imported_parts: 1,
+      status: 'conflict', conflict: 'changed_source_conflict'},
+  ]});
+  fireEvent.click(await screen.findByRole('checkbox', {name: /one.*3 parts.*1 imported.*2 remaining/}));
+  expect(command()).toContain('--session=one');
+  expect(screen.getByText(/done.*3 parts.*3 imported.*0 remaining/)).toBeTruthy();
+  expect(screen.getByText(/changed.*3 parts.*1 imported.*2 remaining/)).toBeTruthy();
+  expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+  expect(screen.getByText(/separate numbered conversations/)).toBeTruthy();
+  expect(screen.getByText(/only that part's history/)).toBeTruthy();
+  expect(screen.getByText(/untouched imported part/)).toBeTruthy();
+});
+
+it('keeps legacy rows as one conversation without a split count', async () => {
+  render(<HermesReview />);
+  fireEvent.click(screen.getByText('Move chats from Hermes'));
+  load(report);
+  expect(await screen.findByRole('checkbox', {name: /one/})).toBeTruthy();
+  expect(screen.queryByText(/parts.*remaining/)).toBeNull();
+});
+
+it.each([
+  {parts: 0}, {parts: 2001}, {parts: 4}, {parts: 1.5}, {parts: '2'},
+  {parts: 2, imported_parts: -1}, {parts: 2, imported_parts: 3},
+  {parts: 2, imported_parts: 0.5}, {imported_parts: 2},
+])('rejects malformed part counts: %j', async counts => {
+  render(<HermesReview />);
+  fireEvent.click(screen.getByText('Move chats from Hermes'));
+  load({...report, shown: 1, sessions: [{...row, ...counts}]});
+  await screen.findByRole('alert');
+  expect(screen.queryByRole('checkbox')).toBeNull();
+});

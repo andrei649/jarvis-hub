@@ -17,12 +17,19 @@ function parse(raw: string) {
     if (item.status === 'unsupported') return {id: '', label: [text(id), 'Skipped', text(item.reason)].join(' · ')};
     if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || ids.has(id)
       || ![item.text_turns, item.omitted_rows, item.redacted_turns, item.rows_with_tool_metadata_removed].every(count)
+      || (item.parts !== undefined && (!count(item.parts) || Number(item.parts) < 1
+        || Number(item.parts) > 2000 || Number(item.parts) > Number(item.text_turns)))
+      || (item.imported_parts !== undefined && (!count(item.imported_parts)
+        || Number(item.imported_parts) > Number(item.parts ?? 1)))
       || !(item.status === 'conflict' ? item.conflict === 'changed_source_conflict'
         : item.status === 'selectable' && (item.conflict === null || item.conflict === 'already_imported'))) throw Error();
     ids.add(id);
     const status = item.status === 'conflict' ? 'Changed since import' : item.conflict ? 'Already imported' : '';
+    const parts = Number(item.parts ?? 1);
+    const imported = Number(item.imported_parts ?? 0);
     return {id: status ? '' : id, label: [id, text(item.title), text(item.started_at).slice(0, 10), status,
-      item.text_turns + ' text turns', item.omitted_rows + ' omitted', item.redacted_turns + ' redacted',
+      item.text_turns + ' text turns', parts > 1 && `${parts} parts · ${imported} imported · ${parts - imported} remaining`,
+      item.omitted_rows + ' omitted', item.redacted_turns + ' redacted',
       item.rows_with_tool_metadata_removed + ' stripped of tool metadata'].filter(Boolean).join(' · ')};
   });
   return {rows, hash: String(r.review_sha256), page: r.page as number | null,
@@ -66,7 +73,7 @@ function ReviewFile() {
       <p role="status">{report.rows.length} shown of {report.total} · {chosen.length} selected
         {report.page && report.pages > 1 && <> · Page {report.page} of {report.pages}. Add --page N before --json to review another page.</>}</p>
       <button type="button" className="tool-btn" onClick={() => open()}>Clear review</button>
-      <p>Nerva imports up to 100 visible text turns per eligible chat. Check the original chats for private details. Reconnect tools and approve access separately. Jobs stay inactive.</p>
+      <p>Long chats become separate numbered conversations of up to 100 visible text messages each. When you continue one, only that part's history carries over. Keep your Hermes copy and check it for private details. You can undo each untouched imported part separately. Reconnect tools and approve access separately. Jobs stay inactive.</p>
       {report.rows.map(({id, label}, i) => <div key={i} style={{paddingBlock:6}}>
         {id ? <label><input type="checkbox" checked={chosen.includes(id)}
           onChange={e => select(e.target.checked ? [...chosen, id] : chosen.filter(v => v !== id))} /> <bdi>{label}</bdi></label>
