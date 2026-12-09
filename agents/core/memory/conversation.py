@@ -14,6 +14,7 @@ from agents.core.paths import data_root
 from agents.core.turn_usage import validated_model_calls, validated_reply_usage
 from agents.core.validation import is_valid_session_id
 
+from ..turn_notices import record_history_save_failure
 from .persistence import RewindPersistenceError, list_sessions, load_memory_snapshot, save_memory
 
 logger = logging.getLogger("jarvis.memory.conversation")
@@ -474,23 +475,7 @@ class ConversationMemory:
         sourced = "history_source" in turn_dict or "board_sources" in turn_dict or "workshop_source" in turn_dict
         if not sourced:
             self._append_log_dict(session_id, turn_dict)
-        try:
-            if instance_id:
-                save_memory(session_id, turns_data, instance_id=instance_id, revision=revision,
-                            checkpoint_mgr=self._rewind_checkpoint_mgr,
-                            require_rewind=require_rewind,
-                            foreign_origin=self.foreign_origins.get(session_id))
-            else:
-                save_memory(session_id, turns_data, revision=revision,
-                            checkpoint_mgr=self._rewind_checkpoint_mgr,
-                            require_rewind=require_rewind,
-                            foreign_origin=self.foreign_origins.get(session_id))
-        except RewindPersistenceError:
-            raise
-        except Exception as e:
-            if session_id in self.foreign_origins:
-                raise RewindPersistenceError("foreign conversation append not persisted") from e
-            logger.warning(f"Snapshot save failed: {e}")
+        if not self._write_snapshot(session_id, turns_data, instance_id, revision, require_rewind):
             return False
         if sourced:
             self._append_log_dict(session_id, turn_dict)
@@ -498,26 +483,36 @@ class ConversationMemory:
             draft.after_save(turn_dict)
         return True
 
-    def _save_snapshot(self, session_id: str):
+    def _write_snapshot(self, session_id, turns_data, instance_id, revision, require_rewind) -> bool:
+        try:
+            saved = save_memory(session_id, turns_data, instance_id=instance_id, revision=revision,
+                                checkpoint_mgr=self._rewind_checkpoint_mgr,
+                                require_rewind=require_rewind,
+                                foreign_origin=self.foreign_origins.get(session_id))
+        except RewindPersistenceError as exc:
+            record_history_save_failure(exc)
+            raise
+        except Exception as exc:
+            record_history_save_failure(exc)
+            if session_id in self.foreign_origins:
+                raise RewindPersistenceError("foreign conversation append not persisted") from exc
+            logger.warning(f"Snapshot save failed: {exc}")
+            return False
+        if saved is not True:
+            record_history_save_failure(None)
+            return False
+        return True
+
+    def _save_snapshot(self, session_id: str) -> bool:
         """Full JSON save of the session (kept for direct/synchronous callers)."""
         try:
             turns_data = [t.to_dict() for t in self.sessions.get(session_id, [])]
-            instance_id = self.instances.get(session_id)
-            if instance_id:
-                save_memory(session_id, turns_data, instance_id=instance_id,
-                            revision=self.revisions.get(session_id, 0),
-                            checkpoint_mgr=self._rewind_checkpoint_mgr,
-                            require_rewind=session_id in self.rewound_sessions,
-                            foreign_origin=self.foreign_origins.get(session_id))
-            else:
-                save_memory(session_id, turns_data, revision=self.revisions.get(session_id, 0),
-                            checkpoint_mgr=self._rewind_checkpoint_mgr,
-                            require_rewind=session_id in self.rewound_sessions,
-                            foreign_origin=self.foreign_origins.get(session_id))
-        except RewindPersistenceError:
-            raise
-        except Exception as e:
-            logger.warning(f"Snapshot save failed: {e}")
+        except Exception as exc:
+            record_history_save_failure(exc)
+            logger.warning(f"Snapshot save failed: {exc}")
+            return False
+        return self._write_snapshot(session_id, turns_data, self.instances.get(session_id),
+                                    self.revisions.get(session_id, 0), session_id in self.rewound_sessions)
 
     async def get_history(self, session_id: str, last_n: int = None,
                           *, include_board_sources: bool = False) -> list[dict]:

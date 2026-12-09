@@ -14,6 +14,8 @@ from agents.core.persistence import atomic_write_json
 from agents.core.session_files import is_session_stem, looks_like_session_snapshot
 from agents.core.validation import is_valid_session_id
 
+from ..turn_notices import record_history_save_failure
+
 # Resolved LAZILY, not at import. `MEMORY_DIR = data_root()` bound the repo's
 # memory_logs/ before a caller could redirect JARVIS_HOME, so scripts/install_smoke.py
 # — which DOES set JARVIS_HOME to a temp dir — still wrote its fixture session into the
@@ -176,7 +178,8 @@ def restore_memory_if_current(session_id: str, *, digest: str, previous: dict | 
 
 def save_memory(session_id: str, turns: list[dict], *, instance_id: str | None = None,
                 revision: int | None = None, checkpoint_mgr=None,
-                require_rewind: bool = False, foreign_origin=None):
+                require_rewind: bool = False, foreign_origin=None) -> bool:
+    """Return true only when the full snapshot was saved; strict failures still raise."""
     # AUD-5: never let an id that isn't an inert identifier reach the path — a
     # second line of defense behind the router validation, so any internal caller
     # is protected too.
@@ -184,7 +187,7 @@ def save_memory(session_id: str, turns: list[dict], *, instance_id: str | None =
         if foreign_origin is not None:
             raise ValueError("invalid foreign session identifier")
         logger.warning("refusing to save memory for invalid session_id")
-        return
+        return False
     try:
         _memory_dir().mkdir(parents=True, exist_ok=True)
         path = _memory_dir() / f"{session_id}.json"
@@ -250,7 +253,7 @@ def save_memory(session_id: str, turns: list[dict], *, instance_id: str | None =
                 # Synchronous callers may re-save the exact durable head. This
                 # is idempotent, never a way to replace history at the same revision.
                 if revision == current["revision"] and new_digest == current_digest:
-                    return
+                    return True
                 if current["revision"] != revision - 1:
                     raise SnapshotRevisionConflict("conversation changed after rewind")
                 wrote = False
@@ -287,12 +290,17 @@ def save_memory(session_id: str, turns: list[dict], *, instance_id: str | None =
         # H574: after the locks are released, never under them.
         _reindex(session_id)
         logger.info(f"Memory saved: {path} ({len(turns)} turns)")
-    except RewindPersistenceError:
+        return True
+    except RewindPersistenceError as e:
+        record_history_save_failure(e)
         raise
     except Exception as e:
         if require_rewind or foreign_origin is not None:
+            record_history_save_failure(e)
             raise RewindPersistenceError("conversation rewind not persisted") from e
         logger.warning(f"Failed to save memory: {e}")
+        record_history_save_failure(e)
+        return False
 
 
 def load_memory_snapshot(session_id: str) -> dict:

@@ -157,6 +157,7 @@ export type TalkVariant = 'home' | 'chat' | 'floating';
 
 /** What App owns for the conversation and passes to Home and ChatPage as `talk`. */
 export interface TalkInput extends ConversationProps, InputBarProps {
+  readonly historyRecovery?: React.ReactNode;
   /** App's selectChatAgent: changes who the owner writes to (it stops an in-flight reply, so the
    *  picker asks first while one is being written) and never opens the Dossier. */
   readonly onSelectAgent: (id: string) => void;

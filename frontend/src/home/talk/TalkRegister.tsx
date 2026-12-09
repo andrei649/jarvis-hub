@@ -66,7 +66,8 @@ export function TalkRegister(props: TalkRegisterProps) {
       variant={variant} turns={turns} agents={roster} outcome={talk.outcome ?? null} outcomeTurnId={talk.outcomeTurnId}
       power={talk.power} awaitingAnswer={awaitingAnswer} />
   );
-  const composer = (
+  const composer = (<>
+    {talk.historyRecovery}
     <InputBar onSubmit={talk.onSubmit} mic={talk.mic} setMic={talk.setMic} voice={talk.voice} cfg={talk.cfg} onCfg={talk.onCfg}
       micMuted={talk.micMuted} motion={talk.motion} t={talk.t} lang={talk.lang} demo={demo} agent={agent} agents={agents as ChatAgent[]}
       recipientStatus={talk.recipientStatus} sessionId={talk.sessionId} selectedTurn={talk.selectedTurn} outcome={talk.outcome}
@@ -83,7 +84,7 @@ export function TalkRegister(props: TalkRegisterProps) {
       draftInstance={talk.draftInstance} saveInterruptedText={talk.saveInterruptedText} onSaveInterruptedTextChange={talk.onSaveInterruptedTextChange}
       holdFollowups={talk.holdFollowups} heldFollowups={talk.heldFollowups} heldBusy={talk.heldBusy} holdAfterStop={talk.holdAfterStop} heldProblem={talk.heldProblem}
       onHoldFollowupsChange={talk.onHoldFollowupsChange} onReleaseHeld={talk.onReleaseHeld} onDiscardHeld={talk.onDiscardHeld} />
-  );
+  </>);
 
   if (variant === 'floating') {
     return (

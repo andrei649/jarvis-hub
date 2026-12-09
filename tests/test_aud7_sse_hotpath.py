@@ -120,7 +120,7 @@ async def test_add_turn_writes_snapshot_off_the_event_loop(monkeypatch, tmp_path
         seen["off_loop"] = threading.current_thread() is not main_thread
         seen["turns"] = len(turns)
         seen["revision"] = metadata["revision"]
-        save(session_id, turns, **metadata)
+        return save(session_id, turns, **metadata)
 
     def observe_append(self, sid, turn):
         seen["append_off_loop"] = threading.current_thread() is not main_thread
@@ -150,9 +150,10 @@ async def test_add_turn_keeps_per_turn_snapshot_durability(monkeypatch, tmp_path
     save = conv.save_memory
 
     def observe_save(sid, turns, **metadata):
-        save(sid, turns, **metadata)
+        saved = save(sid, turns, **metadata)
         snapshot = json.loads((tmp_path / f"{sid}.json").read_text())
         saves.append((sid, snapshot["revision"], [turn["content"] for turn in snapshot["turns"]]))
+        return saved
 
     monkeypatch.setattr(conv, "save_memory", observe_save)
 

@@ -737,3 +737,28 @@
 .n-composer-wrap--floating .n-composer__means,
 .n-composer-wrap--floating .n-composer__stt { display: none; }
 .n-composer-wrap--floating .n-composer__send { margin-left: auto; }
+
+.n-history-recovery {
+  max-height: 36vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: .65rem;
+  border: 1px solid var(--ink-2);
+  border-inline-start: 4px solid var(--n-warn, currentColor);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--n-fs-ui);
+  line-height: 1.45;
+}
+.n-history-recovery section + section { margin-top: 1rem; border-top: 1px solid var(--ink-2); padding-top: .75rem; }
+.n-history-recovery p { margin: .25rem 0 .45rem; }
+.n-history-recovery textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: .25rem 0;
+  background: var(--void-2);
+  color: inherit;
+  font: inherit;
+}

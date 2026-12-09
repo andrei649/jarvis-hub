@@ -73,6 +73,14 @@ invalid cursor leaves the visible fragment marked incomplete.
 
 ### Chat recipient and routing policy
 
+A conversation append receives a durable receipt only after the history
+snapshot succeeds. A journal entry alone cannot confirm the snapshot.
+On failure the per-turn notice collector carries fixed storage advice through
+the ordinary and streaming chat responses. Desktop Chat keeps a
+[temporary recovery copy](chat-reconnect.md#when-a-chat-save-cannot-be-confirmed)
+outside the refreshed transcript. Reviewed sources, rewinds and imported
+history keep their stricter refusal rules.
+
 Desktop Chat reads a selected conversation through `GET /sessions/{session_id}/view`
 on reload and refresh. The reader checks the durable instance across the read
 and uses the same display rules as explicit resume. It leaves the hub selection

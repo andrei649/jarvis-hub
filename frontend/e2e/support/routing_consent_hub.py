@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -400,6 +401,68 @@ def main() -> None:
             from agents import web
             from agents.core.llm import gemini as gemini_module
             from agents.core.llm.egress import llm_async_client as real_client
+            from agents.core.memory import persistence as memory_persistence
+
+            disk_trial = {"session_id": None, "prompt": None, "armed": False, "failures": 0, "stream_start": 0}
+            disk_trial_lock = threading.Lock()
+            real_snapshot_write = memory_persistence.atomic_write_json
+
+            def disk_trial_snapshot_write(path, payload, **kwargs):
+                with disk_trial_lock:
+                    targeted = (disk_trial["armed"] and isinstance(payload, dict)
+                                and payload.get("session_id") == disk_trial["session_id"]
+                                and Path(path) == memory_persistence.memory_dir() / f'{disk_trial["session_id"]}.json')
+                    if targeted:
+                        disk_trial["failures"] += 1
+                        raise OSError(errno.ENOSPC, "synthetic chat snapshot disk full")
+                return real_snapshot_write(path, payload, **kwargs)
+
+            memory_persistence.atomic_write_json = disk_trial_snapshot_write
+
+            async def history_disk_full_trial(request: Request) -> dict:
+                if request.method == "POST":
+                    body = await request.json()
+                    session_id, prompt = body.get("session_id"), body.get("prompt")
+                    if (not isinstance(session_id, str) or re.fullmatch(r"session_[a-f0-9]{32}", session_id) is None
+                            or session_id not in web.orch.memory.conversation.sessions
+                            or not isinstance(prompt, str)
+                            or re.fullmatch(r"Synthetic disk-full question [a-f0-9]{8}", prompt) is None):
+                        raise HTTPException(400, "synthetic chat session and prompt required")
+                    with disk_trial_lock:
+                        if disk_trial["armed"]:
+                            raise HTTPException(409, "disk-full trial already armed")
+                        with local._lock:
+                            stream_start = sum(row["path"] == "/v1/chat/completions"
+                                               and row["body"].get("stream") is True for row in local.requests)
+                        disk_trial.update(session_id=session_id, prompt=prompt, armed=True,
+                                          failures=0, stream_start=stream_start)
+                elif request.method == "DELETE":
+                    with disk_trial_lock:
+                        disk_trial["armed"] = False
+                with disk_trial_lock:
+                    session_id, prompt = disk_trial["session_id"], disk_trial["prompt"]
+                    armed, failures, stream_start = (disk_trial["armed"], disk_trial["failures"],
+                                                    disk_trial["stream_start"])
+                path = memory_persistence.memory_dir() / f"{session_id}.json" if session_id else None
+                snapshot = json.loads(path.read_text(encoding="utf-8")) if path and path.exists() else {}
+                with local._lock:
+                    streamed = [row for row in local.requests if row["path"] == "/v1/chat/completions"
+                                and row["body"].get("stream") is True]
+                    # The next model request may include the first question as history.
+                    # Identify each request by the last synthetic question in its prompt.
+                    questions = []
+                    for row in streamed[stream_start:]:
+                        text = split_messages(row["body"].get("messages"))[1]
+                        first = text.rfind(prompt) if prompt else -1
+                        later = text.rfind("Continue the synthetic disk recovery note")
+                        questions.append("followup" if later > first else "first" if first >= 0 else "other")
+                return {"armed": armed, "failures": failures, "questions": questions,
+                        "saved_turns": snapshot.get("turns", [])}
+
+            web.app.add_api_route(
+                "/__test/history-disk-full", history_disk_full_trial, methods=["GET", "POST", "DELETE"],
+                dependencies=[Depends(web._admin_guard)], include_in_schema=False,
+            )
 
             async def direct_loopback(request: httpx.Request) -> httpx.Response:
                 # The backend and egress hooks saw the canonical provider URL.  This
@@ -677,6 +740,8 @@ def main() -> None:
             config = uvicorn.Config(web.app, host="127.0.0.1", port=args.hub_port, log_level="warning")
             asyncio.run(uvicorn.Server(config).serve(), loop_factory=asyncio.SelectorEventLoop)
         finally:
+            if "real_snapshot_write" in locals():
+                memory_persistence.atomic_write_json = real_snapshot_write
             cloud.stop()
             local.stop()
 

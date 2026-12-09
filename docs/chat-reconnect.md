@@ -35,6 +35,26 @@ This works in the original tab while the hub still has the reply in memory.
 After a reload, open history for a completed reply. To keep unfinished text
 on the hub, enable the separate interrupted-text option before starting.
 
+### When a chat save cannot be confirmed
+
+A reply can arrive even if the hub cannot write its chat history. If a save
+fails, desktop Chat keeps the question and reply in a warning above the composer.
+
+1. Choose **Copy exchange** and paste the text somewhere safe. If clipboard
+   access fails, copy the selected text manually. Attachments are separate.
+2. If the warning mentions space, free space on the machine running the hub.
+   Otherwise check that the hub can write its local history.
+3. Check the conversation and any actions before repeating a request. A later
+   successful save can include earlier messages still held by the hub.
+   An answer visible in an open tab alone does not establish that it was saved.
+4. Choose **Dismiss warning** after keeping the text you need.
+
+Each warning keeps its own copy in this tab, including when you switch chats
+or refresh saved messages. The copy is lost on reload, closing the tab or
+changing accounts. Browsers may skip the prompt before leaving. A disconnected
+client must receive the final notice to show the warning. No question is
+automatically resent to repair a write.
+
 ### Find, name or copy a conversation from Chat
 
 Use these commands in a signed-in owner chat. Finish the current reply and send the command on its own. Leave attachments out.

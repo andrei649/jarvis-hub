@@ -615,3 +615,61 @@ describe('recall indicator', () => {
     expect(lines()).toEqual(['🧠 Message archive — recalled 2 memories']);
   });
 });
+
+async function finishWithStorageNotice(code:string, reply:string) {
+  const resolve = streams.shift()!;
+  await act(async () => resolve(new Response(event({type:'start',agent:'jarvis'}) + event({
+    type:'end',agent:'jarvis',text:reply,session_id:'topic_a',session_instance:'topic_a-instance',
+    notices:[{code,text:'Server storage notice'}],
+  }),{headers:{'Content-Type':'text/event-stream'}})));
+}
+
+it('keeps unsaved exchanges available in order without replay, even when copying is denied', async () => {
+  await mount('/v2/chat');
+  await send('First question');
+  await finishWithStorageNotice('history_disk_full','First answer');
+  const panel = () => document.querySelector('[data-history-save-warning]') as HTMLElement;
+  await waitFor(()=>expect(panel()).toBeTruthy());
+  expect(panel().textContent).toMatch(/out of space/i);
+  const copy = vi.fn().mockRejectedValue(new Error('blocked'));
+  const original = Object.getOwnPropertyDescriptor(navigator,'clipboard');
+  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:copy}});
+  try {
+    await send('Second question');
+    await finishWithStorageNotice('history_save_unconfirmed','Second answer');
+    const area = () => within(panel()).getByRole('textbox') as HTMLTextAreaElement;
+    expect(area().value).toContain('First question');
+    expect(area().value).toContain('First answer');
+    fireEvent.click(within(panel()).getByRole('button',{name:'Copy exchange'}));
+    await waitFor(()=>expect(area().selectionEnd).toBe(area().value.length));
+    expect(copy).toHaveBeenCalledWith(area().value);
+    expect(panel().textContent).toMatch(/manually/i);
+    const leave = () => window.dispatchEvent(new Event('beforeunload',{cancelable:true}));
+    expect(leave()).toBe(false);
+    fireEvent.click(within(panel()).getByRole('button',{name:'Dismiss warning'}));
+    expect(area().value).toContain('Second question');
+    expect(area().value).toContain('Second answer');
+    expect(panel().textContent).not.toMatch(/out of space/i);
+    expect(JSON.stringify(localStorage)+JSON.stringify(sessionStorage)).not.toContain('Second answer');
+    fireEvent.click(within(panel()).getByRole('button',{name:'Dismiss warning'}));
+    expect(panel()).toBeNull();
+    expect(leave()).toBe(true);
+    expect(streamRequest()).toHaveLength(2);
+  } finally {
+    if(original) Object.defineProperty(navigator,'clipboard',original);
+    else Reflect.deleteProperty(navigator,'clipboard');
+  }
+});
+
+it('drops recovery text on an account change and ignores ordinary notices', async () => {
+  await mount('/v2');
+  await send('Normal question');
+  await finishWithStorageNotice('compaction_deferred','Normal answer');
+  expect(document.querySelector('[data-history-save-warning]')).toBeNull();
+  await send('Private question');
+  await finishWithStorageNotice('history_save_unconfirmed','Private answer');
+  await waitFor(()=>expect(document.querySelector('[data-history-save-warning]')).toBeTruthy());
+  localStorage.setItem('hud.user_token','changed');
+  fireEvent(window,new Event('storage'));
+  await waitFor(()=>expect(document.querySelector('[data-history-save-warning]')).toBeNull());
+});

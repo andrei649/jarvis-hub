@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 type ModelCall = { provider: string; model: string };
 type End = { type: string; agent: string; text: string; session_id: string | null; model_calls?: ModelCall[];
-  steering?: {queue: string; consumed: number} };
+  steering?: {queue: string; consumed: number}; notices?: Array<{code: string; text: string}> };
 type CloudObservation = { current_turn_seen: boolean; prior_user_seen: boolean; prior_reply_seen: boolean; unrelated_session_seen: boolean };
 type Routing = { local: { count: number; model: string | null; recovered: number; waiting: boolean; tool_returned: boolean; fragment_in_followup: boolean }; cloud: { count: number; model: string | null; paths: string[]; requests: CloudObservation[] } };
 type HistoryProof = Routing & { local: Routing['local'] & { history_models: string[]; history_calls: Array<{query: string; limit: number; cursor?: string}>; history_results: Array<{ok: boolean; result: {hits: Array<{snippet: string; untrusted_source?: boolean}>; next_cursor?: string; tainted?: boolean; private?: boolean}}> } };
@@ -51,6 +51,87 @@ test.beforeEach(async ({ page }, testInfo) => {
     localStorage.setItem('hud.firstrun.dismissed', '1');
     localStorage.setItem('hud.seen', '1');
   });
+});
+
+test('a disk-full chat snapshot keeps the visible reply and recovery copy through a later durable turn', async ({page}) => {
+  const trial = '/__test/history-disk-full';
+  await page.setViewportSize({width: 390, height: 820});
+  await page.goto('/v2/chat');
+  const session = (await ask(page, '/new')).end.session_id;
+  expect(session).toMatch(/^session_[a-f0-9]{32}$/);
+  await to(page).selectOption('frigga');
+  const prompt = `Synthetic disk-full question ${randomUUID().slice(0, 8)}`;
+  const sends: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/chat/stream' && request.postData()?.includes(prompt)) sends.push(prompt);
+  });
+  const armed = await page.request.post(trial, {headers: adminHeaders, data: {session_id: session, prompt}});
+  expect(armed.status(), await armed.text()).toBe(200);
+  let first: {request: {agent: string; session_id?: string}; end: End} | undefined;
+  try {
+    first = await ask(page, prompt);
+    expect(first.end.notices).toEqual(expect.arrayContaining([expect.objectContaining({code: 'history_disk_full'})]));
+    expect(first.end.text.trim()).not.toBe('');
+    expect(first.end.session_id).toBe(session);
+    const active = await page.request.get(trial, {headers: adminHeaders});
+    expect(active.status()).toBe(200);
+    const activeProof = await active.json();
+    expect(activeProof).toMatchObject({armed: true, questions: ['first']});
+    expect(activeProof.saved_turns).toEqual([]);
+    expect(activeProof.failures).toBeGreaterThan(0);
+  } finally {
+    const disarmed = await page.request.delete(trial, {headers: adminHeaders});
+    expect(disarmed.status(), await disarmed.text()).toBe(200);
+    expect((await disarmed.json()).armed).toBe(false);
+  }
+  expect(first).toBeDefined();
+  const initial = first!;
+  const visibleReply = page.locator('[data-turn="reply"] [data-turn-body]').last();
+  await expect.poll(async () => visibleWords(await visibleReply.textContent() || '')).toBe(visibleWords(initial.end.text));
+  const warning = page.locator('[data-history-save-warning]');
+  await expect(warning).toBeVisible();
+  const unobstructed = (el: Element) => {
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return r.width > 0 && r.height > 0 && r.top >= 0 && r.left >= 0 &&
+      r.bottom <= innerHeight && r.right <= innerWidth && !!hit && el.contains(hit);
+  };
+  await expect.poll(() => warning.getByRole('alert').evaluate(unobstructed)).toBe(true);
+  await expect.poll(() => warning.getByRole('button', {name: 'Copy exchange'}).evaluate(unobstructed)).toBe(true);
+  expect(await warning.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+  const copy = warning.locator('textarea[readonly]');
+  expect(await copy.inputValue()).toContain(prompt);
+  expect(await copy.inputValue()).toContain(initial.end.text);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(warning).toBeVisible();
+  expect(await copy.inputValue()).toContain(initial.end.text);
+  expect(sends).toHaveLength(1);
+
+  const followup = 'Continue the synthetic disk recovery note';
+  const later = await ask(page, followup);
+  expect(later.end.session_id).toBe(session);
+  expect(later.end.notices?.some(n => n.code === 'history_disk_full' || n.code === 'history_save_unconfirmed')).not.toBe(true);
+  await expect(warning).toBeVisible();
+  expect(await copy.inputValue()).toContain(prompt);
+  const recovered = await page.request.get(trial, {headers: adminHeaders});
+  expect(recovered.status()).toBe(200);
+  const proof = await recovered.json() as {armed: boolean; failures: number; questions: string[];
+    saved_turns: Array<{role: string; content: string}>};
+  expect(proof.armed).toBe(false);
+  expect(proof.questions).toEqual(['first', 'followup']);
+  expect(proof.saved_turns.map(row => ({role: row.role, content: row.content}))).toEqual([
+    {role: 'user', content: prompt},
+    {role: 'assistant', content: initial.end.text},
+    {role: 'user', content: followup},
+    {role: 'assistant', content: later.end.text},
+  ]);
+  expect(sends).toHaveLength(1);
+  await warning.getByRole('button', {name: 'Dismiss warning'}).click();
+  await expect(warning).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText(followup, {exact: true})).toBeVisible();
+  await expect.poll(async () => visibleWords(await page.locator('[data-turn="reply"] [data-turn-body]').last().textContent() || '')).toBe(visibleWords(later.end.text));
+  expect(sends).toHaveLength(1);
 });
 
 test('Model Setup opens the live local catalog and distinguishes loaded context from the maximum', async ({page}) => {

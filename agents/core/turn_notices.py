@@ -14,6 +14,8 @@ still says it once.
 
 from __future__ import annotations
 
+import errno
+import sqlite3
 from contextvars import ContextVar
 
 #: ``None`` — nobody is collecting — is distinct from ``[]``, a turn that had
@@ -41,6 +43,36 @@ def record_turn_notice(code: str, text: str) -> bool:
         return False
     if not any(item.get("code") == code for item in sink):
         sink.append({"code": str(code), "text": str(text)})
+    return True
+
+
+def _disk_full(exc: BaseException | None) -> bool:
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, OSError) and (
+            exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+            or getattr(exc, "winerror", None) in (39, 112)
+        ):
+            return True
+        if isinstance(exc, sqlite3.Error) and getattr(exc, "sqlite_errorcode", 0) == sqlite3.SQLITE_FULL:
+            return True
+        exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    return False
+
+
+def record_history_save_failure(exc: BaseException | None) -> bool:
+    """Keep storage advice ahead of the display limit. Never send exception details."""
+    sink = _turn_notices.get()
+    if sink is None:
+        return False
+    full = _disk_full(exc)
+    if any(n["code"] == "history_disk_full" for n in sink):
+        return True
+    code = "history_disk_full" if full else "history_save_unconfirmed"
+    reason = "The hub ran out of storage space." if full else "A chat history save could not be confirmed."
+    text = reason + " Copy this exchange before leaving. Check saved history and any actions before retrying."
+    sink[:] = [{"code": code, "text": text}, *(n for n in sink if n["code"] != "history_save_unconfirmed")]
     return True
 
 
@@ -75,5 +107,5 @@ def spoken_text(message: object) -> str:
     return str(message or "")
 
 
-__all__ = ["FootedReply", "open_turn_notices", "record_turn_notice", "reset_turn_notices",
-           "spoken_text"]
+__all__ = ["FootedReply", "open_turn_notices", "record_history_save_failure", "record_turn_notice",
+           "reset_turn_notices", "spoken_text"]

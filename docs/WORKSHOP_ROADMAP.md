@@ -22,6 +22,8 @@ For step 08, [save a preference across restarts](memory-write-review.md#keep-a-p
 
 For indexed text in step 08, try [local search after restart](memory-write-review.md#local-search-after-restart) in the desktop preview. Check the active store, approve a test fact, correct it, switch search off and inspect it after reactivation. Verify deletion in a fresh conversation. Keep external stores and backup copies on the checklist.
 
+For step 10, [keep a copy when chat history cannot be saved](chat-reconnect.md#when-a-chat-save-cannot-be-confirmed). Verify storage and completed actions before repeating a request. Startup recovery when the hub cannot serve the interface remains open.
+
 For step 07, [name, open and branch a conversation from Chat](chat-reconnect.md#find-name-or-copy-a-conversation-from-chat). Check that a copy receives the next question and that the original stays intact. Keep the remaining lifecycle commands and cross-client checks open.
 
 For step 07, [browse saved conversations](hermes-preview.md#browse-by-source-and-recorded-calls) in Sessions or the terminal. Check the source, preview an older result and compare it with the original. Text-only transfers omit tool metadata. [Branch at a selected message](hermes-preview.md#branch-a-chat-or-move-it-to-a-project), continue the copy and move the original separately. Sessions already groups adjacent rows by local date. [Track unread replies](hermes-preview.md#track-unread-replies) across two windows. Keep full archive export, background notification behavior and filtering across unloaded pages open.

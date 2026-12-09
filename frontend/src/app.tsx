@@ -25,6 +25,7 @@ import { PetCompanionOverlay, type AgentPetState } from './panels/pets';
 import { historySourceLabel, type HistoryReference } from './chat-history-search';
 import { useVoice } from './voice';
 import { noticeMessages } from './turn-notices';
+import { HistoryRecovery, historyProblem, useHistoryRecovery } from './home/talk/HistoryRecovery';
 import { toolActivity, turnOutcome, type TurnOutcome } from './turn-outcome';
 import { createLatestRefreshRunner, loadJarvisData } from './api/loaders';
 import { PREVIEW_MODE_LIVE_KEYS, useLiveModes } from './api/live';
@@ -270,6 +271,7 @@ function App({ floating = false }: {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessionId.current);
   const sessionGeneration = useRef(0);
   const sessionInstance = useRef<string | null>(null);
+  const [unconfirmed,setUnconfirmed] = useHistoryRecovery();
   const [chatCommand,setChatCommand] = useState<ChatCommand|null>(null);
   const [windowNotice, setWindowNotice] = useState<'blocked'|'retry'|'updated'|'opened'|null>(null);
   const [missingChat, setMissingChat] = useState<{
@@ -393,6 +395,7 @@ function App({ floating = false }: {
       recoveryAttempt.current++;
       setWatchIdentity(value => value + 1);
       setChatCommand(null);
+      setUnconfirmed([]);
       setMissingChat(null);
       if (discoveringOwner && ownerSession() && !getToken()) {
         discoveringOwner = false;
@@ -898,6 +901,12 @@ function App({ floating = false }: {
       } else if (evt.type === 'outcome_progress') {
         if (id === latestTextTurn.current) setCurrentOutcome(turnOutcome(evt.outcome));
       } else if (evt.type === 'end') {
+        const finalText = interrupted && streamed ? streamed : typeof evt.text === 'string' ? evt.text : streamed;
+        const problem = historyProblem(evt);
+        if (problem && samePrincipal()) {
+          const session = typeof evt.session_id === 'string' ? evt.session_id : requestedSession || '';
+          setUnconfirmed(items => [...items,{id,session,full:problem === 'history_disk_full',question:text,reply:finalText}]);
+        }
         // The stream can finish before the separate Steer request returns.
         guidance.end = evt.steering;
         if (!requestedSession && typeof evt.session_id === 'string') {
@@ -929,7 +938,6 @@ function App({ floating = false }: {
               : '⚠ The chat source could not be used. Your draft and passage are preserved; review the source before sending again.' }]);
           settle(''); return;
         }
-        const finalText = interrupted && streamed ? streamed : typeof evt.text === 'string' ? evt.text : streamed;
         const activity = text.trim().startsWith('/') || evt.agent === 'system' ? null : toolActivity(evt.outcome?.tools);
         const calls = modelCalls(evt.model_calls);
         const receipt = calls.length ? { prov: { models: calls }, replyUsage: replyUsage(evt.reply_usage) } : {};
@@ -960,7 +968,7 @@ function App({ floating = false }: {
             toolActivity:activity,_complete:!interrupted,_stopPending:false,...receipt}));
         }
         // H674: what the owner should know beside the reply (e.g. the summary was deferred).
-        const notes = noticeMessages(evt, fmtTimeShort(new Date()));
+        const notes = noticeMessages(evt, fmtTimeShort(new Date())).filter(note => note.notice !== problem);
         if (notes.length) setMessages((m) => [...m, ...notes]);
         settle(finalText);
       }
@@ -1524,6 +1532,8 @@ function App({ floating = false }: {
     } catch { setWindowNotice('retry'); }
   };
   const talkInput = (): TalkInput => ({
+    historyRecovery: !demo && <HistoryRecovery items={unconfirmed} ro={lang === 'ro'}
+      dismiss={id => setUnconfirmed(items => items.filter(item => item.id !== id))}/>,
     chatWindow: !demo && activeSessionId ? {
       open: sessionInstance.current && (!missingChat || missingChat.recovered) ? () => {
         const id = sessionId.current, instance = sessionInstance.current, recipient = savedRecipient();
