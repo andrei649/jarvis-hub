@@ -153,7 +153,7 @@ _PRIOR = (
 )
 
 
-def _parts(turns: list[dict], title: str | None) -> tuple[list[list[dict]], list[tuple]]:
+def _parts(turns: list[dict]) -> tuple[list[list[dict]], list[tuple]]:
     """Partition on complete messages, measuring the actual UTF-8 native seed.
 
     Each unit includes both array brackets. Appending another unit
@@ -182,7 +182,7 @@ def _parts(turns: list[dict], title: str | None) -> tuple[list[list[dict]], list
         raise ValueError("invalid_text_turn") from exc
     if len(chunks) == 1:
         return chunks, [(hashes[0], None, 1, 1)]
-    group = hashlib.sha256(json.dumps([title, hashes]).encode()).hexdigest()
+    group = hashlib.sha256(json.dumps(hashes).encode()).hexdigest()
     return chunks, [(digest, group, i, len(chunks)) for i, digest in enumerate(hashes, 1)]
 
 
@@ -284,7 +284,7 @@ def review(source: Path, destination: Path, *, page: int = 1,
             try:
                 turns, detail = _turns(db, external_id)
                 safe_title = _safe_title(title)
-                _, expected = _parts(turns, safe_title)
+                _, expected = _parts(turns)
                 conflict, imported = _existing(_import_rows(destination, _PRIOR, (external_id,)), expected)
                 started_at = (datetime.fromtimestamp(started, UTC).isoformat()
                               if isinstance(started, (int, float)) and 0 <= started <= 253402300799 else None)
@@ -370,7 +370,7 @@ def apply(source: Path, destination: Path, external_ids: list[str], confirm_sha2
             except sqlite3.Error as exc:
                 raise ValueError("Hermes conversation query unavailable") from exc
             title = _safe_title(found[0][0])
-            chunks, expected = _parts(turns, title)
+            chunks, expected = _parts(turns)
             prepared.append((external_id, chunks, expected, title, detail))
     results = []
     with _destination(destination) as cp:
@@ -382,18 +382,18 @@ def apply(source: Path, destination: Path, external_ids: list[str], confirm_sha2
         for external_id, chunks, expected, title, detail in prepared:
             for turns, (_, group, part, total) in zip(chunks, expected, strict=True):
                 identity = f"hermes:{external_id}:{digest}"
-                split = None
+                part_info = None
                 if group:
                     identity = f"hermes:{external_id}:{group}:{part}"
                 if group or human_title(title):
                     prefix = f"Hermes {part}/{total}" if group else "Hermes"
                     name = with_suffix(f"{prefix} · {human_title(title) or 'Conversation'}",
                                        "", MAX_HUMAN_TITLE_CHARS)
-                    split = (group, part, total, name)
+                    part_info = (group, part, total, name)
                 try:
                     receipt = import_turns(cp, source="hermes", external_id=external_id, turns=turns,
                                            request_id=str(uuid.uuid5(uuid.NAMESPACE_URL, identity)),
-                                           source_sha256=digest, hermes_part=split)
+                                           source_sha256=digest, hermes_part=part_info)
                 except ForeignHistoryRefused as exc:
                     raise ValueError(f"import refused: {exc.reason}") from exc
                 if group:

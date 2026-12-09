@@ -368,7 +368,17 @@ def test_split_review_rejects_old_page_consent_and_recovers_after_interruption(t
     first, = transfer.receipts(destination)["sessions"]
     assert first["part"] == 1 and first["parts"] == 3
     monkeypatch.setattr(transfer, "import_turns", commit)
-    result = transfer.apply(source, destination, ["chat_one"], token)["sessions"]
+    # A new snapshot needs review, but renaming the source must not duplicate
+    # previously committed messages or overwrite their local titles.
+    with sqlite3.connect(source / "state.db") as db:
+        db.execute("UPDATE sessions SET title='New name' WHERE id='chat_one'")
+    assert hashlib.sha256((source / "state.db").read_bytes()).hexdigest() != original
+    original = hashlib.sha256((source / "state.db").read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="review changed"):
+        transfer.apply(source, destination, ["chat_one"], token)
+    fresh = review(source, destination)
+    assert fresh["sessions"][1]["imported_parts"] == 1
+    result = transfer.apply(source, destination, ["chat_one"], fresh["review_sha256"])["sessions"]
     assert [r["turn_count"] for r in result] == [99, 100, 2]
     assert first["session_id"] == result[0]["session_id"]
     for row in result:
