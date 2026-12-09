@@ -231,6 +231,7 @@ export function SessionsPanel() {
   const [dateFilter, setDateFilter] = useState<DateFilter>('all');
   const [showActivity, setShowActivity] = useState(false);
   const [activityUnavailable, setActivityUnavailable] = useState(false);
+  const activityReady = showActivity && !activityUnavailable;
   const [sourceFilter, setSourceFilter] = useState('all');
   const [noTools, setNoTools] = useState(false);
   const [minTools, setMinTools] = useState('');
@@ -276,7 +277,13 @@ export function SessionsPanel() {
     try {
       const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter, showActivity), { admin: true });
       if (!current()) return;
-      if (!validSessionPage(result, projectFilter, showActivity)) throw new Error('The hub returned an invalid session page');
+      if (!validSessionPage(result, projectFilter)) throw new Error('The hub returned an invalid session page');
+      // Older hubs ignore the optional query and still support ordinary pagination.
+      const missing = showActivity && result.sessions.length > 0
+        && result.sessions.every(row => !('source' in row) && !('tool_calls' in row));
+      if (showActivity && !missing && !validSessionPage(result, projectFilter, true))
+        throw new Error('The hub returned an invalid session page');
+      setActivityUnavailable(missing);
       setList(uniqueSessions(result.sessions));
       if (result.next_cursor !== null) seenCursors.current.add(result.next_cursor);
       setNextCursor(result.next_cursor);
@@ -343,9 +350,9 @@ export function SessionsPanel() {
     setLoadingOlder(true);
     setOlderError('');
     try {
-      const result: any = await apiGet(sessionPagePath(archived, cursor, projectFilter, showActivity), { admin: true });
+      const result: any = await apiGet(sessionPagePath(archived, cursor, projectFilter, activityReady), { admin: true });
       if (!current()) return;
-      if (!validSessionPage(result, projectFilter, showActivity) || (result.next_cursor !== null && seenCursors.current.has(result.next_cursor))) {
+      if (!validSessionPage(result, projectFilter, activityReady) || (result.next_cursor !== null && seenCursors.current.has(result.next_cursor))) {
         throw new Error('The hub returned an invalid session page cursor');
       }
       setList((previous) => appendUniqueSessions(previous, result.sessions));
@@ -359,7 +366,7 @@ export function SessionsPanel() {
         setLoadingOlder(false);
       }
     }
-  }, [archived, projectFilter, showActivity, loading, nextCursor]);
+  }, [archived, projectFilter, activityReady, loading, nextCursor]);
 
   const openPreview = async (sid: string) => {
     const generation = ++previewGeneration.current;
@@ -398,7 +405,6 @@ export function SessionsPanel() {
   const agentOptions = [...new Set(list.map(sessionAgent).filter((agent): agent is string => agent !== null))];
   // Retain a selected agent if a same-scope refresh removes its last loaded row.
   if (agentFilter.startsWith('agent:') && !agentOptions.includes(agentFilter.slice(6))) agentOptions.push(agentFilter.slice(6));
-  const activityReady = showActivity && !activityUnavailable;
   const invalidRange = activityReady && minTools !== '' && maxTools !== '' && Number(minTools) > Number(maxTools);
   const filtersActive = agentFilter !== 'all' || dateFilter !== 'all' || !!projectFilter
     || (activityReady && (sourceFilter !== 'all' || noTools || minTools !== '' || maxTools !== ''));

@@ -91,6 +91,30 @@ it('does not present invented activity values on a legacy guest list', async () 
   expect(screen.queryByLabelText('Filter loaded sessions by source')).toBeNull();
 });
 
+it('keeps browsing older pages when the hub ignores the activity option', async () => {
+  apiGet.mockImplementation(async path => path.includes('cursor=')
+    ? { sessions: [{ id: 'older', title: 'Older' }], next_cursor: null }
+    : { sessions: [{ id: 'plain', title: 'Plain' }], next_cursor: 'more' });
+  render(<SessionsPanel />);
+  await screen.findByText('Plain');
+  fireEvent.click(screen.getByLabelText('Show source and tool counts'));
+  await screen.findByText('Source and tool counts are unavailable on this account or hub.');
+  fireEvent.click(screen.getByLabelText('Load older sessions'));
+  await screen.findByText('Older');
+  expect(screen.getByText('Plain')).toBeTruthy();
+  expect(apiGet.mock.lastCall![0]).not.toContain('activity=');
+  expect(screen.queryByTestId('session-tool-count')).toBeNull();
+});
+
+it('rejects mixed activity rows instead of treating them as an older hub', async () => {
+  apiGet.mockResolvedValue({ sessions: [rows[0], { id: 'partial', source: 'hermes' }], next_cursor: null });
+  render(<SessionsPanel />);
+  await screen.findByText('Zero');
+  fireEvent.click(screen.getByLabelText('Show source and tool counts'));
+  await screen.findByText(/invalid session page/);
+  expect(screen.queryByTestId('session-tool-count')).toBeNull();
+});
+
 it('keeps activity on archive pages and discards a late activity page after turning it off', async () => {
   let release!: (value: unknown) => void;
   apiGet.mockImplementation(path => {
