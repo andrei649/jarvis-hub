@@ -216,6 +216,7 @@ async def get_sessions_page(
     cursor: str | None = None,
     project_id: str | None = None,
     activity: bool = False,
+    read_state: bool = False,
 ):
     """Owner-only keyset page over the full saved-session list.
 
@@ -224,7 +225,8 @@ async def get_sessions_page(
     exposing a cursor through the user-guarded endpoint. An optional exact
     Workshop project ID filters before pagination and is echoed in the response.
     Opt in to inspect each saved history for its origin and recorded assistant
-    tool calls. A null count means unavailable. Live chat selection is unchanged.
+    tool calls. A null count means unavailable. Optional read state refers to the
+    latest saved assistant reply. Listing never marks a reply or selects a chat.
     """
     from ..session_document import PROJECT_ID_RE
 
@@ -254,13 +256,15 @@ async def get_sessions_page(
     enriched = [{**row, **title_fields(row.get("metadata")), **_stamp_fields(row),
                  **_lineage_fields(sid, others, continued)}
                 for sid, row in zip(ids, rows, strict=True)]
-    if activity:
+    if activity or read_state:
         import asyncio
 
         from ..session_continuation import saved_activity
 
         for row in enriched:
-            row.update(await asyncio.to_thread(saved_activity, orch, row["id"], row.get("instance_id")))
+            details = await asyncio.to_thread(saved_activity, orch, row["id"], row.get("instance_id"),
+                                              read_state=read_state)
+            row.update(details if activity else {"read_state": details["read_state"]})
     next_cursor = None
     if has_more and rows:
         last = rows[-1]
@@ -606,9 +610,29 @@ async def move_session_project(session_id: str, body: SessionProjectRequest):
     return await _branch_response(session_id, body)
 
 
+class SessionReadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    read: bool
+
+
+@router.put("/sessions/{session_id}/read-state", dependencies=[Depends(admin_guard)])
+async def mark_session_reply(session_id: str, body: SessionReadRequest):
+    from agents.core.foreign_history import ForeignHistoryRefused
+    from agents.core.session_continuation import ContinuationRefused
+    from agents.core.session_read_state import mark_reply
+
+    try:
+        return JSONResponse(await mark_reply(get_orch(), session_id, body), headers=_NO_STORE)
+    except (ContinuationRefused, ForeignHistoryRefused) as exc:
+        return JSONResponse({"error": exc.reason}, status_code=exc.status, headers=_NO_STORE)
+    except Exception:
+        return JSONResponse({"error": "read_state_unavailable"}, status_code=503, headers=_NO_STORE)
+
+
 @router.get("/sessions/{session_id}/transcript", dependencies=[Depends(admin_guard)])
 async def get_session_transcript(session_id: str, download: bool = False, references: bool = False,
-                                 transfer: bool = False):
+                                 transfer: bool = False, read_state: bool = False):
     """Preview or download retained user/assistant text with secret redaction."""
     from fastapi.responses import Response
 
@@ -619,9 +643,10 @@ async def get_session_transcript(session_id: str, download: bool = False, refere
     if orch is None:
         return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
     try:
-        if transfer and references:
+        if (transfer and references) or (read_state and (transfer or download or references)):
             raise ContinuationRefused("invalid_projection", 422)
-        raw = await read_transcript(orch, session_id, references=references, transfer=transfer)
+        raw = await read_transcript(orch, session_id, references=references, transfer=transfer,
+                                    read_state=read_state)
     except ContinuationRefused as exc:
         return JSONResponse({"error": exc.reason}, status_code=exc.status, headers=_NO_STORE)
     except Exception:

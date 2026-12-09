@@ -1018,5 +1018,6 @@
   "PUT /api/workshop/boards/{board_id}/tasks/{task_id}/plan": "user",
   "PUT /api/workspace/admin/smtp": "ws_admin",
   "PUT /plugins/{plugin_id}/toggle": "admin",
-  "PUT /sessions/{session_id}/project": "admin"
+  "PUT /sessions/{session_id}/project": "admin",
+  "PUT /sessions/{session_id}/read-state": "admin"
 }

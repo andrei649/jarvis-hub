@@ -37,9 +37,12 @@ def initialize(conn):
     )
     conn.execute("""CREATE TABLE IF NOT EXISTS session_history_instances (
         session_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL, allow_legacy INTEGER NOT NULL DEFAULT 0,
-        foreign_lineage INTEGER NOT NULL DEFAULT 0
+        foreign_lineage INTEGER NOT NULL DEFAULT 0, read_marker TEXT
     )""")
-    if "foreign_lineage" not in {row[1] for row in conn.execute("PRAGMA table_info(session_history_instances)")}:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(session_history_instances)")}
+    if "read_marker" not in columns:
+        conn.execute("ALTER TABLE session_history_instances ADD COLUMN read_marker TEXT")
+    if "foreign_lineage" not in columns:
         conn.execute("ALTER TABLE session_history_instances ADD COLUMN foreign_lineage INTEGER NOT NULL DEFAULT 0")
         conn.execute("UPDATE session_history_instances SET foreign_lineage=1 "
                      "WHERE session_id IN (SELECT session_id FROM session_imports)")
@@ -611,11 +614,13 @@ def _load_locked(orch, sid, *, saved_only=False):
     return turns
 
 
-def saved_activity(orch, sid, instance):
+def saved_activity(orch, sid, instance, *, read_state=False):
     """Count recorded calls in the saved history, including repeated tool names."""
     from .foreign_history import ForeignHistoryRefused, status
 
     unknown = {"source": "unknown", "tool_calls": None}
+    if read_state:
+        unknown["read_state"] = "unknown"
     if not instance or not is_valid_session_id(sid):
         return unknown
     cp = orch.checkpoints
@@ -623,8 +628,17 @@ def saved_activity(orch, sid, instance):
         if current_instance(cp, sid) != instance:
             return unknown
         origin = status(cp, sid)
+        state = "unknown"
         try:
             turns = _load_locked(orch, sid, saved_only=True)
+            if read_state:
+                from .session_read_state import read_state_locked
+
+                try:
+                    with cp._lock:
+                        state = read_state_locked(cp._conn, sid, instance, turns)["read_state"]
+                except (ContinuationRefused, KeyError, TypeError, ValueError, RecursionError):
+                    state = "unknown"
             count = 0
             for turn in turns:
                 if turn["role"] != "assistant":
@@ -638,7 +652,8 @@ def saved_activity(orch, sid, instance):
             count = None
         if current_instance(cp, sid) != instance:
             return unknown
-        return {"source": origin.source or "native", "tool_calls": count}
+        return {"source": origin.source or "native", "tool_calls": count,
+                **({"read_state": state} if read_state else {})}
     except (ForeignHistoryRefused, sqlite3.Error, RecursionError):
         return unknown
 

@@ -114,6 +114,7 @@ def test_pre_h441_three_column_binding_migrates_before_foreign_receipt_probe(tmp
     try:
         columns = {row[1] for row in cp._conn.execute("PRAGMA table_info(session_history_instances)")}
         assert "foreign_lineage" in columns
+        assert "read_marker" in columns
         assert cp._conn.execute("SELECT 1 FROM session_imports").fetchone() is None
     finally:
         cp.close()

@@ -37,9 +37,16 @@ def _revision(identity_value, session_id, row):
     return hashlib.sha256(json.dumps(material, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-async def read_transcript(orch, session_id, *, references=False, transfer=False):
+async def read_transcript(orch, session_id, *, references=False, transfer=False, read_state=False):
     """Return bounded UTF-8 JSON while holding the addressed session's turn lease."""
-    async with reviewed_transcript(orch, session_id, references=references, transfer=transfer) as (raw, _):
+    async with reviewed_transcript(orch, session_id, references=references, transfer=transfer) as (raw, expected, history):
+        if read_state:
+            from .session_read_state import read_state_locked
+
+            cp = orch.checkpoints
+            with cp._lock:
+                state = read_state_locked(cp._conn, session_id, expected[1], history)
+            return _encode({**json.loads(raw), **state})
         return raw
 
 
@@ -132,7 +139,7 @@ async def reviewed_transcript(orch, session_id, *, references=False, transfer=Fa
                 prepare_transfer(raw.decode("utf-8"))
             except ForeignHistoryRefused as exc:
                 raise ContinuationRefused("not_transferable", exc.status) from exc
-        yield raw, expected
+        yield raw, expected, history
 
 
 async def resolve_history_reference(orch, reference):

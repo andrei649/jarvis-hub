@@ -20,7 +20,7 @@
    what it did delete (the hub's refusal carries `deleted` and `backups`) and reloads the
    list — it used to read "not deleted" over a list that still showed the deleted rows. */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { apiDelete, apiDownload, apiGet, apiPatch, apiPost } from '../api/client';
+import { apiDelete, apiDownload, apiGet, apiPatch, apiPost, apiPut } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { Card, Row, State, arr, asLive, mono, note as noteS, refusalReason } from '../panel-kit';
 import { LABEL, MONO } from '../theme/type';
@@ -119,11 +119,17 @@ const SESSION_PAGE_SIZE = 20;
 
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
 
-function sessionPagePath(archived: boolean, cursor?: string, projectId = '', activity = false): string {
+type ReadState = 'read' | 'unread' | 'unmarked' | 'empty' | 'unknown';
+const READ_STATES: ReadState[] = ['read', 'unread', 'unmarked', 'empty', 'unknown'];
+const readRevision = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const readStatusKey = 'hud.sessions.read-state';
+
+function sessionPagePath(archived: boolean, cursor?: string, projectId = '', activity = false, readState = false): string {
   const params = new URLSearchParams({ archived: String(archived), limit: String(SESSION_PAGE_SIZE) });
   if (cursor !== undefined) params.set('cursor', cursor);
   if (projectId) params.set('project_id', projectId);
   if (activity) params.set('activity', 'true');
+  if (readState) params.set('read_state', 'true');
   return `/sessions/page?${params.toString()}`;
 }
 
@@ -133,7 +139,7 @@ function legacySessionPath(archived: boolean): string {
 
 const SOURCES = ['native', 'hermes', 'claude', 'codex', 'nerva', 'unknown'];
 
-function validSessionPage(value: any, projectId = '', activity = false): value is { sessions: any[]; next_cursor: string | null } {
+function validSessionPage(value: any, projectId = '', activity = false, readState = false): value is { sessions: any[]; next_cursor: string | null } {
   return !!value && typeof value === 'object' && Array.isArray(value.sessions)
     && (!projectId || value.project_id === projectId)
     && value.sessions.length <= SESSION_PAGE_SIZE && value.sessions.every((row: any) => {
@@ -141,7 +147,8 @@ function validSessionPage(value: any, projectId = '', activity = false): value i
       const id = row.session_id ?? row.id;
       return validId(id) && (!projectId || row.project_id === projectId)
         && (!activity || (SOURCES.includes(row.source)
-          && (row.tool_calls === null || (Number.isSafeInteger(row.tool_calls) && row.tool_calls >= 0))));
+          && (row.tool_calls === null || (Number.isSafeInteger(row.tool_calls) && row.tool_calls >= 0))))
+        && (!readState || READ_STATES.includes(row.read_state));
     })
     && (value.next_cursor === null || (typeof value.next_cursor === 'string'
       && value.next_cursor.length > 0 && value.next_cursor.length <= (projectId ? 768 : 512)));
@@ -180,6 +187,7 @@ type RetainedTranscript = {
   schema_version: 1; session_id: string; scope: 'retained_current_history'; redacted: true;
   turn_count: number;
   turns: { role: 'user' | 'assistant'; content: string; agent_id: string | null; timestamp: string }[];
+  read_state?: ReadState; read_revision?: string | null;
 };
 
 function validTranscript(value: any, sid: string): value is RetainedTranscript {
@@ -202,6 +210,7 @@ function transcriptRefusal(error: any): string {
 }
 
 const transcriptPath = (sid: string) => `/sessions/${encodeURIComponent(sid)}/transcript`;
+const readStatePath = (sid: string) => `/sessions/${encodeURIComponent(sid)}/read-state`;
 
 /** H440 third review — what a refused delete did before it stopped: the hub's refusal of a
     whole-conversation delete carries the sessions already deleted and their backups.
@@ -233,6 +242,12 @@ export function SessionsPanel() {
   const [showActivity, setShowActivity] = useState(false);
   const [activityUnavailable, setActivityUnavailable] = useState(false);
   const activityReady = showActivity && !activityUnavailable;
+  const [showReadStatus, setShowReadStatus] = useState(() => {
+    try { return localStorage.getItem(readStatusKey) === 'true'; } catch { return false; }
+  });
+  const [readStatusUnavailable, setReadStatusUnavailable] = useState(false);
+  const readStatusReady = showReadStatus && !readStatusUnavailable;
+  const [readFilter, setReadFilter] = useState('all');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [noTools, setNoTools] = useState(false);
   const [minTools, setMinTools] = useState('');
@@ -245,7 +260,7 @@ export function SessionsPanel() {
   const [confirming, setConfirming] = useState('');   // the session a delete waits to be confirmed for
   const [renaming, setRenaming] = useState<{ sid: string; title: string } | null>(null);
   const [preview, setPreview] = useState<{ sid: string; loading: boolean; data: RetainedTranscript | null;
-    error: string; downloading: boolean; note: string } | null>(null);
+    error: string; downloading: boolean; marking: boolean; stale: boolean; note: string } | null>(null);
   const previewGeneration = useRef(0);
   const clearPreview = useCallback(() => { ++previewGeneration.current; setPreview(null); }, []);
   const requestGeneration = useRef(0);
@@ -253,6 +268,7 @@ export function SessionsPanel() {
   const scopeGeneration = useRef(0);
   const pageRequest = useRef(0);
   const pageBusy = useRef(false);
+  const loadedOlder = useRef(false);
   const seenCursors = useRef(new Set<string>());
   const mounted = useRef(false);
   const projectsRequest = useRef(0);
@@ -262,8 +278,13 @@ export function SessionsPanel() {
     return () => { mounted.current = false; ++previewGeneration.current; ++requestGeneration.current; ++pageRequest.current; ++projectsRequest.current; };
   }, []);
 
-  const loadInitialPage = useCallback(async () => {
-    clearPreview();
+  const loadInitialPage = useCallback(async (preserveReview = false) => {
+    if (preserveReview && showReadStatus) {
+      ++previewGeneration.current;
+      setPreview(previous => previous && ({ ...previous, loading: false, downloading: false, marking: false,
+        stale: true, note: 'Refresh preview before marking.' }));
+    }
+    else clearPreview();
     const request = ++requestGeneration.current;
     const current = () => mounted.current && requestGeneration.current === request;
     setLoading(true);
@@ -274,10 +295,12 @@ export function SessionsPanel() {
     ++pageRequest.current;
     pageBusy.current = false;
     seenCursors.current.clear();
+    loadedOlder.current = false;
     setPaginationUnavailable(false);
     setActivityUnavailable(false);
+    setReadStatusUnavailable(false);
     try {
-      const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter, showActivity), { admin: true });
+      const result: any = await apiGet(sessionPagePath(archived, undefined, projectFilter, showActivity, showReadStatus), { admin: true });
       if (!current()) return;
       if (!validSessionPage(result, projectFilter)) throw new Error('The hub returned an invalid session page');
       // Older hubs ignore the optional query and still support ordinary pagination.
@@ -285,7 +308,11 @@ export function SessionsPanel() {
         && result.sessions.every(row => !('source' in row) && !('tool_calls' in row));
       if (showActivity && !missing && !validSessionPage(result, projectFilter, true))
         throw new Error('The hub returned an invalid session page');
+      const missingRead = showReadStatus && result.sessions.length > 0 && result.sessions.every(row => !('read_state' in row));
+      if (showReadStatus && !missingRead && !validSessionPage(result, projectFilter, false, true))
+        throw new Error('The hub returned an invalid read status page');
       setActivityUnavailable(missing);
+      setReadStatusUnavailable(missingRead);
       setList(uniqueSessions(result.sessions));
       if (result.next_cursor !== null) seenCursors.current.add(result.next_cursor);
       setNextCursor(result.next_cursor);
@@ -303,24 +330,32 @@ export function SessionsPanel() {
         setNextCursor(null);
         setPaginationUnavailable(true);
         setActivityUnavailable(showActivity);
+        setReadStatusUnavailable(showReadStatus);
       } catch (fallbackError: any) {
         if (current()) setListError(fallbackError?.message || 'Failed to load sessions');
       }
     } finally {
       if (current()) setLoading(false);
     }
-  }, [archived, projectFilter, showActivity, clearPreview]);
+  }, [archived, projectFilter, showActivity, showReadStatus, clearPreview]);
 
   useEffect(() => {
     void loadInitialPage();
     return () => { ++requestGeneration.current; ++pageRequest.current; pageBusy.current = false; };
   }, [loadInitialPage]);
 
-  const reload = useCallback(() => {
+  const reload = useCallback((preserveReview = false) => {
     ++pageRequest.current;
     pageBusy.current = false;
-    void loadInitialPage();
+    void loadInitialPage(preserveReview);
   }, [loadInitialPage]);
+
+  useEffect(() => {
+    if (!showReadStatus) return;
+    const refresh = () => { if (!document.hidden && !preview && !loadedOlder.current) reload(true); };
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [showReadStatus, preview, reload]);
 
   const invalidateListRequests = () => {
     ++requestGeneration.current;
@@ -352,12 +387,17 @@ export function SessionsPanel() {
     setLoadingOlder(true);
     setOlderError('');
     try {
-      const result: any = await apiGet(sessionPagePath(archived, cursor, projectFilter, activityReady), { admin: true });
+      const result: any = await apiGet(sessionPagePath(archived, cursor, projectFilter, activityReady, readStatusReady), { admin: true });
       if (!current()) return;
-      if (!validSessionPage(result, projectFilter, activityReady) || (result.next_cursor !== null && seenCursors.current.has(result.next_cursor))) {
+      const missingRead = readStatusReady && Array.isArray(result?.sessions) && result.sessions.length > 0
+        && result.sessions.every((row: any) => row && typeof row === 'object' && !('read_state' in row));
+      if (!validSessionPage(result, projectFilter, activityReady, readStatusReady && !missingRead)
+        || (result.next_cursor !== null && seenCursors.current.has(result.next_cursor))) {
         throw new Error('The hub returned an invalid session page cursor');
       }
+      if (missingRead) { setReadStatusUnavailable(true); setReadFilter('all'); }
       setList((previous) => appendUniqueSessions(previous, result.sessions));
+      loadedOlder.current = true;
       if (result.next_cursor !== null) seenCursors.current.add(result.next_cursor);
       setNextCursor(result.next_cursor);
     } catch (error: any) {
@@ -368,19 +408,26 @@ export function SessionsPanel() {
         setLoadingOlder(false);
       }
     }
-  }, [archived, projectFilter, activityReady, loading, nextCursor]);
+  }, [archived, projectFilter, activityReady, readStatusReady, loading, nextCursor]);
 
   const openPreview = async (sid: string) => {
     const generation = ++previewGeneration.current;
     const current = () => mounted.current && previewGeneration.current === generation;
-    setPreview({ sid, loading: true, data: null, error: '', downloading: false, note: '' });
+    setPreview({ sid, loading: true, data: null, error: '', downloading: false, marking: false, stale: false, note: '' });
     try {
-      const result = await apiGet(transcriptPath(sid), { admin: true });
+      const result = await apiGet(`${transcriptPath(sid)}${readStatusReady ? '?read_state=true' : ''}`, { admin: true });
       if (!current()) return;
       if (!validTranscript(result, sid)) throw new Error('Invalid retained conversation response');
-      setPreview({ sid, loading: false, data: result, error: '', downloading: false, note: '' });
+      const hasReadState = READ_STATES.includes(result.read_state)
+        && (['read', 'unread', 'unmarked'].includes(result.read_state)
+          ? readRevision(result.read_revision) : result.read_revision === null);
+      if (readStatusReady && !hasReadState) setReadStatusUnavailable(true);
+      if (readStatusReady && hasReadState) {
+        setList(previous => previous.map(row => sessionIdentity(row) === sid ? { ...row, read_state: result.read_state } : row));
+      }
+      setPreview({ sid, loading: false, data: result, error: '', downloading: false, marking: false, stale: false, note: '' });
     } catch (error: any) {
-      if (current()) setPreview({ sid, loading: false, data: null, downloading: false, note: '',
+      if (current()) setPreview({ sid, loading: false, data: null, downloading: false, marking: false, stale: false, note: '',
         error: `Could not preview retained conversation · ${transcriptRefusal(error)}` });
     }
   };
@@ -403,16 +450,49 @@ export function SessionsPanel() {
     }
   };
 
+  const markRead = async (sid: string, read: boolean) => {
+    const revision = preview?.sid === sid && !preview.stale && !preview.marking && !preview.downloading
+      ? preview.data?.read_revision : null;
+    if (!readStatusReady || !readRevision(revision)) return;
+    const generation = previewGeneration.current;
+    const current = () => mounted.current && previewGeneration.current === generation;
+    setPreview(previous => previous && ({ ...previous, marking: true, error: '', note: '' }));
+    try {
+      const result: any = await apiPut(readStatePath(sid), { revision, read }, { admin: true, conflictIsExpected: true });
+      if (!current()) return;
+      if (result?.session_id !== sid || result?.read_state !== (read ? 'read' : 'unread') || !readRevision(result?.read_revision))
+        throw new Error('Invalid read status response');
+      setList(previous => previous.map(row => sessionIdentity(row) === sid ? { ...row, read_state: result.read_state } : row));
+      if (read && readFilter === 'unread') {
+        clearPreview();
+        setNote(`Marked ${sid} read. It is hidden by the unread filter.`);
+        return;
+      }
+      setPreview(previous => previous && ({ ...previous, marking: false,
+        data: previous.data && { ...previous.data, read_state: result.read_state, read_revision: result.read_revision },
+        note: `Marked ${read ? 'read' : 'unread'}.` }));
+    } catch (error: any) {
+      if (!current()) return;
+      const stale = error?.status === 409;
+      setPreview(previous => previous && ({ ...previous, marking: false, stale: stale || previous.stale,
+        error: stale ? '' : 'Could not change read status.',
+        note: stale ? 'Refresh preview before marking.' : '' }));
+    }
+  };
+
   const normalizedQuery = query.trim().toLowerCase();
   const agentOptions = [...new Set(list.map(sessionAgent).filter((agent): agent is string => agent !== null))];
   // Retain a selected agent if a same-scope refresh removes its last loaded row.
   if (agentFilter.startsWith('agent:') && !agentOptions.includes(agentFilter.slice(6))) agentOptions.push(agentFilter.slice(6));
   const invalidRange = activityReady && minTools !== '' && maxTools !== '' && Number(minTools) > Number(maxTools);
   const filtersActive = agentFilter !== 'all' || dateFilter !== 'all' || !!projectFilter
-    || (activityReady && (sourceFilter !== 'all' || noTools || minTools !== '' || maxTools !== ''));
+    || (activityReady && (sourceFilter !== 'all' || noTools || minTools !== '' || maxTools !== ''))
+    || (readStatusReady && readFilter !== 'all');
   const now = Date.now();
   const visibleSessions = list.filter((session) => {
     if (normalizedQuery && !searchableSessionFields(session).some((value) => value.toLowerCase().includes(normalizedQuery))) return false;
+    if (readStatusReady && readFilter !== 'all' && session.read_state !== readFilter
+      && preview?.sid !== sessionIdentity(session)) return false;
     const agent = sessionAgent(session);
     if (agentFilter === 'unassigned' ? agent !== null : agentFilter !== 'all' && agent !== agentFilter.slice(6)) return false;
     if (activityReady) {
@@ -437,6 +517,7 @@ export function SessionsPanel() {
     setAgentFilter('all');
     setDateFilter('all');
     setSourceFilter('all'); setNoTools(false); setMinTools(''); setMaxTools('');
+    setReadFilter('all');
   };
   const changeSearch = (value: string) => {
     clearPreview();
@@ -453,6 +534,15 @@ export function SessionsPanel() {
     setActivityUnavailable(false);
     setSourceFilter('all'); setNoTools(false); setMinTools(''); setMaxTools('');
     setShowActivity(!showActivity);
+  };
+  const changeReadStatus = () => {
+    clearFilterContext();
+    invalidateListRequests();
+    setList([]); setListError(''); setPaginationUnavailable(false);
+    setReadStatusUnavailable(false); setReadFilter('all');
+    const next = !showReadStatus;
+    try { localStorage.setItem(readStatusKey, String(next)); } catch { /* preference is optional */ }
+    setShowReadStatus(next);
   };
   const setToolBound = (value: string, setBound: (value: string) => void) => {
     if (value !== '' && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))) return;
@@ -546,6 +636,7 @@ export function SessionsPanel() {
     setAgentFilter('all');
     setDateFilter('all');
     setSourceFilter('all'); setNoTools(false); setMinTools(''); setMaxTools('');
+    setReadFilter('all');
     setConfirming('');
     setNote('');
     setError('');
@@ -581,7 +672,7 @@ export function SessionsPanel() {
       reload();
     }
   };
-  return <Card title={archived ? 'ARCHIVED CHATS' : 'SESSIONS'} live={asLive(!loading && !listError)} sub={list.length} onReload={reload}>
+  return <Card title={archived ? 'ARCHIVED CHATS' : 'SESSIONS'} live={asLive(!loading && !listError)} sub={list.length} onReload={() => reload(showReadStatus)}>
     <div role="tablist" aria-label="sessions view" style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
       <button role="tab" aria-selected={!archived} className="tool-btn" onClick={() => flip(false)}>chats</button>
       <button role="tab" aria-selected={archived} className="tool-btn" onClick={() => flip(true)}>archived</button>
@@ -621,6 +712,12 @@ export function SessionsPanel() {
     {activityUnavailable && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', marginBottom: 5 }}>
       Source and tool counts are unavailable on this account or hub.
     </div>}
+    <label style={{ display: 'block', fontSize: 'var(--n-fs-meta)', marginBottom: 5 }}>
+      <input type="checkbox" aria-label="Show read status" checked={showReadStatus} onChange={changeReadStatus} /> Show read status
+    </label>
+    {readStatusUnavailable && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', marginBottom: 5 }}>
+      Read status is unavailable on this account or hub.
+    </div>}
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 5 }}>
       <label style={{ fontSize: 'var(--n-fs-meta)' }}>Agent <select aria-label="Filter loaded sessions by agent" value={agentFilter}
         onChange={(event) => { clearFilterContext(); setAgentFilter(event.target.value); }}>
@@ -650,12 +747,21 @@ export function SessionsPanel() {
           aria-invalid={invalidRange} value={maxTools} onChange={event => setToolBound(event.target.value, setMaxTools)}
           style={{ width: '5em', maxWidth: '100%' }} /></label>
       </>}
+      {readStatusReady && <label style={{ fontSize: 'var(--n-fs-meta)' }}>Read status <select aria-label="Filter loaded sessions by read status"
+        value={readFilter} onChange={event => { clearFilterContext(); setReadFilter(event.target.value); }}>
+        <option value="all">All read statuses</option>
+        <option value="unread">Unread</option>
+      </select></label>}
       {filtersActive && <button className="tool-btn" aria-label="Reset filters for sessions" onClick={resetFilters}>reset filters</button>}
     </div>
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 5 }}>
       Filters apply to all pages loaded here. Project filtering also reaches older saved pages. Dates use your local calendar and recent ranges exclude future dates. Tool filters skip unknown counts.
     </div>
     <State e={listError || null} loading={loading} n={list.length} />
+    {preview && !list.some(row => sessionIdentity(row) === preview.sid) && !loading && <div role="status">
+      The open review is no longer in the loaded page. Reopen it from the list before marking.
+      <button className="tool-btn" aria-label="close retained conversation" onClick={clearPreview}>close</button>
+    </div>}
     {invalidRange && <div role="alert">The minimum cannot exceed the maximum.</div>}
     {!invalidRange && !loading && !listError && list.length > 0 && (normalizedQuery || filtersActive) && visibleSessions.length === 0 &&
       <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
@@ -701,6 +807,10 @@ export function SessionsPanel() {
         {s?.earlier_part === true && <span data-testid="earlier-part-badge"
           title="an earlier part of this conversation, used again after it was continued — its later turns are only here"
           style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', padding: '1px 5px', border: '1px solid var(--panel-line)', borderRadius: 3, color: 'var(--ink-2)' }}>earlier part · in use</span>}
+        {readStatusReady && <span aria-label={`Read status: ${s.read_state}`} title={`Read status: ${s.read_state}`}
+          style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: s.read_state === 'unread' ? 'var(--amber)' : 'var(--ink-2)' }}>
+          <span aria-hidden="true">● </span>{s.read_state}
+        </span>}
         {activityReady && <>
           <span data-testid="session-source" style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{s.source}</span>
           <span data-testid="session-tool-count" style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
@@ -750,6 +860,15 @@ export function SessionsPanel() {
         {preview.loading && <div role="status">Loading retained conversation…</div>}
         {preview.error && <div role="alert" style={{ color: 'var(--red)', fontSize: 'var(--n-fs-meta)' }}>{preview.error}</div>}
         {preview.note && <div role="status" style={{ fontSize: 'var(--n-fs-meta)' }}>{preview.note}</div>}
+        {preview.stale && <button className="tool-btn" aria-label={`refresh preview ${sid}`}
+          onClick={() => void openPreview(sid)}>refresh preview</button>}
+        {preview.data && readStatusReady && readRevision(preview.data.read_revision) &&
+          ['read', 'unread', 'unmarked'].includes(preview.data.read_state || '') && <div style={{ display: 'flex', gap: 6 }}>
+            <button className="tool-btn" aria-label={`mark ${sid} as read`} disabled={preview.stale || preview.marking || preview.downloading || preview.data.read_state === 'read'}
+              onClick={() => void markRead(sid, true)}>mark read</button>
+            <button className="tool-btn" aria-label={`mark ${sid} as unread`} disabled={preview.stale || preview.marking || preview.downloading || preview.data.read_state === 'unread'}
+              onClick={() => void markRead(sid, false)}>mark unread</button>
+          </div>}
         {preview.data && <>
           <div style={{ fontSize: 'var(--n-fs-meta)' }}>{plural(preview.data.turn_count, 'retained text turn')} · redacted</div>
           {preview.data.turn_count === 0 && <div style={{ fontSize: 'var(--n-fs-meta)' }}>No retained text turns.</div>}

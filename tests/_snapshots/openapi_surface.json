@@ -1010,5 +1010,6 @@
   "PUT /api/workshop/boards/{board_id}/tasks/{task_id}/plan": "update_board_task_plan_api_workshop_boards__board_id__tasks__task_id__plan_put",
   "PUT /api/workspace/admin/smtp": "put_smtp_api_workspace_admin_smtp_put",
   "PUT /plugins/{plugin_id}/toggle": "toggle_plugin_plugins__plugin_id__toggle_put",
-  "PUT /sessions/{session_id}/project": "move_session_project_sessions__session_id__project_put"
+  "PUT /sessions/{session_id}/project": "move_session_project_sessions__session_id__project_put",
+  "PUT /sessions/{session_id}/read-state": "mark_session_reply_sessions__session_id__read_state_put"
 }

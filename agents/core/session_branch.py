@@ -139,7 +139,7 @@ async def session_branch(orch, sid, body=None):
         saved = _saved_copy(cp, sid, body, external_id)
         if saved is not None:
             return saved
-    async with reviewed_transcript(orch, sid) as (raw, expected):
+    async with reviewed_transcript(orch, sid) as (raw, expected, _):
         turns = json.loads(raw)["turns"]
         with workshop_studio.get_workshop_store().project_choices() as boards:
 

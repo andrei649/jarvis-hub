@@ -1335,3 +1335,69 @@ test('branch a saved chat, recover a lost receipt and file the original separate
     ...lines.slice(0, 2), 'Continue this paper design locally', sent.end.text,
   ]);
 });
+
+test('a later reply stays unread across two windows until its own preview is marked', async ({page, context}) => {
+  const id = randomUUID();
+  const imported = await page.request.post('/sessions/import', {headers: adminHeaders, data: {
+    source: 'hermes', external_id: id, request_id: id, turns: [
+      {role: 'user', content: 'Pick a notebook', timestamp: '2026-01-01T00:00:00Z'},
+      {role: 'assistant', content: 'Try the linen one', timestamp: '2026-01-01T00:00:01Z'},
+    ],
+  }});
+  expect(imported.status()).toBe(201);
+  const sid = (await imported.json()).session_id;
+  const path = '/sessions/' + sid;
+  const state = async () => {
+    const response = await page.request.get(path + '/transcript?read_state=true', {headers: adminHeaders});
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const button = (name: string) => page.getByRole('button', {name, exact: true});
+  const preview = button('preview retained conversation ' + sid);
+  const mark = (read: boolean) => button('mark ' + sid + ' as ' + (read ? 'read' : 'unread'));
+  const save = async (read: boolean, status: number) => {
+    const done = page.waitForResponse(r => new URL(r.url()).pathname === path + '/read-state');
+    await mark(read).click();
+    expect((await done).status()).toBe(status);
+  };
+  await page.setViewportSize({width: 390, height: 844});
+  await page.goto('/v2/console/sessions');
+  await page.getByLabel('Show read status').check();
+  await preview.click();
+  await expect(mark(true)).toBeVisible();
+  expect((await state()).read_state).toBe('unmarked');
+  const other = await context.newPage();
+  try {
+    await other.goto('/v2/console/sessions');
+    const resumed = other.waitForResponse(r => new URL(r.url()).pathname === '/sessions/resume');
+    await other.getByRole('button', {name: 'resume ' + sid, exact: true}).click();
+    expect((await (await resumed).json()).session).toBe(sid);
+    await other.goto('/v2/chat');
+    await to(other).selectOption('frigga');
+    const sent = await ask(other, 'Continue this notebook design locally');
+    expect(sent.end.session_id).toBe(sid);
+    expect(sent.end.text.length).toBeGreaterThan(0);
+    expect((await state()).read_state).toBe('unread');
+    await save(true, 409);
+    await expect(page.getByText(/Refresh preview before marking/).first()).toBeVisible();
+    expect((await state()).read_state).toBe('unread');
+    await button('refresh preview ' + sid).click();
+    await expect(page.getByText(sent.end.text, {exact: true}).first()).toBeVisible();
+    await page.reload();
+    await expect(page.getByLabel('Show read status')).toBeChecked();
+    const filter = page.getByLabel('Filter loaded sessions by read status');
+    await filter.selectOption('unread');
+    await expect(preview).toBeVisible();
+    await preview.click();
+    await expect(page.getByText(sent.end.text, {exact: true}).first()).toBeVisible();
+    await save(true, 200);
+    expect((await state()).read_state).toBe('read');
+    await expect(preview).toHaveCount(0);
+    await other.goto('/v2/console/sessions');
+    await other.getByRole('button', {name: 'preview retained conversation ' + sid}).click();
+    await other.getByRole('button', {name: 'mark ' + sid + ' as unread'}).click();
+    await expect.poll(async () => (await state()).read_state).toBe('unread');
+  } finally {
+    await other.close();
+  }
+});

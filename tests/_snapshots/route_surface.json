@@ -1014,5 +1014,6 @@
   "PUT /api/workshop/boards/{board_id}/tasks/{task_id}/plan",
   "PUT /api/workspace/admin/smtp",
   "PUT /plugins/{plugin_id}/toggle",
-  "PUT /sessions/{session_id}/project"
+  "PUT /sessions/{session_id}/project",
+  "PUT /sessions/{session_id}/read-state"
 ]

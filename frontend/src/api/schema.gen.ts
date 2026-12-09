@@ -14118,7 +14118,8 @@ export interface paths {
          *     exposing a cursor through the user-guarded endpoint. An optional exact
          *     Workshop project ID filters before pagination and is echoed in the response.
          *     Opt in to inspect each saved history for its origin and recorded assistant
-         *     tool calls. A null count means unavailable. Live chat selection is unchanged.
+         *     tool calls. A null count means unavailable. Optional read state refers to the
+         *     latest saved assistant reply. Listing never marks a reply or selects a chat.
          */
         get: operations["get_sessions_page_sessions_page_get"];
         put?: never;
@@ -14336,6 +14337,23 @@ export interface paths {
         get?: never;
         /** Move Session Project */
         put: operations["move_session_project_sessions__session_id__project_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/read-state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Mark Session Reply */
+        put: operations["mark_session_reply_sessions__session_id__read_state_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -22080,6 +22098,13 @@ export interface components {
             revision: string;
             /** Project Id */
             project_id: string | null;
+        };
+        /** SessionReadRequest */
+        SessionReadRequest: {
+            /** Revision */
+            revision: string;
+            /** Read */
+            read: boolean;
         };
         /** SetupValueBody */
         SetupValueBody: {
@@ -45382,6 +45407,7 @@ export interface operations {
                 cursor?: string | null;
                 project_id?: string | null;
                 activity?: boolean;
+                read_state?: boolean;
             };
             header?: never;
             path?: never;
@@ -45767,12 +45793,48 @@ export interface operations {
             };
         };
     };
+    mark_session_reply_sessions__session_id__read_state_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionReadRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_session_transcript_sessions__session_id__transcript_get: {
         parameters: {
             query?: {
                 download?: boolean;
                 references?: boolean;
                 transfer?: boolean;
+                read_state?: boolean;
             };
             header?: never;
             path: {
