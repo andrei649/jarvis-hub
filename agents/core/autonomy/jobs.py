@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import re
@@ -846,6 +847,16 @@ _JOB_COLUMNS = (
 )
 
 
+class JobCreateReplay(Exception):
+    def __init__(self, receipt):
+        self.receipt = dict(receipt)
+
+
+class JobCreationIncomplete(Exception):
+    def __init__(self, job_id):
+        self.job_id = job_id
+
+
 class JobStore:
     def __init__(self, db_path: str | Path | None = None) -> None:
         from agents.core.paths import profile_name
@@ -886,6 +897,10 @@ class JobStore:
             if "last_delivery_status" not in columns:
                 self._conn.execute("ALTER TABLE jobs ADD COLUMN last_delivery_status TEXT")
             self._conn.execute("CREATE INDEX IF NOT EXISTS job_runs_job ON job_runs(job_id, id)")
+            self._conn.execute("""CREATE TABLE IF NOT EXISTS job_create_keys (
+                profile TEXT NOT NULL, key_hash TEXT NOT NULL, payload_hash TEXT NOT NULL,
+                job_id TEXT NOT NULL, state TEXT NOT NULL, first_run_id TEXT,
+                PRIMARY KEY(profile, key_hash))""")
             self._conn.execute(
                 """CREATE TABLE IF NOT EXISTS job_held (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL,
@@ -979,6 +994,8 @@ class JobStore:
         action: Mapping[str, Any],
         blueprint: str | None = None,
         options: dict | None = None,
+        create_key: str | None = None,
+        payload_hash: str | None = None,
     ) -> Job:
         options = validate_options(options if options is not None else {}, url_screen=getattr(self, 'url_screen', None))
         name = " ".join(str(name or "").split())
@@ -993,22 +1010,55 @@ class JobStore:
         guard_job(dict(action), options)  # H457: strict prompt scan + self-lifecycle guard
         cron, _description = resolve_schedule(schedule_text, zone=self._schedule_zone())
         with self._lock:
-            count = self._conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
-            if count >= MAX_JOBS:
-                raise ValueError(f"the store holds {MAX_JOBS} jobs; delete one first")
-            job_id = secrets.token_hex(6)
-            now = utc_now()
-            self._conn.execute(
-                """INSERT INTO jobs (id, name, schedule_text, cron, action, enabled, blueprint,
-                       created_at, updated_at, options) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)""",
-                (job_id, name, str(schedule_text).strip(), cron, json.dumps(dict(action), ensure_ascii=False),
-                 blueprint, now, now, json.dumps(options)),
-            )
-            self._conn.commit()
+            conn = self._conn
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                key_hash = hashlib.sha256(create_key.encode("ascii")).hexdigest() if create_key else None
+                if key_hash:
+                    bound = conn.execute("SELECT * FROM job_create_keys WHERE profile=? AND key_hash=?",
+                                         (self.profile, key_hash)).fetchone()
+                    if bound is not None:
+                        raise JobCreateReplay(bound)
+                count = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+                if count >= MAX_JOBS:
+                    raise ValueError(f"the store holds {MAX_JOBS} jobs; delete one first")
+                job_id = secrets.token_hex(6)
+                now = utc_now()
+                conn.execute(
+                    """INSERT INTO jobs (id, name, schedule_text, cron, action, enabled, blueprint,
+                           created_at, updated_at, options) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)""",
+                    (job_id, name, str(schedule_text).strip(), cron, json.dumps(dict(action), ensure_ascii=False),
+                     blueprint, now, now, json.dumps(options)),
+                )
+                if key_hash:
+                    conn.execute("INSERT INTO job_create_keys VALUES (?, ?, ?, ?, 'pending', NULL)",
+                                 (self.profile, key_hash, payload_hash, job_id))
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
         job = self.get(job_id)
         if job is None:  # pragma: no cover — the row was just inserted under the lock
             raise RuntimeError("job vanished after insert")
         return job
+
+    def complete_create(self, create_key: str, job_id: str, first_run_id: str | None) -> None:
+        key_hash = hashlib.sha256(create_key.encode("ascii")).hexdigest()
+        with self._lock, self._conn:
+            updated = self._conn.execute(
+                "UPDATE job_create_keys SET state='complete', first_run_id=? "
+                "WHERE profile=? AND key_hash=? AND job_id=? AND state='pending'",
+                (first_run_id, self.profile, key_hash, job_id),
+            ).rowcount
+            if updated != 1:
+                raise RuntimeError("job creation receipt could not be completed")
+
+    def create_receipt(self, create_key: str) -> dict | None:
+        key_hash = hashlib.sha256(create_key.encode("ascii")).hexdigest()
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM job_create_keys WHERE profile=? AND key_hash=?",
+                                     (self.profile, key_hash)).fetchone()
+        return dict(row) if row else None
 
     def get(self, job_id: str) -> Job | None:
         with self._lock:
@@ -1886,9 +1936,11 @@ class JobRunner:
         never a stored option. Returns the job, the request's receipt (None when none
         was queued) and the confirmation every surface prints.
         """
+        create_key = kwargs.pop('create_key', None)
+        payload_hash = kwargs.pop('payload_hash', None)
         self._toolset_names(kwargs.get('options'))
         binding = self.media.prepare(kwargs.get("action") or {}, kwargs.get("options"))
-        job = self.store.create(**kwargs)
+        job = self.store.create(**kwargs, create_key=create_key, payload_hash=payload_hash)
         self.media.bind(job, binding)
         if job.options.get('script') or (job.options.get('monitor_script') or job.options.get('monitor_url')):
             self.register_scripts()
@@ -1905,7 +1957,11 @@ class JobRunner:
                 # The job is armed either way; a refused first run must not read as a
                 # refused job (a retry would arm a duplicate).
                 logger.warning("job %s: first run not queued: %s", job.id, exc)
+                if create_key:
+                    raise JobCreationIncomplete(job.id) from exc
                 receipt, why = None, f"not queued ({exc})"
+        if create_key:
+            self.store.complete_create(create_key, job.id, receipt['id'] if receipt else None)
         return job, receipt, arm_confirmation(job, receipt, why=why, scheduler_alive=self.scheduler_alive(),
                                               safe_mode=self._held())
 
