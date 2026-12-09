@@ -197,6 +197,9 @@ class CheckpointManager:
                 compaction_sha256 TEXT NOT NULL DEFAULT ''
             )
         """)
+        self._conn.execute("""CREATE TABLE IF NOT EXISTS session_heartbeats (
+            session_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL, state TEXT NOT NULL
+        )""")
         self._conn.execute("""CREATE TABLE IF NOT EXISTS session_micro_views (
             session_id TEXT PRIMARY KEY,
             instance_id TEXT NOT NULL,
@@ -748,7 +751,7 @@ class CheckpointManager:
         if not self._conn:
             return None
         try:
-            with self._lock:
+            with self._lock, self._conn:
                 members = self._lineage_locked(session_id)
                 if not members:
                     return False
@@ -769,7 +772,14 @@ class CheckpointManager:
                             meta[key] = value
                     self._conn.execute("UPDATE sessions SET metadata=? WHERE id=?",
                                        (json.dumps(meta, ensure_ascii=False), member))
-                self._conn.commit()
+                    if stamps.get("archived_at"):
+                        # Reopening an archived chat must not reactivate unattended work.
+                        self._conn.execute("""
+                            UPDATE session_heartbeats SET state=json_set(state,
+                                '$.status','paused', '$.next_at',NULL, '$.reason','Conversation archived',
+                                '$.revision',lower(hex(randomblob(16))))
+                            WHERE session_id=? AND json_extract(state,'$.status') IN ('active','running')
+                        """, (member,))
             return True
         except Exception as e:
             logger.warning(f"Failed to stamp session {sorted(stamps)}: {e}")
@@ -1018,6 +1028,7 @@ class CheckpointManager:
                        ("session_history_instances", "history_instance", "session_id", False),
                        ("session_history_rewinds", "rewind", "session_id", False),
                        ("session_imports", "import", "session_id", False),
+                       ("session_heartbeats", "heartbeat", "session_id", False),
                        ("sessions", "session", "id", False))
 
     def session_rows_for_backup(self, session_id: str) -> dict:

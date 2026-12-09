@@ -1,8 +1,10 @@
 import React, { lazy, Suspense, useEffect, useId, useRef } from 'react';
+import { SessionHeartbeat } from './session-heartbeat';
+import type { ChatAgent } from './chat-routing-policy';
 
 const JobsPanel = lazy(() => import('./panels/jobs').then(module => ({ default: module.JobsPanel })));
 
-export function ChatJobsDialog({ lang, opener, onClose }: { lang: string; opener: HTMLElement | null; onClose: () => void }) {
+export function ChatJobsDialog({ lang, opener, onClose, sessionId, instance, agent, agents, onHeartbeatChange }: { lang: string; opener: HTMLElement | null; onClose: () => void; sessionId: string; instance: string | null; agent: string; agents: ChatAgent[]; onHeartbeatChange: (exists: boolean) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const ro = lang === 'ro';
@@ -21,6 +23,10 @@ export function ChatJobsDialog({ lang, opener, onClose }: { lang: string; opener
       <h2 id={titleId}>{ro ? 'Sarcini programate' : 'Scheduled jobs'}</h2>
       <button type="button" className="tool-btn" onClick={onClose}>{ro ? 'Închide' : 'Close'}</button>
     </header>
-    <Suspense fallback={<p role="status">{ro ? 'Se încarcă sarcinile…' : 'Loading jobs…'}</p>}><JobsPanel /></Suspense>
+    <SessionHeartbeat key={`${sessionId}:${instance}`} lang={lang} sessionId={sessionId} instance={instance} agent={agent} agents={agents} onAvailabilityChange={onHeartbeatChange} />
+    <section aria-label={ro ? 'Alte sarcini programate' : 'Other scheduled jobs'}>
+      <h3>{ro ? 'Alte sarcini programate' : 'Other scheduled jobs'}</h3>
+      <Suspense fallback={<p role="status">{ro ? 'Se încarcă sarcinile…' : 'Loading jobs…'}</p>}><JobsPanel /></Suspense>
+    </section>
   </dialog>;
 }

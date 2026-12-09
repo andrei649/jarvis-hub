@@ -1291,6 +1291,7 @@ def build_default_registry() -> CommandRegistry:
     from .diff_commands import diff_command
     from .egress_commands import egress_command
     from .goal_commands import goal_command, subgoal_command
+    from .heartbeat_commands import heartbeat_command
     from .identity_commands import profile_command, version_command
     from .maintenance_commands import reload_mcp, reload_skills
     from .plan_commands import plan_command
@@ -1384,6 +1385,9 @@ def build_default_registry() -> CommandRegistry:
                                    usage="[interval] <prompt> [--times N] [--until <cond>] | status | pause | resume | stop"))
     registry.register(SlashCommand("proactive", "same as /loop", loop_command, tier=ADMIN,
                                    usage="[interval] <prompt> | status | pause | resume | stop"))
+    registry.register(SlashCommand("heartbeat", "repeat a bounded prompt in this conversation",
+                                   heartbeat_command, tier=ADMIN, aliases=("hb",),
+                                   usage="every <interval> <prompt> [--times N] | status | pause | resume | clear"))
     registry.register(SlashCommand("context", "what fills the model's window in this conversation",
                                    _context_meter, tier=ADMIN, usage="[all]"))
     registry.register(SlashCommand("compress", "what compaction does to this conversation now (it changes nothing)",

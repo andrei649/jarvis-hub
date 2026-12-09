@@ -38,7 +38,7 @@ import { onOwnerSession } from './api/owner-session';
 import { obsidianOpenUri } from '../../apps/jarvis-os/public/js/obsidian-source.js';
 import { LABEL } from './theme/type';
 import { isLocalOnlyAgent } from './signals/agents-policy';
-import { apiPost } from './api/client';
+import { apiGet, apiPost } from './api/client';
 import { cloudHistoryPreview, type CloudHistoryPreview } from './cloud-history';
 import type { TabTurn } from './signals/types';
 import { fmt, plural } from './frame/strings';
@@ -757,6 +757,18 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   const [copiesOpen, setCopiesOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [jobsOpen, setJobsOpen] = useState(false);
+  const [heartbeatExists, setHeartbeatExists] = useState(false);
+  const heartbeatVersion = useRef(0);
+  useEffect(() => { setHeartbeatExists(false); }, [sessionId, draftInstance]);
+  // A chat command can start or clear an instruction without opening Jobs.
+  useEffect(() => {
+    let current = true;
+    const version = ++heartbeatVersion.current;
+    if (selectedTurn && !demo && (variant === 'chat' || variant === 'floating') && sessionId && draftInstance)
+      void apiGet<{ heartbeat: unknown }>(`/sessions/${encodeURIComponent(sessionId)}/heartbeat?expected_session_instance=${encodeURIComponent(draftInstance)}`,
+        { admin: true }).then(result => { if (current && version === heartbeatVersion.current) setHeartbeatExists(!!result.heartbeat); }).catch(() => {});
+    return () => { current = false; };
+  }, [sessionId, draftInstance, selectedTurn, demo, variant, turnActive]);
   const attachButton = useRef<HTMLButtonElement | null>(null);
   const optionsButton = useRef<HTMLButtonElement | null>(null);
   const whyId = useId(), skillWarningId = useId(), officeSendingId = useId(), blenderAlertId = useId(), countId = useId(), inputId = useId(), reconnectHelpId = useId(), partialHelpId = useId(), holdHelpId = useId();
@@ -871,7 +883,12 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
       style={{position:'relative',display:'flex',flexDirection:'column',minHeight:0,flexShrink:1}} onPaste={boardInUse || currentHistory || officeActive ? undefined : draft.onPaste} onDrop={boardInUse || currentHistory || officeActive ? event => event.preventDefault() : draft.onDrop} onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files'))event.preventDefault();}}>
       {selectedTurn && !demo && <UnsentCopies instance={draftInstance} draft={val} agent={agent} session={sessionId || ''} held={heldFollowups || []}
         lang={lang} open={copiesOpen} onClose={() => { setCopiesOpen(false); if (copiesOpen) optionsButton.current?.focus(); }}/>}
-      {jobsOpen && !demo && (variant === 'chat' || variant === 'floating') && <ChatJobsDialog lang={lang} opener={optionsButton.current} onClose={() => setJobsOpen(false)}/>}
+      {jobsOpen && !demo && (variant === 'chat' || variant === 'floating') && <ChatJobsDialog lang={lang} opener={optionsButton.current} onClose={() => setJobsOpen(false)}
+        sessionId={sessionId} instance={draftInstance || null} agent={agent} agents={agents} onHeartbeatChange={exists => { heartbeatVersion.current++; setHeartbeatExists(exists); }}/>}
+      {heartbeatExists && !jobsOpen && chatWindow && <div className="n-composer__reconnect-status" role="status">
+        {lang === 'ro' ? 'Instrucțiunea recurentă poate adăuga răspunsuri.' : 'The recurring instruction may add replies.'}{' '}
+        <button type="button" disabled={turnActive} onClick={() => chatWindow.refresh()}>{lang === 'ro' ? 'Actualizează mesajele salvate' : 'Refresh saved messages'}</button>
+      </div>}
       {!!heldFollowups?.length && <section className="n-composer__staged" data-staged="held-followups" aria-label={s.heldTitle}>
         {!!heldCount && <p role="status">{heldCount === 1 ? s.heldCountOne : fmt(s.heldCount, { n: heldCount })}</p>}
         {heldFollowups.some(item => item.guidance && !item.guidance.workshop) && <p role="status">{s.guidanceReview}</p>}

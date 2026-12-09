@@ -3253,7 +3253,7 @@ class Orchestrator:
         return str(getattr(self, "_session_id_default", None))
 
     @asynccontextmanager
-    async def turn_lease(self, session_key: Optional[str] = None):
+    async def turn_lease(self, session_key: Optional[str] = None, *, idle_only: bool = False):
         """One turn at a time per session (Hermes absorption 0.5).
 
         Yields True once this async context holds the session's lease and False when
@@ -3281,6 +3281,7 @@ class Orchestrator:
         probe.release()
         # Tolerate a bare instance (test doubles build the orchestrator without __init__).
         table = self.__dict__.setdefault("_turn_leases", {})
+        finished = self.__dict__.setdefault("_turn_finished_at", {})
         max_wait = getattr(self, "_turn_lease_max_wait", _TURN_LEASE_MAX_WAIT_SECONDS)
         lock = table.get(key)
         if lock is None:
@@ -3288,10 +3289,18 @@ class Orchestrator:
                 for stale_key, stale in list(table.items()):
                     if not stale.locked():
                         del table[stale_key]
+                        finished.pop(stale_key, None)
             lock = asyncio.Lock()
             table[key] = lock
+        # Leave the boundary to a follow-up from the person who just spoke.
+        if idle_only and (lock.locked() or time.monotonic() - finished.get(key, -10.0) < 2):
+            yield False
+            return
         try:
-            await asyncio.wait_for(lock.acquire(), timeout=max_wait)
+            if idle_only:
+                await lock.acquire()
+            else:
+                await asyncio.wait_for(lock.acquire(), timeout=max_wait)
         except asyncio.TimeoutError:
             logger.warning(
                 "turn lease not acquired within %.0fs — answering busy instead of starting "
@@ -3330,6 +3339,7 @@ class Orchestrator:
                 holders.pop(id(holder), None)
                 _turn_holder.reset(holder_token)
             _held_turn_leases.reset(token)
+            finished[key] = time.monotonic()
             lock.release()
             binding.__exit__(None, None, None)
             admission.release()

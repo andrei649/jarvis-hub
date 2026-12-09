@@ -2069,6 +2069,85 @@ test('a Workshop correction returns to its saved Chat for explicit editing witho
   expect(outgoing).toEqual([]);
 });
 
+test('one recurring instruction can also be controlled by its conversation commands', async ({page}) => {
+  await page.context().route('**/*', route =>
+    new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
+  await page.goto('/v2/chat');
+  await ask(page, '/new');
+  await to(page).selectOption('frigga');
+  const saved = (await ask(page, 'Keep a synthetic list of fruit.')).end.session_id;
+  expect(saved).toBeTruthy();
+  for (const [command, expected] of [
+    ['/hb every 10m Summarize the fruit list --times 2', 'Heartbeat active: 0/2'],
+    ['/heartbeat pause', 'Heartbeat paused: 0/2'],
+    ['/hb status', 'Heartbeat paused: 0/2'],
+    ['/heartbeat resume', 'Heartbeat active: 0/2'],
+    ['/hb clear', 'No heartbeat is set'],
+  ]) {
+    const {end} = await ask(page, command);
+    expect(end.text).toContain(expected);
+    expect(end.session_id).toBe(saved);
+    const refresh = page.getByRole('button', {name: 'Refresh saved messages'});
+    if (command === '/hb clear') await expect(refresh).toHaveCount(0);
+    else await expect(refresh).toBeVisible();
+  }
+});
+
+test('one recurring instruction wakes its own saved conversation and keeps the draft', async ({page}) => {
+  test.setTimeout(155000);
+  await page.context().route('**/*', route =>
+    new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
+  await page.goto('/v2/chat');
+  await ask(page, '/new');
+  await to(page).selectOption('frigga');
+  const first = await ask(page, 'The orchard observation is amber. Remember it for the next turn.');
+  const sid = first.end.session_id;
+  expect(sid).toBeTruthy();
+  const path = '/sessions/' + sid;
+  const view = await (await page.request.get(path + '/view', {headers: adminHeaders})).json();
+  const read = async () => {
+    const r = await page.request.get(path + '/heartbeat', {headers: adminHeaders,
+      params: {expected_session_instance: view.session_instance}});
+    expect(r.ok()).toBe(true);
+    return (await r.json()).heartbeat;
+  };
+  const cloud = (await routing(page)).cloud.count;
+  const draft = 'Keep this draft ' + randomUUID();
+  await field(page).fill(draft);
+  const button = (name: string) => page.getByRole('button', {name, exact: true});
+  const open = async () => {
+    await button('Options').click();
+    await button('Scheduled jobs').click();
+  };
+  await open();
+  const panel = page.getByRole('region', {name: /recurring instruction/i});
+  await panel.getByLabel('Instruction', {exact: true}).fill('Repeat the saved orchard observation');
+  await panel.getByRole('combobox', {name: 'Agent', exact: true}).selectOption('frigga', {timeout: 5000});
+  await panel.getByLabel('Repeat every (minutes)').fill('1');
+  await panel.getByLabel('Maximum runs').fill('1');
+  await button('Start recurring instruction').click();
+  expect(await read()).toBeNull();
+  await button('Confirm start').click();
+  await button('Pause recurring instruction').click();
+  await expect.poll(async () => (await read())?.status).toBe('paused');
+  await button('Resume recurring instruction').click();
+  await expect.poll(async () => (await read())?.status).toBe('active');
+  expect((await read()).next_at).toBeGreaterThan(Date.now() / 1000);
+  await page.getByRole('dialog').getByRole('button', {name: 'Close', exact: true}).click();
+  await expect.poll(async () => {
+    const h = await read();
+    return h?.status === 'paused' ? h.reason : h?.status;
+  }, {timeout: 100000, intervals: [1500, 3000]}).toBe('done');
+  expect((await read()).runs).toBe(1);
+  await button('Refresh saved messages').click();
+  await expect(page.getByText('Scheduled orchard history confirmed', {exact: true})).toBeVisible();
+  await expect(field(page)).toHaveValue(draft);
+  expect((await routing(page)).cloud.count).toBe(cloud);
+  await open();
+  await button('Clear recurring instruction').click();
+  await expect.poll(read).toBeNull();
+});
+
 test('review model proposals in Chat and accept once across two windows', async ({page}) => {
   await page.context().route('**/*', route =>
     new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());

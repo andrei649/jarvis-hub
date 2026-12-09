@@ -31,7 +31,7 @@ import contextlib
 import json
 import logging
 import re
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -40,6 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from agents.core import chat_cloud_history
 from agents.core.app_state import get_orch
+from agents.core.commands import Principal
 from agents.core.memory.session_search import CURSOR_PATTERN
 from agents.core.routers._component import component_unavailable
 from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
@@ -734,6 +735,56 @@ async def get_session_plan(session_id: str, req: Request):
     from agents.core import todo_tool
 
     return JSONResponse(todo_tool.TODOS.read(session_id), headers=_NO_STORE)
+
+
+class SessionHeartbeatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_session_instance: str
+    action: Literal["start", "pause", "resume", "clear"]
+    revision: str | None
+    prompt: str | None = None
+    agent: str = "jarvis"
+    interval_seconds: StrictInt | None = None
+    limit: StrictInt | None = None
+
+
+async def _session_heartbeat(session_id: str, req: Request, principal, *, expected_session_instance: str,
+                             action: str = "status", revision: str | None = None,
+                             prompt: str | None = None, agent: str = "jarvis",
+                             interval_seconds: int | None = None, limit: int | None = None):
+    from agents.core.foreign_history import http_owner_guard
+    from agents.core.session_heartbeat import HeartbeatRefused, control
+
+    if not is_valid_session_id(session_id):
+        return JSONResponse({"error": "invalid session_id"}, status_code=400, headers=_NO_STORE)
+    orch = get_orch()
+    if orch is None:
+        return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
+    await http_owner_guard(orch.checkpoints, session_id, req)
+    try:
+        result = await control(orch, session_id, principal,
+                               expected_session_instance=expected_session_instance,
+                               action=action, revision=revision, prompt=prompt, agent=agent,
+                               interval_seconds=interval_seconds, limit=10 if limit is None else limit)
+    except HeartbeatRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status, headers=_NO_STORE)
+    return JSONResponse(result, headers=_NO_STORE)
+
+
+@router.get("/sessions/{session_id}/heartbeat")
+async def get_session_heartbeat(session_id: str, req: Request,
+                                principal: Annotated[Principal, Depends(owner_web_principal)],
+                                expected_session_instance: str = Query(...)):
+    return await _session_heartbeat(session_id, req, principal, expected_session_instance=expected_session_instance)
+
+
+@router.post("/sessions/{session_id}/heartbeat")
+async def change_session_heartbeat(session_id: str, body: SessionHeartbeatRequest, req: Request,
+                                   principal: Annotated[Principal, Depends(owner_web_principal)]):
+    return await _session_heartbeat(session_id, req, principal,
+                                    expected_session_instance=body.expected_session_instance,
+                                    action=body.action, revision=body.revision, prompt=body.prompt,
+                                    agent=body.agent, interval_seconds=body.interval_seconds, limit=body.limit)
 
 
 @router.get("/sessions/{session_id}/context", dependencies=[Depends(admin_guard)])

@@ -507,11 +507,16 @@ class HeartbeatScheduler:
         # One instance at a time: a long tick makes the next scan wait, never overlap.
         # No orchestrator, no conversations to drive (and no job).
         if orchestrator is not None:
+            from .session_heartbeat import scan as scan_heartbeats
             from .session_loops import SCAN_SECONDS
 
             self.scheduler.add_job(
                 self._scan_session_loops, "interval", seconds=SCAN_SECONDS, args=[orchestrator],
                 id="session-loops", replace_existing=True, max_instances=1, coalesce=True,
+            )
+            self.scheduler.add_job(
+                scan_heartbeats, "interval", seconds=5, args=[orchestrator],
+                id="session-heartbeats", replace_existing=True, max_instances=1, coalesce=True,
             )
         self.scheduler.start()
         logger.info("Heartbeat scheduler started")

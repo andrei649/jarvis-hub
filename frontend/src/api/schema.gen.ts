@@ -14508,6 +14508,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/heartbeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Session Heartbeat */
+        get: operations["get_session_heartbeat_sessions__session_id__heartbeat_get"];
+        put?: never;
+        /** Change Session Heartbeat */
+        post: operations["change_session_heartbeat_sessions__session_id__heartbeat_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/context": {
         parameters: {
             query?: never;
@@ -22223,6 +22241,29 @@ export interface components {
             through_turn: number;
             /** Request Id */
             request_id: string;
+        };
+        /** SessionHeartbeatRequest */
+        SessionHeartbeatRequest: {
+            /** Expected Session Instance */
+            expected_session_instance: string;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "start" | "pause" | "resume" | "clear";
+            /** Revision */
+            revision: string | null;
+            /** Prompt */
+            prompt?: string | null;
+            /**
+             * Agent
+             * @default jarvis
+             */
+            agent: string;
+            /** Interval Seconds */
+            interval_seconds?: number | null;
+            /** Limit */
+            limit?: number | null;
         };
         /** SessionPresence */
         SessionPresence: {
@@ -46160,6 +46201,74 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_heartbeat_sessions__session_id__heartbeat_get: {
+        parameters: {
+            query: {
+                expected_session_instance: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_session_heartbeat_sessions__session_id__heartbeat_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionHeartbeatRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

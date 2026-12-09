@@ -431,6 +431,15 @@ def main() -> None:
 
         # The existing responder's default is 64 dimensions; the real memory store needs 768.
         model_fixture.embed = lambda text: fixture_embed(text, dimensions=768)
+        ordinary_reply = model_fixture.compose_reply
+
+        def recurring_reply(system, prompt):
+            if "Repeat the saved orchard observation" in prompt:
+                return ("Scheduled orchard history confirmed" if "orchard observation is amber" in system + prompt
+                        else "Scheduled orchard history missing")
+            return ordinary_reply(system, prompt)
+
+        model_fixture.compose_reply = recurring_reply
         local = InterruptibleModel(port=args.local_port, model=LOCAL_MODEL).start()
         cloud = GeminiLoopback(args.cloud_port)
         cloud.start()
