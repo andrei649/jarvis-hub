@@ -415,6 +415,36 @@ def main() -> None:
                 dependencies=[Depends(web._admin_guard)], include_in_schema=False,
             )
 
+            async def skill_trial(request: Request) -> dict:
+                market = web.orch.marketplace
+                if market.skills_dir.resolve() != (home / "skills").resolve():
+                    raise HTTPException(409, "Expected disposable skills folder")
+                folder = market.skills_dir / "trial-notes"
+                note = folder / "instructions.md"
+                extra = folder / "local-only.md"
+                if request.method == "POST":
+                    if folder.exists():
+                        extra.write_bytes(b"edited after comparison")
+                    else:
+                        folder.mkdir()
+                        for text in (b"original", b"replacement"):
+                            (folder / "SKILL.md").write_bytes(
+                                b"# trial-notes\n> Example\n**Version:** 1.0\n\nUse the " + text + b" format.\n"
+                            )
+                            note.write_bytes(text)
+                            market.publish_skill(folder.name)
+                        extra.write_bytes(b"keep a copy")
+                from agents.core.skills.tools import read_skill
+
+                view, _, _ = read_skill(web.orch.skills, folder.name)
+                return {"original": note.read_bytes() == b"original", "extra": extra.exists(),
+                        "loaded": "Use the original format." in view.get("body", "")}
+
+            web.app.add_api_route(
+                "/__test/skill-revisions", skill_trial, methods=["GET", "POST"],
+                dependencies=[Depends(web._admin_guard)], include_in_schema=False,
+            )
+
             async def decay_trial(request: Request) -> dict:
                 body = await request.json() if request.method == "POST" else request.query_params
                 prefix = str(body.get("prefix", ""))

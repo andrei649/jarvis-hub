@@ -991,3 +991,40 @@ test('distinguish temporary recall from editable profile facts across reload', a
     await cognition(false);
   }
 });
+
+test('restore a catalog revision, then review local replacements again after an edit', async ({page}) => {
+  const fixture = '/__test/skill-revisions';
+  expect((await page.request.post(fixture)).ok()).toBe(true);
+  await page.setViewportSize({width: 390, height: 844});
+  await page.goto('/v2/console/marketplace');
+  const button = (name: string) => page.getByRole('button', {name, exact: true});
+  const open = button('Review revisions for trial-notes');
+  const disk = async () => (await page.request.get(fixture)).json();
+  await open.click();
+  await page.getByRole('radio', {name: /Select revision 1\.0/}).check();
+  await button('Restore catalog revision').click();
+  await button('Confirm restore catalog revision').click();
+  await expect(page.getByText('instructions.md', {exact: true})).toBeVisible();
+  expect(await disk()).toEqual({original: false, extra: true, loaded: false});
+  await button('Approve current revision').click();
+  await button('Confirm approve current revision').click();
+  const install = async () => {
+    await button('Install current catalog revision').click();
+    await page.getByPlaceholder('INSTALL', {exact: true}).fill('INSTALL');
+    const response = page.waitForResponse(r => r.url().endsWith('/api/skills/marketplace/install'));
+    await button('Confirm install current catalog revision').click();
+    return (await response).status();
+  };
+  await expect(button('Install current catalog revision')).toBeEnabled();
+  expect((await page.request.post(fixture)).ok()).toBe(true);
+  expect(await install()).toBe(409);
+  expect(await disk()).toEqual({original: false, extra: true, loaded: false});
+  await expect(button('Install current catalog revision')).toHaveCount(0);
+  await open.click();
+  await expect(page.getByText('local-only.md', {exact: true})).toBeVisible();
+  expect(await install()).toBe(200);
+  await page.reload();
+  await open.click();
+  await expect(page.getByText(/Unchanged files.*2/)).toBeVisible();
+  expect(await disk()).toEqual({original: true, extra: false, loaded: true});
+});

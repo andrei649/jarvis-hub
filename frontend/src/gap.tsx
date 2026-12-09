@@ -49,6 +49,8 @@ import { editValid } from './api/images';
 import { ImageRegionProof } from './panels/image-region';
 import { KanbanView } from './panels/kanban/KanbanView';
 import { MarketplaceAdminPanel } from './panels/marketplace-admin';
+import { MarketplacePanel } from './panels/marketplace-versions';
+export { MarketplacePanel } from './panels/marketplace-versions';
 import { SecuritySkillsMapPanel } from './panels/security-skills-map';
 import { PaymentsPanel } from './panels/payments';
 import { AutonomyControlPanel } from './panels/autonomy-legacy';
@@ -2618,38 +2620,6 @@ export function A2AInboxPanel() {
     )}
   </Card>;
 }
-/* DRA-37 — package rollback lives HERE, not in SkillHistoryPanel. Rollback reads the
-   `marketplace_skill_versions` archive, which every publish populates in a default install,
-   whereas the history ledger is gated on JARVIS_SKILL_HISTORY and renders zero rows when it
-   is unset — a control hung off that panel would disappear exactly when rollback is still
-   perfectly usable. The refusal path is the COMMON case here ("no prior version archived"
-   answers 422), which is why the caller passes an `onErr`: apiPost throws on 4xx, so without
-   it the button would silently read as a success. */
-export function MarketplacePanel() {
-  // GET /api/skills/marketplace is admin_guard'ed like the mutations below it: without
-  // the admin flag the list 401s on a token-configured install and the rollback control
-  // has nothing to hang off.
-  const { d, e, loading, reload } = useApi('/api/skills/marketplace', true, true);
-  const skills = arr(d, 'skills');
-  const [note, setNote] = useState(null);
-  return <Card title="SKILLS MARKETPLACE" live={asLive(d)} sub={skills.length} onReload={reload}>
-    <State e={e} loading={loading} n={skills.length} />
-    {skills.slice(0, 10).map((s, i) => <Row key={i}><span style={{ ...mono, color: 'var(--accent-light)' }}>{s.name}</span>
-      <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
-        <Tag>{s.version || '—'}</Tag>
-        <Tag c={s.signed ? 'var(--green)' : 'var(--amber)'}>{s.signed ? 'signed' : 'unsigned'}</Tag>
-        <Tag c={s.review_status === 'approved' ? 'var(--green)' : s.review_status === 'rejected' ? 'var(--red)' : 'var(--amber)'}>{s.review_status || 'pending'}</Tag>
-        {s.review_status !== 'approved' && <button className="tool-btn" title="approve skill" onClick={() => actA('/api/skills/marketplace/review', { name: s.name, status: 'approved' }, reload)}>✓</button>}
-        {s.review_status !== 'rejected' && <button className="tool-btn" title="reject skill" onClick={() => actA('/api/skills/marketplace/review', { name: s.name, status: 'rejected' }, reload)}>✕</button>}
-        <button className="tool-btn" title="roll back to the previous package" onClick={() => actA(`/api/skills/marketplace/${encodeURIComponent(s.name)}/rollback`, {}, (r) => { setNote(`${s.name} · restored ${(r && r.restored_version) || '?'} ← ${(r && r.previous_version) || '?'}`); reload(); }, (err) => setNote(`refused · ${refusalReason(err, 'rollback failed')}`))}>⟲</button>
-      </span></Row>)}
-    {note && <div role="alert" style={{ ...noteS, marginTop: 6, color: note.startsWith('refused') ? 'var(--red)' : 'var(--green)' }}>{note}</div>}
-    <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>signed + moderated — ✓/✕ sets review status (anti-ClawHub, H12.12).
-      ⟲ reverts the registry package to its archived prior version and is itself reversible; the
-      installed skill is unchanged until it is re-installed through the moderation gate.</div>
-  </Card>;
-}
-
 /* ── Observe / Eval ────────────────────────────────────── */
 function EvalPanel() {
   const { d, e, loading, reload } = useApi('/api/eval/datasets');
