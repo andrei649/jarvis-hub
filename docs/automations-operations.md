@@ -4,6 +4,66 @@ Use `nerva jobs list` for saved jobs and scheduler status, and `nerva jobs docto
 for a health check. Doctor is read-only and exits nonzero when it finds a problem.
 `nerva jobs status JOB_ID` shows one job and its recent runs.
 
+## Recover one text delivery
+
+In **Console → Jobs → Deliveries**, find the job, run number and destination.
+The list opens on unresolved and held messages. Include closed deliveries to
+see successful sends or decisions you already made. A run can produce useful
+text and still fail during delivery. **Run now** repeats the work and can
+repeat its effects. Use the delivery controls when only the message needs attention.
+
+| State | What to do |
+| --- | --- |
+| Unsent | Inspect the saved output. Retry sends those bytes to this one destination if the current job and destination still match. A refusal can leave the entry open again. |
+| Held | Wait for quiet hours to end. A paused or changed job can keep the message on hold. Acknowledging cancels that queued delivery. |
+| Unknown | Check the destination against the saved text. A send may still be running, partly accepted or interrupted before confirmation. Nerva will not retry it. |
+| Sent | The adapter confirmed acceptance. The recipient may still be unread. |
+| Acknowledged | The owner closed the entry without a send. This says nothing about arrival. |
+
+**Acknowledging discards the saved delivery copy.** Keep a copy first if needed.
+A live send can temporarily prevent review. Refresh if an action fails or the
+revision changes. If you see a legacy hold after upgrading, check the destination
+yourself. Older holds lack enough information to establish whether a send occurred.
+They move to Unknown and no longer flush automatically.
+
+The same controls are available to an administrator from the CLI.
+
+```bash
+nerva jobs deliveries list
+nerva jobs deliveries list --all --job-id JOB_ID
+nerva jobs deliveries show DELIVERY_ID --json
+nerva jobs deliveries retry DELIVERY_ID --revision REVISION
+nerva jobs deliveries acknowledge DELIVERY_ID --revision REVISION
+```
+
+Choose one action for the revision you reviewed. Neither action runs the model,
+script or job again, changes a pause, consumes a repeat, rewrites run history or
+acknowledges an incident. A retry can deliver a spent one-shot result. Safe mode,
+emergency stop, quiet hours, pause, a disabled job or a changed configuration can
+prevent retry. Telegram checks the configured owner, bot and endpoint. Local
+adapters are identified by their channel name. A receipt cannot prove which
+person saw a broadcast or heard audio.
+
+The jobs database retains the original pending text locally, including untrusted
+output. Open it deliberately. The list omits the body. The desktop displays
+plain text and the CLI JSON form includes the exact text. Successful delivery
+or acknowledgement clears that copy. Removing the job deletes its delivery
+records. History, sources and existing backups can still contain the text.
+
+The store accepts up to 1 MiB per output, 64 MiB in pending payloads, 2,048 open
+destinations per job and 8,192 overall. Each destination counts separately.
+A full store can fail a run and repeated failures can pause a job. Resolve older
+entries before resuming. Closed records roll off after 200 per job or 10,000
+overall. A failed transfer can leave a run marked failed even after later recovery.
+Media retains its separate delivery review. Native mobile is unchanged.
+
+Before moving a real schedule, try a disposable job. Interrupt a send, restart
+and compare the saved output to the destination. Verify that only a confirmed
+unsent target can be retried and that reviewing an uncertain result sends nothing.
+Resolve pending deliveries before downgrading. Older versions do not understand
+these decisions. A restored backup also reflects the delivery state at backup time,
+so check the destination before allowing restored work to send.
+
 ## Runs and incidents
 
 ```bash

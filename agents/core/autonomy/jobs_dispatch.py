@@ -53,10 +53,11 @@ class ManualDispatch:
             store._conn.commit()
 
     @contextmanager
-    def gate(self, job_id):
+    def gate(self, job_id, *, delivery=False):
         # Fixed stripes bound filesystem growth even as owners delete/recreate jobs.
         stripe = int(hashlib.sha256(job_id.encode()).hexdigest()[:8], 16) % 64
-        path = self.store._path.with_name(self.store._path.name + f".gate-{stripe}")
+        prefix = ".delivery-gate-" if delivery else ".gate-"
+        path = self.store._path.with_name(self.store._path.name + f"{prefix}{stripe}")
         from agents.core.vault import VaultError, _file_lock
 
         with ExitStack() as stack:

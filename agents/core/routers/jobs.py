@@ -188,6 +188,52 @@ async def jobs_runs_recent(job_id: str | None = None, limit: int = Query(default
                                                                                        job_id=job_id)]})
 
 
+class JobDeliveryReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["retry", "acknowledge"]
+    revision: StrictStr = Field(min_length=1, max_length=128)
+
+
+@router.get("/api/jobs/deliveries", dependencies=[Depends(admin_guard)])
+async def jobs_deliveries(job_id: str | None = None, open_only: bool = True,
+                          before: int | None = Query(None, ge=1, le=2**63 - 1),
+                          limit: int = Query(50, ge=1, le=100)):
+    """Review scheduled text outcomes without exposing message content or account settings."""
+    runner = _runner()
+    if runner is None:
+        return _unavailable()
+    rows = runner.store.deliveries.list(job_id=job_id, open_only=open_only, before=before, limit=limit + 1)
+    return nocache_json({"deliveries": [runner.text_delivery.public(row) for row in rows[:limit]],
+                         "next_before": rows[limit - 1]["id"] if len(rows) > limit else None})
+
+
+@router.get("/api/jobs/deliveries/{delivery_id}", dependencies=[Depends(admin_guard)])
+async def jobs_delivery_preview(delivery_id: int):
+    """Read the exact pending text and its revision only when the owner opens it."""
+    runner = _runner()
+    if runner is None:
+        return _unavailable()
+    row = runner.store.deliveries.preview(delivery_id) if 0 < delivery_id < 2**63 else None
+    if row is None:
+        return nocache_json({"error": "Pending text unavailable. Refresh deliveries."}, 409)
+    return nocache_json(row)
+
+
+@router.post("/api/jobs/deliveries/{delivery_id}", dependencies=[Depends(admin_guard)])
+async def jobs_review_delivery(delivery_id: int, body: JobDeliveryReview):
+    """Retry one proven unsent result or close the receipt without sending. Never rerun the job."""
+    runner = _runner()
+    if runner is None:
+        return _unavailable()
+    if not 0 < delivery_id < 2**63:
+        return nocache_json({"error": "Invalid delivery ID"}, 422)
+    try:
+        row = await runner.text_delivery.review(delivery_id, body.revision, body.action)
+    except ValueError as exc:
+        return nocache_json({"error": str(exc)}, 409)
+    return nocache_json({"delivery": row})
+
+
 class JobInboxReadBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     read: bool = True

@@ -4,6 +4,8 @@
 
 Follow the [implementation order for all 220 P0 contracts](DAILY_USE_P0.md). Begin with one local conversation, verify its actual model and recover it after interruption. Move individual workflows as they pass the trials below.
 
+For step 16, [review scheduled text deliveries](automations-operations.md#recover-one-text-delivery) before enabling real schedules. Verify each destination, retry one confirmed refusal and leave ambiguous outcomes for inspection. Check missed runs, time changes and external delivery separately.
+
 For step 08, [save a preference across restarts](memory-write-review.md#keep-a-preference-across-restarts) in a disposable profile. The local model input trial passed for addition, correction and removal. Check each opt-in provider separately. Turn on [memory write approval](memory-write-review.md), reject a suggested fact, approve a second and verify its destination. Then [review memory removal](memory-removal.md). Keep broader forgetting open until separate stores have been checked.
 
 For indexed text in step 08, try [local search after restart](memory-write-review.md#local-search-after-restart) in the desktop preview. Check the active store, approve a test fact, correct it, switch search off and inspect it after reactivation. Verify deletion in a fresh conversation. Keep external stores and backup copies on the checklist.

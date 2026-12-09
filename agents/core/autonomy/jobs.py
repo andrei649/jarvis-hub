@@ -164,6 +164,7 @@ class Job:
     _frozen_kv: list[dict] | None = field(default=None, compare=False, repr=False)
     _frozen_context: list[dict] | None = field(default=None, compare=False, repr=False)
     _frozen_self_output: dict | None = field(default=None, compare=False, repr=False)
+    _delivery_run: int | None = field(default=None, compare=False, repr=False)
 
     @property
     def runnable(self) -> bool:
@@ -901,6 +902,8 @@ class JobStore:
         self.script_attempts = ScriptAttempts(self)
         from .jobs_dispatch import ManualDispatch
         self.dispatch = ManualDispatch(self)
+        from .jobs_delivery import JobDeliveries
+        self.deliveries = JobDeliveries(self)
         from .jobs_incidents import JobIncidents
         from .jobs_notepad import JobNotepadKV
         from .jobs_outputs import JobOutputs
@@ -1231,6 +1234,7 @@ class JobStore:
                 self._conn.execute("DELETE FROM job_latest_outputs WHERE job_id = ?", (str(job_id),))
                 self._conn.execute("DELETE FROM job_run_inbox WHERE job_id = ?", (str(job_id),))
                 self._conn.execute("DELETE FROM job_notepad_kv WHERE job_id = ?", (str(job_id),))
+                self.deliveries.delete_locked(self._conn, str(job_id))
                 self._conn.execute("DELETE FROM job_held WHERE job_id = ?", (str(job_id),))
                 self._conn.execute("DELETE FROM job_ticks WHERE job_id = ?", (str(job_id),))
                 self._conn.execute("CREATE TABLE IF NOT EXISTS job_catch_ups (job_id TEXT NOT NULL, "
@@ -1462,6 +1466,8 @@ class JobStore:
             held_id = int(cursor.lastrowid)
             self._conn.execute(
                 """DELETE FROM job_held WHERE job_id = ? AND id NOT IN (
+                       SELECT held_id FROM job_deliveries WHERE held_id IS NOT NULL AND status='held'
+                   ) AND id NOT IN (
                        SELECT id FROM job_held WHERE job_id = ? ORDER BY id DESC LIMIT ?)""",
                 (str(job_id), str(job_id), MAX_HELD_PER_JOB),
             )
@@ -1542,6 +1548,8 @@ class JobRunner:
         self._submit_task = None
         from .jobs_media import ScheduledMedia
         self.media = ScheduledMedia(self)
+        from .jobs_text import ScheduledText
+        self.text_delivery = ScheduledText(self)
 
     def bind_scripts(self, *, submit, get, find):
         self._script_runtime.bind(submit=submit, get=get, find=find)
@@ -2091,7 +2099,7 @@ class JobRunner:
             candidate = value
 
         try:
-            summary, notepad = await self._bounded_execute(job, publish)
+            summary, notepad = await self._bounded_execute(replace(job, _delivery_run=pending.id), publish)
         except JobSuppressed as suppressed:
             summary, notepad = f"Suppressed: {suppressed.reason}", suppressed.notepad
         except Exception as exc:
@@ -2427,17 +2435,24 @@ class JobRunner:
         if self.quiet_hours() or estop.check_paused("jobs-held-flush", logger):
             return 0
         delivered = await self.media.flush_held()
-        for item in self.store.held():
-            try:
-                fragment = await self._send_tracked(item.text, item.channel, item.job_id)
-            except Exception as exc:
-                logger.warning("held job message could not be delivered: %s", exc)
+        self.store.deliveries.quarantine_legacy()
+        # Snapshot only IDs, so paused holds cannot hide later work behind a page limit.
+        with self.store._lock:
+            ids = self.store._conn.execute("SELECT id,job_id,created_at FROM job_held ORDER BY id").fetchall()
+        for item in ids:
+            if delivered >= 100:
                 break
-            self.store.release(item.id)
+            try:
+                fragment = await self.text_delivery.flush_one(item)
+            except Exception:
+                logger.warning("held job delivery needs review")
+                break
+            if fragment is None:
+                continue
             now = utc_now()
             self.store.record_run(
-                item.job_id, started_at=now, finished_at=now, status=STATUS_OK,
-                summary=f"{fragment} from hold (held since {item.created_at})",
+                item["job_id"], started_at=now, finished_at=now, status=STATUS_OK,
+                summary=f"{fragment} from hold (held since {item['created_at']})",
             )
             delivered += 1
         return delivered
@@ -2450,51 +2465,21 @@ class JobRunner:
             raise RuntimeError("job deleted before owner delivery")
         if job is not None and "media_ids" in job.action:
             return await self.media.deliver(job, text)
-        if job is not None and "deliver" in job.options:
-            targets = job.options["deliver"]
-            if not targets:
-                return "kept in run history (delivery disabled)"
-            channels = getattr(self._orch, "channels", None) or {}
-            missing = [target for target in targets if target not in channels]
-            if missing:
-                with contextlib.suppress(KeyError):
-                    self.store.update(job.id, last_delivery_status=STATUS_FAILED)
-                raise RuntimeError(f"delivery channels are not connected: {', '.join(missing)}")
-            scoped = replace(job, options={k: v for k, v in job.options.items() if k != "deliver"})
-            return "; ".join([await self._deliver(text, target, job=scoped, urgent=urgent) for target in targets])
-        if job is not None and self.quiet_hours():
-            if urgent and self._spend_interrupt(job):
-                fragment = await self._send_tracked(text, channel, job.id if job else None)
-                return f"{fragment} (urgent, during quiet hours)"
-            self.store.hold(job.id, text, channel)
-            if urgent:
-                return "held until quiet hours end (interrupt budget spent)"
-            return "held until quiet hours end"
-        return await self._send_tracked(text, channel, job.id if job else None)
+        if job is None:
+            return await self._send_tracked(text, channel, None)
+        return await self.text_delivery.direct(job, text, channel, urgent)
 
-    async def _send_tracked(self, text: str, channel: str | None, job_id: str | None) -> str:
+    async def _send_tracked(self, text: str, channel: str | None, job_id: str | None, *,
+                            destination=None) -> str:
         try:
-            try:
-                result = await asyncio.wait_for(self._send(text, channel), SEND_TIMEOUT_SECONDS)
-            except TimeoutError as exc:
-                name = (channel or "telegram").strip().lower()
-                raise TimeoutError(f"{name} send timed out after {SEND_TIMEOUT_SECONDS:g}s") from exc
-        except Exception:
-            if job_id is not None:
-                with contextlib.suppress(KeyError):
-                    self.store.update(job_id, last_delivery_status=STATUS_FAILED)
-            raise
-        if job_id is not None:
-            with contextlib.suppress(KeyError):
-                self.store.update(job_id, last_delivery_status=STATUS_OK)
-        return result
+            return await asyncio.wait_for(self._send(text, channel, destination), SEND_TIMEOUT_SECONDS)
+        except TimeoutError as exc:
+            name = (channel or "telegram").strip().lower()
+            raise TimeoutError(f"{name} send timed out after {SEND_TIMEOUT_SECONDS:g}s") from exc
 
-    async def _send(self, text: str, channel: str | None) -> str:
-        import os
-
+    async def _send(self, text: str, channel: str | None, destination=None) -> str:
         channel = (channel or "telegram").strip().lower()
-        channels = getattr(self._orch, "channels", None) or {}
-        adapter = channels.get(channel)
+        adapter, owner = destination or self.text_delivery.destination(channel)
         if adapter is None:
             raise RuntimeError(f"channel {channel!r} is not connected")
         # Agent silence was handled before delivery/holding. Do not reinterpret
@@ -2506,10 +2491,6 @@ class JobRunner:
             else {}
         )
         if channel == "telegram":
-            get_setting = getattr(self._orch, "get_setting", None)
-            owner = os.environ.get("AUTONOMY_OWNER_CHAT_ID", "") or str(
-                (get_setting("autonomy.owner_chat_id", "") if callable(get_setting) else "") or ""
-            )
             if not owner.strip():
                 raise RuntimeError("no owner chat is configured (autonomy.owner_chat_id)")
             ok = await adapter.send(text, chat_id=int(owner), **send_options)

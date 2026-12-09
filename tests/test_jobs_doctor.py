@@ -185,10 +185,15 @@ def test_native_scheduler_job_overdue_is_also_visible(setup):
 @pytest.mark.asyncio
 async def test_held_delivery_failure_survives_restart_until_success(setup):
     store, _scheduler, orch, runner, job = setup
-    store.update(job.id, last_status="ok")
-    store.hold(job.id, "private held message", "ntfy")
+    from agents.core.channels.delivery_ledger import note_send_failure
+
+    store.edit(job.id, options={"deliver": ["ntfy"]})
+    runner._quiet = lambda: True
+    assert (await runner.fire(job.id)).status == "ok"
+    runner._quiet = lambda: False
 
     async def fail(_text):
+        note_send_failure(status=429)
         raise RuntimeError("private delivery credential")
 
     orch.channels["ntfy"] = SimpleNamespace(send=fail)
@@ -207,7 +212,9 @@ async def test_held_delivery_failure_survives_restart_until_success(setup):
         return True
 
     orch.channels["ntfy"].send = succeed
-    assert await runner.flush_held() == 1
+    assert await runner.flush_held() == 0
+    [receipt] = store.deliveries.list(open_only=True)
+    await runner.text_delivery.review(receipt["id"], receipt["revision"], "retry")
     assert store.get(job.id).last_delivery_status == "ok"
     assert runner.doctor()["ok"] is True
 

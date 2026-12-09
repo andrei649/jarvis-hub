@@ -72,6 +72,55 @@ def test_every_jobs_route_is_owner_only(hub):
     assert client.post("/api/jobs", json={}).status_code == 401
     assert client.get("/api/jobs/blueprints").status_code == 401
     assert client.delete("/api/jobs/x").status_code == 401
+    assert client.get("/api/jobs/deliveries").status_code == 401
+    assert client.get("/api/jobs/deliveries/1").status_code == 401
+    assert client.post("/api/jobs/deliveries/1", json={"action": "retry", "revision": "old"}).status_code == 401
+
+
+def test_review_only_one_saved_destination_over_http(hub, monkeypatch):
+    import asyncio
+
+    from agents.core.channels.delivery_ledger import note_send_failure
+
+    client, orch, telegram = hub
+    original = telegram.send
+
+    async def refused(*args, **kwargs):
+        note_send_failure(status=429)
+        return False
+
+    monkeypatch.setattr(telegram, "send", refused)
+    runner = orch.jobs
+    job = runner.create(name="review", schedule_text="0 9 * * *",
+                        action={"type": "remind", "message": "private reminder"})
+    for _ in range(2):
+        asyncio.run(runner.fire(job.id))
+    path = "/api/jobs/deliveries"
+    first = client.get(path, params={"limit": 1}, headers=ADMIN)
+    assert "private reminder" not in first.text and "binding" not in first.text
+    [latest] = first.json()["deliveries"]
+    assert first.json()["next_before"] == latest["id"]
+    [older] = client.get(path, params={"before": latest["id"], "job_id": job.id}, headers=ADMIN).json()["deliveries"]
+    assert older["id"] < latest["id"] and older["can_retry"]
+    monkeypatch.setattr(telegram, "send", original)
+    url = f"{path}/{older['id']}"
+    preview = client.get(url, headers=ADMIN)
+    assert preview.json() == {"revision": older["revision"], "text": "private reminder"}
+    assert "no-store" in preview.headers["cache-control"]
+    body = {"action": "retry", "revision": older["revision"]}
+    assert client.post(url, json={**body, "target": "other"}, headers=ADMIN).status_code == 422
+    assert client.post(url, json=body, headers=ADMIN).json()["delivery"]["status"] == "sent"
+    assert client.post(url, json=body, headers=ADMIN).status_code == 409
+    assert client.get(url, headers=ADMIN).status_code == 409
+    assert telegram.sent == [("private reminder", 5)]
+    assert client.get(path, headers=ADMIN).json()["deliveries"] == [latest]
+    assert runner.store.get(job.id).last_delivery_status == "failed"
+    answer = client.post(f"{path}/{latest['id']}", headers=ADMIN,
+                         json={"action": "acknowledge", "revision": latest["revision"]})
+    assert answer.json()["delivery"]["status"] == "acknowledged"
+    assert client.get(path, headers=ADMIN).json()["deliveries"] == []
+    assert len(client.get(path + "?open_only=false", headers=ADMIN).json()["deliveries"]) == 2
+    assert len(telegram.sent) == 1
 
 
 def test_jobs_lifecycle_over_http(hub):

@@ -75,6 +75,9 @@ def inspect_jobs(runner) -> dict:
             problem(job.id, "last_run_failed", "Last execution failed")
         if job.last_delivery_status == "failed":
             problem(job.id, "last_delivery_failed", "Last delivery failed")
+        count = runner.store.deliveries.open_count(job.id)
+        if count:
+            problem(job.id, "delivery_needs_review", f"{count} text deliveries need review in Jobs")
         attempt = script_attempts.get(job.id)
         if attempt:
             row['script_state'] = attempt['state']

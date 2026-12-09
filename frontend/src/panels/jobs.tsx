@@ -19,10 +19,10 @@
 
    NOTE: never spell a route path in this comment unless the panel calls it —
    tests/test_hud_v2_parity.py:_has_caller matches comment text as a caller. */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { OptionsEditor, ScheduleBuilder, JobOptions } from './job-builder';
 import { JobCreateDialog } from './job-create-dialog';
-import { apiDelete, apiGet, apiPatch, apiPut } from '../api/client';
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, actA, refusalReason, inpS } from '../panel-kit';
 import { useSelectionGuard, type GuardFlags } from '../selection-guard';
@@ -93,6 +93,120 @@ function RunHistoryRow({ run, showJob = false }: { run: RecordedRun; showJob?: b
   </details> : preview}</Note>;
 }
 
+type Delivery = { id: number; job_id: string; run_id: number; target: string; status: string;
+  revision: string; attempts: number; created_at: string; can_retry: boolean; can_acknowledge: boolean };
+
+function DeliveryReview({ro, jobs}: {ro: boolean; jobs: any[]}) {
+  const label = (english: string, romanian: string) => ro ? romanian : english;
+  const statusText = (status: string) => ro ? ({unsent: 'netrimis', held: 'în așteptare',
+    unknown: 'incert', sent: 'trimis', acknowledged: 'închis'} as Record<string, string>)[status] || status : status;
+  const [includeClosed, setIncludeClosed] = useState(false);
+  const [before, setBefore] = useState<number | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const [rows, setRows] = useState<Delivery[]>([]);
+  const [nextBefore, setNextBefore] = useState<number | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState<number | null>(null);
+  const [message, setMessage] = useState('');
+  const [preview, setPreview] = useState<{id: number; text: string} | null>(null);
+  const previewVersion = useRef(0);
+  const clearPreview = () => { previewVersion.current++; setPreview(null); };
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setNextBefore(null);
+    if (before === null) setRows([]);
+    const query = new URLSearchParams({limit: '50', open_only: String(!includeClosed)});
+    if (before !== null) query.set('before', String(before));
+    apiGet(`/api/jobs/deliveries?${query}`, {admin: true}).then((reply: any) => {
+      if (!active) return;
+      const page = arr(reply, 'deliveries') as Delivery[];
+      setRows(old => before === null ? page : [...old, ...page]);
+      setNextBefore(typeof reply?.next_before === 'number' ? reply.next_before : null);
+      setMessage(old => old.startsWith('Could not load deliveries') || old.startsWith('Nu am putut încărca livrările') ? '' : old);
+    }).catch(error => {
+      if (active) { setRows([]); setMessage(`${label('Could not load deliveries', 'Nu am putut încărca livrările')} · ${refusalReason(error)}`); }
+    })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [includeClosed, before, refresh, ro]);
+  const showOutput = async (delivery: Delivery) => {
+    if (preview?.id === delivery.id) { clearPreview(); return; }
+    clearPreview();
+    const version = previewVersion.current;
+    setMessage('');
+    try {
+      const reply = await apiGet(`/api/jobs/deliveries/${delivery.id}`, {admin: true}) as {revision?: string; text?: string};
+      if (version !== previewVersion.current) return;
+      if (reply.revision !== delivery.revision || typeof reply.text !== 'string') {
+        setMessage(label(`Delivery #${delivery.id} changed. Review the refreshed record before opening its output.`,
+          `Livrarea #${delivery.id} s-a schimbat. Verifică înregistrarea actualizată înainte de a deschide rezultatul.`));
+        setRows([]); setBefore(null); setRefresh(value => value + 1);
+        return;
+      }
+      setPreview({id: delivery.id, text: reply.text});
+    } catch (error) {
+      if (version === previewVersion.current) setMessage(`${label(`Could not show output for #${delivery.id}`, `Nu am putut afișa rezultatul #${delivery.id}`)} · ${refusalReason(error)}`);
+    }
+  };
+  const act = async (delivery: Delivery, action: 'retry' | 'acknowledge') => {
+    const prompt = action === 'retry'
+      ? label(`Send the original output from run #${delivery.run_id} to ${delivery.target} once? This does not rerun the job.`,
+        `Trimiți o singură dată rezultatul original al rulării #${delivery.run_id} către ${delivery.target}? Jobul nu va rula din nou.`)
+      : delivery.status === 'held'
+        ? label(`Cancel held delivery #${delivery.id}? It will not be sent after quiet hours. The saved copy will be discarded; this does not prove arrival.`,
+          `Anulezi livrarea în așteptare #${delivery.id}? Nu va fi trimisă după orele de liniște. Copia salvată va fi ștearsă; aceasta nu dovedește primirea.`)
+        : label(`Close delivery #${delivery.id} without sending it or proving it arrived? The saved copy will be discarded.`,
+          `Închizi livrarea #${delivery.id} fără să o trimiți și fără să confirmi primirea? Copia salvată va fi ștearsă.`);
+    if (!window.confirm(prompt)) return;
+    clearPreview();
+    setBusy(delivery.id);
+    setMessage('');
+    try {
+      const reply = await apiPost(`/api/jobs/deliveries/${delivery.id}`,
+        {action, revision: delivery.revision}, {admin: true}) as {delivery?: Delivery};
+      setMessage(action === 'retry'
+        ? label(`Retry #${delivery.id}: ${reply.delivery?.status || 'status unavailable'}. Check the refreshed record before assuming delivery.`,
+          `Reîncercare #${delivery.id}: ${statusText(reply.delivery?.status || 'status indisponibil')}. Verifică înregistrarea actualizată înainte de a considera livrarea reușită.`)
+        : label(`Delivery #${delivery.id}: ${reply.delivery?.status || 'status unavailable'}. ${reply.delivery?.status === 'acknowledged' ? 'Closed without sending or proving arrival; saved copy discarded.' : 'Check the refreshed record before assuming it is closed.'}`,
+          `Livrarea #${delivery.id}: ${statusText(reply.delivery?.status || 'status indisponibil')}. ${reply.delivery?.status === 'acknowledged' ? 'Închisă fără trimitere și fără dovada primirii; copia salvată a fost ștearsă.' : 'Verifică înregistrarea actualizată înainte de a o considera închisă.'}`));
+    } catch (error) {
+      setMessage(`${label(`Action refused for #${delivery.id}`, `Acțiune refuzată pentru #${delivery.id}`)} · ${refusalReason(error)}. ${label('Review the refreshed record.', 'Verifică înregistrarea actualizată.')}`);
+    } finally {
+      setRows([]);
+      setBefore(null);
+      setRefresh(value => value + 1);
+      setBusy(null);
+    }
+  };
+  return <section role="region" aria-label={label('Scheduled delivery review', 'Verificarea livrărilor programate')} style={{padding: '8px 0'}}>
+    <Row>
+      <strong>{label('Delivery review', 'Verificarea livrărilor')}</strong>
+      <label style={{fontSize: 'var(--n-fs-meta)'}}><input type="checkbox" checked={includeClosed}
+        onChange={event => { clearPreview(); setMessage(''); setRows([]); setNextBefore(null); setBefore(null); setIncludeClosed(event.target.checked); }} /> {label('Include closed deliveries', 'Include livrările închise')}</label>
+      <button type="button" className="tool-btn" onClick={() => {clearPreview(); setRows([]); setMessage(''); setBefore(null); setRefresh(value => value + 1);}}>{label('refresh deliveries', 'actualizează livrările')}</button>
+    </Row>
+    <Note>{label('Unsent and held deliveries appear here by default. Include closed deliveries to see sent and acknowledged records. An unknown send may still be in flight or unconfirmed; check the destination before closing it.',
+      'Livrările netrimise și cele în așteptare apar aici implicit. Include livrările închise pentru a vedea înregistrările trimise și închise. O trimitere incertă poate fi încă în curs sau neconfirmată; verifică destinația înainte de închidere.')}</Note>
+    {message && <Note c="var(--amber)"><span role="status">{message}</span></Note>}
+    {loading && <Note>{label('loading deliveries…', 'se încarcă livrările…')}</Note>}
+    {!loading && rows.length === 0 && !message && <Note>{label('no deliveries in this view', 'nu există livrări în această vizualizare')}</Note>}
+    {rows.map(delivery => { const jobName = jobs.find(job => String(job.id) === delivery.job_id)?.name; return <div key={delivery.id} style={{border: '1px solid var(--panel-line)', borderRadius: 4, padding: '4px 6px', marginTop: 4}}>
+      <Row>
+        <span style={mono}>#{delivery.id}</span>
+        <span style={{fontSize: 'var(--n-fs-meta)'}}>{label('job', 'job')} {jobName ? `${jobName} (${delivery.job_id})` : delivery.job_id} · {delivery.run_id < 0 ? label('legacy hold', 'în așteptare din versiunea anterioară') : `${label('run', 'rulare')} #${delivery.run_id}`} · {delivery.target}</span>
+        <Tag c={delivery.status === 'sent' || delivery.status === 'acknowledged' ? 'var(--ink-2)' : 'var(--amber)'}>{statusText(delivery.status)}</Tag>
+        <span style={{fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)'}}>{delivery.created_at} · {delivery.attempts} {label('attempts', 'încercări')}</span>
+        {['unsent', 'held', 'unknown'].includes(delivery.status) && <button type="button" className="tool-btn" disabled={loading || busy !== null} onClick={() => void showOutput(delivery)}>{preview?.id === delivery.id ? label(`hide output #${delivery.id}`, `ascunde rezultatul #${delivery.id}`) : label(`show output #${delivery.id}`, `arată rezultatul #${delivery.id}`)}</button>}
+        {delivery.can_retry && <button type="button" className="tool-btn" disabled={loading || busy !== null} onClick={() => void act(delivery, 'retry')}>{label(`retry #${delivery.id}`, `reîncearcă #${delivery.id}`)}</button>}
+        {delivery.can_acknowledge && <button type="button" className="tool-btn" disabled={loading || busy !== null} onClick={() => void act(delivery, 'acknowledge')}>{label(`acknowledge #${delivery.id}`, `închide #${delivery.id}`)}</button>}
+      </Row>
+      {preview?.id === delivery.id && <pre style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'inherit'}} aria-label={label(`output for delivery #${delivery.id}`, `rezultatul livrării #${delivery.id}`)}>{preview.text}</pre>}
+    </div>; })}
+    {nextBefore !== null && <button type="button" className="tool-btn" disabled={loading || busy !== null} onClick={() => {clearPreview(); setBefore(nextBefore);}}>{label('older deliveries', 'livrări mai vechi')}</button>}
+  </section>;
+}
+
 export function JobsPanel() {
   const appearance = useAppearanceContext();
   const ro = (appearance?.preferences?.language || (typeof document !== 'undefined' ? document.documentElement.lang : '')) === 'ro';
@@ -110,6 +224,7 @@ export function JobsPanel() {
   const setDiagnostic = (text: string, json = false) => { setDiagnosticText(text); setDiagnosticJson(json); };
   const [incidentRows, setIncidentRows] = useState<any[] | null>(null);
   const [recentRuns, setRecentRuns] = useState<any[] | null>(null);
+  const [showDeliveries, setShowDeliveries] = useState(false);
   const [inboxRows, setInboxRows] = useState<any[] | null>(null);
   const [inboxUnreadCount, setInboxUnreadCount] = useState<number | null>(null);
   const unreadCount = inboxUnreadCount !== null
@@ -273,6 +388,7 @@ export function JobsPanel() {
         <button className="tool-btn" onClick={()=>apiGet('/api/jobs/doctor',{admin:true}).then(r=>{setIncidentRows(null);setDiagnostic(JSON.stringify(r,null,2),true);}).catch(e=>setDiagnostic(refusalReason(e)))}>doctor</button>
         <button className="tool-btn" onClick={()=>apiGet('/api/jobs/incidents',{admin:true}).then((r:any)=>{const rows=arr(r,'incidents');setIncidentRows(rows);setDiagnostic(rows.length?'':'no open or recorded incidents');}).catch(e=>setDiagnostic(refusalReason(e)))}>incidents</button>
         <button className="tool-btn" onClick={()=>recentRuns?setRecentRuns(null):apiGet('/api/jobs/runs?limit=20',{admin:true}).then((r:any)=>setRecentRuns(arr(r,'runs'))).catch(e=>setDiagnostic(refusalReason(e)))}>recent runs</button>
+        <button type="button" className="tool-btn" aria-expanded={showDeliveries} onClick={() => setShowDeliveries(value => !value)}>{ro ? 'livrări' : 'deliveries'}</button>
         <button type="button" className="tool-btn" onClick={()=>inboxRows?setInboxRows(null):apiGet('/api/jobs/inbox?limit=50',{admin:true}).then((r:any)=>{const rows=arr(r,'items');setInboxRows(rows);if(typeof r?.unread_count==='number')setInboxUnreadCount(r.unread_count);setDiagnostic(rows.length?'':(ro?'niciun rezultat programat înregistrat':'no scheduled results recorded yet'));}).catch(err=>setDiagnostic(refusalReason(err)))}>
           {ro?'rezultate necitite':'unread results'}{unreadCount>0?` (${unreadCount})`:''}
         </button>
@@ -280,6 +396,7 @@ export function JobsPanel() {
       </div>
       {/* A <pre> defaults to the browser's monospace: JSON takes the theme's mono, a sentence inherits the interface face. */}
       {diagnostic && <pre style={{...(diagnosticJson ? mono : { ...noteS, fontFamily: 'inherit' }),fontSize:'var(--n-fs-meta)',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{diagnostic}</pre>}
+      {showDeliveries && <DeliveryReview ro={ro} jobs={jobs} />}
       {inboxRows && inboxRows.length > 0 && (
         <div role="region" aria-label={ro ? 'Rezultate programate necitite' : 'Unread scheduled results'} style={{ padding: '4px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
           {inboxRows.map((item: any) => {

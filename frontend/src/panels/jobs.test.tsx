@@ -57,6 +57,168 @@ function mockFetch(routes) {
 }
 
 describe('JobsPanel', () => {
+  it('reviews unresolved deliveries first, pages, and can include closed records', async () => {
+    const first = {id: 7, job_id: JOB.id, run_id: 12, target: 'owner-chat', status: 'held',
+      revision: 'r1', attempts: 0, created_at: '2026-12-09T08:00:00Z', can_retry: false, can_acknowledge: true};
+    const older = {...first, id: 6, status: 'unsent', can_retry: true};
+    const closed = {...first, id: 4, status: 'sent', can_retry: false, can_acknowledge: false};
+    const calls = mockFetch({
+      'GET /api/jobs/deliveries?limit=50&open_only=true&before=7': {deliveries: [older], next_before: null},
+      'GET /api/jobs/deliveries?limit=50&open_only=true': {deliveries: [first], next_before: 7},
+      'GET /api/jobs/deliveries?limit=50&open_only=false': {deliveries: [first, older, closed], next_before: null},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [JOB], scheduler: {alive: true}},
+    });
+    render(<JobsPanel />);
+    fireEvent.click(await screen.findByRole('button', {name: 'deliveries'}));
+    const region = await screen.findByRole('region', {name: 'Scheduled delivery review'});
+    await waitFor(() => expect(region.textContent).toContain('held'));
+    expect(screen.queryByRole('button', {name: 'retry #7'})).toBeNull();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    fireEvent.click(screen.getByRole('button', {name: 'acknowledge #7'}));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('not be sent after quiet hours'));
+    confirm.mockRestore();
+    fireEvent.click(screen.getByRole('button', {name: 'older deliveries'}));
+    await waitFor(() => expect(region.textContent).toContain('#6'));
+    fireEvent.click(screen.getByLabelText('Include closed deliveries'));
+    await waitFor(() => expect(calls.some(c => c.url.includes('open_only=false'))).toBe(true));
+    await waitFor(() => expect(screen.getByRole('button', {name: 'acknowledge #7'})).toBeTruthy());
+    expect(region.textContent).toContain('sent');
+    expect(calls.some(c => c.url.includes('before=7'))).toBe(true);
+  });
+
+  it('confirms retry with its revision and refreshes without claiming an unknown send arrived', async () => {
+    const delivery = {id: 7, job_id: JOB.id, run_id: 12, target: 'owner-chat', status: 'unsent',
+      revision: 'r1', attempts: 0, created_at: '2026-12-09T08:00:00Z', can_retry: true, can_acknowledge: true};
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const calls = mockFetch({
+      'POST /api/jobs/deliveries/7': {delivery: {...delivery, status: 'unknown', can_retry: false}},
+      'GET /api/jobs/deliveries?': {deliveries: [delivery], next_before: null},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [JOB], scheduler: {alive: true}},
+    });
+    render(<JobsPanel />);
+    fireEvent.click(await screen.findByRole('button', {name: 'deliveries'}));
+    fireEvent.click(await screen.findByRole('button', {name: 'retry #7'}));
+    await waitFor(() => expect(calls.some(c => c.method === 'POST' && c.url.includes('/api/jobs/deliveries/7'))).toBe(true));
+    expect(calls.find(c => c.method === 'POST' && c.url.includes('/api/jobs/deliveries/7')).body).toEqual({action: 'retry', revision: 'r1'});
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('unknown'));
+    await waitFor(() => expect(calls.filter(c => c.url.includes('/api/jobs/deliveries?')).length).toBeGreaterThan(1));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('does not rerun'));
+    confirm.mockRestore();
+  });
+
+  it('handles a stale acknowledgement by refreshing the record', async () => {
+    const delivery = {id: 8, job_id: JOB.id, run_id: 13, target: 'owner-chat', status: 'unknown',
+      revision: 'r1', attempts: 1, created_at: '2026-12-09T08:00:00Z', can_retry: false, can_acknowledge: true};
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const calls = mockFetch({
+      'POST /api/jobs/deliveries/8': {__status: 409, body: {error: 'stale revision'}},
+      'GET /api/jobs/deliveries?': {deliveries: [delivery], next_before: null},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [JOB], scheduler: {alive: true}},
+    });
+    render(<JobsPanel />);
+    fireEvent.click(await screen.findByRole('button', {name: 'deliveries'}));
+    expect(screen.queryByRole('button', {name: 'retry #8'})).toBeNull();
+    fireEvent.click(await screen.findByRole('button', {name: 'acknowledge #8'}));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('stale revision'));
+    expect(calls.find(c => c.method === 'POST' && c.url.includes('/api/jobs/deliveries/8')).body)
+      .toEqual({action: 'acknowledge', revision: 'r1'});
+    await waitFor(() => expect(calls.filter(c => c.url.includes('/api/jobs/deliveries?')).length).toBeGreaterThan(1));
+    confirm.mockRestore();
+  });
+  it('shows exact output only on demand, then hides it on refresh', async () => {
+    const delivery = {id: 7, job_id: JOB.id, run_id: 12, target: 'owner-chat', status: 'unsent',
+      revision: 'r1', attempts: 0, created_at: '2026-12-09T08:00:00Z', can_retry: true, can_acknowledge: true};
+    const calls = mockFetch({
+      'GET /api/jobs/deliveries/7': {revision: 'r1', text: 'line 1\n<script>unsafe</script>\nline 3'},
+      'GET /api/jobs/deliveries?': {deliveries: [delivery], next_before: null},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [JOB], scheduler: {alive: true}},
+    });
+    render(<JobsPanel />);
+    fireEvent.click(await screen.findByRole('button', {name: 'deliveries'}));
+    await screen.findByRole('button', {name: 'show output #7'});
+    expect(calls.some(c => c.url.endsWith('/api/jobs/deliveries/7'))).toBe(false);
+    fireEvent.click(screen.getByRole('button', {name: 'show output #7'}));
+    const output = await screen.findByLabelText('output for delivery #7');
+    expect(output.textContent).toBe('line 1\n<script>unsafe</script>\nline 3');
+    expect(output.querySelector('script')).toBeNull();
+    fireEvent.click(screen.getByRole('button', {name: 'hide output #7'}));
+    expect(screen.queryByLabelText('output for delivery #7')).toBeNull();
+    fireEvent.click(screen.getByRole('button', {name: 'show output #7'}));
+    await screen.findByLabelText('output for delivery #7');
+    fireEvent.click(screen.getByRole('button', {name: 'refresh deliveries'}));
+    expect(screen.queryByLabelText('output for delivery #7')).toBeNull();
+  });
+
+  it('rejects output from a changed revision and refreshes the list', async () => {
+    const delivery = {id: 7, job_id: JOB.id, run_id: 12, target: 'owner-chat', status: 'unsent',
+      revision: 'r1', attempts: 0, created_at: '2026-12-09T08:00:00Z', can_retry: true, can_acknowledge: true};
+    const calls = mockFetch({
+      'GET /api/jobs/deliveries/7': {revision: 'r2', text: 'changed content'},
+      'GET /api/jobs/deliveries?': {deliveries: [delivery], next_before: null},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [JOB], scheduler: {alive: true}},
+    });
+    render(<JobsPanel />);
+    fireEvent.click(await screen.findByRole('button', {name: 'deliveries'}));
+    fireEvent.click(await screen.findByRole('button', {name: 'show output #7'}));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('changed'));
+    expect(screen.queryByText('changed content')).toBeNull();
+    await waitFor(() => expect(calls.filter(c => c.url.includes('/api/jobs/deliveries?')).length).toBeGreaterThan(1));
+  });
+  it('uses Romanian delivery labels and names a legacy unknown hold without a negative run', async () => {
+    const previousLang = document.documentElement.lang;
+    document.documentElement.lang = 'ro';
+    const delivery = {id: 9, job_id: JOB.id, run_id: -1, target: 'owner-chat', status: 'unknown',
+      revision: 'r1', attempts: 0, created_at: '2026-12-09T08:00:00Z', can_retry: false, can_acknowledge: true};
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      mockFetch({
+        'GET /api/jobs/deliveries/9': {revision: 'r1', text: 'mesajul salvat'},
+        'GET /api/jobs/deliveries?': {deliveries: [delivery], next_before: null},
+        'GET /api/jobs/blueprints': BLUEPRINTS,
+        'GET /api/jobs': {jobs: [JOB], scheduler: {alive: true}},
+      });
+      render(<JobsPanel />);
+      fireEvent.click(await screen.findByRole('button', {name: 'livrări'}));
+      const region = await screen.findByRole('region', {name: 'Verificarea livrărilor programate'});
+      await waitFor(() => expect(region.textContent).toContain('stand-up (abc123abc123)'));
+      expect(region.textContent).toContain('în așteptare din versiunea anterioară');
+      expect(region.textContent).toContain('incert');
+      expect(region.textContent).not.toContain('#-1');
+      expect(screen.queryByRole('button', {name: 'reîncearcă #9'})).toBeNull();
+      fireEvent.click(screen.getByRole('button', {name: 'arată rezultatul #9'}));
+      expect((await screen.findByLabelText('rezultatul livrării #9')).textContent).toBe('mesajul salvat');
+      fireEvent.click(screen.getByRole('button', {name: 'închide #9'}));
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Copia salvată va fi ștearsă'));
+      fireEvent.click(screen.getByRole('button', {name: 'actualizează livrările'}));
+      expect(screen.queryByLabelText('rezultatul livrării #9')).toBeNull();
+    } finally {
+      confirm.mockRestore();
+      document.documentElement.lang = previousLang;
+    }
+  });
+
+  it('removes stale delivery controls after a failed refresh', async () => {
+    const delivery = {id: 7, job_id: JOB.id, run_id: 12, target: 'owner-chat', status: 'unsent',
+      revision: 'r1', attempts: 0, created_at: '2026-12-09T08:00:00Z', can_retry: true, can_acknowledge: true};
+    const routes = {
+      'GET /api/jobs/deliveries?': {deliveries: [delivery], next_before: null},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [JOB], scheduler: {alive: true}},
+    };
+    mockFetch(routes);
+    render(<JobsPanel />);
+    fireEvent.click(await screen.findByRole('button', {name: 'deliveries'}));
+    await screen.findByRole('button', {name: 'retry #7'});
+    routes['GET /api/jobs/deliveries?'] = {__status: 503, body: {error: 'temporarily unavailable'}};
+    fireEvent.click(screen.getByRole('button', {name: 'refresh deliveries'}));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('temporarily unavailable'));
+    expect(screen.queryByRole('button', {name: 'retry #7'})).toBeNull();
+  });
   it('shows the scheduled time with its offset and hub zone only on the runnable job', async () => {
     const next = '2028-02-29T14:34:00+02:00';
     mockFetch({

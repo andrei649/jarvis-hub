@@ -13,6 +13,7 @@ The base version can stop a single text reply and [transfer selected short chats
 | [Sessions](hermes-preview.md) | Review a local transfer report, select chats and optionally [file them in a Workshop project](hermes-preview.md#file-conversations-in-a-workshop-project). [Long conversations](hermes-preview.md#continue-a-long-conversation) become numbered parts. [Page through earlier messages](hermes-preview.md#find-an-older-message) in Chat or Workshop and continue the part you choose. You can also [ask a strictly local model to search](hermes-preview.md#ask-a-local-model-to-search) in an owner desktop turn. If a board disappears, [review and repair the project link](hermes-preview.md#recover-a-missing-workshop-project). Apply, repair and undo run offline. |
 | [Backups](backup-rehearsal.md) | Verify the exact archive, download it and restore a copy into an empty directory. If search misses a saved message, [check or rebuild the index offline](backup-rehearsal.md#repair-chat-search-offline). Check a conversation and its Workshop project before moving more work. |
 | [Saved facts, approval](memory-write-review.md) and [removal](memory-removal.md) | Use **Memory Write → Keep an editable fact** for a preference that survives restart. Start a new local chat with `/new`. Search memory is temporary by default. [Enable local SQLite search](memory-write-review.md#local-search-after-restart) to keep indexed text across restarts. Review proposed edits and the IDs affected by a tracked removal. |
+| [Scheduled text](automations-operations.md#recover-one-text-delivery) | In Jobs, open Deliveries. Inspect an interrupted result. Retry only a known unsent destination. Acknowledge an uncertain result only after checking the destination. |
 | [External tools](mcp-negotiation.md) | Update HTTP approval clients to supply the reviewed `definition_digest`. Review again if a definition changes. |
 | [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
 
@@ -96,7 +97,7 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 
 ### Evidence after the review
 
-As of December 9 the preview has specific progress notes for **23 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
+As of December 9 the preview has specific progress notes for **28 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
 
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
@@ -105,13 +106,13 @@ The table groups each requirement by its original backlog family. A zero means t
 | HM-22 · Approvals and network access | 46 | 2 | [H488](memory-write-review.md), [H555](mcp-catalog-change.md) |
 | HM-07 · Model selection | 36 | 3 | [H031, H261](#model-selection), [H381](prompt-attribution.md) |
 | HM-04 · Chat continuity | 30 | 8 | [H060, H395, H678, H697](chat-reconnect.md), [H141, H436, H437, H439](hermes-preview.md) |
-| HM-13 · Scheduled work | 23 | 0 | Check recovery and duplicate delivery before transferring jobs. |
+| HM-13 · Scheduled work | 23 | 5 | [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
 | HM-10 · Skills | 22 | 0 | Rehearse one trusted skill and its rollback. |
 | HM-16 · External tools | 21 | 2 | [H300](chat-reconnect.md#check-what-an-interrupted-tool-did), [H554](mcp-independent-consent.md) |
 | HM-06 · Profiles | 16 | 1 | [H269](credential-readiness.md) |
 | HM-09 · Memory | 15 | 4 | [H045](memory-write-review.md#local-search-after-restart), [H424, H605](memory-write-review.md), [H425](memory-removal.md) |
 | HM-25 · Migration and recovery | 11 | 3 | [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
-| **Total** | **220** | **23** | |
+| **Total** | **220** | **28** | |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 
@@ -256,7 +257,7 @@ separately before repeating an action.
 
 | Order | Work | First proof | Audit IDs |
 | --- | --- | --- | --- |
-| 16 | Recover delivery per destination | Run one synthetic job, interrupt delivery to one destination, restart and inspect both outcomes. Retry the failed delivery only. Keep an ambiguous delivery open and a paused job paused. | H062, H081, H146, H199, H449, H451, H452, H455, H457, H620, H648 |
+| 16 | [Recover delivery per destination](automations-operations.md#recover-one-text-delivery) | Run one synthetic job, interrupt delivery to one destination, restart and inspect both outcomes. Retry the failed delivery only. Keep an ambiguous delivery open and a paused job paused. | H062, H081, H146, H199, H449, H451, H452, H455, H457, H620, H648 |
 | 17 | Control jobs from the conversation | Create, review, pause, edit and cancel from chat. Deduplicate acceptance, handle a missed wake and check Romanian dates across daylight saving time. | H072, H073, H074, H284, H319, H458, H460, H461, H577 |
 | 18 | Preserve the agreed goal and its evidence | Freeze acceptance inputs before execution. Change a check mid-run and require review. Park on external work, resume once and distinguish failed evidence from completion. | H462, H463, H464, H593 |
 | 19 | Constrain unattended hooks and external triggers | Prove denial without an operator, reject unauthorized hooks even with optional features off and demonstrate off-process firing using a disposable target. | H021, H459, H514 |

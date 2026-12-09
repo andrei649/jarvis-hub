@@ -460,7 +460,7 @@ async def test_fanout_rechecks_after_each_await_without_retry(tmp_path, scripts,
     stopped = False
     monkeypatch.setattr(estop, 'check_paused', lambda *a: stopped)
 
-    async def blocked_send(text, target, job_id):
+    async def blocked_send(text, target, job_id, **kwargs):
         outputs.append(target)
         entered.set()
         await release.wait()

@@ -963,6 +963,23 @@ def build_parser() -> argparse.ArgumentParser:
     incidents.add_argument("--job-id")
     incidents.add_argument("--limit", type=int)
     incidents.add_argument("--json", action="store_true")
+    deliveries = jobs_verbs.add_parser("deliveries", help="review scheduled output deliveries or recover one")
+    delivery_verbs = deliveries.add_subparsers(dest="delivery_action", required=True)
+    delivery_list = delivery_verbs.add_parser("list", help="unresolved deliveries including held, newest first")
+    delivery_list.add_argument("--all", action="store_true", help="also include sent and acknowledged deliveries")
+    delivery_list.add_argument("--job-id")
+    delivery_list.add_argument("--before", type=int, help="older than this delivery ID")
+    delivery_list.add_argument("--limit", type=int, default=50)
+    delivery_list.add_argument("--json", action="store_true")
+    delivery_show = delivery_verbs.add_parser("show", help="show saved output for one unsent, held or unknown delivery")
+    delivery_show.add_argument("delivery_id", type=int)
+    delivery_show.add_argument("--json", action="store_true")
+    for action, description in (("retry", "send the original run output to this destination once"),
+                                ("acknowledge", "close without sending or proving arrival")):
+        delivery_action = delivery_verbs.add_parser(action, help=description)
+        delivery_action.add_argument("delivery_id", type=int)
+        delivery_action.add_argument("--revision", required=True, help="revision from deliveries list")
+        delivery_action.add_argument("--json", action="store_true")
     notepad = jobs_verbs.add_parser("notepad", help="read legacy note or manage named job notes")
     notepad.add_argument("job_id")
     notepad.add_argument("operation", nargs="?", choices=("list", "get", "set", "delete"), default="list")
@@ -6069,6 +6086,68 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
     def machine(payload: Any) -> None:
         ctx.out.write(json.dumps(payload, indent=2, ensure_ascii=True, default=str) + "\n")
 
+    if ns.action == "deliveries":
+        if ns.delivery_action == "list":
+            if not 1 <= ns.limit <= 100 or ns.before is not None and ns.before <= 0:
+                ctx.err.write("delivery limit must be 1-100 and --before must be a positive ID\n")
+                return EXIT_USAGE
+            params = {"limit": ns.limit, "open_only": str(not ns.all).lower()}
+            if ns.before is not None:
+                params["before"] = ns.before
+            if ns.job_id:
+                params["job_id"] = ns.job_id
+            reply = client.get("/api/jobs/deliveries?" + urlencode(params)) or {}
+            if ns.json:
+                machine(reply)
+            else:
+                for row in reply.get("deliveries") or []:
+                    available = ", ".join(action for action, allowed in (("retry", row.get("can_retry")),
+                                                                           ("acknowledge", row.get("can_acknowledge"))) if allowed)
+                    run = ("legacy hold" if isinstance(row.get("run_id"), int) and row["run_id"] < 0
+                           else f"run #{row.get('run_id')}")
+                    ctx.say(f"#{row.get('id')}  job {_log_display(row.get('job_id'), 80)}  "
+                            f"{run}  {_log_display(row.get('target'), 100)}  "
+                            f"{_log_display(row.get('status'), 20)}  attempts {row.get('attempts')}  "
+                            f"revision {_log_display(row.get('revision'), 100)}  {available or 'no action'}")
+                if not reply.get("deliveries"):
+                    ctx.say("no deliveries in this view")
+                if reply.get("next_before") is not None:
+                    ctx.say(f"older deliveries: --before {reply['next_before']}")
+            return EXIT_OK
+        if ns.delivery_action == "show":
+            if ns.delivery_id <= 0:
+                ctx.err.write("show requires a positive delivery ID\n")
+                return EXIT_USAGE
+            reply = client.get(f"/api/jobs/deliveries/{ns.delivery_id}") or {}
+            if not isinstance(reply.get("text"), str):
+                ctx.err.write("unexpected delivery output reply from hub\n")
+                return EXIT_FAILED
+            if ns.json:
+                machine(reply)
+            else:
+                shown = _job_note_display(reply["text"])
+                ctx.out.write(shown + ("" if shown.endswith("\n") else "\n"))
+            return EXIT_OK
+        if ns.delivery_id <= 0 or not ns.revision.strip():
+            ctx.err.write("delivery action requires a positive ID and non-empty --revision\n")
+            return EXIT_USAGE
+        try:
+            reply = client.post(f"/api/jobs/deliveries/{ns.delivery_id}",
+                                {"action": ns.delivery_action, "revision": ns.revision}) or {}
+        except HubError as exc:
+            if exc.status != 409:
+                raise
+            ctx.err.write(f"delivery changed or action refused: {exc.reason}; list again before acting\n")
+            return EXIT_FAILED
+        row = reply.get("delivery") or {}
+        if ns.json:
+            machine(reply)
+        else:
+            ctx.say(f"delivery #{ns.delivery_id}: {_log_display(row.get('status', 'status unavailable'), 30)}; "
+                    + ("check the record before assuming arrival" if ns.delivery_action == "retry"
+                       else ("closed without sending or proving arrival; saved copy discarded" if row.get("status") == "acknowledged"
+                             else "check the record before assuming it is closed")))
+        return EXIT_OK if row.get("status") == ("sent" if ns.delivery_action == "retry" else "acknowledged") else EXIT_FAILED
     if ns.action == "incidents":
         if ns.operation == "ack":
             if ns.incident_id is None or ns.incident_id <= 0 or ns.state or ns.job_id or ns.limit is not None:

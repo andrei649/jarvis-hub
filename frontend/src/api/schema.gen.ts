@@ -970,6 +970,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Jobs Deliveries
+         * @description Review scheduled text outcomes without exposing message content or account settings.
+         */
+        get: operations["jobs_deliveries_api_jobs_deliveries_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/deliveries/{delivery_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Jobs Delivery Preview
+         * @description Read the exact pending text and its revision only when the owner opens it.
+         */
+        get: operations["jobs_delivery_preview_api_jobs_deliveries__delivery_id__get"];
+        put?: never;
+        /**
+         * Jobs Review Delivery
+         * @description Retry one proven unsent result or close the receipt without sending. Never rerun the job.
+         */
+        post: operations["jobs_review_delivery_api_jobs_deliveries__delivery_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/inbox": {
         parameters: {
             query?: never;
@@ -20216,6 +20260,16 @@ export interface components {
              */
             acknowledge_training: boolean;
         };
+        /** JobDeliveryReview */
+        JobDeliveryReview: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "retry" | "acknowledge";
+            /** Revision */
+            revision: string;
+        };
         /**
          * JobEditBody
          * @description Owner-authored job configuration; run outcomes stay internal.
@@ -24573,6 +24627,106 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    jobs_deliveries_api_jobs_deliveries_get: {
+        parameters: {
+            query?: {
+                job_id?: string | null;
+                open_only?: boolean;
+                before?: number | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    jobs_delivery_preview_api_jobs_deliveries__delivery_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                delivery_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    jobs_review_delivery_api_jobs_deliveries__delivery_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                delivery_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JobDeliveryReview"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
