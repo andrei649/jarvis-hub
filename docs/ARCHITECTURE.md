@@ -62,6 +62,15 @@ Same flow but step 7 calls `backend.generate_stream(..., on_token=on_token)`.
 - Same `detect_llm_control` short-circuit as non-streaming (step 2b): the narrated
   result is pushed via `on_token` and returned before routing.
 
+### Desktop startup without the service
+
+The native shell serves its [startup window](../desktop/README.md#if-the-desktop-cannot-start)
+from compiled assets in `desktop/src-tauri/src/startup.rs`. Only that window can
+read the setup page. It has no HUD commands. Retry starts one readiness check
+through the same owner that handles normal startup. The two HTTP windows and
+pending HUD navigation wait for success. Quitting cancels the wait and releases
+owned work. The previous launch log stays in the local app log directory.
+
 ### Recover a desktop text reply
 
 With [reconnect](chat-reconnect.md#resume-the-same-reply) enabled, the desktop

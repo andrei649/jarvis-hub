@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="{lang}">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nerva · {title}</title>
+<style>
+:root {{color-scheme:light dark; font:16px/1.48 system-ui,sans-serif}}
+body {{max-width:36rem; margin:auto; padding:clamp(16px,5vw,36px); overflow-wrap:anywhere}}
+header {{display:flex; align-items:center; justify-content:space-between}}
+strong {{letter-spacing:.15em; font-size:.84rem}}
+h1 {{font-size:clamp(1.45rem,5vw,2rem); line-height:1.16; margin:1.2em 0 .45em}}
+a {{text-underline-offset:.2em}}
+.retry {{display:inline-block; padding:.7em 1.15em; background:#126457; color:white; border-radius:.5em; text-decoration:none; font-weight:650}}
+details {{margin-top:1.4rem; border-top:1px solid #8886}}
+summary {{cursor:pointer; font-weight:600; padding:.9rem 0}}
+code {{display:block; padding:.65rem; margin:.6rem 0; background:#8882; user-select:all; font-size:.9em}}
+:focus-visible {{outline:3px solid currentColor; outline-offset:3px}}
+.retry:focus-visible {{outline-color:CanvasText}}
+</style>
+<header><strong>NERVA</strong>{switch}</header>
+<main><h1>{title}</h1><p>{hint}</p>{retry}
+<details {expanded}><summary>{details}</summary>{steps}</details></main>
+</html>

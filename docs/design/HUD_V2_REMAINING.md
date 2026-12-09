@@ -2,8 +2,10 @@
 
 [Chat save warnings](../chat-reconnect.md#when-a-chat-save-cannot-be-confirmed)
 keep text available in the current desktop tab when the hub reports a failed
-snapshot. Native mobile has no corresponding recovery panel. Shell startup
-failures and recovery before the interface loads remain separate work.
+snapshot. Native mobile has no corresponding recovery panel. The separate
+[native startup window](../../desktop/README.md#if-the-desktop-cannot-start)
+can retry before the HUD loads. It is desktop-only. Recovery after a crash in
+an open workspace remains separate work.
 
 In [desktop Chat](../chat-reconnect.md#find-name-or-copy-a-conversation-from-chat),
 `/open` selects a saved conversation in the current window and `/branch` opens

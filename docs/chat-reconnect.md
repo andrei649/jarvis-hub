@@ -37,6 +37,9 @@ on the hub, enable the separate interrupted-text option before starting.
 
 ### When a chat save cannot be confirmed
 
+If the native app cannot open Chat at all, follow the
+[desktop startup steps](../desktop/README.md#if-the-desktop-cannot-start).
+
 A reply can arrive even if the hub cannot write its chat history. If a save
 fails, desktop Chat keeps the question and reply in a warning above the composer.
 

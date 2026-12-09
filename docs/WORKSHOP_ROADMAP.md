@@ -6,6 +6,11 @@ Read the [Olympus comparison](research/2026-12-09-hermes-olympus.md). The releas
 
 ## December 8 · Make Nerva the daily assistant
 
+For H210, [recover desktop startup](../desktop/README.md#if-the-desktop-cannot-start)
+when the local service is missing. Verify a failed start, an explicit retry and
+quit with both app-managed and independent services. Recovery from a crash
+after the workspace opens still needs a separate trial.
+
 Follow the [implementation order for all 220 P0 contracts](DAILY_USE_P0.md). Begin with one local conversation, verify its actual model and recover it after interruption. Move individual workflows as they pass the trials below.
 
 For step 02, [resume a desktop text reply](chat-reconnect.md#resume-the-same-reply) after the first words appear. Check that the rest arrives once. A hub restart or a closed tab still needs separate recovery from history. Keep two-window recovery and Workshop corrections open.
