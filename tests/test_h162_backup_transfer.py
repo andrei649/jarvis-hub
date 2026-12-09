@@ -123,6 +123,46 @@ def _no_partials() -> bool:
 
 # ── download ──────────────────────────────────────────────────────────────────
 
+def test_downloaded_full_backup_reopens_hermes_chat_and_workshop_card(env, client):
+    from agents.core.checkpoint import CheckpointManager
+    from agents.core.foreign_history import seed
+    from agents.core.workshop_studio import WorkshopStudioStore
+    from scripts import hermes_transfer
+    from tests.test_hermes_transfer import fixture
+
+    source, _ = fixture(env.tmp)
+    boards = WorkshopStudioStore(env.root / "workshop_studio" / "boards.json")
+    project = boards.create_board(title="Notebook")["id"]
+    boards.add_card(project, title="Notes", content="Synthetic project notes")
+    report = hermes_transfer.review(source, env.root, with_projects=True)
+    imported = hermes_transfer.apply(source, env.root, ["chat_one"], report["projects"][0]["review_sha256"],
+                                     project_id=project)["sessions"][0]
+
+    made = client.post("/api/admin/backup", headers=ADMIN, json={}).json()
+    assert made["encrypted"] and made["mode"] == "full"
+    name = Path(made["archive"]).name
+    download = client.get("/api/admin/backup/download", params={"name": name}, headers=ADMIN)
+    assert download.status_code == 200
+    copy = env.tmp / name
+    copy.write_bytes(download.content)
+    restored = env.tmp / "restored"
+    assert bk.verify_backup(str(copy))["ok"]
+    assert bk.restore_backup(str(copy), str(restored))["ok"]
+
+    reopened = WorkshopStudioStore(restored / "workshop_studio" / "boards.json")
+    assert reopened.get_board(project) == boards.get_board(project)
+    cp = CheckpointManager(str(restored / "checkpoints" / "checkpoints.db"))
+    cp.initialize()
+    try:
+        rows, _ = cp.get_sessions_page(project_id=project)
+        assert [row["id"] for row in rows] == [imported["session_id"]]
+        turns = seed(cp, imported["session_id"])
+        assert [r["content"] for r in turns] == ["synthetic hello", "synthetic answer"]
+        assert all(r["foreign_origin"] == "hermes" for r in turns)
+    finally:
+        cp.close()
+
+
 def test_download_returns_the_listed_archive_byte_for_byte(env, client):
     made = bk.create_backup()
     name = Path(made["archive"]).name

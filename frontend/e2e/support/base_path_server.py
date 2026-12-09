@@ -196,5 +196,7 @@ thread = threading.Thread(target=server.run, daemon=True)
 thread.start()
 
 while not server.started:
+    if not thread.is_alive():
+        raise RuntimeError("The isolated test server failed to start")
     time.sleep(.02)
 ThreadingHTTPServer(('127.0.0.1', PORT), Proxy).serve_forever()
