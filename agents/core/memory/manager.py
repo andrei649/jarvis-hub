@@ -89,6 +89,7 @@ def _turn_digest(turns: list[dict]) -> str:
 
 
 def _configured_vector_backend() -> str:
+    from ..env_config import env_str
     from ..settings_db import SettingsUnreadable, read_setting
 
     try:
@@ -97,7 +98,7 @@ def _configured_vector_backend() -> str:
         logger.warning("Vector memory disabled because its setting could not be read")
         return "off"
     if not found or value == "environment":
-        return os.getenv("VECTOR_BACKEND", "memory")
+        return env_str("VECTOR_BACKEND", "memory")
     return value if value in ("memory", "sqlite", "off") else "off"
 
 

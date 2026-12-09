@@ -181,6 +181,19 @@ async def test_real_queue_decision_survives_restart_and_replay_does_not_repeat(i
 
 
 @pytest.mark.asyncio
+async def test_safe_mode_blocks_a_previously_staged_memory_change(integrated, monkeypatch):
+    reply = await call(integrated, [{"action": "replace", "target": "memory",
+                                     "old_text": "uses Python", "text": "project uses Rust"}])
+    assert reply["pending"]
+    monkeypatch.setattr("agents.core.safe_mode.enabled", lambda: True)
+    decided = await integrated.orch.decide_memory_proposal(reply["proposal_id"], True)
+    assert decided["status"] == "failed"
+    assert decided["proposal"]["operations"][0]["outcome"] == "blocked"
+    assert integrated.living.core.list() == ["project uses Python"]
+    assert integrated.audit.rows == []
+
+
+@pytest.mark.asyncio
 async def test_real_approval_rejects_stale_replacement(integrated):
     reply = await call(integrated, [{"action": "replace", "target": "memory",
                                      "old_text": "uses Python", "text": "project uses Rust"}])

@@ -677,6 +677,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/autonomy/company_runtime.py",
         # Review-H275 F1: a job armed after the boot stays off the scheduler too.
         "agents/core/autonomy/jobs.py",
+        # Text delivery also refuses recovery while safe mode is active.
+        "agents/core/autonomy/jobs_text.py",
         "agents/core/routers/jobs.py",
         "agents/core/channels/outbound.py",
         # H083: resume is refused; H084 reload refuses activation in safe mode.
@@ -704,7 +706,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         # permission bits) contain the substring; the curator never reads the safe-mode flag.
         "agents/core/skills/curator_operations.py",
         "agents/core/memory_tool.py",
-        # H422: GET /api/memory only reports that safe mode keeps the curated memory out.
+        # Block direct memory writes and vector changes. Report that curated memory stays out.
+        "agents/core/learning/direct_memory.py",
         "agents/core/routers/memory_kg.py",
         "agents/core/routers/dashboard.py",  # safe mode refuses saving a chat fact
         # G12: the OpenAI-compatible API is a door the owner opened; safe mode keeps it shut.
