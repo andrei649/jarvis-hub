@@ -1,5 +1,19 @@
 # Prompt destination attribution (H381)
 
+For the eight local text tasks, **Network Monitor** also shows the task ID
+beside the requested destination. The ledger accepts only known task names.
+This adds a category of activity to local history, including after a restart.
+Earlier records and calls outside a task scope have no task label. The field
+contains no model ID, profile name or prompt. A recorded attempt can precede
+an HTTP failure. It does not confirm that a response arrived.
+
+The [two-role test](../tests/test_auxiliary_route_evidence.py) sends synthetic
+title and review prompts to loopback test servers that speak the LM Studio and
+Ollama protocols. For Ollama it also checks the local selector and the context
+limit associated with that selector. Both trials check the
+two model IDs at the receiver and the task and port on each attempt, including
+a review that returns HTTP 503. See [Model Setup](DAILY_USE_P0.md#choose-the-local-model-for-a-side-task).
+
 HTTP model requests record a `llm:<backend>` event at the request hook or admitted
 transport entry. The recent event contains the observed hostname, effective network
 port, method, local flag, admission result, and whether it is live, restored, or

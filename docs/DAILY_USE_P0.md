@@ -8,7 +8,7 @@ The base version can stop a single text reply and [transfer selected short chats
 
 | Try | What to check |
 | --- | --- |
-| [Profiles](profile-lifecycle.md), [credential diagnostics](credential-readiness.md) and [model choice](#model-selection) | Identify the active profile and model. Compare the [recorded destination](prompt-attribution.md) with the server you intended. Local fallback needs explicit configuration. |
+| [Profiles](profile-lifecycle.md), [credential diagnostics](credential-readiness.md) and [model choice](#model-selection) | Identify the active profile and model. Set [local task models](#choose-the-local-model-for-a-side-task) in Model Setup. Compare the [recorded destination](prompt-attribution.md) with the server you intended. Local fallback needs explicit configuration. |
 | [Interrupted chats](chat-reconnect.md) | Stop a reply with two questions waiting. Reopen, inspect any saved fragment and check tool outcomes before repeating an action. Reconnect, holding, encrypted drafts and hub storage have separate controls. |
 | [Sessions](hermes-preview.md) | Review a local transfer report and select chats. Apply and undo still run offline. |
 | [External tools](mcp-negotiation.md) | Update HTTP approval clients to supply the reviewed `definition_digest`. Review again if a definition changes. |
@@ -16,9 +16,11 @@ The base version can stop a single text reply and [transfer selected short chats
 
 ### Checks on the combined preview
 
-All 5,292 frontend tests and both TypeScript checks passed. Nine browser scenarios passed against the built desktop client with local responders. A separate narrow-screen trial recovered a Romanian draft after restarting both the browser and the hub. A clean Linux profile served the client and shut down on interrupt.
+All 5,300 frontend tests and both TypeScript checks passed. Ten browser scenarios passed against the built desktop client with local responders. In a separate two-profile trial on one port, a tab from the previous profile could not overwrite a model choice. The original choice survived switching back. These trials used synthetic data.
 
-The focused Linux backend run passed 2,188 tests and skipped nine. On Windows, 328 passed, one was skipped and two could not create symbolic links with the available privileges. Both link tests passed on Linux. A separate Windows junction check preserved the original activation record. The project-wide backend count measures collection. The full backend suite and a live migration remain unverified on this branch.
+The final focused backend run for task routing and related behavior passed the same 758 tests on Windows and Linux. Linux collected 38,084 tests across the project. The full backend suite and a live migration remain unverified on this branch.
+
+The earlier combined build (`5acc37891`) recovered a Romanian draft after restarting both the browser and the hub. A clean Linux profile served the client and shut down on interrupt. Its focused Linux backend run passed 2,188 tests and skipped nine. On Windows, 328 passed, one was skipped and two could not create symbolic links with the available privileges. Both link tests passed on Linux. A separate Windows junction check preserved the original activation record.
 
 ### Open a separate preview on Windows
 
@@ -54,7 +56,21 @@ The [December 8 review](research/2026-12-08-hermes-audit.md) found evidence for 
 | P1 | 178 | 4 | 182 |
 | P2 | 58 | 0 | 58 |
 
-**Evidence since the review, step 13.** H554 and H555 passed their listed checks locally. The [consent trial](mcp-independent-consent.md) used a new session instance for expiry. Only permitted calls reached the independent server. The [catalog tests](mcp-catalog-change.md) refused an unsafe installation and rejected stale approvals when a tool changed, including after restart. The consent trial passed over stdio and loopback Streamable HTTP with event and JSON replies. The catalog trial used stdio. Remote transport checks and the rest of step 13 remain open. The table preserves the original review counts.
+### When to move each kind of work
+
+The 646 in-scope requirements include the 186 supported at review. Start with the workflows you use. Each P0 ID appears once in the five groups below. Counts describe the size of each group at review, regardless of later progress.
+
+| Steps | P0 requirements | What to establish before switching |
+| --- | ---: | --- |
+| [01–05](#try-a-local-conversation-and-recover-it) | 57 | Know which model receives a conversation and recover it after an interruption. |
+| [06–10](#bring-work-across-without-losing-originals) | 40 | Move selected work, check omissions and undo the move with originals intact. |
+| [11–15](#trust-one-skill-and-one-external-tool) | 42 | Run a trusted procedure and an external tool within the permissions you chose. |
+| [16–19](#run-a-recurring-task-without-duplicate-effects) | 27 | Recover a scheduled job and confirm delivery without repeating an action. |
+| [20–26](#extend-the-workflows-that-passed) | 54 | Extend proven workflows across more models, memory stores, skills and clients. |
+
+### Evidence after the review
+
+**Step 13.** H554 and H555 passed their listed checks locally. The [consent trial](mcp-independent-consent.md) used a new session instance for expiry. Only permitted calls reached the independent server. The [catalog tests](mcp-catalog-change.md) refused an unsafe installation and rejected stale approvals when a tool changed, including after restart. The consent trial passed over stdio and loopback Streamable HTTP with event and JSON replies. The catalog trial used stdio. Remote transport checks and the rest of step 13 remain open. The table preserves the original review counts.
 
 The 220 P0 entries span 26 steps. They cover approvals and network access (46), model selection (36), chat continuity (30), scheduled work (23), skills (22), MCP tools (21), profiles (16), memory (15) and migration (11). The [full inventory](research/2026-12-08-hermes-audit.csv) retains the original ratings and acceptance criteria. The [35 newer comparisons](research/2026-12-08-hermes-changes.csv) overlap this inventory. Eleven call for development, thirteen need verification, five can wait and six are outside scope.
 
@@ -106,6 +122,17 @@ If a replacement repeats a tool name and parsed arguments from this turn, Nerva 
 Prepared routes, pinned jobs, explicit reasoning choices, active residency management, remote providers and cross-server failover are outside this path. The ordered list is managed from the CLI. Mobile remains frozen.
 
 ### Choose the local model for a side task
+
+Open **Console → Model Setup → Task models** as an administrator. Check the data profile, local backend and the source of each choice. The hub shows a loopback origin when it can identify one. An unavailable backend can still have saved preferences.
+
+1. Choose a task such as **Review** or **Session titles**. Enter a model ID, or use **List local models** to query the configured local inventories and choose an available ID for the current backend. Listing can contact both configured servers. Check the destination before saving.
+2. Select **Save model**. This changes one task in this profile. It leaves the chat model alone. The next eligible task uses the normal local routing checks. Saving does not download, load or test the model.
+3. Use **Clear profile override** to return to the normal selection. Launch settings and administrator pins take precedence and appear read-only here. If another window, a CLI edit or a restart invalidates the displayed choices, reload and review before trying again.
+4. After running a task, open **Network Monitor**. Match the task label and time to the requested host and port. A recorded attempt can still fail. The [destination notes](prompt-attribution.md) describe what the record proves.
+
+For Ollama, Nerva requests local execution with the `:local` selector. Side questions look up the context limit for that same selector. Check that your server accepts the selector. A server or proxy can run elsewhere, even when the first address is local.
+
+All eight text tasks share the local backend. Independent provider selection, remote credentials and native mobile controls remain outside this editor.
 
 Run `nerva config task-models` in the same profile and launch environment as the hub. It lists eight tasks and shows which model each would request. Add `--json` for scripts. When the choice follows the active model, the JSON model is null and the fallback names the default. This offline view cannot check which models are installed or inspect a running process.
 
