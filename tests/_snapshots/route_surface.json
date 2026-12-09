@@ -245,6 +245,7 @@
   "GET /api/kg/facts/history",
   "GET /api/kg/map",
   "GET /api/llm/auth-profiles",
+  "GET /api/llm/daily-spend",
   "GET /api/llm/moa/presets",
   "GET /api/llm/provider-packages/status",
   "GET /api/llm/provider-packages/{artifact_id}",

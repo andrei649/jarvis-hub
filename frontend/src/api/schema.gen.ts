@@ -7963,6 +7963,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/llm/daily-spend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Daily Spend
+         * @description Local estimates for one UTC day and the limit in effect today.
+         */
+        get: operations["daily_spend_api_llm_daily_spend_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/llm/quota": {
         parameters: {
             query?: never;
@@ -36308,6 +36328,37 @@ export interface operations {
                 "application/json": components["schemas"]["LocalModelSwitch"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    daily_spend_api_llm_daily_spend_get: {
+        parameters: {
+            query?: {
+                day?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

@@ -105,6 +105,8 @@ class GeminiLoopback:
                     "candidates": [{"content": {"role": "model", "parts": [{"text": answer}]}, "finishReason": "STOP", "index": 0}],
                     "usageMetadata": {"promptTokenCount": 18, "candidatesTokenCount": 10, "totalTokenCount": 28},
                 }
+                if "Synthetic first metered question." in str(payload):
+                    result["usageMetadata"].update(thoughtsTokenCount=0, toolUsePromptTokenCount=0)
                 streamed = matched.group(2) == "streamGenerateContent"
                 raw = (("data: " + json.dumps(result, separators=(",", ":")) + "\n\n").encode()
                        if streamed else json.dumps(result, separators=(",", ":")).encode())

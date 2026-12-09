@@ -7527,6 +7527,7 @@ class Orchestrator:
                         metadata["input_tokens"],
                         metadata["output_tokens"],
                         model=routed_model or cost_tracker.UNPRICED_MODEL,
+                        provider_usage=reported is not None,
                         # The route decides whether money moved; the id cannot. A paid
                         # OpenRouter id like "deepseek/deepseek-chat" reads exactly like
                         # an Ollama tag, and pricing the local families on the string

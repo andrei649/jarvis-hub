@@ -245,6 +245,7 @@
   "GET /api/kg/facts/history": "user",
   "GET /api/kg/map": "user",
   "GET /api/llm/auth-profiles": "admin",
+  "GET /api/llm/daily-spend": "admin",
   "GET /api/llm/moa/presets": "admin",
   "GET /api/llm/provider-packages/status": "admin",
   "GET /api/llm/provider-packages/{artifact_id}": "admin",

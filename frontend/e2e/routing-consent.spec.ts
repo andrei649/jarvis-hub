@@ -2068,3 +2068,73 @@ test('a Workshop correction returns to its saved Chat for explicit editing witho
   await other.close();
   expect(outgoing).toEqual([]);
 });
+
+test('daily cloud spend reconciles a reported turn and stops the next cloud call while local Chat works', async ({page}) => {
+  const headers = adminHeaders;
+  const report = async () => {
+    const response = await page.request.get('/api/llm/daily-spend', {headers});
+    expect(response.status(), await response.text()).toBe(200);
+    return response.json();
+  };
+  const limit = async (value: number) => {
+    const saved = await page.request.put('/api/admin/settings/llm', {headers, data:{values:{daily_cost_cap_usd:value}}});
+    expect(saved.status(), await saved.text()).toBe(200);
+    await expect.poll(async () => (await report()).cap_usd, {timeout:30000}).toBe(value);
+  };
+  const comparison = '17.284193';
+  const leaks: string[] = [];
+  await page.context().route('**/*', route => {
+    const request = route.request();
+    if ((request.url() + (request.postData() || '')).includes(comparison)) leaks.push(request.method());
+    return new URL(request.url()).hostname === '127.0.0.1' ? route.continue() : route.abort();
+  });
+  const initial = await report();
+  expect(initial.cap_usd).toBe(0);
+  const setup = await page.request.put('/api/admin/integrations/model.gemini/key', {
+    headers, data:{value:'fixture-synthetic-key', acknowledge_training:true},
+  });
+  expect(setup.status(), await setup.text()).toBe(200);
+  await page.goto('/v2/chat');
+  await ask(page, '/new');
+  await to(page).selectOption('athena');
+  await ask(page, 'Synthetic first metered question.');
+  const before = (await routing(page)).cloud.count;
+  expect(before).toBeGreaterThan(0);
+  await expect.poll(async () => (await report()).today_usd).toBeGreaterThan(initial.today_usd);
+  const paid = await report();
+  type Meter = {route:string; model:string; locality:string; provider_usage_calls:number; input_tokens:number; output_tokens:number};
+  const charged = paid.rows.find((row:Meter) => row.locality === 'cloud' && row.provider_usage_calls > 0);
+  expect(charged).toBeDefined();
+  const previous = initial.rows.find((row:Meter) => row.route === charged.route && row.model === charged.model);
+  expect(charged.input_tokens - (previous?.input_tokens || 0)).toBe(18);
+  expect(charged.output_tokens - (previous?.output_tokens || 0)).toBe(10);
+  try {
+    const settings = await page.context().newPage();
+    await settings.goto('/v2/console/provider-quota');
+    await settings.getByRole('link', {name:'Change in Settings'}).click();
+    await expect(settings.getByLabel('search settings')).toHaveValue('llm.daily_cost_cap_usd');
+    await settings.locator('input[type="number"]:visible').fill(String(paid.today_usd));
+    await settings.getByRole('button', {name:/save 1 change/i}).click();
+    await expect.poll(async () => (await report()).cap_usd, {timeout:30000}).toBe(paid.today_usd);
+    await settings.close();
+    expect((await report()).cap_reached).toBe(true);
+    await ask(page, 'Synthetic request blocked at the daily limit.');
+    expect((await routing(page)).cloud.count).toBe(before);
+    await to(page).selectOption('frigga');
+    const local = await ask(page, 'Synthetic local question after reaching the cap.');
+    expect(local.end.model_calls?.length).toBeGreaterThan(0);
+    expect((await routing(page)).cloud.count).toBe(before);
+    await page.goto('/v2/console/provider-quota');
+    const panel = page.getByRole('region', {name:'Daily spend'});
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText(/reached/i);
+    const actual = panel.getByRole('spinbutton');
+    await actual.fill(comparison);
+    await expect(panel).toContainText(/above/i);
+    expect(await page.evaluate(value => [localStorage, sessionStorage].some(store =>
+      Object.values(store).some(item => String(item).includes(value))), comparison)).toBe(false);
+    await page.reload();
+    await expect(actual).toHaveValue('');
+    expect(leaks).toEqual([]);
+  } finally { await limit(0); }
+});

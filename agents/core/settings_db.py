@@ -9,6 +9,7 @@ import math
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -1425,6 +1426,8 @@ def _validate_value(key: str, value: Any, kind: str, opts: list) -> str | None:
         # a NaN recall timeout silently switched recall off).
         if isinstance(value, float) and not math.isfinite(value):
             return f"{key}: expected a finite number"
+        if key == "daily_cost_cap_usd" and (value < 0 or value > sys.float_info.max):
+            return f"{key}: expected a non-negative USD amount"
     elif kind == "select":
         if value not in opts:
             return f"{key}: {value!r} is not one of {opts}"

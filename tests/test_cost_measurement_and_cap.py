@@ -124,11 +124,11 @@ def test_the_cap_does_not_apply_when_cloud_is_unavailable_anyway():
     assert _Router(cap=1.0, available=False)._cloud_permitted() is False
 
 
-def test_an_unreadable_meter_does_not_silently_disable_cloud(monkeypatch):
-    """Failing closed here would take the box offline over a bookkeeping error."""
-    monkeypatch.setattr(cost_tracker, "spend_today_usd",
+def test_an_unreadable_meter_holds_only_capped_cloud_requests(monkeypatch):
+    monkeypatch.setattr(cost_tracker, "daily_report",
                         lambda: (_ for _ in ()).throw(RuntimeError("store gone")))
-    assert _Router(cap=1.0)._cloud_permitted() is True
+    assert _Router(cap=1.0)._cloud_permitted() is False
+    assert _Router(cap=0)._cloud_permitted() is True
 
 
 def test_the_cap_setting_exists_and_defaults_to_off():

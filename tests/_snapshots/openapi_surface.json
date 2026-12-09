@@ -245,6 +245,7 @@
   "GET /api/kg/facts/history": "kg_facts_history_api_kg_facts_history_get",
   "GET /api/kg/map": "kg_map_api_kg_map_get",
   "GET /api/llm/auth-profiles": "llm_auth_profiles_api_llm_auth_profiles_get",
+  "GET /api/llm/daily-spend": "daily_spend_api_llm_daily_spend_get",
   "GET /api/llm/moa/presets": "moa_list_presets_api_llm_moa_presets_get",
   "GET /api/llm/provider-packages/status": "provider_packages_status_api_llm_provider_packages_status_get",
   "GET /api/llm/provider-packages/{artifact_id}": "provider_packages_inspect_api_llm_provider_packages__artifact_id__get",

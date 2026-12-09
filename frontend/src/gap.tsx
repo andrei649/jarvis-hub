@@ -3603,7 +3603,7 @@ export function SettingsPanel() {
   const [retentionTick, setRetentionTick] = useState(0);
   // H157 — one search across every category (key or label), a reset per category, and a
   // configuration moved between boxes as JSON (SettingsTransfer).
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(() => window.location.hash === '#daily-cloud-limit' ? 'llm.daily_cost_cap_usd' : '');
   const cats = d && typeof d === 'object' ? d : {};
   const shownCats = Object.entries(cats)
     .map(([cat, items]: [string, any]) => [cat, (items || []).filter((it) => settingMatches(cat, it, query))] as [string, any[]])

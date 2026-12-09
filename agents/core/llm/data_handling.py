@@ -508,6 +508,11 @@ def authorize(router, backend, model, route="", *, principal=None, origin=None, 
         raise DataHandlingRefused(f"{resolved.warning} Unattended use requires the owner's audited acknowledgment.")
     if not actual_use:
         return resolved.public(acknowledged)
+    if resolved.policy != "local":
+        from .cloud_spend import refusal
+
+        if reason := refusal(router):
+            raise DataHandlingRefused(reason)
     if resolved.warning:
         logger.warning("%s (surface=%s, acknowledged=%s)", resolved.warning, surface, acknowledged)
         record_turn_notice(f"data_handling:{resolved.provider}", resolved.warning)

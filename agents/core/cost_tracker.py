@@ -11,7 +11,7 @@ key had no ceiling and produced no signal anywhere.
 Fixed in three parts: the orchestrator now records every agent turn with the model that
 actually ran (see ``_record_interactions``); usage persists under the data root and is
 kept per UTC day so a cap and a monthly answer are both possible; and
-``spend_today_usd()`` backs the ``llm.daily_cost_cap_usd`` check in the router.
+``daily_report()`` backs the ``llm.daily_cost_cap_usd`` check in the router.
 
 Audit 2026-09-18: both halves of that fix were wrong about *which* model ran. The
 orchestrator passed the agent's **configured** model, and `AgentConfig.model` defaults to
@@ -25,12 +25,16 @@ billed — the same distinction `llm/cost_estimator.py` already draws.
 import json
 import logging
 import math
+import os
+import tempfile
 import threading
 import time
 from collections import defaultdict
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
+
+from agents.core.extensions.store_lock import StoreLockError, locked_store
 
 logger = logging.getLogger("jarvis.cost")
 
@@ -166,6 +170,8 @@ _usage: dict[str, dict] = defaultdict(
 )
 # Spend per UTC day, so a daily cap has something to read and last month is answerable.
 _daily: dict[str, float] = defaultdict(float)
+_daily_rows: dict[str, dict[str, dict]] = {}
+_daily_unmeasured: dict[str, int] = {}
 # H403: usage per conversation, split by purpose — the turns themselves ("turn") and the
 # work done on the session's behalf after a reply, such as the background review
 # ("background_review"), which runs outside the request's own receipt (`turn_usage`) and
@@ -177,10 +183,21 @@ _MAX_SESSION_ID = 200
 # `global`. Same behaviour, one place that owns the flag, no rebinding — and it drops a
 # CodeQL py/unused-global-variable alert on the old pattern. (The old variable WAS read;
 # the alert was a false positive on the rebind, but the container reads better anyway.)
-_state: dict[str, bool] = {"loaded": False}
+_state: dict[str, object] = {"loaded": False}
+_state["failed"] = False
+_state["reset"] = False
+_state["reset_stamp"] = None
 # Bounded: ~13 months of daily rows. The file is a rollup, not a log — it must not grow
 # without limit on a box that runs for years.
 _MAX_DAYS = 400
+_MAX_DAILY_ROWS = 200
+
+
+class CostMeterUnavailable(ValueError):
+    """The persisted meter cannot be trusted for a report or an enabled cap."""
+
+    def __init__(self):
+        super().__init__("cost_meter_unavailable")
 
 
 def _store_path() -> Path:
@@ -192,16 +209,70 @@ def _today() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%d")
 
 
+def _valid_day(day: str) -> bool:
+    try:
+        return (len(day) == 10 and date.fromisoformat(day).isoformat() == day)
+    except (TypeError, ValueError):
+        return False
+
+
 def _load_unlocked() -> None:
     if _state["loaded"]:
         return
-    # Set BEFORE reading: a corrupt or unreadable rollup must not be re-parsed on every
-    # single record() call for the life of the process.
-    _state["loaded"] = True
+    path = _store_path()
     try:
-        raw = json.loads(_store_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        _state["loaded"] = True
         return
+    except (OSError, ValueError) as exc:
+        raise CostMeterUnavailable() from exc
+    if (not isinstance(raw, dict) or not isinstance(raw.get("agents", {}), dict)
+            or not isinstance(raw.get("daily", {}), dict)
+            or not isinstance(raw.get("sessions", {}), dict)
+            or not isinstance(raw.get("daily_rows", {}), dict)
+            or not isinstance(raw.get("daily_unmeasured", {}), dict)):
+        raise CostMeterUnavailable()
+    for day, spend in raw.get("daily", {}).items():
+        if (not isinstance(day, str) or not _valid_day(day) or type(spend) not in (int, float)
+                or not math.isfinite(spend) or spend < 0):
+            raise CostMeterUnavailable()
+    for agent, data in raw.get("agents", {}).items():
+        if not isinstance(agent, str) or not isinstance(data, dict):
+            raise CostMeterUnavailable()
+        for name in ("calls", "input_tokens", "output_tokens", "unpriced_calls", UNMEASURED):
+            value = data.get(name, 0)
+            if type(value) is not int or value < 0:
+                raise CostMeterUnavailable()
+        cost = data.get("cost_usd", 0.0)
+        if (type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0
+                or not isinstance(data.get("models", {}), dict)):
+            raise CostMeterUnavailable()
+    for day, rows in raw.get("daily_rows", {}).items():
+        if (not isinstance(day, str) or not _valid_day(day) or not isinstance(rows, dict)
+                or len(rows) > _MAX_DAILY_ROWS + 1):
+            raise CostMeterUnavailable()
+        for key, row in rows.items():
+            try:
+                parts = json.loads(key)
+                if not isinstance(parts, list) or len(parts) != 3:
+                    raise ValueError("bad row key")
+                route, model, locality = parts
+            except (TypeError, ValueError):
+                raise CostMeterUnavailable() from None
+            if (not all(isinstance(value, str) for value in (route, model, locality))
+                    or locality not in ("cloud", "local", "unknown")
+                    or not _valid_locality_slot(row)):
+                raise CostMeterUnavailable()
+            sources = ("estimated_calls", "provider_usage_calls", "usage_source_unknown_calls")
+            if (any(type(row.get(name, 0)) is not int or row.get(name, 0) < 0
+                    for name in sources)
+                    or sum(row.get(name, 0) for name in sources) > row["calls"]):
+                raise CostMeterUnavailable()
+    for day, count in raw.get("daily_unmeasured", {}).items():
+        if not isinstance(day, str) or not _valid_day(day) or type(count) is not int or count < 0:
+            raise CostMeterUnavailable()
+    _state["loaded"] = True
     for agent, data in (raw.get("agents") or {}).items():
         if isinstance(data, dict):
             restored = {k: v for k, v in data.items() if k in _usage[agent]}
@@ -215,16 +286,45 @@ def _load_unlocked() -> None:
             if _unmeasured(data):
                 _usage[agent][UNMEASURED] = _unmeasured(data)
     for day, spend in (raw.get("daily") or {}).items():
-        try:
-            _daily[str(day)] = float(spend)
-        except (TypeError, ValueError):
-            continue
+        _daily[day] = float(spend)
+    _daily_rows.update(raw.get("daily_rows", {}))
+    _daily_unmeasured.update(raw.get("daily_unmeasured", {}))
     sessions = raw.get("sessions")
     if isinstance(sessions, dict):
         for sid, data in sessions.items():
             row = _session_row(data)
             if row is not None:
                 _sessions[str(sid)] = row
+
+
+def _refresh_unlocked() -> None:
+    """Reload the latest committed store while its sibling lock is held."""
+    _usage.clear()
+    _daily.clear()
+    _daily_rows.clear()
+    _daily_unmeasured.clear()
+    _sessions.clear()
+    _state["loaded"] = False
+    _state["reset"] = False
+    _state["reset_stamp"] = None
+    _load_unlocked()
+
+
+def _store_stamp():
+    try:
+        info = _store_path().stat()
+        return info.st_ino, info.st_size, info.st_mtime_ns
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise CostMeterUnavailable() from exc
+
+
+def _current_unlocked() -> None:
+    # reset() intentionally discards memory only until the next write or cold load.
+    if not (_state["reset"] and _state["loaded"]
+            and _store_stamp() == _state["reset_stamp"]):
+        _refresh_unlocked()
 
 
 _SESSION_COUNTS = ("calls", "input_tokens", "output_tokens", "cost_usd")
@@ -261,25 +361,90 @@ def _session_row(data) -> dict | None:
 
 
 def _save_unlocked() -> None:
-    if len(_daily) > _MAX_DAYS:
-        for day in sorted(_daily)[:-_MAX_DAYS]:
-            _daily.pop(day, None)
+    for day in sorted(set(_daily) | set(_daily_rows) | set(_daily_unmeasured))[:-_MAX_DAYS]:
+        _daily.pop(day, None)
+        _daily_rows.pop(day, None)
+        _daily_unmeasured.pop(day, None)
     payload = {"agents": dict(_usage), "daily": dict(_daily), "sessions": dict(_sessions),
+               "daily_rows": _daily_rows, "daily_unmeasured": _daily_unmeasured,
                "saved_at": time.time()}
+    tmp = None
     try:
         path = _store_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload), encoding="utf-8")
-    except OSError:
-        # Losing a cost row must never break the turn that produced it.
-        logger.debug("cost usage not persisted", exc_info=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=path.name + ".", delete=False) as handle:
+            tmp = Path(handle.name)
+            json.dump(payload, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        _state["reset"] = False
+    except (OSError, ValueError) as exc:
+        _state["failed"] = True
+        logger.warning("cost usage not persisted")
+        raise CostMeterUnavailable() from exc
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                logger.debug("cost usage temporary file cleanup failed")
 
 
 def spend_today_usd() -> float:
     """Cloud spend recorded so far today (UTC). Backs the daily cap."""
     with _lock:
-        _load_unlocked()
-        return round(_daily.get(_today(), 0.0), 6)
+        if _state["failed"]:
+            raise CostMeterUnavailable()
+        try:
+            with locked_store(_store_path()):
+                _current_unlocked()
+                return round(_daily.get(_today(), 0.0), 6)
+        except StoreLockError as exc:
+            raise CostMeterUnavailable() from exc
+
+
+def daily_report(day: str | None = None) -> dict:
+    """Dated UTC spend, preserving older aggregate-only dollars as legacy_usd.
+
+    The caller validates a supplied ISO date. A missing day is an unrecorded day,
+    not evidence of zero usage outside this meter.
+    """
+    with _lock:
+        if _state["failed"]:
+            raise CostMeterUnavailable()
+        try:
+            with locked_store(_store_path()):
+                _current_unlocked()
+                today = _today()
+                selected = today if day is None else day
+                days = sorted(set(_daily) | set(_daily_rows) | set(_daily_unmeasured) | {today},
+                              reverse=True)
+                rows = []
+                for key, slot in _daily_rows.get(selected, {}).items():
+                    route, model, locality = json.loads(key)
+                    unknown = slot["calls"] - slot.get("estimated_calls", 0) - slot.get("provider_usage_calls", 0)
+                    rows.append({"route": route, "model": model, "locality": locality,
+                                 **slot, "estimated_calls": slot.get("estimated_calls", 0),
+                                 "provider_usage_calls": slot.get("provider_usage_calls", 0),
+                                 "usage_source_unknown_calls": unknown})
+                rows.sort(key=lambda row: (row["route"], row["model"], row["locality"]))
+                total = round(_daily.get(selected, 0.0), 6)
+                detailed = round(sum(row["cost_usd"] for row in rows), 6)
+                if detailed > total + 0.000001:
+                    raise CostMeterUnavailable()
+                unpriced = sum(slot["unpriced_calls"] for slot in _daily_rows.get(today, {}).values())
+                return {"today": today, "today_usd": round(_daily.get(today, 0.0), 6),
+                        "today_unpriced_calls": unpriced,
+                        "day": selected, "days": days,
+                        "recorded": selected in _daily or selected in _daily_rows
+                        or selected in _daily_unmeasured,
+                        "cost_usd": total, "legacy_usd": round(max(0.0, total - detailed), 6),
+                        "unpriced_calls": sum(row["unpriced_calls"] for row in rows),
+                        "unmeasured_calls": _daily_unmeasured.get(selected, 0), "rows": rows}
+        except StoreLockError as exc:
+            raise CostMeterUnavailable() from exc
 
 
 def daily_spend() -> dict[str, float]:
@@ -375,9 +540,10 @@ def _price_for(model: str, route: str = "") -> dict | None:
     return MODEL_PRICES[max(matches, key=len)]
 
 
-def record(agent_name: str, input_tokens: int, output_tokens: int,
-           model: str = UNPRICED_MODEL, route: str = "", *,
-           session_id: str = "", purpose: str = ""):
+def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
+                     model: str = UNPRICED_MODEL, route: str = "", *,
+                     session_id: str = "", purpose: str = "",
+                     provider_usage: bool | None = None):
     """Record token usage for an agent, pricing each call at its own model.
 
     H403: a call made for a conversation also names it — ``session_id`` with the
@@ -450,10 +616,46 @@ def record(agent_name: str, input_tokens: int, output_tokens: int,
         location["cost_usd"] = round(location["cost_usd"] + call_cost, 6)
         if price is None:
             location["unpriced_calls"] += 1
+        day = _today()
         if call_cost:
-            _daily[_today()] = round(_daily[_today()] + call_cost, 6)
+            _daily[day] = round(_daily[day] + call_cost, 6)
+        rows = _daily_rows.setdefault(day, {})
+        locality = _route_locality(route)
+        key = json.dumps([str(route or ""), str(model or UNPRICED_MODEL), locality])
+        if key not in rows and len(rows) >= _MAX_DAILY_ROWS:
+            key = json.dumps(["other", "other", "unknown"])
+        row = rows.setdefault(key, {"calls": 0, "input_tokens": 0, "output_tokens": 0,
+                                    "cost_usd": 0.0, "unpriced_calls": 0,
+                                    "estimated_calls": 0, "provider_usage_calls": 0,
+                                    "usage_source_unknown_calls": 0})
+        row["calls"] += 1
+        source = ("provider_usage_calls" if provider_usage is True else
+                  "estimated_calls" if provider_usage is False else "usage_source_unknown_calls")
+        row[source] = row.get(source, 0) + 1
+        row["input_tokens"] += input_tokens
+        row["output_tokens"] += output_tokens
+        row["cost_usd"] = round(row["cost_usd"] + call_cost, 6)
+        if price is None:
+            row["unpriced_calls"] += 1
         _record_session_unlocked(session_id, purpose, input_tokens, output_tokens, call_cost)
         _save_unlocked()
+
+
+def record(agent_name: str, input_tokens: int, output_tokens: int,
+           model: str = UNPRICED_MODEL, route: str = "", *,
+           session_id: str = "", purpose: str = "",
+           provider_usage: bool | None = None):
+    """Record one call after refreshing the shared ledger. Failures leave chat usable."""
+    with _lock:
+        try:
+            with locked_store(_store_path()):
+                _current_unlocked()
+                _record_unlocked(agent_name, input_tokens, output_tokens, model, route,
+                                 session_id=session_id, purpose=purpose,
+                                 provider_usage=provider_usage)
+        except (CostMeterUnavailable, StoreLockError):
+            _state["failed"] = True
+            logger.warning("cost meter unavailable for recorded call")
 
 
 def _session_slot_unlocked(session_id, purpose) -> tuple[dict, dict] | None:
@@ -489,7 +691,7 @@ def _record_session_unlocked(session_id, purpose, input_tokens: int, output_toke
     parts[0]["updated_at"] = time.time()
 
 
-def record_unmeasured(agent_name: str, *, session_id: str = "", purpose: str = "", calls: int = 1) -> None:
+def _record_unmeasured_unlocked(agent_name: str, *, session_id: str = "", purpose: str = "", calls: int = 1) -> None:
     """H443 — *calls* that were dispatched and whose usage the provider never certified
     (a background review cancelled or failed mid-call). They are counted, on the agent's
     row and on its session's row under its purpose, as ``unmeasured_calls``: the tokens
@@ -500,12 +702,28 @@ def record_unmeasured(agent_name: str, *, session_id: str = "", purpose: str = "
         _load_unlocked()
         entry = _usage[agent_name]
         entry[UNMEASURED] = _unmeasured(entry) + calls
+        day = _today()
+        _daily_unmeasured[day] = _daily_unmeasured.get(day, 0) + calls
         parts = _session_slot_unlocked(session_id, purpose)
         if parts is not None:
             for part in parts:
                 part[UNMEASURED] = _unmeasured(part) + calls
             parts[0]["updated_at"] = time.time()
         _save_unlocked()
+
+
+def record_unmeasured(agent_name: str, *, session_id: str = "", purpose: str = "", calls: int = 1) -> None:
+    if type(calls) is not int or calls < 1:
+        return
+    with _lock:
+        try:
+            with locked_store(_store_path()):
+                _current_unlocked()
+                _record_unmeasured_unlocked(agent_name, session_id=session_id,
+                                            purpose=purpose, calls=calls)
+        except (CostMeterUnavailable, StoreLockError):
+            _state["failed"] = True
+            logger.warning("cost meter unavailable for unmeasured call")
 
 
 def session_usage(session_id: str) -> dict | None:
@@ -688,7 +906,12 @@ def reset():
     with _lock:
         _usage.clear()
         _daily.clear()
+        _daily_rows.clear()
+        _daily_unmeasured.clear()
         _sessions.clear()
+        _state["failed"] = False
+        _state["reset"] = True
+        _state["reset_stamp"] = _store_stamp()
         # Do not re-read the on-disk rollup after an explicit reset — an isolated test
         # that resets and then records must not inherit another run's spend.
         _state["loaded"] = True
