@@ -767,9 +767,8 @@ async def lifespan(application: FastAPI):
     with profile_endpoint.publish(application.state, os.environ, env_int("JARVIS_PORT", 8080),
                                   installation=install_identity.install_id()):
         yield
-    # H161: the clean-shutdown mark first — a later step that hangs must not make this
-    # stop look like an out-of-memory kill to the next start.
-    resource_pressure.monitor().stop()
+        # Record clean shutdown before even the endpoint file cleanup can block.
+        resource_pressure.monitor().stop()
     from agents.core import chat_reconnect
     await chat_reconnect.cancel()
     vault_stop.set()

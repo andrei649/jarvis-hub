@@ -27,7 +27,6 @@ prints its rows under `slots:` when the hub returns them.
 """
 
 import asyncio
-import os
 import re
 import sys
 from collections.abc import Mapping
@@ -377,17 +376,17 @@ class LocalProfiles(BaseModel):
 @router.get("/api/admin/local-profiles", dependencies=[Depends(admin_guard)], response_model=LocalProfiles)
 def local_profile_list(request: Request):
     """List local profile names and verified browser origins for the direct owner."""
-    from agents.core import install_identity, local_profiles
+    from agents.core import local_profiles
 
     if not direct_local_owner(request):
         raise HTTPException(403, "direct local owner required")
-    installation = install_identity.install_id()
-    if installation:
-        try:
-            return nocache_json(local_profiles.discover(os.environ, installation))
-        except (OSError, RuntimeError, ValueError):
-            raise HTTPException(503, "local profiles unavailable") from None
-    raise HTTPException(503, "local profiles unavailable")
+    inventory = getattr(request.app.state, "profile_inventory", None)
+    if not inventory:
+        raise HTTPException(503, "local profiles unavailable")
+    try:
+        return nocache_json(local_profiles.discover(*inventory))
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(503, "local profiles unavailable") from None
 
 
 @router.get("/api/status/slots", dependencies=[Depends(user_guard)])

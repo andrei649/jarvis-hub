@@ -27,6 +27,17 @@ sys.path.insert(0, str(repo_root / "agents"))
 
 def test_lifespan_starts_and_stops_clean(monkeypatch):
     from agents import web
+    from agents.core import resource_pressure
+
+    stopped = []
+    monitor = resource_pressure.monitor()
+    stop = monitor.stop
+
+    def record_stop():
+        stopped.append(web.app.state.profile_run)
+        stop()
+
+    monkeypatch.setattr(monitor, "stop", record_stop)
 
     assert web.orch is None, "orchestrator should not exist before startup"
     with TestClient(web.app) as c:
@@ -63,3 +74,5 @@ def test_lifespan_starts_and_stops_clean(monkeypatch):
 
     # stop_channels + aclose ran and released the singleton
     assert web.orch is None, "lifespan shutdown did not release the orchestrator"
+    assert stopped and stopped[0], "record clean shutdown while the profile is still published"
+    assert web.app.state.profile_run is None

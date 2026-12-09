@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from agents.core.env_alias import preferred_name
-from agents.core.paths import PROFILE_ENV, data_root, profile_name
+from agents.core.paths import PROFILE_ENV, data_root, install_root, profile_name
 
 FILE = "hub.endpoint.json"
 HEADER = "X-Nerva-Profile-Run"
@@ -48,8 +48,12 @@ def publish(state, environ: Mapping[str, str], port: int, *, installation: str |
 
     path = data_root(environ) / FILE
     run = uuid.uuid4().hex
-    state.profile_run = _identity(path.parent, run) if profile_name(environ) else "default"
+    name = profile_name(environ)
+    state.profile_run = _identity(path.parent, run) if name else "default"
     state.profile_host = browser_host(path.parent, installation) if installation else None
+    # Discovery must describe the running hub even if process settings change later.
+    selection = {"JARVIS_HOME": str(install_root(environ).absolute()), PROFILE_ENV: name or "default"}
+    state.profile_inventory = (selection, installation) if installation else None
     written = False
     try:
         try:
@@ -61,6 +65,7 @@ def publish(state, environ: Mapping[str, str], port: int, *, installation: str |
     finally:
         state.profile_run = None
         state.profile_host = None
+        state.profile_inventory = None
         try:
             if written:
                 path.unlink(missing_ok=True)

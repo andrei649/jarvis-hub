@@ -382,7 +382,7 @@ def test_the_scheduler_starts_and_stops_with_the_hub(ws):
 def test_shutdown_stops_the_scheduler_before_the_orchestrator_closes():
     source = (REPO / "agents" / "web.py").read_text(encoding="utf-8")
     lifespan = source.split("async def lifespan(application: FastAPI):", 1)[1]
-    startup, shutdown = lifespan.split("\n    yield\n", 1)
+    startup, shutdown = re.split(r"(?m)^[ \t]+yield[ \t]*$", lifespan, maxsplit=1)
     assert "workspace_scheduler.start_background()" in startup
     assert shutdown.index("await workspace_scheduler.stop_background()") < shutdown.index(
         "await orch.aclose()")

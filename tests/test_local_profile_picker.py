@@ -28,6 +28,9 @@ def test_origins_separate_directories_and_installations_but_survive_restart(tmp_
         assert state.profile_host == first
     with endpoint.publish(state, named, 8001, installation=INSTALL):
         assert state.profile_host != first
+        named["JARVIS_PROFILE"] = "elsewhere"
+        assert state.profile_inventory[0]["JARVIS_PROFILE"] == "studio"
+    assert state.profile_inventory is None
     with endpoint.publish(state, home, 8001, installation="b" * 32):
         assert state.profile_host != first
 
@@ -83,7 +86,7 @@ def test_only_the_direct_local_owner_can_list_profiles(monkeypatch):
 
     host = "nerva-" + "c" * 32 + ".localhost"
     monkeypatch.setattr(web.app.state, "profile_host", host, raising=False)
-    monkeypatch.setattr("agents.core.install_identity.install_id", lambda: INSTALL)
+    monkeypatch.setattr(web.app.state, "profile_inventory", ({}, INSTALL), raising=False)
     monkeypatch.setattr(web, "ADMIN_TOKEN", "synthetic-owner")
     seen = []
 
