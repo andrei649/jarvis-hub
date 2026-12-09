@@ -21,6 +21,16 @@ The base version can stop a single text reply and [transfer selected short chats
 
 ### Checks on the combined preview
 
+For H370, [check daily cloud spending](#check-daily-cloud-spending). In an
+isolated browser trial a simulated provider reported 18 input and 10 output
+tokens. The ledger preserved both counts. Setting the limit to the recorded
+amount in Settings stopped the next cloud request. The local agent still
+answered. Comparing a bill sent no entered amount and reloading cleared it.
+A separate two-process trial retained all 24 writes to one profile.
+The same 643 focused tests passed on Windows and Linux. Both TypeScript
+checks, the production build and all 5,482 frontend tests passed.
+No live provider or invoice was used.
+
 For H395, try [returning a Workshop correction](chat-reconnect.md#return-a-workshop-correction-to-chat).
 The isolated browser checks below used synthetic tasks and loopback model
 responders. The selected Linux suite passed 311 tests. On Windows, 310 passed
@@ -201,14 +211,14 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 
 ### Evidence after the review
 
-As of December 9 the preview has specific progress notes for **49 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
+As of December 9 the preview has specific progress notes for **50 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
 
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
 | Backlog family | P0 at review | With new evidence | IDs and trials |
 | --- | ---: | ---: | --- |
 | HM-22 · Approvals and network access | 46 | 2 | [H488](memory-write-review.md), [H555](mcp-catalog-change.md) |
-| HM-07 · Model selection | 36 | 9 | [H031, H261](#model-selection), [H381](prompt-attribution.md), [H369, H377, H634](#compare-installed-local-models), [H374, H606, H635](#try-another-model-on-the-same-local-server) |
+| HM-07 · Model selection | 36 | 10 | [H370](#check-daily-cloud-spending), [H031, H261](#model-selection), [H381](prompt-attribution.md), [H369, H377, H634](#compare-installed-local-models), [H374, H606, H635](#try-another-model-on-the-same-local-server) |
 | HM-04 · Chat continuity | 30 | 13 | [H210](chat-reconnect.md#when-a-chat-save-cannot-be-confirmed), [H064](chat-reconnect.md#find-name-or-copy-a-conversation-from-chat), [H180](chat-reconnect.md#open-the-same-chat-in-another-window), [H140](chat-reconnect.md#resume-the-same-reply), [H195](hermes-preview.md#branch-a-chat-or-move-it-to-a-project), [H060, H395, H678, H697](chat-reconnect.md), [H141, H436, H437, H439](hermes-preview.md) |
 | HM-13 · Scheduled work | 23 | 5 | [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
 | HM-10 · Skills | 22 | 6 | [H024, H147, H346, H352, H647](skill-versions.md), [H338](chat-skills.md) |
@@ -216,7 +226,7 @@ The table groups each requirement by its original backlog family. A zero means t
 | HM-06 · Profiles | 16 | 4 | [H036, H250](profile-lifecycle.md), [H155](profile-lifecycle.md#open-another-profile-from-the-desktop), [H269](credential-readiness.md) |
 | HM-09 · Memory | 15 | 4 | [H045](memory-write-review.md#local-search-after-restart), [H424, H605](memory-write-review.md), [H425](memory-removal.md) |
 | HM-25 · Migration and recovery | 11 | 4 | [H005](hermes-preview.md#browse-by-source-and-recorded-calls), [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
-| **Total** | **220** | **49** | |
+| **Total** | **220** | **50** | |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 
@@ -256,6 +266,40 @@ The 220 P0 entries span 26 steps. The [full inventory](research/2026-12-08-herme
 These trials can advance several rows together. Keep the audit totals dated until the complete requirements are reassessed.
 
 ## Model selection
+
+### Check daily cloud spending
+
+Open **Admin → Provider Quota → Daily spend** in the desktop browser.
+Choose a UTC day. Each row identifies the recorded route and model, input
+and output tokens, and how often the provider supplied complete counts.
+Dollar amounts use local price estimates. A day without records says nothing
+about work outside this profile. Older totals can lack a breakdown.
+
+To compare a bill, match its UTC interval, currency and model scope. Select
+the whole day or one row and enter the actual USD amount. The difference
+is actual minus estimated. The amount stays in the page and clears when
+you reload or change scope. This comparison never updates the meter or
+contacts the provider.
+
+Choose **Change in Settings** to open the daily cloud limit. Enter a
+non-negative USD amount and save. Zero disables the limit by default.
+Refresh Provider Quota to confirm the effective value. A lower saved limit
+applies on the next routed check. A higher limit can wait for the settings
+watcher. Use a local agent if cloud work is on hold.
+
+With a limit enabled, supported Chat routes check recorded spend and known
+costs in the current turn before more cloud work. They hold cloud requests
+when the limit is reached, today's ledger includes a call without a price,
+or the meter cannot be read reliably. A failed write can require repair and
+restart. Check the last committed amounts against the provider first. Other
+processes can only see committed records. The day changes at midnight UTC.
+
+**Allow room below your billing limit.** A request already running can finish
+above the threshold. Concurrent turns do not reserve funds. Missing usage,
+cache discounts, provider fees, multiple models in one turn, unmetered
+one-shot calls such as delegated completions and other profiles can all
+change the bill. H370 stays
+partial pending broader accounting and reconciliation.
 
 ### Compare installed local models
 

@@ -121,10 +121,12 @@ this order — the first ones are the most common and the cheapest to rule out:
    the doctor's `runtime_resolves` row (`resolves:PROVIDER/MODEL`). A swapped default
    (`nerva config get llm.default_model`) or the wrong backend
    (`nerva config get llm.backend_type`) is the most common cause.
-2. **Did routing degrade to a smaller model?** Over the daily cloud cap
-   (`llm.daily_cost_cap_usd`) routing degrades to local; prompts above
-   `llm.hybrid_local_max` input tokens leave the local model; `llm.cloud_fallback` decides
-   whether a cloud model may stand in. Check all three with `nerva config list llm`.
+2. **Did routing change models?** Check [Provider Quota](DAILY_USE_P0.md#check-daily-cloud-spending)
+   for today's estimated spend, calls without a price and the effective
+   `llm.daily_cost_cap_usd`. A limit can keep an automatic turn local or
+   stop a cloud-only turn. If the meter failed to save, check the last
+   committed total against the provider before restarting. Also check
+   `llm.hybrid_local_max` and `llm.cloud_fallback` with `nerva config list llm`.
 3. **Is the context window truncated?** On Ollama, a model without a `num_ctx` parameter
    runs at the server's small default and silently drops the start of the conversation:
    set `nerva config set llm.ollama_num_ctx 32768`. On LM Studio the context length is

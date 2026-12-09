@@ -4,6 +4,11 @@
 
 Read the [Olympus comparison](research/2026-12-09-hermes-olympus.md). The release includes the sources behind all 35 earlier comparisons. The next ten checks, D36–D45, cover subsequent development and overlap the existing work. The preview has persistent read marks and [correction recovery after Stop or disconnect](chat-reconnect.md#correct-a-running-local-reply). [Workshop corrections](chat-reconnect.md#return-a-workshop-correction-to-chat) can now reach a local retry or return to the original Chat for review. Two windows competing for the same revision produced one successful claim and one conflict. Next, check recovery after restart, background alerts, verify model destinations, restart jobs and reconnect tools. Keep the 220 daily priorities and the original ratings.
 
+For H370, [review daily spending](DAILY_USE_P0.md#check-daily-cloud-spending)
+and set a limit before moving paid work. Next, reconcile interrupted and
+mixed-model turns, compare overlapping requests against the remaining
+budget and cover other paid entry points.
+
 ## December 8 · Make Nerva the daily assistant
 
 For H210, [recover desktop startup](../desktop/README.md#if-the-desktop-cannot-start)

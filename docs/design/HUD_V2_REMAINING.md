@@ -1,5 +1,8 @@
 # HUD v2 — Remaining work (next PR)
 
+Desktop Provider Quota now shows [daily estimates and a private comparison](../DAILY_USE_P0.md#check-daily-cloud-spending).
+The limit link filters Settings to the relevant field. Native mobile stays frozen.
+
 [Chat save warnings](../chat-reconnect.md#when-a-chat-save-cannot-be-confirmed)
 keep text available in the current desktop tab when the hub reports a failed
 snapshot. Native mobile has no corresponding recovery panel. The separate
