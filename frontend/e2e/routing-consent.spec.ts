@@ -2069,6 +2069,61 @@ test('a Workshop correction returns to its saved Chat for explicit editing witho
   expect(outgoing).toEqual([]);
 });
 
+test('scheduled jobs in Chat preserve the draft through a reminder lifecycle', async ({page}) => {
+  await page.context().route('**/*', route =>
+    new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
+  await page.goto('/v2/chat');
+  const draft = 'Keep this unsent ' + randomUUID();
+  await field(page).fill(draft);
+  const sends: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/chat/stream') sends.push(request.method());
+  });
+  const button = (name: string) => page.getByRole('button', {name, exact: true});
+  await button('Options').click();
+  await button('Scheduled jobs').click();
+  await button('custom job').click();
+  await button('Cancel creation').click();
+  await button('Habit reminder').click();
+  await page.getByLabel('habit', {exact: true}).fill('Stretch');
+  await page.getByLabel('when', {exact: true}).fill('0 12 1 1 *');
+  const created = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/jobs');
+  await button('arm').click();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  const {job, first_run} = await response.json();
+  expect(first_run).toBeNull();
+  const state = async () => {
+    const reply = await page.request.get('/api/jobs', {headers: adminHeaders});
+    expect(reply.ok()).toBeTruthy();
+    return (await reply.json()).jobs.find((j: {id: string}) => j.id === job.id) ?? null;
+  };
+  await page.getByTitle('pause', {exact: true}).click();
+  await page.getByTitle('resume', {exact: true}).waitFor();
+  await page.getByTitle('edit name or schedule').click();
+  const name = 'Stretch ' + randomUUID();
+  await page.getByLabel('name for ' + job.id).fill(name);
+  await page.getByLabel('when for ' + job.id).fill('0 13 1 1 *');
+  await button('save').click();
+  await expect.poll(state).toMatchObject({name, schedule_text: '0 13 1 1 *', paused_reason: expect.any(String)});
+  await page.getByTitle('resume', {exact: true}).click();
+  await page.getByTitle('pause', {exact: true}).waitFor();
+  expect((await state()).paused_reason).toBeFalsy();
+  page.once('dialog', dialog => dialog.accept());
+  await button('Delete ' + name).click();
+  await expect.poll(state).toBeNull();
+  await page.keyboard.press('Escape');
+  await expect(field(page)).toHaveValue(draft);
+  await expect(page.getByRole('dialog', {name: 'Scheduled jobs'})).toHaveCount(0);
+  await expect(button('Options')).toBeFocused();
+  expect(sends).toEqual([]);
+  await page.reload();
+  await button('Options').click();
+  await button('Scheduled jobs').click();
+  await expect(button('Habit reminder')).toBeVisible();
+  await expect(button('Delete ' + name)).toHaveCount(0);
+});
+
 test('daily cloud spend reconciles a reported turn and stops the next cloud call while local Chat works', async ({page}) => {
   const headers = adminHeaders;
   const report = async () => {

@@ -28,6 +28,7 @@ import { StatusStrip, type TurnOutcome } from './turn-outcome';
 import type { PowerState } from './power-chip';
 import { RememberMessageDialog } from './remember-message';
 import { ChatTaskDialog } from './chat-task-dialog';
+import { ChatJobsDialog } from './chat-jobs-dialog';
 import { CompareAgentsDialog } from './compare-agents';
 import { ChatHistorySearch, historyOwnerKey, historySourceLabel, type HistoryReference } from './chat-history-search';
 import { selectableChatAgents, type ChatAgent } from './chat-routing-policy';
@@ -755,6 +756,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   const [attachOpen, setAttachOpen] = useState(false);
   const [copiesOpen, setCopiesOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [jobsOpen, setJobsOpen] = useState(false);
   const attachButton = useRef<HTMLButtonElement | null>(null);
   const optionsButton = useRef<HTMLButtonElement | null>(null);
   const whyId = useId(), skillWarningId = useId(), officeSendingId = useId(), blenderAlertId = useId(), countId = useId(), inputId = useId(), reconnectHelpId = useId(), partialHelpId = useId(), holdHelpId = useId();
@@ -869,6 +871,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
       style={{position:'relative',display:'flex',flexDirection:'column',minHeight:0,flexShrink:1}} onPaste={boardInUse || currentHistory || officeActive ? undefined : draft.onPaste} onDrop={boardInUse || currentHistory || officeActive ? event => event.preventDefault() : draft.onDrop} onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files'))event.preventDefault();}}>
       {selectedTurn && !demo && <UnsentCopies instance={draftInstance} draft={val} agent={agent} session={sessionId || ''} held={heldFollowups || []}
         lang={lang} open={copiesOpen} onClose={() => { setCopiesOpen(false); if (copiesOpen) optionsButton.current?.focus(); }}/>}
+      {jobsOpen && !demo && (variant === 'chat' || variant === 'floating') && <ChatJobsDialog lang={lang} opener={optionsButton.current} onClose={() => setJobsOpen(false)}/>}
       {!!heldFollowups?.length && <section className="n-composer__staged" data-staged="held-followups" aria-label={s.heldTitle}>
         {!!heldCount && <p role="status">{heldCount === 1 ? s.heldCountOne : fmt(s.heldCount, { n: heldCount })}</p>}
         {heldFollowups.some(item => item.guidance && !item.guidance.workshop) && <p role="status">{s.guidanceReview}</p>}
@@ -1112,6 +1115,10 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
                 onClick={()=>setDirectReplyScope(directReply ? '' : `${agent}\u0000${sessionId}`)}>{t?.directReply || 'Direct reply'}</button>
               <span className="n-tmenu__help" id={directReplyHelpId}>{t?.directReplyHelp || 'Ask supported models to skip extended thinking for this message'}</span>
             </div>}
+            {selectedTurn && !demo && (variant === 'chat' || variant === 'floating') && <button type="button" className="n-tmenu__item" aria-haspopup="dialog"
+              onClick={() => { setOptionsOpen(false); setJobsOpen(true); }}>
+              {lang === 'ro' ? 'Sarcini programate' : 'Scheduled jobs'}
+            </button>}
             {selectedTurn && !demo && <button type="button" className="n-tmenu__item" aria-haspopup="dialog"
               onClick={event => { const opener = optionsButton.current || event.currentTarget; setOptionsOpen(false); setHistoryOpener({ node: opener, scope: historyScope }); }}>
               {lang === 'ro' ? 'Caută în conversații' : 'Search chat history'}

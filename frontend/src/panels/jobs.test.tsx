@@ -316,7 +316,12 @@ describe('JobsPanel', () => {
     await waitFor(() => expect(screen.getByText(/t1 · reminder delivered to telegram/)).toBeTruthy());
     fireEvent.click(screen.getByTitle('pause'));
     await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url.includes('/api/jobs/abc123abc123/pause'))).toBe(true));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
     fireEvent.click(screen.getByTitle('delete'));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('stand-up'));
+    expect(calls.some(c => c.method === 'DELETE')).toBe(false);
+    fireEvent.click(screen.getByTitle('delete'));
+    confirm.mockRestore();
     await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url.includes('/api/jobs/abc123abc123'))).toBe(true));
   });
 });

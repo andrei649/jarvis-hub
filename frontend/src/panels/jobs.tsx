@@ -329,10 +329,12 @@ export function JobsPanel() {
       },
       (err: any) => setRunNote((m) => ({ ...m, [id]: `refused · ${refusalReason(err)}` })));
 
-  const remove = (id: string) =>
+  const remove = (id: string, name: string) => {
+    if (!window.confirm(ro ? `Ștergi sarcina „${name}” (${id})?` : `Delete scheduled job “${name}” (${id})?`)) return;
     apiDelete(`${JOBS_PATH}/${encodeURIComponent(id)}`, { admin: true })
       .then(() => reload())
       .catch((err: any) => setRunNote((m) => ({ ...m, [id]: `refused · ${refusalReason(err)}` })));
+  };
 
   // An edit is only real once the scheduler re-arms, which the backend does; the panel
   // re-reads afterwards so the row shows the cron the job will actually fire on, never the
@@ -510,7 +512,7 @@ export function JobsPanel() {
                   : <button className="tool-btn" title="pause" onClick={() => drive(id, 'pause')}>⏸</button>}
                 <button className="tool-btn" title="edit name or schedule" onClick={() => openEdit(job)}>edit</button>
                 <button className="tool-btn" title="attempts" onClick={() => showRuns(id)}>runs</button>
-                <button className="tool-btn" title="delete" onClick={() => remove(id)}>✕</button>
+                <button className="tool-btn" title="delete" aria-label={ro ? `Șterge ${job.name}` : `Delete ${job.name}`} onClick={() => remove(id, job.name)}>✕</button>
               </span>
             </Row>
             {job.options?.workdir && <div>Script workdir: {job.options.workdir} · approval required per run</div>}
