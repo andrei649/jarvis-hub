@@ -122,6 +122,33 @@ def test_an_explicit_offset_is_kept():
     assert _at("2026-10-01T09:00-0330")[0] == datetime(2026, 10, 1, 12, 30, tzinfo=UTC)
 
 
+@pytest.mark.parametrize("text", ["mâine la 03:30", "2026-03-29 03:30"])
+def test_spring_gap_refuses_a_nonexistent_local_reminder(text):
+    now = datetime(2026, 3, 28, 12, tzinfo=UTC)
+    with pytest.raises(ValueError, match="does not exist"):
+        resolve_schedule(text, now=now, zone=BUCHAREST)
+
+
+def test_repeated_hour_offers_both_instants_and_preserves_the_choice():
+    now = datetime(2026, 10, 24, 12, tzinfo=UTC)
+    error = parse_schedule("mâine la 03:30", now=now, zone=BUCHAREST)["error"]
+    for offset, hour in [("+03:00", 0), ("+02:00", 1)]:
+        choice = "2026-10-25T03:30" + offset
+        assert choice in error
+        instant, description = _at(choice, now=now)
+        assert instant == datetime(2026, 10, 25, hour, 30, tzinfo=UTC)
+        assert offset in description
+    between = datetime(2026, 10, 25, 0, 45, tzinfo=UTC)
+    with pytest.raises(ValueError, match="occurs twice"):
+        _at("o dată la 03:30", now=between)
+    assert _at("peste 45 minute", now=between)[0] == between + timedelta(minutes=45)
+
+
+def test_one_shot_rejects_invalid_offset_instead_of_normalizing_minutes():
+    with pytest.raises(ValueError, match="offset"):
+        _at("2026-10-25T03:30+01:90")
+
+
 def test_the_regression_a_one_shot_is_never_a_daily_cron():
     """'2026-10-01 09:00', 'tomorrow at 9' and 'once at 9am' used to arm '0 9 * * *'."""
     for text in ("2026-10-01 09:00", "tomorrow at 9", "once at 9am", "mâine la 9", "o dată la 9"):

@@ -12,6 +12,15 @@ If creation appears to time out, reopen the list and check for the job before su
 
 The isolated browser test in `frontend/e2e/routing-consent.spec.ts` creates a future reminder, pauses it, changes its name and schedule, resumes it and confirms deletion. It checks that the draft survives and no chat turn is sent. Actual delivery, automatic suggestions and safe retries after a lost creation receipt remain separate checks.
 
+## Choose a time when clocks change
+
+For a one-time reminder Nerva checks the clock in the scheduler’s time zone.
+In Bucharest, `2026-03-29 03:30` never occurs. Choose another time.
+On October 25 the clock shows 03:30 twice. For `mâine la 03:30` the day before,
+the editor asks you to choose `2026-10-25T03:30+03:00` (first) or
+`2026-10-25T03:30+02:00` (second). A delay such as `peste 45 minute`
+always counts elapsed time. Recurring schedules use the scheduler’s cron rules.
+
 ## Inspect jobs from the terminal
 
 Use `nerva jobs list` for saved jobs and scheduler status, and `nerva jobs doctor`
