@@ -113,12 +113,13 @@ def test_valid_older_archive_discards_its_index_on_fresh_and_in_place_restore(ro
     assert not index.exists()
 
 
-def test_corrupt_index_in_older_archive_still_fails_verification(root, tmp_path):
+@pytest.mark.parametrize("name", [session_index.INDEX_NAME, "SESSION_INDEX.db"])
+def test_corrupt_index_in_older_archive_still_fails_verification(root, tmp_path, name):
     archive = backup.create_backup(str(root))
     older = _legacy_archive(archive["archive"], b"not a database" * 100,
-                            tmp_path / "older-corrupt.tar.gz")
+                            tmp_path / "older-corrupt.tar.gz", name)
     report = backup.verify_backup(str(older))
-    assert report["ok"] is False and report["dbs"][session_index.INDEX_NAME] != "ok"
+    assert report["ok"] is False and report["dbs"][name] != "ok"
     restored = backup.restore_backup(str(older), str(tmp_path / "fresh"))
     assert restored["ok"] is False
     assert not (tmp_path / "fresh" / session_index.INDEX_NAME).exists()

@@ -1227,12 +1227,11 @@ def _restore_into(arc: Path, target: Path, key: Optional[str],
         # derived index may be corrupt and is discarded, not part of this restore.
         problem = _manifest_problem(_read_manifest(target, written), written,
                                     stale=len(stale) + len(excluded))
-        archived = set(written)
+        # Compare native paths so different casing still identifies the same Windows file.
+        archived = {target.joinpath(*parts) for parts in written}
         dbs = {p.relative_to(target).as_posix(): _integrity_check(p, target)
                for p in _state_dbs(target)
-               if ((p != target / _SESSION_INDEX or (_SESSION_INDEX,) in archived)
-                   and (not _in_session_index_rebuild(p, target)
-                        or p.relative_to(target).parts in archived))}
+               if p in archived or (p != target / _SESSION_INDEX and not _in_session_index_rebuild(p, target))}
         return {"restored_to": str(target), "file_count": len(written), "dbs": dbs,
                 "not_restored": sorted({parts[0] for parts in excluded}),
                 "problem": problem,
