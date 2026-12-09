@@ -269,12 +269,15 @@ def test_both_agent_running_paths_publish_the_routed_model_to_the_meter():
         "the cost meter is no longer fed from the routed-model map"
     )
     # The streaming loop, beside the route it already publishes.
-    assert 'self._last_models[agent_id] = model or ""' in src, (
+    assert 'self._last_models[agent_id] = alternatives.get(agent_id, model or "")' in src, (
         "the streaming turn does not publish the model it streamed on"
     )
     # The parallel fan-out (Telegram, Discord, voice, /chat, MCP, rooms, eval).
     assert 'self._last_models[agent_id] = model if route_name else ""' in src, (
         "the non-streaming turn does not publish the model the router bound"
+    )
+    assert 'self._last_models[agent_id] = alternatives[agent_id]' in src, (
+        "the non-streaming meter must follow a successful local retry"
     )
     # Re-inserted after the fan-out clears the maps, like route and latency.
     assert "self._last_models[agent_id] = primary_model" in src, (

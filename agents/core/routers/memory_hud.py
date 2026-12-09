@@ -46,8 +46,10 @@ async def memory(req: Request):
     from agents.core.foreign_history import http_owner_guard
     # Another window can change the shared selection during either await.
     session_id = orch.session_id
+    from agents.core.session_continuation import current_instance
+    instance = current_instance(orch.checkpoints, session_id)
     await http_owner_guard(orch.checkpoints, session_id, req)
-    if orch.session_id != session_id:
+    if orch.session_id != session_id or current_instance(orch.checkpoints, session_id) != instance:
         return nocache_json({"error": "session_changed"}, status_code=409)
     from agents import web
     owner_options = {"include_board_sources": True} if web._web_principal(req).admin else {}
@@ -61,9 +63,14 @@ async def memory(req: Request):
         # different facts and the HUD must not draw them the same way.
         return degraded({"session": session_id, "turns": []},
                         what=exc.what, reason="timeout", status_code=503)
-    if orch.session_id != session_id:
+    if owner_options:
+        from agents.core.memory.interrupted import for_display
+        history = await for_display(orch.checkpoints, session_id, instance, history,
+                                    queue=getattr(orch, "autonomy_queue", None))
+    if orch.session_id != session_id or current_instance(orch.checkpoints, session_id) != instance:
         return nocache_json({"error": "session_changed"}, status_code=409)
-    return nocache_json({"session": session_id, "turns": history})
+    return nocache_json({"session": session_id, "turns": history,
+                         **({"session_instance": instance} if instance else {})})
 
 
 @router.post("/memory/clear", dependencies=[Depends(user_guard)])

@@ -102,6 +102,12 @@
 }
 .n-turn__body { min-width: 0; }
 .n-turn__said { margin: 0; overflow-wrap: anywhere; color: var(--n-text); }
+.n-turn__saved-fragment { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); }
+.n-turn__saved-fragment p { margin: var(--n-s-1) 0; color: var(--n-text-2); }
+.n-turn__saved-fragment pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.n-turn__tool-outcomes { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); overflow-wrap: anywhere; }
+.n-turn__tool-outcomes p { margin: var(--n-s-1) 0; color: var(--n-text-2); }
+.n-turn__tool-outcomes ul { margin: var(--n-s-1) 0 0; padding-inline-start: var(--n-s-4); }
 
 /* the owner's words: the instrument face, semibold, as typed */
 .n-turn--owner {
@@ -401,6 +407,11 @@
 .n-tmenu__item--embed > button:disabled { color: var(--n-text-3); cursor: default; }
 .n-tmenu__item[aria-pressed="true"],
 .n-tmenu__item[aria-expanded="true"] { background: var(--n-emph-wash); font-weight: var(--n-w-semi); box-shadow: inset 2px 0 0 var(--n-emph); }
+.n-composer__reconnect-on, .n-composer__reconnect-status {
+  color: var(--n-emph);
+  font-size: var(--n-fs-meta);
+  white-space: nowrap;
+}
 .n-tmenu__choice { display: flex; flex-direction: column; }
 .n-tmenu__help, .n-tmenu__hint {
   font-size: var(--n-fs-meta);
@@ -618,6 +629,34 @@
 }
 .n-composer__keys code { font-family: var(--n-font-mono); font-weight: var(--n-w-semi); color: var(--n-text-2); }
 .n-composer__send { flex: none; }
+.n-unsent {
+  box-sizing: border-box;
+  width: min(32rem, 94vw);
+  max-height: 88dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--n-text);
+  background: var(--n-sheet);
+  border: 1px solid var(--n-rule-2);
+  border-radius: 12px;
+  padding: 1.25rem;
+  line-height: 1.45;
+}
+.n-unsent::backdrop { background: var(--n-scrim); }
+.n-unsent h2 { margin: 0; font-size: var(--n-fs-title); }
+.n-unsent label { display: block; margin-top: .75rem; }
+.n-unsent :is(input, select, textarea, button) {
+  padding: .6rem;
+  border: 1px solid var(--n-rule-2);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--n-bg-2);
+  font: inherit;
+}
+.n-unsent :is(input, select, textarea) { box-sizing: border-box; display: block; width: 100%; }
+.n-unsent button { margin: .5rem .4rem .5rem 0; cursor: pointer; }
+.n-unsent button:hover { background: var(--n-emph-wash); }
+.n-unsent textarea { min-height: 5rem; resize: vertical; }
 .n-composer__why {
   margin: 0;
   padding: 0 var(--n-s-3) var(--n-s-2);
@@ -638,6 +677,10 @@
 .n-composer-wrap--chat .n-composer__staged,
 .n-composer-wrap--floating .n-composer__staged { margin: 0 0 var(--n-s-2); }
 .n-composer__staged p { margin: 0 0 var(--n-s-1); }
+.n-composer__staged[data-staged="held-followups"] { max-height: 32vh; overflow: auto; }
+.n-composer__held-item { padding: var(--n-s-1) 0; border-top: var(--n-hair) solid var(--n-rule-2); }
+.n-composer__held-actions { display: flex; flex-wrap: wrap; gap: var(--n-s-2); }
+.n-composer__held-item small { display: block; overflow-wrap: anywhere; }
 .n-composer__staged[data-staged="missing-chat"] { max-height: 32vh; overflow: auto; }
 .n-composer__staged pre {
   max-height: 170px;

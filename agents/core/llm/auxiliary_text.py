@@ -18,6 +18,7 @@ import re
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from pathlib import Path
 from types import MappingProxyType
 
 from agents.core.env_config import env_str
@@ -51,6 +52,73 @@ _TASKS: Mapping[str, tuple[str, str, bool]] = MappingProxyType({
     # H414: the open-ended stateless call (``run_oneshot``). Same rail, its own override.
     "oneshot": ("JARVIS_AUX_ONESHOT_MODEL", DEFAULT_LOCAL_MODEL, True),
 })
+
+
+def _model_override(raw: str) -> str:
+    if not isinstance(raw, str) or _model_invalid(raw):
+        raise AuxiliaryConfigError("invalid auxiliary model override")
+    return raw.strip(" ")
+
+
+def auxiliary_models_problem(value: object) -> str | None:
+    """The saved task map uses the same bounded model IDs as environment overrides."""
+    if (type(value) is not dict or len(value) > len(_TASKS)
+            or any(not isinstance(task, str) or task not in _TASKS
+                   or not isinstance(model, str) or not model.strip(" ")
+                   or model != model.strip(" ") or _model_invalid(model)
+                   for task, model in value.items())):
+        return "auxiliary_models: expected known task names mapped to non-empty model IDs of at most 256 printable characters"
+    return None
+
+
+def _model_invalid(model: str) -> bool:
+    return len(model) > 256 or not model.isprintable()
+
+
+def _saved_choices() -> tuple[dict[str, str], set[str]]:
+    """Read the selected profile without creating a store for an untouched profile."""
+    from agents.core import managed_scope, settings_db
+
+    pin = managed_scope.setting_pin("llm", "auxiliary_models")
+    if pin is not None and auxiliary_models_problem(pin[0]):
+        raise AuxiliaryConfigError("invalid managed auxiliary model settings")
+    if Path(settings_db.DB_PATH).exists():
+        try:
+            found, saved = settings_db.read_raw_setting("llm", "auxiliary_models", readonly=True)
+        except settings_db.SettingsUnreadable as exc:
+            raise AuxiliaryConfigError("auxiliary model settings unavailable") from exc
+        if not found:
+            saved = {}
+    else:
+        saved = {}
+    if auxiliary_models_problem(saved):
+        raise AuxiliaryConfigError("invalid auxiliary model settings")
+    pinned = pin[0] if pin is not None else {}
+    return {**saved, **pinned}, set(pinned)
+
+
+def _task_choice(task: str, lookup: Callable[[str], str], saved: Mapping[str, str],
+                 pinned: set[str]) -> dict[str, str | None]:
+    name, fallback, _ = _TASKS[task]
+    override = _model_override(lookup(name))
+    if task in pinned:
+        model, source = saved[task], "managed setting"
+    elif override:
+        model, source = override, "environment"
+    elif task in saved:
+        model, source = saved[task], "profile"
+    elif task == "session_title":
+        model, source = fallback, "default"
+    else:
+        model, source = None, "active model"
+    return {"task": task, "model": model, "source": source,
+            "fallback": fallback, "env_name": name}
+
+
+def auxiliary_choices(*, lookup: Callable[[str], str]) -> list[dict[str, str | None]]:
+    """Show each task's effective fixed choice, or its dynamic active-model fallback."""
+    saved, pinned = _saved_choices()
+    return [_task_choice(task, lookup, saved, pinned) for task in _TASKS]
 
 #: A one-shot's output budget: the ceiling a caller may ask for, and the default.
 MAX_ONESHOT_TOKENS = 1024
@@ -150,17 +218,13 @@ def _direct_local_request_check(router, backend, model, prompt, system, max_toke
 def resolve_auxiliary_model(
     task: str, active_model: str | None, *, env: Mapping[str, str] | None = None,
 ) -> str:
-    """Resolve a fixed task's model from one current, validated environment read."""
+    """Resolve one task's model from managed, environment, profile and fallback layers."""
     if not isinstance(task, str) or task not in _TASKS:
         raise AuxiliaryConfigError("unknown auxiliary task")
-    name, fallback, _ = _TASKS[task]
-    raw = env_str(name) if env is None else env.get(name, "")
-    if not isinstance(raw, str) or len(raw) > 256 or not raw.isprintable():
-        raise AuxiliaryConfigError("invalid auxiliary model override")
-    selected = raw.strip(" ")
-    # A cosmetic title always defaults to the declared small local model. Other
-    # auxiliary tasks keep their existing active-model fallback.
-    return selected or (fallback if task == "session_title" else active_model or fallback)
+    lookup = env_str if env is None else lambda name: env.get(name, "")
+    saved, pinned = _saved_choices()
+    choice = _task_choice(task, lookup, saved, pinned)
+    return choice["model"] or active_model or choice["fallback"]
 
 
 def json_schema_supported(backend, model: str) -> bool:

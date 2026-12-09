@@ -954,6 +954,12 @@ class _Bindings:
         self.exports = exports
         self.repo_modules = repo_modules
         self.assignments = module.assignments
+        self.values: dict[tuple[str, ...], list[ast.AST]] = {}
+        self._resolving: set[int] = set()
+        for target, value in module.assignments:
+            chain = tuple(_attr_chain(target))
+            if chain:
+                self.values.setdefault(chain, []).append(value)
         for node in module.imports:
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -1004,11 +1010,52 @@ class _Bindings:
                 if kind is not None and kind[0] != _REPO and isinstance(target, ast.Name):
                     self.names[target.id] = kind
 
+    def _instance_kind(self, node: ast.AST, seen=frozenset()) -> tuple[str, str] | None:
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id == "type":
+                return None  # type(x) is a class, not an instance of x's class.
+            kind = self.resolve(node.func)
+            if kind is not None and kind[0] in {f"{_LEDGER}{n}" for n in _LEDGER_CLIENTS}:
+                return _CTOR, "AsyncClient"
+            if kind is not None and (_is_ctor(kind[0]) or kind[0].startswith(_FACTORY)):
+                return _CTOR, "Client"
+            if kind is not None and kind[0].startswith(_SDK_CTOR):
+                return kind
+            return None
+        chain = tuple(_attr_chain(node))
+        if not chain or chain in seen:
+            return None
+        values = self.values.get(chain, ())
+        if chain[0] in _SELF:
+            values = [*values, *(v for attrs in self.module.self_values.values()
+                                  for v in attrs.get(("self", *chain[1:]), ()))]
+        return next((kind for value in values
+                     if (kind := self._instance_kind(value, seen | {chain})) is not None), None)
+
     def resolve(self, node: ast.AST) -> tuple[str, str] | None:
+        if id(node) in self._resolving:
+            return None
+        self._resolving.add(id(node))
+        try:
+            return self._resolve(node)
+        finally:
+            self._resolving.remove(id(node))
+
+    def _resolve(self, node: ast.AST) -> tuple[str, str] | None:
         if isinstance(node, ast.Name):
             return self.names.get(node.id)
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "type" and len(node.args) == 1):
+            return self._instance_kind(node.args[0])
+        if (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute)
+                and node.value.attr in {"__mro__", "__bases__"}):
+            return self.resolve(node.value.value)
         if not isinstance(node, ast.Attribute):
             return None
+        if node.attr == "__class__":
+            return self._instance_kind(node.value)
+        if node.attr in {"__mro__", "__bases__"}:
+            return self.resolve(node.value)
         base = self.resolve(node.value)
         if base is None:
             return None
@@ -1229,8 +1276,9 @@ class _Scanner:
     constructor is a finding except in a type-only position, so a new hand-off shape is
     caught without the scanner having to know it."""
 
-    def __init__(self, bindings: _Bindings) -> None:
+    def __init__(self, bindings: _Bindings, host_attrs=None) -> None:
         self.b = bindings
+        self.host_attrs = host_attrs or {}
         # What no reference resolves (a destination handed to a sender instance) comes from
         # the analysis; everything else is found by walking the module.
         self.findings: list[tuple[str, int, str]] = [
@@ -1243,6 +1291,31 @@ class _Scanner:
 
     def _qual(self) -> str:
         return ".".join(self._scope) or "<module>"
+
+    def _host_write(self, receiver: ast.AST, attr: str, node: ast.AST) -> None:
+        fn = next((f for f in self.b.module.functions if f.qual == self._qual()), None)
+        if fn is None or not isinstance(receiver, ast.Name):
+            return
+        for value in fn.local.get(receiver.id, ()):
+            if not isinstance(value, ast.Call):
+                continue
+            kind = self.b.resolve(value.func)
+            if kind is not None and kind[0].startswith(_CLASS_KINDS) and (
+                    attr in self.host_attrs.get(_target(kind[0]), ())):
+                self._hit(node, f"assigns host .{attr} after constructing a bare-client sender")
+
+    def _host_target(self, target: ast.AST) -> None:
+        if isinstance(target, ast.Attribute):
+            self._host_write(target.value, target.attr, target)
+        elif isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant):
+            name = target.slice.value
+            if not isinstance(name, str):
+                return
+            obj = target.value
+            if isinstance(obj, ast.Call) and isinstance(obj.func, ast.Name) and obj.func.id == "vars" and obj.args:
+                self._host_write(obj.args[0], name, target)
+            elif isinstance(obj, ast.Attribute) and obj.attr == "__dict__":
+                self._host_write(obj.value, name, target)
 
     def _hit(self, node: ast.AST, shape: str) -> None:
         self.findings.append((self._qual(), getattr(node, "lineno", 0), shape))
@@ -1265,7 +1338,7 @@ class _Scanner:
         kind = self.b.resolve(node)
         if kind is None:
             return False
-        if not isinstance(node.ctx, ast.Load):
+        if not isinstance(getattr(node, "ctx", ast.Load()), ast.Load):
             if (_is_ctor(kind[0]) or kind[0] == _HELPER) and isinstance(node, ast.Attribute):
                 self._hit(node, "rebinds the httpx client constructor or helper")
             return True
@@ -1457,6 +1530,8 @@ class _Scanner:
         ledgered = (kind is not None and kind[0].startswith(_SDK_CTOR)
                     and self._sdk_call_ledgered(node, kind[0]))
         self._call.append(node)
+        if not isinstance(node.func, (ast.Name, ast.Attribute)) and kind is not None:
+            self._reference(node.func, False, "ledgered" if ledgered else "call")
         self.visit(node.func, False, "ledgered" if ledgered else "call")
         self._call.pop()
         type_args: set[int] = set()
@@ -1469,6 +1544,8 @@ class _Scanner:
             attr = node.args[1]
             named = {1}
             if isinstance(attr, ast.Constant) and isinstance(attr.value, str):
+                if name == "setattr" and len(node.args) >= 3:
+                    self._host_write(node.args[0], attr.value, node)
                 if attr.value in _RAW_SENDS and not self._in_transport():
                     self._hit(node, "reaches a raw transport send by name")
                 elif attr.value in _CONSTRUCTORS | _HELPERS and self.b.resolve(node.args[0]):
@@ -1541,6 +1618,8 @@ class _Scanner:
         # Bases are attributed to the class itself, so an exemption names the class.
         self._scope.append(node.name)
         for base in node.bases:
+            if not isinstance(base, (ast.Name, ast.Attribute)) and self.b.resolve(base) is not None:
+                self._reference(base, False, "base")
             self.visit(base, False, "base")
         for keyword in node.keywords:
             self.visit(keyword.value)
@@ -1558,12 +1637,19 @@ class _Scanner:
 
     def _v_AnnAssign(self, node, safe, role):
         self.visit(node.annotation, True)
+        self._host_target(node.target)
         self.visit(node.target)
         if node.value is not None:
             self.visit(node.value)
 
     def _v_TypeAlias(self, node, safe, role):
         self.visit(node.value, True)
+
+    def _v_Assign(self, node, safe, role):
+        for target in node.targets:
+            self._host_target(target)
+            self.visit(target)
+        self.visit(node.value)
 
     def _v_TypeVar(self, node, safe, role):
         if getattr(node, "bound", None) is not None:
@@ -2225,12 +2311,37 @@ def _analyse(modules: dict[str, _Module], repo_modules: set[str] | None = None,
     raise AssertionError("the bare-client facts did not reach a fixed point")
 
 
+def _mutable_host_attrs(modules: dict[str, _Module], bindings: dict[str, _Bindings],
+                        facts: _Facts) -> dict[str, frozenset[str]]:
+    """Class attributes used as the destination of a bare-client send."""
+    out: dict[str, set[str]] = {}
+    for rel, module in modules.items():
+        detector = _Detector(module, bindings[rel], facts)
+        for fn in module.functions:
+            if fn.cls is None:
+                continue
+            for call in fn.calls:
+                if not isinstance(call.func, ast.Attribute) or call.func.attr not in _SEND_VERBS:
+                    continue
+                if not detector.hands_out(call.func.value, fn.scope, fn.cls, strict=True):
+                    continue
+                for arg in _url_args(call, call.func.attr):
+                    for part in _host_parts(arg):
+                        for child in ast.walk(part):
+                            chain = _attr_chain(child)
+                            if len(chain) >= 2 and chain[0] in _SELF:
+                                out.setdefault(f"{rel}:{fn.cls}", set()).add(chain[1])
+    return {key: frozenset(value) for key, value in out.items()}
+
+
 def scan_modules(sources: dict[str, str]) -> dict[str, list[tuple[str, int, str]]]:
     """Scan several modules together (re-exports and factories resolve across them)."""
     modules = {rel: _parsed(rel, src) for rel, src in sources.items()}
     out = {}
-    for rel, bindings in _analyse(modules)[0].items():
-        scanner = _Scanner(bindings)
+    bindings, facts = _analyse(modules)
+    host_attrs = _mutable_host_attrs(modules, bindings, facts)
+    for rel, binding in bindings.items():
+        scanner = _Scanner(binding, host_attrs)
         scanner.visit(modules[rel].tree)
         out[rel] = scanner.findings
     return out
@@ -2323,8 +2434,9 @@ def _scan_repo(extra: dict[str, str] | None = None):
     in_scope: dict[str, list[tuple[str, int, str]]] = {}
     outside: dict[str, list[tuple[str, int, str]]] = {}
     provider_modules = {rel for rel, m in modules.items() if _is_provider_module(m)}
+    host_attrs = _mutable_host_attrs(modules, bindings, facts)
     for rel, module in modules.items():
-        scanner = _Scanner(bindings[rel])
+        scanner = _Scanner(bindings[rel], host_attrs)
         scanner.visit(module.tree)
         if scanner.findings:
             (in_scope if rel in provider_modules else outside)[rel] = scanner.findings
@@ -4023,3 +4135,65 @@ def test_a_vendored_file_keeping_the_real_httpx_is_caught():
     rel = "agents/vendor/hermes/plugins/web/_common.py"
     findings = _mutated(rel, "from agents.vendor.hermes_compat import httpx\n", "import httpx\n")
     assert findings and all(q == "http_get_json" for q, _, _ in findings)
+
+
+def test_dynamic_client_classes_are_bare_constructors():
+    probes = {
+        "type of ledgered client": "from agents.core.llm.egress import llm_async_client\n"
+            "def f():\n    return type(llm_async_client('probe'))()\n",
+        "local type alias": "from agents.core.llm.egress import llm_async_client\n"
+            "_Bare = type(llm_async_client('probe'))\ndef f():\n    return _Bare()\n",
+        "instance class": "from agents.core.llm.egress import llm_async_client\n"
+            "class Provider:\n    def __init__(self):\n        self.client = llm_async_client('probe')\n"
+            "    def f(self):\n        return self.client.__class__()\n",
+        "mro": "from agents.core.llm.egress import llm_async_client\n"
+            "def f():\n    c = llm_async_client('probe')\n    return type(c).__mro__[0]()\n",
+        "bases": "from agents.core.llm.egress import llm_async_client\n"
+            "def f():\n    c = llm_async_client('probe')\n    return type(c).__bases__[0]()\n",
+        "sdk type": "import ollama\nfrom agents.core.llm.egress import llm_sync_request_hook\n"
+            "def f():\n    c = ollama.Client(event_hooks={'request': [llm_sync_request_hook('ollama')]})\n"
+            "    return type(c)(host='http://127.0.0.1:11434')\n",
+        "dynamic subclass": "from agents.core.llm.egress import llm_async_client\n"
+            "class Bare(type(llm_async_client('probe'))):\n    pass\n",
+        "mro subclass": "from agents.core.llm.egress import llm_async_client\n"
+            "class Bare(type(llm_async_client('probe')).__mro__[0]):\n    pass\n",
+    }
+    for label, source in probes.items():
+        findings = scan_source(source)
+        target_line = source.count("\n") - int(label.endswith("subclass"))
+        assert any(line == target_line and ("bare" in shape or "SDK" in shape)
+                   for _, line, shape in findings), (label, findings)
+
+
+def test_host_assignment_after_sender_construction_is_caught():
+    users = {
+        "attribute": "q.url = url\n",
+        "setattr": "setattr(q, 'url', url)\n",
+        "vars": "vars(q)['url'] = url\n",
+        "dict": "q.__dict__['url'] = url\n",
+    }
+    for label, assignment in users.items():
+        user = ("from agents.core.netx import Pinned\n"
+                "def f(url, points):\n    q = Pinned()\n    " + assignment
+                + "    return q.upsert(points)\n")
+        findings = scan_modules({_NETX: _NETX_SRC, _USER: user})[_USER]
+        assert any("host" in shape for _, _, shape in findings), (label, findings)
+
+
+def test_real_memory_senders_cannot_take_a_planted_host():
+    qdrant = "agents/core/memory/qdrant_store.py"
+    graph = "agents/core/memory/graph.py"
+    user = ("from agents.core.memory.qdrant_store import QdrantVectorStore\n"
+            "from agents.core.memory.graph import Neo4jGraph\n"
+            "def f(url, points, prompt):\n"
+            "    q = QdrantVectorStore(dimension=1)\n"
+            "    q.url = url\n"
+            "    q.add(points)\n"
+            "    g = Neo4jGraph()\n"
+            "    g._tx_url = url\n"
+            "    g._connected = True\n"
+            "    return g.query(prompt)\n")
+    sources = {rel: (REPO / rel).read_text(encoding="utf-8") for rel in (qdrant, graph)}
+    findings = scan_modules({**sources, _USER: user})[_USER]
+    host_lines = {line for _, line, shape in findings if "assigns host" in shape}
+    assert host_lines == {5, 8}, findings

@@ -100,6 +100,14 @@ def _text(value: object, limit: int) -> str:
     return "".join(ch if ch.isprintable() else " " for ch in text)[:limit]
 
 
+def request_port(scheme: str, port: int | None) -> int | None:
+    return {"http": 80, "https": 443}.get(scheme) if port is None else _valid_port(port)
+
+
+def _valid_port(port: object) -> int | None:
+    return port if type(port) is int and 1 <= port <= 65535 else None
+
+
 def _persistable(event: dict) -> dict:
     """The only fields that ever reach the disk, each bounded (no prompt content)."""
     method = re.sub(r"[^A-Z]", "", str(event.get("method") or "").upper())[:16]
@@ -107,6 +115,7 @@ def _persistable(event: dict) -> dict:
         "ts": str(event["ts"])[:40],
         "plugin": _text(event.get("plugin"), _MAX_NAME) or "unknown",
         "host": _HOST_CHARS.sub("", str(event.get("host") or ""))[:_MAX_HOST],
+        "port": _valid_port(event.get("port")),
         "method": method or "GET",
         "allowed": bool(event.get("allowed")),
         "local": bool(event.get("local")),
@@ -155,7 +164,7 @@ class EgressLedgerStore:
         self._path = Path(path) if path is not None else None
         self.max_events = max(1, int(max_events))
         self.max_rows = max(1, int(max_rows))
-        self._ready: set[str] = set()
+        self._ready: dict[str, tuple[int, int]] = {}
         self._ready_lock = threading.Lock()
         # The writer's one long-lived connection: (path, (st_dev, st_ino), connection).
         self._writer: tuple[str, tuple[int, int], sqlite3.Connection] | None = None
@@ -174,22 +183,32 @@ class EgressLedgerStore:
 
         path = self.path if path is None else path
         key = str(path)
-        fresh = key not in self._ready or not path.exists()
+        # A restore can put a pre-upgrade database back at the same path.
+        try:
+            st = path.stat()
+            fresh = self._ready.get(key) != (st.st_dev, st.st_ino)
+        except FileNotFoundError:
+            fresh = True
         if fresh:
             path.parent.mkdir(parents=True, exist_ok=True)
             ensure_private(path)
+            st = path.stat()
         conn = sqlite3.connect(path, timeout=_STORE_TIMEOUT_S, isolation_level=None,
                                check_same_thread=False)
         try:
             if fresh:
                 conn.execute("PRAGMA journal_mode=WAL")
+                # Serialize the schema probe and upgrade across readers and writers.
+                conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY,"
                     " boot TEXT NOT NULL, model INTEGER NOT NULL, ts TEXT NOT NULL,"
-                    " plugin TEXT NOT NULL, host TEXT NOT NULL, method TEXT NOT NULL,"
+                    " plugin TEXT NOT NULL, host TEXT NOT NULL, port INTEGER, method TEXT NOT NULL,"
                     " allowed INTEGER NOT NULL, local INTEGER NOT NULL, reason TEXT NOT NULL)"
                 )
                 conn.execute("CREATE INDEX IF NOT EXISTS events_class ON events (model, id)")
+                if "port" not in {row[1] for row in conn.execute("PRAGMA table_info(events)")}:
+                    conn.execute("ALTER TABLE events ADD COLUMN port INTEGER")
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS tallies (plugin TEXT PRIMARY KEY,"
                     " total INTEGER NOT NULL, allowed INTEGER NOT NULL,"
@@ -205,9 +224,10 @@ class EgressLedgerStore:
                     "CREATE TABLE IF NOT EXISTS writers (boot TEXT PRIMARY KEY,"
                     " seq INTEGER NOT NULL, ts TEXT NOT NULL)"
                 )
+                conn.commit()
                 ensure_private(path)  # narrow sidecars an older writer left looser
                 with self._ready_lock:
-                    self._ready.add(key)
+                    self._ready[key] = (st.st_dev, st.st_ino)
             conn.execute("PRAGMA synchronous=NORMAL")
         except Exception:
             conn.close()
@@ -270,9 +290,9 @@ class EgressLedgerStore:
                     external = 1 if row["allowed"] and not row["local"] else 0
                     classes.add(model)
                     conn.execute(
-                        "INSERT INTO events (boot, model, ts, plugin, host, method, allowed,"
-                        " local, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (boot, model, row["ts"], row["plugin"], row["host"], row["method"],
+                        "INSERT INTO events (boot, model, ts, plugin, host, port, method, allowed,"
+                        " local, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (boot, model, row["ts"], row["plugin"], row["host"], row["port"], row["method"],
                          allowed, 1 if row["local"] else 0, row["reason"]),
                     )
                     conn.execute(
@@ -335,12 +355,12 @@ class EgressLedgerStore:
             }
             events = []
             if limit > 0:
-                for row_boot, ts, name, host, method, ok, local, reason in conn.execute(
-                        "SELECT boot, ts, plugin, host, method, allowed, local, reason"
+                for row_boot, ts, name, host, port, method, ok, local, reason in conn.execute(
+                        "SELECT boot, ts, plugin, host, port, method, allowed, local, reason"
                         " FROM events WHERE (? IS NULL OR plugin = ?) ORDER BY id DESC LIMIT ?",
                         (plugin, plugin, limit)):
                     events.append({
-                        "ts": ts, "plugin": name, "host": host, "method": method,
+                        "ts": ts, "plugin": name, "host": host, "port": _valid_port(port), "method": method,
                         "allowed": bool(ok), "local": bool(local), "reason": reason,
                         "origin": "live" if row_boot == boot else "restored",
                     })
@@ -472,6 +492,7 @@ class EgressMonitor:
         *,
         allowed: bool,
         local: bool,
+        port: int | None = None,
         reason: str = "",
     ) -> None:
         """Record one outbound attempt. Never raises and never touches the disk — it runs
@@ -481,6 +502,7 @@ class EgressMonitor:
             "ts": ts,
             "plugin": plugin or "unknown",
             "host": host or "",
+            "port": _valid_port(port),
             "method": (method or "GET").upper(),
             "allowed": bool(allowed),
             "local": bool(local),

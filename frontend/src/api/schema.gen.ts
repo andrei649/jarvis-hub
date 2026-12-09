@@ -505,6 +505,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/chat/stream/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Stream
+         * @description Reattach by private key, turn ID and Last-Event-ID. Never start a turn.
+         */
+        post: operations["resume_stream_chat_stream_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/stream/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discard Stream
+         * @description Forget replay data and cancel any remaining work for this stream.
+         */
+        post: operations["discard_stream_chat_stream_discard_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/chat/pending": {
         parameters: {
             query?: never;
@@ -14115,6 +14155,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/presence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Presence
+         * @description Owner-only presence; a bounded wait wakes when durable identity is removed.
+         */
+        get: operations["get_session_presence_sessions__session_id__presence_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/transcript": {
         parameters: {
             query?: never;
@@ -18919,6 +18979,8 @@ export interface components {
             reasoning?: ("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra") | null;
             /** Session Id */
             session_id?: string | null;
+            /** Expected Session Instance */
+            expected_session_instance?: string | null;
             /**
              * Tool Events
              * @default false
@@ -18953,6 +19015,8 @@ export interface components {
             reply: string;
             /** Session Id */
             session_id?: string | null;
+            /** Session Instance */
+            session_instance?: string | null;
             /** History Source Used */
             history_source_used?: boolean | null;
             /** Board Sources */
@@ -20313,6 +20377,8 @@ export interface components {
         };
         /** MCPConsentGrantBody */
         MCPConsentGrantBody: {
+            /** Definition Digest */
+            definition_digest: string;
             /** Tool */
             tool: string;
             /**
@@ -21789,6 +21855,16 @@ export interface components {
              * @default 200
              */
             max_reviews: number;
+        };
+        /** SessionPresence */
+        SessionPresence: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "present" | "missing" | "unknown";
+            /** Instance */
+            instance: string | null;
         };
         /** SetupValueBody */
         SetupValueBody: {
@@ -23685,6 +23761,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_stream_chat_stream_resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    discard_stream_chat_stream_discard_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
@@ -36149,7 +36265,9 @@ export interface operations {
     };
     selection_status_api_admin_llm_provider_selection_get: {
         parameters: {
-            query?: never;
+            query?: {
+                choices?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -36163,6 +36281,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -44993,6 +45120,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_presence_sessions__session_id__presence_get: {
+        parameters: {
+            query?: {
+                wait?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionPresence"];
                 };
             };
             /** @description Validation Error */

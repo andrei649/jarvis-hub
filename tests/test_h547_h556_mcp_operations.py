@@ -216,7 +216,7 @@ async def test_http_connect_passes_timeout_and_tls_and_refuses_bad_material(tmp_
             seen.update(kw)
 
         async def initialize(self):
-            return {"capabilities": {}}
+            return {"protocolVersion": "2025-11-25", "capabilities": {}}
 
         async def request(self, method, params, max_bytes=None):
             return {"result": {"tools": [{"name": "t", "inputSchema": {"type": "object"}}]}}

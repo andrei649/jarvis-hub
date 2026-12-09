@@ -9,6 +9,7 @@ responder.  No external cloud socket or personal owner credential is used.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import re
@@ -137,6 +138,79 @@ class GeminiLoopback:
         }
 
 
+def _loopback_only(event, args):
+    # Background plugins can resolve public names even with both model URLs local.
+    if event == "socket.getaddrinfo":
+        host = args[0]
+    elif event == "socket.connect" and isinstance(args[1], tuple):
+        host = args[1][0]
+    else:
+        return
+    if host not in (None, "localhost", "127.0.0.1", "::1", b"localhost", b"127.0.0.1", b"::1"):
+        raise PermissionError("routing fixture allows loopback only")
+
+
+class InterruptibleModel(FakeOpenAIServer):
+    """Keep the first marked request busy until the next streamed question."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.tool_returned = threading.Event()
+
+    def tool_choice(self, payload):
+        if any("Write the recovery trial note" in str(m.get("content"))
+               for m in payload["messages"] if m.get("role") == "user"):
+            if any(m.get("tool_call_id") == "trial_write" for m in payload["messages"]):
+                return None
+            if not any(t["function"]["name"] == "file_write" for t in payload["tools"]):
+                return None
+            args = json.dumps({"path": "trial.txt", "content": "synthetic note"})
+            call = {"id": "trial_write", "type": "function",
+                    "function": {"name": "file_write", "arguments": args}}
+            return {"index": 0, "finish_reason": "tool_calls",
+                    "message": {"role": "assistant", "content": "", "tool_calls": [call]}}
+        if not any("Read the clock for the recovery trial" in str(m.get("content"))
+                   for m in payload["messages"] if m.get("role") == "user"):
+            return None
+        if any(m.get("role") == "tool" and m.get("tool_call_id") == "trial_clock"
+               for m in payload["messages"]):
+            self.tool_returned.set()
+            self.stopping.wait(90)
+            return None
+        if not any(t["function"]["name"] == "time" for t in payload["tools"]):
+            return None
+        call = {"id": "trial_clock", "type": "function", "function": {"name": "time", "arguments": "{}"}}
+        return {"index": 0, "finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": "", "tool_calls": [call]}}
+
+    def stream_chunks(self, prompt, reply, model, completion_id):
+        if "Pause after a visible fragment" in prompt and "Check the next question" not in prompt:
+            yield {"id": completion_id, "model": model, "object": "chat.completion.chunk",
+                   "choices": [{"index": 0, "finish_reason": None, "delta": {
+                       "content": "Recovered violet notebook. The next page contains a sketch of a garden. "
+                                  "Review the pencil marks before adding the date and sharing the finished drawing. "}}]}
+            self.stopping.wait(90)
+            return
+        yield from super().stream_chunks(prompt, reply, model, completion_id)
+
+    def record(self, path, payload):
+        super().record(path, payload)
+        if not payload.get("stream"):
+            return
+        prompt = split_messages(payload.get("messages"))[1]
+        if "Pause for the interruption trial" in prompt and not self.started.is_set():
+            self.started.set()
+            self.release.wait(90)
+        elif self.started.is_set():
+            self.release.set()
+
+    def stop(self):
+        self.release.set()
+        super().stop()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("hub_port", type=int)
@@ -145,6 +219,8 @@ def main() -> None:
     args = parser.parse_args()
     if len({args.hub_port, args.local_port, args.cloud_port}) != 3:
         parser.error("hub, local, and cloud ports must be distinct")
+
+    sys.addaudithook(_loopback_only)
 
     import httpx
     import uvicorn
@@ -156,6 +232,9 @@ def main() -> None:
         keys = run_dir / "keys"
         home.mkdir()
         keys.mkdir()
+        workspace = home / "workspace"
+        workspace.mkdir()
+        target = workspace / "trial.txt"
         environ = scrubbed(dict(os.environ))
         environ.update({
             "PYTHON_DOTENV_DISABLED": "1", "PYTHONUNBUFFERED": "1",
@@ -168,12 +247,13 @@ def main() -> None:
             "JARVIS_LLM_WARMUP": "0", "JARVIS_MCP_AUTOCONNECT": "0",
             "JARVIS_LM_STUDIO_URL": f"http://127.0.0.1:{args.local_port}",
             "JARVIS_OLLAMA_URL": "http://127.0.0.1:9", "NERVA_WORKSPACE_SCHEDULER": "0",
-            "MEMORY_EMBED_TURNS": "0",
+            "MEMORY_EMBED_TURNS": "0", "JARVIS_FILE_TOOLS": "1",
+            "JARVIS_FILE_ROOTS": str(workspace), "JARVIS_FILE_WRITE_ROOTS": str(workspace),
         })
         os.environ.clear()
         os.environ.update(environ)
 
-        local = FakeOpenAIServer(port=args.local_port, model=LOCAL_MODEL).start()
+        local = InterruptibleModel(port=args.local_port, model=LOCAL_MODEL).start()
         cloud = GeminiLoopback(args.cloud_port)
         cloud.start()
         try:
@@ -207,6 +287,11 @@ def main() -> None:
             gemini_module.llm_async_client = fixture_client
 
             async def routing_snapshot(request: Request) -> dict:
+                task_id = request.query_params.get("trial_task", "")
+                task = web.orch.autonomy_queue.get(int(task_id)) if task_id.isdecimal() else None
+                args = task.payload.get("args", {}) if task and task.kind == "toolrpc.file_write" else {}
+                exact_trial = (args.get("content") == "synthetic note"
+                               and (workspace / args.get("path", "")).resolve() == target.resolve())
                 with local._lock:
                     requests = list(local.requests)
                 completions = [r for r in requests if r["path"] == "/v1/chat/completions"]
@@ -216,8 +301,15 @@ def main() -> None:
                     for r in completions if r["body"].get("stream") is True
                 )
                 return {
+                    "exact_trial": exact_trial,
+                    "trial_written": target.is_file() and target.read_bytes() == b"synthetic note",
                     "local": {"count": len(completions), "model": LOCAL_MODEL if completions else "",
-                              "recovered": recovered},
+                              "recovered": recovered,
+                              "fragment_in_followup": any(
+                                  "Recovered violet notebook" in str(r["body"]) for r in completions
+                                  if "Check the next question" in str(r["body"])),
+                              "tool_returned": local.tool_returned.is_set(),
+                              "waiting": local.started.is_set() and not local.release.is_set()},
                     "cloud": cloud.snapshot(request.query_params.get("expected_reply", "")),
                 }
 
@@ -225,7 +317,10 @@ def main() -> None:
                 "/__test/routing", routing_snapshot, methods=["GET"],
                 dependencies=[Depends(web._admin_guard)], include_in_schema=False,
             )
-            uvicorn.run(web.app, host="127.0.0.1", port=args.hub_port, log_level="warning")
+            # Windows Proactor can use ConnectEx without socket.connect. Choose
+            # the selector explicitly so the audit hook also sees numeric hosts.
+            config = uvicorn.Config(web.app, host="127.0.0.1", port=args.hub_port, log_level="warning")
+            asyncio.run(uvicorn.Server(config).serve(), loop_factory=asyncio.SelectorEventLoop)
         finally:
             cloud.stop()
             local.stop()

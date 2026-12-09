@@ -1,0 +1,234 @@
+"""Review one exact model choice on the connected owner hub."""
+
+import argparse
+import json
+import re
+from urllib.parse import quote, urlsplit
+
+from .client import HubError
+from .custom_endpoints import BASE as CUSTOM
+
+SIGNED = "/api/admin/llm/provider-selection"
+RUNTIME = "/api/status/runtime"
+
+
+def _label(value):
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or len(value) > 512
+        or not value.isprintable()
+    ):
+        raise ValueError("invalid catalog label")
+    return value
+
+
+def _revision(value):
+    if type(value) is not int or value < 0:
+        raise ValueError("invalid revision")
+    return value
+
+
+def _catalog(client):
+    choices, unavailable = [], []
+    for kind, path, key in (
+        ("local", "/api/models/local", "models"),
+        ("custom", CUSTOM, "endpoints"),
+        ("signed", SIGNED + "?choices=true", "choices"),
+    ):
+        try:
+            catalog = client.get(path)
+        except HubError as exc:
+            if exc.status not in (404, 409, 503):
+                raise
+            unavailable.append(kind)
+            continue
+        # Older hubs ignore the query and return only the active selection.
+        if (
+            kind == "signed"
+            and isinstance(catalog, dict)
+            and key not in catalog
+            and catalog.get("status") in ("unselected", "selected", "stale")
+        ):
+            unavailable.append(kind)
+            continue
+        if not isinstance(catalog, dict) or not isinstance(catalog.get(key), list):
+            raise ValueError("invalid catalog")
+        if catalog.get("unavailable"):
+            unavailable.append(kind)
+            continue
+        for row in catalog[key]:
+            if not isinstance(row, dict):
+                raise ValueError("invalid model")
+            if kind == "local" and (
+                row.get("provider") not in ("lm-studio", "ollama") or row.get("available") is False
+            ):
+                continue
+            if (
+                kind == "custom"
+                and row.get("auth_type") != "none"
+                and row.get("credential_configured") is not True
+            ):
+                continue
+            item = {
+                "kind": kind,
+                "provider": _label(row["key" if kind == "custom" else "provider"]),
+                "model": _label(row["model" if kind != "local" else "id"]),
+                "active": row.get("active") is True,
+            }
+            if kind != "local":
+                item.update(host=_label(row["host"]), data_policy=_label(row["data_policy"]))
+                if item["data_policy"] not in (
+                    "local",
+                    "no-training",
+                    "trains-on-inputs",
+                    "unknown",
+                ):
+                    raise ValueError("unknown policy")
+            if kind == "custom":
+                if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", item["provider"]):
+                    raise ValueError("invalid endpoint key")
+                if row["destination_class"] not in ("loopback", "lan", "public"):
+                    raise ValueError("invalid destination")
+                item.update(
+                    destination=_label(row["destination_class"]),
+                    revision=_revision(row["revision"]),
+                    choice_epoch=_revision(catalog["choice_epoch"]),
+                )
+            if kind == "signed":
+                if not re.fullmatch(r"[0-9a-f]{64}", row["package_hash"]):
+                    raise ValueError("invalid package hash")
+                item.update(
+                    package_hash=row["package_hash"], revision=_revision(catalog["revision"])
+                )
+            choices.append(item)
+    return choices, unavailable
+
+
+def _select(client, item):
+    provider, model = item["provider"], item["model"]
+    if item["kind"] == "local":
+        result = client.request(
+            "POST", "/api/models/local/switch", {"provider": provider, "model": model}
+        )
+        return (
+            result.get("ok") is True
+            and result.get("active") == model
+            and result.get("provider") == provider
+        )
+    body = {
+        "expected_revision": item["revision"],
+        "acknowledge_unknown_price": True,
+        "acknowledge_data_policy": item["data_policy"] in ("unknown", "trains-on-inputs"),
+    }
+    if item["kind"] == "custom":
+        body.update(
+            expected_choice_epoch=item["choice_epoch"],
+            grant_destination=item["destination"] != "loopback",
+        )
+        result = client.request("PUT", CUSTOM + "/" + quote(provider, safe="") + "/activate", body)
+        return (
+            result.get("active") == "custom:" + provider
+            and result.get("revision") == item["revision"]
+            and result.get("choice_epoch") == item["choice_epoch"] + 1
+        )
+    body.update(provider=provider, model=model, package_hash=item["package_hash"])
+    result = client.request("PUT", SIGNED, body)
+    return (
+        result.get("status") == "selected"
+        and result.get("revision") == item["revision"] + 1
+        and all(result.get(k) == item[k] for k in ("provider", "model", "package_hash"))
+    )
+
+
+def run(ns, ctx):
+    from agents.core.paths import profile_error, profile_name
+
+    from .nerva import EXIT_FAILED, EXIT_OK
+
+    client = ctx.client()
+    writing = False
+    try:
+        runtime = client.get(RUNTIME)
+        profile = profile_name(ctx.environ) or "default"
+        if profile_error(ctx.environ) or runtime.get("profile") != profile:
+            ctx.err.write(
+                "The running hub profile does not match. Check the hub address and profile.\n"
+            )
+            return EXIT_FAILED
+        scope = runtime.get("scope")
+        if scope not in (("default", "custom") if profile == "default" else ("named",)):
+            raise ValueError("invalid profile scope")
+        address = urlsplit(client.base_url)
+        if address.scheme not in ("http", "https") or not address.hostname:
+            raise ValueError("invalid hub")
+        host = _label(address.scheme + "://" + address.netloc.rpartition("@")[2])
+        choices, unavailable = _catalog(client)
+        if ns.json:
+            ctx.dump(
+                {
+                    "hub": host,
+                    "profile": profile,
+                    "scope": scope,
+                    "choices": choices,
+                    "unavailable": unavailable,
+                }
+            )
+            return EXIT_OK
+        ctx.say(f"Hub {host}   Profile {profile} ({scope})   * selected within its route")
+        if unavailable:
+            ctx.say("Unavailable catalogs — " + ", ".join(unavailable))
+        ctx.say(
+            "Local choices switch the local model. Custom and signed choices set the compatible route."
+        )
+        ctx.say(
+            "Availability, credentials and actual routing are checked separately. No chat is sent."
+        )
+        for n, item in enumerate(choices, 1):
+            ctx.say(
+                f"{n}. {'*' if item['active'] else ' '} {item['kind']}  {item['provider']}  "
+                f"{item['model']}  {item.get('host', '')}"
+            )
+        if not ns.pick or not choices:
+            return EXIT_OK
+        if ctx.inp is None:
+            raise argparse.ArgumentTypeError("model selection requires input")
+        ctx.say("Choose a number or press Enter to cancel.")
+        answer = ctx.inp.readline().strip()
+        if not answer:
+            return EXIT_OK
+        if answer not in {str(n) for n in range(1, len(choices) + 1)}:
+            raise argparse.ArgumentTypeError("choose a listed number")
+        item = choices[int(answer) - 1]
+        ctx.say(json.dumps(item, ensure_ascii=False))
+        word = "select"
+        if item["kind"] != "local":
+            word = "accept"
+            ctx.say(
+                "This replaces the compatible model choice. Future requests may leave this machine."
+            )
+            ctx.say(
+                "Accept unknown pricing and the displayed data policy. Other routing and history rules still apply."
+            )
+            if item["kind"] == "custom" and item["destination"] != "loopback":
+                ctx.say("This also grants activation for the displayed network destination.")
+        ctx.say(f"Type {word} to confirm. Anything else cancels.")
+        if ctx.inp.readline().strip() != word:
+            ctx.say("Cancelled.")
+            return EXIT_OK
+        if client.get(RUNTIME) != runtime:
+            ctx.err.write("Hub changed. Review the choices again.\n")
+            return EXIT_FAILED
+        writing = True
+        if _select(client, item):
+            ctx.say("Hub confirmed the selection.")
+            return EXIT_OK
+    except HubError as exc:
+        if exc.status in (401, 403) and not writing:
+            raise
+        ctx.err.write(f"Hub request failed (HTTP {exc.status}).\n")
+    except (AttributeError, KeyError, TypeError, ValueError):
+        ctx.err.write("Could not verify the hub response. Check the running version.\n")
+    if writing:
+        ctx.err.write("Selection unconfirmed. Check the current choice before trying again.\n")
+    return EXIT_FAILED

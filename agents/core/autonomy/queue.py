@@ -2893,6 +2893,64 @@ class TaskQueue:
                 self._conn.rollback()
                 return False
 
+    def web_tool_outcomes(self, session_id: str, instance: str,
+                          requests: set[tuple[str, int, str]]) -> dict[tuple[str, int, str], str]:
+        """Read exact web-owner file effects for bounded HTTP history references."""
+        if (type(session_id) is not str or not session_id or len(session_id) > 256
+                or type(instance) is not str or not instance or len(instance) > 128
+                or type(requests) is not set or len(requests) > MAX_PER_CONSUMER):
+            return {}
+        results = {}
+        with self._lock:
+            for key in requests:
+                try:
+                    if (type(key) is not tuple or len(key) != 3
+                            or type(key[0]) is not str or re.fullmatch(r'[0-9a-f]{32}', key[0]) is None
+                            or type(key[1]) is not int or key[1] <= 0
+                            or key[2] not in {'file_write', 'file_patch', 'file_delete'}):
+                        continue
+                    origin_id, task_id, tool = key
+                    association = self._conn.execute('''SELECT t.*,o.session_id,o.session_instance,o.principal_key
+                        FROM chat_approval_tasks t JOIN chat_approval_origins o ON o.origin_id=t.origin_id
+                        WHERE t.task_id=? AND t.origin_id=? AND t.tool=? AND t.ready=1
+                        AND o.session_id=? AND o.session_instance=? AND o.principal_key=?''',
+                        (task_id, origin_id, tool, session_id, instance, '["web-owner"]')).fetchone()
+                    raw = self._conn.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()
+                    if association is None or raw is None:
+                        continue
+                    task = _row_to_task(raw)
+                    if (task.created_at != association['task_birth']
+                            or task.kind != f'toolrpc.{tool}'
+                            or task.payload.get('tool') != tool
+                            or task.payload.get('target', tool) != tool
+                            or association['intent_sha256'] != self._chat_intent_locked(task)
+                            or not self._mediation_signer.verify(
+                                self._file_origin_message(task, origin_id, association['intent_sha256']),
+                                association['h396_signature'])):
+                        continue
+                    events = self._conn.execute('''SELECT * FROM file_mutation_outcomes
+                        WHERE task_id=? ORDER BY sequence LIMIT 2''', (task_id,)).fetchall()
+                    if len(events) == 1:
+                        event = events[0]
+                        operation = tool.removeprefix('file_')
+                        if (event['origin_id'] == origin_id and event['operation'] == operation
+                                and type(event['sequence']) is int and event['sequence'] > 0
+                                and type(event['attempt_id']) is str
+                                and re.fullmatch(r'[0-9a-f]{32}', event['attempt_id']) is not None
+                                and type(event['target_sha256']) is str
+                                and _SHA256_HEX.fullmatch(event['target_sha256']) is not None
+                                and event['outcome'] in {'verified', 'refused'}
+                                and self._mediation_signer.verify(
+                                    self._file_outcome_message(event), event['signature'])):
+                            results[key] = 'applied' if event['outcome'] == 'verified' else 'refused'
+                    elif (not events and task.status == TaskStatus.BLOCKED.value
+                            and task.decided_by == 'policy' and task.decision == 'needs-approval'
+                            and task.human_decision is None and approval_is_pending(task)):
+                        results[key] = 'pending'
+                except (sqlite3.Error, TypeError, ValueError, KeyError, AttributeError):
+                    continue
+        return results
+
     def _finalize_chat_approval_locked(self, task: Task) -> None:
         producer = current_tool_approval()
         if producer is None:

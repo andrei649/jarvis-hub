@@ -299,7 +299,12 @@ export function McpPanel() {
   }, [servers.d]);
   const reloadAll = () => { servers.reload(); catalog.reload(); };
   const act = (p: Promise<any>, done: string) => p.then((r) => { setNote(r?.message || done); reloadAll(); })
-    .catch((err: any) => setNote(`not done · ${fail(err)}`));
+    .catch((err: any) => {
+      if (err?.status === 409 && ['definition_changed', 'unlisted_tool'].includes(err?.body?.error)) {
+        setNote('The tool changed. Review the refreshed listing before granting access.');
+        reloadAll();
+      } else setNote(`not done · ${fail(err)}`);
+    });
   const commit = useMemo(() => String((catalog.d as any)?.commit || '').slice(0, 8), [catalog.d]);
 
   return (
@@ -370,10 +375,11 @@ export function McpPanel() {
                   )}
                   <p>Cost per call is unknown unless a tool tariff is configured. Check the provider before use.</p>
                   <ul aria-label={`Tools listed by ${s.name}`}>
-                    {s.tools.map((t: { name: string; description?: string; read_only?: boolean; cost_usd?: number | null; price_status?: string }) => {
+                    {s.tools.map((t: { name: string; description?: string; definition_digest?: string; input_schema?: unknown; read_only?: boolean; cost_usd?: number | null; price_status?: string }) => {
                       const priceInfo = s.tool_prices?.[t.name];
                       const costUsd = typeof t.cost_usd === 'number' ? t.cost_usd : (typeof priceInfo?.cost_usd === 'number' ? priceInfo.cost_usd : null);
                       const priceText = costUsd === null ? 'Price unknown' : (costUsd === 0 ? 'Free ($0.00 / call)' : `$${costUsd.toFixed(2)} / call`);
+                      const reviewed = /^[a-f0-9]{64}$/.test(t.definition_digest ?? "");
                       const needsConsent = s.require_tool_consent === true && t.read_only !== true;
                       return (
                         <li key={t.name} style={{ marginBottom: 6 }}>
@@ -381,20 +387,26 @@ export function McpPanel() {
                           <div>{t.read_only === true ? 'Server reports read-only'
                             : s.trust === 'read-only' ? 'Blocked by the read-only setting' : 'May make changes'} · {priceText}</div>
                           {t.description && <div dir="auto" style={{ color: 'var(--ink-2)' }}>{t.description}</div>}
+                          {needsConsent && (reviewed
+                            ? <details><summary>Review tool inputs</summary>
+                                <pre style={{whiteSpace:'pre-wrap', overflowWrap:'anywhere'}}>{JSON.stringify(t.input_schema, null, 2)}</pre>
+                              </details>
+                            : <p>Update the hub and reload this list to review the tool before granting access.</p>)}
                           {needsConsent && (
                             <div style={{ display: 'flex', gap: 4, marginTop: 4, flexWrap: 'wrap' }}>
                               <button
                                 className="tool-btn"
+                                disabled={!reviewed}
                                 aria-label={`Allow ${t.name} once`}
-                                onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/consent`, { tool: t.name, duration: 'once', ...(sid ? { session_id: sid } : {}) }, { admin: true }), `allowed ${t.name} once`)}
+                                onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/consent`, { tool: t.name, definition_digest: t.definition_digest, duration: 'once', ...(sid ? { session_id: sid } : {}) }, { admin: true }), `allowed ${t.name} once`)}
                               >
                                 Allow once
                               </button>
                               <button
                                 className="tool-btn"
                                 aria-label={`Allow ${t.name} for session`}
-                                disabled={!sid}
-                                onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/consent`, { tool: t.name, duration: 'session', session_id: sid }, { admin: true }), `allowed ${t.name} for session`)}
+                                disabled={!reviewed || !sid}
+                                onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/consent`, { tool: t.name, definition_digest: t.definition_digest, duration: 'session', session_id: sid }, { admin: true }), `allowed ${t.name} for session`)}
                               >
                                 Allow session
                               </button>

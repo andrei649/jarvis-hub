@@ -30,6 +30,7 @@ from . import service_install, skill_sources
 from .client import HubClient, HubError, HubUnavailable, hub_url, is_loopback_url
 from .custom_endpoints import run as cmd_custom_provider
 from .mcp_catalog import run as cmd_mcp
+from .model_picker import run as cmd_model
 from .rooms import run as cmd_rooms
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -131,6 +132,8 @@ def _profile_arg(value: str) -> str:
     """A profile name ``agents.core.paths`` accepts, else a usage error (exit 2)."""
     from agents.core.paths import PROFILE_ENV, profile_error
 
+    if value != value.strip():
+        raise argparse.ArgumentTypeError("profile name must not have surrounding spaces")
     refused = profile_error({PROFILE_ENV: value})
     if refused:
         raise argparse.ArgumentTypeError(refused)
@@ -176,7 +179,7 @@ def _apply_profile_early(raw: list[str]) -> None:
     from agents.core.paths import PROFILE_ENV, profile_error
 
     name = _leading_profile(raw)
-    if name is not None and not profile_error({PROFILE_ENV: name}):
+    if name is not None and name == name.strip() and not profile_error({PROFILE_ENV: name}):
         os.environ.update({PROFILE_ENV: name})
 
 
@@ -196,12 +199,24 @@ def build_parser() -> argparse.ArgumentParser:
                              "('default' is the main one); online verbs still reach NERVA_HUB_URL")
     verbs = parser.add_subparsers(dest="verb", required=True, metavar="verb")
 
+    profile_cmd = verbs.add_parser("profile", help="create and inspect isolated local profiles")
+    profile_verbs = profile_cmd.add_subparsers(dest="action", required=True, metavar="action")
+    profile_verbs.add_parser("list", help="list local named profiles").add_argument("--json", action="store_true")
+    profile_verbs.add_parser("status", help="show the profile selected for this command").add_argument("--json", action="store_true")
+    profile_create = profile_verbs.add_parser("create", help="create an empty named profile")
+    profile_create.add_argument("name", type=_profile_arg)
+    profile_create.add_argument("--json", action="store_true")
+
     from .nous_auth import configure_parser as configure_nous_auth
     configure_nous_auth(verbs)
     from .secrets import register_parser as configure_secrets
     configure_secrets(verbs)
     from .custom_endpoints import register_parser as configure_custom_endpoints
     configure_custom_endpoints(verbs)
+    model = verbs.add_parser("model", help="list local, custom and installed signed choices on the running hub")
+    mode = model.add_mutually_exclusive_group()
+    mode.add_argument("--pick", action="store_true", help="review and select one model interactively")
+    mode.add_argument("--json", action="store_true", help="list choices as JSON without changing anything")
     from .mcp_catalog import register_parser as configure_mcp_catalog
     configure_mcp_catalog(verbs)
     from .rooms import register_parser as configure_rooms
@@ -320,6 +335,22 @@ def build_parser() -> argparse.ArgumentParser:
     config_unset.add_argument("name", help=path_help)
     _selection_flags(config_unset)
     config_verbs.add_parser("check", help="validate every stored value against its declared schema")
+    task_models = config_verbs.add_parser(
+        "task-models", help="show local task model choices and overrides for this profile (offline)")
+    task_mode = task_models.add_mutually_exclusive_group()
+    task_mode.add_argument("--json", action="store_true")
+    task_mode.add_argument("--edit", action="store_true", help="choose a task and enter or clear its local model ID")
+    fallbacks = config_verbs.add_parser("fallbacks", help="ordered, opt-in local model fallbacks for this profile")
+    fallback_verbs = fallbacks.add_subparsers(dest="fallback_action", required=True, metavar="action")
+    fallback_list = fallback_verbs.add_parser("list", help="show fallback order and eligibility limits")
+    fallback_list.add_argument("--json", action="store_true")
+    fallback_add = fallback_verbs.add_parser("add", help="append one local fallback (maximum 4)")
+    fallback_add.add_argument("provider", choices=["lm-studio", "ollama"])
+    fallback_add.add_argument("origin", help="canonical loopback HTTP(S) origin")
+    fallback_add.add_argument("model", help="local model ID")
+    fallback_remove = fallback_verbs.add_parser("remove", help="remove a fallback by its 1-based position")
+    fallback_remove.add_argument("position", type=int)
+    fallback_verbs.add_parser("clear", help="disable all configured local fallbacks")
     # H006 — the rest of `hermes config`: an editor over the declared settings, the files,
     # and a migration an operator can read before a boot applies it.
     config_edit = config_verbs.add_parser(
@@ -340,6 +371,8 @@ def build_parser() -> argparse.ArgumentParser:
     config_env = config_verbs.add_parser(
         "env", help="every environment variable the hub reads: set or unset, where from, what it is for")
     config_env.add_argument("--set", action="store_true", help="only the variables that are set")
+    config_env.add_argument("--credentials", action="store_true",
+                            help="offline credential sources and affected integrations, names only")
     config_env.add_argument("--json", action="store_true")
     # H258 review m6 — the values a migration step could not carry, kept aside (masked).
     config_retired = config_verbs.add_parser(
@@ -2130,7 +2163,52 @@ def _coerce_inner(value: str) -> Any:
 
 
 def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
+    if ns.action == "env" and ns.credentials:
+        from .credential_readiness import run
+
+        return run(ns, ctx)
     settings = _settings()
+    if ns.action == "fallbacks":
+        return _config_fallbacks(ns, ctx, settings)
+    if ns.action == "task-models":
+        from agents.core.env_provenance import hub_value
+        from agents.core.llm.auxiliary_text import AuxiliaryConfigError, auxiliary_choices
+
+        try:
+            choices = auxiliary_choices(lookup=lambda name: hub_value(name, ctx.environ) or "")
+        except (AuxiliaryConfigError, RuntimeError, OSError):
+            ctx.err.write("Cannot resolve local task models. Check this profile's settings and model overrides.\n")
+            return EXIT_FAILED
+        if ns.json:
+            ctx.dump(choices)
+        else:
+            ctx.say("Local task models for the next hub launch. Model availability is unchecked.")
+            for number, item in enumerate(choices, 1):
+                choice = (f"{item['model']} ({item['source']})" if item["model"] is not None
+                          else f"active model (fallback {item['fallback']})")
+                ctx.say(f"{number}. {item['task']:<24} {choice}  [{item['env_name']}]")
+            if ns.edit:
+                if ctx.inp is None:
+                    ctx.err.write("Task selection needs an input stream. Use config set instead.\n")
+                    return EXIT_USAGE
+                ctx.say("Enter a task number, or press Enter to cancel.")
+                answer = ctx.inp.readline().strip()
+                if not answer:
+                    return EXIT_OK
+                if answer not in {str(n) for n in range(1, len(choices) + 1)}:
+                    ctx.err.write("Choose a listed task number.\n")
+                    return EXIT_USAGE
+                task = choices[int(answer) - 1]["task"]
+                ctx.say(f"Enter a local model ID for {task}, - to clear, or press Enter to cancel.")
+                model = ctx.inp.readline().strip()
+                if not model:
+                    return EXIT_OK
+                return cmd_config(argparse.Namespace(action="unset" if model == "-" else "set",
+                                                     name=f"llm.auxiliary_models.{task}", value=model), ctx)
+            ctx.say("Open the menu with nerva config task-models --edit")
+            ctx.say("Choose with nerva config set llm.auxiliary_models.TASK MODEL")
+            ctx.say("Remove with nerva config unset llm.auxiliary_models.TASK")
+        return EXIT_OK
     if ns.action == "list":
         groups = settings.get_all()
         if ns.category:
@@ -2204,7 +2282,9 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
                 if ns.action == "unset":
                     value = settings_path.unset_in(current, path)
                 else:
-                    value = settings_path.set_in(current, path, _coerce_inner(ns.value))
+                    # A numeric model ID is still text.
+                    inner = ns.value if (category, key) == ("llm", "auxiliary_models") else _coerce_inner(ns.value)
+                    value = settings_path.set_in(current, path, inner)
             elif ns.action == "unset":
                 value = copy.deepcopy(spec.get("value"))
             else:
@@ -2271,6 +2351,57 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         _check_environment(ctx)
         return EXIT_FAILED if problems or refused else EXIT_OK
     return EXIT_USAGE
+
+
+def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
+    from agents.core.autonomy import mode
+    from agents.core.llm.fallback_settings import fallback_problem, read_local_fallbacks
+    from agents.core.settings_lock import SettingsLockBusy
+
+    name = "llm.local_fallbacks"
+    limits = ("Text and eligible tool rounds on the active local provider and loopback origin. "
+              "Alternatives can see earlier tool results. Pinned requests keep their original route.")
+    if ns.fallback_action == "list":
+        try:
+            rows = read_local_fallbacks()
+        except (OSError, ValueError, RuntimeError) as exc:
+            ctx.err.write(f"{name}: {exc}\n")
+            return EXIT_FAILED
+        if ns.json:
+            ctx.dump({"enabled": bool(rows), "fallbacks": rows, "max_entries": 4, "eligibility": limits})
+        else:
+            ctx.say(f"Local fallback {'enabled' if rows else 'disabled'} ({len(rows)}/4 entries)")
+            for number, item in enumerate(rows, 1):
+                ctx.say(f"{number}. {item['provider']} {item['origin']} {item['model']}")
+            ctx.say(limits)
+        return EXIT_OK
+    try:
+        with mode._write_lock:
+            refusal = _managed_refusal(name, "llm", "local_fallbacks")
+            if refusal:
+                ctx.err.write(refusal + "\n")
+                return EXIT_FAILED
+            rows = [] if ns.fallback_action == "clear" else read_local_fallbacks()
+            if ns.fallback_action == "add":
+                rows.append({"provider": ns.provider, "origin": ns.origin, "model": ns.model})
+            elif ns.fallback_action == "remove":
+                if not 1 <= ns.position <= len(rows):
+                    ctx.err.write(f"{name}: choose a position from 1 to {len(rows)}\n")
+                    return EXIT_FAILED
+                rows.pop(ns.position - 1)
+            problem = fallback_problem(rows)
+            if problem:
+                ctx.err.write(problem + "\n")
+                return EXIT_FAILED
+            refusal = _write_setting(settings, name, "llm", "local_fallbacks", rows, ns)
+            if refusal:
+                ctx.err.write("".join(line + "\n" for line in refusal))
+                return EXIT_FAILED
+    except (OSError, ValueError, RuntimeError, SettingsLockBusy) as exc:
+        ctx.err.write(f"{name}: not changed — {exc}\n")
+        return EXIT_FAILED
+    ctx.say(f"{name}: {'disabled' if not rows else f'{len(rows)} ordered entries saved'}")
+    return EXIT_OK
 
 
 def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
@@ -2779,6 +2910,8 @@ def _busy(exc: sqlite3.Error) -> str:
 
 
 def _when_applied(category: str, key: str, spec: Mapping[str, Any]) -> str:
+    if (category, key) == ("llm", "auxiliary_models"):
+        return "next local task unless overridden. Check nerva config task-models"
     if _applies_at_restart(category, key, str(spec.get("kind", ""))):
         return "restart the hub to apply it"
     if category == "autonomy" and key in ("mode", "agent_modes"):     # H484: synced per tick
@@ -8069,6 +8202,37 @@ def cmd_security(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_UNAVAILABLE
 
 
+def cmd_profile(ns: argparse.Namespace, ctx: Context) -> int:
+    from . import profiles
+
+    try:
+        if ns.action == "create":
+            result = profiles.create(ctx.environ, ns.name)
+        elif ns.action == "list":
+            result = profiles.list_profiles(ctx.environ)
+        else:
+            result = profiles.status(ctx.environ)
+    except profiles.ProfileError as exc:
+        ctx.err.write(f"{exc}\n")
+        return EXIT_USAGE
+    except (OSError, RuntimeError) as exc:
+        ctx.err.write(f"profile {ns.action} failed: {exc}\n")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump(result)
+    elif ns.action == "list":
+        for row in result["profiles"]:
+            ctx.say(f"{'*' if row['active'] else ' '} {row['name']}  {row['data_root']}")
+    elif ns.action == "status":
+        ctx.say(f"active profile: {result['active']}")
+        ctx.say(f"data root: {result['data_root']}")
+        if not result["exists"]:
+            ctx.say("not created yet")
+    else:
+        ctx.say(f"created profile {result['name']}: {result['data_root']}")
+    return EXIT_OK
+
+
 def cmd_auth(ns: argparse.Namespace, ctx: Context) -> int:
     from .nous_auth import run
     return run(ns, ctx)
@@ -8218,6 +8382,7 @@ def cmd_import(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
+    "profile": cmd_profile,
     "secrets": cmd_secrets,
     "kanban": cmd_kanban,
     "project": cmd_project,
@@ -8248,6 +8413,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     # argparse names the verb as typed, so each alias dispatches too.
     **dict.fromkeys(("journey", *_JOURNEY_ALIASES), cmd_journey),
     "provider": cmd_custom_provider,
+    "model": cmd_model,
     "moa": cmd_moa,
     "sync": cmd_sync,
     "pets": cmd_pets,

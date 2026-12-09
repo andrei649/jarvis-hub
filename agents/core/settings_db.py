@@ -240,6 +240,7 @@ DEFAULTS: list[dict[str, Any]] = [
     # general
     dict(category="general", key="timezone",         value="Europe/Bucharest",    label="Timezone",           kind="select",  opts=["Europe/Bucharest","UTC","US/Eastern"]),
     dict(category="general", key="wake_words",       value=["nerva","jarvis","hub"], label="Wake words",      kind="tags"),
+    dict(category="general", key="dashboard_weather", value=False, label="Automatic dashboard weather from wttr.in (sees your public IP and can infer approximate location)", kind="toggle"),
     dict(category="commands", key="quick_commands", value={}, label="Owner quick commands — JSON aliases or fixed shell commands (execution always needs approval)", kind="json"),
     # H058 — which user-tier slash commands a non-owner may run, per channel ("*" = any)
     # and per scope. Fails closed: {} (and any channel/scope left out) leaves /help and /whoami.
@@ -263,6 +264,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="lm_studio_url",    value="http://localhost:1234",  label="LM Studio URL",    kind="text"),
     dict(category="llm",     key="ollama_url",       value="http://localhost:11434", label="Ollama URL",       kind="text"),
     dict(category="llm",     key="default_model",    value="google/gemma-4-12b",  label="Default local model", kind="model-select"),
+    dict(category="llm", key="auxiliary_models", value={}, label="Local auxiliary task models", kind="json"),
+    dict(category="llm", key="local_fallbacks", value=[], label="Ordered local model fallbacks (opt-in; at most 4)", kind="json"),
     dict(category="llm",     key="temperature",      value=0.7,                   label="Temperature",        kind="slider"),
     dict(category="llm",     key="max_tokens",       value=0,                     label="Max tokens (0 = auto: use the model's loaded context)", kind="number"),
     dict(category="llm",     key="deep_max_tokens",  value=0,                     label="Deep-slot max tokens (0 = auto)", kind="number"),
@@ -1111,10 +1114,9 @@ def get_value(category: str, key: str, default=None):
         return _pinned(category, key, _recover_value(category, key, exc))
 
 
-def read_setting(category: str, key: str, *, readonly: bool = False) -> tuple[bool, Any]:
-    """``(found, value)`` for one setting, raising :class:`SettingsUnreadable` when the
-    store cannot be read. For a guard that must fail closed: ``get_value`` turns every
-    error into the default, which for an "on by default" switch means on.
+def read_raw_setting(category: str, key: str, *, readonly: bool = False) -> tuple[bool, Any]:
+    """Read one decoded store value without environment expansion or managed pins.
+
     ``readonly`` skips database creation, schema initialization and migration.
     SQLite may still need WAL sidecars when reading an existing store.
     """
@@ -1136,13 +1138,24 @@ def read_setting(category: str, key: str, *, readonly: bool = False) -> tuple[bo
         report_unreadable(DB_PATH, exc)
         raise SettingsUnreadable(f"{type(exc).__name__}: {exc}") from exc
     if row is None:
-        pin = _pin_for(category, key)                    # G1: a pinned setting is found
-        return (False, None) if pin is None else (True, _pinned(category, key, None))
+        return False, None
     try:
         value = _decrypt_if_secret(json.loads(row["value"]))
     except Exception as exc:
         report_unreadable(DB_PATH, exc)
         raise SettingsUnreadable(f"{type(exc).__name__}: {exc}") from exc
+    return True, value
+
+
+def read_setting(category: str, key: str, *, readonly: bool = False) -> tuple[bool, Any]:
+    """``(found, value)`` for one setting, raising :class:`SettingsUnreadable` when the
+    store cannot be read. For a guard that must fail closed: ``get_value`` turns every
+    error into the default, which for an "on by default" switch means on.
+    """
+    found, value = read_raw_setting(category, key, readonly=readonly)
+    if not found:
+        pin = _pin_for(category, key)                    # G1: a pinned setting is found
+        return (False, None) if pin is None else (True, _pinned(category, key, None))
     # H255: read for use, references expanded; G1: an administrator's pin applied last
     return True, _pinned(category, key, _interpolated(category, key, value))
 
@@ -1506,6 +1519,8 @@ LITERAL: dict[tuple[str, str], str] = {
     ("autonomy", "owner_chat_id"): _OWNER_BINDING,
     ("autonomy", "owner_user_ids"): _OWNER_BINDING,
     ("llm", "default_model"): _MODEL_CHOICE,
+    ("llm", "auxiliary_models"): _MODEL_CHOICE,
+    ("llm", "local_fallbacks"): _MODEL_CHOICE,
     ("llm", "claude_model"): _MODEL_CHOICE,
     ("llm", "gemini_model"): _MODEL_CHOICE,
     ("llm", "compatible_provider"): _MODEL_CHOICE,
@@ -1625,6 +1640,14 @@ def _keep_reference(cat: str, key: str, value: Any, stored_json: Any) -> Any:
     """H255 — what a write of *value* stores over the row now holding *stored_json*: the
     stored ``${…}`` reference wherever *value* is what it expands to, so a save never
     writes the expanded secret (Hermes ``_preserve_env_ref_templates``)."""
+    if (cat, key) == ("llm", "auxiliary_models"):
+        # A form can echo the effective map. Keep each managed task's underlying
+        # profile choice so removing the pin restores it, even on a sibling edit.
+        pin = _managed().setting_pin(cat, key)
+        if pin and isinstance(pin[0], dict) and isinstance(value, dict):
+            old = json.loads(stored_json) if stored_json is not None else {}
+            return {**{k: v for k, v in value.items() if k not in pin[0]},
+                    **{k: v for k, v in old.items() if k in pin[0]}}
     if is_literal(cat, key) or stored_json is None:
         return value
     try:
@@ -1691,6 +1714,12 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) == ("llm", "vision_model_capabilities"):
             from .llm.vision_capability import vision_capability_declarations_problem
             err = vision_capability_declarations_problem(value)
+        if err is None and (cat, key) == ("llm", "auxiliary_models"):
+            from .llm.auxiliary_text import auxiliary_models_problem
+            err = auxiliary_models_problem(value)
+        if err is None and (cat, key) == ("llm", "local_fallbacks"):
+            from .llm.fallback_settings import fallback_problem
+            err = fallback_problem(value)
         if err is None and (cat, key) in _LIFECYCLE_INT_BOUNDS:
             low, high = _LIFECYCLE_INT_BOUNDS[(cat, key)]
             if type(value) is not int or not low <= value <= high:
@@ -1859,6 +1888,7 @@ def _put_category_fenced(cat: str, data: dict[str, Any], *,
         # spec stay rejected (no arbitrary-row injection through the admin API).
         spec = next((r for r in DEFAULTS if r["category"] == cat and r["key"] == key), None)
         if spec is not None:
+            value = _keep_reference(cat, key, value, None)
             stored = _encrypt_if_secret(key, value)
             conn.execute(
                 "INSERT INTO settings (category, key, value, label, kind, opts) VALUES (?,?,?,?,?,?)",

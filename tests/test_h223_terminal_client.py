@@ -275,7 +275,8 @@ def test_a_clean_exit_prints_the_resume_hint(tmp_path, monkeypatch):
     assert repl.run() == 0
     assert "resume this conversation: nerva chat -i -r web_abc" in err.getvalue()
     repl2, _hub, _out, err2 = _repl(tmp_path, monkeypatch, lines=[])
-    assert repl2.run() == 0 and "resume" not in err2.getvalue()
+    # The startup banner can include "resume" in a folder or branch name.
+    assert repl2.run() == 0 and "resume this conversation:" not in err2.getvalue()
 
 
 def test_an_internal_error_ends_the_chat_cleanly(tmp_path, monkeypatch):

@@ -24,6 +24,7 @@ import { apiDelete, apiDownload, apiGet, apiPatch, apiPost } from '../api/client
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { Card, Row, State, arr, asLive, mono, note as noteS, refusalReason } from '../panel-kit';
 import { LABEL, MONO } from '../theme/type';
+import { HermesReview } from './HermesReview';
 import { SessionRestore } from './SessionRestore';
 
 export const RESUME_PATH = '/sessions/resume';
@@ -411,7 +412,7 @@ export function SessionsPanel() {
         setBusy('');
         reload();
         window.dispatchEvent(new CustomEvent('nerva:session-selected', {
-          detail: { sessionId, turns: Array.isArray(r?.turns) ? r.turns : [] },
+          detail: { sessionId, sessionInstance: r?.session_instance, turns: Array.isArray(r?.turns) ? r.turns : [] },
         }));
       })
       .catch((err) => { if (current()) { setResumed(null); setError(`not resumed · ${refusalReason(err, 'refused')}`); } })
@@ -503,6 +504,7 @@ export function SessionsPanel() {
       <button role="tab" aria-selected={archived} className="tool-btn" onClick={() => flip(true)}>archived</button>
     </div>
     <SessionRestore onImported={afterRestore} />
+    <HermesReview />
     <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
       <input aria-label="Search loaded recent sessions" type="search" maxLength={256}
         placeholder="Search loaded recent sessions" value={query}

@@ -80,6 +80,22 @@ async def http_chat_binding(orch, request: Request, session_id):
             await asyncio.gather(watcher, return_exceptions=True)
 
 
+@router.post("/chat/stream/resume", dependencies=[Depends(user_guard)])
+async def resume_stream(request: Request):
+    """Reattach by private key, turn ID and Last-Event-ID. Never start a turn."""
+    from ..chat_reconnect import reconnect
+
+    return await reconnect(request)
+
+
+@router.post("/chat/stream/discard", dependencies=[Depends(user_guard)])
+async def discard_stream(request: Request):
+    """Forget replay data and cancel any remaining work for this stream."""
+    from ..chat_reconnect import reconnect
+
+    return await reconnect(request, discard=True)
+
+
 @router.get("/chat/pending", dependencies=[Depends(user_guard)])
 async def list_pending(request: Request,
                        session_id: str | None = Query(default=None, max_length=128),

@@ -31,6 +31,8 @@ _SOURCES = {'user', 'legacy', 'bundled'}
 _PREVIEW_KINDS = {'openai-compatible', 'deepinfra-chat',
                   'openai-compatible-local', 'ollama',
                   'gemini', 'anthropic', 'openai-responses', 'xai-responses'}
+_SELECTABLE_KINDS = {'openai-compatible', 'deepinfra-chat', 'openai-responses',
+                     'xai-responses', 'gemini', 'anthropic'}
 _PREVIEW_MODES = {'chat_completions', 'gemini_generate_content',
                   'anthropic_messages', 'responses'}
 _PREVIEW_AUTH = {'none', 'bearer', 'api-key'}
@@ -391,6 +393,50 @@ class ProviderInstallService:
                 'package_hash': b.package_hash, 'revision': selected.revision,
                 'credential_generation': b.credential_generation}
 
+    def selection_choices(self, *, actor):
+        """Project verified installed metadata without touching credentials or runtime."""
+        from agents.core import settings_db
+        from agents.core.llm import provider_selection
+        from agents.core.llm.providers import selection_gates
+
+        from .credentials import credential_binding
+
+        self._owner(actor)
+        records = self._store().list_active(home=self.home)
+        settings_db._ensure_init()
+        with selection_gates.shared(settings_db.DB_PATH):
+            revision, selected = provider_selection._read(settings_db.DB_PATH)
+        choices = []
+        for record in records:
+            if record.profile.backend_kind not in _SELECTABLE_KINDS:
+                continue
+            try:
+                scope = credential_binding(record, self.home)
+                address = urlsplit(scope.endpoint)
+                host = address.hostname
+                if not host:
+                    continue
+                host = f'[{host}]' if ':' in host else host
+                if address.port is not None:
+                    host += f':{address.port}'
+            except (ProviderPackageError, ValueError):
+                continue
+            for model in dict.fromkeys(record.profile.fallback_models):
+                choices.append({
+                    'provider': record.provider_id, 'model': model,
+                    'package_hash': record.package_hash, 'host': host,
+                    'data_policy': record.profile.data_policy_for(model)[0],
+                    'active': (selected is not None and selected.home == self.home
+                               and selected.provider_id == record.provider_id
+                               and selected.model == model
+                               and selected.source == record.source
+                               and selected.artifact_id == record.artifact_id
+                               and selected.package_hash == record.package_hash
+                               and selected.endpoint == scope.endpoint),
+                })
+        choices.sort(key=lambda row: (row['provider'], row['model'], row['package_hash']))
+        return {'revision': revision, 'choices': choices}
+
     def selected_runtime(self):
         from .selected_runtime import SelectedProviderRuntime
 
@@ -611,9 +657,7 @@ class ProviderInstallService:
                 record = self._credential_record_locked(store, provider_id, package_hash)
                 if (type(model) is not str or not model
                         or model not in record.profile.fallback_models
-                        or record.profile.backend_kind not in {
-                            'openai-compatible', 'deepinfra-chat', 'openai-responses',
-                            'xai-responses', 'gemini', 'anthropic'}):
+                        or record.profile.backend_kind not in _SELECTABLE_KINDS):
                     raise ProviderPackageError('model is not declared by signed provider')
                 scope = credential_binding(record, self.home)
                 vault = self._credentials()

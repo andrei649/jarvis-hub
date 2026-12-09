@@ -71,8 +71,9 @@ def no_keys(monkeypatch):
 def ledger(monkeypatch):
     rows: list[dict] = []
 
-    def record(plugin, host, method, *, allowed, local, reason=""):
-        rows.append({"plugin": plugin, "host": host, "allowed": allowed, "reason": reason})
+    def record(plugin, host, method, *, allowed, local, port=None, reason=""):
+        rows.append({"plugin": plugin, "host": host, "port": port,
+                     "allowed": allowed, "reason": reason})
 
     monkeypatch.setattr(llm_egress.EGRESS_MONITOR, "record", record)
     return rows
@@ -343,6 +344,7 @@ def test_the_profile_host_is_sent_and_ledgered(monkeypatch, ledger):
     asyncio.run(backend.generate("nvidia/llama-3.3-70b-instruct", "hi"))
     assert [r["host"] for r in ledger if r["allowed"]] == ["integrate.api.nvidia.com"]
     assert ledger[-1]["plugin"] == "llm:nvidia"
+    assert ledger[-1]["port"] == 443
 
 
 def test_a_backend_without_the_pin_or_on_another_base_is_refused(monkeypatch):

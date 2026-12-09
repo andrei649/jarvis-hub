@@ -5,7 +5,7 @@ import { expect, test, type Page, type Response } from '@playwright/test';
 type ModelCall = { provider: string; model: string };
 type End = { type: 'end'; agent: string; text: string; session_id: string | null; model_calls?: ModelCall[] };
 type CloudObservation = { current_turn_seen: boolean; prior_user_seen: boolean; prior_reply_seen: boolean; unrelated_session_seen: boolean };
-type Routing = { local: { count: number; model: string | null; recovered: number }; cloud: { count: number; model: string | null; paths: string[]; requests: CloudObservation[] } };
+type Routing = { local: { count: number; model: string | null; recovered: number; waiting: boolean; tool_returned: boolean; fragment_in_followup: boolean }; cloud: { count: number; model: string | null; paths: string[]; requests: CloudObservation[] } };
 
 const adminHeaders = { 'X-User-Token': 'route-proof-user', 'X-Admin-Token': 'route-proof-admin' };
 const to = (page: Page) => page.getByRole('combobox', { name: 'To', exact: true });
@@ -47,9 +47,54 @@ test.beforeEach(async ({ page }, testInfo) => {
   });
 });
 
+// Exercise visible streaming before the cloud trial installs its synthetic provider key.
+for (const interruption of ['Stop', 'reload']) {
+  test(`reopen a saved fragment after ${interruption} without replaying it`, async ({page}) => {
+    await page.goto('/v2/chat');
+    await expect(to(page)).toBeVisible();
+    const session = (await ask(page, '/new')).end.session_id;
+    await to(page).selectOption('frigga');
+    await page.getByRole('button', {name: 'Options', exact: true}).click();
+    await page.getByRole('button', {name: 'Save interrupted text to this hub', exact: true}).click();
+    await page.keyboard.press('Escape');
+    await ask(page, 'Check a normal completed reply first.');
+    const complete = await (await page.request.get('/memory', {headers: adminHeaders})).json();
+    expect(complete.turns.at(-1).role).toBe('assistant');
+    expect(complete.turns.some((row: {interrupted_reply?: unknown}) => row.interrupted_reply)).toBe(false);
+    const prompt = 'Pause after a visible fragment for the ' + interruption + ' test.';
+    let sent = 0;
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === '/chat/stream' && request.postDataJSON().message === prompt) sent++;
+    });
+    await field(page).fill(prompt);
+    await send(page).click();
+    await expect(page.getByText('Recovered violet notebook.', {exact: false}).first()).toBeVisible();
+    if (interruption === 'Stop') {
+      const stopped = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/interrupt');
+      await page.getByRole('button', {name: 'Stop this reply'}).click();
+      expect((await (await stopped).json()).interrupted).toBe(1);
+    }
+    await page.reload();
+    const saved = page.locator('[data-saved-fragment]');
+    await expect(saved).toHaveCount(1);
+    await expect(saved).toContainText('Recovered violet notebook.');
+    const history = await (await page.request.get('/memory', {headers: adminHeaders})).json();
+    expect(history.session).toBe(session);
+    const question = history.turns.find((row: {content:string}) => row.content === prompt);
+    await expect(saved).toContainText(question.interrupted_reply.text);
+    await expect(saved.getByRole('button')).toHaveCount(0);
+    await page.reload();
+    await expect(saved).toHaveCount(1);
+    expect(sent).toBe(1);
+    await to(page).selectOption('frigga');
+    await ask(page, 'Check the next question.');
+    expect((await routing(page)).local.fragment_in_followup).toBe(false);
+    await ask(page, '/new');
+  });
+}
+
 test('cloud history is current-only by default, then includes the reviewed session only', async ({ page }) => {
   const initial = await routing(page);
-  expect(initial.local.count).toBe(0);
   expect(initial.cloud.count).toBe(0);
 
   await page.goto('/v2/chat');
@@ -72,7 +117,7 @@ test('cloud history is current-only by default, then includes the reviewed sessi
   expect(first.end.session_id).toBe(first.request.session_id);
   expect(first.end.text.trim()).not.toBe('');
   const localWire = await routing(page);
-  expect(localWire.local.count).toBeGreaterThan(0);
+  expect(localWire.local.count).toBeGreaterThan(initial.local.count);
   expect(localWire.cloud.count).toBe(0);
   expect(first.end.model_calls).toContainEqual({ provider: 'lm-studio', model: localWire.local.model });
   const localReply = page.locator('[data-turn="reply"]').filter({ has: page.locator('[data-footnote][data-marker="localRunner"]') });
@@ -167,6 +212,8 @@ test('a second window recovers a deleted chat and sends the restored text exactl
   await other.addInitScript(id => sessionStorage.setItem('nerva.chat.session_id', id!), old);
   await other.goto('/v2/chat');
   await expect(other.getByText('Disposable original conversation', { exact: true })).toBeVisible();
+  const prompt = 'Recover this synthetic question exactly once';
+  await field(other).fill(prompt);
   const current = (await ask(page, '/new')).end.session_id;
   expect(current).toBeTruthy();
   expect(current).not.toBe(old);
@@ -174,13 +221,16 @@ test('a second window recovers a deleted chat and sends the restored text exactl
   expect(removed.status(), await removed.text()).toBe(200);
 
   const initial = await routing(page);
-  const prompt = 'Recover this synthetic question exactly once';
+  await expect(other.getByText(/This chat is no longer available/)).toBeVisible();
+  await expect(field(other)).toHaveValue(prompt);
+  expect(await other.evaluate(() => sessionStorage.getItem('nerva.chat.session_id'))).toBe(old);
   const attempts: string[] = [];
   other.on('request', request => {
     if (new URL(request.url()).pathname === '/chat/stream') attempts.push(request.postDataJSON().session_id);
   });
-  await field(other).fill(prompt);
+  // Even if the user sends to the retired selection, the normal refusal is recoverable.
   await send(other).click();
+  await expect(other.getByText(/The message was refused/)).toBeVisible();
   await other.getByRole('button', {name:'Open current chat'}).click();
   await expect(other.getByText(/Current chat opened/)).toBeVisible();
   await other.getByRole('button', {name:'Restore message 1'}).click();
@@ -199,4 +249,308 @@ test('a second window recovers a deleted chat and sends the restored text exactl
   const snapshot = await history.json();
   expect(snapshot.session).toBe(current);
   expect(snapshot.turns.filter((turn: {content:string}) => turn.content === prompt)).toHaveLength(1);
+});
+
+test('a stale instance for the same chat ID needs review before a single restored send', async ({page}) => {
+  await routing(page);
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  const session = (await ask(page, '/new')).end.session_id;
+  expect(session).toBeTruthy();
+  // Simulate a tab that saw an older instance. The hub, refusal and both sends are real.
+  const stale = '1'.repeat(32);
+  await page.route('**/sessions/resume', async route => {
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    expect(snapshot.session).toBe(session);
+    expect(snapshot.session_instance).toBeTruthy();
+    await route.fulfill({response, json:{...snapshot, session_instance:stale}});
+  }, {times:1});
+  const resumed = page.waitForResponse(r => new URL(r.url()).pathname === '/sessions/resume');
+  await page.reload();
+  await resumed;
+  await to(page).selectOption('frigga');
+  const before = await routing(page);
+  const prompt = 'Review the replacement before sending this synthetic question';
+  await field(page).fill(prompt);
+  const refused = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/stream');
+  await send(page).click();
+  const response = await refused;
+  expect(response.request().postDataJSON().expected_session_instance).toBe(stale);
+  expect(response.status()).toBe(409);
+  expect(await response.json()).toMatchObject({error:'session_replaced'});
+  await page.getByRole('button', {name:'Open current chat'}).click();
+  await expect(page.getByText(/Current chat opened/)).toBeVisible();
+  await page.getByRole('button', {name:'Restore message 1'}).click();
+  await expect(field(page)).toHaveValue(prompt);
+  expect((await routing(page)).local.count).toBe(before.local.count);
+  await to(page).selectOption('frigga');
+  const reply = await streamAfter(page, () => send(page).click());
+  expect(reply.end.session_id).toBe(session);
+  const snapshot = await (await page.request.get('/memory', {headers:adminHeaders})).json();
+  expect(reply.request).toMatchObject({expected_session_instance:snapshot.session_instance});
+  expect(snapshot.turns.filter((turn: {content:string}) => turn.content === prompt)).toHaveLength(1);
+  expect((await routing(page)).cloud.count).toBe(before.cloud.count);
+});
+
+test('a short stream resumes the same reply without a second prompt', async ({page}) => {
+  await routing(page);
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  await ask(page, '/new');
+  await to(page).selectOption('frigga');
+  const options = page.getByRole('button', {name: 'Options', exact: true});
+  const option = page.getByRole('button', {name: 'Reconnect text replies'});
+  await options.click();
+  await expect(option).toHaveAttribute('aria-pressed', 'false');
+  await option.click();
+  await expect(options).toContainText('Reconnect on');
+  await page.keyboard.press('Escape');
+  const before = await routing(page);
+  const requests: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/chat/stream') requests.push('send');
+    if (path === '/chat/stream/resume') requests.push('resume ' + request.headers()['last-event-id']);
+  });
+
+  // Drop the real response after its first complete frame. All subsequent
+  // requests and events still travel through the real hub and model fixture.
+  await page.evaluate(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (...args) => {
+      const response = await original(...args);
+      if (new URL(response.url).pathname !== '/chat/stream' ||
+          response.headers.get('X-Nerva-Reconnect') !== '1') return response;
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+      let prefix = '';
+      while (!prefix.includes('\n\n')) {
+        const {done, value} = await reader.read();
+        if (done) throw new Error('No complete start frame');
+        prefix += value;
+      }
+      void reader.cancel().catch(() => {});
+      return new Response(prefix.slice(0, prefix.indexOf('\n\n') + 2), {headers: response.headers});
+    };
+  });
+
+  // The model fixture counts this exact streamed question separately from
+  // background requests such as generating a conversation title.
+  const prompt = 'Recover this synthetic question exactly once';
+  await field(page).fill(prompt);
+  await send(page).click();
+  const reply = page.locator('[data-turn="reply"]').filter({has: page.locator('[data-marker="localRunner"]')});
+  await expect(reply).toHaveCount(1, {timeout: 30_000});
+  await expect(reply.locator('[data-turn-body]')).toHaveText(/\S/);
+  expect(requests).toEqual(['send', 'resume 1']);
+  const after = await routing(page);
+  expect(after.local.recovered).toBe(before.local.recovered + 1);
+  expect(after.cloud.count).toBe(before.cloud.count);
+  const history = await page.request.get('/memory', {headers: adminHeaders});
+  expect(history.status()).toBe(200);
+  const transcript = await history.json();
+  expect(transcript.turns.filter((turn: {content:string}) => turn.content === prompt)).toHaveLength(1);
+  await page.reload();
+  await options.click();
+  await expect(option).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('Stop during a broken stream keeps both follow-ups until one is released', async ({page}) => {
+  const before = await routing(page);
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  const session = (await ask(page, '/new')).end.session_id;
+  await to(page).selectOption('frigga');
+  for (const name of ['Reconnect text replies', 'Hold follow-ups']) {
+    await page.getByRole('button', {name: 'Options', exact: true}).click();
+    await page.getByRole('button', {name, exact: true}).click();
+    await page.keyboard.press('Escape');
+  }
+  await page.getByRole('button', {name: 'Options', exact: true}).click();
+  await page.getByRole('button', {name: 'Recover unsent text', exact: true}).click();
+  const recovery = page.getByRole('dialog', {name: 'Recover unsent text'});
+  const passphrase = 'synthetic-recovery-passphrase-2026';
+  await expect(recovery).toBeVisible();
+  await expect(recovery.getByLabel('Local passphrase')).toHaveAttribute('type', 'password');
+  await recovery.getByLabel('Local passphrase').fill(passphrase);
+  await recovery.getByRole('button', {name: 'Start saving'}).click();
+  await expect(recovery.getByRole('button', {name: 'Stop saving and keep copy'})).toBeVisible();
+  await recovery.getByRole('button', {name: 'Close'}).click();
+  await expect(recovery).toBeHidden();
+  await expect(page.getByRole('button', {name:'Options', exact:true})).toBeFocused();
+  // Cut the first response as Stop is pressed. Wait until the client tries
+  // to reattach, then let the real hub acknowledge Stop before reattaching.
+  await page.evaluate(() => {
+    const original = window.fetch.bind(window);
+    let cut: TransformStreamDefaultController<Uint8Array> | undefined;
+    let trying!: () => void, stopped!: () => void;
+    const reconnect = new Promise<void>(resolve => { trying = resolve; });
+    const ack = new Promise<void>(resolve => { stopped = resolve; });
+    window.fetch = async (...args) => {
+      const path = new URL(args[0] instanceof Request ? args[0].url : String(args[0]), location.href).pathname;
+      if (path === '/chat/interrupt' && cut) {
+        cut.terminate();
+        await reconnect;
+        try { return await original(...args); } finally { stopped(); }
+      }
+      if (path === '/chat/stream/resume') { trying(); await ack; }
+      const response = await original(...args);
+      if (path === '/chat/stream/resume') {
+        // Keep the receipt even if the app cancels its reader after the terminal frame.
+        (window as Window & { stopFrames?: Promise<string> }).stopFrames = response.clone().text();
+      }
+      if (path !== '/chat/stream' || cut) return response;
+      const stream = new TransformStream<Uint8Array, Uint8Array>({start(controller) { cut = controller; }});
+      return new Response(response.body!.pipeThrough(stream), {headers: response.headers, status: response.status});
+    };
+  });
+  const attempts: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/chat/stream') attempts.push(request.postDataJSON().message);
+  });
+  const first = 'Pause for the interruption trial';
+  const chosen = 'Recover this synthetic question exactly once';
+  const other = 'Keep this synthetic follow-up unsent';
+  const draft = 'Independent unfinished draft';
+  const encryptedCopies = () => page.evaluate(() => Object.keys(localStorage)
+    .filter(key => key.startsWith('nerva.chat.unsent'))
+    .map(key => `${key}=${localStorage.getItem(key)}`).join('\n'));
+  await field(page).fill(first);
+  await send(page).click();
+  await expect.poll(async () => (await routing(page)).local.waiting).toBe(true);
+  for (const prompt of [other, chosen]) {
+    await field(page).fill(prompt);
+    await send(page).click();
+  }
+  await field(page).fill(draft);
+  await expect(page.getByText('Unsent text saved', {exact: true})).toBeVisible();
+  await expect.poll(encryptedCopies).not.toBe('');
+  const beforeRelease = await encryptedCopies();
+  for (const text of [first, chosen, other, draft]) expect(beforeRelease).not.toContain(text);
+  const held = page.locator('[data-staged="held-followups"]');
+  const reviews = held.locator('summary');
+  await expect(reviews).toHaveCount(2);
+  await reviews.last().click();
+  await expect(held.getByText(chosen, {exact: true})).toBeVisible();
+  const release = held.getByRole('button', {name: 'Send this follow-up'});
+  await expect(release).toBeDisabled();
+  const interrupted = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/interrupt');
+  const resumed = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/stream/resume');
+  await page.getByRole('button', {name: 'Stop this reply'}).click();
+  const stopReceipt = await (await interrupted).json();
+  expect(stopReceipt.interrupted).toBe(1);
+  const replay = await resumed;
+  expect(replay.status()).toBe(200);
+  await expect(release).toBeEnabled();
+  const frames = await page.evaluate(() => (window as Window & { stopFrames?: Promise<string> }).stopFrames);
+  expect(frames).toContain('turn_interrupted');
+  expect(attempts).toEqual([first]);
+  await release.click();
+  await expect(reviews).toHaveCount(1);
+  await expect(release).toHaveCount(0);
+  await reviews.click();
+  await expect(held.getByText(other, {exact: true})).toBeVisible();
+  await expect(field(page)).toHaveValue(draft);
+  expect(attempts).toEqual([first, chosen]);
+  await expect.poll(async () => (await routing(page)).local.recovered).toBe(before.local.recovered + 1);
+  expect((await routing(page)).cloud.count).toBe(before.cloud.count);
+  await expect.poll(async () => {
+    const history = await page.request.get('/memory', {headers: adminHeaders});
+    const snapshot = await history.json();
+    expect(snapshot.session).toBe(session);
+    expect(JSON.stringify(snapshot.turns)).not.toContain(other);
+    return snapshot.turns.filter((turn: {content:string}) => turn.content === chosen).length;
+  }).toBe(1);
+  await expect.poll(encryptedCopies).not.toBe(beforeRelease);
+  await expect(page.getByText('Unsent text saved', {exact: true})).toBeVisible();
+  const afterRelease = await encryptedCopies();
+  for (const text of [first, chosen, other, draft]) expect(afterRelease).not.toContain(text);
+  await page.reload();
+  await expect(to(page)).toBeVisible();
+  const newDraft = 'Fresh text stays in the composer';
+  await field(page).fill(newDraft);
+  await page.getByRole('button', {name: 'Options', exact: true}).click();
+  await page.getByRole('button', {name: 'Recover unsent text', exact: true}).click();
+  await expect(recovery).toBeVisible();
+  await recovery.getByLabel('Local passphrase').fill(passphrase);
+  await recovery.getByRole('button', {name: 'Unlock'}).click();
+  const savedDraft = recovery.getByRole('textbox', {name: 'Saved draft'});
+  const savedFollowup = recovery.getByRole('textbox', {name: 'Held follow-up 1'});
+  await expect(savedDraft).toHaveValue(draft);
+  await expect(savedFollowup).toHaveValue(other);
+  await expect(savedDraft).toHaveJSProperty('readOnly', true);
+  await expect(savedFollowup).toHaveJSProperty('readOnly', true);
+  await expect(recovery).not.toContainText(chosen);
+  await expect(recovery.getByRole('textbox', {name: /^Held follow-up/})).toHaveCount(1);
+  await recovery.getByRole('button', {name: 'Delete copy'}).click();
+  await recovery.getByRole('button', {name: 'Confirm deletion'}).click();
+  await expect(recovery.getByText('No saved copies.')).toBeVisible();
+  expect(await encryptedCopies()).toBe('');
+  await recovery.getByRole('button', {name: 'Close'}).click();
+  await expect(field(page)).toHaveValue(newDraft);
+  expect(attempts).toEqual([first, chosen]);
+});
+
+test('an approved file change appears on the original question after reopening', async ({page}) => {
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  await ask(page, '/new');
+  await to(page).selectOption('frigga');
+  await page.getByRole('button', {name:'Options', exact:true}).click();
+  await page.getByRole('button', {name:'Save interrupted text to this hub', exact:true}).click();
+  await page.keyboard.press('Escape');
+  expect((await page.request.put('/api/admin/settings/llm', {
+    headers: adminHeaders, data: {values: {tool_loop_enabled: true}},
+  })).ok()).toBe(true);
+  const prompt = 'Write the recovery trial note';
+  await field(page).fill(prompt);
+  await send(page).click();
+  const outcomes = async () => {
+    const memory = await (await page.request.get('/memory', {headers: adminHeaders})).json();
+    return memory.turns.find((row: {content:string}) => row.content === prompt)?.tool_outcomes || [];
+  };
+  await expect.poll(outcomes).toEqual([{tool:'file_write', outcome:'pending', task_id:expect.any(Number)}]);
+  const id = (await outcomes())[0].task_id;
+  const trial = async () => (await page.request.get('/__test/routing?trial_task=' + id, {headers: adminHeaders})).json();
+  expect(await trial()).toMatchObject({exact_trial:true, trial_written:false});
+  await page.reload();
+  await expect(page.locator('[data-tool-outcomes]')).toContainText('Awaiting approval');
+  expect((await page.request.post('/autonomy/tasks/' + id + '/decision', {
+    headers: adminHeaders, data: {action:'accept'},
+  })).ok()).toBe(true);
+  // Approval can arrive just after the worker starts its normal 60-second wait.
+  await expect.poll(trial, {timeout:120000}).toMatchObject({trial_written:true});
+  await expect.poll(outcomes).toEqual([{tool:'file_write', outcome:'applied', task_id:id}]);
+  await page.reload();
+  await expect(page.locator('[data-tool-outcomes]')).toContainText('verified the file change');
+});
+
+test('Stop after a real tool round reopens its outcome without a second send', async ({page}) => {
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  await ask(page, '/new');
+  await to(page).selectOption('frigga');
+  await page.getByRole('button', {name:'Options', exact:true}).click();
+  await page.getByRole('button', {name:'Save interrupted text to this hub', exact:true}).click();
+  await page.keyboard.press('Escape');
+  const enable = await page.request.put('/api/admin/settings/llm', {
+    headers: adminHeaders, data: {values: {tool_loop_enabled: true}},
+  });
+  expect(enable.ok()).toBe(true);
+  const prompt = 'Read the clock for the recovery trial';
+  let sends = 0;
+  page.on('request', r => { if (new URL(r.url()).pathname === '/chat/stream') sends++; });
+  await field(page).fill(prompt);
+  await send(page).click();
+  await expect.poll(async () => (await routing(page)).local.tool_returned).toBe(true);
+  const stopped = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/interrupt');
+  await page.getByRole('button', {name:'Stop this reply'}).click();
+  expect((await (await stopped).json()).interrupted).toBe(1);
+  await page.reload();
+  const outcome = page.locator('[data-tool-outcomes]');
+  await expect(outcome).toHaveCount(1);
+  await expect(outcome).toContainText('time');
+  await expect(outcome).toContainText('Read-only');
+  await expect(outcome.getByRole('button')).toHaveCount(0);
+  expect(sends).toBe(1);
 });

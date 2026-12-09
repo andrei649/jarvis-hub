@@ -93,7 +93,7 @@ async def test_sse_normal_completion_emits_start_tokens_end(monkeypatch):
     assert usage["api_calls"] == 0
     assert events[-1].pop("runtime_stops") == []
     assert events[-1] == {"type": "end", "agent": "friday", "text": "hello",
-                          "session_id": "aud7_session",
+                          "session_id": "aud7_session", "session_instance": None,
                           "pending_approvals": [], "warming": False, "notices": [], "outcome": None}
 
 

@@ -90,7 +90,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     assert set(tree) == {
         "doctor", "extensions", "status", "config", "approvals", "kernel", "tools", "inspect", "logs", "estop", "jobs", "sessions", "chat", "acp", "send", "completion",
         "prompt-size", "desktop", "security", "todo", "skills", "company", "auth", "checkpoints", "kanban", "project", "secrets", "support",
-        "uninstall", "backup", "pairing", "hooks", "webhook", "provider", "goal", "memory", "agents",
+        "uninstall", "backup", "pairing", "hooks", "webhook", "provider", "model", "goal", "memory", "agents", "profile",
         "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "sync", "pets", "skin", "import", "update", "service",
     }
     # H040: cross-device E2E config & skills sync.
@@ -118,6 +118,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     # H202: Hermes's profile create/rename/delete beside the SOUL editor; retire deletes
     # nothing and restore brings an agent back.
     assert tree["agents"] == ["create", "list", "rename", "restore", "retire"]
+    assert tree["profile"] == ["create", "list", "status"]
     # H422: Hermes's `hermes memory status|reset|off` for the two core rings; reset is the
     # only verb that erases, after a typed `yes`.
     assert tree["memory"] == ["off", "on", "reset", "status"]
@@ -144,8 +145,8 @@ def test_the_command_tree_is_discoverable_and_complete():
     assert tree["security"] == ["audit"]
     # H006: edit opens $VISUAL/$EDITOR on the declared settings; path / env-path name the
     # files; migrate writes this build's defaults and retired-model rewrites into a store.
-    assert tree["config"] == ["check", "edit", "env", "env-path", "get", "list", "managed", "migrate", "path", "retired", "set",
-                              "unset"]
+    assert tree["config"] == ["check", "edit", "env", "env-path", "fallbacks", "get", "list", "managed", "migrate", "path", "retired", "set",
+                              "task-models", "unset"]
     # H484: `mode` shows or sets the approval dial (auto|ask|off) through the admin route.
     assert tree["approvals"] == ["accept", "consent", "defer", "edit", "list", "mode", "reject"]
     assert tree["checkpoints"] == [

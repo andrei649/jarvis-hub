@@ -912,6 +912,21 @@ class ToolRPCServer:
 
     async def handle(self, request: dict, *, actor: Optional[str] = None,
                      _execution_check: Callable[[str, Mapping], bool] | None = None) -> dict:
+        from .tool_recovery import active_capture, track
+
+        draft = active_capture.get()
+        if draft is not None and draft.tools and not draft.closed:
+            # Await the durable marker before reading the registration or checking admission.
+            name = str((request or {}).get("tool", ""))
+            registration = self._tools.get(name)
+            async with track(draft, name) as attempt:
+                if (str((request or {}).get("tool", "")) != name
+                        or self._tools.get(name) is not registration):
+                    return {"ok": False, "reason": "registration_changed", "tool": name}
+                return await self._handle(request, actor, _execution_check, attempt)
+        return await self._handle(request, actor, _execution_check, None)
+
+    async def _handle(self, request, actor, _execution_check, attempt):
         effective_actor = actor or self.agent
         name = str((request or {}).get("tool", ""))
         args = (request or {}).get("args") or {}
@@ -1027,7 +1042,11 @@ class ToolRPCServer:
                     from .approval_outcomes import tool_approval_scope
                     # Specialized intake finalization is not yet proven for this slice.
                     with tool_approval_scope(None):
+                        if attempt:
+                            attempt.dispatch()
                         task_id = intake(effective_actor, intake_args)
+                        if attempt:
+                            attempt.task_id = task_id
                 except ToolRPCValidationError as exc:
                     return refused(exc.reason)
                 except Exception:
@@ -1035,6 +1054,9 @@ class ToolRPCServer:
                     return refused("enqueue_failed")
                 self._record("toolrpc.gated", name, agent=effective_actor)
                 if review is not None:
+                    if attempt:
+                        # Review can wait for an owner decision. Keep the task link across a crash.
+                        await attempt.save()
                     if self._tools.get(name) is not spec:
                         return {"ok": False, "reason": "registration_changed", "tool": name,
                                 "task_id": task_id}
@@ -1108,10 +1130,14 @@ class ToolRPCServer:
                         self._tools.get(name) is spec
                         and trusted_registration_key(name, spec) == candidate),
                 ):
+                    if attempt:
+                        attempt.dispatch()
                     task_id = self._enqueue(
                         effective_actor, f"toolrpc.{name}", title,
                         payload=payload,
                         risk_tier=_RISK_TIER, autonomy_level="ask", origin="generated")
+                    if attempt:
+                        attempt.task_id = task_id
             except Exception:
                 logger.warning("tool-rpc gated enqueue failed", exc_info=True)
                 return refused("enqueue_failed")
@@ -1149,6 +1175,8 @@ class ToolRPCServer:
                 }
 
         try:
+            if attempt:
+                attempt.dispatch(spec["handler"])
             result = await self._invoke_handler(spec, args, effective_actor, name=name)
         except SyncHandlerBusy:
             return refused("tool_busy")
@@ -1200,6 +1228,9 @@ class ToolRPCServer:
         if spec is None:
             record_tool_refused()
             return {"status": "failed", "reason": "tool_not_allowed", "tool": name}
+        if spec.get("capability_id") == f"tool:mcp.{name}" and not spec["gated"]:
+            record_tool_refused()
+            return {"status": "failed", "reason": "approval_class_mismatch", "tool": name}
         args, denial = self._run_preflight(spec, args, name)
         if denial is not None:
             record_tool_refused()

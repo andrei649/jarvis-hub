@@ -1,0 +1,222 @@
+# Recover a short break in a desktop text reply
+
+In desktop Chat, open **Options** and enable **Reconnect text replies**.
+The choice resets on reload. It applies to ordinary typed text. Voice, images,
+reviewed sources and attachments keep their existing delivery behavior.
+The commands `/reset` and `/undo` use the ordinary stream because they can
+change the conversation while a reply is running.
+
+With this option on, a model or tool can keep working for up to ten seconds
+after the hub detects a disconnect. A silent socket can take longer to detect.
+Use **Stop** to interrupt deliberately. An action already in progress may
+still finish. If recovery fails, inspect the conversation, approvals and
+activity before deciding whether to send another message.
+
+### Read an interrupted answer after reopening
+
+In desktop Chat, open **Options** and enable **Save interrupted text to this hub**.
+This separate choice starts off in each tab and works with or without reconnect.
+Use it only if the hub owner may read the reply. The hub writes visible text
+locally as the model answers. It removes the temporary copy when the ordinary
+answer is saved. A stopped turn, a lost connection or a hub restart can leave
+a fragment beside the original question.
+
+Reopen the conversation as the owner. Look for **Saved interrupted text**.
+The text may still be arriving in another window. Check activity and approvals
+before sending another request. A tool may already have run. Reading a fragment
+does not continue the model, repeat the question or add the fragment to future
+model context.
+
+Only eligible typed chat on an updated hub supports this option. Commands,
+attachments and explicitly reviewed context are outside this path. The hub
+needs a saved native question and the same conversation instance. Some providers
+or privacy checks hold the entire answer until completion. This can happen when
+the hub stores a provider key. Stop reports when it could not confirm any saved
+text. Hidden output stays out of the fragment. The hub stores
+up to 64 KiB of the visible prefix per question in the local checkpoint database.
+Only recent questions can show fragments. The hub retains up to eight entries
+per conversation and desktop history opens the latest 20 turns. A completed
+answer takes precedence. Closing the tab resets the option. Delete the
+conversation to remove its fragments from the live database. Existing backups
+may retain earlier copies. Save important work separately.
+
+API clients opt in per request with `X-Nerva-Save-Partial: 1` on
+`POST /chat/stream`. Older hubs ignore the header. Owner responses from
+`GET /memory` and `POST /sessions/resume` may include an `interrupted_reply`
+object on the corresponding user row. Render its `text` as plain text, indicate
+`truncated` when true and keep the fragment out of answer actions. The live stream ends on reload.
+Use the separate browser option below for unsent text.
+
+### Check what an interrupted tool did
+
+On an updated desktop and hub, **Save interrupted text to this hub** also
+records short tool labels and outcomes on eligible typed requests. Reopen
+the conversation as the owner. Look under the original question for
+**Saved tool outcomes**, even if no reply text appeared. Check again after
+an approval or a delayed action. Opening history never retries an action.
+
+| What you see | What to do |
+| --- | --- |
+| Outcome unknown | Check the actual file, destination and activity before repeating anything. A worker can finish after Stop. |
+| Read-only | The registered built-in only reads. Completion is still unconfirmed. |
+| Awaiting approval | Review the matching task. Avoid submitting a second request. |
+| Verified file change | Nerva verified this attempt when it ran. Inspect the current file before relying on its contents. |
+| Refused file change | This particular attempt was refused. Check other attempts separately. |
+
+No row is also inconclusive. The hub needs a durable native question and
+working checkpoint storage. Recovery covers calls through ToolRPC, including
+the period before an approval decision. Other action paths can have separate
+records. A normal handler return or a cancelled wait cannot establish whether
+a change took effect. Only the reviewed built-in read handlers for files,
+echo and time receive the read-only label. Custom names appear as a generic
+tool. A tool cannot confirm its own write by putting a receipt in its output.
+
+For file writes, patches and deletes, reopening checks the signed origin and
+a single matching signed mutation record in the local approval queue.
+The web owner, conversation instance, original approval turn, task and
+operation must agree. A missing, changed, expired or ambiguous association
+can leave an unknown outcome. A crash between queuing and saving the task
+link can do the same. Ordinary requests retain their existing permissions.
+A user-tier request can leave an owner-visible warning without an owner
+approval link. No new approval is granted by enabling recovery.
+
+Updated clients send both `X-Nerva-Save-Partial: 1` and
+`X-Nerva-Save-Tool-Outcomes: 1`. The text header alone keeps its original
+meaning. Owner history can include `tool_outcomes` on a user row, with a
+short `tool`, an `outcome` and an optional `task_id`. Keep this display
+data outside subsequent prompts, summaries and replay. The recovery table
+stores identifiers and classifications without tool arguments, file paths
+or results. Normal activity and approval retention still apply separately.
+
+The hub keeps at most eight recent questions with tool attempts per chat.
+After 32 attempts on one question the display ends with a generic unknown
+warning. Desktop history opens the latest 20 turns. Clearing history or
+deleting the conversation removes its live recovery records. A backup can
+still contain earlier copies.
+
+### Keep follow-ups unsent
+
+In **Options**, enable **Hold follow-ups** before typing a second question.
+It works with or without reconnect. When the button says **Hold**, the
+message stays in this tab. The first message after Stop also waits. Open a
+held message to check its text, agent and conversation. Once the active
+reply ends, choose **Send this follow-up** or discard it. Sending one leaves
+the others waiting and preserves a separate draft in the composer.
+
+Only plain typed text can wait. If a message needs attachments, a command,
+a direct reply or reviewed context, finish the held items first. Voice,
+steering and other clients have separate controls. Messages already sent
+before enabling this option may still run. Check activity after Stop.
+
+Copy anything you need before reloading, closing the tab or changing
+accounts. Those actions lose the held list. If the recipient or conversation
+changed, or the first turn never established a session, review and copy the
+text before discarding it. This option starts off in each new tab.
+
+### Recover unsent text
+
+In desktop Chat, open **Options → Recover unsent text**. Enter a separate
+passphrase of at least 12 characters, choose **Start saving** and wait for
+the stop button before closing the dialog. Saving starts off. It stops on
+reload or a change of recipient, conversation or conversation instance.
+If a first send assigns the chat an ID, enable saving again in that chat.
+Wait for **Unsent text saved** before leaving. Text typed during a pending
+or failed write may be missing. A stale copy can include a message already sent.
+
+After reopening, use the same browser profile and site address. Select the
+copy by its start time, enter the passphrase and choose **Unlock**. Check
+the displayed chat and recipient against history. Select and copy the text
+you need. Unlocking leaves your current typing untouched and sends nothing.
+Reattach files and review context separately. The live queue, permissions,
+attachment contents and reply settings are omitted. Start saving again if needed.
+
+Each activation writes a separate encrypted copy. Clearing all text while
+saving removes its copy. Stopping keeps the last saved copy. Use **Delete
+copy** and confirm to remove one, including after deleting a conversation
+or signing out. Deleting the active copy stops its writer. Deletion in another
+tab can take a moment to appear. Clear browser site data to remove all
+copies along with other site settings.
+
+Use a trusted browser on localhost or HTTPS with Web Crypto, Web Locks and
+persistent site storage. The recovery feature writes only to browser local
+storage. Nerva does not keep the passphrase. Anyone with browser access
+can see times, counts and approximate sizes, delete copies or try passwords
+offline. Use a long unique phrase and check browser password manager settings.
+Encryption cannot protect an unlocked page or compromised browser. A lost
+phrase, private browsing, quota limits or eviction can prevent recovery.
+
+The format uses PBKDF2-SHA256 with 600,000 iterations and a fresh salt per
+activation, then AES-GCM with a new random nonce per write. A copy holds
+at most 1,000 waiting texts and 1,000,000 bytes of serialized content.
+Keep separate backups of important work.
+
+### When a conversation is replaced
+
+A conversation can be deleted and recreated with the same ID. Desktop Chat
+also checks the instance returned with the selected history. A held question
+keeps its original instance. It cannot follow a replacement automatically.
+If the hub refuses a plain text send, choose **Open current chat**, check the
+recipient and review the recovered text. Only a deliberate send submits it.
+When an older hub cannot confirm a selected chat, update the hub and reload
+after saving your drafts.
+
+API clients can pass `expected_session_instance` alongside `session_id` on
+`/chat` and `/chat/stream`. Use the `session_instance` from the history or
+reply. An early mismatch returns HTTP 409 with `session_replaced`. A queued
+stream may end with a `session_replaced` event. Clients that omit the field
+retain their previous behavior. This check covers admission. It cannot undo
+work already started. If the replay connection closes after a replacement,
+check activity before retrying. The hub withholds replay when its binding
+changes, so the client may never receive the refusal.
+
+### What survives
+
+The page submits one prompt. On a broken stream it asks for events after
+the last complete event it handled. The hub keeps the same producer and
+turn ID. A new reader replaces a half-open reader. An unexpected sequence,
+expired window or missing conversation ends recovery without executing the
+prompt again. Ordinary clients still cancel generation on disconnect.
+
+The hub keeps at most 16 such streams per process and at most 2 MiB or
+2,048 numbered frames per stream, whichever limit is reached first. A slow
+reader can lose the ability to replay an older prefix. A single oversized
+frame or overflowing progress queue can interrupt delivery. This buffer
+lives in memory. Normal chat history and activity records keep their usual
+retention. Reloading the page, restarting the hub or switching workers loses
+the connection. Use a single hub process for this option.
+
+### HTTP contract
+
+Send a fresh random 32-byte lowercase hex value in `X-Nerva-Reconnect`
+alongside the normal `X-Nerva-Turn-Id` on `POST /chat/stream`. Keep both
+out of URLs, logs and persistent storage. An accepting hub replies with
+`X-Nerva-Reconnect: 1` and SSE IDs starting at 1. Comments are keepalives.
+
+Use the same credentials, CSRF protection and two private headers on
+`POST /chat/stream/resume`. Supply `Last-Event-ID` as a decimal cursor,
+starting at zero if no frame arrived. Send no prompt. A 404 means the
+stream is unavailable to this caller. A 409 can mean the cursor is outside
+the retained window. On completion or abandonment, send the same credentials
+and private headers to `POST /chat/stream/discard` to release the buffer
+and cancel remaining work.
+
+The [interrupted reply tests](../tests/test_interrupted_reply.py) reopen both
+local databases after a stopped chat and a later approved file write. The
+[storage tests](../tests/test_interrupted_reply_store.py) also exit the process
+inside a handler after it writes a disposable marker. The outcome stays
+unknown without a trusted receipt. The desktop trial checks an approval
+before and after the worker changes a temporary file and stops a separate
+turn after the model receives the clock result.
+
+The [server regressions](../tests/test_chat_reconnect.py) exercise disconnect,
+ordering, Stop, expiry, erasure, identity changes and a lost final frame after
+a recorded effect. The [desktop trial](../frontend/e2e/routing-consent.spec.ts)
+cuts the first response and counts deliveries at a loopback model. These cover
+short interruptions for H140 and H177. A separate H060 and H395 trial holds
+two questions, cuts the reply during Stop, checks the interruption receipt
+and releases only the second question. Its model and history each see that
+question once. The same trial reloads, unlocks the remaining question and
+draft, then deletes the copy with new typing intact. Attachment recovery,
+other clients, already submitted queues, actions outside ToolRPC and native
+mobile remain open. The follow-up controls
+can be reverted separately from reconnect. Neither needs a storage migration.

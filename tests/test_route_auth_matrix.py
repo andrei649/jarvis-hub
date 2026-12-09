@@ -267,6 +267,9 @@ IN_HANDLER_STEP_UP = {
 # it is pinned here with a probe.
 _INH = "tests/test_route_inhandler_guards.py::"
 IN_HANDLER_GUARD_SITES = {
+    "agents/core/routers/sessions.py:get_session_presence": (
+        "tests/test_session_presence.py::test_auth_validation_identity_and_read_only",
+        "tests/test_session_presence.py::test_wait_rechecks_admin_and_reconnected_store"),
     "agents/core/routers/dashboard.py:dashboard_today_entries": (
         "tests/test_finish_line_memory_source.py::test_source_references_require_admin_even_when_user_can_read_entries",),
     "agents/core/routers/dashboard.py:dashboard_today_entry": (

@@ -31,6 +31,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
+from agents.core import settings_db
 from agents.core.app_state import get_orch
 from agents.core.memory_tool import MAX_FACT_CHARS
 from agents.core.routers._deps import admin_guard, user_guard
@@ -53,6 +54,14 @@ def _web():
     return sys.modules.get("agents.web")
 
 
+def _dashboard_weather_allowed() -> bool:
+    try:
+        found, value = settings_db.read_setting("general", "dashboard_weather", readonly=True)
+        return found and value is True
+    except Exception:
+        return False
+
+
 @router.get("/dashboard", dependencies=[Depends(user_guard)])
 async def dashboard():
     orch = get_orch()
@@ -62,49 +71,6 @@ async def dashboard():
     _dashboard_cache = web._dashboard_cache
     _dashboard_lock = web._dashboard_lock
     now = time.time()
-    if now - _dashboard_cache.get("cached_at", 0) > 120:
-        async with _dashboard_lock:
-            # Re-check inside the lock: a concurrent request may have just refreshed.
-            if now - _dashboard_cache.get("cached_at", 0) > 120:
-                try:
-                    weather_plugin = orch.plugins.get("weather")
-                    w = await weather_plugin.get_weather("") if weather_plugin else ""
-                    _dashboard_cache["weather"] = w.strip()
-                except Exception:
-                    _dashboard_cache["weather"] = _dashboard_cache.get("weather", "")
-                _dashboard_cache["cached_at"] = now
-
-    raw = _dashboard_cache["weather"]
-    w_temp = "—"
-    w_desc = "Indisponibil"
-    w_wind = "—"
-    w_humidity = "—"
-    if raw:
-        parts = raw.split(", ")
-        for p in parts:
-            if "°" in p and ("+" in p or "-" in p):
-                cleaned = p.split(":")[-1].strip().replace("+", "").replace("°C", "").strip()
-                if cleaned:
-                    w_temp = cleaned
-            elif "humidity" in p:
-                w_humidity = p.replace(" humidity", "").strip()
-            elif "wind" in p:
-                w_wind = p.replace(" wind", "").strip()
-            elif p and "°" not in p and ":" not in p:
-                candidate = p.strip()
-                if candidate and len(candidate) > 2:
-                    w_desc = candidate
-    weather_data = {
-        "city": "București",
-        "temp": w_temp,
-        "desc": w_desc,
-        "wind": w_wind,
-        "humidity": w_humidity,
-        "feels": "—",
-        "updated": "—",
-        "forecast": [],
-    }
-
     calendar_data = _dashboard_cache.get("calendar", [])
     if now - _dashboard_cache.get("calendar_cached_at", 0) > 120 and orch:
         async with _dashboard_lock:
@@ -126,6 +92,58 @@ async def dashboard():
                 _dashboard_cache["calendar_cached_at"] = now
             else:
                 calendar_data = _dashboard_cache.get("calendar", [])
+
+    if not await asyncio.to_thread(_dashboard_weather_allowed):
+        _dashboard_cache.update(weather="", cached_at=0)
+    elif now - _dashboard_cache.get("cached_at", 0) > 120:
+        async with _dashboard_lock:
+            # Consent can change while a request waits behind another refresh.
+            if not await asyncio.to_thread(_dashboard_weather_allowed):
+                _dashboard_cache.update(weather="", cached_at=0)
+            elif now - _dashboard_cache.get("cached_at", 0) > 120:
+                try:
+                    weather_plugin = orch.plugins.get("weather")
+                    w = (await weather_plugin.get_weather("")).strip() if weather_plugin else ""
+                except Exception:
+                    w = _dashboard_cache.get("weather", "")
+                if await asyncio.to_thread(_dashboard_weather_allowed):
+                    _dashboard_cache.update(weather=w, cached_at=now)
+                else:
+                    _dashboard_cache.update(weather="", cached_at=0)
+
+    raw = _dashboard_cache.get("weather", "")
+    w_city = ""
+    w_temp = "—"
+    w_desc = "Indisponibil"
+    w_wind = "—"
+    w_humidity = "—"
+    if raw:
+        parts = raw.split(", ")
+        if ":" in parts[0] and "°" in parts[0]:
+            w_city = parts[0].split(":", 1)[0].strip()
+        for p in parts:
+            if "°" in p and ("+" in p or "-" in p):
+                cleaned = p.split(":")[-1].strip().replace("+", "").replace("°C", "").strip()
+                if cleaned:
+                    w_temp = cleaned
+            elif "humidity" in p:
+                w_humidity = p.replace(" humidity", "").strip()
+            elif "wind" in p:
+                w_wind = p.replace(" wind", "").strip()
+            elif p and "°" not in p and ":" not in p:
+                candidate = p.strip()
+                if candidate and len(candidate) > 2:
+                    w_desc = candidate
+    weather_data = {
+        "city": w_city,
+        "temp": w_temp,
+        "desc": w_desc,
+        "wind": w_wind,
+        "humidity": w_humidity,
+        "feels": "—",
+        "updated": "—",
+        "forecast": [],
+    }
 
     notifications = []
 

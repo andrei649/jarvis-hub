@@ -747,11 +747,18 @@ class MemoryManager:
             )
 
     async def clear(self, session_id: str = None):
+        from ..chat_reconnect import cancel
+
+        await cancel(session_id)
         async with self._lock:
             if session_id:
                 await self.conversation.clear(session_id)
             else:
                 await self.conversation.clear()
+            cp = getattr(self, "_checkpoint_mgr", None)
+            if cp is not None and getattr(cp, "_conn", None) is not None:
+                from .interrupted import clear
+                await asyncio.to_thread(clear, cp, session_id)
 
     def _vector_count(self) -> Optional[int]:
         """Number of stored vectors, or None if the backend could not be reached.

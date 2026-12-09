@@ -429,11 +429,14 @@ class ConversationMemory:
                 # the actual writes in a worker thread so streaming is never blocked.
                 turn_dict = turn.to_dict()
                 turns_data = [t.to_dict() for t in self.sessions[session_id]]
+                from . import interrupted
+                draft = (None if session_id in self.foreign_origins else
+                         interrupted.writer_for(session_id, self.instances.get(session_id), role, channel))
                 try:
                     saved = await asyncio.to_thread(
                         self._persist_turn, session_id, turn_dict, turns_data,
                         self.instances.get(session_id), self.revisions[session_id],
-                        session_id in self.rewound_sessions)
+                        session_id in self.rewound_sessions, **({"draft": draft} if draft else {}))
                     if source_scope and not saved:
                         raise OSError("sourced question snapshot was not saved")
                 except Exception:
@@ -461,10 +464,12 @@ class ConversationMemory:
 
     def _persist_turn(self, session_id: str, turn_dict: dict, turns_data: list[dict],
                       instance_id: str | None = None, revision: int | None = None,
-                      require_rewind: bool = False):
+                      require_rewind: bool = False, *, draft=None):
         """Blocking persistence, run off the event loop (see add_turn). Per-turn
         durability is unchanged: the snapshot is still written every turn — only the
         thread it runs on differs."""
+        if draft is not None:
+            draft.before_save(turn_dict)
         # A refused sourced question must not leave a journal entry that a retry duplicates.
         sourced = "history_source" in turn_dict or "board_sources" in turn_dict or "workshop_source" in turn_dict
         if not sourced:
@@ -489,6 +494,8 @@ class ConversationMemory:
             return False
         if sourced:
             self._append_log_dict(session_id, turn_dict)
+        if draft is not None:
+            draft.after_save(turn_dict)
         return True
 
     def _save_snapshot(self, session_id: str):
@@ -539,7 +546,10 @@ class ConversationMemory:
         return "\n".join(lines)
 
     async def clear(self, session_id: str = None):
+        from ..chat_reconnect import forget
+
         async with self._lock:
+            forget(session_id)
             if session_id:
                 self.invalidate_active_images(session_id)
                 self.sessions.pop(session_id, None)

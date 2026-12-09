@@ -1,14 +1,123 @@
 # Switching daily work to Nerva
 
-December 8, 2026 · Starting point `a7717417c` · [Roadmap](WORKSHOP_ROADMAP.md) · [Active backlog](../BACKLOG.md#daily-use-after-hermes--2026-12-08)
+December 9, 2026 · Integration preview based on `bb4291713` · [Roadmap](WORKSHOP_ROADMAP.md) · [Active backlog](../BACKLOG.md#daily-use-after-hermes--2026-12-08)
+
+## What this preview adds
+
+The base version can stop a single text reply and [transfer selected short chats offline](hermes-preview.md). This experimental branch brings the following changes together for a trial. Check the version in the desktop footer before comparing results with the base.
+
+| Try | What to check |
+| --- | --- |
+| [Profiles](profile-lifecycle.md), [credential diagnostics](credential-readiness.md) and [model choice](#model-selection) | Identify the active profile and model. Compare the [recorded destination](prompt-attribution.md) with the server you intended. Local fallback needs explicit configuration. |
+| [Interrupted chats](chat-reconnect.md) | Stop a reply with two questions waiting. Reopen, inspect any saved fragment and check tool outcomes before repeating an action. Reconnect, holding, encrypted drafts and hub storage have separate controls. |
+| [Sessions](hermes-preview.md) | Review a local transfer report and select chats. Apply and undo still run offline. |
+| [External tools](mcp-negotiation.md) | Update HTTP approval clients to supply the reviewed `definition_digest`. Review again if a definition changes. |
+| [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
+
+### Checks on the combined preview
+
+All 5,292 frontend tests and both TypeScript checks passed. Nine browser scenarios passed against the built desktop client with local responders. A separate narrow-screen trial recovered a Romanian draft after restarting both the browser and the hub. A clean Linux profile served the client and shut down on interrupt.
+
+The focused Linux backend run passed 2,188 tests and skipped nine. On Windows, 328 passed, one was skipped and two could not create symbolic links with the available privileges. Both link tests passed on Linux. A separate Windows junction check preserved the original activation record. The project-wide backend count measures collection. The full backend suite and a live migration remain unverified on this branch.
+
+### Open a separate preview on Windows
+
+Use this checkout with the project's Python environment active. Choose a free port. These PowerShell commands create a fresh temporary profile and print its location. Keep a separate copy of anything you want to retain.
+
+```powershell
+$trial = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$preview = (New-Item -ItemType Directory -Path (Join-Path $trial 'hub-profiles/preview') -Force -ErrorAction Stop).FullName
+Set-Content -LiteralPath (Join-Path $preview '.env') -Encoding ascii -Value 'JARVIS_PORT=18290','NERVA_WORKSPACE_SCHEDULER=0' -ErrorAction Stop
+python scripts/start_profile.py $preview --check
+if ($LASTEXITCODE -eq 0) { python scripts/start_profile.py $preview --safe-mode }
+```
+
+Wait for the server to confirm the port, then open [desktop Chat](http://127.0.0.1:18290/v2/) in a separate browser profile. Follow local setup as needed. Stop with Ctrl+C. To reopen the same trial, reuse the printed profile directory with the final launch command.
+
+Safe mode skips owner customizations. Built-in maintenance, machine policy and discovery of local model servers can still apply. Use disposable inputs. Keep real accounts, vaults and recurring work in their original installation during this trial.
 
 ## What to use first
 
 Try one local text conversation with disposable files. Check the version in the desktop footer, confirm the intended profile and model, and save the result. Keep the existing assistant available for recovery, unattended work and private material until those workflows pass their trials.
 
-[Runtime details](design/HUD_V2_REMAINING.md) identify stale tabs and servers. Stop targets a single pending or running text turn. Recovery after a lost connection still needs work.
+[Runtime details](design/HUD_V2_REMAINING.md) identify stale tabs and servers. Stop targets a single pending or running text turn. For [short disconnects](chat-reconnect.md), enable reconnect and hold follow-ups in desktop Chat. Try releasing one question after Stop. To read a saved fragment on reopening, enable [Save interrupted text to this hub](chat-reconnect.md#read-an-interrupted-answer-after-reopening) separately. Keep a copy of unsent drafts before closing the tab.
 
 For a migration rehearsal, [inventory a copy and select two short text chats](hermes-preview.md). Use a separate offline destination. Review omissions, apply, list receipts and repeat. Both destination IDs should stay the same. Undo both before resuming or editing either chat. Verify that neither receipt remains and the source hash is unchanged. Record unsupported data separately. Keep real schedules disabled in the destination.
+
+## Where the 697 requirements stand
+
+The [December 8 review](research/2026-12-08-hermes-audit.md) found evidence for 186 requirements and set aside 51 outside the current product scope. The other 460 break down as follows. A partial requirement can already support useful work. Several requirements can share a fix.
+
+| Priority at review | Partly supported | Needs a decisive trial | Total |
+| --- | ---: | ---: | ---: |
+| P0, ordered below | 219 | 1 | 220 |
+| P1 | 178 | 4 | 182 |
+| P2 | 58 | 0 | 58 |
+
+**Evidence since the review, step 13.** H554 and H555 passed their listed checks locally. The [consent trial](mcp-independent-consent.md) used a new session instance for expiry. Only permitted calls reached the independent server. The [catalog tests](mcp-catalog-change.md) refused an unsafe installation and rejected stale approvals when a tool changed, including after restart. The consent trial passed over stdio and loopback Streamable HTTP with event and JSON replies. The catalog trial used stdio. Remote transport checks and the rest of step 13 remain open. The table preserves the original review counts.
+
+The 220 P0 entries span 26 steps. They cover approvals and network access (46), model selection (36), chat continuity (30), scheduled work (23), skills (22), MCP tools (21), profiles (16), memory (15) and migration (11). The [full inventory](research/2026-12-08-hermes-audit.csv) retains the original ratings and acceptance criteria. The [35 newer comparisons](research/2026-12-08-hermes-changes.csv) overlap this inventory. Eleven call for development, thirteen need verification, five can wait and six are outside scope.
+
+**Desktop evidence since the review, step 02.** The [browser trials](../frontend/e2e/routing-consent.spec.ts) passed on this combined build with disposable conversations and local model responders.
+
+| Requirement | What passed | What to keep open |
+| --- | --- | --- |
+| H697 | Deleting a conversation in one window notified the other. The draft survived. After explicit recovery, the model and saved history each received the question once. A replacement with the same ID also required review. | Other clients and attachment flows |
+| H060, H395 | Stop during a broken stream held two follow-ups until the user chose one. | Other input types and longer outages |
+| H678 | An opted-in visible reply fragment survived Stop or reload without being replayed to the model. | Replies with no visible fragment and other adapters |
+| H300 | Reopening showed the recorded outcome of an approved file operation. | Actions without matching evidence still require a manual check |
+
+These trials can advance several rows together. Keep the audit totals dated until the complete requirements are reassessed.
+
+## Model selection
+
+### Choose a model on the running hub
+
+Run `nerva model` as the hub owner, or `nerva -p NAME model` for a named profile. Check the hub address, profile and scope. The name alone cannot identify the data directory. Add `--json` for a script. Listing can query the configured local model servers. It sends no chat. Missing catalogs are reported separately.
+
+Run `nerva model --pick` to review one numbered choice. Press Enter to cancel. A star marks a selection within its route. Several routes can have a selection.
+
+- Type `select` to switch the local LM Studio or Ollama model.
+- Type `accept` for a configured custom endpoint or an installed signed provider only after reviewing the destination, model, data policy and unknown price. This replaces the compatible choice. For a custom network endpoint it also grants activation for that destination. A signed listing describes installed models and does not check credentials.
+
+If confirmation fails, list again before retrying. A successful selection still leaves agent policy and history consent in force. Check the actual route on the next turn. This combined menu is CLI-only. Desktop retains its separate controls and mobile remains frozen.
+
+### Try another model on the same local server
+
+Automatic fallback is off by default. In the profile used by the hub, run `nerva model` to identify a second installed model. Replace `MODEL_ID` and the example origin below with your actual values. Match the hostname exactly, even on loopback. Put `-p NAME` before `config` on every command for a named profile.
+
+```sh
+nerva config fallbacks add ollama http://localhost:11434 MODEL_ID
+nerva config fallbacks list
+nerva config fallbacks remove 1
+nerva config fallbacks clear
+```
+
+The last two commands remove one entry or disable the list. Use `list --json` for scripts. LM Studio uses the provider name `lm-studio`. Add up to four entries in preference order. The primary stays selected for the next turn. The list applies to eligible text requests and tool conversations in this profile. A second model can consume memory and receives the conversation, including earlier tool arguments and results. Enable this only for models you trust with that material.
+
+Nerva skips the active model, duplicates, disallowed models and entries for a different provider or origin. It checks the current order, policy, context budget and outgoing destination again before sending. Ollama alternatives use the local-only selector. A chat notice identifies each alternative and the reason for trying it. Total usage may be unknown if the failed request returned no counts.
+
+Only a connection failure before the request or HTTP 429, 500, 502, 503 or 504 can advance the list. Authentication failures, ambiguous read timeouts and interrupted successful streams stop it. An outage of the server itself can affect every model.
+
+If the model fails after a tool finishes, Nerva can ask the next model to continue from that result. The replacement stays active for the rest of this reply unless it also fails. The original deadline and tool limits still apply. Attached images and provider-specific replay data cannot transfer. A smaller model may have too little space for the request.
+
+If a replacement repeats a tool name and parsed arguments from this turn, Nerva stops the whole proposed batch before it runs. This also covers duplicates inside the batch. Different arguments or tools can still cause the same effect. Check the original result before repeating any consequential action.
+
+Prepared routes, pinned jobs, explicit reasoning choices, active residency management, remote providers and cross-server failover are outside this path. The ordered list is managed from the CLI. Mobile remains frozen.
+
+### Choose the local model for a side task
+
+Run `nerva config task-models` in the same profile and launch environment as the hub. It lists eight tasks and shows which model each would request. Add `--json` for scripts. When the choice follows the active model, the JSON model is null and the fallback names the default. This offline view cannot check which models are installed or inspect a running process.
+
+Use `nerva config task-models --edit` to choose a task by number and type a local model ID. Enter a dash to clear the saved choice or press Enter to cancel. For the equivalent commands below, replace `MODEL_ID` with an ID served by your local backend. Use the same `-p NAME` before `config` on each command if you use a named profile.
+
+```sh
+nerva config set llm.auxiliary_models.review MODEL_ID
+nerva config task-models
+nerva config unset llm.auxiliary_models.review
+```
+
+Check the source after saving. An administrator setting or an environment override can take precedence. Restart the hub after changing its launch environment. A saved task choice applies when the task next selects a model. It leaves the main chat selection and the local execution policy unchanged. Store model IDs only. They appear in configuration and diagnostic output.
 
 ## How to use this order
 
@@ -21,6 +130,15 @@ For each delivery, use its IDs to find the full acceptance criteria in the audit
 Move each workflow after the [three-day comparison](WORKSHOP_ROADMAP.md) succeeds with a tested return path. Never activate two schedulers for the same real job.
 
 ## Try a local conversation and recover it
+
+For step 02, try [encrypted recovery](chat-reconnect.md#recover-unsent-text)
+with two held questions. Send one, leave a draft and wait for the saved
+indicator. Reopen, type something new and unlock. Check that the remaining
+question and old draft are readable, the new text stays put and nothing
+is sent. For H300, [check the recorded tool outcome](chat-reconnect.md#check-what-an-interrupted-tool-did)
+after a stop. Reopen again after a file approval. A lost receipt should
+leave an explicit unknown when a saved attempt exists. Verify the destination
+separately before repeating an action.
 
 | Order | Work | First proof | Audit IDs |
 | --- | --- | --- | --- |

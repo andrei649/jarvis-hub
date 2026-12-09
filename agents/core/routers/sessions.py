@@ -27,9 +27,11 @@ opens that conversation where it was last used.
 
 import base64
 import binascii
+import contextlib
 import json
 import logging
 import re
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -566,6 +568,68 @@ async def delete_session(session_id: str, confirm: str = "", lineage: bool = Fal
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
+def _presence_state(orch, session_id: str) -> tuple[str, str | None]:
+    """Probe durable identity without creating a clock, loading history, or selecting a chat."""
+    from agents.core.session_archive import _files, live_session_ids
+    from agents.core.session_continuation import identity
+
+    try:
+        checkpoints = getattr(orch, "checkpoints", None)
+        conn = getattr(checkpoints, "_conn", None)
+        if conn is None:
+            return "unknown", None
+        with checkpoints._lock:
+            row = conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone()
+            current = identity(conn, session_id) if row else None
+        if row:
+            return ("present", current[1]) if current and current[1] else ("unknown", None)
+        if orch is not None and session_id in live_session_ids(orch):
+            return "unknown", None
+        # A detached transcript or archive can still mean this id is a session.
+        for path in _files(session_id, None).values():
+            try:
+                path.stat()
+            except FileNotFoundError:
+                continue
+            return "unknown", None
+        return "missing", None
+    except Exception:
+        _log.warning("Session presence unavailable", exc_info=True)
+        return "unknown", None
+
+
+class SessionPresence(BaseModel):
+    state: Literal["present", "missing", "unknown"]
+    instance: str | None
+
+
+@router.get("/sessions/{session_id}/presence", dependencies=[Depends(admin_guard)], response_model=SessionPresence)
+async def get_session_presence(req: Request, session_id: str,
+                               wait: int = Query(default=0, ge=0, le=20)):
+    """Owner-only presence; a bounded wait wakes when durable identity is removed."""
+    import asyncio
+
+    from agents.core import session_archive
+
+    if not is_valid_session_id(session_id):
+        return JSONResponse({"error": "invalid session_id"}, status_code=400, headers=_NO_STORE)
+    watcher = session_archive.watch_removal(session_id) if wait else None
+    try:
+        orch = get_orch()
+        state, instance = await asyncio.to_thread(_presence_state, orch, session_id)
+        if wait and state == "present" and watcher is not None:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(watcher[1].wait(), wait)
+            # Auth and store may have changed while this request was parked.
+            await admin_guard(req)
+            orch = get_orch()
+            state, instance = await asyncio.to_thread(_presence_state, orch, session_id)
+        return JSONResponse({"state": state, "instance": instance}, headers=_NO_STORE)
+    finally:
+        if watcher is not None:
+            session_archive.unwatch_removal(session_id, watcher)
+
+
 @router.get("/sessions/{session_id}/transcript", dependencies=[Depends(admin_guard)])
 async def get_session_transcript(session_id: str, download: bool = False, references: bool = False,
                                  transfer: bool = False):
@@ -717,7 +781,11 @@ async def resume_session(req: Request):
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     from agents.core.foreign_history import http_owner_guard
+    from agents.core.session_continuation import current_instance
+    instance = current_instance(orch.checkpoints, sid)
     await http_owner_guard(orch.checkpoints, sid, req)
+    if current_instance(orch.checkpoints, sid) != instance:
+        return JSONResponse({"error": "session_replaced"}, status_code=409, headers=_NO_STORE)
     from agents.core.foreign_history import ForeignHistoryRefused
     from agents.core.session_continuation import ContinuationRefused
 
@@ -732,13 +800,22 @@ async def resume_session(req: Request):
     if checkpoints is not None:
         _keep(checkpoints, sid)   # H218: resuming an archived chat brings it back (H262: pin kept, kept_at stamped)
     from agents import web
-    history = await orch.memory.get_history(sid, include_board_sources=web._web_principal(req).admin)
+    owner = web._web_principal(req).admin
+    history = await orch.memory.get_history(sid, include_board_sources=owner)
+    shown = history[-20:]
+    if owner:
+        from agents.core.memory.interrupted import for_display
+        shown = await for_display(checkpoints, sid, instance, shown,
+                                  queue=getattr(orch, "autonomy_queue", None))
+    if instance and current_instance(orch.checkpoints, sid) != instance:
+        return JSONResponse({"error": "session_replaced"}, status_code=409, headers=_NO_STORE)
     from agents.core.memory.recap import render_recap
 
     # H441 — the recap is rendered from the stored turns, never by a model; "turns"
-    # stays the last 20 raw turns for the clients that replay them.
-    return JSONResponse({"ok": True, "session": sid, "turns": history[-20:],
-                         "recap": render_recap(history)})
+    # stays the last 20 turns with optional owner-only display fragments.
+    return JSONResponse({"ok": True, "session": sid, "turns": shown,
+                         **({"session_instance": instance} if instance else {}),
+                         "recap": render_recap(history)}, headers=_NO_STORE)
 
 
 class ContinueSessionRequest(BaseModel):
