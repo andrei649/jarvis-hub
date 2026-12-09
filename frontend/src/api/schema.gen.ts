@@ -13967,7 +13967,10 @@ export interface paths {
         put?: never;
         /**
          * Search Session Messages
-         * @description Find retained user/assistant turns; project only current owner-readable text.
+         * @description Find retained owner-readable turns. Repeat with next_cursor for more.
+         *
+         *     Restart on 409 if the search order changed. A bounded page can be empty
+         *     and still have a cursor. Truncation without a cursor indicates incomplete coverage.
          */
         post: operations["search_session_messages_sessions_search_post"];
         delete?: never;
@@ -21771,6 +21774,8 @@ export interface components {
              * @default 20
              */
             limit: number;
+            /** Cursor */
+            cursor?: string | null;
         };
         /** SearchSessionsResponse */
         SearchSessionsResponse: {
@@ -21780,6 +21785,8 @@ export interface components {
             truncated: boolean;
             /** Stopped By */
             stopped_by: string | null;
+            /** Next Cursor */
+            next_cursor?: string | null;
         };
         /** SecretBody */
         SecretBody: {

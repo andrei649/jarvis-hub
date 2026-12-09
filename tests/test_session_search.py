@@ -37,6 +37,22 @@ def _write(root, sid, turns, *, age=0.0):
     return path
 
 
+def test_owner_can_page_tied_candidates_without_expanding_model_output(tmp_path, monkeypatch):
+    monkeypatch.setattr(session_search, "memory_dir", lambda: tmp_path)
+    for sid in ("alpha", "beta"):
+        path = _write(tmp_path, sid, [_turn("user", f"needle {i}") for i in range(12)])
+        os.utime(path, (1700000000, 1700000000))
+    indexed = session_search.owner_candidates("needle")
+    monkeypatch.setattr(session_search, "_search_index", lambda *args: None)
+    scanned = session_search.owner_candidates("needle")
+    assert indexed["hits"] == scanned["hits"]
+    assert len(scanned["hits"]) == 24
+    assert scanned["stopped_by"] is None
+    model = search_sessions("needle", limit=50)
+    assert len(model["hits"]) == 20
+    assert model["stopped_by"] == "limit"
+
+
 @pytest.fixture
 def store(tmp_path):
     root = tmp_path / "memory"

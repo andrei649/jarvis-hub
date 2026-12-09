@@ -331,7 +331,7 @@ def _search_index(root: Path, terms: list[str], role: str | None,
             " JOIN sessions s ON s.stem = t.stem"
             " WHERE turn_fts MATCH ? AND t.role IN ('user','assistant')"
             " AND (? IS NULL OR t.stem = ?) AND (? IS NULL OR t.role = ?)"
-            " ORDER BY s.mtime_ns DESC, t.turn_idx DESC LIMIT ?",
+            " ORDER BY s.mtime_ns DESC, t.turn_idx DESC, t.session_id DESC LIMIT ?",
             (match, session_id, session_id, role, role, MAX_INDEX_CANDIDATES + 1),
         ).fetchall()
         recorded = conn.execute(
@@ -383,6 +383,48 @@ def _search_index(root: Path, terms: list[str], role: str | None,
     return match, ranked, scanned, skipped, stopped_by
 
 
+def _ranked_search(clean: Mapping, directory: Path | None) -> tuple[Ranked, dict]:
+    terms = _terms(clean["query"])
+    role = clean.get("role")
+    root = Path(directory) if directory is not None else memory_dir()
+    indexed = _search_index(root, terms, role, clean.get("session_id"))
+    if indexed is not None:
+        engine = "fts5"
+        match, ranked, scanned, skipped, stopped_by = indexed
+    else:
+        engine, match = "scan", None
+        ranked, scanned, skipped, stopped_by = _scan(root, terms, role, clean.get("session_id"))
+    ranked.sort(key=lambda row: (row[0], row[1], row[2], row[3]["session_id"]), reverse=True)
+    out = {
+        "ok": True,
+        "engine": engine,
+        "query": clean["query"],
+        "terms": terms,
+        "total_matches": len(ranked),
+        "sessions_scanned": scanned,
+        "sessions_skipped": skipped,
+        "truncated": stopped_by is not None,
+        "stopped_by": stopped_by,
+    }
+    if match is not None:
+        out["match"] = match
+    return ranked, out
+
+
+def owner_candidates(query: str) -> dict:
+    """Rank the bounded snapshot pool before the owner route checks readable turns.
+
+    Only the durable transcript reader may supply text to this route.
+    """
+    ranked, result = _ranked_search({"query": query}, None)
+    return {
+        "terms": result["terms"],
+        "stopped_by": result["stopped_by"],
+        "hits": [{key: hit[key] for key in ("session_id", "turn", "role", "injection_flagged") if key in hit}
+                 for _, _, _, hit in ranked],
+    }
+
+
 def search_sessions(
     query: object,
     *,
@@ -397,40 +439,17 @@ def search_sessions(
         clean = preflight({"query": query, "limit": limit, "session_id": session_id, "role": role})
     except ToolRPCValidationError as exc:
         return {"ok": False, "reason": exc.reason}
-    terms = _terms(clean["query"])
-    limit = int(clean.get("limit", DEFAULT_LIMIT))
-    role = clean.get("role")
-    root = Path(directory) if directory is not None else memory_dir()
-    indexed = _search_index(root, terms, role, clean.get("session_id"))
-    if indexed is not None:
-        engine = "fts5"
-        match, ranked, scanned, skipped, stopped_by = indexed
-    else:
-        engine, match = "scan", None
-        ranked, scanned, skipped, stopped_by = _scan(root, terms, role, clean.get("session_id"))
-    ranked.sort(key=lambda row: (row[0], row[1], row[2]), reverse=True)
+    ranked, out = _ranked_search(clean, directory)
+    limit = int(clean["limit"])
     hits = [row[3] for row in ranked[:limit]]
     if any(hit.get("injection_flagged") or hit.get("image_derived") for hit in hits):
         # SEC-B5, as for search_memory: the model is about to read text the scanner
         # flagged, or (H586) an image reading, so this turn's actions land in the
         # approval inbox, not on auto.
         mark_turn_recall_tainted()
-    if len(ranked) > limit and stopped_by is None:
-        stopped_by = "limit"
-    out = {
-        "ok": True,
-        "engine": engine,
-        "query": clean["query"],
-        "terms": terms,
-        "hits": hits,
-        "total_matches": len(ranked),
-        "sessions_scanned": scanned,
-        "sessions_skipped": skipped,
-        "truncated": stopped_by is not None,
-        "stopped_by": stopped_by,
-    }
-    if match is not None:
-        out["match"] = match
+    out["hits"] = hits
+    if len(ranked) > limit and out["stopped_by"] is None:
+        out.update(truncated=True, stopped_by="limit")
     return out
 
 
