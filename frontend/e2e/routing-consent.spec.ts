@@ -1,6 +1,7 @@
 /* Two real turns in one Ledger conversation. The fixture confines both model
    transports to loopback; this spec never replaces the roster or chat stream. */
 import { expect, test, type Page, type Response } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
 
 type ModelCall = { provider: string; model: string };
 type End = { type: 'end'; agent: string; text: string; session_id: string | null; model_calls?: ModelCall[] };
@@ -590,4 +591,48 @@ test('task model choices survive reload and a stale window cannot overwrite them
   const ro = page.getByRole('region', {name:'Modele pentru sarcini'});
   await expect(ro.getByLabel('ID model', {exact:true})).toBeVisible();
   expect(await ro.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});
+
+test('page through native and imported history and inspect the last turn in Chat and Workshop', async ({page}) => {
+  const id = randomUUID();
+  const query = 'history' + id.slice(0, 8);
+  const last = query + ' imported 40';
+  await page.goto('/v2/chat');
+  await ask(page, '/new');
+  await to(page).selectOption('frigga');
+  await ask(page, query + ' native');
+  const imported = await page.request.post('/sessions/import', { headers: adminHeaders, data: {
+    source: 'hermes', external_id: id, request_id: id,
+    turns: Array.from({length: 41}, (_, i) => ({
+      role: i % 2 ? 'assistant' : 'user', content: query + ' imported ' + i,
+      timestamp: '2026-01-01T00:00:00Z',
+    })),
+  }});
+  expect(imported.status()).toBe(201);
+  await page.getByRole('button', {name: 'Options', exact: true}).click();
+  await page.getByRole('button', {name: 'Search chat history', exact: true}).click();
+  const chat = page.getByRole('dialog', {name: 'Search chat history'});
+  await chat.getByLabel('Search saved message text').fill(query);
+  await chat.getByRole('button', {name: 'Search', exact: true}).click();
+  await expect(chat.getByText(query + ' native', {exact: true})).toBeVisible();
+  const next = chat.getByRole('button', {name: 'Next page'});
+  await next.click();
+  await expect(chat.getByText(query + ' imported 25', {exact: true})).toBeVisible();
+  await expect(chat.getByRole('region', {name: 'Search chat history'})).toBeFocused();
+  await next.click();
+  await chat.getByRole('listitem').filter({hasText: last}).getByRole('button', {name: 'Review source'}).click();
+  await expect(chat.getByRole('region', {name: 'Review source'})).toContainText(last);
+
+  await page.goto('/v2/workshop');
+  await page.locator('summary').filter({hasText: 'Find saved work'}).click();
+  const search = page.getByLabel('Search projects, sources, artifacts and chats');
+  await search.fill(query);
+  await search.press('Enter');
+  const more = page.getByRole('button', {name: 'Next chat page'});
+  await more.click();
+  await expect(page.getByText(query + ' imported 25', {exact: true})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'Chat results'})).toBeFocused();
+  await more.click();
+  await page.getByRole('listitem').filter({hasText: last}).getByRole('button', {name: 'Open exact result'}).click();
+  await expect(page.getByRole('region', {name: 'Open exact result'}).locator('pre')).toHaveText(last);
 });
