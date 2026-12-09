@@ -118,7 +118,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     # H202: Hermes's profile create/rename/delete beside the SOUL editor; retire deletes
     # nothing and restore brings an agent back.
     assert tree["agents"] == ["create", "list", "rename", "restore", "retire"]
-    assert tree["profile"] == ["create", "list", "status"]
+    assert tree["profile"] == ["create", "list", "start", "status"]
     # H422: Hermes's `hermes memory status|reset|off` for the two core rings; reset is the
     # only verb that erases, after a typed `yes`.
     assert tree["memory"] == ["off", "on", "reset", "status"]
