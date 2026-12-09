@@ -4640,6 +4640,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills/marketplace/{name}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Marketplace Versions */
+        get: operations["marketplace_versions_api_skills_marketplace__name__versions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/marketplace/{name}/install-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Marketplace Install Preview */
+        get: operations["marketplace_install_preview_api_skills_marketplace__name__install_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skills/marketplace/{name}/rollback": {
         parameters: {
             query?: never;
@@ -4651,7 +4685,7 @@ export interface paths {
         put?: never;
         /**
          * Marketplace Rollback
-         * @description 0.58 — roll a marketplace skill's package back to its most recent prior version
+         * @description Restore a reviewed catalog revision, or the latest archive for legacy callers
          *     (reversible; the current package is archived first). The restored package replaces
          *     the registry row but is not installed — ``install_skill`` re-deploys it through the
          *     moderation gate. 422 when there's nothing to restore.
@@ -20203,6 +20237,10 @@ export interface components {
         InstallSkillBody: {
             /** Name */
             name: string;
+            /** Expected Revision */
+            expected_revision?: string | null;
+            /** Expected Source */
+            expected_source?: string | null;
         };
         /** InstallZipBody */
         InstallZipBody: {
@@ -21627,11 +21665,20 @@ export interface components {
             name: string;
             /** Status */
             status: string;
+            /** Expected Revision */
+            expected_revision?: string | null;
         };
         /** ReviewedSkillBody */
         ReviewedSkillBody: {
             /** Expected Fingerprint */
             expected_fingerprint: string;
+        };
+        /** RollbackSkillBody */
+        RollbackSkillBody: {
+            /** Expected Revision */
+            expected_revision?: string | null;
+            /** Target Revision */
+            target_revision?: string | null;
         };
         /** RoomDemoteBody */
         RoomDemoteBody: {
@@ -30424,7 +30471,7 @@ export interface operations {
             };
         };
     };
-    marketplace_rollback_api_skills_marketplace__name__rollback_post: {
+    marketplace_versions_api_skills_marketplace__name__versions_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -30434,6 +30481,74 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    marketplace_install_preview_api_skills_marketplace__name__install_preview_get: {
+        parameters: {
+            query: {
+                expected_revision: string;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    marketplace_rollback_api_skills_marketplace__name__rollback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RollbackSkillBody"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

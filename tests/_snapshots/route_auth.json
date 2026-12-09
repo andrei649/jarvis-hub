@@ -360,6 +360,8 @@
   "GET /api/skills/bundles/{name}": "user",
   "GET /api/skills/marketplace": "admin",
   "GET /api/skills/marketplace/history": "admin",
+  "GET /api/skills/marketplace/{name}/install-preview": "admin",
+  "GET /api/skills/marketplace/{name}/versions": "admin",
   "GET /api/skills/optional/catalog": "admin",
   "GET /api/skills/pending": "admin",
   "GET /api/skills/pending/{name}": "admin",

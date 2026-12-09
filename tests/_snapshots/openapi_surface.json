@@ -359,6 +359,8 @@
   "GET /api/skills/bundles/{name}": "show_skill_bundle_api_skills_bundles__name__get",
   "GET /api/skills/marketplace": "marketplace_list_api_skills_marketplace_get",
   "GET /api/skills/marketplace/history": "marketplace_history_api_skills_marketplace_history_get",
+  "GET /api/skills/marketplace/{name}/install-preview": "marketplace_install_preview_api_skills_marketplace__name__install_preview_get",
+  "GET /api/skills/marketplace/{name}/versions": "marketplace_versions_api_skills_marketplace__name__versions_get",
   "GET /api/skills/optional/catalog": "optional_skills_catalog_api_skills_optional_catalog_get",
   "GET /api/skills/pending": "list_pending_skills_api_skills_pending_get",
   "GET /api/skills/pending/{name}": "pending_skill_detail_api_skills_pending__name__get",

@@ -360,6 +360,8 @@
   "GET /api/skills/bundles/{name}",
   "GET /api/skills/marketplace",
   "GET /api/skills/marketplace/history",
+  "GET /api/skills/marketplace/{name}/install-preview",
+  "GET /api/skills/marketplace/{name}/versions",
   "GET /api/skills/optional/catalog",
   "GET /api/skills/pending",
   "GET /api/skills/pending/{name}",
