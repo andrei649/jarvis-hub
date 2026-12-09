@@ -2003,20 +2003,20 @@
 - __init__.py (15L) by:1 tst:test_market_intel — market — P3 Market Intel + Finance pack (ORIZ
 - analyze.py (147L) by:1 sym:evaluate_watchlist:55,portfolio_snapshot:91 — market/analyze.py — P3 Market Intel + Finance
 - watchlist_store.py (134L) by:1 sym:WatchlistStore:34 tst:test_watchlist_store — watchlist_store.py — 0.39: a persistent, cura
-### Domain: mcp [agents/core/mcp/*] (18 modules, 10,964 LOC)
+### Domain: mcp [agents/core/mcp/*] (18 modules, 11,013 LOC)
 - __init__.py (0L) by:3 tst:test_cdx12_hardened_profile+14
 - catalog.py (647L) by:5 sym:CatalogError:81,SecretSpec:91 tst:test_h555_mcp_guard+1 — catalog.py — the MCP server catalog (G9 / H54
-- client.py (2596L) by:6 sym:normalize_trust:158,operational_options:202 caps:MAX_TOOL_PATTERN_CHARS=128,_MAX_PATH_CHARS=4096 tst:test_f41_writeback_mcp_and_kanban_adapters+34 — client.py — Model Context Protocol (MCP) clie
+- client.py (2622L) by:6 sym:normalize_trust:159,operational_options:203 caps:MAX_TOOL_PATTERN_CHARS=128,_MAX_PATH_CHARS=4096 tst:test_f41_writeback_mcp_and_kanban_adapters+34 — client.py — Model Context Protocol (MCP) clie
 - guard.py (609L) by:1 sym:config_findings:355,scan_text:486 caps:MAX_SCAN_CHARS=64000 tst:test_h555_mcp_guard — guard.py — refuse a malicious MCP server conf
 - host_requests.py (837L) by:3 sym:normalize_sampling_mode:105,SamplingConfig:124 caps:MAX_FIELD_CHARS=4000,MAX_PROMPT_CHARS=32000 tst:test_h553_mcp_http_host_requests+4 — host_requests.py — what Nerva answers when an
-- http_transport.py (679L) by:6 sym:negotiated_version:73,http_client_enabled:103 caps:MAX_CONTENT_REPLY_BYTES=75497472,MAX_PAUSED_SECONDS=600.0 tst:test_h084_reload_mcp+7 — http_transport.py — MCP *Streamable HTTP* cli
+- http_transport.py (680L) by:6 sym:negotiated_version:73,http_client_enabled:103 caps:MAX_CONTENT_REPLY_BYTES=75497472,MAX_PAUSED_SECONDS=600.0 tst:test_h084_reload_mcp+7 — http_transport.py — MCP *Streamable HTTP* cli
 - inbox_tools.py (684L) by:3 sym:transport_owner:100,current_transport_owner:109 caps:DEFAULT_LIST_LIMIT=20,DEFAULT_TURN_LIMIT=50 tst:test_g10_mcp_approvals+1 — inbox_tools.py — G10 / H559: the owner's inbo
-- model_bridge.py (229L) by:1 sym:MCPBridgeError:54,MCPModelBridge:87 caps:MAX_DESCRIPTION_CHARS=1024 tst:test_g11_acp+10 — model_bridge.py — offer the MCP client's tool
+- model_bridge.py (231L) by:1 sym:MCPBridgeError:54,MCPModelBridge:87 caps:MAX_DESCRIPTION_CHARS=1024 tst:test_g11_acp+10 — model_bridge.py — offer the MCP client's tool
 - oauth.py (107L) by:2 sym:protected_resource_metadata:37,MCPResourceServer:49 tst:test_h16_1_mcp_oauth+2 — oauth.py — H16.1 MCP server mode upgraded to
 - oauth_client.py (891L) by:4 sym:OAuthError:69,Flow:80 caps:MAX_METADATA_BYTES=262144 tst:test_mcp_consent_and_spend+2 — oauth_client.py — sign in to a remote MCP ser
-- process_guard.py (391L) by:1 sym:spawn_kwargs:55,group_members:102 tst:test_h547_h556_mcp_operations — process_guard.py — stdio MCP children that ca
+- process_guard.py (406L) by:1 sym:spawn_kwargs:55,group_members:102 tst:test_h547_h556_mcp_operations — process_guard.py — stdio MCP children that ca
 - resilience.py (227L) by:2 sym:ReconnectPolicy:46,ServerHealth:67 tst:test_h547_h556_mcp_operations+2 — resilience.py — keep one flaky MCP server fro
-- resources.py (656L) by:3 sym:ResourceError:129,utility_ops_for:137 caps:MAX_PAGES=50,MAX_RESOURCE_BYTES=52428800 tst:test_h547_h556_mcp_operations+4 — resources.py — an MCP server's resources and
+- resources.py (661L) by:3 sym:ResourceError:129,utility_ops_for:137 caps:MAX_PAGES=50,MAX_RESOURCE_BYTES=52428800 tst:test_h547_h556_mcp_operations+4 — resources.py — an MCP server's resources and
 - route_tools.py (818L) by:4 sym:RouteToolSpec:54,derive_input_schema:200 tst:test_action_auth_matrix+10 — route_tools.py — H22.9 (read-only scope) agen
 - saved_reload.py (135L) by:1 sym:SavedReloadRefused:10,SavedReloadPlan:15 tst:test_h084_mcp_saved_reconcile+2 — Inert, bounded parsing of saved MCP rows for
 - schema_normalize.py (611L) by:2 sym:normalize_mcp_input_schema:323,mcp_provider_name:601 tst:test_mcp_schema_normalize — schema_normalize.py — provider-agnostic repai

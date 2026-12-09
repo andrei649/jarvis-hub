@@ -40,7 +40,7 @@
 | memory | 44 | 14,040 | 0 | __init__.py(23), persistence.py(14), manager.py(9) |
 | observability | 29 | 13,592 | 0 | capability_registry.py(8), egress_monitor.py(6), tool_events.py(6) |
 | workspace | 24 | 13,174 | 0 | __init__.py(28), errors.py(18), db.py(17) |
-| mcp | 18 | 10,964 | 0 | client.py(6), http_transport.py(6), catalog.py(5) |
+| mcp | 18 | 11,013 | 0 | client.py(6), http_transport.py(6), catalog.py(5) |
 | vendor | 81 | 8,660 | 0 | __init__.py(24), base.py(20), providers.py(20) |
 | checkpoints | 12 | 7,690 | 0 | file_checkpoint_history.py(10), checkpoint_windows_write.py(10), checkpoint_windows_fs.py(8) |
 | browser | 11 | 7,225 | 0 | browser_agent.py(6), browser_kernel.py(4), browser_runtime.py(3) |
