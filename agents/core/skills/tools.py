@@ -967,7 +967,12 @@ class LoadedSkillLedger:
             loads = list(bucket.loads.items())
         budget = min(CARRY_MAX_BYTES, max(0, int(max_bytes)))
         parts, used, digests = [], 0, set()
+        from . import bundles
+
+        explicit = bundles.current_load()
         for name, entry in reversed(loads):
+            if explicit and name in explicit.members:
+                continue
             if len(parts) >= CARRY_MAX_SKILLS:
                 break
             skill = (getattr(loader, "skills", None) or {}).get(name)

@@ -6,9 +6,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { MemoryHygienePanel, KgPanel } from '../gap';
+import { MemoryHygienePanel, KgPanel, DecisionInboxPanel } from '../gap';
 
-beforeEach(() => { try { localStorage.clear(); } catch { /* ignore */ } });
+beforeEach(() => { try { localStorage.clear(); } catch { /* ignore */ } document.documentElement.lang = 'en'; });
 
 const CANDIDATES = {
   threshold: 0.3,
@@ -19,12 +19,16 @@ const CANDIDATES = {
 };
 
 /* GET → gets; POST → posts. `posts` records every POST url for assertions. */
-function mockApi({ get = CANDIDATES, post = { ok: true, removed: ['m-1', 'm-9'] }, postStatus = 200 } = {}) {
+function mockApi({ get = CANDIDATES, preview = { ok: true, id: 'm-1', review: 'b'.repeat(64), tiers_available: true, items: [
+  { id: 'm-1', label: 'stale note about a closed ticket', depends_on: [], tier: 'working' },
+  { id: 'm-9', label: 'related note', depends_on: ['m-1'], tier: null },
+] }, confirm = { ok: true, pending: '77' }, previewStatus = 200, confirmStatus = 202 } = {}) {
   const fn = vi.fn().mockImplementation((url, init) => {
     const isPost = (init && init.method) === 'POST';
-    const payload = isPost ? post : get;
-    const ok = !isPost || postStatus < 400;
-    return Promise.resolve({ ok, status: isPost ? postStatus : 200, json: async () => payload });
+    const isConfirm = isPost && JSON.parse(init.body).confirm === true;
+    const payload = isPost ? (isConfirm ? confirm : preview) : get;
+    const status = isPost ? (isConfirm ? confirmStatus : previewStatus) : 200;
+    return Promise.resolve({ ok: status < 400, status, json: async () => payload });
   });
   global.fetch = fn;
   return fn;
@@ -54,36 +58,128 @@ describe('MemoryHygienePanel — decay candidates are visible and forgettable', 
     ).toBe(true));
   });
 
-  it('reports how many items a transitive forget actually removed', async () => {
+  it('requires review and explicit confirmation, then reports a pending approval', async () => {
     const fn = mockApi();
     render(<MemoryHygienePanel />);
     await waitFor(() => expect(screen.getByText('stale note about a closed ticket')).toBeTruthy());
 
-    fireEvent.click(screen.getAllByTitle(/forget this item/)[0]);
-
-    // decay.forget removes the item AND its dependents; saying "1" would understate it.
-    await waitFor(() => expect(screen.getByText('forgot m-1 · 2 item(s)')).toBeTruthy());
-    expect(fn.mock.calls.some((c) => String(c[0]).includes('/api/memory/decay/forget'))).toBe(true);
+    fireEvent.click(screen.getAllByTitle('review removal of this item')[0]);
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Review memory removal' })).toBeTruthy());
+    expect(screen.getByRole('dialog').textContent).toContain('related note');
+    expect(screen.getByRole('dialog').textContent).toContain('working');
+    expect(fn.mock.calls.filter((c) => c[1]?.method === 'POST')).toHaveLength(1);
+    fireEvent.change(screen.getByRole('textbox', { name: /type REMOVE/ }), { target: { value: 'REMOVE' } });
+    fireEvent.click(screen.getByRole('button', { name: 'request removal' }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Pending task 77'));
+    expect(screen.getByRole('status').textContent).toContain('No records have been deleted');
+    expect(fn.mock.calls.filter((c) => c[1]?.method === 'POST')).toHaveLength(2);
   });
 
-  it('surfaces a 404 forget instead of reporting success', async () => {
-    mockApi({ post: { error: 'not found' }, postStatus: 404 });
+  it('cancels the preview without removing anything', async () => {
+    const fn = mockApi();
     render(<MemoryHygienePanel />);
     await waitFor(() => expect(screen.getByText('stale note about a closed ticket')).toBeTruthy());
+    fireEvent.click(screen.getAllByTitle('review removal of this item')[0]);
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Review memory removal' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'cancel' }));
+    expect(screen.queryByRole('dialog', { name: 'Review memory removal' })).toBeNull();
+    expect(fn.mock.calls.filter((c) => c[1]?.method === 'POST')).toHaveLength(1);
+  });
 
-    fireEvent.click(screen.getAllByTitle(/forget this item/)[0]);
+  it('allows a tracking-only request when no tier file exists', async () => {
+    const fn = mockApi({ preview: { ok: true, id: 'm-1', review: 'b'.repeat(64), tiers_available: false,
+      items: [{ id: 'm-1', label: 'stale note', depends_on: [], tier: null }] } });
+    render(<MemoryHygienePanel />);
+    await waitFor(() => expect(screen.getByText('stale note about a closed ticket')).toBeTruthy());
+    fireEvent.click(screen.getAllByTitle('review removal of this item')[0]);
+    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('decay tracking only'));
+    fireEvent.change(screen.getByRole('textbox', { name: /type REMOVE/ }), { target: { value: 'REMOVE' } });
+    fireEvent.click(screen.getByRole('button', { name: 'request removal' }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Pending task 77'));
+    expect(fn.mock.calls.filter((c) => c[1]?.method === 'POST')).toHaveLength(2);
+  });
 
-    await waitFor(() => expect(screen.getByText('not found · m-1')).toBeTruthy());
+  it('does not request removal when preview is unavailable', async () => {
+    const fn = mockApi({ preview: { detail: 'tier file unavailable' }, previewStatus: 503 });
+    render(<MemoryHygienePanel />);
+    await waitFor(() => expect(screen.getByText('stale note about a closed ticket')).toBeTruthy());
+    fireEvent.click(screen.getAllByTitle('review removal of this item')[0]);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Review unavailable'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(fn.mock.calls.filter((c) => c[1]?.method === 'POST')).toHaveLength(1);
+  });
+
+  it('uses Romanian review copy when the owner selects Romanian', async () => {
+    document.documentElement.lang = 'ro';
+    mockApi();
+    render(<MemoryHygienePanel />);
+    await waitFor(() => expect(screen.getByText('stale note about a closed ticket')).toBeTruthy());
+    fireEvent.click(screen.getAllByTitle('verifică ștergerea acestei înregistrări')[0]);
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Verifică ștergerea memoriei' })).toBeTruthy());
+    expect(screen.getByRole('dialog').textContent).toContain('înregistrări de urmărire în total');
+    expect(screen.getByRole('dialog').textContent).toContain('Conversațiile originale');
+  });
+
+  it('requires fresh review after a stale confirmation', async () => {
+    const fn = mockApi({ confirm: { detail: 'changed' }, confirmStatus: 409 });
+    render(<MemoryHygienePanel />);
+    await waitFor(() => expect(screen.getByText('stale note about a closed ticket')).toBeTruthy());
+    fireEvent.click(screen.getAllByTitle('review removal of this item')[0]);
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Review memory removal' })).toBeTruthy());
+    fireEvent.change(screen.getByRole('textbox', { name: /type REMOVE/ }), { target: { value: 'REMOVE' } });
+    fireEvent.click(screen.getByRole('button', { name: 'request removal' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/changed.*review again/i));
+    expect(screen.queryByRole('dialog', { name: 'Review memory removal' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'review again' }));
+    await waitFor(() => expect(fn.mock.calls.filter((c) => c[1]?.method === 'POST')).toHaveLength(3));
+  });
+
+  it('warns that queue state is uncertain after a failed request', async () => {
+    mockApi({ confirm: { detail: 'tier failure' }, confirmStatus: 503 });
+    render(<MemoryHygienePanel />);
+    await waitFor(() => expect(screen.getByText('stale note about a closed ticket')).toBeTruthy());
+    fireEvent.click(screen.getAllByTitle('review removal of this item')[0]);
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Review memory removal' })).toBeTruthy());
+    fireEvent.change(screen.getByRole('textbox', { name: /type REMOVE/ }), { target: { value: 'REMOVE' } });
+    fireEvent.click(screen.getByRole('button', { name: 'request removal' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/Queue outcome uncertain.*Check Decision Inbox/));
+  });
+});
+
+describe('DecisionInboxPanel — reviewed memory removal scope', () => {
+  it('shows complete tracking and living tier ID lists and prevents payload editing', async () => {
+    const task = { id: 77, kind: 'memory.forget', title: 'Remove reviewed memory', risk_tier: 3,
+      payload: { id: 'm-1', review: 'b'.repeat(64), ids: ['m-1', 'm-9', 'm-10'], tier_ids: ['m-1'],
+        preview: { tracking_ids: ['m-1', 'm-9', 'm-10'], living_tier_ids: ['m-1'], scope: 'Permanent removal' } } };
+    global.fetch = vi.fn().mockImplementation((url) => Promise.resolve({ ok: true, status: 200,
+      json: async () => String(url).includes('/autonomy/tasks?') ? { tasks: [task], groups: [] } : {} }));
+    render(<DecisionInboxPanel />);
+    const scope = await screen.findByRole('region', { name: 'Reviewed memory removal scope' });
+    expect(scope.textContent).toContain('Tracking IDs (3)');
+    expect(scope.textContent).toContain('Living tier IDs (1)');
+    expect(Array.from(scope.querySelectorAll('li')).map((li) => li.textContent)).toEqual(['m-1', 'm-9', 'm-10', 'm-1']);
+    expect(screen.queryByTitle('edit')).toBeNull();
+  });
+
+  it('blocks approval when the displayed scope disagrees with the queued IDs', async () => {
+    const task = { id: 78, kind: 'memory.forget', title: 'Remove reviewed memory', risk_tier: 3,
+      payload: { id: 'm-1', review: 'b'.repeat(64), ids: ['m-1'], tier_ids: [],
+        preview: { tracking_ids: ['other'], living_tier_ids: [] } } };
+    global.fetch = vi.fn().mockImplementation((url) => Promise.resolve({ ok: true, status: 200,
+      json: async () => String(url).includes('/autonomy/tasks?') ? { tasks: [task], groups: [] } : {} }));
+    render(<DecisionInboxPanel />);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('does not match the request'));
+    expect(screen.getByTitle('accept').hasAttribute('disabled')).toBe(true);
   });
 });
 
 describe('KgPanel — the forget-by-id refusal was a dead branch', () => {
   it('shows a 404 for an unknown id rather than silently clearing the box', async () => {
-    mockApi({ get: { entities: [] }, post: { error: 'not found' }, postStatus: 404 });
+    mockApi({ get: { entities: [] }, preview: { error: 'not found' }, previewStatus: 404 });
     render(<KgPanel />);
 
     fireEvent.change(screen.getByPlaceholderText('memory item id to forget'), { target: { value: 'nope' } });
-    fireEvent.click(screen.getByText('forget'));
+    fireEvent.click(screen.getByText('review removal'));
 
     // apiPost throws on the 404, so this only appears because forget() passes onErr.
     await waitFor(() => expect(screen.getByText('not found · nope')).toBeTruthy());

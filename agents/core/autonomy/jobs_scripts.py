@@ -360,6 +360,9 @@ class ScriptRuntime:
                 (job.id,)).fetchone()
         if existing:
             return self.run_result(job.id, existing['id'])
+        blocked = self.runner._preflight(job, started)
+        if blocked is not None:
+            return blocked
         run_id = self.attempts.reserve(job, started)
         if run_id is None:
             reason = ONE_SHOT_SPENT if is_one_shot(job.cron) else 'repeat limit exhausted'
@@ -589,16 +592,16 @@ class ScriptRuntime:
                 self.attempts.transition(row, 'ready')
                 continue
             try:
-                for target in targets:
+                def check(job=job, frozen=frozen, row=row):
                     if (self.runner.store.get(job.id) is None
                             or estop.check_paused('job-script-completion', logger)
                             or ((frozen.options.get('monitor_script') or frozen.options.get('monitor_url')) and not current(self.runner.store, row))):
                         raise RuntimeError('Job deleted or emergency stop engaged during fan-out')
-                    await asyncio.wait_for(self.runner._send_tracked(output, target, job.id), 30)
-                    if (self.runner.store.get(job.id) is None
-                            or estop.check_paused('job-script-completion', logger)
-                            or ((frozen.options.get('monitor_script') or frozen.options.get('monitor_url')) and not current(self.runner.store, row))):
-                        raise RuntimeError('Job deleted or emergency stop engaged during delivery')
+
+                if targets:
+                    check()
+                    await self.runner.text_delivery.batch(
+                        frozen, row['id'], output, targets, script=True, check=check)
                 if self.finish(row):
                     count += 1
             except Exception as exc:

@@ -1,0 +1,57 @@
+import {apiGet} from './api/client';
+import {appUrl} from './base-path';
+import type {CurrentSessionSnapshot} from './session-recovery';
+
+export function windowCommand(text:string) {
+  return /^\/(open|branch)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+}
+
+export const CHAT_SESSION_KEY = 'nerva.chat.session_id';
+export const CHAT_RECIPIENT_KEY = 'nerva.chat.recipient';
+const bindingKey = 'nerva.chat.window';
+
+export function windowInstance(id:string): string | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(bindingKey) || 'null');
+    return saved?.id === id && typeof saved.instance === 'string' ? saved.instance : null;
+  } catch { return null; }
+}
+
+export function saveSelection(id:string, instance:string|null) {
+  try {
+    sessionStorage.setItem(CHAT_SESSION_KEY, id);
+    if (sessionStorage.getItem(bindingKey) && instance)
+      sessionStorage.setItem(bindingKey, JSON.stringify({id,instance}));
+  } catch { /* The in-memory selection still works without storage. */ }
+}
+
+export function openChatWindow(id:string, instance:string, recipient:string|null, bindParent = true): boolean {
+  let child: Window | null;
+  try { child = window.open('about:blank', '_blank'); }
+  catch { return false; }
+  if (!child || child === window) return false;
+  try {
+    // A blank child inherits a copy of tab storage. Remove it before loading the app.
+    child.opener = null;
+    child.sessionStorage.clear();
+    const binding = JSON.stringify({id,instance});
+    child.sessionStorage.setItem(CHAT_SESSION_KEY,id);
+    child.sessionStorage.setItem(bindingKey,binding);
+    if (recipient) child.sessionStorage.setItem(CHAT_RECIPIENT_KEY,recipient);
+    if (bindParent) sessionStorage.setItem(bindingKey,binding);
+    child.location.replace(appUrl('/v2/chat'));
+    return true;
+  } catch {
+    child.close();
+    return false;
+  }
+}
+
+export async function readChatView(id:string, expected=windowInstance(id)) {
+  const query = expected ? '?expected_session_instance=' + encodeURIComponent(expected) : '';
+  const view = await apiGet<CurrentSessionSnapshot>('/sessions/' + encodeURIComponent(id) + '/view' + query, {admin:true});
+  if (view?.session !== id || !Array.isArray(view.turns)) throw new Error('Invalid conversation view');
+  if (expected && view.session_instance !== expected)
+    throw Object.assign(new Error('Conversation replaced'), {status:409,body:{error:'session_replaced'}});
+  return view;
+}

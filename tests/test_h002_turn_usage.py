@@ -37,6 +37,24 @@ def test_model_calls_require_complete_bounded_physical_breakdown():
 
 
 @pytest.mark.asyncio
+async def test_daily_cap_counts_an_earlier_request_before_the_turn_finishes(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from agents.core import cost_tracker, settings_db
+    from agents.core.llm.cloud_spend import refusal
+
+    monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
+    monkeypatch.setattr(cost_tracker, "daily_report", lambda: {"today_usd": 0.99, "today_unpriced_calls": 0})
+    router = SimpleNamespace(_daily_cost_cap=0.99005)
+    with turn_usage_scope():
+        assert not refusal(router)
+        await _send()
+        assert "daily cloud limit was reached" in refusal(router)
+    # Admission never adds the same charge to the persistent meter.
+    assert not refusal(router)
+
+
+@pytest.mark.asyncio
 async def test_committed_model_calls_are_session_bound_and_frozen():
     with turn_usage_scope() as collector:
         assert collector.claim_session("session-a")

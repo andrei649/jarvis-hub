@@ -142,8 +142,8 @@ test('chat flow renders SSE tokens and the final reply', async ({ page }) => {
 
 test('recover a refused message without replay or overwriting newer typing', async ({ page }) => {
   await page.addInitScript(() => sessionStorage.setItem('nerva.chat.session_id', 'old'));
-  await page.route('**/sessions/resume', route => route.fulfill({ json: {
-    session: 'old', turns: [{ role: 'assistant', content: 'Earlier answer' }],
+  await page.route('**/sessions/old/view', route => route.fulfill({ json: {
+    session: 'old', session_instance: 'old-instance', turns: [{ role: 'assistant', content: 'Earlier answer' }],
   } }));
   await page.route('**/memory', route => route.fulfill({ json: {
     session: 'current', turns: [{ role: 'assistant', content: 'Recovered answer' }],

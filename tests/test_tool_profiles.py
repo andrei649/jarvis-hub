@@ -36,18 +36,26 @@ SNAPSHOT_SETTINGS = {"llm.execute_code": True, "llm.delegate_task": True}
 
 def _live_registry(root: str) -> list[dict]:
     """The coordinator's real ToolRPC allowlist, every optional tool switched on."""
+    from agents.core.action_origin import bind_action_origin, reset_action_origin
     from agents.core.autonomy_coordinator import AutonomyCoordinator
+    from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
 
     os.environ["JARVIS_FILE_TOOLS"] = "1"
     os.environ["JARVIS_FILE_ROOTS"] = root
     # H313 — `speak` is registered only with the Media Director on.
     os.environ["JARVIS_MEDIA_DIRECTOR"] = "1"
     orch = SimpleNamespace(
-        agents={},
+        agents={}, jobs=SimpleNamespace(propose=lambda *a, **k: None),
         get_setting=lambda key, default=None: SNAPSHOT_SETTINGS.get(key, default),
     )
     AutonomyCoordinator(orch)._wire_agent_tool_runtime()
-    return orch.tool_rpc.tools()
+    principal = bind_turn_principal(Principal(channel="web", admin=True))
+    origin = bind_action_origin("generated")
+    try:
+        return orch.tool_rpc.tools()
+    finally:
+        reset_action_origin(origin)
+        reset_turn_principal(principal)
 
 
 def _resolved(tools: list[dict]) -> dict:

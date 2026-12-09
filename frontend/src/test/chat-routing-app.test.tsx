@@ -498,7 +498,7 @@ it('keeps an authoritative end that races Stop, including interrupted partial ou
   await replyInFlight('First task');
   fireEvent.click(screen.getByRole('button', { name: 'Stop this reply' }));
   await act(async () => { stream.events[0]({ type: 'end', text: 'Completed in time', agent: 'jarvis',
-    outcome: { completion: { kind: 'answered' } }, pending_approvals: [31], session_id: 'session-from-end' }); });
+    outcome: { completion: { kind: 'answered' } }, pending_approvals: [31], session_id: 'session-from-end', session_instance: 'first-instance' }); });
   await waitFor(() => expect(reply()).toContain('Completed in time'));
   await act(async () => { interrupts.resolve?.(Response.json({ ok: true, interrupted: 0 })); });
   expect(stream.signals[0].aborted).toBe(false);

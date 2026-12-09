@@ -77,7 +77,7 @@ describe('BackupPanel — H162 restore, download, upload, checkpoints', () => {
       const fn = route([]);
       render(<BackupPanel />);
       fireEvent.click(await screen.findByLabelText(`download ${NAME}`));
-      await waitFor(() => expect(screen.getByText(`download of ${NAME} started in your browser`)).toBeTruthy());
+      await waitFor(() => expect(screen.getByText(`download of ${NAME} started in your browser · keep this tab open and check Downloads for completion`)).toBeTruthy());
       expect(clicked.some((h) => h.includes('/api/admin/backup/download') && h.includes(encodeURIComponent(NAME)))).toBe(true);
       expect(calls(fn, '/api/admin/backup/download', 'GET')).toHaveLength(0);   // never fetched into memory
       expect(URL.createObjectURL).not.toHaveBeenCalled();
@@ -100,7 +100,7 @@ describe('BackupPanel — H162 restore, download, upload, checkpoints', () => {
     try {
       const fn = vi.fn(async (url) => {
         if (String(url).includes('/api/admin/backup/download')) {
-          return { ok: true, status: 200, body: { pipeTo: async (w) => { piped.push(w); } } };
+          return { ok: true, status: 200, headers:new Headers({'Content-Type':'application/octet-stream'}), body: { pipeTo: async (w) => { piped.push(w); } } };
         }
         return { ok: true, status: 200, json: async () => ({ backups: [{ name: NAME, bytes: 2048 }] }) };
       });
@@ -111,6 +111,22 @@ describe('BackupPanel — H162 restore, download, upload, checkpoints', () => {
       expect(piped).toEqual(['W']);
       const call = fn.mock.calls.find((c) => String(c[0]).includes('/api/admin/backup/download'));
       expect(call[1].headers['X-Admin-Token']).toBe('adm');
+    } finally { delete (globalThis as any).showSaveFilePicker; }
+  });
+
+  it.each([[206, 'application/octet-stream'], [200, 'text/html']])('refuses an incomplete or unexpected backup response (%s)', async (status, type) => {
+    localStorage.setItem('hud.admin_token', 'adm');
+    const createWritable = vi.fn(), cancel = vi.fn();
+    (globalThis as any).showSaveFilePicker = vi.fn(async () => ({createWritable}));
+    try {
+      global.fetch = vi.fn(async url => String(url).includes('/backup/download')
+        ? {ok:true, status, headers:new Headers({'Content-Type':type}), body:{cancel}}
+        : {ok:true, status:200, json:async () => ({backups:[{name:NAME, bytes:2048}]})});
+      render(<BackupPanel />);
+      fireEvent.click(await screen.findByLabelText(`download ${NAME}`));
+      expect(await screen.findByText(/Expected a complete backup archive/)).toBeTruthy();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(createWritable).not.toHaveBeenCalled();
     } finally { delete (globalThis as any).showSaveFilePicker; }
   });
 

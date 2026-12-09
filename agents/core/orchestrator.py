@@ -1690,11 +1690,12 @@ class Orchestrator:
             require_scope=True,
         )
 
-    def _memory_proposal_apply(self):
+    def _memory_proposal_apply(self, loop=None):
         """H443 — the writer of an approved memory proposal: the living memory while
         cognition memory and the owner's switch are on, the review's injection scan, the
         intent log."""
         from .learning.background_review import _default_detect
+        from .learning.direct_memory import apply_direct
         from .learning.memory_proposals import apply_to_rings
         from .memory_tool import switched_on
 
@@ -1704,8 +1705,13 @@ class Orchestrator:
                 return None
             return cog.module("memory")
 
-        return apply_to_rings(_living, switched_on=lambda: switched_on(self.get_setting),
-                              detect=_default_detect, audit=lambda: getattr(self, "intent_log", None))
+        def enabled():
+            return switched_on(self.get_setting)
+
+        return apply_to_rings(_living, switched_on=enabled, detect=_default_detect,
+                              audit=lambda: getattr(self, "intent_log", None),
+                              direct=lambda rec: apply_direct(self, rec, loop=loop, living=_living,
+                                                              switched_on=enabled))
 
     async def settle_memory_proposals(self, proposal_id: Optional[str] = None) -> dict:
         """H443 — bring held memory writes to what their approval cards say (one, or all):
@@ -1716,10 +1722,11 @@ class Orchestrator:
             return {}
         queue = getattr(self, "action_approvals", None)
         try:
-            apply = self._memory_proposal_apply()
+            from .learning.direct_memory import settle_off_loop
+            apply = self._memory_proposal_apply(asyncio.get_running_loop())
             if proposal_id is not None:
-                return await asyncio.to_thread(store.settle_one, str(proposal_id), queue, apply)
-            return await asyncio.to_thread(store.settle, queue, apply)
+                return await settle_off_loop(store.settle_one, str(proposal_id), queue, apply)
+            return await settle_off_loop(store.settle, queue, apply)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1733,9 +1740,10 @@ class Orchestrator:
         if store is None:
             return {"ok": False, "reason": "unavailable"}
         try:
-            return await asyncio.to_thread(
+            from .learning.direct_memory import settle_off_loop
+            return await settle_off_loop(
                 store.decide, str(proposal_id), bool(approved), getattr(self, "action_approvals", None),
-                self._memory_proposal_apply(), by=by, reason=reason)
+                self._memory_proposal_apply(asyncio.get_running_loop()), by=by, reason=reason)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -2820,11 +2828,17 @@ class Orchestrator:
             return True  # unreadable quick commands: no shadowing
 
     def _skill_turn_agent(self, channel, agent_override, intent):
-        """Run one explicitly selected skill with one recipient, without fan-out or re-teaching."""
+        """Keep desktop skill selections with the recipient shown in the picker."""
         load = skill_bundles.current_load()
-        if not load or not load.single:
+        if not load or load.bundle is not None:
             return agent_override
         agent = agent_override
+        if not agent and channel == "web":
+            from .chat_cloud_history import selected_agent
+
+            agent = selected_agent()
+        if not load.single and not agent:
+            return agent_override
         if not agent:
             # The HUD sends no override for Jarvis. Keep its own procedures with it.
             skill = self.skills.get_skill(load.skill_name)
@@ -2838,17 +2852,19 @@ class Orchestrator:
         return agent
 
     async def _begin_skill_load(self, text: str, agent_override: str | None = None):
-        """H079: an owner's single skill loads through the shared guarded turn context."""
-        if current_principal().admin is not True:
-            return None, False
+        """Resolve explicit skills through the same owner and per-agent checks."""
+        preload = skill_bundles.preload_skills()
         loader = getattr(self, "skills", None)
-        if loader is None:
+        if current_principal().admin is not True or loader is None:
+            if preload:
+                return CommandOutcome("skill", "refused", "The skill could not be loaded; nothing was sent to the model."), False
             return None, False
         from .skills import slash_load
         from .skills.template_vars import SETTING as TEMPLATE_VARS_SETTING
 
         try:
-            inv = slash_load.resolve(text, loader, taken=self._command_name_taken)
+            inv = (slash_load.resolve_preload(preload, loader, taken=self._command_name_taken)
+                   if preload else slash_load.resolve(text, loader, taken=self._command_name_taken))
             if inv is None:
                 return None, False
             answer = slash_load.begin_load(inv, loader, owner=True, agent=agent_override or "",
@@ -3005,12 +3021,11 @@ class Orchestrator:
                 migrate_session(base, sid)
                 if base == self._session_id_default:
                     self._session_id_default = sid
+                from .session_transition import record_new_session
+
+                record_new_session(base, sid, command=command[1:])
                 if command == "/undo":
                     return f"Removed the last exchange. Earlier conversation is preserved. Session: {sid}."
-                if command == "/new":
-                    from .session_transition import record_new_session
-
-                    record_new_session(base, sid)
                 return f"Started a new conversation. Your previous conversation is still saved. Session: {sid}."
         except (OSError, ValueError, KeyError, TypeError):
             logger.warning("direct session change unavailable", exc_info=True)
@@ -3019,7 +3034,8 @@ class Orchestrator:
 
     async def _second_brain_project_reply(self, text: str, channel: str, agent_override: str | None):
         """A bounded project answer from the validated register, before any cloud route."""
-        if channel != "web" or agent_override not in (None, "jarvis") or current_principal().admin is not True:
+        if (skill_bundles.preload_skills() or channel != "web" or agent_override not in (None, "jarvis")
+                or current_principal().admin is not True):
             return None
         from .memory.second_brain import local_project_view_allowed, project_reply
 
@@ -3237,7 +3253,7 @@ class Orchestrator:
         return str(getattr(self, "_session_id_default", None))
 
     @asynccontextmanager
-    async def turn_lease(self, session_key: Optional[str] = None):
+    async def turn_lease(self, session_key: Optional[str] = None, *, idle_only: bool = False):
         """One turn at a time per session (Hermes absorption 0.5).
 
         Yields True once this async context holds the session's lease and False when
@@ -3265,6 +3281,7 @@ class Orchestrator:
         probe.release()
         # Tolerate a bare instance (test doubles build the orchestrator without __init__).
         table = self.__dict__.setdefault("_turn_leases", {})
+        finished = self.__dict__.setdefault("_turn_finished_at", {})
         max_wait = getattr(self, "_turn_lease_max_wait", _TURN_LEASE_MAX_WAIT_SECONDS)
         lock = table.get(key)
         if lock is None:
@@ -3272,10 +3289,18 @@ class Orchestrator:
                 for stale_key, stale in list(table.items()):
                     if not stale.locked():
                         del table[stale_key]
+                        finished.pop(stale_key, None)
             lock = asyncio.Lock()
             table[key] = lock
+        # Leave the boundary to a follow-up from the person who just spoke.
+        if idle_only and (lock.locked() or time.monotonic() - finished.get(key, -10.0) < 2):
+            yield False
+            return
         try:
-            await asyncio.wait_for(lock.acquire(), timeout=max_wait)
+            if idle_only:
+                await lock.acquire()
+            else:
+                await asyncio.wait_for(lock.acquire(), timeout=max_wait)
         except asyncio.TimeoutError:
             logger.warning(
                 "turn lease not acquired within %.0fs — answering busy instead of starting "
@@ -3314,6 +3339,7 @@ class Orchestrator:
                 holders.pop(id(holder), None)
                 _turn_holder.reset(holder_token)
             _held_turn_leases.reset(token)
+            finished[key] = time.monotonic()
             lock.release()
             binding.__exit__(None, None, None)
             admission.release()
@@ -3624,7 +3650,7 @@ class Orchestrator:
 
     @measure_turn_latency
     async def handle_input(self, text: str, channel: str = "voice", agent_override: str = None,
-                           session_id: str = None) -> str:
+                           session_id: str = None, preload_skills: tuple[str, ...] = ()) -> str:
         from .session_continuation import CONTINUATION_REFUSED_REPLY, ContinuationRefused
         from .approval_outcomes import bind_approval_turn, close_approval_turn
 
@@ -3636,7 +3662,7 @@ class Orchestrator:
         channel_token = skill_switches.bind_turn_channel(channel)
         # H326: one real turn for the loaded-skills carry, however many prompts it builds.
         carry_token = bind_carry_turn()
-        bundle_token = skill_bundles.bind_turn()   # H026: a /<bundle> load is this turn's
+        bundle_token = skill_bundles.bind_turn(preload_skills)   # H026: a /<bundle> load is this turn's
         # The reply is one string, so an approval this turn queues would otherwise
         # be unnameable. The collector adopts a sink the caller opened (that is how
         # /chat reads the ids back); otherwise the turn gets its own, so a voice or
@@ -3840,7 +3866,8 @@ class Orchestrator:
             return project_reply
 
         t_c0 = time.perf_counter()
-        intent = await self.router.classify(text, self.agents)
+        classify = self.router.classify_deterministic if skill_bundles.preload_skills() else self.router.classify
+        intent = await classify(text, self.agents)
         if reply_language:
             intent.context = {**(intent.context or {}), "_reply_language": reply_language}
         t_classify = int((time.perf_counter() - t_c0) * 1000)
@@ -3975,7 +4002,8 @@ class Orchestrator:
 
     @measure_turn_latency
     async def handle_input_stream(self, text: str, channel: str = "voice", on_token: Callable = None,
-                                  agent_override: str = None, session_id: str = None) -> str:
+                                  agent_override: str = None, session_id: str = None,
+                                  preload_skills: tuple[str, ...] = ()) -> str:
         from .session_continuation import CONTINUATION_REFUSED_REPLY, ContinuationRefused
         from .approval_outcomes import bind_approval_turn, close_approval_turn
 
@@ -3984,7 +4012,7 @@ class Orchestrator:
         origin_token = bind_turn_action_origin(channel)
         channel_token = skill_switches.bind_turn_channel(channel)   # see handle_input
         carry_token = bind_carry_turn()          # H326: see handle_input
-        bundle_token = skill_bundles.bind_turn()   # H026: see handle_input
+        bundle_token = skill_bundles.bind_turn(preload_skills)   # H026: see handle_input
         approvals_token = bind_turn_approvals()  # see handle_input
         meter_token = _TURN_METER_MAPS.set({})
         unproven_token = open_unproven_reads()     # H443: read an unproven conversation
@@ -4207,7 +4235,8 @@ class Orchestrator:
             return project_reply
 
         t_c0 = time.perf_counter()
-        intent = await self.router.classify(text, self.agents)
+        classify = self.router.classify_deterministic if skill_bundles.preload_skills() else self.router.classify
+        intent = await classify(text, self.agents)
         t_classify = int((time.perf_counter() - t_c0) * 1000)
         t_route = 5
         if reply_language:
@@ -4511,7 +4540,8 @@ class Orchestrator:
                     # The agent and its window, as Agent.process passes them: without them
                     # the default stream path showed no context or cache metric and poisoned
                     # the conversation's cache epoch (review of #1321).
-                    with model_usage_scope(
+                    from .llm.local_fallback import fallback_models
+                    with fallback_models() as alternatives, model_usage_scope(
                             model=model, route=route_name,
                             agent_id=getattr(agent, "id", None) or agent_id,
                             context_window=(effective_window.authoritative_tokens()
@@ -4541,7 +4571,7 @@ class Orchestrator:
                 # is the thing that ran — not the agent's configured model, which no
                 # agents.yaml entry sets and which therefore reads as a local id for
                 # every agent on every route.
-                self._last_models[agent_id] = model or ""
+                self._last_models[agent_id] = alternatives.get(agent_id, model or "")
                 self._last_latencies[agent_id] = (time.perf_counter() - t_s0) * 1000
                 # DRA-24: the real size of the request that just went out. With a cache
                 # bound, `prompt` was rebuilt from tail history only and the system
@@ -4706,8 +4736,9 @@ class Orchestrator:
         return plugin_gatherer.any_agent_can(self, plugin, intent)
 
     async def _gather_plugin_data(self, text: str, intent) -> dict:
-        if _turn_is_guest():
-            return {}          # G12 review: a guest never reads the owner's live data
+        if _turn_is_guest() or skill_bundles.preload_skills():
+            # Keep automatic lookups out of explicitly local skill turns.
+            return {}
         return await plugin_gatherer.gather_plugin_data(self, text, intent)
 
     def _extract_location(self, text: str) -> str:
@@ -7080,6 +7111,7 @@ class Orchestrator:
         # that agent as unpriced instead of at some other turn's model.
         self._last_models = {}
 
+        from .llm.local_fallback import fallback_models
         from .llm.usage_context import observer_scope
 
         reported_usage = {}
@@ -7137,7 +7169,7 @@ class Orchestrator:
                         plan.routes[agent_id], list(plan.anchor_rows), plan.instance, usage)
 
             try:
-                with observer_scope(meter):
+                with fallback_models() as alternatives, observer_scope(meter):
                     from .restart_runtime import runtime_for
 
                     resp = await asyncio.wait_for(
@@ -7146,6 +7178,8 @@ class Orchestrator:
                             **({"prepared": prepared} if prepared is not None else {}))),
                         timeout=seconds,
                     )
+                if agent_id in alternatives:
+                    self._last_models[agent_id] = alternatives[agent_id]
                 if isinstance(resp, str) and resp.strip():
                     if (resp in (LOCAL_SELECTION_UNAVAILABLE_REPLY, CLOUD_SELECTION_UNAVAILABLE_REPLY)
                             or resp.startswith(f"[{agent_id} no LLM backend]")):
@@ -7503,6 +7537,7 @@ class Orchestrator:
                         metadata["input_tokens"],
                         metadata["output_tokens"],
                         model=routed_model or cost_tracker.UNPRICED_MODEL,
+                        provider_usage=reported is not None,
                         # The route decides whether money moved; the id cannot. A paid
                         # OpenRouter id like "deepseek/deepseek-chat" reads exactly like
                         # an Ollama tag, and pricing the local families on the string
@@ -7664,6 +7699,10 @@ class Orchestrator:
             if not is_valid_session_id(session_id) or (memory_dir() / f"{session_id}.json").exists():
                 raise ValueError("new session ID unavailable")
         sid = await self.memory.new_session(session_id) if session_id is not None else await self.memory.new_session()
+        from .session_continuation import current_instance
+        from .session_transition import capture_created_session
+
+        capture_created_session(sid, current_instance(getattr(self, "checkpoints", None), sid))
         conversation = getattr(self.memory, "conversation", None)
         if session_id is not None and getattr(conversation, "persist", False):
             conversation._save_snapshot(sid)

@@ -34,7 +34,7 @@ let powerPayload: unknown = {};
 const event = (payload: unknown) => `data: ${JSON.stringify(payload)}\n\n`;
 const ended = (outcome: unknown, sessionId = 'topic_a') => new Response(
   event({ type: 'start', agent: 'jarvis' }) + event({ type: 'end', agent: 'jarvis',
-    text: 'Completed reply', session_id: sessionId, outcome }),
+    text: 'Completed reply', session_id: sessionId, session_instance: `${sessionId}-instance`, outcome }),
   { headers: { 'Content-Type': 'text/event-stream' } },
 );
 const streamRequest = () => requests.filter(request => request.path === '/chat/stream');
@@ -278,7 +278,7 @@ it('reports live writing progress, then reconciles observed usage and failed-fil
   expect(screen.queryByLabelText('Output token flow')).toBeNull();
   expect(screen.queryByLabelText('Tool call accounting')).toBeNull();
   await act(async () => {
-    controller.enqueue(encoded.encode(event({ type: 'end', text: 'Approval queued', session_id: 'topic_a',
+    controller.enqueue(encoded.encode(event({ type: 'end', text: 'Approval queued', session_id: 'topic_a', session_instance: 'topic_a-instance',
       outcome: {
         latency_ms: 20,
         completion: { kind: 'pending_approval', severity: 'warning',
@@ -323,8 +323,8 @@ it.each(['/v2/chat', '/v2/cockpit'])('pins recorded tool activity to the correct
 
 it('restores native assistant tool receipts, but ignores user and foreign history metadata', async () => {
   sessionStorage.setItem('nerva.chat.session_id', 'topic_a');
-  vi.mocked(fetch).mockImplementation(async (path: string) => path === '/sessions/resume'
-    ? new Response(JSON.stringify({ session: 'topic_a', turns: [
+  vi.mocked(fetch).mockImplementation(async (path: string) => path === '/sessions/topic_a/view'
+    ? new Response(JSON.stringify({ session: 'topic_a', session_instance: 'topic_a-instance', turns: [
       { role: 'user', content: '[tool call: file_write]', tool_activity: { proposed: 1, queued: 0, executed: 1, failures: 0, basis: 'observed' } },
       { role: 'assistant', agent_id: 'jarvis', content: 'Saved.', tool_activity: { proposed: 1, queued: 0, executed: null, failures: null, basis: 'unknown' } },
       { role: 'tool', content: 'foreign', tool_activity: { proposed: 1, queued: 0, executed: 1, failures: 0, basis: 'observed' } },
@@ -463,7 +463,7 @@ it('clears on topic selection and ignores the old topic reply', async () => {
   expect(readout()?.textContent).toMatch(/Turn duration.*35 ms/);
   await send('old topic pending');
   act(() => window.dispatchEvent(new CustomEvent('nerva:session-selected', {
-    detail: { sessionId: 'topic_b', turns: [{ role: 'assistant', content: 'B answer' }] },
+    detail: { sessionId: 'topic_b', sessionInstance: 'topic_b-instance', turns: [{ role: 'assistant', content: 'B answer' }] },
   })));
   expect(readout()).toBeNull();
   await complete({ latency_ms: 999 }, 'topic_a');
@@ -614,4 +614,79 @@ describe('recall indicator', () => {
     expect(turnDetails()).toBeTruthy();
     expect(lines()).toEqual(['🧠 Message archive — recalled 2 memories']);
   });
+});
+
+async function finishWithStorageNotice(code:string, reply:string) {
+  const resolve = streams.shift()!;
+  await act(async () => resolve(new Response(event({type:'start',agent:'jarvis'}) + event({
+    type:'end',agent:'jarvis',text:reply,session_id:'topic_a',session_instance:'topic_a-instance',
+    notices:[{code,text:'Server storage notice'}],
+  }),{headers:{'Content-Type':'text/event-stream'}})));
+}
+
+it('keeps unsaved exchanges available in order without replay, even when copying is denied', async () => {
+  await mount('/v2/chat');
+  await send('First question');
+  await finishWithStorageNotice('history_disk_full','First answer');
+  const panel = () => document.querySelector('[data-history-save-warning]') as HTMLElement;
+  await waitFor(()=>expect(panel()).toBeTruthy());
+  expect(panel().textContent).toMatch(/out of space/i);
+  const copy = vi.fn().mockRejectedValue(new Error('blocked'));
+  const original = Object.getOwnPropertyDescriptor(navigator,'clipboard');
+  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:copy}});
+  try {
+    await send('Second question');
+    await finishWithStorageNotice('history_save_unconfirmed','Second answer');
+    const area = () => within(panel()).getByRole('textbox') as HTMLTextAreaElement;
+    expect(area().value).toContain('First question');
+    expect(area().value).toContain('First answer');
+    fireEvent.click(within(panel()).getByRole('button',{name:'Copy exchange'}));
+    await waitFor(()=>expect(area().selectionEnd).toBe(area().value.length));
+    expect(copy).toHaveBeenCalledWith(area().value);
+    expect(panel().textContent).toMatch(/manually/i);
+    const leave = () => window.dispatchEvent(new Event('beforeunload',{cancelable:true}));
+    expect(leave()).toBe(false);
+    fireEvent.click(within(panel()).getByRole('button',{name:'Dismiss warning'}));
+    expect(area().value).toContain('Second question');
+    expect(area().value).toContain('Second answer');
+    expect(panel().textContent).not.toMatch(/out of space/i);
+    expect(JSON.stringify(localStorage)+JSON.stringify(sessionStorage)).not.toContain('Second answer');
+    fireEvent.click(within(panel()).getByRole('button',{name:'Dismiss warning'}));
+    expect(panel()).toBeNull();
+    expect(leave()).toBe(true);
+    expect(streamRequest()).toHaveLength(2);
+  } finally {
+    if(original) Object.defineProperty(navigator,'clipboard',original);
+    else Reflect.deleteProperty(navigator,'clipboard');
+  }
+});
+
+it('drops recovery text on an account change and ignores ordinary notices', async () => {
+  await mount('/v2');
+  await send('Normal question');
+  await finishWithStorageNotice('compaction_deferred','Normal answer');
+  expect(document.querySelector('[data-history-save-warning]')).toBeNull();
+  await send('Private question');
+  await finishWithStorageNotice('history_save_unconfirmed','Private answer');
+  await waitFor(()=>expect(document.querySelector('[data-history-save-warning]')).toBeTruthy());
+  localStorage.setItem('hud.user_token','changed');
+  fireEvent(window,new Event('storage'));
+  await waitFor(()=>expect(document.querySelector('[data-history-save-warning]')).toBeNull());
+});
+
+it('keeps already visible words when a strict history write ends with a generic error', async () => {
+  await mount('/v2/chat');
+  await send('Keep the fragment');
+  const resolve = streams.shift()!;
+  await act(async () => resolve(new Response(
+    event({type:'start',agent:'jarvis'}) + event({type:'token',text:'Words already visible'}) +
+    event({type:'end',agent:'jarvis',session_id:null,outcome:null,text:'Internal error',
+      notices:[{code:'history_disk_full',text:'Storage unavailable'}]}),
+    {headers:{'Content-Type':'text/event-stream'}})));
+  const panel = document.querySelector('[data-history-save-warning]')!;
+  const copy = panel.querySelector('textarea')!;
+  expect(copy.value).toBe('Keep the fragment\n\nWords already visible');
+  expect(panel.textContent).toMatch(/reply may be incomplete/i);
+  expect(document.querySelector('[data-turn="reply"] [data-turn-body]')?.textContent).toContain('Words already visible');
+  expect(streamRequest()).toHaveLength(1);
 });

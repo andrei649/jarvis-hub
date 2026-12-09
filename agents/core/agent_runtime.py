@@ -37,7 +37,7 @@ import re
 import secrets
 import time
 from collections.abc import Callable, Coroutine, Iterable, Mapping
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from functools import partial
 from types import MappingProxyType
@@ -631,6 +631,7 @@ class AgentToolRuntime:
         usage_sink: Callable[[TokenUsage], None] | None = None,
         effective_window: EffectiveWindow | None = None,
         before_model_call: Callable[[], Any] | None = None,
+        local_order=None,
     ) -> str:
         """Run one bounded tool-enabled model turn to a final answer.
 
@@ -654,6 +655,7 @@ class AgentToolRuntime:
             max_tokens=max_tokens, temperature=temperature, event_sink=event_sink,
             wall_seconds=wall_seconds, usage_sink=usage_sink, effective_window=effective_window,
             before_model_call=before_model_call,
+            local_order=local_order,
         )
         return result.reply
 
@@ -672,6 +674,7 @@ class AgentToolRuntime:
         usage_sink: Callable[[TokenUsage], None] | None = None,
         effective_window: EffectiveWindow | None = None,
         before_model_call: Callable[[], Any] | None = None,
+        local_order=None,
     ) -> ToolLoopResult:
         """Return the source-assigned exit after the caller-owned result settles."""
         # Each run is one model turn: calls it makes carry its token, so a tool can tell
@@ -687,6 +690,7 @@ class AgentToolRuntime:
                     max_tokens=max_tokens, temperature=temperature, event_sink=event_sink,
                     wall_seconds=wall_seconds, usage_sink=usage_sink, effective_window=effective_window,
                     before_model_call=before_model_call,
+                    local_order=local_order,
                 )
         finally:
             reset_tool_backend(local_backend_token)
@@ -728,6 +732,7 @@ class AgentToolRuntime:
         usage_sink: Callable[[TokenUsage], None] | None = None,
         effective_window: EffectiveWindow | None = None,
         before_model_call: Callable[[], Any] | None = None,
+        local_order=None,
     ) -> ToolLoopResult:
         # None, a bool, a non-number, a non-finite or a non-positive value all keep
         # the constructor's own deadline; only a real value is clamped into the range.
@@ -758,6 +763,7 @@ class AgentToolRuntime:
             usage_sink=usage_sink,
             effective_window=effective_window,
             before_model_call=before_model_call,
+            local_order=local_order,
         )
         # The loop runs in a child task under the deadline, in this explicit copy of the
         # turn's context; whatever recall taint the loop raised there is carried back into
@@ -779,7 +785,7 @@ class AgentToolRuntime:
 
     @staticmethod
     def _report_usage(
-        usage_sink: Callable[[TokenUsage], None] | None, turn: ToolTurn,
+        usage_sink: Callable[[TokenUsage], None] | None, turn: ToolTurn, *, observe_context=True,
     ) -> None:
         """Hand one turn's provider counts to the meter, and never fail the turn for it.
 
@@ -792,7 +798,7 @@ class AgentToolRuntime:
             from .turn_usage import record_usage
             record_usage(usage)
             from .turn_compaction import active_compaction
-            state = active_compaction()
+            state = active_compaction() if observe_context else None
             if state is not None:
                 from .llm.base import is_degraded_reply
                 from .llm.tool_protocol import PROVIDER_REJECTED_FINISH
@@ -846,6 +852,7 @@ class AgentToolRuntime:
         usage_sink: Callable[[TokenUsage], None] | None = None,
         effective_window: EffectiveWindow | None = None,
         before_model_call: Callable[[], Any] | None = None,
+        local_order=None,
     ) -> ToolLoopResult:
         from .conversation_clock import active_clock
         inherited_clock = active_clock()
@@ -943,6 +950,7 @@ class AgentToolRuntime:
                                  "attachments": {}}
         images_supported = _tool_result_images_supported(backend)
         schema_tokens = estimate_tokens(json.dumps([tool.as_openai() for tool in tools])) if known_window else 0
+        attempted: set[bytes] = set()
         while budget.consume():
             from .steering import prepare_steering_rows
             steering = prepare_steering_rows(agent_id)
@@ -1042,19 +1050,60 @@ class AgentToolRuntime:
                     trajectory.note_system(messages[0]["content"])   # the fold's own notice
             # H513: every round rechecks revocation after tool/profile awaits.
             # Errors propagate before provider I/O; an unreadable gate never widens.
+            from .approval_outcomes import mark_invocation_outcomes_visible
             from .chat_cloud_history import tool_model_round
+            from .llm.base import is_backend_failure_reply
             from .llm.data_handling import physical_request_scope
-            # Scope only generation/retries, never ToolRPC or spawned judge work.
-            with tool_model_round(), physical_request_scope(before_model_call):
-                if before_model_call is not None:
-                    checked = before_model_call()
-                    if inspect.isawaitable(checked):
-                        await checked
-                from .approval_outcomes import mark_invocation_outcomes_visible
-                mark_invocation_outcomes_visible(messages)
-                from .turn_usage import model_usage_scope
-                with model_usage_scope(model=model, route="", context_window=status_window,
-                                       agent_id=agent_id):
+            from .llm.local_fallback import forward_failures
+            from .llm.provider_errors import provider_failure_scope
+            from .turn_usage import model_usage_scope
+
+            # Retry generation only. Tool effects, approvals, steering and the deadline stay in this loop.
+            latest_steering = steering
+            while True:
+                switched = bool(local_order and local_order.index)
+                portable = local_order is not None and _portable_tool_history(messages)
+                fresh_rows = []
+                if switched:
+                    if not portable:
+                        return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.REPLAY_REFUSED)
+                    window = resolve_effective_window(local_order.native, model)
+                    if not window.valid:
+                        return ToolLoopResult(_WINDOW_REPLY, ToolLoopExitReason.WINDOW_INVALID)
+                    status_window = window.authoritative_tokens()
+                    known_window = min(disclosure_window, window.tokens or window_for(model))
+                    disclosure_window = spent["window"] = spent["effective_window"] = known_window
+                    if max_tokens <= 0:
+                        max_tokens = max(1, known_window // 4)
+                    schema_tokens = estimate_tokens(json.dumps([tool.as_openai() for tool in tools]))
+                    retry_steering = prepare_steering_rows(agent_id)
+                    if retry_steering.rows[:len(latest_steering.rows)] == latest_steering.rows:
+                        fresh_rows = retry_steering.rows[len(latest_steering.rows):]
+                        messages.extend(fresh_rows)
+                        latest_steering = retry_steering
+                    request_budget = self._context_budget(model, max_tokens, known_window)
+                    if estimate_tokens(json.dumps(messages, ensure_ascii=False)) + schema_tokens > request_budget:
+                        return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.CONTEXT_REFUSED)
+
+                    def check_payload(payload, limit=request_budget):
+                        from .llm.data_handling import DataHandlingRefused
+                        if (not _portable_tool_history(payload["messages"])
+                                or estimate_tokens(json.dumps(payload, ensure_ascii=False)) > limit):
+                            raise DataHandlingRefused("local fallback cannot carry this tool request")
+
+                    physical = local_order.dispatch(status_window, check_tool_payload=check_payload)
+                    usage = nullcontext()
+                else:
+                    physical = physical_request_scope(before_model_call)
+                    usage = model_usage_scope(model=model, route="", context_window=status_window,
+                                              agent_id=agent_id)
+                capture = provider_failure_scope() if local_order is not None else nullcontext()
+                with capture as failures, tool_model_round(), physical, usage:
+                    if not switched and before_model_call is not None:
+                        checked = before_model_call()
+                        if inspect.isawaitable(checked):
+                            await checked
+                    mark_invocation_outcomes_visible(messages)
                     # H297: image parts reach only a backend whose tool-result
                     # channel carries images; every other one reads the descriptors.
                     # One request carries at most the newest _MAX_REQUEST_IMAGES images
@@ -1093,14 +1142,39 @@ class AgentToolRuntime:
                             max_tokens=max_tokens,
                             temperature=temperature,
                         )
-            steering.acknowledge()
-            self._report_usage(usage_sink, turn)
+                if fresh_rows:
+                    for row in fresh_rows:
+                        trajectory.note_message(row)
+                model_succeeded = bool(turn.tool_calls or (
+                    turn.finish_reason != PROVIDER_REJECTED_FINISH
+                    and (turn.content or "").strip()
+                    and not is_backend_failure_reply(turn.content.lstrip())))
+                if local_order is not None and model_succeeded:
+                    latest_steering.acknowledge()
+                if fresh_rows:
+                    await self._emit(event_sink, {
+                        "event": "tool_loop_steered",
+                        "agent_id": _bounded_identity(agent_id),
+                        "count": len(fresh_rows),
+                    })
+                if local_order is None:
+                    break
+                if (turn.tool_calls or turn.provider_replay is not None or not portable
+                        or not local_order.advance(turn.content, failures, usage_sink)):
+                    forward_failures(failures)
+                    break
+                model = local_order.model
+                rebuilt = with_pruned_skill_notice(
+                    self._guided_system(system, model=model, agent_id=agent_id,
+                                        metadata=metadata, backend=backend), messages)
+                messages[0] = {**messages[0], "content": rebuilt}
+                trajectory.note_system(rebuilt)
+            if local_order is None and model_succeeded:
+                steering.acknowledge()
+            self._report_usage(usage_sink, turn, observe_context=not switched)
             if not turn.tool_calls:
-                from .llm.base import is_backend_failure_reply
                 from .turn_outcome import record_agent_observation, record_model_completion
-                if (turn.finish_reason == PROVIDER_REJECTED_FINISH
-                        or not (turn.content or '').strip()
-                        or is_backend_failure_reply(turn.content.lstrip())):
+                if not model_succeeded:
                     record_agent_observation(agent_id, 'failed')
                 else:
                     # H395: if the user sent a mid-turn /steer while this final model round
@@ -1113,18 +1187,6 @@ class AgentToolRuntime:
                             assistant_draft = {"role": "assistant", "content": turn.content}
                             messages.append(assistant_draft)
                             trajectory.note_message(assistant_draft)
-                            messages.extend(late_steer.rows)
-                            for row in late_steer.rows:
-                                trajectory.note_message(row)
-                            late_steer.acknowledge()
-                            await self._emit(
-                                event_sink,
-                                {
-                                    "event": "tool_loop_steered",
-                                    "agent_id": _bounded_identity(agent_id),
-                                    "count": len(late_steer.rows),
-                                },
-                            )
                             continue
                     # G5 verify-on-stop (H405): edited code with no fresh passing check
                     # gets one nudge and one more round; the answer is held as fallback.
@@ -1171,6 +1233,18 @@ class AgentToolRuntime:
             # stall observer — sees the real tool a bridge call names.
             exec_calls = (tuple(unwrap_call(call, disclosure) for call in bounded_calls)
                           if disclosure is not None else tuple(bounded_calls))
+            if local_order is not None:
+                if switched:
+                    local_order.guard()
+                # Provider IDs can change on retry. Compare the resolved tool and parsed arguments.
+                for call in exec_calls:
+                    encoded = json.dumps([call.name, call.arguments], sort_keys=True).encode()
+                    key = hashlib.sha256(encoded).digest()
+                    if switched and key in attempted:
+                        return ToolLoopResult(
+                            "I stopped because the replacement model requested a repeated action. "
+                            "Check what ran before trying again.", ToolLoopExitReason.REPEATED_CALL)
+                    attempted.add(key)
             capped = self._note_tool_counts(exec_calls, tool_counts)
             assistant_message = turn.as_assistant_message()
             assistant_message["tool_calls"] = [call.as_openai() for call in bounded_calls]
@@ -1750,7 +1824,7 @@ class AgentToolRuntime:
                 "tool": call.name,
                 "same_as": prior,
                 "notice": _DUPLICATE_NOTICE.format(call_id=prior),
-                "args_preview": ("[private memory query]" if call.name in SECOND_BRAIN_TOOLS
+                "args_preview": ("[private memory query]" if call.name in SECOND_BRAIN_TOOLS or call.name == "session_search"
                                  else safe_args_preview(call.arguments if isinstance(call.arguments, dict) else {})),
             },
             ensure_ascii=False,
@@ -2246,6 +2320,15 @@ class AgentToolRuntime:
         if budget is not None and spent is not None and threshold != math.inf:
             remaining = max(0, budget.per_turn_bytes - int(spent.get("bytes", 0)))
             threshold = min(threshold, max(_MIN_TURN_REMAINDER_BYTES, remaining))
+        # A private page must never become a disk spill or a partial cursor.
+        # Keep the trust verdict even when the model must ask for a smaller page.
+        inner = result.get("result") if isinstance(result, Mapping) else None
+        private_page = tool_name == "session_search" and isinstance(inner, Mapping) and inner.get("private") is True
+        if private_page and size > threshold:
+            result = {"ok": False, "tool": tool_name, "reason": "private_page_reduce_limit",
+                      "result": {"tainted": _declares_taint(result)}}
+            encoded = json.dumps(result)
+            size = len(encoded)
         if size <= threshold:
             if spent is not None:
                 spent["bytes"] = int(spent.get("bytes", 0)) + size
@@ -2260,7 +2343,7 @@ class AgentToolRuntime:
         tag = skill_copy_tag(encoded) if tool_name == TOOL_VIEW else None
         extra = {SKILL_COPY_KEY: tag} if tag is not None else None
         spill = None
-        if self._result_store is not None:
+        if self._result_store is not None and not private_page:
             try:
                 spill = self._result_store.spill(encoded, tool=tool_name)
             except Exception:
@@ -2580,6 +2663,11 @@ _IMAGE_DATA_NOTICE = (
 def _attached_images(messages: Iterable[Mapping[str, Any]]) -> int:
     return sum(len(message["images"]) for message in messages
                if isinstance(message.get("images"), list))
+
+
+def _portable_tool_history(messages):
+    return all(not row.get("images") and "_provider_replay" not in row
+               and isinstance(row.get("content"), (str, type(None))) for row in messages)
 
 
 def _window_estimate(messages: list[dict[str, Any]]) -> int:

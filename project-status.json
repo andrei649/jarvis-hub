@@ -199,7 +199,7 @@
       "total": 4
     }
   },
-  "latest_ci_commit": "239a2f07566da567e81e2b8e06ae2cb0741f965b",
+  "latest_ci_commit": "bb4291713f4df9cce960f484750787382668831b",
   "open_release_gates": [
     {
       "id": "A1",
@@ -222,10 +222,10 @@
       "status": "🟡 **partial (owner, 2026-08-28)** — landing half moving; the 60s demo cut is the remaining piece. Not a 1.0 blocker (GTM, not proof)"
     }
   ],
-  "routes": 1001,
+  "routes": 1026,
   "tests": {
-    "backend": 37829,
-    "frontend": 5244,
+    "backend": 38645,
+    "frontend": 5550,
     "mobile": 534
   },
   "version": "1.0.0"

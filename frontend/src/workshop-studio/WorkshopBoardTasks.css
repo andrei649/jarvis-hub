@@ -12,3 +12,7 @@
 .n-ws-plan-editor__fields { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
 .n-ws-plan-editor__fields label { display: grid; gap: 4px; }
 .n-ws-plan-editor__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.n-ws-tasks__binding { flex-basis: 100%; margin: 0; font-size: 0.9em; }
+.n-ws-tasks__correction { margin: 10px 0; padding: 12px; border: 1px dashed var(--n-border, #777); border-radius: 8px; display: grid; gap: 6px; }
+.n-ws-tasks__correction textarea { width: 100%; min-height: 84px; box-sizing: border-box; resize: vertical; }
+.n-ws-tasks__correction p { margin: 0; }

@@ -8,6 +8,7 @@ Covers:
 """
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -32,6 +33,9 @@ def _mock_orch(monkeypatch) -> MagicMock:
     ])
     m.memory.clear = AsyncMock(return_value=None)
     m.memory.new_session = AsyncMock(return_value="sess-test-002")
+    m.memory.vector_review_destination.return_value = (
+        "vector-revision", {"store": "temporary memory (cleared when the hub stops)", "embedding": "hash"})
+    m.memory.remembered_matches = AsyncMock(return_value=True)
     bind_native(m, monkeypatch, session_ids=(m.session_id,))
     return m
 
@@ -283,6 +287,24 @@ def test_memory_search_top_k_clamped_to_50(monkeypatch):
 # POST /api/memory/remember
 # ---------------------------------------------------------------------------
 
+def test_memory_status_reports_vector_destination_even_without_curated_memory(monkeypatch):
+    mock = _mock_orch(monkeypatch)
+    mock.cognition = None
+    monkeypatch.setattr(web, "orch", mock)
+    data = TestClient(web.app).get("/api/memory").json()
+    assert data["available"] is False
+    assert data["vector_destination"] == {
+        "store": "temporary memory (cleared when the hub stops)",
+        "embedding": "hash", "revision": "vector-revision"}
+
+
+def test_memory_status_reports_unavailable_vector_destination(monkeypatch):
+    mock = _mock_orch(monkeypatch)
+    mock.cognition = None
+    mock.memory.vector_review_destination.side_effect = RuntimeError("private endpoint")
+    monkeypatch.setattr(web, "orch", mock)
+    assert TestClient(web.app).get("/api/memory").json()["vector_destination"] is None
+
 def test_memory_remember_no_orch_returns_503():
     resp = _NO_ORCH_CLIENT.post("/api/memory/remember", json={"text": "hello"})
     assert resp.status_code == 503
@@ -313,6 +335,114 @@ def test_memory_remember_stores_and_returns_ok(monkeypatch):
     data = resp.json()
     assert data["ok"] is True
     assert data["id"] == "mem-uuid-42"
+    assert data["verified"] is True
+    assert data["store"] == "temporary memory (cleared when the hub stops)"
+    assert data["embedding"] == "hash"
+    mock.memory.remembered_matches.assert_awaited_once_with("mem-uuid-42", "I prefer dark mode", {})
+
+
+def test_memory_remember_rejects_stale_destination_before_write(monkeypatch):
+    mock = _mock_orch(monkeypatch)
+    mock.memory.remember = AsyncMock(return_value="mem-should-not-exist")
+    monkeypatch.setattr(web, "orch", mock)
+    response = TestClient(web.app).post("/api/memory/remember", json={
+        "text": "synthetic", "destination_revision": "old-revision"})
+    assert response.status_code == 409
+    assert response.json()["error"] == "memory destination changed"
+    mock.memory.remember.assert_not_awaited()
+
+
+def test_memory_remember_unverified_readback_retains_id(monkeypatch):
+    mock = _mock_orch(monkeypatch)
+    mock.memory.remember = AsyncMock(return_value="mem-uncertain")
+    mock.memory.remembered_matches.return_value = False
+    monkeypatch.setattr(web, "orch", mock)
+    response = TestClient(web.app).post("/api/memory/remember", json={
+        "text": "synthetic", "destination_revision": "vector-revision"})
+    assert response.status_code == 200
+    assert response.json() == {"ok": False, "id": "mem-uncertain", "verified": False,
+                               "store": "temporary memory (cleared when the hub stops)", "embedding": "hash"}
+
+
+def test_memory_remember_readback_error_is_uncertain(monkeypatch):
+    mock = _mock_orch(monkeypatch)
+    mock.memory.remember = AsyncMock(return_value="mem-uncertain")
+    mock.memory.remembered_matches.side_effect = RuntimeError("private endpoint")
+    monkeypatch.setattr(web, "orch", mock)
+    response = TestClient(web.app).post("/api/memory/remember", json={"text": "synthetic"})
+    assert response.status_code == 200
+    assert response.json()["id"] == "mem-uncertain"
+    assert response.json()["verified"] is False
+    assert "private endpoint" not in response.text
+
+
+def test_memory_remember_write_error_is_uncertain_without_leaking_detail(monkeypatch):
+    mock = _mock_orch(monkeypatch)
+    mock.memory.remember = AsyncMock(side_effect=RuntimeError("private endpoint"))
+    monkeypatch.setattr(web, "orch", mock)
+    response = TestClient(web.app).post("/api/memory/remember", json={"text": "synthetic"})
+    assert response.status_code == 503
+    assert response.json()["ok"] is False and response.json()["verified"] is False
+    assert response.json()["id"] is None
+    assert "private endpoint" not in response.text
+    assert "uncertain" in response.json()["error"]
+
+
+def test_memory_remember_destination_unavailable_does_not_write(monkeypatch):
+    mock = _mock_orch(monkeypatch)
+    mock.memory.remember = AsyncMock(return_value="mem-should-not-exist")
+    mock.memory.vector_review_destination.side_effect = RuntimeError("private endpoint")
+    monkeypatch.setattr(web, "orch", mock)
+    response = TestClient(web.app).post("/api/memory/remember", json={"text": "synthetic"})
+    assert response.status_code == 503
+    mock.memory.remember.assert_not_awaited()
+    assert "private endpoint" not in response.text
+
+
+def test_memory_remember_rejects_metadata_text_override_without_approval(monkeypatch):
+    mock = _mock_orch(monkeypatch)
+    mock.memory.remember = AsyncMock(return_value="mem-should-not-exist")
+    monkeypatch.setattr(web, "orch", mock)
+    response = TestClient(web.app).post("/api/memory/remember", json={
+        "text": "synthetic", "metadata": {"text": "other"}})
+    assert response.status_code == 400
+    mock.memory.remember.assert_not_awaited()
+
+
+def test_memory_remember_real_in_memory_manager_verifies_record(monkeypatch):
+    from agents.core.memory.manager import MemoryManager
+
+    mock = _mock_orch(monkeypatch)
+    manager = MemoryManager(graph_backend="memory", vector_backend="memory")
+    manager._embedder = SimpleNamespace(backend="hash", model="fixture")
+    manager.embed = AsyncMock(return_value=[1.0] * manager.vectors.dimension)
+    mock.memory = manager
+    monkeypatch.setattr(web, "orch", mock)
+    response = TestClient(web.app).post("/api/memory/remember", json={
+        "text": "synthetic fact", "metadata": {"source": "synthetic"}})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["ok"] is True and data["verified"] is True and data["id"]
+    assert data["store"] == "temporary memory (cleared when the hub stops)"
+    assert data["embedding"] == "hash"
+    assert manager.vectors.get(data["id"]).metadata["text"] == "synthetic fact"
+
+
+def test_memory_remember_detects_store_that_silently_drops_write(monkeypatch):
+    from agents.core.memory.manager import MemoryManager
+
+    mock = _mock_orch(monkeypatch)
+    manager = MemoryManager(graph_backend="memory", vector_backend="memory")
+    manager._embedder = SimpleNamespace(backend="hash", model="fixture")
+    manager.embed = AsyncMock(return_value=[1.0] * manager.vectors.dimension)
+    manager.vectors.add = MagicMock(return_value=None)
+    mock.memory = manager
+    monkeypatch.setattr(web, "orch", mock)
+    response = TestClient(web.app).post("/api/memory/remember", json={"text": "synthetic fact"})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["id"] and data["ok"] is False and data["verified"] is False
+    assert manager.vectors.get(data["id"]) is None
 
 
 def test_memory_remember_passes_metadata(monkeypatch):

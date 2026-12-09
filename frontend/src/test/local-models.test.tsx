@@ -96,6 +96,67 @@ describe('local model truth adapter', () => {
 });
 
 describe('LMStudioPanel truthful controls', () => {
+  it('shows catalog and runtime facts without turning missing values into guesses', async () => {
+    const inventory = { models: [{
+      id: 'vision/large', name: 'Vision Large', provider: 'lm-studio', available: true,
+      resident: true, controls: controls(false, false, true), details: {
+        context_tokens: 8192, max_context_tokens: 131072, size_bytes: 3 * 1073741824,
+        vram_bytes: 0, parameters: '7B', quantization: 'Q4_K_M', vision: true,
+      },
+    }] };
+    globalThis.fetch = vi.fn((url: string) => Promise.resolve({
+      ok: true, status: 200, json: async () => url === '/api/models/local' ? inventory : {},
+    })) as unknown as typeof fetch;
+    render(<LMStudioPanel />);
+    await waitFor(() => expect(screen.getByText('vision/large')).toBeTruthy());
+    fireEvent.click(screen.getByText('Details'));
+    expect(screen.getByText('Exact model ID: vision/large')).toBeTruthy();
+    expect(screen.getByText(/Loaded context.*8,192/)).toBeTruthy();
+    expect(screen.getByText(/Catalog maximum context.*131,072/)).toBeTruthy();
+    expect(screen.getByText(/Catalog size.*3 GiB \(3,221,225,472 bytes\)/)).toBeTruthy();
+    expect(screen.getByText(/Resident VRAM.*0 bytes/)).toBeTruthy();
+    expect(screen.getByText(/Parameters.*7B/)).toBeTruthy();
+    expect(screen.getByText(/Quantization.*Q4_K_M/)).toBeTruthy();
+    expect(screen.getByText(/Vision.*yes/)).toBeTruthy();
+    expect(screen.getByText(/Tool-use training \(provider-reported\).*unknown/)).toBeTruthy();
+  });
+
+  it('reaches models beyond 20 and filters by provider and name without losing the provider ID pair', async () => {
+    const inventory = { models: Array.from({ length: 25 }, (_, i) => ({
+      id: `model-${i}`, name: `Model ${i}`, provider: i === 24 ? 'ollama' : 'lm-studio',
+      available: true, resident: false, controls: controls(true, false, false),
+    })) };
+    const fetchMock = vi.fn((url: string, _init?: RequestInit) => Promise.resolve({
+      ok: true, status: 200, json: async () => url === '/api/models/local' ? inventory : { ok: true },
+    }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    render(<LMStudioPanel />);
+    await waitFor(() => expect(screen.getByText('model-24')).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'ollama' } });
+    expect(screen.queryByText('model-0')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Search models'), { target: { value: 'model 24' } });
+    fireEvent.click(screen.getByTitle('configure ollama:model-24'));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) => url === '/api/models/local/switch'
+      && init?.method === 'POST' && JSON.parse(String(init.body)).provider === 'ollama'
+      && JSON.parse(String(init.body)).model === 'model-24')).toBe(true));
+  });
+
+  it('uses Romanian labels while keeping unreported details unknown', async () => {
+    document.documentElement.lang = 'ro';
+    mockInventory();
+    const view = render(<LMStudioPanel />);
+    try {
+      await waitFor(() => expect(screen.getByLabelText('Furnizor')).toBeTruthy());
+      expect(screen.getAllByRole('button', { name: 'Alege ca implicit' }).length).toBeGreaterThan(0);
+      expect(screen.getAllByText('încărcat').length).toBeGreaterThan(0);
+      fireEvent.click(screen.getAllByText('Detalii')[0]);
+      expect(screen.getAllByText(/Context încărcat.*necunoscut/).length).toBeGreaterThan(0);
+    } finally {
+      view.unmount();
+      document.documentElement.lang = 'en';
+    }
+  });
+
   it('renders residency independently from configured state and removes free-form lifecycle', async () => {
     mockInventory();
     render(<LMStudioPanel />);

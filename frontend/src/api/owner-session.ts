@@ -5,6 +5,7 @@ import { appUrl } from '../base-path';
    none of this runs: a fresh box trusts a direct loopback browser exactly as before. */
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const PROFILE_LOOPBACK = /^nerva-[0-9a-f]{32}\.localhost$/;
 
 export type OwnerSession = {
   signed_in: boolean;
@@ -24,7 +25,7 @@ let _wanted = false;
 export function isNetworkedOrigin(): boolean {
   if (typeof window === 'undefined' || !window.location) return false;
   const host = (window.location.hostname || '').toLowerCase();
-  return !!host && !LOOPBACK.has(host);
+  return !!host && !LOOPBACK.has(host) && !PROFILE_LOOPBACK.test(host);
 }
 
 export function ownerSession(): OwnerSession | null { return _session; }

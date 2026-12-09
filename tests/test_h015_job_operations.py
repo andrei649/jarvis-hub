@@ -129,6 +129,52 @@ def test_global_history_prunes_only_terminal_rows_and_protects_pending(store, mo
     assert store.runs(first.id)[-1].id == pending.id
 
 
+def test_run_pages_reach_protected_old_rows_across_pruned_gaps(store, monkeypatch):
+    from agents.core.autonomy import jobs as jobs_module
+
+    monkeypatch.setattr(jobs_module, "MAX_RUNS_KEPT", 2)
+    first, second = _job(store), _job(store)
+    pending = store.start_direct_run(first.id, utc_now())
+    for index in range(5):
+        store.record_run(first.id, started_at=utc_now(), finished_at=utc_now(),
+                         status="ok", summary=f"first {index}")
+    other = store.record_run(second.id, started_at=utc_now(), finished_at=utc_now(),
+                             status="ok", summary="second")
+    assert store.delete(first.id)
+    expected = [row.id for row in store.runs_recent()]
+    assert expected[-1] == pending.id and other.id in expected
+    seen = []
+    before = None
+    while True:
+        rows, before = store.runs_page(limit=1, before=before)
+        seen.extend(row.id for row in rows)
+        if before is None:
+            break
+    assert seen == expected
+    assert [row.id for row in store.runs(first.id)] == expected[1:3]
+    assert [row.id for row in store.runs_page(job_id=first.id, limit=1, before=pending.id + 2)[0]] == [pending.id]
+
+
+def test_run_page_cursor_excludes_new_arrivals_and_missing_id(store):
+    job = _job(store)
+    old = store.record_run(job.id, started_at=utc_now(), finished_at=utc_now(), status="ok")
+    middle = store.record_run(job.id, started_at=utc_now(), finished_at=utc_now(), status="ok")
+    latest = store.record_run(job.id, started_at=utc_now(), finished_at=utc_now(), status="ok")
+    rows, before = store.runs_page(job_id=job.id, limit=1)
+    assert [row.id for row in rows] == [latest.id] and before == latest.id
+    new = store.record_run(job.id, started_at=utc_now(), finished_at=utc_now(), status="ok")
+    rows, before = store.runs_page(job_id=job.id, limit=1, before=before)
+    assert [row.id for row in rows] == [middle.id] and before == middle.id
+    rows, before = store.runs_page(job_id=job.id, limit=1, before=middle.id + 1)
+    assert [row.id for row in rows] == [middle.id] and before == middle.id
+    assert store.runs_page(job_id=job.id, limit=1, before=old.id) == ([], None)
+    assert store.runs(None) == []  # A missing per-job ID must not select every job.
+    assert [row.id for row in store.runs_recent()] == [new.id, latest.id, middle.id, old.id]
+    for invalid in (0, 2**63, 1.5, True):
+        with pytest.raises(ValueError):
+            store.runs_page(job_id=job.id, limit=1, before=invalid)
+
+
 def test_scheduled_task_requires_bound_governed_intake(store):
     action = {"type": "task", "kind": "writeback.notion.page", "title": "nightly",
               "payload": {"target": "log"}, "risk_tier": 2}

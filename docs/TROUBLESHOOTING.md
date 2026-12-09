@@ -121,10 +121,12 @@ this order — the first ones are the most common and the cheapest to rule out:
    the doctor's `runtime_resolves` row (`resolves:PROVIDER/MODEL`). A swapped default
    (`nerva config get llm.default_model`) or the wrong backend
    (`nerva config get llm.backend_type`) is the most common cause.
-2. **Did routing degrade to a smaller model?** Over the daily cloud cap
-   (`llm.daily_cost_cap_usd`) routing degrades to local; prompts above
-   `llm.hybrid_local_max` input tokens leave the local model; `llm.cloud_fallback` decides
-   whether a cloud model may stand in. Check all three with `nerva config list llm`.
+2. **Did routing change models?** Check [Provider Quota](DAILY_USE_P0.md#check-daily-cloud-spending)
+   for today's estimated spend, calls without a price and the effective
+   `llm.daily_cost_cap_usd`. A limit can keep an automatic turn local or
+   stop a cloud-only turn. If the meter failed to save, check the last
+   committed total against the provider before restarting. Also check
+   `llm.hybrid_local_max` and `llm.cloud_fallback` with `nerva config list llm`.
 3. **Is the context window truncated?** On Ollama, a model without a `num_ctx` parameter
    runs at the server's small default and silently drops the start of the conversation:
    set `nerva config set llm.ollama_num_ctx 32768`. On LM Studio the context length is
@@ -270,7 +272,9 @@ job's configuration and its last attempts.
 
 ### Timing
 
-- `scheduler_not_running` / `scheduler_unreadable` — the scheduler is stopped. Is the hub
+- For `scheduler_pulse_waiting`, refresh after 15 seconds. For `scheduler_pulse_stale` or `scheduler_pulse_unavailable`, check whether the hub slept, stalled or restarted. Compare the process ID and last callback in [Scheduled jobs](automations-operations.md#check-the-scheduler-and-missed-runs).
+- For `recovery_incomplete`, `recovery_failed`, `recovery_skipped` or `recovery_unavailable`, inspect retained slots, run history and actual deliveries before retrying. Some work may already have run.
+- For `scheduler_not_running` or `scheduler_unreadable`, check whether the scheduler is paused, stopped or inaccessible. Is the hub
   in safe mode (`GET /healthz`)? Safe mode puts no owner job on the scheduler: restart
   without `--safe-mode`. Otherwise restart the hub. While it is down, `nerva jobs tick`
   fires due jobs once by hand (it refuses while the scheduler runs).
@@ -305,7 +309,13 @@ job's configuration and its last attempts.
 
 ### Delivery
 
-- `channel_unavailable` — the job delivers to a channel that is not connected (the default
+- `delivery_needs_review` — one or more scheduled text deliveries are held, confirmed
+  unsent, or unconfirmed. Review their receipts in Jobs. Retry only a confirmed unsent
+  delivery. Acknowledge a held or unconfirmed one after checking the destination so
+  an uncertain send is not duplicated.
+- `model_unavailable` means a scheduled agent or its model configuration cannot run. Restore the selected model or correct the job, then [recheck before resuming](automations-operations.md#check-a-job-before-it-starts).
+- `delivery_unavailable` means a required destination is unavailable for a direct ask or brief, or all destinations are unavailable for a model-backed script. Check the adapter and owner destination. The job pauses before preparing output and retains its run allowance.
+- `channel_unavailable` warns about a missing or unconfirmed destination. Other targets or held deliveries can still work (the default
   is telegram). Connect it in **Admin → settings**, or deliver elsewhere:
   `nerva jobs edit JOB_ID --options '{"deliver":["voice"]}'` (`[]` disables delivery).
 - `last_delivery_failed` — the channel refused or the transport failed: test the channel

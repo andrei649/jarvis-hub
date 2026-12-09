@@ -1,15 +1,16 @@
 /** Session resurrection after the hub gives its exact terminal missing-session reply.
  * Transient and authorization errors are deliberately not recovery signals. */
-export type CurrentSessionSnapshot = { session: string; turns: any[] };
+export type CurrentSessionSnapshot = { session: string; session_instance?: string; turns: any[] };
 
 export function isMissingSessionError(error: any, sessionId: string): boolean {
   return !!error && error.status === 404 &&
-    error.body?.error === `session '${sessionId}' not found`;
+    (error.body?.error === 'session_not_found' || error.body?.error === `session '${sessionId}' not found`);
 }
 
-function isSnapshot(value: any, oldId: string): value is CurrentSessionSnapshot {
+function isSnapshot(value: any, oldId: string, replaced?: string | null): value is CurrentSessionSnapshot {
   return !!value && typeof value.session === 'string' && value.session.length > 0 &&
-    value.session !== oldId && Array.isArray(value.turns) && value.turns.every(isTurnSnapshot);
+    (value.session !== oldId || (replaced !== undefined && typeof value.session_instance === 'string' &&
+      !!value.session_instance.trim() && value.session_instance !== replaced)) && Array.isArray(value.turns) && value.turns.every(isTurnSnapshot);
 }
 
 function isTurnSnapshot(value: any): boolean {
@@ -44,7 +45,7 @@ export class SessionRecovery {
   }
 
   /** Also used after an explicit selection following /chat/stream's session_not_found refusal. */
-  async recoverMissing(sessionId: string, isCurrent: () => boolean): Promise<boolean> {
+  async recoverMissing(sessionId: string, isCurrent: () => boolean, replaced?: string | null): Promise<boolean> {
     if (this.healed.has(sessionId) || !isCurrent()) return false;
 
     let entry = this.reads.get(sessionId);
@@ -71,7 +72,7 @@ export class SessionRecovery {
       if (this.reads.get(sessionId) === entry) this.reads.delete(sessionId);
     }
 
-    if (this.healed.has(sessionId) || !isCurrent() || !isSnapshot(snapshot, sessionId)) return false;
+    if (this.healed.has(sessionId) || !isCurrent() || !isSnapshot(snapshot, sessionId, replaced)) return false;
     try { this.commit(snapshot); }
     catch { return false; }
     this.healed.add(sessionId);

@@ -88,18 +88,48 @@ def _turn_digest(turns: list[dict]) -> str:
                                      separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
+def _configured_vector_backend() -> str:
+    from ..env_config import env_str
+    from ..settings_db import SettingsUnreadable, read_setting
+
+    try:
+        found, value = read_setting("memory", "vector_backend")
+    except SettingsUnreadable:
+        logger.warning("Vector memory disabled because its setting could not be read")
+        return "off"
+    if not found or value == "environment":
+        return env_str("VECTOR_BACKEND", "memory")
+    return value if value in ("memory", "sqlite", "off") else "off"
+
+
 class MemoryManager:
+    vector_backend = "memory"
+
     def __init__(self, graph_backend: str = None, vector_backend: str = None):
+        from ..paths import data_path
+
         if vector_backend is None:
-            vector_backend = os.getenv("VECTOR_BACKEND", "memory")
+            vector_backend = _configured_vector_backend()
+        self.vector_backend = vector_backend if vector_backend in ("memory", "sqlite", "qdrant") else "off"
+        self._vector_path = data_path("vector_memory", "vectors.db")
+        self._embedder = None
         # /admin → memory.max_turns / memory.persist (were hardcoded 100 / True).
         from ..settings_db import get_value
         self.conversation = ConversationMemory(
             max_turns=int(get_value("memory", "max_turns", 100)),
             persist=bool(get_value("memory", "persist", True)),
         )
-        if vector_backend == "qdrant":
+        if self.vector_backend == "qdrant":
             self.vectors = self._init_qdrant()
+        elif self.vector_backend == "sqlite":
+            try:
+                self.vectors = self._init_sqlite()
+            except Exception as exc:
+                # Keep chat and Settings usable. Never acknowledge volatile writes instead.
+                logger.error("SQLite recall unavailable (%s). Check the profile and embedding "
+                             "configuration, then restart.", type(exc).__name__)
+                self.vector_backend = None
+                self.vectors = InMemoryVectorStore(dimension=768)
         else:
             self.vectors = InMemoryVectorStore(dimension=768)
         self.agent_contexts: dict[str, dict] = {}
@@ -121,13 +151,29 @@ class MemoryManager:
         self._session_epochs: dict[str, int] = {}
         self._rollback_tickets: dict[str, RollbackRewindTicket] = {}
         self._rewind_inconsistent: set[str] = set()
-        # Real-embeddings recall (lazy: no network/import until first use).
-        self._embedder = None
         from agents.core.env_config import env_flag
-        self.embed_turns = env_flag("MEMORY_EMBED_TURNS")
+        self.embed_turns = self.vector_backend not in (None, "off") and env_flag("MEMORY_EMBED_TURNS")
         # No-op on a public box (H23.30): seed_graph() self-gates on
         # NERVA_PUBLIC_PROFILE so the owner's personal facts stay private.
         seed_graph(self.graph)
+
+    def _init_sqlite(self) -> VectorStore:
+        from ..env_config import env_int
+        from .sqlite_vectors import SQLiteVectorStore
+
+        embedder = self._get_embedder()
+        self._embedding_namespace = embedder._cache_identity()
+        if not self._embedding_namespace or embedder.backend != os.getenv("EMBED_BACKEND", "lmstudio"):
+            raise ValueError("SQLite recall needs a valid configured embedding destination")
+        client = embedder._policy_client()
+        dimension = env_int("VECTOR_DIMENSION", 768, minimum=1)
+        # A restored profile can have a new cache key. Unauthenticated local models
+        # remain comparable by endpoint, model and dimension across that rotation.
+        identity = [embedder.backend, embedder.model, str(client.base_url) if client else "", dimension]
+        if client and client.headers.get("Authorization"):
+            identity.append(self._embedding_namespace)
+        namespace = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        return SQLiteVectorStore(self._vector_path, namespace, dimension)
 
     def _init_qdrant(self) -> VectorStore:
         from ..env_config import env_int
@@ -616,7 +662,12 @@ class MemoryManager:
         removed; raises when the store could not remove them."""
         self._session_epochs[session_id] = self._session_epochs.get(session_id, 0) + 1
         async with self._store_lock:
-            return await asyncio.to_thread(self.vectors.remove_where, "session", session_id)
+            removed = await asyncio.to_thread(self.vectors.remove_where, "session", session_id)
+            if self.vector_backend != "sqlite":
+                # Deleting a session must also work while the profile's disk index is off.
+                from .sqlite_vectors import remove_session
+                removed += await asyncio.to_thread(remove_session, self._vector_path, session_id)
+            return removed
 
     async def get_context(self, session_id: str, last_n: int = 10) -> str:
         async with self._lock:
@@ -641,9 +692,7 @@ class MemoryManager:
             return self.agent_contexts.get(agent_id, {})
 
     def _get_embedder(self):
-        """Lazily build the recall embedder (LM Studio by default; see
-        Embedder.from_env). Built on first use so plain MemoryManager()
-        construction stays import-light and offline.
+        """SQLite needs the embedding identity at startup. Other stores load on first use.
 
         H7.4: Embedder.from_env() now provides a non-None cache_dir by default,
         so the embedder always has an active disk cache for recall queries."""
@@ -655,13 +704,76 @@ class MemoryManager:
     async def embed(self, text: str) -> Optional[list[float]]:
         """Embed text for recall. Returns None for empty input or on failure
         (caller degrades to keyword/graph-only retrieval)."""
-        if not text or not text.strip():
+        if self.vector_backend in (None, "off") or not text or not text.strip():
             return None
         try:
+            if self.vector_backend == "sqlite":
+                return await asyncio.to_thread(self._get_embedder().embed, text,
+                                               required_namespace=self._embedding_namespace)
             return await asyncio.to_thread(self._get_embedder().embed, text)
         except Exception as e:  # never let embedding break a request
             logger.warning(f"embed failed: {e}")
             return None
+
+    def vector_review_destination(self) -> tuple[str, dict]:
+        """Bind a pending write to its configured stores without embedding any text."""
+        from urllib.parse import urlsplit
+
+        def host(url):
+            parsed = urlsplit(url)
+            return f"{parsed.hostname or 'unknown'}:{parsed.port or (443 if parsed.scheme == 'https' else 80)}"
+
+        if self.vector_backend in (None, "off"):
+            raise ValueError("vector memory is off or unavailable")
+        embedder = self._get_embedder()
+        client = embedder._policy_client() if embedder.backend in ("ollama", "lmstudio") else None
+        endpoint = str(getattr(client, "base_url", "") or getattr(embedder, "base_url", "") or "")
+        remote = getattr(self.vectors, "url", "")
+        identity = [embedder.backend, embedder.model, endpoint, type(self.vectors).__name__,
+                    remote, getattr(self.vectors, "collection", ""), self.vectors.dimension]
+        store = (f"Qdrant at {host(remote)}" if remote else
+                 "temporary memory (cleared when the hub stops)")
+        if self.vector_backend == "sqlite":
+            if embedder._cache_identity() != self._embedding_namespace:
+                raise ValueError("embedding destination changed")
+            identity.extend([str(self._vector_path), self.vectors.namespace])
+            store = "SQLite in this profile (kept after restart)"
+        digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        provider = embedder.backend if not client else f"{embedder.backend} at {host(endpoint)}"
+        return digest, {"store": store, "embedding": provider}
+
+    async def change_local_vector(self, record_id: str, revision: str, text: str | None) -> str | None:
+        """Return a refusal reason, or None after an atomic change to the reviewed row."""
+        if self.vector_backend != "sqlite" or not revision:
+            return "stale"
+        vector = None
+        generation = self._embed_generation
+        if text is not None:
+            # Check the profile before sending replacement text to its embedder.
+            if not await asyncio.to_thread(self.vectors.is_current, record_id, revision):
+                return "stale"
+            vector = await self.embed(text)
+            if vector is None:
+                return "no_embedding"
+        async with self._store_lock:
+            if generation != self._embed_generation:
+                return "stale"
+            write = asyncio.create_task(asyncio.to_thread(
+                self.vectors.change_if_current, record_id, revision, text=text, vector=vector))
+            try:
+                changed = await asyncio.shield(write)
+            except asyncio.CancelledError:
+                # Keep the lock until the worker finishes, before recall is invalidated.
+                await write
+                raise
+            return None if changed else "stale"
+
+    async def remembered_matches(self, record_id: str, text: str, metadata: dict) -> bool:
+        """A degraded remote store can return from add without keeping the record."""
+        async with self._store_lock:
+            row = await asyncio.to_thread(self.vectors.get, record_id)
+        return bool(row and row.id == record_id and row.metadata.get("text") == text
+                    and all(k in row.metadata and row.metadata[k] == v for k, v in metadata.items()))
 
     async def remember(self, text: str, record_id: str = None, metadata: dict = None) -> Optional[str]:
         """Embed `text` and store it in the vector store for later recall.
@@ -702,6 +814,8 @@ class MemoryManager:
 
     async def store_embedding(self, record_id: str, vector: list[float], metadata: dict = None, *,
                               generation: int | None = None, epoch: int | None = None) -> bool:
+        if self.vector_backend in (None, "off"):
+            return False
         # Offload to a thread: with a networked backend (Qdrant) vectors.add is a
         # blocking httpx call that would otherwise stall the whole event loop for
         # every embedded turn. The store lock serialises vector-store access.
@@ -747,11 +861,18 @@ class MemoryManager:
             )
 
     async def clear(self, session_id: str = None):
+        from ..chat_reconnect import cancel
+
+        await cancel(session_id)
         async with self._lock:
             if session_id:
                 await self.conversation.clear(session_id)
             else:
                 await self.conversation.clear()
+            cp = getattr(self, "_checkpoint_mgr", None)
+            if cp is not None and getattr(cp, "_conn", None) is not None:
+                from .interrupted import clear
+                await asyncio.to_thread(clear, cp, session_id)
 
     def _vector_count(self) -> Optional[int]:
         """Number of stored vectors, or None if the backend could not be reached.
@@ -764,6 +885,8 @@ class MemoryManager:
         None rather than 0 on failure: zero is a claim ("nothing is stored"), and
         the caller renders it as one.
         """
+        if self.vector_backend is None:
+            return None
         try:
             return len(self.vectors)
         except Exception:

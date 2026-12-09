@@ -126,6 +126,11 @@ def test_with_no_scope_the_scope_is_exactly_the_plan_s_own_kinds():
     assert draft.unrestricted is False
 
 
+def test_queue_completion_requires_a_plan_before_approval():
+    with pytest.raises(GoalContractError, match="completion_needs_steps"):
+        draft_from_text("Brief\nscope: research\nverify: plan tasks completed", now=NOW)
+
+
 @pytest.mark.parametrize("text,reason", [
     ("Prepare the brief", "scope_required_or_declare_unrestricted"),
     ("", "missing_title"),

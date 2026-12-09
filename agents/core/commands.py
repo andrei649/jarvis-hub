@@ -354,6 +354,9 @@ class CommandRegistry:
         oversized = _oversized(name, text)
         if oversized is not None:
             return self._observed(oversized)
+        if name == "resume" and args:
+            return self._observed(CommandOutcome(
+                name, "refused", "/resume and /unpause take no arguments. To continue a chat, use desktop /open <title or ID>. Emergency stop unchanged."))
         try:
             from .command_source import source_for_dispatch
 
@@ -519,6 +522,34 @@ def _sessions(ctx: CommandContext) -> str:
     return "Recent sessions:\n" + "\n".join(lines)
 
 
+def _title(ctx: CommandContext) -> str:
+    """Read or rename only the conversation bound to this turn."""
+    from .session_titles import TitleRefused, human_title
+    from .validation import is_valid_session_id
+
+    session = getattr(ctx.orch, "session_id", None)
+    store = getattr(ctx.orch, "checkpoints", None)
+    if not session or not is_valid_session_id(session) or store is None:
+        return "There is no conversation here to title."
+    if not ctx.args:
+        current = store.session_title(session)["title"]
+        return f"This conversation is titled {current}" if current else "This conversation has no title yet."
+    title = human_title(ctx.args)
+    if not title:
+        return "A title must be one line of 1 to 100 characters. Nothing changed."
+    try:
+        done = store.rename_session(session, title)
+    except TitleRefused as exc:
+        if exc.reason == "title_taken":
+            return "Another conversation already goes by that name. Nothing changed."
+        return "That name is reserved for selecting a conversation. Nothing changed."
+    if done is None:
+        return "The session store is unavailable. Nothing changed."
+    if not done:
+        return "This conversation was not found. Nothing changed."
+    return f"This conversation is now titled {title}"
+
+
 def _usage(ctx: CommandContext) -> str:
     """H373 — what each cloud provider says is left, and any shared 429 hold."""
     from agents.core.llm import quota
@@ -569,8 +600,13 @@ def _jobs(ctx: CommandContext) -> str:
         state = "paused" if job.paused_reason else ("on" if job.enabled else "off")
         last = f"last {job.last_status} {job.last_run_at}" if job.last_status else "never ran"
         lines.append(f"{job.id} · {state} · {job.schedule_text} · {job.name} ({last})")
-    alive = runner.scheduler_alive()
-    lines.append("scheduler: alive" if alive else "scheduler: NOT RUNNING — nothing will fire")
+    if runner.scheduler_alive():
+        from .scheduler_health import read_pulse
+
+        pulse = read_pulse(runner._scheduler())
+        lines.append(f"scheduler: {pulse['state']} · checked {pulse['observed_at']}")
+    else:
+        lines.append("scheduler: NOT RUNNING — nothing will fire")
     return "\n".join(lines)
 
 
@@ -1145,11 +1181,9 @@ async def _memory(ctx: CommandContext) -> str:
     if sub == "approval":
         if len(words) == 1:
             on = await asyncio.to_thread(mp.write_approval_required)
-            return (f"Memory write approval is {'on' if on else 'off'}: the post-turn review and /refine "
-                    + ("ask before they write memory." if on else
-                       "write on their own, except from a conversation that read untrusted content or "
-                       "was not watched from its start.")
-                    + " The model's memory tool and /api/memory/remember are not held by it.")
+            return (f"Memory write approval is {'on' if on else 'off'}. It covers post-turn review, "
+                    "/refine, the model's memory tool and remember requests from the API or MCP. "
+                    "Untrusted background proposals still need review when this is off.")
         wanted = {"on": True, "off": False}.get(words[1].lower()) if len(words) == 2 else None
         if wanted is None:
             return _MEMORY_USAGE
@@ -1183,6 +1217,14 @@ async def _memory(ctx: CommandContext) -> str:
         current = str(getattr(orch, "session_id", "") or "default")
         for rec in waiting[:20]:
             ops = rec.get("operations") or []
+            if rec.get("origin") in mp.DIRECT:
+                lines.append(f"- {rec['id']}: {rec['origin']} ({rec['status']}). "
+                             "Read the exact changes in Long-Term Memory before approving this ID.")
+                if local:
+                    import json
+                    for op in mp.public(rec)["operations"]:
+                        lines.append("    " + json.dumps(op, ensure_ascii=True))
+                continue
             why = STAGE_REASONS.get(str(rec.get("reason")), str(rec.get("reason") or "held"))
             lines.append(f"- {rec['id']}: {len(ops)} fact(s), {why}"
                          + (" [approved, retrying]" if rec.get("status") == mp.STATUS_APPLYING else ""))
@@ -1211,7 +1253,11 @@ async def _memory(ctx: CommandContext) -> str:
             return "Held memory writes cannot be decided on this hub; nothing changed."
         by = f"{ctx.principal.channel}:{ctx.principal.sender or 'owner'}"
         lines = []
+        individual = {rec["id"] for rec in waiting if rec.get("origin") in mp.DIRECT}
         for pid in chosen[:mp.MAX_PENDING]:
+            if approved and target == "all" and pid in individual:
+                lines.append(f"- {pid}: still pending. Review and approve direct writes individually.")
+                continue
             if not ctx.principal.admin:          # the owner, re-checked at the write
                 return "Only the owner can decide held memory writes."
             result = await decide(pid, approved, by=by)
@@ -1221,7 +1267,12 @@ async def _memory(ctx: CommandContext) -> str:
             elif approved and result.get("applied"):
                 lines.append(f"- {pid}: approved, {result.get('written', 0)} written")
             elif approved and result.get("status") == mp.STATUS_FAILED:
-                lines.append(f"- {pid}: approved, nothing written (memory is off, or every fact was refused)")
+                proposal = result.get("proposal") or {}
+                if proposal.get("origin") in mp.DIRECT:
+                    outcome = proposal["operations"][0].get("outcome", "unknown")
+                    lines.append(f"- {pid}: {outcome}. Check Long-Term Memory before trying again.")
+                else:
+                    lines.append(f"- {pid}: approved, nothing written (memory is off, or every fact was refused)")
             elif not approved and result.get("status") == mp.STATUS_REJECTED:
                 lines.append(f"- {pid}: rejected, nothing written")
             elif reason == "apply_incomplete":
@@ -1231,7 +1282,7 @@ async def _memory(ctx: CommandContext) -> str:
                 status = reason.split(":", 1)[1]
                 done = {mp.STATUS_APPLIED: "approved and written", mp.STATUS_APPLYING: "approved, being written",
                         mp.STATUS_REJECTED: "rejected", mp.STATUS_EXPIRED: "expired",
-                        mp.STATUS_FAILED: "approved, nothing written"}.get(status, status or "closed")
+                        mp.STATUS_FAILED: "check the outcome in Long-Term Memory"}.get(status, status or "closed")
                 lines.append(f"- {pid}: already decided ({done})")
             else:
                 lines.append(f"- {pid}: not decided ({reason or result.get('status') or 'unknown'})")
@@ -1245,12 +1296,14 @@ def build_default_registry() -> CommandRegistry:
     from .diff_commands import diff_command
     from .egress_commands import egress_command
     from .goal_commands import goal_command, subgoal_command
+    from .heartbeat_commands import heartbeat_command
     from .identity_commands import profile_command, version_command
     from .maintenance_commands import reload_mcp, reload_skills
     from .plan_commands import plan_command
     from .platform_commands import platform_command
     from .restart_command import restart_command
     from .review_command import review_command
+    from .session_background import command as background_command
     from .session_loops import loop_command
     from .update_commands import update_command
     from .verify.command import verify_command
@@ -1266,6 +1319,8 @@ def build_default_registry() -> CommandRegistry:
     registry.register(SlashCommand("approvals", "show or set how much runs without asking (the approval mode)",
                                    _approvals, tier=ADMIN, usage="[auto|ask|off]"))
     registry.register(SlashCommand("sessions", "the five most recent sessions", _sessions))
+    registry.register(SlashCommand("title", "show or rename this conversation", _title,
+                                   tier=ADMIN, usage="[new name]"))
     registry.register(SlashCommand("new", "start a fresh conversation and save this one", _session_change, tier=ADMIN))
     registry.register(SlashCommand("reset", "same as /new", _session_change, tier=ADMIN))
     registry.register(SlashCommand("undo", "remove the last exchange while preserving history", _session_change, tier=ADMIN))
@@ -1336,6 +1391,11 @@ def build_default_registry() -> CommandRegistry:
                                    usage="[interval] <prompt> [--times N] [--until <cond>] | status | pause | resume | stop"))
     registry.register(SlashCommand("proactive", "same as /loop", loop_command, tier=ADMIN,
                                    usage="[interval] <prompt> | status | pause | resume | stop"))
+    registry.register(SlashCommand("bg", "run a local turn in the background in desktop Chat",
+                                   background_command, tier=ADMIN, usage="<instruction> | status | cancel"))
+    registry.register(SlashCommand("heartbeat", "repeat a bounded prompt in this conversation",
+                                   heartbeat_command, tier=ADMIN, aliases=("hb",),
+                                   usage="every <interval> <prompt> [--times N] | status | pause | resume | clear"))
     registry.register(SlashCommand("context", "what fills the model's window in this conversation",
                                    _context_meter, tier=ADMIN, usage="[all]"))
     registry.register(SlashCommand("compress", "what compaction does to this conversation now (it changes nothing)",

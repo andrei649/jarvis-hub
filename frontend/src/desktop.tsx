@@ -1,9 +1,11 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { apiGet, apiPost } from './api/client';
+import { apiGet } from './api/client';
+import { readChatView } from './chat-window';
 import { defineStrings, fmt, pick } from './frame/strings';
 import { TALK_STRINGS } from './home/talk/strings';
 import { fmtTimeShort } from './primitives';
 import { boardSources } from './board-sources';
+import { savedToolOutcomes } from './home/talk/tool-outcomes';
 import type { SessionRecovery } from './session-recovery';
 import { useAppearanceContext } from './theme/appearance-context';
 
@@ -36,7 +38,9 @@ const noSelectedSession = () => null;
 export function useDesktopConversation(setMessages: (messages: any[]) => void, busy: boolean, demo: boolean,
                                        selectedSessionId: () => string | null = noSelectedSession,
                                        recovery?: SessionRecovery,
-                                       activityGeneration?: () => string | number) {
+                                       activityGeneration?: () => string | number,
+                                       acceptsSnapshot?: (snapshot: any) => boolean,
+                                       readSelected: (id:string) => Promise<unknown> = readChatView) {
   const sync = useRef({ busy, pending: false, generation: 0 });
   const resume = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
@@ -54,15 +58,20 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
       const request = ++sync.current.generation;
       const selected = selectedSessionId();
       const capturedActivity = activityGeneration?.();
-      const history = selected ? apiPost('/sessions/resume', { session_id: selected }, { admin: true }) : apiGet('/memory', { admin: true });
+      const history = selected ? readSelected(selected) : apiGet('/memory', { admin: true });
       history.then((r: any) => {
         if (!active || sync.current.busy || request !== sync.current.generation ||
             selected !== selectedSessionId() ||
             (capturedActivity !== undefined && capturedActivity !== activityGeneration?.()) ||
-            !Array.isArray(r?.turns)) return;
+            !Array.isArray(r?.turns) || (acceptsSnapshot && !acceptsSnapshot(r))) return;
         sync.current.pending = false;
         setMessages(r.turns.map((tn: any) => ({ role: tn.role === 'user' ? 'user' : 'agent', who: tn.agent_id || 'jarvis', role_label: '', text: tn.content, ts: fmtTimeShort(new Date(tn.timestamp || Date.now())),
-          ...(tn.role === 'user' && !('foreign_origin' in tn) && !('tainted' in tn) ? { boardSources: boardSources(tn.board_sources) } : {}) })));
+          ...(tn.role === 'user' && !('foreign_origin' in tn) && !('tainted' in tn) ? {
+            boardSources: boardSources(tn.board_sources),
+            ...(typeof tn.interrupted_reply?.text === 'string' && tn.interrupted_reply.text
+              ? { interruptedReply: { text: tn.interrupted_reply.text, truncated: tn.interrupted_reply.truncated === true } } : {}),
+            ...(tn.tool_outcomes ? { toolOutcomes: savedToolOutcomes(tn.tool_outcomes) } : {}),
+          } : {}) })));
       }).catch((error: unknown) => {
         if (!selected || !recovery) return;
         void recovery.recover(selected, error, () => active && !sync.current.busy &&
@@ -85,7 +94,7 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
       active = false; sync.current.generation += 1; resume.current = null;
       channel?.close(); window.removeEventListener('focus', refresh); window.removeEventListener('nerva-desktop-handoff', refresh);
     };
-  }, [setMessages, demo, selectedSessionId, recovery, activityGeneration]);
+  }, [setMessages, demo, selectedSessionId, recovery, activityGeneration, acceptsSnapshot, readSelected]);
   useEffect(() => { if (!busy) resume.current?.(); }, [busy]);
 }
 /* The desktop controls' words, in the language the rest of their window speaks: the owner's, from

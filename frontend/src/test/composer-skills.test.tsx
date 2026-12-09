@@ -123,9 +123,114 @@ it('inserts a typed skill before existing text, keeps conflicting slash drafts, 
   openSkills();
   fireEvent.click(await screen.findByRole('button', { name: 'Summarize — /summarize' }));
   expect(field.value).toBe('/summarize my exact words');
-  expect(screen.getByText(/slash command is already drafted/)).toBeTruthy();
+  expect(screen.getByText(/already selected/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Transmit' }));
   expect(submit).toHaveBeenCalledExactlyOnceWith('/summarize my exact words');
+});
+
+it('orders advertised skills, removes one without changing Unicode or whitespace, and never auto-sends', async () => {
+  const second = { ...skill, name: 'translate', command: '/translate' };
+  vi.stubGlobal('fetch', vi.fn(async () => catalog({ shortcuts: [skill, second] })));
+  const submit = vi.fn();
+  render(<InputBar {...props} onSubmit={submit}/>);
+  const field = screen.getByPlaceholderText('Message') as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: '  🟢  /tmp/file\nȚine spațiile' } });
+  openSkills();
+  fireEvent.click(await screen.findByRole('button', { name: 'Summarize — /summarize' }));
+  openSkills();
+  fireEvent.click(await screen.findByRole('button', { name: 'Translate — /translate' }));
+  expect(field.value).toBe('/summarize /translate   🟢  /tmp/file\nȚine spațiile');
+  expect(screen.getByRole('region', { name: 'Selected skills' }).textContent).toMatch(/summarize.*translate/i);
+  fireEvent.click(screen.getByRole('button', { name: 'Move translate up' }));
+  expect(field.value).toBe('/translate /summarize   🟢  /tmp/file\nȚine spațiile');
+  fireEvent.click(screen.getByRole('button', { name: 'Remove summarize' }));
+  expect(field.value).toBe('/translate   🟢  /tmp/file\nȚine spațiile');
+  fireEvent.click(screen.getByRole('button', { name: 'Remove translate' }));
+  expect(field.value).toBe('  🟢  /tmp/file\nȚine spațiile');
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it('limits the stack to five distinct advertised skills and preserves command drafts', async () => {
+  const skills = ['one', 'two', 'three', 'four', 'five', 'six'].map(name => ({ ...skill, name, command: '/' + name }));
+  vi.stubGlobal('fetch', vi.fn(async () => catalog({ shortcuts: skills })));
+  render(<InputBar {...props} onSubmit={vi.fn()}/>);
+  const field = screen.getByPlaceholderText('Message') as HTMLTextAreaElement;
+  for (const name of ['one', 'two', 'three', 'four', 'five']) {
+    openSkills();
+    fireEvent.click(await screen.findByRole('button', { name: `${name[0].toUpperCase() + name.slice(1)} — /${name}` }));
+  }
+  openSkills();
+  fireEvent.click(await screen.findByRole('button', { name: 'Six — /six' }));
+  expect(field.value).toBe('/one /two /three /four /five ');
+  expect(screen.getByText(/up to five/)).toBeTruthy();
+  fireEvent.change(field, { target: { value: '/refine existing draft' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Six — /six' }));
+  expect(field.value).toBe('/refine existing draft');
+});
+
+it('treats a slash path as instructions but refuses unknown or reserved command tokens', async () => {
+  const second = { ...skill, name: 'translate', command: '/translate' };
+  vi.stubGlobal('fetch', vi.fn(async () => catalog({ shortcuts: [skill, second, { ...skill, name: 'refine', command: '/refine' }] })));
+  render(<InputBar {...props} onSubmit={vi.fn()}/>);
+  const field = screen.getByPlaceholderText('Message') as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: '/tmp/file exact' } });
+  openSkills();
+  expect(screen.queryByRole('button', { name: 'Refine — /refine' })).toBeNull();
+  fireEvent.click(await screen.findByRole('button', { name: 'Summarize — /summarize' }));
+  expect(field.value).toBe('/summarize /tmp/file exact');
+  fireEvent.change(field, { target: { value: '/summarize /unknown task' } });
+  openSkills();
+  fireEvent.click(await screen.findByRole('button', { name: 'Translate — /translate' }));
+  expect(field.value).toBe('/summarize /unknown task');
+  expect(screen.getByText(/slash command is already in the instructions/)).toBeTruthy();
+});
+
+it('checks the instruction and full-message limits for a stacked draft', async () => {
+  const second = { ...skill, name: 'translate', command: '/translate' };
+  vi.stubGlobal('fetch', vi.fn(async () => catalog({ shortcuts: [skill, second] })));
+  const submit = vi.fn();
+  render(<InputBar {...props} onSubmit={submit}/>);
+  const field = screen.getByPlaceholderText('Message') as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: '🟢'.repeat(2000) } });
+  openSkills(); fireEvent.click(await screen.findByRole('button', { name: 'Summarize — /summarize' }));
+  openSkills(); fireEvent.click(await screen.findByRole('button', { name: 'Translate — /translate' }));
+  fireEvent.change(field, { target: { value: '/summarize /translate ' + '🟢'.repeat(2001) } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  expect(submit).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: 'Transmit' }).hasAttribute('disabled')).toBe(true);
+  fireEvent.change(field, { target: { value: '/summarize /translate ' + '🟢'.repeat(2000) } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  expect(submit).toHaveBeenCalledExactlyOnceWith('/summarize /translate ' + '🟢'.repeat(2000));
+});
+
+it('drops an entire edited stack on recipient change but keeps its instruction', async () => {
+  const second = { ...skill, name: 'translate', command: '/translate' };
+  vi.stubGlobal('fetch', vi.fn(async () => catalog({ shortcuts: [skill, second] })));
+  const view = render(<InputBar {...props} agent="frigga" sessionId="one" onSubmit={vi.fn()}/>);
+  const field = screen.getByPlaceholderText('Message') as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: 'task' } });
+  openSkills(); fireEvent.click(await screen.findByRole('button', { name: 'Summarize — /summarize' }));
+  openSkills(); fireEvent.click(await screen.findByRole('button', { name: 'Translate — /translate' }));
+  fireEvent.change(field, { target: { value: '/summarize /translate  edited 🟢' } });
+  view.rerender(<InputBar {...props} agent="howard" sessionId="one" onSubmit={vi.fn()}/>);
+  expect(field.value).toBe(' edited 🟢');
+  expect(screen.queryByRole('region', { name: 'Selected skills' })).toBeNull();
+});
+
+it('clears selected skill tracking after manual stack edits and owner change', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => catalog()));
+  render(<InputBar {...props} agent="frigga" onSubmit={vi.fn()}/>);
+  const field = screen.getByPlaceholderText('Message') as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: 'keep this' } });
+  openSkills(); fireEvent.click(await screen.findByRole('button', { name: 'Summarize — /summarize' }));
+  fireEvent.change(field, { target: { value: 'manually edited' } });
+  expect(screen.queryByRole('region', { name: 'Selected skills' })).toBeNull();
+  openSkills(); fireEvent.click(await screen.findByRole('button', { name: 'Summarize — /summarize' }));
+  localStorage.setItem('hud.admin_token', 'another-owner');
+  fireEvent(window, new Event('storage'));
+  expect(field.value).toBe('manually edited');
+  expect(screen.queryByRole('region', { name: 'Selected skills' })).toBeNull();
+  localStorage.removeItem('hud.admin_token');
 });
 
 it('shows generated skills by readable title while retaining the exact slash command', async () => {

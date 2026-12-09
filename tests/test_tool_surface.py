@@ -236,7 +236,10 @@ def widest_orchestrator(root: str, extra_settings: dict | None = None):
     the tools it registered (the last registration of a name wins), which is what a
     module-index row for that file may name as its tools."""
     from agents.core import browser_runtime, paths
+    from agents.core.action_origin import bind_action_origin, reset_action_origin
     from agents.core.autonomy_coordinator import AutonomyCoordinator
+    from agents.core.commands import Principal
+    from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
 
     keys = (*ENV, "JARVIS_FILE_ROOTS")
     saved = {key: os.environ.get(key) for key in keys}
@@ -249,7 +252,7 @@ def widest_orchestrator(root: str, extra_settings: dict | None = None):
                                       else data_path(*parts))
     settings = {**SETTINGS, **(extra_settings or {})}
     try:
-        orch = SimpleNamespace(agents={}, settings=settings,
+        orch = SimpleNamespace(agents={}, jobs=SimpleNamespace(propose=lambda *a, **k: None), settings=settings,
                                get_setting=lambda key, default=None: settings.get(key, default))
         registered_by = {}
         register = ToolRPCServer.register_tool
@@ -265,10 +268,16 @@ def widest_orchestrator(root: str, extra_settings: dict | None = None):
             orch.agent_tool_runtime = AutonomyCoordinator(orch)._wire_agent_tool_runtime()
         finally:
             ToolRPCServer.register_tool = register
-        orch.registrars = {}
-        for tool in orch.tool_rpc.tools(live=False):
-            orch.registrars.setdefault(registered_by[tool["name"]], set()).add(tool["name"])
-        yield orch
+        principal = bind_turn_principal(Principal(channel="web", admin=True))
+        origin = bind_action_origin("generated")
+        try:
+            orch.registrars = {}
+            for tool in orch.tool_rpc.tools(live=False):
+                orch.registrars.setdefault(registered_by[tool["name"]], set()).add(tool["name"])
+            yield orch
+        finally:
+            reset_action_origin(origin)
+            reset_turn_principal(principal)
     finally:
         browser_runtime.local_browser_ready = ready
         paths.data_path = data_path
@@ -553,6 +562,7 @@ UNGATED_WRITERS = {
     "memory": ("reversible", "restore"),
     "todo": ("reversible", "compensate"),
     "skill_propose": ("reversible", "cancel"),
+    "propose_job": ("reversible", "cancel"),
     "canvas_point": ("reversible", "cancel"),
     # A served view grants the session's code env names, carries the body, and counts the
     # view in the persisted usage sidecar (H325 review r1).

@@ -50,6 +50,7 @@ class _RequestGuard:
     request_check: object = None
     active: bool = True
     error: Exception | None = None
+    auxiliary_task: str | None = None
 
 
 _physical_guard: ContextVar[_RequestGuard | None] = ContextVar("h513_physical_request_guard", default=None)
@@ -59,8 +60,13 @@ def physical_request_guard_active() -> bool:
     return _physical_guard.get() is not None
 
 
+def current_auxiliary_task() -> str | None:
+    state = _physical_guard.get()
+    return state.auxiliary_task if state is not None and state.active else None
+
+
 @contextmanager
-def physical_request_scope(check, *, request_check=None):
+def physical_request_scope(check, *, request_check=None, auxiliary_task=None):
     """Bind a routed call's guard, never mutate the shared backend/client.
 
     Child tasks inherit the same lifetime; retries after scope close cannot send.
@@ -71,7 +77,7 @@ def physical_request_scope(check, *, request_check=None):
     if check is None and request_check is None:
         yield
         return
-    state = _RequestGuard(check, request_check)
+    state = _RequestGuard(check, request_check, auxiliary_task=auxiliary_task)
     token = _physical_guard.set(state)
     try:
         yield
@@ -102,7 +108,7 @@ def auxiliary_request_scope(router, backend, model, *, role, request_check=None)
     check()
     from .request_context import without_primary_ollama
 
-    with without_primary_ollama(), physical_request_scope(check, request_check=request_check):
+    with without_primary_ollama(), physical_request_scope(check, request_check=request_check, auxiliary_task=role):
         yield
 
 
@@ -502,6 +508,11 @@ def authorize(router, backend, model, route="", *, principal=None, origin=None, 
         raise DataHandlingRefused(f"{resolved.warning} Unattended use requires the owner's audited acknowledgment.")
     if not actual_use:
         return resolved.public(acknowledged)
+    if resolved.policy != "local":
+        from .cloud_spend import refusal
+
+        if reason := refusal(router):
+            raise DataHandlingRefused(reason)
     if resolved.warning:
         logger.warning("%s (surface=%s, acknowledged=%s)", resolved.warning, surface, acknowledged)
         record_turn_notice(f"data_handling:{resolved.provider}", resolved.warning)

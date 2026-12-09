@@ -25,22 +25,28 @@ import { PetCompanionOverlay, type AgentPetState } from './panels/pets';
 import { historySourceLabel, type HistoryReference } from './chat-history-search';
 import { useVoice } from './voice';
 import { noticeMessages } from './turn-notices';
+import { HistoryRecovery, historyProblem, useHistoryRecovery } from './home/talk/HistoryRecovery';
 import { toolActivity, turnOutcome, type TurnOutcome } from './turn-outcome';
 import { createLatestRefreshRunner, loadJarvisData } from './api/loaders';
 import { PREVIEW_MODE_LIVE_KEYS, useLiveModes } from './api/live';
-import { postStream, apiGet, apiPost, apiFetchOnce, getToken, getAdminToken } from './api/client';
+import { postStream, postReconnectStream, apiGet, apiFetchOnce, getToken, getAdminToken } from './api/client';
 import type { CloudHistoryPreview, CloudHistorySend } from './cloud-history';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession } from './api/owner-session';
 import { pendingQuestion, PendingQuestion, type Question, type QuestionAnswer } from './pending-question';
+import type { ReturnChat } from './workshop-studio/chat-return';
 import type { WorkshopRef } from './workshop-projects';
 import { savedWorkshopCard, type WorkshopCardRef } from './workshop-card-ref';
 import type { BoardReference, BoardResultRef } from './composer-board-result';
 import { boardSources } from './board-sources';
+import { savedToolOutcomes } from './home/talk/tool-outcomes';
 import { initAnalytics, trackPageview } from './analytics';
 import { useDemoMode } from './demo-mode';
 import { notifyDesktopConversation, useDesktopConversation, useDesktopDecisionNotifications, useQuickEntryFocus } from './desktop';
 import { useListeningIndicator } from './listening';
 import { SessionRecovery } from './session-recovery';
+import { ChatSessionDialog, type ChatCommand } from './chat-session-dialog';
+import { CHAT_RECIPIENT_KEY, CHAT_SESSION_KEY, openChatWindow, readChatView, saveSelection, windowInstance, windowCommand } from './chat-window';
+import { chatIsMissing, watchChat } from './session-presence';
 import { modelCalls, replyUsage } from './model-call-provenance';
 import { selectableChatAgents } from './chat-routing-policy';
 import { isLocalOnlyAgent } from './signals/agents-policy';
@@ -59,7 +65,7 @@ import { hubReading, hubSnapshotFrom, hubWithLocality, initialHubSnapshot, type 
 import { langOf, type Lang } from './frame/strings';
 import { Home } from './home/Home';
 import { ChatPage } from './home/ChatPage';
-import type { RecipientHold, RecipientRefusal, RecipientSwitch, RecipientSwitchDropped, TalkInput } from './home/talk/types';
+import type { HeldFollowup, RecipientHold, RecipientRefusal, RecipientSwitch, RecipientSwitchDropped, TalkInput } from './home/talk/types';
 import { recipientChoosable, rosterServed, switchStanding } from './home/talk/RecipientPicker';
 import { DOCKET_FEED_PATH } from './docket/types';
 import { AllPages } from './nav/AllPages';
@@ -104,8 +110,6 @@ const PERSONALISATION_PATH = '/v2/console/appearance';
 /** The audit chain's verdict as signals/hooks.ts useAuditVerify reads it ("Verify the record again"). */
 const AUDIT_VERIFY_PATH = '/api/security/audit/verify';
 
-const CHAT_SESSION_KEY = 'nerva.chat.session_id';
-const CHAT_RECIPIENT_KEY = 'nerva.chat.recipient';
 const recipientPrincipal = () => JSON.stringify([getToken(), getAdminToken(), ownerSession()?.signed_in ? csrfToken() : '']);
 /** The owner's choice of recipient, kept for this tab; `name` is the display name the hub's roster
  *  gave the agent when it was chosen (a choice refused after a reload names the agent as the owner
@@ -143,17 +147,33 @@ export function visibleTurns(turns: any[]): any[] {
       && typeof tn.agent_id === 'string' && tn.agent_id.trim()
       ? toolActivity(tn.tool_activity) : null;
     const ownerTurn = tn.role === 'user' && !('foreign_origin' in tn) && !('tainted' in tn);
+    const interruptedReply = ownerTurn && tn.interrupted_reply && typeof tn.interrupted_reply.text === 'string'
+      && tn.interrupted_reply.text ? { text: tn.interrupted_reply.text, truncated: tn.interrupted_reply.truncated === true } : null;
+    const toolOutcomes = ownerTurn ? savedToolOutcomes(tn.tool_outcomes) : [];
     const source = ownerTurn ? historySourceLabel(tn.history_source) : null;
     const workshop = ownerTurn ? savedWorkshopCard(tn.workshop_source) : undefined;
     return tn.role === 'user'
       ? { role: 'user', text: tn.content, ts, ...(source ? { attachmentNames: [source] } : {}),
-        ...(workshop ? { workshopCard: workshop } : {}), ...(ownerTurn ? { boardSources: boardSources(tn.board_sources) } : {}) }
+        ...(workshop ? { workshopCard: workshop } : {}), ...(ownerTurn ? { boardSources: boardSources(tn.board_sources) } : {}),
+        ...(interruptedReply ? { interruptedReply } : {}), ...(toolOutcomes.length ? { toolOutcomes } : {}) }
       : restoreVisionTurn(tn,ts) || { role: 'agent', who: tn.agent_id || 'jarvis', role_label: '', text: tn.content, ts,
         _unattributed: tn.role !== 'assistant' || typeof tn.agent_id !== 'string' || !tn.agent_id.trim(),
         ...(calls.length ? { prov: { models: calls },
           replyUsage: !('foreign_origin' in tn) && !('tainted' in tn) ? replyUsage(tn.reply_usage) : undefined } : {}),
         ...(activity ? { toolActivity: activity } : {}) };
   });
+}
+
+type GuidanceTurn = {
+  id: number; agent: string; session: string | null; instance: string | null; samePrincipal: () => boolean;
+  end?: { queue?: string; consumed?: number };
+};
+
+function consumedGuidance(turn: GuidanceTurn, item: HeldFollowup) {
+  const { queue, position = 0 } = item.guidance || {};
+  const consumed = turn.end?.consumed ?? 0;
+  return item.originTurn === turn.id && typeof queue === 'string' && !!queue && turn.end?.queue === queue &&
+    Number.isSafeInteger(position) && Number.isSafeInteger(consumed) && position > 0 && position <= consumed;
 }
 
 function App({ floating = false }: {
@@ -231,14 +251,35 @@ function App({ floating = false }: {
   const recipientSelected = useRef(!!initialRecipient.current);
   const recipientPrincipalAtChoice = useRef(recipientPrincipal());
   const [messages, setMessages] = useState<any[]>(demo ? V2.SEED_MESSAGES : []);
+  const [reconnectChat, setReconnectChat] = useState(false);
+  const [saveInterruptedText, setSaveInterruptedText] = useState(false);
+  const [reconnectingTurns, setReconnectingTurns] = useState<ReadonlySet<number>>(() => new Set());
+  const [holdFollowups, setHoldFollowups] = useState(false);
+  const holdEnabledNow = useRef(false);
+  holdEnabledNow.current = holdFollowups;
+  const [heldFollowups, setHeldFollowups] = useState<HeldFollowup[]>([]);
+  const heldNow = useRef<HeldFollowup[]>([]);
+  const heldSerial = useRef(0);
+  const releasingHeld = useRef(false);
+  const holdAfterStop = useRef(false);
+  const [heldProblem, setHeldProblem] = useState<'unsupported' | 'stale' | 'busy' | null>(null);
+  const updateHeld = useCallback((change: (items: HeldFollowup[]) => HeldFollowup[]) => {
+    heldNow.current = change(heldNow.current);
+    setHeldFollowups(heldNow.current);
+  }, []);
   const [currentOutcome, setCurrentOutcome] = useState<TurnOutcome | null>(null);
   const sessionId = useRef<string | null>(savedChatSession());
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessionId.current);
   const sessionGeneration = useRef(0);
+  const sessionInstance = useRef<string | null>(null);
+  const [unconfirmed,setUnconfirmed] = useHistoryRecovery();
+  const [chatCommand,setChatCommand] = useState<ChatCommand|null>(null);
+  const [windowNotice, setWindowNotice] = useState<'blocked'|'retry'|'updated'|'opened'|null>(null);
   const [missingChat, setMissingChat] = useState<{
-    session: string; samePrincipal: () => boolean; drafts: string[]; recovered?: boolean; failed?: boolean;
+    session: string; samePrincipal: () => boolean; drafts: string[]; recovered?: boolean; failed?: boolean; early?: boolean; replaced?: boolean;
   } | null>(null);
   const recoveryAttempt = useRef(0);
+  const [watchIdentity, setWatchIdentity] = useState(0);
   const selectedSessionId = useCallback(() => sessionId.current, []);
   const sessionActivityGeneration = useCallback(() =>
     `${sessionGeneration.current}:${turnEpoch.current}:${nextTextTurn.current}:${latestTextTurn.current}`, []);
@@ -280,7 +321,9 @@ function App({ floating = false }: {
     try { sessionStorage.removeItem(CHAT_RECIPIENT_KEY); } catch { /* storage unavailable */ }
     setActiveId(''); setRecipientReady(false); setRecipientRefusal(refusal);
   }, []);
-  const selectSession = useCallback((id: string, turns?: any[], recovered = false) => {
+  const selectSession = useCallback((id: string, turns?: any[], recovered = false, instance?: string) => {
+    const nextInstance = typeof instance === 'string' && instance.trim() ? instance : null;
+    const replaced = !!sessionInstance.current && sessionInstance.current !== nextInstance;
     // Convert a supplied snapshot before touching the selected id or its storage.
     // A malformed server response must not leave a half-applied recovery.
     const mappedTurns = turns ? visibleTurns(turns) : undefined;
@@ -288,14 +331,16 @@ function App({ floating = false }: {
     if (recovered) {
       const principal = recipientPrincipal();
       setMissingChat(previous => ({
-        session: id, recovered: true, samePrincipal: () => recipientPrincipal() === principal,
+        session: id, recovered: true, replaced: previous?.replaced, samePrincipal: () => recipientPrincipal() === principal,
         drafts: previous && previous.session === previousId && previous.samePrincipal() ? previous.drafts : [],
       }));
     } else if (previousId !== id) setMissingChat(null);
+    else if (nextInstance && (turns || !sessionInstance.current)) setMissingChat(previous => previous?.replaced
+      ? {...previous, recovered: true, failed: false} : previous);
     sessionGeneration.current++;
     sessionRecovery.current?.allowExplicitSelection(id);
     if (id !== sessionId.current || turns) setCurrentOutcome(null);
-    if (recipientSelected.current && id !== sessionId.current && (sessionId.current || turns)) {
+    if (recipientSelected.current && (id !== sessionId.current || replaced) && (sessionId.current || turns)) {
       clearRecipient({ reason: 'conversation' });
     } else if (!sessionId.current) {
       const saved = savedRecipient();
@@ -303,9 +348,12 @@ function App({ floating = false }: {
         try { sessionStorage.setItem(CHAT_RECIPIENT_KEY, JSON.stringify({ ...saved, session: id })); } catch { /* storage unavailable */ }
       }
     }
+    sessionInstance.current = nextInstance;
     sessionId.current = id;
     setActiveSessionId(id);
-    try { sessionStorage.setItem(CHAT_SESSION_KEY, id); } catch { /* storage unavailable */ }
+    saveSelection(id, nextInstance);
+    setChatCommand(null);
+    setWindowNotice(null);
     if (mappedTurns) setMessages(mappedTurns);
   }, [clearRecipient]);
   useEffect(() => {
@@ -342,7 +390,13 @@ function App({ floating = false }: {
       const next = recipientPrincipal();
       if (next === credential) return;
       credential = next;
+      updateHeld(() => []);
+      setHeldProblem(null);
+      holdAfterStop.current = false;
       recoveryAttempt.current++;
+      setWatchIdentity(value => value + 1);
+      setChatCommand(null);
+      setUnconfirmed([]);
       setMissingChat(null);
       if (discoveringOwner && ownerSession() && !getToken()) {
         discoveringOwner = false;
@@ -356,7 +410,7 @@ function App({ floating = false }: {
     window.addEventListener('storage', check);
     window.addEventListener('focus', check);
     return () => { off(); window.removeEventListener('storage', check); window.removeEventListener('focus', check); };
-  }, [clearRecipient]);
+  }, [clearRecipient, updateHeld]);
   useEffect(() => {
     if (demo || initialRecipient.current || activeId === 'jarvis' || !activeId ||
       !agents.some(agent => agent.rosterSource === 'api') ||
@@ -364,10 +418,67 @@ function App({ floating = false }: {
     clearRecipient({ reason: 'unavailable', agent: activeId, name: knownNames.current.get(activeId) });
   }, [activeId, agents, demo, clearRecipient]);
   const sessionRecovery = useRef<SessionRecovery | null>(null);
+  const warnReplacement = useCallback(() => {
+    const session = sessionId.current, principal = recipientPrincipal();
+    if (!session) return;
+    const samePrincipal = () => recipientPrincipal() === principal;
+    setMissingChat(previous => previous?.session === session && previous.replaced && !previous.recovered
+      ? previous : {session, samePrincipal, replaced: true,
+        drafts: previous?.session === session && previous.samePrincipal() ? previous.drafts : []});
+  }, []);
+  const acceptsSnapshot = useCallback((snapshot: any) => {
+    if (!sessionId.current) {
+      if (typeof snapshot.session !== 'string' || !snapshot.session ||
+          typeof snapshot.session_instance !== 'string' || !snapshot.session_instance.trim()) return false;
+      selectSession(snapshot.session, undefined, false, snapshot.session_instance);
+      return true;
+    }
+    if (snapshot.session !== sessionId.current) return false;
+    if (sessionInstance.current && snapshot.session_instance !== sessionInstance.current) {
+      warnReplacement();
+      return false;
+    }
+    return true;
+  }, [warnReplacement, selectSession]);
+  const readSelected = useCallback(async (id:string) => {
+    const pinned = windowInstance(id);
+    const generation = sessionActivityGeneration(), principal = recipientPrincipal();
+    const samePrincipal = () => recipientPrincipal() === principal;
+    const current = () => sessionId.current === id && generation === sessionActivityGeneration() && samePrincipal();
+    try {
+      const view = await readChatView(id, sessionInstance.current || pinned);
+      return current() ? view : null;
+    } catch (error:any) {
+      if (!current()) return null;
+      if (error.status === 409 && error.body?.error === 'session_replaced') {
+        warnReplacement();
+        return null;
+      }
+      if (pinned && error.status === 404 && error.body?.error === 'session_not_found') {
+        setMissingChat(previous => previous?.session === id ? previous : {session:id, samePrincipal, drafts:[]});
+        return null;
+      }
+      setWindowNotice('retry');
+      throw error;
+    }
+  }, [sessionActivityGeneration, warnReplacement]);
+  useEffect(() => {
+    if (demo || !activeSessionId) return;
+    const principal = recipientPrincipal();
+    const samePrincipal = () => recipientPrincipal() === principal;
+    return watchChat(activeSessionId, () => {
+      if (sessionId.current !== activeSessionId || !samePrincipal()) return;
+      setMissingChat(previous => previous?.session === activeSessionId && !previous.recovered
+        ? previous : {session: activeSessionId, samePrincipal, drafts: [], early: true});
+    }, instance => {
+      if (sessionId.current === activeSessionId && samePrincipal() && sessionInstance.current &&
+          instance !== sessionInstance.current) warnReplacement();
+    });
+  }, [activeSessionId, demo, watchIdentity, warnReplacement]);
   if (!sessionRecovery.current) {
     sessionRecovery.current = new SessionRecovery(
       () => apiGet('/memory', { admin: true }),
-      (snapshot) => selectSession(snapshot.session, snapshot.turns, true),
+      (snapshot) => selectSession(snapshot.session, snapshot.turns, true, snapshot.session_instance),
     );
   }
   useEffect(() => {
@@ -381,7 +492,7 @@ function App({ floating = false }: {
           for(const turn of textTurns.current.values()){turn.controller.abort();turn.settle('');}
           setThinking(null);
         }
-        selectSession(detail.sessionId, detail.turns);
+        selectSession(detail.sessionId, detail.turns, false, detail.sessionInstance);
       }
     };
     window.addEventListener('nerva:session-selected', selected);
@@ -389,7 +500,7 @@ function App({ floating = false }: {
   }, [selectSession]);
   const [thinking, setThinking] = useState(null);
   useDesktopConversation(setMessages, !!thinking, demo, selectedSessionId,
-    sessionRecovery.current, sessionActivityGeneration);
+    sessionRecovery.current, sessionActivityGeneration, acceptsSnapshot, readSelected);
   useQuickEntryFocus();
   useDesktopDecisionNotifications(!floating && !demo);
   const inspectBlend = useRef<((file: File) => boolean) | null>(null);
@@ -531,7 +642,7 @@ function App({ floating = false }: {
       latestTextTurn.current === expectedLatestTextTurn &&
       !turnBusy.current && textTurns.current.size === 0;
     const history = savedId
-      ? apiPost('/sessions/resume', { session_id: savedId }, { admin: true }).catch(async (error) => {
+      ? readSelected(savedId).catch(async (error) => {
           const healed = await sessionRecovery.current?.recover(savedId, error, isCurrent);
           if (healed) return null;  // the shared recovery committed the current session + transcript
           throw error;              // transient, protected or stale: preserve selection and messages
@@ -540,7 +651,7 @@ function App({ floating = false }: {
     history
       .then((r: any) => {
         if (!r || !isCurrent()) return;
-        if (typeof r?.session === 'string') selectSession(r.session);
+        if (typeof r?.session === 'string') selectSession(r.session, undefined, false, r.session_instance);
         const turns = (r && r.turns) || [];
         if (!turns.length) return;
         const mapped = visibleTurns(turns);
@@ -548,7 +659,7 @@ function App({ floating = false }: {
       })
       .catch(() => {});
     return () => { active = false; _rehydrated.current = false; };
-  }, [demo, selectSession]);
+  }, [demo, selectSession, readSelected]);
 
   // hotkeys (H209): every shortcut is an action in shortcuts.ts, rebindable from the
   // Keyboard Shortcuts panel (mod+/); nothing here spells a key.
@@ -599,7 +710,7 @@ function App({ floating = false }: {
   const timers = useRef([]);
   const turnBusy=useRef(false), turnEpoch=useRef(0);
   const abortRef = useRef<AbortController|null>(null); // vision turn
-  const textTurns=useRef(new Map<number,{controller:AbortController;settle:(text:string)=>void;wireTurnId:string;admin:boolean;stopping?:boolean;stopConfirmed?:boolean;stopTimeout?:number;markStop:(confirmed:boolean)=>void}>());
+  const textTurns=useRef(new Map<number,{controller:AbortController;settle:(text:string)=>void;wireTurnId:string;guidance:GuidanceTurn;admin:boolean;stopping?:boolean;stopConfirmed?:boolean;stopTimeout?:number;markStop:(confirmed:boolean)=>void}>());
   // A state copy of the in-flight turns (textTurns is a ref), so the pages re-render; the agent
   // asked and the time are kept from the moment the reply bubble is reserved.
   const [inflight, setInflight] = useState<readonly { turnId: number; agent: string; askedAt: number }[]>([]);
@@ -637,8 +748,10 @@ function App({ floating = false }: {
   // H5.16: runTurn is defined before useVoice (which takes runTurn as onTurn), so
   // the token->TTS forward goes through a ref, assigned right after the hook runs.
   const voiceRef = useRef(null);
-  const runTurn = useCallback((text:string, source:'typed'|'voice'='typed', excerpts?:ChatAttachment[], directReply=false, history?:HistorySend, onAdmitted?: () => void,
+  const runTurn = useCallback((text:string, origin:'typed'|'voice'|HeldFollowup='typed', excerpts?:ChatAttachment[], directReply=false, history?:HistorySend, onAdmitted?: () => void,
     board?: BoardSend & { onFinished: (ok: boolean) => void }, cloudHistory?: CloudHistoryPreview, cardSource?: WorkshopCardRef, allowWorkshopCloud = false) => new Promise<string>((resolve) => {
+    const released = typeof origin === 'object' ? origin : null;
+    const source = origin === 'voice' ? 'voice' : 'typed';
     if (recipientSelected.current && recipientPrincipalAtChoice.current !== recipientPrincipal()) { clearRecipient({ reason: 'signin' }); resolve(''); return; }
     if (!demo && (!recipientReady || (activeId !== 'jarvis' && !selectableChatAgents(agents, false).some(agent => agent.id === activeId)))) { resolve(''); return; }
     if (turnBusy.current || (source==='voice' && (thinking || textTurns.current.size>0)) || (thinking && textTurns.current.size===0)) { resolve(''); return; }
@@ -646,7 +759,7 @@ function App({ floating = false }: {
     // recipient (switchDropped, below). A turn refused above sends nothing and ends nothing.
     setSwitchDropped(null);
     const id=++nextTextTurn.current, epoch=turnEpoch.current;
-    const requestedSession=sessionId.current, requestedGeneration=sessionGeneration.current, principal=recipientPrincipal();
+    const requestedSession=sessionId.current, requestedInstance=sessionInstance.current, requestedGeneration=sessionGeneration.current, principal=recipientPrincipal();
     const submission=source==='typed' ? lastTypedSubmit.current : null;
     const samePrincipal=()=>recipientPrincipal()===principal;
     latestTextTurn.current=id;
@@ -654,7 +767,8 @@ function App({ floating = false }: {
     timers.current.forEach(clearTimeout); timers.current = [];
     const ctl = new AbortController();
     const wireBytes = new Uint8Array(16);
-    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const secureRandom = typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function';
+    if (secureRandom) {
       crypto.getRandomValues(wireBytes);
     } else {
       for (let i = 0; i < 16; i++) wireBytes[i] = Math.floor(Math.random() * 256);
@@ -695,7 +809,8 @@ function App({ floating = false }: {
           : 'Stop could not be confirmed. An already running step may still finish; check activity before sending again.';
       markIncomplete(notice);
     };
-    textTurns.current.set(id,{controller:ctl,settle,wireTurnId,admin:streamAdmin,markStop});
+    const guidance: GuidanceTurn = { id, agent: activeId, session: requestedSession, instance: requestedInstance, samePrincipal };
+    textTurns.current.set(id,{controller:ctl,settle,wireTurnId,guidance,admin:streamAdmin,markStop});
     // Reserve the reply bubble now: a queued request may emit start after a newer one.
     // Phase B stamps (home/talk/types.ts ReplyStamps, epoch ms): _askedAt here, _startedAt on the
     // first `start` frame, _firstTokenAt on the first `token` frame.
@@ -708,13 +823,25 @@ function App({ floating = false }: {
     setThinking({ label: t.think + ' · routing', route: null });
     const updateBubble=(change:(message:any)=>any)=>setMessages((messages)=>messages.map(message=>message._turnId===id?change(message):message));
     let receivedFrame=false;
-    const incomplete=()=>{
+    const incomplete=(reason?: 'unavailable' | 'timeout')=>{
+      if (holdEnabledNow.current) holdAfterStop.current = true;
       settle('');
-      markIncomplete(lang==='ro'
-        ? 'Conexiunea s-a închis înainte de confirmarea rezultatului. Răspunsul poate fi incomplet. Verifică istoricul și activitatea înainte să retrimiți.'
-        : 'Connection ended before completion. The reply may be incomplete. Check history and activity before sending again.');
+      const cause = reason === 'unavailable'
+        ? (lang==='ro' ? 'Răspunsul nu mai poate fi reluat din acest punct.' : 'This reply is no longer available to resume from this point.')
+        : reason === 'timeout'
+          ? (lang==='ro' ? 'Timpul de reconectare a expirat.' : 'The reconnect window ended.')
+          : (lang==='ro' ? 'Conexiunea s-a închis înainte de confirmarea rezultatului.' : 'Connection ended before completion.');
+      markIncomplete(cause + (lang==='ro'
+        ? ' Răspunsul poate fi incomplet. Verifică istoricul și activitatea înainte să retrimiți.'
+        : ' The reply may be incomplete. Check history and activity before sending again.'));
     };
-    postStream('/chat/stream', { message: text, agent: activeId, tool_events: true,
+    // Only /new has a replay binding for both sides of a session transition.
+    const ordinaryTextTurn = source === 'typed' && !demo &&
+      !/^\/(reset|undo)(?:\s|$)/i.test(text.trimStart()) &&
+      !excerpts?.length && !history && !board && !cloudHistory && !cardSource && !onAdmitted;
+    const reconnectTurn = reconnectChat && secureRandom && ordinaryTextTurn;
+    const savePartial = saveInterruptedText && ordinaryTextTurn && !text.trimStart().startsWith('/');
+    const streamBody = { message: text, agent: activeId, tool_events: true,
       ...(source==='typed' && directReply && !text.trim().startsWith('/') ? { reasoning: 'none' } : {}),
       ...(excerpts?.length ? { attachments: excerpts } : {}),
       ...(onAdmitted && excerpts?.length ? { require_full_attachments: true } : {}),
@@ -723,8 +850,26 @@ function App({ floating = false }: {
       ...(board ? { board_references: board.boardReferences, ...(board.allowBoardCloud ? { allow_board_cloud: true } : {}) } : {}),
       ...(history ? { history_reference: history.reference } : {}),
       ...(cloudHistory ? { cloud_history: cloudHistory } : {}),
-      ...(requestedSession ? { session_id: requestedSession } : {}) }, (evt) => {
+      ...(requestedSession ? { session_id: requestedSession, expected_session_instance: requestedInstance } : {}) };
+    const refusedSession = (replaced: boolean) => {
+      reportReference(false);
+      if (submission===lastTypedSubmit.current) lastTypedSubmit.current={text:'',at:0};
+      if (released && samePrincipal()) {
+        updateHeld(items => items.includes(released) ? items : [...items, released].sort((a,b) => a.id-b.id));
+        setHeldProblem('stale');
+      }
+      if (requestedSession && requestedSession===sessionId.current && requestedInstance===sessionInstance.current && samePrincipal()) {
+        const draft=!released && source==='typed' && !onAdmitted && !history && !board && !excerpts?.length ? [text] : [];
+        setMissingChat(previous=>({session:requestedSession,samePrincipal,replaced,
+          drafts:[...(previous?.session===requestedSession && previous.samePrincipal() ? previous.drafts : []),...draft]}));
+        setMessages(messages=>messages.filter(message=>message._draftTurnId!==id && message._turnId!==id));
+      }
+      settle('');
+    };
+    if (!demo && requestedSession && !requestedInstance) { refusedSession(true); return; }
+    const onStreamEvent = (evt: any) => {
       if(closed||epoch!==turnEpoch.current||ctl.signal.aborted)return;
+      if (evt.type === 'session_replaced') { refusedSession(true); return; }
       receivedFrame=true;
       // An authoritative end may win the race with a pending interrupt.
       if(textTurns.current.get(id)?.stopping && evt.type !== 'end')return;
@@ -757,6 +902,21 @@ function App({ floating = false }: {
       } else if (evt.type === 'outcome_progress') {
         if (id === latestTextTurn.current) setCurrentOutcome(turnOutcome(evt.outcome));
       } else if (evt.type === 'end') {
+        const problem = historyProblem(evt);
+        // A refused snapshot can end the stream with a generic error after visible tokens.
+        const incomplete = interrupted || (!!problem && evt.session_id === null);
+        const finalText = incomplete && streamed ? streamed : typeof evt.text === 'string' ? evt.text : streamed;
+        if (problem && samePrincipal()) {
+          const session = typeof evt.session_id === 'string' ? evt.session_id : requestedSession || '';
+          setUnconfirmed(items => [...items,{id,session,full:problem === 'history_disk_full',incomplete,question:text,reply:finalText}]);
+        }
+        // The stream can finish before the separate Steer request returns.
+        guidance.end = evt.steering;
+        if (!requestedSession && typeof evt.session_id === 'string') {
+          guidance.session = evt.session_id;
+          guidance.instance = evt.session_instance || null;
+        }
+        if (guidance.end) updateHeld(items => items.filter(item => !consumedGuidance(guidance, item)));
         if (board) {
           const recorded = boardSources(evt.board_sources);
           const used = Array.isArray(evt.board_sources) && recorded.length === board.boardReferences.length &&
@@ -781,21 +941,25 @@ function App({ floating = false }: {
               : '⚠ The chat source could not be used. Your draft and passage are preserved; review the source before sending again.' }]);
           settle(''); return;
         }
-        const finalText = interrupted && streamed ? streamed : typeof evt.text === 'string' ? evt.text : streamed;
         const activity = text.trim().startsWith('/') || evt.agent === 'system' ? null : toolActivity(evt.outcome?.tools);
         const calls = modelCalls(evt.model_calls);
         const receipt = calls.length ? { prov: { models: calls }, replyUsage: replyUsage(evt.reply_usage) } : {};
         const changed = typeof evt.session_id === 'string' && evt.session_id !== sessionId.current;
-        if (typeof evt.session_id === 'string') selectSession(evt.session_id);
+        if (typeof evt.session_id === 'string') {
+          if (!requestedSession) updateHeld(items => items.map(item => item.session === null && item.originTurn === id ? { ...item, session: evt.session_id, instance: evt.session_instance || null } : item));
+          if (requestedSession && evt.session_id === requestedSession && requestedInstance &&
+              evt.session_instance !== requestedInstance) warnReplacement();
+          else selectSession(evt.session_id, undefined, false, evt.session_instance);
+        }
         if(id===latestTextTurn.current) setCurrentOutcome(changed && ['/new', '/reset', '/undo'].includes(text.trim())
           ? null : turnOutcome(evt.outcome));
         if (changed && ['/new', '/reset', '/undo'].includes(text.trim())) {
           if (text.trim() === '/undo') {
             const commandEpoch = turnEpoch.current;
-            apiPost('/sessions/resume', { session_id: evt.session_id }, { admin: true })
+            readSelected(evt.session_id)
               .then((r: any) => {
                 if (sessionId.current === evt.session_id && turnEpoch.current === commandEpoch && Array.isArray(r?.turns)) {
-                  selectSession(evt.session_id, r.turns);
+                  if (acceptsSnapshot(r)) selectSession(evt.session_id, r.turns, false, r.session_instance);
                 }
               })
               .catch(() => {});
@@ -804,14 +968,28 @@ function App({ floating = false }: {
             toolActivity: activity, ...receipt }]);
         } else {
           updateBubble(message=>({...message,text:finalText,who:evt.agent||activeId,approvals:approvalIds(evt.pending_approvals),
-            toolActivity:activity,_complete:!interrupted,_stopPending:false,...receipt}));
+            toolActivity:activity,_complete:!incomplete,_stopPending:false,...receipt}));
         }
         // H674: what the owner should know beside the reply (e.g. the summary was deferred).
-        const notes = noticeMessages(evt, fmtTimeShort(new Date()));
+        const notes = noticeMessages(evt, fmtTimeShort(new Date())).filter(note => note.notice !== problem);
         if (notes.length) setMessages((m) => [...m, ...notes]);
         settle(finalText);
       }
-    }, { signal: ctl.signal, admin: streamAdmin, headers: { 'X-Nerva-Turn-Id': wireTurnId } }).then(() => {
+    };
+    const streamCall = reconnectTurn
+      ? postReconnectStream('/chat/stream', streamBody, onStreamEvent, { signal: ctl.signal, admin: streamAdmin,
+        savePartial,
+        turnId: wireTurnId, isCurrent: () => samePrincipal() && (closed ||
+          (epoch === turnEpoch.current && requestedGeneration === sessionGeneration.current && requestedSession === sessionId.current)),
+        onReconnectStateChange: active => setReconnectingTurns(current => {
+          const next = new Set(current);
+          if (active) next.add(id); else next.delete(id);
+          return next;
+        }) })
+      : postStream('/chat/stream', streamBody, onStreamEvent,
+        { signal: ctl.signal, admin: streamAdmin, headers: { 'X-Nerva-Turn-Id': wireTurnId,
+          ...(savePartial ? { 'X-Nerva-Save-Partial': '1', 'X-Nerva-Save-Tool-Outcomes': '1' } : {}) } });
+    streamCall.then(() => {
       // EOF without an end frame must still release the composer and voice promise.
       if(closed || textTurns.current.get(id)?.stopping)return;
       reportReference(false);
@@ -821,19 +999,15 @@ function App({ floating = false }: {
       if(textTurns.current.get(id)?.stopping)return;
       reportReference(false);
       if(closed||epoch!==turnEpoch.current){settle(streamed);return;}
+      if (holdEnabledNow.current && err?.name === 'TypeError') holdAfterStop.current = true;
       if(!closed && epoch===turnEpoch.current && id===latestTextTurn.current)setCurrentOutcome(null);
-      if (requestedSession && err?.status===404 && err?.body?.error==='session_not_found' &&
-          sessionId.current===requestedSession && sessionGeneration.current===requestedGeneration && samePrincipal()) {
-        // A refused send cannot be duplicated. Allow immediate explicit recovery without
-        // clearing the double-click guard for a newer submission.
-        if (submission===lastTypedSubmit.current) lastTypedSubmit.current={text:'',at:0};
-        const draft=source==='typed' && !onAdmitted && !history && !board && !excerpts?.length ? [text] : [];
-        setMissingChat(previous=>({session:requestedSession,samePrincipal,
-          drafts:[...(previous?.session===requestedSession && previous.samePrincipal() ? previous.drafts : []),...draft]}));
-        setMessages(messages=>messages.filter(message=>message._draftTurnId!==id && message._turnId!==id));
-        settle('');return;
+      if (requestedSession && err?.status===409 && err?.body?.error==='session_replaced') { refusedSession(true); return; }
+      if (requestedSession && err?.status===404 && err?.body?.error==='session_not_found') { refusedSession(false); return; }
+      if((receivedFrame || err?.reconnectUncertain) && err?.name!=='AbortError'){
+        const unavailable = err?.reconnectUncertain && (err.status===404 || err.status===409);
+        incomplete(unavailable ? 'unavailable' : err?.reconnectExpired ? 'timeout' : undefined);
+        return;
       }
-      if(receivedFrame && err?.name!=='AbortError'){incomplete();return;}
       if (history && err?.name !== 'AbortError') {
         setMessages(messages => [...messages.filter(message => message._turnId !== id && message._historyTurnId !== id), { role: 'agent', who: 'system',
           role_label: '', ts: fmtTimeShort(new Date()), text: lang === 'ro'
@@ -876,7 +1050,7 @@ function App({ floating = false }: {
         : '⚠ No reply — the model backend is unreachable or no model is loaded. Load a model (Settings › Model setup), or turn the demo sample on from search (Ctrl K) to preview the interface.' }]);
       settle('');
     });
-  }).finally(() => { if (!demo) notifyDesktopConversation(); }), [t, activeId, agents, recipientReady, runMock, demo, thinking, selectSession, lang, clearRecipient]);
+  }).finally(() => { if (!demo) notifyDesktopConversation(); }), [t, activeId, agents, recipientReady, runMock, demo, thinking, selectSession, lang, clearRecipient, reconnectChat, saveInterruptedText, updateHeld, warnReplacement, acceptsSnapshot]);
 
   const runVision=useCallback(async(text:string,draft:VisionDraft)=>{
     if(turnBusy.current||thinking||textTurns.current.size>0)return;
@@ -908,6 +1082,7 @@ function App({ floating = false }: {
   const stopTextTurn=useCallback((id:number)=>{
     const turn=textTurns.current.get(id);
     if(!turn || turn.stopping)return;
+    if (holdFollowups) holdAfterStop.current = true;
     turn.stopping=true;
     if(questionTurn.current===id){questionTurn.current=null;setQuestion(null);}
     setMessages(messages=>messages.map(message=>message._turnId===id?{...message,_stopPending:true}:message));
@@ -936,7 +1111,7 @@ function App({ floating = false }: {
         if(turn.stopTimeout)clearTimeout(turn.stopTimeout);
         turn.stopTimeout=window.setTimeout(()=>finish(false),250);
       });
-  },[]);
+  },[holdFollowups]);
   // Whom the owner may choose: the hub's roster offers them (selectableChatAgents); without that
   // roster, Jarvis alone — App's own default, which needs none (runTurn and submit take it so). The
   // To reads the same rule (home/talk/RecipientPicker.tsx recipientChoosable) to hold its switch.
@@ -987,7 +1162,37 @@ function App({ floating = false }: {
     const name = id === null ? undefined : knownNames.current.get(id);
     setRecipientSwitch(id === null ? null : { id, from: activeId, demo, at: Date.now(), ...(name ? { name } : {}) });
   }, [activeId, demo]);
-  const submit=useCallback((text:string,vision?:VisionDraft,excerpts?:ChatAttachment[],directReply=false,options?:HistorySend | { awaitAdmission: true; workshopCard?: WorkshopCardRef; allowWorkshopCloud?: boolean } | BoardSend | CloudHistorySend)=>{
+  const submit=useCallback((text:string,vision?:VisionDraft,excerpts?:ChatAttachment[],directReply=false,options?:HistorySend | { awaitAdmission: true; workshopCard?: WorkshopCardRef; allowWorkshopCloud?: boolean } | BoardSend | CloudHistorySend, releasing?: HeldFollowup)=>{
+    const local = windowCommand(text);
+    if (local && !demo) {
+      if (vision || excerpts?.length || options || releasing || thinking || turnBusy.current || textTurns.current.size) return false;
+      const generation = sessionGeneration.current, principal = recipientPrincipal();
+      setChatCommand({
+        kind: local[1].toLowerCase() === 'open' ? 'open' : 'branch',
+        selector: local[2]?.trim() || '', session: sessionId.current, instance: sessionInstance.current,
+        current: () => generation === sessionGeneration.current && principal === recipientPrincipal() &&
+          !turnBusy.current && !textTurns.current.size,
+      });
+      return true;
+    }
+    if (!demo && !vision && sessionId.current && !sessionInstance.current) {
+      warnReplacement();
+      return false;
+    }
+    if (holdFollowups && !releasing && (turnBusy.current || textTurns.current.size > 0 || thinking ||
+        reconnectingTurns.size || holdAfterStop.current || heldNow.current.some(item => !item.guidance))) {
+      const ordinary = !vision && !excerpts?.length && !options && !directReply && !text.trim().startsWith('/') && !/@file:/.test(text);
+      if (!ordinary) { setHeldProblem('unsupported'); return false; }
+      if (text.trim()) {
+        if (!activeId || recipientPrincipalAtChoice.current !== recipientPrincipal()) { setHeldProblem('stale'); return false; }
+        const principal = recipientPrincipal();
+        updateHeld(items => [...items, { id: ++heldSerial.current, text, agent: activeId, session: sessionId.current, instance: sessionInstance.current,
+          samePrincipal: () => recipientPrincipal() === principal, originTurn: latestTextTurn.current }]);
+        holdAfterStop.current = false;
+        setHeldProblem(null);
+        return true;
+      }
+    }
     const history = options && 'reference' in options ? options : undefined;
     if (recipientSelected.current && recipientPrincipalAtChoice.current !== recipientPrincipal()) { clearRecipient({ reason: 'signin' }); return false; }
     if (!demo && (!recipientReady || (activeId !== 'jarvis' && !selectableChatAgents(agents, false).some(agent => agent.id === activeId)))) return false;
@@ -1031,10 +1236,34 @@ function App({ floating = false }: {
           undefined, undefined, 'workshopCard' in options ? options.workshopCard : undefined,
           'allowWorkshopCloud' in options && options.allowWorkshopCloud === true).then(finish, finish);
       });
-      void runTurn(text, 'typed', excerpts, directReply, history);
+      void runTurn(text, releasing ?? 'typed', excerpts, directReply, history);
     }
     return true;
-  },[runTurn,runVision,thinking,activeId,agents,demo,recipientReady,clearRecipient]);
+  },[runTurn,runVision,thinking,activeId,agents,demo,recipientReady,clearRecipient,holdFollowups,reconnectingTurns,updateHeld,warnReplacement]);
+  const releaseHeld = useCallback(async (id: number): Promise<boolean> => {
+    const item = heldNow.current.find(entry => entry.id === id);
+    if (!item || item.guidance || releasingHeld.current) return false;
+    releasingHeld.current = true;
+    const recipient = recipientGeneration.current, session = sessionGeneration.current;
+    try {
+      if (isNetworkedOrigin() && !getToken() && !ownerSession()) await loadOwnerSession();
+      const currentItem = heldNow.current.find(entry => entry.id === id);
+      const stale = currentItem !== item || demo || !item.session || !item.samePrincipal() ||
+        recipient !== recipientGeneration.current || session !== sessionGeneration.current ||
+        item.agent !== activeId || item.session !== sessionId.current || !item.instance || item.instance !== sessionInstance.current || !recipientReady ||
+        (recipientSelected.current && recipientPrincipalAtChoice.current !== recipientPrincipal());
+      if (stale || turnBusy.current || textTurns.current.size > 0 || !!thinking || reconnectingTurns.size > 0) {
+        setHeldProblem(stale ? 'stale' : 'busy');
+        return false;
+      }
+      const accepted = submit(item.text, undefined, undefined, false, undefined, item);
+      if (accepted !== true) { setHeldProblem('busy'); return false; }
+      updateHeld(items => items.filter(entry => entry.id !== id));
+      setHeldProblem(null);
+      return true;
+    } catch { setHeldProblem('stale'); return false; }
+    finally { releasingHeld.current = false; }
+  }, [activeId, demo, recipientReady, thinking, reconnectingTurns, submit, updateHeld]);
   // Hands-free voice loop: mic → local Whisper → runTurn → speak the reply, repeat.
   const voice = useVoice({ lang: voiceCfg.lang === 'auto' ? lang : voiceCfg.lang, mode: voiceCfg.mode, ttsSource: voiceCfg.tts, micMuted: trust.mic === 'off', barge: voiceCfg.barge === 'on', wakeWord: voiceCfg.wake === 'on', onTurn: (text:string)=>runTurn(text,'voice') });
   useListeningIndicator(demo, voice.active);   // H222: the tray says when Nerva is listening
@@ -1241,21 +1470,38 @@ function App({ floating = false }: {
     </AppearanceProvider>
   );
 
-  const steerTurn = useCallback(async (text: string): Promise<boolean> => {
+  const steerTurn = useCallback(async (text: string, stillInComposer: () => boolean): Promise<boolean> => {
     const trimmed = text.trim();
     if (demo || !trimmed || textTurns.current.size === 0) return false;
     const entries = Array.from(textTurns.current.values()).filter(turn=>!turn.stopping);
     const activeTurn = (textTurns.current.get(latestTextTurn.current)?.stopping ? null : textTurns.current.get(latestTextTurn.current))
       ?? entries[entries.length - 1];
-    if (!activeTurn?.wireTurnId && !sessionId.current) return false;
+    if (!activeTurn || activeTurn.stopping || !activeTurn.guidance.samePrincipal()) return false;
+    const turn = activeTurn.guidance;
+    const id = ++heldSerial.current;
+    // Keep a copy even if the request reached the hub but its response was lost.
+    updateHeld(items => [...items, { id, text: trimmed, originTurn: turn.id, agent: turn.agent,
+      session: turn.session, instance: turn.instance, samePrincipal: turn.samePrincipal, guidance: {} }]);
     try {
-      const res: any = await apiPost('/chat/steer', {
-        message: trimmed,
-        ...(activeTurn?.wireTurnId ? { turn_id: activeTurn.wireTurnId } : {}),
-        ...(sessionId.current ? { session_id: sessionId.current } : {}),
+      const response = await apiFetchOnce('/chat/steer', {
+        method: 'POST', admin: activeTurn.admin,
+        body: { message: trimmed, turn_id: activeTurn.wireTurnId, ...(turn.session ? { session_id: turn.session } : {}) },
       });
-      if (res?.ok !== true) return false;
-      setMessages((m) => [...m, {
+      const res = await response.json();
+      if (!turn.samePrincipal()) return false;
+      if (!response.ok || res?.ok !== true) {
+        if ((res?.ok === false || response.status === 422) && stillInComposer()) {
+          updateHeld(items => items.filter(item => item.id !== id));
+        }
+        return false;
+      }
+      if (!heldNow.current.some(item => item.id === id)) return false;
+      updateHeld(items => items.flatMap(item => {
+        if (item.id !== id) return [item];
+        const queued = { ...item, guidance: { queue: res.steering?.queue, position: res.steering?.position } };
+        return consumedGuidance(turn, queued) ? [] : [queued];
+      }));
+      if (sessionId.current === turn.session && sessionInstance.current === turn.instance) setMessages((m) => [...m, {
         role: 'user',
         text: `[Steer] ${trimmed}`,
         ts: fmtTimeShort(new Date()),
@@ -1264,7 +1510,7 @@ function App({ floating = false }: {
     } catch {
       return false;
     }
-  }, [demo]);
+  }, [demo, updateHeld]);
 
   // What App owns for the conversation, handed to the pages as `talk` (home/talk/types.ts).
   const openCurrentChat = async () => {
@@ -1273,19 +1519,64 @@ function App({ floating = false }: {
     const attempt=++recoveryAttempt.current, generation=sessionActivityGeneration();
     const current=()=>attempt===recoveryAttempt.current && generation===sessionActivityGeneration() &&
       sessionId.current===rejected.session && rejected.samePrincipal() && !textTurns.current.size && !turnBusy.current;
-    const opened=await sessionRecovery.current?.recoverMissing(rejected.session,current);
+    const confirmed=!rejected.early || await chatIsMissing(rejected.session);
+    const opened=confirmed && await sessionRecovery.current?.recoverMissing(rejected.session,current,
+      rejected.replaced ? sessionInstance.current || windowInstance(rejected.session) : undefined);
     if (!opened && current()) setMissingChat({...rejected,failed:true});
   };
+  const refreshSaved = async () => {
+    const id = sessionId.current;
+    if (!id || textTurns.current.size || turnBusy.current) return;
+    try {
+      const view = await readSelected(id);
+      if (!view || textTurns.current.size || turnBusy.current) return;
+      selectSession(id, view.turns, false, view.session_instance);
+      setWindowNotice('updated');
+    } catch { setWindowNotice('retry'); }
+  };
   const talkInput = (): TalkInput => ({
+    historyRecovery: !demo && <HistoryRecovery items={unconfirmed} ro={lang === 'ro'}
+      dismiss={id => setUnconfirmed(items => items.filter(item => item.id !== id))}/>,
+    chatWindow: !demo && activeSessionId ? {
+      open: sessionInstance.current && (!missingChat || missingChat.recovered) ? () => {
+        const id = sessionId.current, instance = sessionInstance.current, recipient = savedRecipient();
+        if (!id || !instance) return;
+        const choice = recipient?.session === id ? JSON.stringify({
+          session:id, agent:recipient.agent, name:recipient.name, credential:recipient.credential,
+        }) : null;
+        const opened = openChatWindow(id, instance, choice);
+        setWindowNotice(opened ? 'opened' : 'blocked');
+      } : undefined,
+      refresh: refreshSaved,
+      notice: windowNotice ? {
+        blocked: lang === 'ro' ? 'Permite ferestrele noi și stocarea locală, apoi încearcă din nou.' : 'Allow pop-ups and local storage, then try again.',
+        retry: lang === 'ro' ? 'Nu am putut citi conversația. În Opțiuni, actualizează mesajele salvate.' : 'Could not load this chat. In Options, refresh saved messages.',
+        updated: lang === 'ro' ? 'Mesajele salvate au fost actualizate.' : 'Saved messages refreshed.',
+        opened: lang === 'ro' ? 'Ciorna rămâne aici. Pentru răspunsurile din cealaltă fereastră, actualizează mesajele din Opțiuni.' : 'Your draft stays here. Use Options to refresh replies from the other window.',
+      }[windowNotice] : undefined,
+    } : undefined,
     missingChat: !demo && missingChat?.session===activeSessionId && missingChat?.samePrincipal() ? {
-      drafts: missingChat.drafts, failed: !!missingChat.failed,
+      drafts: missingChat.drafts, replaced: missingChat.replaced, failed: !!missingChat.failed, early: !!missingChat.early,
       open: missingChat.recovered ? undefined : openCurrentChat,
       canRestore: () => missingChat.samePrincipal() && sessionId.current===missingChat.session,
       dismiss: () => { recoveryAttempt.current++; setMissingChat(null); },
     } : undefined,
-    messages, thinking, onStop: (id?:number) => typeof id === 'number' ? stopTextTurn(id) : stopTurn(), onProv: setProvModal, onArtifactSaved: demo ? undefined : bumpArtifacts,
+    messages, thinking, onStop: (id?:number) => {
+      if (typeof id === 'number') stopTextTurn(id);
+      else {
+        if (holdFollowups) holdAfterStop.current = true;
+        stopTurn();
+      }
+    }, onProv: setProvModal, onArtifactSaved: demo ? undefined : bumpArtifacts,
     exportAllowed: !demo, messageActionsAllowed: !demo, messageScope: `${activeId}:${activeSessionId || ''}`, lang, t,
     onSubmit: submit, mic: voice.active, setMic: voice.toggle, voice, cfg: voiceCfg, onCfg: setVoice, micMuted: trust.mic === 'off',
+    reconnectChat, reconnectingChat: reconnectingTurns.size > 0, onReconnectChatChange: setReconnectChat,
+    draftInstance: sessionInstance.current, saveInterruptedText, onSaveInterruptedTextChange: setSaveInterruptedText,
+    holdFollowups, heldFollowups: heldFollowups.filter(item => item.samePrincipal()),
+    holdAfterStop: holdAfterStop.current,
+    heldBusy: !!thinking || textTurns.current.size > 0 || turnBusy.current || reconnectingTurns.size > 0,
+    heldProblem, onHoldFollowupsChange: enabled => { holdEnabledNow.current = enabled; setHoldFollowups(enabled); if (!enabled) holdAfterStop.current = false; setHeldProblem(null); },
+    onReleaseHeld: releaseHeld, onDiscardHeld: id => { updateHeld(items => items.filter(item => item.id !== id)); setHeldProblem(null); },
     motion, demo, agent: activeId, agents, recipientStatus, sessionId: activeSessionId || '', selectedTurn: !demo,
     outcome: currentOutcome, power, projectForChat, onProjectReviewed: () => setProjectForChat(null),
     workshopCard, onDismissWorkshopCard: () => setWorkshopCard(null),
@@ -1295,10 +1586,14 @@ function App({ floating = false }: {
     recipientHold, recipientSwitchDropped: liveDropped, onRecipientSwitchDropped: () => setSwitchDropped(null),
   });
 
+  const sessionDialog = !demo && chatCommand && <ChatSessionDialog command={chatCommand} ro={frameLang === 'ro'}
+    close={() => setChatCommand(null)} select={view => selectSession(view.session, view.turns, false, view.session_instance)}/>;
+
   // The floating desktop window: the conversation page's floating variant.
   if (floating) return <AppearanceProvider value={appearanceApi}><RouteBoundary routeKey={`floating:${demo}`}>
     <div {...rootAttrs} className="hud-root desktop-floating" data-frame-root="ledger">
       {questionPanel}
+      {sessionDialog}
       <ChatPage variant="floating" talk={talkInput()} turns={turns} hub={hub} lang={frameLang} demo={demo} navigate={navigateHud}
         awaitingAnswer={!!question}
         notices={<>{appearanceNotice}<Notices lang={frameLang} hub={hub} page={pageForRoute(route)} demo={demo} onExitDemo={exitDemo} /></>} />
@@ -1316,10 +1611,28 @@ function App({ floating = false }: {
     onDismiss: () => { setFirstRunDismissed(true); try { localStorage.setItem('hud.seen', '1'); } catch { /* ignore */ } },
     onDemo: () => setDemo(true),
   };
+  function workshopReturnChat(): ReturnChat | undefined {
+    const session = sessionId.current, instance = sessionInstance.current;
+    if (demo || recipientStatus !== 'ready' || !session || !instance || (missingChat && !missingChat.recovered)) return;
+    const principal = recipientPrincipal(), recipient = recipientGeneration.current, generation = sessionGeneration.current;
+    const samePrincipal = () => recipientPrincipal() === principal;
+    return {
+      session, instance, principal, agent: activeId,
+      current: () => samePrincipal() && recipientGeneration.current === recipient && sessionGeneration.current === generation &&
+        sessionId.current === session && sessionInstance.current === instance,
+      hold: text => {
+        const id = ++heldSerial.current;
+        updateHeld(items => [...items, { id, text, agent: activeId, session, instance, samePrincipal,
+          originTurn: -1, guidance: { workshop: true } }]);
+        navigatePage('/v2/chat');
+      },
+    };
+  }
   const modeBody = (id: string) => ledgerModeBody(id, t, {
     demo, lang, frameLang, agents, localPct, artifactsRefresh,
     onOpenAgent: (agentId: string) => setDossier(agentId),
     onChanged: () => refreshNow.current(),
+    returnChat: id === 'workshop' ? workshopReturnChat() : undefined,
     onDiscussCard: demo ? undefined : (ref: WorkshopCardRef) => { setWorkshopCard(ref); navigatePage('/v2/chat'); },
     onDiscussResult: demo ? undefined : discussBoardResult,
     // Saved replies goes to the conversation itself once the project is staged.
@@ -1383,6 +1696,7 @@ function App({ floating = false }: {
             turns={turns} question={question} live={liveModes.live} onDemo={() => setDemo(true)} onFind={openFind} modeBody={modeBody} />
         </Frame>
       )}
+      {sessionDialog}
       {provModal && <ProvModal prov={provModal} onClose={() => setProvModal(null)} />}
       {dossier && <RouteBoundary overlay><Dossier id={dossier} onClose={() => setDossier(null)} onOpen={setDossier} agents={agents}
         onChanged={() => refreshNow.current()} onWriteTo={canWriteTo(dossier) ? writeTo : undefined} lang={lang} /></RouteBoundary>}
@@ -1471,6 +1785,7 @@ function CinemaWithClock(props: Record<string, unknown>) {
 type LedgerModeContext = {
   demo: boolean; lang: string; frameLang: Lang; agents: any[]; localPct: number | null; artifactsRefresh: number;
   onOpenAgent: (id: string) => void; onChanged: () => void;
+  returnChat?: ReturnChat;
   onDiscussCard?: (ref: WorkshopCardRef) => void;
   onDiscussResult?: (ref: BoardResultRef) => void; onDiscussProject: (project: WorkshopRef) => void;
   onInspectBlend: (file: File) => boolean;
@@ -1488,7 +1803,7 @@ function ledgerModeBody(mode: string, t: any, ctx: LedgerModeContext): React.Rea
     // Saved replies: the Artifacts panel as a page; "Discuss in chat" stages the project and goes Home.
     case 'artifacts': return <ArtifactsPage lang={ctx.frameLang} demo={ctx.demo} refreshKey={ctx.artifactsRefresh}
       onInspectBlend={ctx.onInspectBlend} onDiscussProject={ctx.onDiscussProject} />;
-    case 'workshop': return <WorkshopPage lang={ctx.frameLang} demo={ctx.demo} onDiscussCard={ctx.onDiscussCard} />;
+    case 'workshop': return <WorkshopPage lang={ctx.frameLang} demo={ctx.demo} onDiscussCard={ctx.onDiscussCard} returnChat={ctx.returnChat} />;
     case 'memory': return <MemoryMode t={t} demo={ctx.demo} />;
     // demo (§1.4) disables its mode control; lang words its looser-mode confirmation as the running head does
     case 'autonomy': return <AutonomyMode t={t} demo={ctx.demo} lang={ctx.frameLang} />;

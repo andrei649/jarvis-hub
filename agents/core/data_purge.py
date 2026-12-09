@@ -49,6 +49,7 @@ from typing import Iterable, Optional
 from agents.core import backup as _backup
 from agents.core import estop as _estop
 from agents.core import install_identity as _install_identity
+from agents.core import profile_endpoint as _profile_endpoint
 from agents.core.automation_contracts import ContractTemplate, contract_denial, predicate
 from agents.core.ingestion.lifecycle import PRIVATE_INGESTION_ROOTS, legacy_import_status
 from agents.core.paths import data_root
@@ -81,6 +82,7 @@ KEEP_FILES: frozenset[str] = frozenset({
     # H689: the install's identity, not its content; and the lock the running hub holds
     # (unlinked, a second hub could lock a new file on the same root).
     _install_identity.ID_FILE, _install_identity.LOCK_FILE, _install_identity.HUB_LOCK_FILE,
+    _profile_endpoint.FILE,  # The running named hub still needs to receive CLI commands.
     # H694: the kill switch every profile of the install obeys sits in the default root.
     # It is a safety control, not owner content: a forget must never resume the hubs.
     _estop.SENTINEL_NAME,
@@ -582,6 +584,9 @@ async def clear_live_memory(orch) -> tuple[list[str], list[str]]:
         failed.append(f"{what}: {exc}")
 
     mem = getattr(orch, "memory", None)
+    from .chat_reconnect import cancel
+
+    await cancel()
     # H428 — a turn embedding still queued, or a recall still running, from before
     # the forget must never be stored or served after it. Done before the wipe and
     # again after it: a recall or embedding that started in between read or carries
@@ -591,6 +596,7 @@ async def clear_live_memory(orch) -> tuple[list[str], list[str]]:
         await _clear_live_stores(orch, mem, cleared, _note_failure)
     finally:
         _forget_in_flight(orch, mem, erasing=False)
+        await cancel()
     return cleared, failed
 
 

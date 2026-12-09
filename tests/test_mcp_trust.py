@@ -197,6 +197,8 @@ def test_list_shows_the_tier_and_each_tools_claim(api):
     assert scoped["conversation_only"] is True
     assert srv.session_scope not in str(scoped)
     assert row["tools"] == [
-        {"name": "read", "description": "Read.", "read_only": True},
-        {"name": "write", "description": "Write.", "read_only": False},
+        {"name": "read", "description": "Read.", "read_only": True,
+         "definition_digest": srv.tools[0].definition_digest},
+        {"name": "write", "description": "Write.", "read_only": False,
+         "definition_digest": srv.tools[1].definition_digest},
     ]

@@ -758,6 +758,109 @@ def test_session_archive_skips_one_malformed_or_tampered_file_event_without_losi
         queue.close()
 
 
+def test_web_tool_outcomes_require_exact_owner_origin_intent_and_signed_single_attempt(tmp_path):
+    import hashlib
+    import hmac
+
+    from agents.core.approval_outcomes import (
+        bind_approval_turn,
+        close_approval_turn,
+        open_approval_turn,
+        tool_approval_scope,
+    )
+    from agents.core.autonomy.mediation import DetachedHMACSigner
+    from agents.core.autonomy.queue import TaskQueue, TaskStatus
+    from agents.core.commands import Principal
+
+    signer = DetachedHMACSigner(lambda data: hmac.new(
+        b'synthetic-web-history-key', data, hashlib.sha256).hexdigest())
+    queue = TaskQueue(str(tmp_path / 'tasks.db'), mediation_signer=signer).initialize()
+    owner = open_approval_turn(session_id='s', session_instance='one',
+        principal=Principal(channel='web', admin=True), session_is_live=lambda *_: True)
+    token = bind_approval_turn(owner)
+    try:
+        def held(name):
+            with tool_approval_scope(name):
+                task_id = queue.enqueue('jarvis', f'toolrpc.{name}', 'synthetic file action',
+                    payload={'tool': name, 'target': name, 'args': {'content': 'synthetic'}},
+                    risk_tier=3, autonomy_level='ask')
+                queue.transition(task_id, TaskStatus.BLOCKED,
+                    decided_by='policy', decision='needs-approval')
+                return task_id
+
+        task_id = held('file_write')
+        key = (owner.turn_id, task_id, 'file_write')
+        assert queue.web_tool_outcomes('s', 'one', {key}) == {key: 'pending'}
+        assert queue.web_tool_outcomes('s', 'two', {key}) == {}
+        assert queue.web_tool_outcomes('other', 'one', {key}) == {}
+        assert queue.web_tool_outcomes('s', 'one', {(owner.turn_id, task_id, 'file_delete')}) == {}
+        assert queue.web_tool_outcomes('s', 'one', {('0' * 32, task_id, 'file_write')}) == {}
+
+        queue.transition(task_id, TaskStatus.APPROVED, decided_by='owner', decision='accept')
+        assert queue.web_tool_outcomes('s', 'one', {key}) == {}
+        queue.transition(task_id, TaskStatus.RUNNING)
+        task = queue.get(task_id)
+        assert queue.record_file_mutation_outcome(task, owner.turn_id, '1' * 32,
+            'a' * 64, 'write', 'verified')
+        queue.transition(task_id, TaskStatus.DONE)
+        assert queue.web_tool_outcomes('s', 'one', {key}) == {key: 'applied'}
+        observed = queue.chat_invocation_outcome(owner, task_id)
+        assert observed is not None and queue.ack_chat_outcomes(owner, [observed]) == 1
+        assert queue.web_tool_outcomes('s', 'one', {key}) == {key: 'applied'}
+        queue._conn.execute('UPDATE file_mutation_outcomes SET outcome=? WHERE task_id=?',
+                            ('refused', task_id))
+        queue._conn.commit()
+        assert queue.web_tool_outcomes('s', 'one', {key}) == {}
+
+        refused_id = held('file_delete')
+        refused_key = (owner.turn_id, refused_id, 'file_delete')
+        queue.transition(refused_id, TaskStatus.APPROVED, decided_by='owner', decision='accept')
+        queue.transition(refused_id, TaskStatus.RUNNING)
+        refused = queue.get(refused_id)
+        assert queue.record_file_mutation_outcome(refused, owner.turn_id, '2' * 32,
+            'b' * 64, 'delete', 'refused')
+        assert queue.web_tool_outcomes('s', 'one', {refused_key}) == {refused_key: 'refused'}
+        assert queue.record_file_mutation_outcome(refused, owner.turn_id, '3' * 32,
+            'b' * 64, 'delete', 'verified')
+        assert queue.web_tool_outcomes('s', 'one', {refused_key}) == {}
+
+        queue._conn.execute('UPDATE chat_approval_tasks SET h396_signature=? WHERE task_id=?',
+                            ('0' * 64, refused_id))
+        queue._conn.commit()
+        assert queue.web_tool_outcomes('s', 'one', {refused_key}) == {}
+
+        changed_id = held('file_patch')
+        changed_key = (owner.turn_id, changed_id, 'file_patch')
+        queue._conn.execute('UPDATE tasks SET payload=? WHERE id=?',
+                            (json.dumps({'tool': 'file_patch', 'target': 'file_patch',
+                                         'args': {'content': 'changed'}}), changed_id))
+        queue._conn.commit()
+        assert queue.web_tool_outcomes('s', 'one', {changed_key}) == {}
+
+        unverified_id = held('file_write')
+        unverified_key = (owner.turn_id, unverified_id, 'file_write')
+        queue.transition(unverified_id, TaskStatus.APPROVED, decided_by='owner', decision='accept')
+        queue.transition(unverified_id, TaskStatus.RUNNING)
+        assert queue.record_file_mutation_outcome(queue.get(unverified_id), owner.turn_id,
+            '4' * 32, 'c' * 64, 'write', 'applied_unverified')
+        assert queue.web_tool_outcomes('s', 'one', {unverified_key}) == {}
+        assert queue.web_tool_outcomes('s', 'one', {
+            (owner.turn_id, value, 'file_write') for value in range(1, 258)}) == {}
+
+        other = open_approval_turn(session_id='s', session_instance='one',
+            principal=Principal(channel='telegram', admin=True, sender='1', chat='2'),
+            session_is_live=lambda *_: True)
+        other_token = bind_approval_turn(other)
+        try:
+            other_id = held('file_write')
+        finally:
+            close_approval_turn(other, other_token)
+        assert queue.web_tool_outcomes('s', 'one', {(other.turn_id, other_id, 'file_write')}) == {}
+    finally:
+        close_approval_turn(owner, token)
+        queue.close()
+
+
 @pytest.mark.asyncio
 async def test_signed_owner_file_task_tracks_verified_effect_without_rewriting_closed_turn(tmp_path, monkeypatch):
     import hashlib

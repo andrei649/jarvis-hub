@@ -1844,7 +1844,7 @@
         "handler_ref": "agents.core.memory_tool:undo",
         "limitations": "Only while nothing changed those rings since, and only the last 50 writes; a forget empties the undo store."
       },
-      "description": "Your long-term memory, kept across conversations: target memory holds your own notes (facts about the environment, conventions, lessons), target user holds what you know about the user (preferences, how they like to work). Send operations: add a fact (text), replace the one fact old_text matches with text, or remove the one fact old_text matches. Each fact is one short line. Save what will still matter next time; do not save what belongs to this task only. A call with no operations reads both. Every change is recorded and the owner can undo it. Each target has a character budget (memory 2,200, user 1,375), and your prompt's [core memory] and [user profile] headers show how full each one was when this conversation's memory was loaded. A write that would go past the budget, or past a full target's fact limit, is refused with the target's usage and its current_entries, so keep facts short, and replace or remove stale ones (merge two related facts into one) before adding.",
+      "description": "Your long-term memory, kept across conversations: target memory holds your own notes (facts about the environment, conventions, lessons), target user holds what you know about the user (preferences, how they like to work). Send operations: add a fact (text), replace the one fact old_text matches with text, or remove the one fact old_text matches. Each fact is one short line. Save what will still matter next time; do not save what belongs to this task only. A call with no operations reads both. If pending is true, tell the owner to review the proposal in Long-Term Memory. Nothing has been saved yet. Every change is recorded and the owner can undo it. Each target has a character budget (memory 2,200, user 1,375), and your prompt's [core memory] and [user profile] headers show how full each one was when this conversation's memory was loaded. A write that would go past the budget, or past a full target's fact limit, is refused with the target's usage and its current_entries, so keep facts short, and replace or remove stale ones (merge two related facts into one) before adding.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1925,6 +1925,163 @@
         "required": [
           "goal"
         ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "propose_job",
+      "gated": false,
+      "capability_id": "tool:propose_job",
+      "untrusted_output": false,
+      "live_overrides": false,
+      "risk": "reversible",
+      "rollback": {
+        "mode": "cancel",
+        "description": "The pending proposal can be rejected in Chat → Options → Scheduled jobs; no job is armed before approval.",
+        "automatic": false,
+        "handler_ref": null,
+        "limitations": ""
+      },
+      "description": "Propose a new scheduled job with blueprint and params, or request an edit or pause of an existing job with operation and its exact name or ID. Edit requires changes; pause takes no changes. Every request waits for owner review and does not apply or run a job. The owner reviews it in Chat → Options → Scheduled jobs; results stay in Jobs. morning_brief: What happened overnight and what needs you, from the task queue and memory. Parameters: schedule_text; evening_retro: What was delivered today and what is still waiting on you. Parameters: schedule_text; reminder: A fixed message to you, on a schedule. No model is involved. Parameters: schedule_text, message; ask_agent: A prompt to one agent, on a schedule. The agent keeps a notepad between runs so it reports what changed, not the same three things every morning. Parameters: schedule_text, prompt, agent; inbox_watch: Every two hours Friday checks the inbox for anything that needs you and reports only what is new since her last note. Parameters: schedule_text; price_watch: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, product, threshold; competitor_watch: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, competitor; weekly_review: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, focus; calendar_preview: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, horizon; research_digest: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, topic; project_checkin: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, project; meeting_prep: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, meeting; learning_review: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, subject; habit_reminder: A fixed reminder. No model. Parameters: schedule_text, habit; subscription_review: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, scope; backup_review: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, scope",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "blueprint": {
+            "type": "string",
+            "enum": [
+              "morning_brief",
+              "evening_retro",
+              "reminder",
+              "ask_agent",
+              "inbox_watch",
+              "price_watch",
+              "competitor_watch",
+              "weekly_review",
+              "calendar_preview",
+              "research_digest",
+              "project_checkin",
+              "meeting_prep",
+              "learning_review",
+              "habit_reminder",
+              "subscription_review",
+              "backup_review"
+            ],
+            "description": "For a new job, choose an existing Scheduled jobs blueprint."
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "schedule_text": {
+                "type": "string",
+                "description": "Schedule",
+                "maxLength": 200
+              },
+              "message": {
+                "type": "string",
+                "description": "Message",
+                "maxLength": 500
+              },
+              "prompt": {
+                "type": "string",
+                "description": "Prompt",
+                "maxLength": 500
+              },
+              "agent": {
+                "type": "string",
+                "description": "Agent",
+                "maxLength": 500
+              },
+              "product": {
+                "type": "string",
+                "description": "Product or URL",
+                "maxLength": 500
+              },
+              "threshold": {
+                "type": "number",
+                "description": "Price threshold",
+                "minimum": 0
+              },
+              "competitor": {
+                "type": "string",
+                "description": "Competitor or website",
+                "maxLength": 500
+              },
+              "focus": {
+                "type": "string",
+                "description": "Review focus",
+                "maxLength": 500
+              },
+              "horizon": {
+                "type": "string",
+                "description": "Planning horizon",
+                "maxLength": 500
+              },
+              "topic": {
+                "type": "string",
+                "description": "Research topic",
+                "maxLength": 500
+              },
+              "project": {
+                "type": "string",
+                "description": "Project",
+                "maxLength": 500
+              },
+              "meeting": {
+                "type": "string",
+                "description": "Meeting or participant",
+                "maxLength": 500
+              },
+              "subject": {
+                "type": "string",
+                "description": "Learning subject",
+                "maxLength": 500
+              },
+              "habit": {
+                "type": "string",
+                "description": "Habit",
+                "maxLength": 500
+              },
+              "scope": {
+                "type": "string",
+                "description": "Backup system",
+                "maxLength": 500
+              }
+            },
+            "additionalProperties": false,
+            "description": "For a new job, use only fields supported by the selected blueprint; supply its required fields."
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "edit",
+              "pause"
+            ],
+            "description": "For an existing job, request an edit or pause for owner review."
+          },
+          "job": {
+            "type": "string",
+            "description": "Exact existing job name or ID; required with operation."
+          },
+          "changes": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "schedule_text": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "description": "For edit, supply one or more changed fields. For pause, omit or leave empty."
+          }
+        },
         "additionalProperties": false
       }
     },
@@ -2010,7 +2167,7 @@
         "handler_ref": null,
         "limitations": ""
       },
-      "description": "Search the owner's past conversations (session transcripts) for keywords; every keyword must appear in one turn. Returns bounded snippets, most relevant and newest first, and says when a cap stopped the search.",
+      "description": "Search saved conversation text for all query words in one turn. In a strictly local owner web chat, this includes unopened imports and returns a private, unsaved reply. Pass next_cursor as cursor with the same query and filters to continue. Restart on search_changed. Other allowed callers search snapshots only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2035,6 +2192,10 @@
               "user",
               "assistant"
             ]
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 74
           }
         },
         "required": [

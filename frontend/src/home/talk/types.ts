@@ -19,6 +19,7 @@ import type { PowerState } from '../../power-chip';
 import type { TabTurn } from '../../signals/types';
 import type { ToolCard } from '../../turn-tools';
 import type { TurnOutcome } from '../../turn-outcome';
+import type { SavedToolOutcome } from './tool-outcomes';
 import type { WorkshopRef } from '../../workshop-projects';
 
 /** The stamps on a reply bubble (epoch ms, set once). */
@@ -47,6 +48,8 @@ export interface TalkMessage extends ReplyStamps {
   readonly _complete?: boolean;
   readonly _stopPending?: boolean;
   readonly _turnNotice?: string;
+  readonly interruptedReply?: { readonly text: string; readonly truncated: boolean };
+  readonly toolOutcomes?: readonly SavedToolOutcome[];
   readonly _unattributed?: boolean;
   /** Tool cards, one per call (turn-tools.tsx mergeToolEvent). */
   readonly tools?: readonly ToolCard[];
@@ -71,6 +74,9 @@ export interface Thinking { readonly label: string; readonly route: readonly str
 /** App's submit(): true when the message was accepted for sending. */
 export type SubmitFn = (text: string, vision?: unknown, excerpts?: readonly unknown[], directReply?: boolean, options?: unknown) => boolean | Promise<boolean>;
 
+/** Ordinary text waiting in this tab for an explicit send. */
+export interface HeldFollowup { readonly id: number; readonly text: string; readonly agent: string; readonly session: string | null; readonly samePrincipal: () => boolean; readonly instance: string | null; readonly originTurn: number; readonly guidance?: { queue?: string; position?: number; workshop?: boolean } }
+
 /** Today's Conversation props (cockpit.tsx), unchanged. */
 export interface ConversationProps {
   readonly messages: readonly TalkMessage[];
@@ -90,8 +96,25 @@ export interface ConversationProps {
 
 /** Today's InputBar props (cockpit.tsx), unchanged. */
 export interface InputBarProps {
+  readonly chatWindow?: { open?: () => void; refresh: () => void; notice?: string };
+  readonly holdFollowups?: boolean;
+  readonly heldFollowups?: readonly HeldFollowup[];
+  readonly heldBusy?: boolean;
+  readonly holdAfterStop?: boolean;
+  readonly heldProblem?: 'unsupported' | 'stale' | 'busy' | null;
+  readonly onHoldFollowupsChange?: (enabled: boolean) => void;
+  readonly onReleaseHeld?: (id: number) => Promise<boolean>;
+  readonly onDiscardHeld?: (id: number) => void;
+  readonly reconnectChat?: boolean;
+  readonly reconnectingChat?: boolean;
+  readonly onReconnectChatChange?: (enabled: boolean) => void;
+  readonly draftInstance?: string | null;
+  readonly saveInterruptedText?: boolean;
+  readonly onSaveInterruptedTextChange?: (enabled: boolean) => void;
   readonly missingChat?: {
     readonly drafts: readonly string[];
+    readonly early: boolean;
+    readonly replaced?: boolean;
     readonly open?: () => void;
     readonly failed: boolean;
     readonly dismiss: () => void;
@@ -125,7 +148,7 @@ export interface InputBarProps {
   readonly turnActive?: boolean;
   readonly canContinue?: () => boolean;
   /** H395: deliver mid-turn guidance to the active turn without stopping it (`POST /chat/steer`). */
-  readonly onSteer?: (text: string) => Promise<boolean>;
+  readonly onSteer?: (text: string, stillInComposer: () => boolean) => Promise<boolean>;
 }
 
 /** home: Home's conversation register · chat: /v2/chat at full width · floating: the 420 × 620
@@ -134,6 +157,7 @@ export type TalkVariant = 'home' | 'chat' | 'floating';
 
 /** What App owns for the conversation and passes to Home and ChatPage as `talk`. */
 export interface TalkInput extends ConversationProps, InputBarProps {
+  readonly historyRecovery?: React.ReactNode;
   /** App's selectChatAgent: changes who the owner writes to (it stops an in-flight reply, so the
    *  picker asks first while one is being written) and never opens the Dossier. */
   readonly onSelectAgent: (id: string) => void;

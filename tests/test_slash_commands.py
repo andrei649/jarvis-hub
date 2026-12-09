@@ -289,7 +289,7 @@ async def test_a_command_never_reaches_the_model_and_a_message_still_does(user_t
 
 def test_the_default_registry_names_the_first_wave(monkeypatch, tmp_path):
     assert {c.name for c in build_default_registry().visible(OWNER)} == {
-        "help", "status", "sessions", "new", "reset", "undo", "recap", "btw", "pause", "stop", "resume", "jobs", "remind", "voice", "refine", "usage", "personality",
+        "help", "status", "sessions", "title", "new", "reset", "undo", "recap", "btw", "pause", "stop", "resume", "jobs", "remind", "voice", "refine", "usage", "personality",
         "checkpoints", "rollback", "kanban", "project", "goal", "subgoal",
         "bundles", "bundle",   # H026: owner commands; a guest's set below is unchanged
         "reload_skills",        # H084: staged owner rescan; hyphen form is an alias
@@ -302,7 +302,7 @@ def test_the_default_registry_names_the_first_wave(monkeypatch, tmp_path):
         "whoami",              # H058: a user command, so in both sets
         "approvals",           # H484: the approval dial, an owner command
         "memory",              # H443: held memory writes, an owner command (DM only)
-        "plan", "loop", "proactive",   # H668, H460/H578: owner session commands
+        "plan", "loop", "proactive", "heartbeat", "bg",  # owner session commands
         "context", "compress",         # H412: the context meter, owner commands
         "verify",                      # G5 (H023/H405): project verification, an owner command
         "worktree", "review", "delegations",   # G18 (H474, H404, H401): owner commands

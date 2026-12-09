@@ -21,7 +21,9 @@ import { DocsPanel, docHref, sectionIndex } from './panels/docs';
 import { AppearancePanel } from './panels/appearance';
 import { WebhooksPanel } from './panels/webhooks';
 import { McpPanel } from './panels/mcp';
+import { SavedFacts } from './panels/saved-facts';
 import { LongTermMemoryPanel } from './panels/long-term-memory';
+import { MemoryApprovalScope, MemoryRemovalReview, memoryApprovalScope, useRomanian } from './panels/memory-removal';
 import { SessionUsage } from './panels/session-usage';
 import { SkillSwitchesPanel } from './panels/skill-switches';
 import { ProviderCheckPanel } from './panels/provider-check';
@@ -47,6 +49,8 @@ import { editValid } from './api/images';
 import { ImageRegionProof } from './panels/image-region';
 import { KanbanView } from './panels/kanban/KanbanView';
 import { MarketplaceAdminPanel } from './panels/marketplace-admin';
+import { MarketplacePanel } from './panels/marketplace-versions';
+export { MarketplacePanel } from './panels/marketplace-versions';
 import { SecuritySkillsMapPanel } from './panels/security-skills-map';
 import { PaymentsPanel } from './panels/payments';
 import { AutonomyControlPanel } from './panels/autonomy-legacy';
@@ -148,8 +152,8 @@ function DiffView({ text }) {
 
 /* ── Memory / Knowledge ─────────────────────────────────── */
 /* HUD-v3 C3 (KG edit/delete + memory forget). The Memory cluster had spaces/docs/notes
-   but no knowledge-graph control: this lists/searches entities, deletes one, and forgets
-   a memory item by id (ACT-R decay, transitive). All user-guarded. */
+   but no knowledge-graph control: this lists/searches entities, deletes one, and reviews
+   a memory item by id for owner-approved removal. */
 /* HUD-v3 §4.3 — Ambient Capture, the privacy promise made visible. The opt-in passive
    capture backend (redacted previews, local) had no UI: this shows the captured stream
    with each item INDIVIDUALLY DELETABLE (DELETE /api/capture/{id}) + clear-all. All
@@ -223,9 +227,11 @@ export function CapturePanel() {
   );
 }
 export function KgPanel() {
+  const ro = useRomanian();
   const { d, e, loading, reload } = useApi('/api/kg/entities');
   const ents = arr(d, 'entities');
   const [forgetId, setForgetId] = useState('');
+  const [removalId, setRemovalId] = useState<string | null>(null);
   const [msg, setMsg] = useState(null);
   /* DRA-27 (write legs) — the graph was read-only from the HUD: nothing in any client ever
      posted `/api/kg/relations` or `/api/kg/ingest`. Both are contract- AND kernel-mediated
@@ -255,16 +261,6 @@ export function KgPanel() {
       writeErr);
   };
   const del = (name) => apiDelete('/api/kg/entities/' + encodeURIComponent(name)).then(reload).catch(() => {});
-  /* The old `r.error ? 'not found'` branch here was DEAD: apiPost throws on the route's 404
-     and act's `.catch(() => {})` ate it, so a bad id silently cleared the box and looked like
-     a successful forget. onErr (added with DRA-52) is what makes the refusal reachable. */
-  const forget = () => {
-    if (!forgetId.trim()) return;
-    const id = forgetId.trim();
-    act('/api/memory/decay/forget', { id },
-      () => { setMsg('forgotten · ' + id); setForgetId(''); reload(); },
-      (err) => setMsg(err?.status === 404 ? 'not found · ' + id : `forget refused · ${err?.status || 'error'}`));
-  };
   /* PNL-059: the route answers 200 with {entities: [], error} when the store is
      down — reading only `entities` rendered a dead graph as a clean empty one
      under a green LIVE chip. */
@@ -284,9 +280,11 @@ export function KgPanel() {
         </Row>
       ))}
       <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-        <input value={forgetId} onChange={(ev) => setForgetId(ev.target.value)} placeholder="memory item id to forget" style={{ ...inpS, ...MONO, flex: 1 }} />
-        <button className="tool-btn" onClick={forget}>forget</button>
+        <input value={forgetId} onChange={(ev) => setForgetId(ev.target.value)} disabled={removalId !== null} placeholder="memory item id to forget" style={{ ...inpS, ...MONO, flex: 1 }} />
+        <button className="tool-btn" disabled={removalId !== null} onClick={() => { if (forgetId.trim()) setRemovalId(forgetId.trim()); }}>{ro ? 'verifică ștergerea' : 'review removal'}</button>
       </div>
+      {removalId && <MemoryRemovalReview id={removalId} onClose={() => setRemovalId(null)}
+        onRefresh={() => { reload(); }} />}
       <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
         <input value={relSrc} onChange={(ev) => setRelSrc(ev.target.value)} placeholder="source" style={{ ...inpS, flex: 1, minWidth: 0 }} />
         <input value={relRel} onChange={(ev) => setRelRel(ev.target.value)} placeholder="relation" style={{ ...inpS, flex: 1, minWidth: 0 }} />
@@ -311,61 +309,94 @@ export function KgPanel() {
     </Card>
   );
 }
-/* DRA-27 (write legs) — `POST /api/memory/remember` had no client caller anywhere, so the
-   HUD could forget a memory but never make one. Placed beside MEMORY HYGIENE on purpose:
-   they are the two halves of the same loop.
-
-   Honesty: the route answers **200 `{ok:false, id:null}`** when the embedder is unavailable
-   — the write is accepted and then silently not stored. Printing "stored" for that would be
-   the exact lie this panel exists to avoid, so `ok:false` gets its own copy, and a 4xx/5xx
-   refusal (apiPost throws) reaches `onErr` and is rendered rather than swallowed. */
 export function MemoryWritePanel() {
+  const ro = useRomanian();
+  const { d, e, loading, reload } = useApi('/api/memory');
+  const dest = d?.vector_destination;
+  const ready = !loading && !e && !!dest?.store && !!dest?.embedding && /^[a-f0-9]{64}$/.test(dest?.revision);
+  const storeLabel = (store: string) => {
+    if (ro && store === 'temporary memory (cleared when the hub stops)') return 'memorie temporară, se pierde când oprești Nerva';
+    if (ro && store === 'SQLite in this profile (kept after restart)') return 'SQLite în acest profil, se păstrează după repornire';
+    return store;
+  };
+  const [showFacts, setShowFacts] = useState(false);
   const [text, setText] = useState('');
   const [source, setSource] = useState('');
-  const [msg, setMsg] = useState(null);
-  const [last, setLast] = useState(null);
-  const remember = () => {
-    const t = text.trim();
-    if (!t) return;
-    setMsg(null);
-    act('/api/memory/remember', { text: t, metadata: { source: source.trim() || 'hud' } },
-      (r) => {
-        setLast(r);
-        if (r?.ok) { setMsg(`stored · ${r.id}`); setText(''); }
-        else setMsg('not stored — the write was accepted but no embedding was produced');
-      },
-      (err) => { setLast(null); setMsg(`refused · ${err?.status || 'error'}`); });
+  const [msg, setMsg] = useState('');
+  const [pending, setPending] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const remember = async () => {
+    if (!ready || busy || !text.trim()) return;
+    setBusy(true);
+    setMsg('');
+    setPending(false);
+    try {
+      const r = await apiPost<any>('/api/memory/remember', {
+        text: text.trim(), metadata: { source: source.trim() || 'hud' }, destination_revision: dest.revision,
+      });
+      if (r?.pending === true && r.proposal_id && r.applied === false) {
+        setPending(true);
+        setMsg((ro ? 'așteaptă aprobarea' : 'pending approval') + ' · ' + r.proposal_id);
+        setText('');
+      } else if (r?.ok === true && r.verified === true && r.id && r.applied !== false && !r.pending) {
+        setMsg((ro ? 'salvat și verificat' : 'stored') + ' · ' + r.id + ' · ' + storeLabel(r.store));
+        setText('');
+      } else {
+        setMsg((ro ? 'Salvare neconfirmată. Verifică înainte să încerci din nou.' : 'No write confirmed. Check before retrying.')
+          + (r?.id ? ' · ' + r.id : ''));
+      }
+    } catch (err) {
+      if (err?.status === 409) {
+        setMsg(ro ? 'Destinația s-a schimbat. Verifică din nou înainte de trimitere.' : 'Destination changed. Review it before sending again.');
+        reload();
+      } else {
+        setMsg((ro ? 'Salvare neconfirmată. Verifică înainte să încerci din nou.' : 'Could not confirm the write. Check before retrying.') + ' · ' + (err?.status || 'offline'));
+      }
+    } finally { setBusy(false); }
   };
-  return (
-    <Card title="REMEMBER" live={asLive(last, last?.ok)} sub={last ? (last.ok ? 'stored' : 'not stored') : null}>
-      <textarea value={text} onChange={(ev) => setText(ev.target.value)} placeholder="fact to remember, in plain language…" style={taS} />
-      <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-        <input value={source} onChange={(ev) => setSource(ev.target.value)} placeholder="source (optional)" style={{ ...inpS, flex: 1 }} />
-        <button className="tool-btn" onClick={remember}>remember</button>
+  return <>
+    <details onToggle={ev => { if (ev.currentTarget.open) setShowFacts(true); }}>
+      <summary style={{ cursor: 'pointer', padding: '12px 0' }}>{ro ? 'Păstrează o informație editabilă pentru conversații noi, inclusiv după repornire' : 'Keep an editable fact for new chats, even after restart'}</summary>
+      <p>{ro ? 'Completează separat formularul de mai jos. Salvezi direct în profil, fără o aprobare ulterioară.' : 'Enter the fact separately below. Saving here writes directly to this profile without a later approval step.'}</p>
+      {showFacts && <SavedFacts />}
+    </details>
+    <Card title={ro ? 'MEMORIE PENTRU CĂUTARE' : 'REMEMBER FOR SEARCH'} live={asLive(d)} onReload={reload}>
+      <p style={{ overflowWrap: 'anywhere' }}>{ready
+        ? <>{ro ? 'Stocare' : 'Storage'} · {storeLabel(dest.store)}<br />{ro ? 'Serviciu configurat pentru căutare' : 'Configured embedding provider'} · {dest.embedding}</>
+        : loading ? (ro ? 'Verific destinația…' : 'Checking destination…')
+          : !e && d?.vector_backend === 'off' ? (ro ? 'Căutarea vectorială este oprită.' : 'Vector search is off.')
+            : (ro ? 'Destinație indisponibilă. Reîncarcă înainte de trimitere.' : 'Destination unavailable. Reload before sending.')}</p>
+      <p><a href={routeHref('/v2/console/settings')}>{ro ? 'Setări pentru memoria de căutare' : 'Search memory settings'}</a>
+        {ro ? ' · Caută memory.vector_backend. Alege sqlite pentru a păstra textul indexat pe disc sau off pentru a opri căutarea vectorială. Salvează și repornește Nerva. Schimbarea nu mută și nu șterge datele.'
+          : ' · Find memory.vector_backend. Choose sqlite to keep indexed text on disk or off to disable vector search. Save and restart Nerva. Switching leaves existing data in place.'}</p>
+      {ready && d.vector_backend === 'sqlite' && <p>
+        <a href={routeHref('/v2/console/memory-consolidate')}>{ro ? 'Caută, corectează sau șterge textul indexat' : 'Find, correct or remove indexed text'}</a>
+        {ro ? ' · Pentru folosirea în conversații, verifică separat memory.recall_enabled.' : ' · To use results in chat, check memory.recall_enabled separately.'}
+      </p>}
+      <p>{ro ? 'Dacă aprobarea este activă, verifică propunerea în Long-Term Memory.' : 'If approval is on, review the proposal in Long-Term Memory.'}</p>
+      <textarea disabled={busy} aria-label={ro ? 'Text pentru căutare' : 'Fact to remember'} value={text}
+        onChange={ev => setText(ev.target.value)} placeholder={ro ? 'Ce vrei să găsești mai târziu?' : 'fact to remember, in plain language…'} style={taS} />
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+        <input disabled={busy} aria-label={ro ? 'Sursă' : 'Source'} value={source} onChange={ev => setSource(ev.target.value)}
+          placeholder={ro ? 'sursă (opțional)' : 'source (optional)'} style={{ ...inpS, flex: 1, minWidth: 0 }} />
+        <button className="tool-btn" disabled={!ready || busy || !text.trim()} onClick={remember}>{ro ? 'memorează' : 'remember'}</button>
       </div>
-      {msg && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
-      <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
-        Long-term vector memory. Without an embedder the route still answers 200 — this card says
-        "not stored" for that case rather than claiming a write that did not happen.
-      </div>
+      {msg && <p role="status" style={{ overflowWrap: 'anywhere' }}>{msg}</p>}
+      {pending && <a className="tool-btn" href={routeHref('/v2/console/long-term-memory')}>{ro ? 'Verifică propunerile' : 'Review held memory writes'}</a>}
     </Card>
-  );
+  </>;
 }
 /* DRA-27 (hygiene cut) — `GET /api/memory/decay/candidates` had no client caller, which left
-   the forget loop half-built: KgPanel could already forget an item BY ID, but nothing told the
-   operator which ids had decayed far enough to be worth forgetting. This lists them at an
-   adjustable threshold and forgets from the row.
-
-   Forgetting is transitive by design (`decay.forget` removes an item AND its dependents, the
-   anti-recontamination rule), so the row says so rather than presenting it as a single delete. */
+   removal loop half-built: KgPanel could request removal by ID, but nothing told the
+   operator which ids had decayed far enough to review. This lists them at an
+   adjustable threshold and opens the same reviewed approval flow from each row. */
 export function MemoryHygienePanel() {
+  const ro = useRomanian();
+  const reviewLabel = ro ? 'verifică ștergerea acestei înregistrări' : 'review removal of this item';
   const [threshold, setThreshold] = useState(0.3);
   const { d, e, loading, reload } = useApi(`/api/memory/decay/candidates?threshold=${threshold}`);
   const cands = arr(d, 'candidates');
-  const [msg, setMsg] = useState(null);
-  const forget = (id) => act('/api/memory/decay/forget', { id },
-    (r) => { setMsg(`forgot ${id} · ${arr(r, 'removed').length || 1} item(s)`); reload(); },
-    (err) => setMsg(err?.status === 404 ? `not found · ${id}` : `forget refused · ${err?.status || 'error'}`));
+  const [removalId, setRemovalId] = useState<string | null>(null);
   return (
     <Card title="MEMORY HYGIENE" live={asLive(d)} sub={d ? `${cands.length} below ${threshold}` : null} onReload={reload}>
       <State e={e} loading={loading} n={cands.length} />
@@ -374,10 +405,12 @@ export function MemoryHygienePanel() {
           <span style={{ ...noteS, color: 'var(--ink-2)' }}>{c.label || c.id}</span>
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
             <Tag c="var(--amber)">{c.activation}</Tag>
-            <button className="tool-btn" title="forget this item and its dependents" onClick={() => forget(c.id)}>✕</button>
+            <button className="tool-btn" title={reviewLabel} aria-label={reviewLabel}
+              disabled={removalId !== null} onClick={() => setRemovalId(c.id)}>✕</button>
           </span>
         </Row>
       ))}
+      {removalId && <MemoryRemovalReview id={removalId} onClose={() => setRemovalId(null)} onRefresh={reload} />}
       <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
         <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>threshold</span>
         <input
@@ -386,9 +419,8 @@ export function MemoryHygienePanel() {
           style={{ ...inpS, width: 70 }}
         />
       </div>
-      {msg && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
       <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
-        ACT-R activation below the threshold — ✕ forgets the item AND its dependents.
+        {ro ? 'Activare ACT-R sub prag — ✕ deschide verificarea înregistrării și a celor dependente.' : 'ACT-R activation below the threshold — ✕ opens a review of the item and its dependents.'}
       </div>
     </Card>
   );
@@ -2588,38 +2620,6 @@ export function A2AInboxPanel() {
     )}
   </Card>;
 }
-/* DRA-37 — package rollback lives HERE, not in SkillHistoryPanel. Rollback reads the
-   `marketplace_skill_versions` archive, which every publish populates in a default install,
-   whereas the history ledger is gated on JARVIS_SKILL_HISTORY and renders zero rows when it
-   is unset — a control hung off that panel would disappear exactly when rollback is still
-   perfectly usable. The refusal path is the COMMON case here ("no prior version archived"
-   answers 422), which is why the caller passes an `onErr`: apiPost throws on 4xx, so without
-   it the button would silently read as a success. */
-export function MarketplacePanel() {
-  // GET /api/skills/marketplace is admin_guard'ed like the mutations below it: without
-  // the admin flag the list 401s on a token-configured install and the rollback control
-  // has nothing to hang off.
-  const { d, e, loading, reload } = useApi('/api/skills/marketplace', true, true);
-  const skills = arr(d, 'skills');
-  const [note, setNote] = useState(null);
-  return <Card title="SKILLS MARKETPLACE" live={asLive(d)} sub={skills.length} onReload={reload}>
-    <State e={e} loading={loading} n={skills.length} />
-    {skills.slice(0, 10).map((s, i) => <Row key={i}><span style={{ ...mono, color: 'var(--accent-light)' }}>{s.name}</span>
-      <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
-        <Tag>{s.version || '—'}</Tag>
-        <Tag c={s.signed ? 'var(--green)' : 'var(--amber)'}>{s.signed ? 'signed' : 'unsigned'}</Tag>
-        <Tag c={s.review_status === 'approved' ? 'var(--green)' : s.review_status === 'rejected' ? 'var(--red)' : 'var(--amber)'}>{s.review_status || 'pending'}</Tag>
-        {s.review_status !== 'approved' && <button className="tool-btn" title="approve skill" onClick={() => actA('/api/skills/marketplace/review', { name: s.name, status: 'approved' }, reload)}>✓</button>}
-        {s.review_status !== 'rejected' && <button className="tool-btn" title="reject skill" onClick={() => actA('/api/skills/marketplace/review', { name: s.name, status: 'rejected' }, reload)}>✕</button>}
-        <button className="tool-btn" title="roll back to the previous package" onClick={() => actA(`/api/skills/marketplace/${encodeURIComponent(s.name)}/rollback`, {}, (r) => { setNote(`${s.name} · restored ${(r && r.restored_version) || '?'} ← ${(r && r.previous_version) || '?'}`); reload(); }, (err) => setNote(`refused · ${refusalReason(err, 'rollback failed')}`))}>⟲</button>
-      </span></Row>)}
-    {note && <div role="alert" style={{ ...noteS, marginTop: 6, color: note.startsWith('refused') ? 'var(--red)' : 'var(--green)' }}>{note}</div>}
-    <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>signed + moderated — ✓/✕ sets review status (anti-ClawHub, H12.12).
-      ⟲ reverts the registry package to its archived prior version and is itself reversible; the
-      installed skill is unchanged until it is re-installed through the moderation gate.</div>
-  </Card>;
-}
-
 /* ── Observe / Eval ────────────────────────────────────── */
 function EvalPanel() {
   const { d, e, loading, reload } = useApi('/api/eval/datasets');
@@ -3217,66 +3217,126 @@ export function LearningPanel() {
 /* ── Admin ─────────────────────────────────────────────── */
 export function LMStudioPanel() {
   const { d, e, loading, reload } = useApi('/api/models/local', true, true);
+  const ro = useRomanian();
   /* VLM leg of the local-model surface: user-guarded GET /api/vlm/status. The
      backend deliberately reports reachable:null (no probe) — render "not probed",
      never up/down. */
   const vlm = useApi('/api/vlm/status');
   const vlmD = vlm.d;
-  const models = arr(d, 'models');
+  const models = e ? [] : arr(d, 'models');
+  const [providerFilter, setProviderFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const providers = [...new Set(models.map((m) => String(m.provider || 'unknown')))].sort();
+  const shown = models.filter((m) => (!providerFilter || String(m.provider || 'unknown') === providerFilter)
+    && `${m.name || ''} ${m.id || ''}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const unknown = ro ? 'necunoscut' : 'unknown';
+  const count = (value, zero = false) => Number.isSafeInteger(value) && (zero ? value >= 0 : value > 0)
+    ? value.toLocaleString(ro ? 'ro-RO' : 'en-US') : unknown;
+  const bytes = (value) => {
+    if (!Number.isSafeInteger(value) || value < 0) return unknown;
+    const exact = `${count(value, true)} ${ro ? 'octeți' : 'bytes'}`;
+    if (value < 1024 ** 2) return exact;
+    const gib = value >= 1024 ** 3;
+    const size = (value / (gib ? 1024 ** 3 : 1024 ** 2))
+      .toLocaleString(ro ? 'ro-RO' : 'en-US', { maximumFractionDigits: 1 });
+    return `${size} ${gib ? 'GiB' : 'MiB'} (${exact})`;
+  };
+  const named = (value) => typeof value === 'string' && value.trim() ? value : unknown;
+  const reported = (value) => typeof value === 'boolean'
+    ? (value ? (ro ? 'da' : 'yes') : (ro ? 'nu' : 'no')) : unknown;
   const [note, setNote] = useState('');
   const say = (r) => { setNote(typeof r === 'object' ? (r.detail || r.status || (r.ok ? 'ok' : JSON.stringify(r).slice(0, 60))) : String(r)); reload(); };
   const runAction = (label, path, id, provider = '') => {
-    setNote(`${label}…`);
+    const action = ro ? ({configure: 'Selectare', load: 'Încărcare', unload: 'Eliberare'}[label] || label) : label;
+    setNote(`${action}…`);
     const body = provider ? { model: id, provider } : { model: id };
     apiPost(path, body, { admin: true }).then(say).catch((err) => {
       const status = Number(err?.status);
-      setNote(`${label} failed${Number.isFinite(status) ? ` · HTTP ${status}` : ''}`.slice(0, 80));
+      setNote(`${action} ${ro ? 'a eșuat' : 'failed'}${Number.isFinite(status) ? ` · HTTP ${status}` : ''}`.slice(0, 80));
       reload();
     });
   };
-  return <Card title="LOCAL MODELS" live={asLive(d)} sub={models.length + ' models'} onReload={reload}>
+  return <Card title={ro ? 'MODELE LOCALE' : 'LOCAL MODELS'} live={asLive(e ? null : d)} sub={models.length + (ro ? ' modele' : ' models')} onReload={reload}>
     <State e={e} loading={loading} n={models.length} />
-    {models.slice(0, 20).map((m) => {
+    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+      <label>{ro ? 'Furnizor' : 'Provider'}{' '}<select aria-label={ro ? 'Furnizor' : 'Provider'} value={providerFilter}
+        onChange={(ev) => setProviderFilter(ev.target.value)}>
+        <option value="">{ro ? 'Toți furnizorii' : 'All providers'}</option>
+        {providers.map((provider) => <option key={provider} value={provider}>{provider}</option>)}
+      </select></label>
+      <label>{ro ? 'Caută modele' : 'Search models'}{' '}<input type="search" aria-label={ro ? 'Caută modele' : 'Search models'}
+        value={search} onChange={(ev) => setSearch(ev.target.value)} style={inpS} /></label>
+    </div>
+    {models.length > 0 && <div style={{ ...noteS, color: 'var(--ink-2)', marginBottom: 6 }}>
+      {ro ? `${shown.length} din ${models.length} modele` : `${shown.length} of ${models.length} models`}
+    </div>}
+    {shown.map((m) => {
       const id = String(m.id || m.name || '');
       const provider = String(m.provider || 'unknown');
       const lmStudioLifecycle = provider.trim().toLowerCase() === 'lm-studio';
       const key = `${provider}:${id}`;
       const status = localModelStatus(m);
+      const statusLabel = ro ? ({
+        loaded: 'încărcat', ready: 'disponibil', unavailable: 'indisponibil',
+        'residency unknown': 'încărcare necunoscută', 'availability unknown': 'disponibilitate necunoscută',
+      }[status] || status) : status;
       const statusColor = status === 'loaded' ? 'var(--green)'
         : status.includes('unknown') ? 'var(--amber)'
           : 'var(--ink-2)';
       const controls = m.controls || {};
-      return <Row key={key}>
+      const details = m.details && typeof m.details === 'object' && !Array.isArray(m.details) ? m.details : {};
+      const facts = [
+        [ro ? 'Context încărcat (tokeni)' : 'Loaded context (runtime)', count(details.context_tokens)],
+        [ro ? 'Context maxim din catalog (tokeni)' : 'Catalog maximum context', count(details.max_context_tokens)],
+        [ro ? 'Dimensiune în catalog' : 'Catalog size', bytes(details.size_bytes)],
+        [ro ? 'Memorie video utilizată' : 'Resident VRAM (runtime)', bytes(details.vram_bytes)],
+        [ro ? 'Parametri' : 'Parameters', named(details.parameters)],
+        [ro ? 'Cuantizare' : 'Quantization', named(details.quantization)],
+        [ro ? 'Acceptă imagini' : 'Vision', reported(details.vision)],
+        [ro ? 'Antrenat să folosească instrumente, conform furnizorului' : 'Tool-use training (provider-reported)', reported(details.tool_use)],
+      ];
+      return <div key={key}><Row>
         <span style={{ ...mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{id}</span>
+        {m.name && m.name !== id && <span style={{ ...noteS, color: 'var(--ink-2)' }}>{m.name}</span>}
         <Tag>{provider}</Tag>
-        <Tag c={statusColor}>{status}</Tag>
-        {m.configured === true && <Tag c="var(--accent-light)">configured</Tag>}
+        <Tag c={statusColor}>{statusLabel}</Tag>
+        {m.configured === true && <Tag c="var(--accent-light)">{ro ? 'implicit' : 'configured'}</Tag>}
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
           {controls.can_configure === true && m.configured !== true && <button
             className="tool-btn"
-            title={`configure ${key}`}
+            title={ro ? `Alege ${key} ca model implicit` : `configure ${key}`}
             onClick={() => runAction('configure', '/api/models/local/switch', id, provider)}
-          >set default</button>}
+          >{ro ? 'Alege ca implicit' : 'set default'}</button>}
           {lmStudioLifecycle && controls.can_load === true && <button
             className="tool-btn"
-            title={`load ${key}`}
+            title={ro ? `Încarcă ${key}` : `load ${key}`}
             onClick={() => runAction('load', '/api/llm/load', id)}
           >▶</button>}
           {lmStudioLifecycle && controls.can_unload === true && <button
             className="tool-btn"
-            title={`unload ${key}`}
+            title={ro ? `Eliberează memoria ocupată de ${key}` : `unload ${key}`}
             onClick={() => runAction('unload', '/api/llm/unload', id)}
           >⏏</button>}
         </span>
-      </Row>;
+      </Row>
+        <details style={{ margin: '0 0 8px 8px' }}>
+          <summary>{ro ? 'Detalii' : 'Details'}</summary>
+          <div style={{ ...mono, overflowWrap: 'anywhere', whiteSpace: 'normal' }}>
+            {ro ? 'ID exact al modelului' : 'Exact model ID'}: {id}
+          </div>
+          {facts.map(([label, value]) => <div key={label} style={{ ...noteS, color: 'var(--ink-2)' }}>{label}: {value}</div>)}
+        </details>
+      </div>;
     })}
     {note && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>{note}</div>}
     {vlmD && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: vlmD.configured ? 'var(--ink-2)' : 'var(--ink-2)', marginTop: 6 }}>
       VLM · {vlmD.configured
-        ? `${vlmD.backend} · ${vlmD.default_model || 'no default model'} · ${vlmD.local ? 'local' : 'remote'} · reachable not probed`
-        : `off · ${vlmD.reason || 'not configured'}`}
+        ? `${vlmD.backend} · ${vlmD.default_model || (ro ? 'fără model implicit' : 'no default model')} · ${vlmD.local ? 'local' : ro ? 'la distanță' : 'remote'} · ${ro ? 'conexiune neverificată' : 'reachable not probed'}`
+        : `${ro ? 'oprit' : 'off'} · ${vlmD.reason || (ro ? 'neconfigurat' : 'not configured')}`}
     </div>}
-    <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>configured routing is independent from provider-reported residency · lifecycle actions follow backend capabilities</div>
+    <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>{ro
+      ? 'Modelul implicit poate fi diferit de cel încărcat în memorie. Butoanele disponibile depind de furnizor.'
+      : 'configured routing is independent from provider-reported residency · lifecycle actions follow backend capabilities'}</div>
   </Card>;
 }
 /* DRA-29 — browser-picked images are sent as data: URIs to the strict-loopback
@@ -3543,7 +3603,7 @@ export function SettingsPanel() {
   const [retentionTick, setRetentionTick] = useState(0);
   // H157 — one search across every category (key or label), a reset per category, and a
   // configuration moved between boxes as JSON (SettingsTransfer).
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(() => window.location.hash === '#daily-cloud-limit' ? 'llm.daily_cost_cap_usd' : '');
   const cats = d && typeof d === 'object' ? d : {};
   const shownCats = Object.entries(cats)
     .map(([cat, items]: [string, any]) => [cat, (items || []).filter((it) => settingMatches(cat, it, query))] as [string, any[]])
@@ -3966,12 +4026,19 @@ export function ProjectsMode({ onDiscussResult, demo = false, lang = 'en' }: { t
    the on-disk ledger, so the panel shows rows recorded before this hub started next to
    live ones, and says which is which: the `ledger` row states since when the proof is
    kept (or that it is memory-only and will be lost on restart, with the store error),
-   and the "where model calls went" rows list the newest model calls by host with their
+   and the "requested model destinations" rows list the newest model calls by host with their
    origin — `restored` (an earlier or other process), `live`, or `unsaved` (the write
    failed). An older backend with no `ledger` block renders no ledger claim at all. */
 const EGRESS_ORIGIN_COLOR: Record<string, string> = {
   live: 'var(--green)', restored: 'var(--ink-2)', unsaved: 'var(--red)',
 };
+
+function modelDestination(host: string, port?: number | null): string {
+  if (!host) return '?';
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return host;
+  const address = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  return `${address}:${port}`;
+}
 
 export function NetworkMonitorPanel() {
   const { d, e, loading, reload } = useApi('/api/admin/network/calls', true, true);
@@ -4023,11 +4090,12 @@ export function NetworkMonitorPanel() {
         <Row><span style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>ledger store: {String(ledger.error)}</span></Row>
       )}
       {prompts.length > 0 && (
-        <Row><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>where model calls went</span></Row>
+        <Row><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>requested model destinations</span></Row>
       )}
       {prompts.map((r, i) => (
         <Row key={`${r.ts}-${i}`}>
-          <span style={{ ...mono, fontSize: 'var(--n-fs-meta)' }}>{`${r.plugin} → ${r.host || '?'}`}</span>
+          <span style={{ ...mono, fontSize: 'var(--n-fs-meta)' }}>{`${r.plugin} → ${modelDestination(r.host, r.port)}`}</span>
+          {typeof r.task === 'string' && r.task && <Tag c="var(--ink-2)">{r.task}</Tag>}
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
             {!r.allowed && <Tag c="var(--red)">refused</Tag>}
             {r.origin && <Tag c={EGRESS_ORIGIN_COLOR[r.origin] || 'var(--ink-2)'}>{r.origin}</Tag>}
@@ -4385,8 +4453,8 @@ export function DecisionInboxPanel() {
                 phrase={acceptPhrase(t)} enterConfirms={false} repeatConfirms={false} armedLabel="confirm accept" cancelLabel="cancel"
                 inputLabel={`type ${acceptPhrase(t)} to accept ${t.title || t.kind || ('task ' + t.id)}`}
                 groupLabel={`confirming accept of ${t.title || t.kind || ('task ' + t.id)}`}
-                disabled={demo || inFlight.has(t.id)} onConfirm={() => decide(t.id, 'accept')} />
-              {!isImageProposal(t) && t.kind !== VOICE_COMMAND_KIND && <button className="tool-btn" title="edit" disabled={demo || inFlight.has(t.id)} onClick={() => startEdit(t)}>edit</button>}
+                disabled={demo || inFlight.has(t.id) || (t.kind === 'memory.forget' && !memoryApprovalScope(t))} onConfirm={() => decide(t.id, 'accept')} />
+              {!isImageProposal(t) && t.kind !== VOICE_COMMAND_KIND && t.kind !== 'memory.forget' && <button className="tool-btn" title="edit" disabled={demo || inFlight.has(t.id)} onClick={() => startEdit(t)}>edit</button>}
               <button className="tool-btn" title="reject" disabled={demo || inFlight.has(t.id)} onClick={(ev) => { if (firstClick(ev)) decide(t.id, 'reject'); }}>✕</button>
               <button className="tool-btn" title="defer" disabled={demo || inFlight.has(t.id)} onClick={(ev) => { if (firstClick(ev)) decide(t.id, 'defer'); }}>defer</button>
               {groupLeaders.has(t.id) && <ConfirmAction tier={RISK_TIER.REVERSIBLE} className="tool-btn" label="reject group" repeatConfirms={false}
@@ -4503,6 +4571,7 @@ export function DecisionInboxPanel() {
           </div>}
           {t.kind === RETENTION_KIND && <RetentionCard task={t} />}
           {t.kind === VOICE_COMMAND_KIND && <VoiceCommandCard task={t} />}
+          {t.kind === 'memory.forget' && <MemoryApprovalScope task={t} />}
           {t.rollback && <div style={{ margin: '3px 0 7px 12px', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
             <div><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)' }}>rollback · </span>{t.rollback.description}</div>
             {t.rollback.limitations && <div style={{ color: 'var(--amber)', marginTop: 2 }}>{t.rollback.limitations}</div>}
@@ -4542,7 +4611,7 @@ export function DecisionInboxPanel() {
                 )}
             </div>
           )}
-          {editing === t.id && (
+          {editing === t.id && t.kind !== 'memory.forget' && (
             <div style={{ margin: '6px 0' }}>
               <textarea value={draft} onChange={(ev) => setDraft(ev.target.value)} style={{ ...codeS, minHeight: 80 }} />
               {!draftPayload && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>the payload is not a JSON object yet</div>}
@@ -4718,7 +4787,6 @@ export function BackupPanel() {
   const [msg, setMsg] = useState(null);
   const sz = (b) => typeof b === 'number' ? (b >= 1e6 ? (b / 1e6).toFixed(1) + 'MB' : Math.max(1, Math.round(b / 1024)) + 'KB') : '—';
   const create = () => actA('/api/admin/backup', {}, (r) => { setMsg(r && r.bytes ? 'backup created · ' + sz(r.bytes) : 'backup created'); reload(); });
-  const verify = () => actA('/api/admin/backup/verify', {}, (r) => setMsg(r && r.ok ? 'restore-drill OK · ' + (r.file_count || 0) + ' files' : 'verify failed'));
   const exportMe = () => actA('/api/admin/export', {}, (r) => setMsg(r && r.bytes ? 'export written · ' + sz(r.bytes) : 'export written'));
   // forget-me (C9, destructive) — the backend requires {"confirm":"FORGET"}; the UI mirrors
   // that hard-to-fat-finger acknowledgement with the tier-3 typed confirmation (H168).
@@ -4732,24 +4800,24 @@ export function BackupPanel() {
   return (
     <Card title="BACKUP · EXPORT · FORGET" live={asLive(d)} sub={d ? `${backups.length} snapshots` : null} onReload={reload}>
       <State e={e} loading={loading} n={backups.length} />
-      {backups.slice(0, 8).map((b, i) => (
-        <Row key={b.name ?? i}>
-          <span style={{ ...mono, color: 'var(--ink-2)' }}>{b.name}</span>
-          <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
-            {b.encrypted && <Tag c="var(--green)">enc</Tag>}
-            <Tag>{sz(b.bytes)}</Tag>
-            {b.name && <BackupRowActions name={b.name} uploaded={!!b.uploaded} onNote={(s) => { setMsg(s); reload(); }} />}
-          </span>
-        </Row>
-      ))}
       <StagedRestore staged={d && d.pending_restore} onDone={(s) => { setMsg(s); reload(); }} />
       <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
         <button className="tool-btn" onClick={create}>back up now</button>
-        <button className="tool-btn" onClick={verify}>verify</button>
         <button className="tool-btn" onClick={exportMe}>export my data</button>
         <BackupUpload onDone={(s) => { setMsg(s); reload(); }} />
       </div>
-      {msg && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
+      {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6, overflowWrap: 'anywhere' }}>{msg}</div>}
+      {backups.map((b, i) => (
+        <div className="n-row" key={JSON.stringify([b.name ?? i, b.modified_at, b.bytes])} style={{ flexWrap: 'wrap' }}>
+          <span style={{ ...mono, color: 'var(--ink-2)', flex: '1 1 240px', minWidth: 0, overflowWrap: 'anywhere' }}>{b.name}</span>
+          <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap', maxWidth: '100%' }}>
+            <Tag>{b.quick ? 'quick' : 'full'}</Tag>
+            <Tag c={b.encrypted ? 'var(--green)' : 'var(--amber)'}>{b.encrypted ? 'encrypted' : 'unencrypted'}</Tag>
+            <Tag>{sz(b.bytes)}</Tag>
+            {b.name && <BackupRowActions name={b.name} uploaded={!!b.uploaded} onRestore={reload} />}
+          </span>
+        </div>
+      ))}
       <CheckpointList />
       <div style={{ marginTop: 8 }}>
         <ConfirmAction tier={RISK_TIER.IRREVERSIBLE_OR_MONEY} label="forget me…" phrase="FORGET" armedLabel="confirm erase"

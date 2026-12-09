@@ -351,6 +351,19 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
         ),
         implementation="agents.core.routers.agents_api:_roster_change",
     ),
+    "memory.forget": _action(
+        "memory.forget",
+        "Remove an owner-reviewed set of tracking and matching living memory records.",
+        required=("id", "review", "ids", "tier_ids"),
+        risk="irreversible_or_money",
+        supports=("delete", "approve", "deny"),
+        rollback=RollbackContract(
+            mode="none",
+            description="Cancel the request before approval. Completed removal has no undo.",
+            limitations="Source chats, separate memory stores and backups remain.",
+        ),
+        implementation="agents.core.memory.removal:apply_approved",
+    ),
     "kg.write": _action(
         "kg.write",
         "Apply an externally requested mutation to the governed knowledge graph.",

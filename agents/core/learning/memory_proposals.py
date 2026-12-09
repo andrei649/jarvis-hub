@@ -1,4 +1,8 @@
-"""memory_proposals.py — H443: memory writes the post-turn review holds for the owner.
+"""Private review of background facts, model edits and API or MCP vector writes.
+
+Direct requests preserve their exact destination and operation order. One owner
+decision covers the batch. An interrupted attempt with no receipt needs inspection
+and is never replayed. The retry rules below describe background additions.
 
 Hermes's ``memory.write_approval``: with the gate on, the background review's memory
 writes are staged instead of committed, and land only when the owner says so. Here a
@@ -58,11 +62,14 @@ automatic memory writes, never the actions.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import threading
 import uuid
 from collections.abc import Callable
 from contextvars import ContextVar, Token
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -109,6 +116,38 @@ SETTING = f"{SETTING_CATEGORY}.{SETTING_KEY}"
 
 #: An op outcome that will not change on a retry.
 _FINAL = frozenset({"added", "duplicate", "blocked", "refused", "memory_off"})
+DIRECT = frozenset({"memory_tool", "remember_api", "remember_mcp"})
+
+
+def _direct_id(origin, operations, direct):
+    # Bind the card to the private request without publishing a guessable fact hash.
+    material = json.dumps([origin, operations, direct], sort_keys=True, allow_nan=False)
+    return "mp-d-" + hashlib.sha256(material.encode()).hexdigest()[:24]
+
+
+def stage_direct(orch, *, origin, operations, before="", actor=""):
+    """Keep the original destination and exact batch private until the owner decides."""
+    store = getattr(orch, "memory_proposals", None)
+    queue = getattr(orch, "action_approvals", None)
+    if origin not in DIRECT or not operations or store is None or queue is None:
+        return {"ok": False, "reason": "memory_approval_unavailable"}
+    # Older hubs only understand add-to-ring proposals. An unknown target makes
+    # them close this record rather than interpret a replacement as an addition.
+    ops = [{**op, "destination": op["target"], "target": "direct"} for op in operations]
+    try:
+        rec = store._propose(deepcopy(ops), origin, "", "write_approval", False,
+                             direct={"before": before, "actor": str(actor or "")})
+    except Exception:
+        logger.warning("Direct memory review could not be saved")
+        return {"ok": False, "reason": "memory_approval_unavailable"}
+    if not rec:
+        return {"ok": False, "reason": "memory_approval_full"}
+    # A missing card is recreated by settle. The durable request already exists.
+    try:
+        store.queue_card(rec["id"], queue)
+    except Exception:
+        logger.warning("Direct memory review awaits an approval card")
+    return {"ok": True, "pending": True, "applied": False, "proposal_id": rec["id"]}
 
 
 def write_approval_required() -> bool:
@@ -808,13 +847,19 @@ class MemoryProposalStore(JsonStore):
         one), or None when there is nothing to hold or :data:`MAX_PENDING` are waiting.
         Saved before it returns; a record that cannot be saved raises and is not kept."""
         ops = clean_operations(operations)
-        if not ops:
+        if not ops or origin in DIRECT:
             return None
+        return self._propose(ops, origin, session_id, reason, tainted)
+
+    def _propose(self, ops, origin, session_id, reason, tainted, *, direct=None):
         with self._lock:
             pending = [rec for rec in self._items.values() if rec.get("status") == STATUS_PENDING]
             for rec in pending:
-                if [(o.get("target"), o.get("text")) for o in rec.get("operations") or []] == \
-                        [(o["target"], o["text"]) for o in ops]:
+                if direct is not None:
+                    prior = rec.get("direct")
+                    if prior and rec["id"] == _direct_id(origin, ops, {**direct, "nonce": prior["nonce"]}):
+                        return _copy(rec)
+                elif rec.get("operations") == ops:
                     return _copy(rec)
             if len(pending) >= MAX_PENDING:
                 # Counted and saved, so the owner is told how many were not kept.
@@ -825,10 +870,15 @@ class MemoryProposalStore(JsonStore):
                     logger.warning("memory proposals: the dropped count could not be saved", exc_info=True)
                 return None
             pid = f"mp-{uuid.uuid4().hex[:12]}"
+            if direct is not None:
+                direct = {**direct, "nonce": uuid.uuid4().hex}
+                pid = _direct_id(origin, ops, direct)
             rec = {"id": pid, "origin": str(origin or "background_review")[:64],
                    "session_id": str(session_id or "")[:200], "reason": str(reason or "")[:64],
                    "tainted": bool(tainted), "operations": ops, "status": STATUS_PENDING,
                    "ts": self._now()}
+            if direct is not None:
+                rec["direct"] = direct
             self._items[pid] = rec
             self._trim_locked()
             try:
@@ -935,7 +985,8 @@ class MemoryProposalStore(JsonStore):
                 return rec["card"]
             counts: dict[str, int] = {}
             for op in rec["operations"]:
-                counts[op["target"]] = counts.get(op["target"], 0) + 1
+                target = op.get("destination", op["target"])
+                counts[target] = counts.get(target, 0) + 1
             item = queue.request({
                 "tool": CARD_TOOL, "agent": agent or rec.get("origin") or "background_review",
                 "summary": summary or card_summary(rec),
@@ -1005,6 +1056,21 @@ class MemoryProposalStore(JsonStore):
 
     def _apply_locked(self, rec: dict, apply: Callable[[dict, Callable], dict]) -> dict:
         pid = rec["id"]
+        if "direct" in rec:
+            # A crash after a vector write or a replacement may leave no receipt.
+            # Never repeat that effect merely because the owner reopens the panel.
+            result = {"outcome": "uncertain"}
+            if not rec.get("attempted"):
+                self._mark(pid, STATUS_APPLYING, attempted=True)
+                try:
+                    result = apply(rec, None)
+                except Exception:
+                    logger.warning("Direct memory write ended without a receipt")
+            landed = result["outcome"] in ("changed", "added")
+            final = STATUS_APPLIED if landed else STATUS_FAILED
+            rec = self._mark(pid, final, **result)
+            return {"ok": landed, "applied": landed, "status": final,
+                    "written": len(rec["operations"]) if landed else 0, "proposal": public(rec)}
         try:
             apply(rec, lambda index, outcome: self._set_outcome(pid, index, outcome))
         except Exception:
@@ -1100,6 +1166,21 @@ def _sane(key: str, rec: Any) -> dict | None:
     an unknown status is read as failed; nothing here raises."""
     if not isinstance(rec, dict):
         return None
+    if key.startswith("mp-d-") or "direct" in rec or str(rec.get("origin")) in DIRECT:
+        ops, direct = rec.get("operations"), rec.get("direct")
+        try:
+            valid = (rec.get("origin") in DIRECT and isinstance(direct, dict) and direct.get("nonce")
+                     and isinstance(ops, list)
+                     and bool(ops) and all(isinstance(op, dict) and op.get("target") == "direct"
+                                           and op.get("destination") in (*TARGETS, "vector") for op in ops)
+                     and key == _direct_id(rec["origin"], ops, direct)
+                     and rec.get("status") in _KNOWN_STATUSES)
+        except (TypeError, ValueError):
+            valid = False
+        if valid:
+            return {**rec, "id": key}
+        return {"id": key, "status": STATUS_FAILED, "reason": "damaged_record", "operations": [],
+                "ts": 0, "origin": "damaged"}
     ops, damaged = [], False
     for op in rec.get("operations") if isinstance(rec.get("operations"), list) else []:
         if (isinstance(op, dict) and op.get("target") in TARGETS and isinstance(op.get("text"), str)
@@ -1120,9 +1201,7 @@ def _sane(key: str, rec: Any) -> dict | None:
 
 
 def _copy(rec: dict) -> dict:
-    out = dict(rec)
-    out["operations"] = [dict(op) for op in rec.get("operations") or []]
-    return out
+    return deepcopy(rec)
 
 
 def _card(queue: Any, card: Any) -> dict | None:
@@ -1149,7 +1228,8 @@ def _withdraw(queue: Any, card: Any, by: str) -> None:
 def card_summary(rec: dict) -> str:
     """The card's one line: who proposes how many writes, and why they wait. No fact."""
     count = len(rec.get("operations") or [])
-    who = "/refine" if rec.get("origin") == "refine" else "Background review"
+    who = {"refine": "/refine", "memory_tool": "Model memory tool", "remember_api": "Memory API",
+           "remember_mcp": "MCP client"}.get(rec.get("origin"), "Background review")
     line = f"{who} proposes {count} memory write{'s' if count != 1 else ''}"
     if rec.get("tainted"):
         line += " from a conversation that read untrusted content or was not watched from its start"
@@ -1163,16 +1243,31 @@ def public(rec: dict | None) -> dict | None:
     if not isinstance(rec, dict):
         return None
     ops = rec.get("operations") if isinstance(rec.get("operations"), list) else []
-    return {"id": rec.get("id"), "origin": rec.get("origin"), "session_id": rec.get("session_id"),
+    result = {"id": rec.get("id"), "origin": rec.get("origin"), "session_id": rec.get("session_id"),
             "reason": rec.get("reason"), "tainted": bool(rec.get("tainted")), "status": rec.get("status"),
             "ts": rec.get("ts"), "decided_ts": rec.get("decided_ts"), "card": rec.get("card"),
             "operations": [{"target": op.get("target"), "text": op.get("text"),
                             **({"outcome": op["outcome"]} if op.get("outcome") else {})}
                            for op in ops if isinstance(op, dict)]}
+    if "direct" in rec:
+        result["operations"] = []
+        if rec["direct"].get("actor"):
+            result["actor"] = rec["direct"]["actor"]
+        for op in ops:
+            item = deepcopy(op)
+            item["target"] = item.pop("destination")
+            if rec.get("outcome"):
+                item["outcome"] = rec["outcome"]
+            result["operations"].append(item)
+        for field in ("undo_ref", "record_id"):
+            if rec.get(field):
+                result[field] = rec[field]
+    return result
 
 
 def apply_to_rings(living: Callable[[], Any], *, switched_on: Callable[[], bool],
-                   detect: Callable[[str], list], audit: Callable[[], Any] | None = None
+                   detect: Callable[[str], list], audit: Callable[[], Any] | None = None,
+                   direct: Callable[[dict], dict] | None = None,
                    ) -> Callable[[dict, Callable], dict]:
     """The writer :meth:`MemoryProposalStore.settle` calls for an approved proposal: each
     fact goes through what a direct review write goes through — the owner's memory switch,
@@ -1181,6 +1276,9 @@ def apply_to_rings(living: Callable[[], Any], *, switched_on: Callable[[], bool]
     A fact with a final outcome is not tried again."""
     def apply(rec: dict, note: Callable[[int, str], None]) -> dict:
         from ..cognition.memory import CoreMemoryOverBudget
+
+        if "direct" in rec:
+            return direct(rec) if direct is not None else {"outcome": "refused"}
 
         try:
             module = living() if switched_on() is True else None

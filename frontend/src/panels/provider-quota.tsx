@@ -6,6 +6,7 @@
    as a short fingerprint. */
 import React from 'react';
 import { Card, Row, State, Tag, arr, asLive, mono, useApi } from '../panel-kit';
+import { DailySpend } from './daily-spend';
 
 export const QUOTA_PATH = '/api/llm/quota';
 
@@ -49,6 +50,7 @@ export function ProviderQuotaPanel() {
           ))}
         </div>
       ))}
+      <DailySpend />
     </Card>
   );
 }

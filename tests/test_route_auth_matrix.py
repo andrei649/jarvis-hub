@@ -254,6 +254,7 @@ WS_GUARDED_IN_HANDLER = {
 # these as "user"; each is proved by a probe in test_route_inhandler_guards.py
 # (user-tier caller refused, owner admitted).
 IN_HANDLER_STEP_UP = {
+    "POST /api/memory/consolidate/apply": "admin for SQLite writes",
     "POST /api/vlm/composer/prepare": "admin when selected_turn=true",
     "POST /api/vlm/composer/describe-prepared": "admin when selected_turn=true",
     "POST /api/vlm/composer/chat-prepared": "admin when selected_turn=true",
@@ -267,6 +268,11 @@ IN_HANDLER_STEP_UP = {
 # it is pinned here with a probe.
 _INH = "tests/test_route_inhandler_guards.py::"
 IN_HANDLER_GUARD_SITES = {
+    "agents/core/routers/memory_kg.py:memory_consolidate_apply": (
+        _INH + "test_step_up_refuses_a_user_tier_caller[POST /api/memory/consolidate/apply]",),
+    "agents/core/routers/sessions.py:get_session_presence": (
+        "tests/test_session_presence.py::test_auth_validation_identity_and_read_only",
+        "tests/test_session_presence.py::test_wait_rechecks_admin_and_reconnected_store"),
     "agents/core/routers/dashboard.py:dashboard_today_entries": (
         "tests/test_finish_line_memory_source.py::test_source_references_require_admin_even_when_user_can_read_entries",),
     "agents/core/routers/dashboard.py:dashboard_today_entry": (
@@ -281,7 +287,8 @@ IN_HANDLER_GUARD_SITES = {
     "agents/core/routers/hermes_runtime.py:_send_events": (
         _INH + "test_hermes_event_push_stops_when_credential_is_revoked",),
     "agents/core/routers/composer_vision.py:_selected_owner_scope": tuple(
-        _INH + f"test_step_up_refuses_a_user_tier_caller[{route}]" for route in sorted(IN_HANDLER_STEP_UP)),
+        _INH + f"test_step_up_refuses_a_user_tier_caller[{route}]" for route in sorted(IN_HANDLER_STEP_UP)
+        if route.startswith("POST /api/vlm/composer/")),
 }
 _GUARD_CALLS = {"admin_guard", "user_guard", "_admin_guard", "_user_guard"}
 
@@ -336,6 +343,8 @@ IN_HANDLER_TIER_SITES = {
     "agents/core/routers/sessions.py:resume_session": (
         "tests/test_h440_title_lineage.py::test_a_guest_cannot_resume_an_imported_session_by_its_title",
         "tests/test_session_transcript.py::test_board_receipt_only_in_owner_resume_projection"),
+    "agents/core/routers/sessions.py:view_session": (
+        "tests/test_session_view.py::test_view_user_access_and_owner_only_board_sources",),
     "agents/core/routers/memory_hud.py:memory": (
         "tests/test_session_transcript.py::test_board_receipt_only_in_owner_resume_projection",),
     "agents/core/routers/sessions.py:get_recent_plans": (

@@ -43,6 +43,7 @@ beforeEach(() => {
     if (call.path === '/sessions/page') {
       return onPage ? onPage(call) : reply(200, { sessions: rows20, next_cursor: null });
     }
+    if (call.path === '/api/workshop/boards') return reply(200, { ok: true, boards: [{ id: 'board_1', title: 'Private Board' }] });
     if (call.path === '/sessions' || call.path === '/sessions?archived=true') {
       return reply(200, { sessions: legacyRows });
     }
@@ -60,6 +61,142 @@ afterEach(() => {
 });
 
 describe('SessionsPanel explicit pagination', () => {
+  it('loads project names on request and filters the selected archive through older pages', async () => {
+    const projectCursor = 'p'.repeat(600);
+    onPage = call => {
+      if (call.query.get('archived') !== 'true') return reply(200, { sessions: [{ id: 'chat-1' }], next_cursor: null });
+      if (call.query.get('project_id') !== 'board_1') return reply(200, { sessions: [{ id: 'archive-1' }], next_cursor: null });
+      return reply(200, { project_id: 'board_1', sessions: call.query.has('cursor')
+        ? [{ id: 'archive-3', title: 'Older project chat', project_id: 'board_1' }]
+        : [{ id: 'archive-2', title: 'Recent project chat', project_id: 'board_1' }],
+      next_cursor: call.query.has('cursor') ? null : projectCursor });
+    };
+    render(<SessionsPanel />);
+    await screen.findByLabelText('resume chat-1');
+    expect(requests.some(call => call.path === '/api/workshop/boards')).toBe(false);
+    fireEvent.click(screen.getByRole('tab', {name: 'archived'}));
+    await screen.findByLabelText('resume archive-1');
+    fireEvent.click(screen.getByRole('button', {name: 'Choose Workshop project'}));
+    expect(await screen.findByRole('option', {name: 'Private Board (board_1)'})).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Filter sessions by project'), {target: {value: 'board_1'}});
+    expect(await screen.findByText('Recent project chat')).toBeTruthy();
+    expect(screen.getByRole('tab', {name: 'archived'}).getAttribute('aria-selected')).toBe('true');
+    expect(pageCalls().at(-1).query.get('project_id')).toBe('board_1');
+    expect(pageCalls().at(-1).query.get('archived')).toBe('true');
+    fireEvent.click(screen.getByLabelText('Load older sessions'));
+    expect(await screen.findByText('Older project chat')).toBeTruthy();
+    expect(pageCalls().at(-1).query.get('project_id')).toBe('board_1');
+    expect(pageCalls().at(-1).query.get('cursor')).toBe(projectCursor);
+    expect(legacyCalls()).toHaveLength(0);
+  });
+
+  it('filters from a visible badge even when its board is missing, then resets the project filter', async () => {
+    onPage = call => call.query.get('project_id') === 'missing_1'
+      ? reply(200, {project_id: 'missing_1', sessions: [{id: 'filed', title: 'Only this project', project_id: 'missing_1'}], next_cursor: null})
+      : reply(200, {sessions: [{id: 'filed', title: 'Unfiltered chat', project_id: 'missing_1'}], next_cursor: null});
+    render(<SessionsPanel />);
+    await screen.findByText('Unfiltered chat');
+    fireEvent.click(screen.getByRole('button', {name: 'Filter sessions by project missing_1'}));
+    expect(await screen.findByText('Only this project')).toBeTruthy();
+    expect(pageCalls().at(-1).query.get('project_id')).toBe('missing_1');
+    fireEvent.click(screen.getByRole('button', {name: 'Choose Workshop project'}));
+    expect(await screen.findByRole('option', {name: 'Missing Workshop board (missing_1)'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', {name: 'Reset filters for sessions'}));
+    expect(await screen.findByText('Unfiltered chat')).toBeTruthy();
+    expect(pageCalls().at(-1).query.has('project_id')).toBe(false);
+  });
+
+  it('clears local filters and pending row choices on a project change', async () => {
+    onPage = call => call.query.has('project_id')
+      ? reply(200, {project_id: 'board_1', sessions: [{id: 'filed', title: 'Filtered archived', project_id: 'board_1'}], next_cursor: null})
+      : reply(200, {sessions: [{id: 'filed', title: 'Unfiltered archived'}], next_cursor: null});
+    render(<SessionsPanel />);
+    await screen.findByText('Unfiltered archived');
+    fireEvent.click(screen.getByRole('tab', {name: 'archived'}));
+    await screen.findByLabelText('delete filed permanently');
+    fireEvent.click(screen.getByLabelText('delete filed permanently'));
+    fireEvent.change(searchBox(), {target: {value: 'archived'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Choose Workshop project'}));
+    await screen.findByRole('option', {name: 'Private Board (board_1)'});
+    fireEvent.change(screen.getByLabelText('Filter sessions by project'), {target: {value: 'board_1'}});
+    await screen.findByText('Filtered archived');
+    expect(screen.queryByLabelText('confirm delete filed')).toBeNull();
+    expect(searchBox().value).toBe('');
+    expect(screen.getByRole('tab', {name: 'archived'}).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it.each([
+    {project_id: undefined, sessions: [{id: 'wrong', project_id: 'board_1'}]},
+    {project_id: 'other', sessions: [{id: 'wrong', project_id: 'board_1'}]},
+    {project_id: 'board_1', sessions: [{id: 'wrong', project_id: 'other'}]},
+  ])('rejects a filtered page with a missing or wrong echo or row: %j', async invalid => {
+    onPage = call => call.query.has('project_id')
+      ? reply(200, {...invalid, next_cursor: null})
+      : reply(200, {sessions: [{id: 'unfiltered', title: 'Old row'}], next_cursor: null});
+    render(<SessionsPanel />);
+    await screen.findByText('Old row');
+    fireEvent.click(screen.getByRole('button', {name: 'Choose Workshop project'}));
+    await screen.findByRole('option', {name: 'Private Board (board_1)'});
+    fireEvent.change(screen.getByLabelText('Filter sessions by project'), {target: {value: 'board_1'}});
+    expect((await screen.findByText(/invalid session page/)).textContent).toContain('invalid session page');
+    expect(screen.queryByText('Old row')).toBeNull();
+    expect(screen.queryByLabelText('resume wrong')).toBeNull();
+    expect(legacyCalls()).toHaveLength(0);
+  });
+
+  it('rejects a mismatched older project page without appending it', async () => {
+    onPage = call => call.query.get('project_id') === 'board_1'
+      ? reply(200, {project_id: 'board_1', sessions: call.query.has('cursor')
+        ? [{id: 'wrong-older', title: 'Wrong older', project_id: 'other'}]
+        : [{id: 'project-first', title: 'Project first', project_id: 'board_1'}],
+      next_cursor: call.query.has('cursor') ? null : 'older'})
+      : reply(200, {sessions: [], next_cursor: null});
+    render(<SessionsPanel />);
+    fireEvent.click(screen.getByRole('button', {name: 'Choose Workshop project'}));
+    await screen.findByRole('option', {name: 'Private Board (board_1)'});
+    fireEvent.change(screen.getByLabelText('Filter sessions by project'), {target: {value: 'board_1'}});
+    await screen.findByText('Project first');
+    fireEvent.click(screen.getByLabelText('Load older sessions'));
+    expect((await screen.findByRole('alert')).textContent).toContain('invalid session page cursor');
+    expect(screen.queryByText('Wrong older')).toBeNull();
+    expect(screen.getByText('Project first')).toBeTruthy();
+  });
+
+  it('ignores a pending filtered older page after the project changes', async () => {
+    let releaseOlder;
+    onPage = call => {
+      if (call.query.get('project_id') === 'board_1') return call.query.has('cursor')
+        ? new Promise(resolve => { releaseOlder = resolve; })
+        : reply(200, {project_id: 'board_1', sessions: [{id: 'first', title: 'First filtered', project_id: 'board_1'}], next_cursor: 'older'});
+      return reply(200, {sessions: [{id: 'all', title: 'All projects'}], next_cursor: null});
+    };
+    render(<SessionsPanel />);
+    await screen.findByText('All projects');
+    fireEvent.click(screen.getByRole('button', {name: 'Choose Workshop project'}));
+    await screen.findByRole('option', {name: 'Private Board (board_1)'});
+    fireEvent.change(screen.getByLabelText('Filter sessions by project'), {target: {value: 'board_1'}});
+    await screen.findByText('First filtered');
+    fireEvent.click(screen.getByLabelText('Load older sessions'));
+    await waitFor(() => expect(releaseOlder).toBeDefined());
+    fireEvent.change(screen.getByLabelText('Filter sessions by project'), {target: {value: ''}});
+    await screen.findByText('All projects');
+    await act(async () => releaseOlder(reply(200, {project_id: 'board_1', sessions: [{id: 'late', title: 'Stale filtered', project_id: 'board_1'}], next_cursor: null})));
+    expect(screen.queryByText('Stale filtered')).toBeNull();
+  });
+
+  it('does not use the unfiltered legacy fallback on a server without project pagination', async () => {
+    onPage = call => call.query.has('project_id')
+      ? reply(404, {error: 'unknown project filter'})
+      : reply(200, {sessions: [{id: 'old', title: 'Old chat'}], next_cursor: null});
+    render(<SessionsPanel />);
+    await screen.findByText('Old chat');
+    fireEvent.click(screen.getByRole('button', {name: 'Choose Workshop project'}));
+    await screen.findByRole('option', {name: 'Private Board (board_1)'});
+    fireEvent.change(screen.getByLabelText('Filter sessions by project'), {target: {value: 'board_1'}});
+    await screen.findByText(/offline · GET \/sessions\/page/);
+    expect(screen.queryByText('Old chat')).toBeNull();
+    expect(legacyCalls()).toHaveLength(0);
+  });
   it('uses the admin page contract, appends and deduplicates rows, and searches loaded pages locally', async () => {
     onPage = (call) => call.query.has('cursor')
       ? reply(200, { sessions: [rows20[19], { id: 'session-21', title: 'Older-only marker', summary: 'older data', agent_id: 'frigga' }], next_cursor: null })

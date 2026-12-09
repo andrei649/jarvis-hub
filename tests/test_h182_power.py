@@ -13,6 +13,7 @@ import asyncio
 import inspect
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -244,7 +245,7 @@ def test_the_process_wide_hold_is_released_at_exit_and_on_shutdown():
     from agents import web
 
     life = inspect.getsource(web.lifespan)
-    after_yield = life.split("\n    yield\n", 1)[1]
+    after_yield = re.split(r"(?m)^[ \t]+yield[ \t]*$", life, maxsplit=1)[1]
     assert "power.KEEP_AWAKE.release_all()" in after_yield
 
 

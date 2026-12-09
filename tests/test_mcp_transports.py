@@ -160,6 +160,31 @@ def _rpc_server(calls=None) -> JarvisMCPServer:
 
 # ── Streamable HTTP: flag gate + contract ────────────────────────────────────
 
+async def test_cancelled_session_release_still_closes_http_pool(monkeypatch):
+    transport = StreamableHttpTransport(_LOOPBACK)
+    started = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def stalled(*args, **kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    async def close():
+        closed.set()
+
+    monkeypatch.setattr(transport._client, "delete", stalled)
+    monkeypatch.setattr(transport._client, "close", close)
+    transport.session_id = "synthetic"
+    transport.initialized = True
+    closing = asyncio.create_task(transport.close())
+    await asyncio.wait_for(started.wait(), 2)
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    assert closed.is_set()
+    assert transport.session_id is None and not transport.initialized
+
+
 async def test_http_transport_refused_without_flag(monkeypatch):
     monkeypatch.delenv(HTTP_CLIENT_FLAG, raising=False)
     hub = FakeMCPHub()
@@ -255,7 +280,10 @@ async def test_http_404_drops_session_and_reports_failure(monkeypatch):
     assert await srv.connect() is True
     assert srv._http.session_id == "sess-1"
     resp = await srv.call_tool("echo", {"text": "gone"})
-    assert resp == {}
+    # The peer did not declare this tool read-only. Never suggest replaying it.
+    assert resp["error"] == "mcp_write_outcome_unknown"
+    assert resp["retry"] is False
+    assert resp["server"] == "forgetful" and resp["tool"] == "echo"
     assert srv._http.session_id is None
     assert srv.is_connected() is False
 

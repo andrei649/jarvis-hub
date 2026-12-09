@@ -1,8 +1,60 @@
 # Nerva product roadmap · December 2026
 
+## December 9 · Compare daily work with Hermes 1.0
+
+[Verify a plan in Company Room](automations-operations.md#verify-an-approved-goal). H462 and H463 check task completion against the original approval. H593 settles an owner stop on an enabled sweep. Keep broader output checks and bounded replanning open.
+
+[Review the 697 requirements and later progress](DAILY_USE_P0.md#where-the-697-requirements-stand) before moving a workflow. For repeated failures, [check the saved incident](automations-operations.md#acknowledge-a-scheduled-incident) and repair the job before resuming it. H452 now [checks locally known model and delivery blockers](automations-operations.md#check-a-job-before-it-starts) before spending an attempt. Still test provider changes during execution and recovery with real destinations.
+
+Check the [scheduler and missed runs](automations-operations.md#check-the-scheduler-and-missed-runs) before moving unattended work. H451 now shows the serving process, recent callbacks and what happened to missed slots. Use [retained run history](automations-operations.md#find-an-older-run) to match the run number, including after a job is deleted. Compare the request, run and delivery before retrying. Confirm the intended profile and keep one hub per profile.
+
+Try [one background task](automations-operations.md#run-one-task-in-the-background) in desktop Chat. H072 now covers starting, checking and cancelling a local turn and finding its saved reply while working elsewhere. Broader delegation and notifications across clients remain open.
+
+Try [a recurring instruction in a saved conversation](automations-operations.md#repeat-an-instruction-in-the-same-conversation)
+with one local run. The desktop preview adds controls for H461 and H577. H460 has a simulated Telegram direct-message check.
+Before moving unattended work, verify delivery on the intended account, check pauses after an interruption and confirm results after reconnecting.
+
+Read the [Olympus comparison](research/2026-12-09-hermes-olympus.md). The release includes the sources behind all 35 earlier comparisons. The next ten checks, D36–D45, cover subsequent development and overlap the existing work. The preview has persistent read marks and [correction recovery after Stop or disconnect](chat-reconnect.md#correct-a-running-local-reply). [Workshop corrections](chat-reconnect.md#return-a-workshop-correction-to-chat) can now reach a local retry or return to the original Chat for review. Two windows competing for the same revision produced one successful claim and one conflict. Next, check recovery after restart, background alerts, verify model destinations, restart jobs and reconnect tools. Keep the 220 daily priorities and the original ratings.
+
+For H074 and H458, [manage a scheduled job from Chat](automations-operations.md#manage-a-reminder-from-chat) without leaving the conversation. The shared templates now work there. [Same-tab retries](automations-operations.md#recover-a-missing-creation-reply) preserve the original schedule after a lost reply. For H319, [review suggestions](automations-operations.md#review-a-suggestion-from-chat) before scheduling. Two windows accepting one proposal created one job. [Reviewed edits and pauses](automations-operations.md#change-or-pause-a-job-from-chat) now use the same panel. A stale decision cannot overwrite changed settings. Next, check a chosen model and delivery destination, recover ordinary creation across tabs and repair interrupted setup.
+
+For H370, [review daily spending](DAILY_USE_P0.md#check-daily-cloud-spending)
+and set a limit before moving paid work. Next, reconcile interrupted and
+mixed-model turns, compare overlapping requests against the remaining
+budget and cover other paid entry points.
+
 ## December 8 · Make Nerva the daily assistant
 
+For H210, [recover desktop startup](../desktop/README.md#if-the-desktop-cannot-start)
+when the local service is missing. Verify a failed start, an explicit retry and
+quit with both app-managed and independent services. Recovery from a crash
+after the workspace opens still needs a separate trial.
+
 Follow the [implementation order for all 220 P0 contracts](DAILY_USE_P0.md). Begin with one local conversation, verify its actual model and recover it after interruption. Move individual workflows as they pass the trials below.
+
+For step 01, [start two profiles and open them from the desktop](profile-lifecycle.md#open-another-profile-from-the-desktop). Choose a destination from **Profiles** or select a profile for each CLI command. Check that the intended profile owns the session, skill or job before changing it. Starting hubs from the desktop, removal and checks with separate private accounts remain open under HM-06.
+
+For step 02, [resume a desktop text reply](chat-reconnect.md#resume-the-same-reply) after the first words appear. Check that the rest arrives once. A hub restart or a closed tab still needs separate recovery from history. Keep two-window recovery and Workshop corrections open.
+
+For step 26, [open a second browser window](chat-reconnect.md#open-the-same-chat-in-another-window) and refresh a saved reply while keeping a draft in the first. Verify that a third conversation stays selected on the hub. Moving a live reply between windows and running on another machine remain separate checks.
+
+For step 01, [compare installed local models](DAILY_USE_P0.md#compare-installed-local-models). Filter by provider, inspect the loaded context and check the full model ID before switching. Measure actual memory use and speed separately on the target machine. [Set a local fallback order](DAILY_USE_P0.md#try-another-model-on-the-same-local-server), check which model answered and clear the list. Keep cross-provider recovery and separate auxiliary chains open.
+
+For step 11, [combine up to five skills](chat-skills.md) in Chat and try a repeated selection in the terminal. Check the order and clear it before switching tasks. Then [compare and restore a skill](skill-versions.md) in the desktop Marketplace. Verify which instructions load after restarting. Keep third-party imports and execution permissions separate.
+
+For step 16, [review scheduled text deliveries](automations-operations.md#recover-one-text-delivery) before enabling real schedules. Verify each destination, retry one confirmed refusal and leave ambiguous outcomes for inspection. Check missed runs, time changes and external delivery separately.
+
+For step 08, [save a preference across restarts](memory-write-review.md#keep-a-preference-across-restarts) in a disposable profile. The local model input trial passed for addition, correction and removal. Check each opt-in provider separately. Turn on [memory write approval](memory-write-review.md), reject a suggested fact, approve a second and verify its destination. Then [review memory removal](memory-removal.md). Keep broader forgetting open until separate stores have been checked.
+
+For indexed text in step 08, try [local search after restart](memory-write-review.md#local-search-after-restart) in the desktop preview. Check the active store, approve a test fact, correct it, switch search off and inspect it after reactivation. Verify deletion in a fresh conversation. Keep external stores and backup copies on the checklist.
+
+For step 10, [keep a copy when chat history cannot be saved](chat-reconnect.md#when-a-chat-save-cannot-be-confirmed). Verify storage and completed actions before repeating a request. Startup recovery when the hub cannot serve the interface remains open.
+
+For step 07, [name, open and branch a conversation from Chat](chat-reconnect.md#find-name-or-copy-a-conversation-from-chat). Check that a copy receives the next question and that the original stays intact. Keep the remaining lifecycle commands and cross-client checks open.
+
+For step 07, [browse saved conversations](hermes-preview.md#browse-by-source-and-recorded-calls) in Sessions or the terminal. Check the source, preview an older result and compare it with the original. Text-only transfers omit tool metadata. [Branch at a selected message](hermes-preview.md#branch-a-chat-or-move-it-to-a-project), continue the copy and move the original separately. Sessions already groups adjacent rows by local date. [Track unread replies](hermes-preview.md#track-unread-replies) across two windows. Keep full archive export, background notification behavior and filtering across unloaded pages open.
+
+For the migration rehearsal, [check search on a restored copy](backup-rehearsal.md#repair-chat-search-offline) before moving more history. The desktop preview can rebuild its chat index while the profile is stopped.
 
 Start with **SW-01** in the [active backlog](../BACKLOG.md#daily-use-after-hermes--2026-12-08). The [new audit](research/2026-12-08-hermes-audit.md) maps every original contract and the newer upstream work. The previous finish line covered nine selected outcomes. That decision and the December Workshop results remain valid within their original scope.
 
@@ -16,9 +68,19 @@ Start with **SW-01** in the [active backlog](../BACKLOG.md#daily-use-after-herme
 | SW-05 after SW-03 and SW-04 | Trust a scheduled task and its deliveries | One execution, visible per-target outcomes, no automatic retry after an ambiguous effect. Keep real schedules untouched. |
 | SW-06 | Decide by daily results | Repeat the five chosen tasks over three days. Rehearse rollback and record any work that still needs Hermes. |
 
+**Try SW-01 locally.** [Create two named profiles](profile-lifecycle.md), list them and check the selected data root with `nerva -p NAME profile status`. Explicit selection applies to one invocation. Verify the running hub separately before using online commands.
+
 **Try SW-02 locally.** [Preview a Hermes profile](hermes-preview.md) to see counts, skipped inputs and skill name conflicts. With a disposable database copy and an offline destination, review a visible text conversation, transfer it twice and undo the untouched import. Check the reported omissions. Hidden sessions, model-only rows and marked display events stay out. Migration of other categories and a full restore trial remain open.
 
-**Try SW-03 in desktop Chat.** Send two low-risk text requests, type a third draft and use [Stop this reply](design/HUD_V2_REMAINING.md) on just one response. Check the other reply and the draft. If a conversation disappears during a send, open the current chat and restore the refused plain text into an empty composer. Verify the recipient before sending. Check activity after an incomplete reply. Recovery across a disconnect or restart remains a separate trial.
+**Try SW-03 in desktop Chat.** Send two low-risk text requests, type a third draft and use [Stop this reply](design/HUD_V2_REMAINING.md) on just one response. Check the other reply and the draft. If a conversation disappears during a send, open the current chat and restore the refused plain text into an empty composer. Verify the recipient before sending. For short interruptions, try [Reconnect text replies](chat-reconnect.md) under Options. Enable **Hold follow-ups**, stop a reply with two questions waiting and send just one. Check activity after an incomplete reply. Recovery after a restart remains a separate trial.
+
+**Check interrupted work in SW-03.** On an updated desktop, try
+[encrypted browser copies](chat-reconnect.md#recover-unsent-text) for unsent
+questions and the separate hub option for visible reply fragments and
+[tool outcomes](chat-reconnect.md#check-what-an-interrupted-tool-did).
+Stop a disposable action and reopen. Check its actual effect against the
+display before deciding whether to repeat it. Keep attachment recovery,
+unmatched actions and the full Workshop export trial open.
 
 **Suggested comparison tasks.** Resume a long chat after an outage, turn a file into a corrected Workshop export, retrieve and correct a remembered fact while keeping a vault note private, run a trusted procedure against a test tool, and recover a scheduled result after one destination fails. Substitute a real priority such as Telegram or coding when needed. Use synthetic equivalents until real access is explicitly authorized. Keep separate results for simulated and live runs. Record task, build, model, input class, result, minutes, retries, interventions and incident. Avoid copying personal prompts into this repository.
 

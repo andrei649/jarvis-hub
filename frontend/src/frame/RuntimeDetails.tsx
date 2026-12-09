@@ -93,8 +93,10 @@ export function RuntimeDetails({ hub, lang, demo }: { hub: HubSnapshot; lang: La
   const label = demo || !hub.chrome.version ? pick(RUNFOOT_STRINGS, lang).product
     : fmt(pick(RUNFOOT_STRINGS, lang).version, { version: hub.chrome.version });
   const known = (value: string | null | undefined) => value || words.unknown;
+  const active = !demo && hub.serverUp && state === 'ready' ? runtime?.profile : null;
   return <Disclosure align="end" contain className="n-runfoot__runtime" buttonClassName="n-runfoot__runtime-button"
-    panelClassName="n-runfoot__runtime-panel" ariaLabel={`${words.title}, ${label}`} label={<span>
+    panelClassName="n-runfoot__runtime-panel" ariaLabel={`${words.title}, ${label}${active ? `, ${words.profile} ${active}` : ''}`} label={<span>
+      {active && <><strong className="n-runfoot__profile" title={active}>{active}</strong> · </>}
       {demo || !hub.chrome.version ? label : <span data-chrome="version">{label}</span>}
       {(uiMismatch || backendMismatch) && <span className="n-runfoot__runtime-alert" role="status" aria-label={words.mismatch}> ⚠ {words.mismatch}</span>}
     </span>}>

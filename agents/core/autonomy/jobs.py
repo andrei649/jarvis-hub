@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import re
@@ -70,6 +71,10 @@ RUN_TIMEOUT_SETTING = "jobs.run_timeout_seconds"
 DEFAULT_RUN_TIMEOUT_SECONDS = 900
 MAX_RUN_TIMEOUT_SECONDS = 86_400
 SEND_TIMEOUT_SECONDS = 30.0
+
+
+class _ReadinessChanged(Exception):
+    """A concurrent edit invalidated a proposed automatic pause."""
 
 
 class JobRunTimeout(TimeoutError):
@@ -164,11 +169,15 @@ class Job:
     _frozen_kv: list[dict] | None = field(default=None, compare=False, repr=False)
     _frozen_context: list[dict] | None = field(default=None, compare=False, repr=False)
     _frozen_self_output: dict | None = field(default=None, compare=False, repr=False)
+    _delivery_run: int | None = field(default=None, compare=False, repr=False)
 
     @property
     def runnable(self) -> bool:
-        return (self.enabled and not self.paused_reason
-                and (not self.options.get("repeat") or self.attempts < self.options["repeat"])
+        return self.enabled and not self.paused_reason and self.has_attempt
+
+    @property
+    def has_attempt(self) -> bool:
+        return ((not self.options.get("repeat") or self.attempts < self.options["repeat"])
                 and not (is_one_shot(self.cron) and self.attempts >= 1))   # H450: a one-shot runs once
 
     def as_dict(self) -> dict:
@@ -620,9 +629,20 @@ def _parse_utc(value: object) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
+def _next_utc(trigger, previous, now):
+    # Compare elapsed time in UTC. Two local slots can have the same wall clock at fall-back.
+    due = trigger.get_next_fire_time(previous, now)
+    return due.astimezone(UTC) if due is not None else None
+
+
+class _SlotAlreadyClaimed(Exception):
+    """Another boot already queued or recorded this slot."""
+
+
 def last_missed_slot(job, now: datetime, timezone, anchor: datetime) -> tuple[datetime | None, float | None]:
     """The newest scheduled slot after *anchor* and at or before *now*, and the cadence
     around it (seconds from that slot to the next; None for a one-shot)."""
+    now, anchor = now.astimezone(UTC), anchor.astimezone(UTC)
     if is_one_shot(job.cron):
         due = run_at(job.cron)
         if due is None:
@@ -630,19 +650,17 @@ def last_missed_slot(job, now: datetime, timezone, anchor: datetime) -> tuple[da
         due = due if due.tzinfo is not None else due.replace(tzinfo=timezone)
         return (due, None) if anchor < due <= now else (None, None)
     trigger = schedule_trigger(job.cron, timezone)
-    start = max(anchor, now - timedelta(seconds=CATCH_UP_LOOKBACK_S)).astimezone(timezone)
-    slot = trigger.get_next_fire_time(None, start)
-    if slot is not None and slot <= start:
-        slot = trigger.get_next_fire_time(slot, start + timedelta(seconds=1))
+    start = max(anchor, now - timedelta(seconds=CATCH_UP_LOOKBACK_S))
+    slot = _next_utc(trigger, None, start + timedelta(microseconds=1))
     last = prior = None
     for _ in range(CATCH_UP_MAX_STEPS):
         if slot is None or slot > now:
             break
         prior, last = last, slot
-        slot = trigger.get_next_fire_time(slot, slot + timedelta(seconds=1))
+        slot = _next_utc(trigger, slot, slot + timedelta(seconds=1))
     if last is None:
         return None, None
-    following = trigger.get_next_fire_time(last, last + timedelta(seconds=1))
+    following = slot
     # The cron's own period around that slot: the shorter gap on either side, so a
     # weekday job's Friday slot is judged by its daily period, not the weekend gap.
     gaps = [(following - last).total_seconds()] if following is not None else []
@@ -845,6 +863,16 @@ _JOB_COLUMNS = (
 )
 
 
+class JobCreateReplay(Exception):
+    def __init__(self, receipt):
+        self.receipt = dict(receipt)
+
+
+class JobCreationIncomplete(Exception):
+    def __init__(self, job_id):
+        self.job_id = job_id
+
+
 class JobStore:
     def __init__(self, db_path: str | Path | None = None) -> None:
         from agents.core.paths import profile_name
@@ -857,9 +885,20 @@ class JobStore:
         # queue does — the WAL is shared by the gateway drain loop and cron firings.
         self._conn = sqlite3.connect(str(self._path), check_same_thread=False, timeout=30.0)
         self._conn.row_factory = sqlite3.Row
-        with self._lock:
+        with self._lock, self._conn:
             self._conn.execute("PRAGMA busy_timeout=30000")
-            self._conn.execute("PRAGMA journal_mode=WAL")
+            # SQLite can reject a simultaneous journal-mode change without waiting.
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    self._conn.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
+            # Inspect and migrate the old columns under the same writer lock.
+            self._conn.execute("BEGIN IMMEDIATE")
             self._conn.execute(
                 """CREATE TABLE IF NOT EXISTS jobs (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, schedule_text TEXT NOT NULL,
@@ -885,6 +924,10 @@ class JobStore:
             if "last_delivery_status" not in columns:
                 self._conn.execute("ALTER TABLE jobs ADD COLUMN last_delivery_status TEXT")
             self._conn.execute("CREATE INDEX IF NOT EXISTS job_runs_job ON job_runs(job_id, id)")
+            self._conn.execute("""CREATE TABLE IF NOT EXISTS job_create_keys (
+                profile TEXT NOT NULL, key_hash TEXT NOT NULL, payload_hash TEXT NOT NULL,
+                job_id TEXT NOT NULL, state TEXT NOT NULL, first_run_id TEXT,
+                PRIMARY KEY(profile, key_hash))""")
             self._conn.execute(
                 """CREATE TABLE IF NOT EXISTS job_held (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL,
@@ -896,17 +939,26 @@ class JobStore:
                 "CREATE TABLE IF NOT EXISTS scheduler_results "
                 "(job_id TEXT PRIMARY KEY, status TEXT NOT NULL, recorded_at TEXT NOT NULL)"
             )
-            self._conn.commit()
+            self._conn.execute("CREATE TABLE IF NOT EXISTS job_catch_ups (job_id TEXT NOT NULL, "
+                               "slot TEXT NOT NULL, claimed_at TEXT NOT NULL, PRIMARY KEY(job_id, slot))")
+            columns = {row[1] for row in self._conn.execute("PRAGMA table_info(job_catch_ups)")}
+            for name in ("action", "reason", "request_id", "run_id"):
+                if name not in columns:
+                    self._conn.execute(f"ALTER TABLE job_catch_ups ADD COLUMN {name} TEXT")
         from .jobs_scripts import ScriptAttempts
         self.script_attempts = ScriptAttempts(self)
         from .jobs_dispatch import ManualDispatch
         self.dispatch = ManualDispatch(self)
+        from .jobs_delivery import JobDeliveries
+        self.deliveries = JobDeliveries(self)
         from .jobs_incidents import JobIncidents
         from .jobs_notepad import JobNotepadKV
         from .jobs_outputs import JobOutputs
+        from .jobs_proposals import JobProposals
         self.incidents = JobIncidents(self)
         self.notepad_kv = JobNotepadKV(self)
         self.outputs = JobOutputs(self)
+        self.proposals = JobProposals(self)
         with self._lock:
             self._conn.execute("""CREATE TABLE IF NOT EXISTS job_direct_attempts (
                 run_id INTEGER PRIMARY KEY, job_id TEXT NOT NULL)""")
@@ -976,6 +1028,9 @@ class JobStore:
         action: Mapping[str, Any],
         blueprint: str | None = None,
         options: dict | None = None,
+        create_key: str | None = None,
+        payload_hash: str | None = None,
+        proposal: dict | None = None,
     ) -> Job:
         options = validate_options(options if options is not None else {}, url_screen=getattr(self, 'url_screen', None))
         name = " ".join(str(name or "").split())
@@ -990,26 +1045,68 @@ class JobStore:
         guard_job(dict(action), options)  # H457: strict prompt scan + self-lifecycle guard
         cron, _description = resolve_schedule(schedule_text, zone=self._schedule_zone())
         with self._lock:
-            count = self._conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
-            if count >= MAX_JOBS:
-                raise ValueError(f"the store holds {MAX_JOBS} jobs; delete one first")
-            job_id = secrets.token_hex(6)
-            now = utc_now()
-            self._conn.execute(
-                """INSERT INTO jobs (id, name, schedule_text, cron, action, enabled, blueprint,
-                       created_at, updated_at, options) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)""",
-                (job_id, name, str(schedule_text).strip(), cron, json.dumps(dict(action), ensure_ascii=False),
-                 blueprint, now, now, json.dumps(options)),
-            )
-            self._conn.commit()
+            conn = self._conn
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                key_hash = hashlib.sha256(create_key.encode("ascii")).hexdigest() if create_key else None
+                if key_hash:
+                    bound = conn.execute("SELECT * FROM job_create_keys WHERE profile=? AND key_hash=?",
+                                         (self.profile, key_hash)).fetchone()
+                    if bound is not None:
+                        raise JobCreateReplay(bound)
+                if proposal is not None:
+                    if cron != proposal["cron"]:
+                        raise ValueError("the reviewed schedule changed; request a fresh proposal")
+                    # A dismissal and a creation race for the same row. Rollback restores it.
+                    if not self.proposals.consume_locked(proposal["id"]):
+                        raise KeyError(proposal["id"])
+                count = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+                if count >= MAX_JOBS:
+                    raise ValueError(f"the store holds {MAX_JOBS} jobs; delete one first")
+                job_id = secrets.token_hex(6)
+                now = utc_now()
+                conn.execute(
+                    """INSERT INTO jobs (id, name, schedule_text, cron, action, enabled, blueprint,
+                           created_at, updated_at, options) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)""",
+                    (job_id, name, str(schedule_text).strip(), cron, json.dumps(dict(action), ensure_ascii=False),
+                     blueprint, now, now, json.dumps(options)),
+                )
+                if key_hash:
+                    conn.execute("INSERT INTO job_create_keys VALUES (?, ?, ?, ?, 'pending', NULL)",
+                                 (self.profile, key_hash, payload_hash, job_id))
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
         job = self.get(job_id)
         if job is None:  # pragma: no cover — the row was just inserted under the lock
             raise RuntimeError("job vanished after insert")
         return job
 
+    def complete_create(self, create_key: str, job_id: str, first_run_id: str | None) -> None:
+        key_hash = hashlib.sha256(create_key.encode("ascii")).hexdigest()
+        with self._lock, self._conn:
+            updated = self._conn.execute(
+                "UPDATE job_create_keys SET state='complete', first_run_id=? "
+                "WHERE profile=? AND key_hash=? AND job_id=? AND state='pending'",
+                (first_run_id, self.profile, key_hash, job_id),
+            ).rowcount
+            if updated != 1:
+                raise RuntimeError("job creation receipt could not be completed")
+
+    def create_receipt(self, create_key: str) -> dict | None:
+        key_hash = hashlib.sha256(create_key.encode("ascii")).hexdigest()
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM job_create_keys WHERE profile=? AND key_hash=?",
+                                     (self.profile, key_hash)).fetchone()
+        return dict(row) if row else None
+
     def get(self, job_id: str) -> Job | None:
         with self._lock:
-            row = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (str(job_id),)).fetchone()
+            return self._get_locked(job_id)
+
+    def _get_locked(self, job_id: str) -> Job | None:
+        row = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (str(job_id),)).fetchone()
         return self._row_to_job(row) if row else None
 
     def list(self) -> list[Job]:
@@ -1065,6 +1162,7 @@ class JobStore:
         options: dict | None = None,
         continuity: bool | None = None,
         context_from: str | list[str] | None = None,
+        proposal: dict | None = None,
     ) -> Job:
         """Change what an existing job *is*, under the same rules that created it.
 
@@ -1151,6 +1249,8 @@ class JobStore:
                     cron, _description = resolve_schedule(text, zone=self._schedule_zone())
                     fields["schedule_text"] = text
                     fields["cron"] = cron
+                if proposal is not None:
+                    self.proposals.claim_change_locked(proposal, current, fields.get("cron", current.cron))
                 for key in ("action", "options"):
                     if key in fields:
                         fields[key] = json.dumps(fields[key], ensure_ascii=False)
@@ -1181,27 +1281,31 @@ class JobStore:
         zone = getattr(self, "schedule_zone", None)
         return zone() if callable(zone) else app_schedule_timezone()
 
-    def ensure_catch_up_claims(self) -> None:
+    def catch_up_report(self) -> tuple[list[dict], bool]:
         with self._lock:
-            self._conn.execute("CREATE TABLE IF NOT EXISTS job_catch_ups (job_id TEXT NOT NULL, "
-                               "slot TEXT NOT NULL, claimed_at TEXT NOT NULL, PRIMARY KEY(job_id, slot))")
-            self._conn.commit()
+            rows = self._conn.execute("""SELECT c.job_id,c.slot,c.action,c.reason,c.request_id,
+                COALESCE(c.run_id,CAST(r.run_id AS TEXT)) AS run_id,h.status AS run_status,
+                CASE WHEN r.status='waiting' AND h.id IS NULL THEN 'unknown'
+                     WHEN r.status='waiting' AND h.status!='pending' THEN 'completed'
+                     ELSE r.status END AS status
+                FROM job_catch_ups c LEFT JOIN job_requests r ON r.id=c.request_id AND r.job_id=c.job_id
+                LEFT JOIN job_runs h ON h.id=CAST(COALESCE(c.run_id,CAST(r.run_id AS TEXT)) AS INTEGER)
+                    AND h.job_id=c.job_id
+                ORDER BY c.slot DESC,c.job_id DESC LIMIT 21""").fetchall()
+        return ([{"job_id": row["job_id"], "slot": row["slot"],
+                  "action": row["action"] or "legacy", "reason": row["reason"],
+                  "status": row["status"], "request_id": row["request_id"],
+                  "run_id": row["run_id"], "run_status": row["run_status"]}
+                 for row in rows[:20]], len(rows) > 20)
 
-    def claim_catch_up(self, job_id: str, slot: str) -> bool:
-        """Claim one missed slot for catch-up, once across boots and processes (H459)."""
-        with self._lock:
-            cursor = self._conn.execute("INSERT OR IGNORE INTO job_catch_ups(job_id, slot, claimed_at) "
-                                        "VALUES (?, ?, ?)", (job_id, slot, utc_now()))
-            # Bounded: only a job's newest claims can matter (slots are newest-first).
-            self._conn.execute("DELETE FROM job_catch_ups WHERE job_id=? AND slot NOT IN (SELECT slot FROM "
-                               "job_catch_ups WHERE job_id=? ORDER BY slot DESC LIMIT 32)", (job_id, job_id))
-            self._conn.commit()
-            return cursor.rowcount == 1
-
-    def release_catch_up(self, job_id: str, slot: str) -> None:
-        with self._lock:
-            self._conn.execute("DELETE FROM job_catch_ups WHERE job_id=? AND slot=?", (job_id, slot))
-            self._conn.commit()
+    def claim_catch_up_locked(self, job_id: str, slot: str) -> None:
+        """Share the caller's transaction with the queued request or missed-run record."""
+        cursor = self._conn.execute("INSERT OR IGNORE INTO job_catch_ups(job_id, slot, claimed_at) "
+                                    "VALUES (?, ?, ?)", (job_id, slot, utc_now()))
+        if not cursor.rowcount:
+            raise _SlotAlreadyClaimed
+        self._conn.execute("DELETE FROM job_catch_ups WHERE job_id=? AND slot NOT IN (SELECT slot FROM "
+                           "job_catch_ups WHERE job_id=? ORDER BY slot DESC LIMIT 32)", (job_id, job_id))
 
     def claim_tick(self, job_id: str, slot: str) -> bool:
         with self._lock:
@@ -1228,13 +1332,15 @@ class JobStore:
                 self._conn.execute("BEGIN IMMEDIATE")
                 # A historical run and incident remain inspectable after configuration removal.
                 cursor = self._conn.execute("DELETE FROM jobs WHERE id = ?", (str(job_id),))
+                # Pending reviews contain a copy of the old configuration.
+                self._conn.execute("DELETE FROM job_proposals WHERE json_extract(details, '$.job_id')=?",
+                                   (str(job_id),))
                 self._conn.execute("DELETE FROM job_latest_outputs WHERE job_id = ?", (str(job_id),))
                 self._conn.execute("DELETE FROM job_run_inbox WHERE job_id = ?", (str(job_id),))
                 self._conn.execute("DELETE FROM job_notepad_kv WHERE job_id = ?", (str(job_id),))
+                self.deliveries.delete_locked(self._conn, str(job_id))
                 self._conn.execute("DELETE FROM job_held WHERE job_id = ?", (str(job_id),))
                 self._conn.execute("DELETE FROM job_ticks WHERE job_id = ?", (str(job_id),))
-                self._conn.execute("CREATE TABLE IF NOT EXISTS job_catch_ups (job_id TEXT NOT NULL, "
-                                   "slot TEXT NOT NULL, claimed_at TEXT NOT NULL, PRIMARY KEY(job_id, slot))")
                 self._conn.execute("DELETE FROM job_catch_ups WHERE job_id = ?", (str(job_id),))
                 self._prune_run_history_locked(self._conn, str(job_id))
                 self._conn.commit()
@@ -1266,7 +1372,8 @@ class JobStore:
             (*keep_args, *keep_args, global_limit))
 
     def record_failure(self, job_id: str, *, started_at: str, finished_at: str,
-                       error_code: str, error: object, broker=None) -> tuple[JobRun, int]:
+                       error_code: str, error: object, broker=None,
+                       block: Job | None = None) -> tuple[JobRun, int]:
         """One durable failed run, live counter and incident in a write transaction."""
         from .jobs_incidents import safe_diagnostic
 
@@ -1275,10 +1382,14 @@ class JobStore:
             conn = self._conn
             conn.execute("BEGIN IMMEDIATE")
             try:
+                if block is not None and self._get_locked(job_id) != block:
+                    raise _ReadinessChanged
                 row = conn.execute("SELECT consecutive_failures FROM jobs WHERE id=?", (job_id,)).fetchone()
                 failures = int(row[0]) + 1 if row else 1
                 paused_reason = (f"{failures} consecutive failures; last: {safe_error}"[:MAX_TEXT]
                                  if failures >= MAX_FAILURES else None)
+                if block is not None:
+                    paused_reason = safe_error[:MAX_TEXT]
                 if row:
                     conn.execute("""UPDATE jobs SET last_run_at=?,last_status=?,last_summary=?,
                         consecutive_failures=?,paused_reason=COALESCE(?,paused_reason),updated_at=?
@@ -1431,18 +1542,26 @@ class JobStore:
         status: str,
         summary: str = "",
         error: str | None = None,
+        catch_up_slot: str | None = None,
+        catch_up_reason: str | None = None,
     ) -> JobRun:
         summary = str(summary or "")[:MAX_TEXT]
         error = None if error is None else str(error)[:MAX_TEXT]
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
+                if catch_up_slot is not None:
+                    self.claim_catch_up_locked(job_id, catch_up_slot)
                 cursor = self._conn.execute(
                     """INSERT INTO job_runs (job_id, started_at, finished_at, status, summary, error)
                        VALUES (?, ?, ?, ?, ?, ?)""",
                     (str(job_id), started_at, finished_at, status, summary, error),
                 )
                 run_id = int(cursor.lastrowid)
+                if catch_up_slot is not None:
+                    self._conn.execute("UPDATE job_catch_ups SET action='missed',reason=?,run_id=? "
+                                       "WHERE job_id=? AND slot=?",
+                                       (catch_up_reason, str(run_id), job_id, catch_up_slot))
                 self._prune_run_history_locked(self._conn, str(job_id))
                 self._conn.commit()
             except BaseException:
@@ -1462,6 +1581,8 @@ class JobStore:
             held_id = int(cursor.lastrowid)
             self._conn.execute(
                 """DELETE FROM job_held WHERE job_id = ? AND id NOT IN (
+                       SELECT held_id FROM job_deliveries WHERE held_id IS NOT NULL AND status='held'
+                   ) AND id NOT IN (
                        SELECT id FROM job_held WHERE job_id = ? ORDER BY id DESC LIMIT ?)""",
                 (str(job_id), str(job_id), MAX_HELD_PER_JOB),
             )
@@ -1488,10 +1609,21 @@ class JobStore:
 
     def runs(self, job_id: str, limit: int = 20) -> list[JobRun]:
         limit = max(1, min(int(limit), MAX_RUNS_KEPT))
+        return self._query_runs(limit=limit, job_id=str(job_id))
+
+    def _query_runs(self, *, limit: int, job_id: str | None = None,
+                    before: int | None = None) -> list[JobRun]:
+        query = "SELECT * FROM job_runs WHERE 1=1"
+        params: list[Any] = []
+        if job_id is not None:
+            query += " AND job_id = ?"
+            params.append(str(job_id))
+        if before is not None:
+            query += " AND id < ?"
+            params.append(before)
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM job_runs WHERE job_id = ? ORDER BY id DESC LIMIT ?",
-                (str(job_id), limit),
+                query + " ORDER BY id DESC LIMIT ?", (*params, limit),  # nosec B608 - fixed clauses, bound values
             ).fetchall()
         return [
             JobRun(int(r["id"]), r["job_id"], r["started_at"], r["finished_at"], r["status"], r["summary"] or "", r["error"])
@@ -1501,15 +1633,17 @@ class JobStore:
     def runs_recent(self, limit: int = 100, job_id: str | None = None) -> list[JobRun]:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("run limit must be 1-100")
-        with self._lock:
-            if job_id is None:
-                rows = self._conn.execute("SELECT * FROM job_runs ORDER BY id DESC LIMIT ?",
-                                          (limit,)).fetchall()
-            else:
-                rows = self._conn.execute("SELECT * FROM job_runs WHERE job_id=? ORDER BY id DESC LIMIT ?",
-                                          (str(job_id), limit)).fetchall()
-        return [JobRun(int(r["id"]), r["job_id"], r["started_at"], r["finished_at"],
-                       r["status"], r["summary"] or "", r["error"]) for r in rows]
+        return self._query_runs(limit=limit, job_id=job_id)
+
+    def runs_page(self, *, limit: int, job_id: str | None = None,
+                  before: int | None = None) -> tuple[list[JobRun], int | None]:
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("run limit must be 1-100")
+        if before is not None and (type(before) is not int or not 1 <= before <= 2**63 - 1):
+            raise ValueError("before must be a positive SQLite run ID")
+        rows = self._query_runs(limit=limit + 1, job_id=job_id, before=before)
+        page = rows[:limit]
+        return page, page[-1].id if len(rows) > limit else None
 
 
 # ── the runner ───────────────────────────────────────────────────────────────
@@ -1542,6 +1676,16 @@ class JobRunner:
         self._submit_task = None
         from .jobs_media import ScheduledMedia
         self.media = ScheduledMedia(self)
+        from .jobs_text import ScheduledText
+        self.text_delivery = ScheduledText(self)
+        self._recovery_scan = "not_run"
+        self._recovery_checked_at = None
+        self._recovery_failures = 0
+
+    def recovery_report(self) -> dict:
+        recent, more = self.store.catch_up_report()
+        return {"scan": self._recovery_scan, "checked_at": self._recovery_checked_at,
+                "failures": self._recovery_failures, "recent": recent, "more": more}
 
     def bind_scripts(self, *, submit, get, find):
         self._script_runtime.bind(submit=submit, get=get, find=find)
@@ -1698,6 +1842,8 @@ class JobRunner:
         return sorted(self._registered_jobs())
 
     def snapshot(self) -> dict:
+        from .jobs_health import diagnostics
+
         jobs = self.store.list()
         alive = self.scheduler_alive()
         zone = self.scheduler_timezone()
@@ -1709,6 +1855,7 @@ class JobRunner:
             if alive and job.runnable and isinstance(due, datetime) and due.tzinfo is not None:
                 next_runs[job.id] = due.astimezone(zone).isoformat()
         return {
+            **diagnostics(self, self._scheduler()),
             "alive": alive,
             "timezone": str(zone),
             "registered": sorted(registered),
@@ -1767,6 +1914,23 @@ class JobRunner:
         return runs
 
     def fire_overdue_jobs(self, now: datetime | None = None) -> list[dict]:
+        """Run the boot catch-up scan and expose its latest outcome."""
+        self._recovery_scan = "running"
+        self._recovery_checked_at = datetime.now(UTC).isoformat()
+        self._recovery_failures = 0
+        try:
+            outcomes = self._scan_overdue_jobs(now)
+        except BaseException:
+            self._recovery_scan = "failed"
+            self._recovery_failures += 1
+            self._recovery_checked_at = datetime.now(UTC).isoformat()
+            raise
+        if self._recovery_scan == "running":
+            self._recovery_scan = "incomplete" if self._recovery_failures else "complete"
+        self._recovery_checked_at = datetime.now(UTC).isoformat()
+        return outcomes
+
+    def _scan_overdue_jobs(self, now: datetime | None = None) -> list[dict]:
         """Catch up the slots the hub was down for (H459), once, at boot.
 
         For each runnable job, the newest slot since it last did anything (created,
@@ -1777,21 +1941,22 @@ class JobRunner:
         older (or over :data:`CATCH_UP_MAX_PER_BOOT`), it is recorded as a skipped run.
         Each slot is claimed in ``job_catch_ups`` — not the fallback ticker's
         ``job_ticks`` high-water mark — so a second boot or process never runs it twice;
-        a claim whose enqueue fails is released. A clock ahead of the wall clock catches
+        the claim commits with its request or history row. A clock ahead of the wall clock catches
         nothing up; without a running scheduler a one-shot inside the 300 s misfire
         window is caught up here too. Safe mode catches nothing up.
         """
         if self._held():
+            self._recovery_scan = "skipped"
             return []
         timezone = self.scheduler_timezone()
         wall = datetime.now(UTC)
-        now = (now or wall).astimezone(timezone)
+        now = (now or wall).astimezone(UTC)
         if (now - wall).total_seconds() > CATCH_UP_CLOCK_SKEW_S:
             # Never catch up a slot that has not happened on the wall clock.
             logger.warning("missed-slot catch-up skipped: the clock given (%s) is ahead of the wall clock",
                            now.isoformat())
+            self._recovery_scan = "skipped"
             return []
-        self.store.ensure_catch_up_claims()
         live_scheduler = self.scheduler_alive()
         outcomes: list[dict] = []
         queued = 0
@@ -1804,11 +1969,13 @@ class JobRunner:
                 marks.append(_parse_utc(latest[0].started_at))
             known = [mark for mark in marks if mark is not None]
             if not known:
+                self._recovery_failures += 1
                 continue
             try:
                 slot, gap = last_missed_slot(job, now, timezone, max(known))
             except Exception:
-                logger.warning("job %s: missed slots could not be computed", job.id, exc_info=True)
+                self._recovery_failures += 1
+                logger.warning("job %s: missed slots could not be computed", job.id)
                 continue
             if slot is None or (gap is not None and gap <= CATCH_UP_MIN_GAP_S):
                 continue
@@ -1816,19 +1983,17 @@ class JobRunner:
             if gap is None and late <= ONE_SHOT_MISFIRE_S and live_scheduler:
                 continue   # the running scheduler's own misfire window still runs this one-shot
             slot_key = slot.astimezone(UTC).isoformat()
-            # Claimed in its own table (one row per job and slot), never in job_ticks: a
-            # catch-up must not raise the fallback ticker's high-water mark.
-            if not self.store.claim_catch_up(job.id, slot_key):
-                continue
             outcome = {"job_id": job.id, "slot": slot_key, "late_s": int(late)}
             within = late <= catch_up_grace(gap)
             if within and queued < CATCH_UP_MAX_PER_BOOT:
                 try:
-                    receipt = self.store.dispatch.enqueue(job.id, origin="catch_up")
-                except (ValueError, sqlite3.Error) as exc:
+                    receipt = self.store.dispatch.enqueue(job.id, origin="catch_up", catch_up_slot=slot_key)
+                except _SlotAlreadyClaimed:
+                    continue
+                except (ValueError, sqlite3.Error):
+                    self._recovery_failures += 1
                     # Not queued, so not consumed: a later boot may try this slot again.
-                    logger.warning("job %s: catch-up not queued: %s", job.id, exc)
-                    self.store.release_catch_up(job.id, slot_key)
+                    logger.warning("job %s: catch-up not queued", job.id)
                     continue
                 queued += 1
                 outcomes.append({**outcome, "action": "queued", "request": receipt})
@@ -1836,11 +2001,16 @@ class JobRunner:
                 why = (f"is past its {int(catch_up_grace(gap))}s catch-up window" if not within
                        else f"is over this boot's cap of {CATCH_UP_MAX_PER_BOOT} catch-up runs")
                 stamp = utc_now()
-                self.store.record_run(
-                    job.id, started_at=stamp, finished_at=stamp, status=STATUS_SKIPPED,
-                    summary=(f"missed while the hub was down: the {slot_key} slot {why}; "
-                             "the next slot runs as scheduled"),
-                )
+                try:
+                    self.store.record_run(
+                        job.id, started_at=stamp, finished_at=stamp, status=STATUS_SKIPPED,
+                        summary=(f"missed while the hub was down: the {slot_key} slot {why}; "
+                                 "the next slot runs as scheduled"),
+                        catch_up_slot=slot_key,
+                        catch_up_reason="outside_window" if not within else "boot_limit",
+                    )
+                except _SlotAlreadyClaimed:
+                    continue
                 outcomes.append({**outcome, "action": "missed"})
         if any(item["action"] == "queued" for item in outcomes):
             self.register_manual()
@@ -1866,6 +2036,45 @@ class JobRunner:
     def create(self, **kwargs: Any) -> Job:
         return self.arm(**kwargs)[0]
 
+    def propose(self, blueprint: str, params: dict, *, agent: str) -> dict:
+        return self.store.proposals.propose(blueprint, params, agent=agent)
+
+    def propose_change(self, operation: str, job: str, changes: dict, *, agent: str) -> dict:
+        return self.store.proposals.propose_change(operation, job, changes, agent=agent)
+
+    def apply_change(self, proposal_id: str, operation: str):
+        return self.store.proposals.apply_change(self, proposal_id, operation)
+
+    def _scheduled_agent(self, action):
+        agent = str(action.get("agent") or "jarvis")
+        # Interactive routing can fall back to Jarvis. A scheduled prompt must
+        # stay with the agent the owner selected.
+        agents = getattr(self._orch, "agents", None)
+        if agents is not None and agent not in agents:
+            raise ValueError(f"scheduled agent {agent!r} is unavailable")
+        return agent
+
+    def accept_proposal(self, proposal_id: str):
+        if not re.fullmatch(r"[a-f0-9]{32}", proposal_id):
+            raise KeyError(proposal_id)
+        # A space cannot appear in a caller-supplied HTTP Idempotency-Key.
+        key = "proposal " + proposal_id
+        proposal = self.store.proposals.get(proposal_id)
+        if proposal is None:
+            receipt = self.store.create_receipt(key)
+            if receipt is not None:
+                raise JobCreateReplay(receipt)
+            raise KeyError(proposal_id)
+        if str(self.scheduler_timezone()) != proposal["timezone"]:
+            raise ValueError("the scheduler time zone changed; request a fresh proposal")
+        if proposal["action"]["type"] == "ask":
+            self._scheduled_agent(proposal["action"])
+        # Resolve relative times only when proposing. An expired instant fails normal validation.
+        at = run_at(proposal["cron"])
+        return self.arm(name=proposal["name"], schedule_text=at.isoformat() if at else proposal["schedule_text"],
+                        action=proposal["action"], blueprint=proposal["blueprint"], options={"deliver": []},
+                        first_run=False, create_key=key, payload_hash=proposal_id, proposal=proposal)
+
     def arm(self, *, first_run: bool | None = None, **kwargs: Any) -> tuple[Job, dict | None, str]:
         """Create and schedule a job and, when first_run_decision agrees, queue a first run now.
 
@@ -1878,9 +2087,11 @@ class JobRunner:
         never a stored option. Returns the job, the request's receipt (None when none
         was queued) and the confirmation every surface prints.
         """
+        create_key = kwargs.pop('create_key', None)
+        payload_hash = kwargs.pop('payload_hash', None)
         self._toolset_names(kwargs.get('options'))
         binding = self.media.prepare(kwargs.get("action") or {}, kwargs.get("options"))
-        job = self.store.create(**kwargs)
+        job = self.store.create(**kwargs, create_key=create_key, payload_hash=payload_hash)
         self.media.bind(job, binding)
         if job.options.get('script') or (job.options.get('monitor_script') or job.options.get('monitor_url')):
             self.register_scripts()
@@ -1897,7 +2108,11 @@ class JobRunner:
                 # The job is armed either way; a refused first run must not read as a
                 # refused job (a retry would arm a duplicate).
                 logger.warning("job %s: first run not queued: %s", job.id, exc)
+                if create_key:
+                    raise JobCreationIncomplete(job.id) from exc
                 receipt, why = None, f"not queued ({exc})"
+        if create_key:
+            self.store.complete_create(create_key, job.id, receipt['id'] if receipt else None)
         return job, receipt, arm_confirmation(job, receipt, why=why, scheduler_alive=self.scheduler_alive(),
                                               safe_mode=self._held())
 
@@ -1907,10 +2122,10 @@ class JobRunner:
         after its own."""
         try:
             timezone = self.scheduler_timezone()
-            current = (now or datetime.now(UTC)).astimezone(timezone)
+            current = (now or datetime.now(UTC)).astimezone(UTC)
             trigger = schedule_trigger(job.cron, timezone)
-            due = trigger.get_next_fire_time(None, current)
-            after = trigger.get_next_fire_time(due, due) if due is not None else None
+            due = _next_utc(trigger, None, current)
+            after = _next_utc(trigger, due, due + timedelta(seconds=1)) if due is not None else None
         except Exception:
             return None
         if due is None:
@@ -1985,10 +2200,13 @@ class JobRunner:
 
     def pause(self, job_id: str, reason: str) -> Job:
         job = self.store.pause(job_id, reason)
+        self._after_pause(job_id)
+        return job
+
+    def _after_pause(self, job_id: str) -> None:
         self.unregister(job_id)
         self.store.dispatch.cancel_queued(job_id, origin=("first_run", "first_run_asked"),
                                           reason="job paused before its first run")
-        return job
 
     def resume(self, job_id: str) -> Job:
         job = self.store.resume(job_id)
@@ -2076,6 +2294,9 @@ class JobRunner:
                           or job.options.get('monitor_url'))
         if script_job:
             return await self._script_runtime.fire(job, started)
+        blocked = self._preflight(job, started)
+        if blocked is not None:
+            return blocked
         pending = self.store.start_direct_run(job_id, started)
         if pending is None:
             self.unregister(job_id)
@@ -2091,7 +2312,7 @@ class JobRunner:
             candidate = value
 
         try:
-            summary, notepad = await self._bounded_execute(job, publish)
+            summary, notepad = await self._bounded_execute(replace(job, _delivery_run=pending.id), publish)
         except JobSuppressed as suppressed:
             summary, notepad = f"Suppressed: {suppressed.reason}", suppressed.notepad
         except Exception as exc:
@@ -2134,6 +2355,27 @@ class JobRunner:
             if not deadline.expired():
                 raise               # an inner timeout keeps its own message
             raise JobRunTimeout(f"run exceeded its {seconds}s deadline ({RUN_TIMEOUT_SETTING})") from exc
+
+    def _preflight(self, job: Job, started: str) -> JobRun | None:
+        from .jobs_health import BLOCKING, readiness
+
+        if not job.has_attempt or job.action.get("type") not in {"ask", "brief"} or job.options.get("no_agent"):
+            return None
+        for code, reason in readiness(self, job):
+            if code not in BLOCKING:
+                continue
+            try:
+                run, failures = self.store.record_failure(
+                    job.id, started_at=started, finished_at=utc_now(), error_code=code,
+                    error=f"Paused before execution. {reason}", block=job,
+                )
+            except _ReadinessChanged:
+                return self.store.record_run(job.id, started_at=started, finished_at=utc_now(),
+                                             status=STATUS_SKIPPED, summary="Job changed during readiness check")
+            self._after_pause(job.id)
+            self._incident(job, run.error or "", failures)
+            return run
+        return None
 
     def _failed(self, job: Job, started: str, exc: Exception, *, run_id: int | None = None) -> JobRun:
         finished = utc_now()
@@ -2203,8 +2445,8 @@ class JobRunner:
                 written = persist_problem(
                     ErrorLog(
                         code="E_JOB_PAUSED",
-                        message=(f"job '{job.name}' paused itself after {failures} consecutive "
-                                 f"{incident['failure_type']} failures: {error}"),
+                        message=(f"Job '{job.name}' paused. Consecutive failures: {failures}. "
+                                 f"Latest ({incident['failure_type']}): {error}"),
                         category=ErrorCategory.INTERNAL,
                         severity=ErrorSeverity.ERROR,
                         component=f"job:{job.id}",
@@ -2219,7 +2461,7 @@ class JobRunner:
                 logger.warning("job incident could not be persisted", exc_info=True)
                 with contextlib.suppress(Exception):
                     self.store.incidents.release_alert(incident["id"])
-        logger.error("job '%s' paused itself after %d consecutive failures: %s", job.name, failures, error)
+        logger.error("job '%s' paused (consecutive failures: %d): %s", job.name, failures, error)
 
     # actions ----------------------------------------------------------------
 
@@ -2253,6 +2495,7 @@ class JobRunner:
 
     async def _ask(self, job: Job, action: Mapping[str, Any], *,
                    publish_candidate: Callable[[str], None] | None = None) -> tuple[str, str]:
+        agent = self._scheduled_agent(action)
         prompt = str(action.get("prompt", ""))
         from agents.core.security.quarantine import fence_tool_result
 
@@ -2316,8 +2559,8 @@ class JobRunner:
                 router = getattr(self._orch, "llm_router", None)
                 if not callable(getattr(router, "select_backend", None)):
                     raise SelectionError("job pins require the governed model router")
-                router.select_backend(str(action.get("agent") or "jarvis"), prompt)
-            call_args = {"agent": str(action.get("agent") or "jarvis"), "channel": "job"}
+                router.select_backend(agent, prompt)
+            call_args = {"agent": agent, "channel": "job"}
             if callable(detailed):
                 from ..turn_stops import turn_stops_scope
 
@@ -2427,17 +2670,24 @@ class JobRunner:
         if self.quiet_hours() or estop.check_paused("jobs-held-flush", logger):
             return 0
         delivered = await self.media.flush_held()
-        for item in self.store.held():
-            try:
-                fragment = await self._send_tracked(item.text, item.channel, item.job_id)
-            except Exception as exc:
-                logger.warning("held job message could not be delivered: %s", exc)
+        self.store.deliveries.quarantine_legacy()
+        # Snapshot only IDs, so paused holds cannot hide later work behind a page limit.
+        with self.store._lock:
+            ids = self.store._conn.execute("SELECT id,job_id,created_at FROM job_held ORDER BY id").fetchall()
+        for item in ids:
+            if delivered >= 100:
                 break
-            self.store.release(item.id)
+            try:
+                fragment = await self.text_delivery.flush_one(item)
+            except Exception:
+                logger.warning("held job delivery needs review")
+                break
+            if fragment is None:
+                continue
             now = utc_now()
             self.store.record_run(
-                item.job_id, started_at=now, finished_at=now, status=STATUS_OK,
-                summary=f"{fragment} from hold (held since {item.created_at})",
+                item["job_id"], started_at=now, finished_at=now, status=STATUS_OK,
+                summary=f"{fragment} from hold (held since {item['created_at']})",
             )
             delivered += 1
         return delivered
@@ -2450,51 +2700,21 @@ class JobRunner:
             raise RuntimeError("job deleted before owner delivery")
         if job is not None and "media_ids" in job.action:
             return await self.media.deliver(job, text)
-        if job is not None and "deliver" in job.options:
-            targets = job.options["deliver"]
-            if not targets:
-                return "kept in run history (delivery disabled)"
-            channels = getattr(self._orch, "channels", None) or {}
-            missing = [target for target in targets if target not in channels]
-            if missing:
-                with contextlib.suppress(KeyError):
-                    self.store.update(job.id, last_delivery_status=STATUS_FAILED)
-                raise RuntimeError(f"delivery channels are not connected: {', '.join(missing)}")
-            scoped = replace(job, options={k: v for k, v in job.options.items() if k != "deliver"})
-            return "; ".join([await self._deliver(text, target, job=scoped, urgent=urgent) for target in targets])
-        if job is not None and self.quiet_hours():
-            if urgent and self._spend_interrupt(job):
-                fragment = await self._send_tracked(text, channel, job.id if job else None)
-                return f"{fragment} (urgent, during quiet hours)"
-            self.store.hold(job.id, text, channel)
-            if urgent:
-                return "held until quiet hours end (interrupt budget spent)"
-            return "held until quiet hours end"
-        return await self._send_tracked(text, channel, job.id if job else None)
+        if job is None:
+            return await self._send_tracked(text, channel, None)
+        return await self.text_delivery.direct(job, text, channel, urgent)
 
-    async def _send_tracked(self, text: str, channel: str | None, job_id: str | None) -> str:
+    async def _send_tracked(self, text: str, channel: str | None, job_id: str | None, *,
+                            destination=None) -> str:
         try:
-            try:
-                result = await asyncio.wait_for(self._send(text, channel), SEND_TIMEOUT_SECONDS)
-            except TimeoutError as exc:
-                name = (channel or "telegram").strip().lower()
-                raise TimeoutError(f"{name} send timed out after {SEND_TIMEOUT_SECONDS:g}s") from exc
-        except Exception:
-            if job_id is not None:
-                with contextlib.suppress(KeyError):
-                    self.store.update(job_id, last_delivery_status=STATUS_FAILED)
-            raise
-        if job_id is not None:
-            with contextlib.suppress(KeyError):
-                self.store.update(job_id, last_delivery_status=STATUS_OK)
-        return result
+            return await asyncio.wait_for(self._send(text, channel, destination), SEND_TIMEOUT_SECONDS)
+        except TimeoutError as exc:
+            name = (channel or "telegram").strip().lower()
+            raise TimeoutError(f"{name} send timed out after {SEND_TIMEOUT_SECONDS:g}s") from exc
 
-    async def _send(self, text: str, channel: str | None) -> str:
-        import os
-
+    async def _send(self, text: str, channel: str | None, destination=None) -> str:
         channel = (channel or "telegram").strip().lower()
-        channels = getattr(self._orch, "channels", None) or {}
-        adapter = channels.get(channel)
+        adapter, owner = destination or self.text_delivery.destination(channel)
         if adapter is None:
             raise RuntimeError(f"channel {channel!r} is not connected")
         # Agent silence was handled before delivery/holding. Do not reinterpret
@@ -2506,10 +2726,6 @@ class JobRunner:
             else {}
         )
         if channel == "telegram":
-            get_setting = getattr(self._orch, "get_setting", None)
-            owner = os.environ.get("AUTONOMY_OWNER_CHAT_ID", "") or str(
-                (get_setting("autonomy.owner_chat_id", "") if callable(get_setting) else "") or ""
-            )
             if not owner.strip():
                 raise RuntimeError("no owner chat is configured (autonomy.owner_chat_id)")
             ok = await adapter.send(text, chat_id=int(owner), **send_options)

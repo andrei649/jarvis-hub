@@ -18,6 +18,7 @@ import re
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from pathlib import Path
 from types import MappingProxyType
 
 from agents.core.env_config import env_str
@@ -51,6 +52,82 @@ _TASKS: Mapping[str, tuple[str, str, bool]] = MappingProxyType({
     # H414: the open-ended stateless call (``run_oneshot``). Same rail, its own override.
     "oneshot": ("JARVIS_AUX_ONESHOT_MODEL", DEFAULT_LOCAL_MODEL, True),
 })
+
+
+def _model_override(raw: str) -> str:
+    if not isinstance(raw, str) or _model_invalid(raw):
+        raise AuxiliaryConfigError("invalid auxiliary model override")
+    return raw.strip(" ")
+
+
+def auxiliary_models_problem(value: object) -> str | None:
+    """The saved task map uses the same bounded model IDs as environment overrides."""
+    if (type(value) is not dict or len(value) > len(_TASKS)
+            or any(not isinstance(task, str) or task not in _TASKS
+                   or not isinstance(model, str) or not model.strip(" ")
+                   or model != model.strip(" ") or _model_invalid(model)
+                   for task, model in value.items())):
+        return "auxiliary_models: expected known task names mapped to non-empty model IDs of at most 256 printable characters"
+    return None
+
+
+def _model_invalid(model: str) -> bool:
+    return len(model) > 256 or not model.isprintable()
+
+
+def _saved_choices() -> tuple[dict[str, str], set[str]]:
+    """Read the selected profile without creating a store for an untouched profile."""
+    from agents.core import managed_scope, settings_db
+
+    pin = managed_scope.setting_pin("llm", "auxiliary_models")
+    if pin is not None and auxiliary_models_problem(pin[0]):
+        raise AuxiliaryConfigError("invalid managed auxiliary model settings")
+    if Path(settings_db.DB_PATH).exists():
+        try:
+            found, saved = settings_db.read_raw_setting("llm", "auxiliary_models", readonly=True)
+        except settings_db.SettingsUnreadable as exc:
+            raise AuxiliaryConfigError("auxiliary model settings unavailable") from exc
+        if not found:
+            saved = {}
+    else:
+        saved = {}
+    if auxiliary_models_problem(saved):
+        raise AuxiliaryConfigError("invalid auxiliary model settings")
+    pinned = pin[0] if pin is not None else {}
+    return {**saved, **pinned}, set(pinned)
+
+
+def _task_choice(task: str, lookup: Callable[[str], str], saved: Mapping[str, str],
+                 pinned: set[str]) -> dict[str, str | None]:
+    name, fallback, _ = _TASKS[task]
+    override = _model_override(lookup(name))
+    if task in pinned:
+        model, source = saved[task], "managed setting"
+    elif override:
+        model, source = override, "environment"
+    elif task in saved:
+        model, source = saved[task], "profile"
+    elif task == "session_title":
+        model, source = fallback, "default"
+    else:
+        model, source = None, "active model"
+    return {"task": task, "model": model, "source": source,
+            "fallback": fallback, "env_name": name}
+
+
+def auxiliary_settings(*, lookup: Callable[[str], str] = env_str):
+    """Read the editable map and its effective choices from the same snapshot.
+
+    The map includes managed leaves for settings validation and preserves profile
+    values hidden by environment overrides. Only the choices belong in a view.
+    """
+    saved, pinned = _saved_choices()
+    return saved, [_task_choice(task, lookup, saved, pinned) for task in _TASKS]
+
+
+def auxiliary_choices(*, lookup: Callable[[str], str]) -> list[dict[str, str | None]]:
+    """Show each task's effective fixed choice, or its dynamic active-model fallback."""
+    return auxiliary_settings(lookup=lookup)[1]
 
 #: A one-shot's output budget: the ceiling a caller may ask for, and the default.
 MAX_ONESHOT_TOKENS = 1024
@@ -150,17 +227,20 @@ def _direct_local_request_check(router, backend, model, prompt, system, max_toke
 def resolve_auxiliary_model(
     task: str, active_model: str | None, *, env: Mapping[str, str] | None = None,
 ) -> str:
-    """Resolve a fixed task's model from one current, validated environment read."""
+    """Resolve one task's model from managed, environment, profile and fallback layers."""
     if not isinstance(task, str) or task not in _TASKS:
         raise AuxiliaryConfigError("unknown auxiliary task")
-    name, fallback, _ = _TASKS[task]
-    raw = env_str(name) if env is None else env.get(name, "")
-    if not isinstance(raw, str) or len(raw) > 256 or not raw.isprintable():
-        raise AuxiliaryConfigError("invalid auxiliary model override")
-    selected = raw.strip(" ")
-    # A cosmetic title always defaults to the declared small local model. Other
-    # auxiliary tasks keep their existing active-model fallback.
-    return selected or (fallback if task == "session_title" else active_model or fallback)
+    lookup = env_str if env is None else lambda name: env.get(name, "")
+    saved, pinned = _saved_choices()
+    choice = _task_choice(task, lookup, saved, pinned)
+    return choice["model"] or active_model or choice["fallback"]
+
+
+def _auxiliary_wire_model(backend, model: str) -> str:
+    if type(backend) is OllamaBackend:
+        from .physical_local import ollama_local_selector
+        return ollama_local_selector(model)
+    return model
 
 
 def json_schema_supported(backend, model: str) -> bool:
@@ -169,7 +249,7 @@ def json_schema_supported(backend, model: str) -> bool:
     if getattr(backend, "supports_json_schema", False) is not True:
         return False
     refused = getattr(backend, "json_schema_refused", None)
-    return not (callable(refused) and refused(model) is True)
+    return not (callable(refused) and refused(_auxiliary_wire_model(backend, model)) is True)
 
 
 def local_json_schema_supported(router, task: str) -> bool:
@@ -189,10 +269,7 @@ def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False):
     active_model = None if task == "session_title" else getattr(router, "active_model", None)
     model = resolve_auxiliary_model(task, active_model)
     backend = router.local_backend
-    wire_model = model
-    if private_direct and type(backend) is OllamaBackend:
-        from .physical_local import ollama_local_selector
-        wire_model = ollama_local_selector(model)
+    wire_model = _auxiliary_wire_model(backend, model)
 
     async def generate(*, system: str, prompt: str, max_tokens: int,
                        temperature: float, summary_idle: float | None = None,
@@ -216,7 +293,7 @@ def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False):
                     backend, model, role=task)} if isinstance(backend, LMStudioBackend) else {})
                 return await stream_summary(
                     backend, DEFAULT_IDLE if summary_idle is None else summary_idle,
-                    model=model, prompt=prompt, system=system,
+                    model=wire_model, prompt=prompt, system=system,
                     max_tokens=max_tokens, temperature=temperature, **recovery,
                 )
             # H414: a one-shot caller's stream hook rides the same guarded scope — the
@@ -387,7 +464,7 @@ async def resolve_btw_fork_budget(router) -> int:
     try:
         resolve = getattr(backend, "resolve_context_window", None)
         if callable(resolve):
-            window = await resolve(model)
+            window = await resolve(_auxiliary_wire_model(backend, model))
         elif callable(getattr(backend, "context_window", None)):
             window = backend.context_window(model)
     except Exception:  # noqa: BLE001 — an unknown window takes the family table

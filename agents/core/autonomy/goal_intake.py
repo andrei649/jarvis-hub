@@ -133,6 +133,7 @@ REFUSALS: Mapping[str, str] = {
         "write`), `scope: unrestricted`, or `step: <kind>: <what>` lines (a limit in words, "
         "like `boundaries: only docs/`, is kept as a boundary but is not a scope)"),
     "invalid_plan_step": "a step names its kind first: `step: research: read the Q3 figures`",
+    "completion_needs_steps": "add at least one plan step to check task completion",
     "plan_step_out_of_scope": (
         "a step's kind is not in the goal's scope (`scope:` names step kinds; say a limit in "
         "words with `boundaries:` or `files:`)"),
@@ -309,8 +310,11 @@ def draft_from_text(
     verification = parsed.get("verification")
     if verification:
         checks = tuple(
-            SuccessCheck(id=f"verify-{n}",
-                         describe=_fits(line, MAX_SENTENCE, "verification_too_long"))
+            SuccessCheck(
+                id=f"verify-{n}",
+                describe=_fits(line, MAX_SENTENCE, "verification_too_long"),
+                probe_ref=line if line == goal_contract.PLAN_TASKS_COMPLETED else "",
+            )
             for n, line in enumerate(verification, start=1)
         )
     else:
@@ -334,11 +338,16 @@ def draft_from_text(
         }
         for kind, summary in parsed.steps
     )
+    check_tasks = any(c.probe_ref == goal_contract.PLAN_TASKS_COMPLETED for c in checks)
+    if check_tasks and not plan:
+        raise GoalContractError("completion_needs_steps")
+    # At the step limit the supervisor settles the budget before it can grade.
+    slots = len(plan) + 1 if check_tasks else len(plan)
     return GoalDraft(
         title=title,
         scope_kinds=scope,
         unrestricted=unrestricted,
-        budget=Budget(max_steps=max(DEFAULT_MAX_STEPS, len(plan))),
+        budget=Budget(max_steps=max(DEFAULT_MAX_STEPS, slots)),
         deadline_at=moment + DEFAULT_DEADLINE_SECONDS,
         stop_conditions=tuple(stops) or (DEFAULT_STOP,),
         checks=checks,
@@ -360,6 +369,10 @@ def card_lines(draft: GoalDraft) -> list[str]:
         f"deadline {deadline}",
     ]
     lines += [f"check {c.id}: {c.describe}" for c in draft.checks]
+    if any(c.probe_ref == goal_contract.PLAN_TASKS_COMPLETED for c in draft.checks):
+        lines.append("The scheduler checks that every listed queue task finished. Review output quality separately.")
+    if any(c.required and not c.probe_ref for c in draft.checks):
+        lines.append("A written requirement without a probe prevents automatic success.")
     lines += [f"stop when: {s}" for s in draft.stop_conditions]
     if draft.plan:
         lines += [f"step {n}: {row['kind']}: {row['summary']}" for n, row in enumerate(draft.plan, 1)]

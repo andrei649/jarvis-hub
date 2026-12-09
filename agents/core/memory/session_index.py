@@ -74,12 +74,13 @@ PENDING_NAME = "session_index.forget"
 #: The FTS module the index uses; a test points it at a missing module to exercise the
 #: no-FTS5 fallback.
 FTS5_MODULE = "fts5"
-#: Bumped when the tables change shape; a stored index with another value is rebuilt.
-SCHEMA_VERSION = "2"
+#: Bumped when tables or snapshot classification change; an older index is rebuilt.
+SCHEMA_VERSION = "3"
 #: The turn prefix the index stores and matches — the scan reads the same prefix.
 MAX_TURN_CHARS = 20_000
 #: A snapshot larger than this is recorded as skipped, never parsed.
 MAX_INDEX_SNAPSHOT_BYTES = 64_000_000
+NON_SESSION_DIGEST = "non-session"
 #: Busy timeout (seconds) for a search or a removal opening the index.
 OPEN_TIMEOUT = 5.0
 #: Busy timeout (seconds) for the save hook: a busy index is skipped, never waited on.
@@ -338,15 +339,23 @@ def _rollback(conn: _IndexConnection) -> None:
         conn.execute("ROLLBACK")
 
 
-def _load(path: Path, size: int) -> dict | None:
-    if size > MAX_INDEX_SNAPSHOT_BYTES:
-        return None
+def read_snapshot(path: Path, limit: int, *, size: int | None = None) -> tuple[dict | None, str]:
+    """Return a snapshot and its classification: session, non-session, or skipped."""
+    if size is not None and size > limit:
+        return None, "skipped"
     try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
+        with path.open("rb") as fh:
+            raw = fh.read(limit + 1)
+        if len(raw) > limit:
+            return None, "skipped"
+        data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError):
-        return None
-    return data if is_session_snapshot_payload(data) else None
+        return None, "skipped"
+    if is_session_snapshot_payload(data):
+        return data, "session"
+    if isinstance(data, dict) and ("session_id" in data or "turns" in data):
+        return None, "skipped"
+    return None, "non-session"
 
 
 def _fields(turn: object) -> tuple[str, str, str | None, str | None, int] | None:
@@ -371,22 +380,23 @@ def _digest_update(digest: Any, turn: object) -> None:
 def _index_file(conn: _IndexConnection, stem: str, path: Path) -> str:
     """(Re)index one snapshot inside the caller's transaction. Returns ``"append"`` when
     only turns after the indexed prefix were read, ``"full"`` when the session was
-    re-read, ``"skipped"`` when the file holds no session (recorded with no turns, so it
-    is not re-read until it changes) and ``"gone"`` when it vanished."""
+    re-read, ``"skipped"`` when no session is indexed (including unrelated JSON),
+    and ``"gone"`` when it vanished."""
     try:
         st = path.stat()
     except OSError:
         _drop(conn, stem)
         return "gone"
-    payload = _load(path, st.st_size)
+    payload, classification = read_snapshot(path, MAX_INDEX_SNAPSHOT_BYTES, size=st.st_size)
     known = conn.execute(
         "SELECT indexed, session_id, nturns, digest FROM sessions WHERE stem=?", (stem,)
     ).fetchone()
     if payload is None:
         _drop(conn, stem)
         conn.execute(
-            "INSERT INTO sessions (stem, mtime_ns, size, indexed) VALUES (?, ?, ?, 0)",
-            (stem, st.st_mtime_ns, st.st_size),
+            "INSERT INTO sessions (stem, mtime_ns, size, indexed, digest) VALUES (?, ?, ?, 0, ?)",
+            (stem, st.st_mtime_ns, st.st_size,
+             NON_SESSION_DIGEST if classification == "non-session" else ""),
         )
         return "skipped"
     sid = str(payload.get("session_id"))

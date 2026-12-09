@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import httpx
 
-from agents.core.observability.egress_monitor import EGRESS_MONITOR
+from agents.core.observability.egress_monitor import EGRESS_MONITOR, request_port
 
 from .host_protocol import HostProtocolRefused, protocol_refusal
 
@@ -64,14 +64,20 @@ def _record(backend: str, request: httpx.Request, *, allowed: bool, reason: str 
     # Observability must never break generation — mirrors `_record_egress`.
     try:
         from agents.core.http_client import host_is_local
+
+        from .data_handling import current_auxiliary_task
+
         host = (request.url.host or "").lower().rstrip(".")
+        task = current_auxiliary_task()
         EGRESS_MONITOR.record(
             f"llm:{backend}",
             host,
             request.method,
             allowed=allowed,
             local=host_is_local(host),
+            port=request_port(request.url.scheme, request.url.port),
             reason=reason,
+            **({"task": task} if task else {}),
         )
     except Exception:
         pass

@@ -216,7 +216,7 @@ async def test_http_connect_passes_timeout_and_tls_and_refuses_bad_material(tmp_
             seen.update(kw)
 
         async def initialize(self):
-            return {"capabilities": {}}
+            return {"protocolVersion": "2025-11-25", "capabilities": {}}
 
         async def request(self, method, params, max_bytes=None):
             return {"result": {"tools": [{"name": "t", "inputSchema": {"type": "object"}}]}}
@@ -438,6 +438,127 @@ async def test_group_member_ignoring_sigterm_is_killed(tmp_path):
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.kill(child, signal.SIGKILL)
+
+
+@pytest.mark.skipif(not LINUX, reason="process groups are read from /proc")
+async def test_cancelling_group_grace_kills_owned_child_and_retains_record(tmp_path):
+    code = ("import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); time.sleep(60)")
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", code, stdout=asyncio.subprocess.PIPE,
+        **process_guard.spawn_kwargs())
+    proc._mcp_group = True
+    proc._mcp_start = process_guard.record(proc.pid, "cancelled", root=tmp_path)
+    task = None
+    try:
+        assert await proc.stdout.readline() == b"ready\n"
+        task = asyncio.create_task(process_guard.terminate_group(proc, grace=30, root=tmp_path))
+        await asyncio.sleep(0.1)
+        assert not task.done() and proc.returncode is None
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(proc.wait(), timeout=2)
+        assert json.loads((tmp_path / process_guard.REGISTRY_NAME).read_text()) != {}
+    finally:
+        if task is not None and not task.done():
+            task.cancel()
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+
+
+async def test_cancelling_non_group_grace_kills_child(monkeypatch):
+    monkeypatch.setattr(process_guard, "POSIX", False)
+
+    class Child:
+        pid = 12345
+        returncode = None
+
+        def __init__(self):
+            self.stopped = asyncio.Event()
+            self.killed = False
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            self.killed = True
+            self.returncode = -1
+            self.stopped.set()
+
+        async def wait(self):
+            await self.stopped.wait()
+
+    proc = Child()
+    task = asyncio.create_task(process_guard.terminate_group(proc, grace=30))
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert proc.killed
+
+
+async def test_cancelling_group_wait_rechecks_ownership(monkeypatch):
+    monkeypatch.setattr(process_guard, "POSIX", True)
+    monkeypatch.setattr(process_guard, "LINUX_PROC", True)
+    owned = True
+    killed = False
+    signals = []
+    monkeypatch.setattr(process_guard, "_group_is_ours", lambda pid, start: owned)
+    monkeypatch.setattr(process_guard, "_signal_group", lambda pid, sig: signals.append(sig) or True)
+
+    class Child:
+        pid = 12345
+        _mcp_group = True
+        _mcp_start = 1
+        returncode = None
+
+        def terminate(self):
+            raise AssertionError("the owned group should receive SIGTERM")
+
+        def kill(self):
+            nonlocal killed
+            killed = True
+
+        async def wait(self):
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(process_guard.terminate_group(Child(), grace=30))
+    await asyncio.sleep(0)
+    assert signals == [signal.SIGTERM]
+    owned = False  # The leader's pid no longer proves this group is ours.
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert signals == [signal.SIGTERM]
+    assert killed  # Only the direct child handle may be used once group ownership is uncertain.
+
+
+async def test_cancelling_member_grace_kills_owned_group(monkeypatch):
+    monkeypatch.setattr(process_guard, "POSIX", True)
+    monkeypatch.setattr(process_guard, "LINUX_PROC", True)
+    monkeypatch.setattr(signal, "SIGKILL", 9, raising=False)
+    monkeypatch.setattr(process_guard, "_group_is_ours", lambda pid, start: True)
+    monkeypatch.setattr(process_guard, "_wait_group_empty", lambda pid, until: asyncio.Event().wait())
+    signals = []
+    monkeypatch.setattr(process_guard, "_signal_group", lambda pid, sig: signals.append(sig) or True)
+
+    class Child:
+        pid = 12345
+        _mcp_group = True
+        _mcp_start = 1
+        returncode = 0
+
+        async def wait(self):
+            return self.returncode
+
+    task = asyncio.create_task(process_guard.terminate_group(Child(), grace=30))
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert signals == [signal.SIGKILL]
 
 
 @pytest.mark.skipif(not LINUX, reason="process groups are read from /proc")

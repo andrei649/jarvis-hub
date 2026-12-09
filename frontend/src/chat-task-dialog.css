@@ -57,3 +57,9 @@
 .chat-task-dialog button[type="submit"] { background: var(--n-primary); color: var(--n-on-primary); border-color: var(--n-primary); font-weight: 600; }
 .chat-task-dialog button:disabled { background: var(--surface-2); color: var(--ink-2); cursor: not-allowed; opacity: 1; }
 .chat-task-dialog :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--n-focus); outline-offset: 2px; }
+
+.chat-session-dialog { width: min(36rem, 94vw); box-sizing: border-box; }
+.chat-session-dialog :is(form, section) { display: grid; gap: .75rem; min-width: 0; }
+.chat-session-dialog button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.chat-session-dialog input[type="radio"] { width: auto; min-height: auto; }
+.chat-session-dialog footer { margin-top: 1rem; }

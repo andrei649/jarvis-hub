@@ -114,6 +114,7 @@ def test_pre_h441_three_column_binding_migrates_before_foreign_receipt_probe(tmp
     try:
         columns = {row[1] for row in cp._conn.execute("PRAGMA table_info(session_history_instances)")}
         assert "foreign_lineage" in columns
+        assert "read_marker" in columns
         assert cp._conn.execute("SELECT 1 FROM session_imports").fetchone() is None
     finally:
         cp.close()
@@ -248,10 +249,28 @@ def test_source_specific_synthetic_jsonl_excludes_system_reasoning_and_tool_payl
         '{"type":"event_msg","timestamp":"2026-10-01T00:01:00Z","payload":{"type":"agent_message","message":"answer"}}',
     ]), encoding="utf-8")
     assert [row["content"] for row in read_file("codex", codex)["turns"]] == ["question", "answer"]
-    link = tmp_path / "link.jsonl"
-    link.symlink_to(claude)
+    from tests.platform_marks import linked_test_file
+
+    link = linked_test_file(tmp_path / "link.jsonl", claude)
+    assert link.read_bytes() == claude.read_bytes()
     with pytest.raises(ForeignSourceError):
         read_file("claude", link)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory junctions")
+def test_import_uses_original_jsonl_path_on_windows(tmp_path):
+    import _winapi
+
+    original = tmp_path / "original"
+    original.mkdir()
+    source = original / "chat.jsonl"
+    source.write_text('{"type":"user","sessionId":"trial","timestamp":"2026-10-01T00:00:00Z",'
+                      '"message":{"role":"user","content":"hello"}}\n', encoding="utf-8")
+    assert read_file("claude", source)["turns"][0]["content"] == "hello"
+    alias = tmp_path / "alias"
+    _winapi.CreateJunction(str(original), str(alias))
+    with pytest.raises(ForeignSourceError, match="original JSONL path"):
+        read_file("claude", alias / source.name)
 
 
 def test_codex_rollout_metadata_id_text_blocks_and_duplicate_events(tmp_path):

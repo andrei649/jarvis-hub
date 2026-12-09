@@ -22,6 +22,7 @@ it in this module's namespace. The LM Studio lifecycle helpers `_lmstudio_or_503
 
 import asyncio
 import sys
+from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -463,6 +464,27 @@ def _restore_lifecycle_router_pair(
         _local_provider_name(router_) == provider
         and getattr(router_, "active_model", None) == runtime_model
     )
+
+
+@router.get("/api/llm/daily-spend", dependencies=[Depends(admin_guard)])
+async def daily_spend(day: str | None = None):
+    """Local estimates for one UTC day and the limit in effect today."""
+    from agents.core import cost_tracker
+    from agents.core.llm.cloud_spend import effective_cap
+
+    if day is not None:
+        try:
+            if date.fromisoformat(day).isoformat() != day:
+                raise ValueError
+        except ValueError:
+            return nocache_json({"ok": False, "reason": "invalid_utc_day"}, status_code=422)
+    try:
+        report = await asyncio.to_thread(cost_tracker.daily_report, day)
+        cap = await asyncio.to_thread(effective_cap, getattr(get_orch(), "llm_router", None))
+        return nocache_json({"ok": True, **report, "cap_usd": cap,
+                             "cap_reached": bool(cap and report["today_usd"] >= cap)})
+    except Exception:
+        return nocache_json({"ok": False, "reason": "cost_meter_unavailable"}, status_code=503)
 
 
 @router.get("/api/llm/quota", dependencies=[Depends(admin_guard)])

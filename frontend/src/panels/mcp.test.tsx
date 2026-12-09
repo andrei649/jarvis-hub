@@ -177,6 +177,31 @@ describe('MCP panel', () => {
     await waitFor(() => expect(within(region).getByText(/not accepted · too_late/)).toBeTruthy());
   });
 
+  it('refreshes a stale definition without replaying consent and refuses unversioned tools', async () => {
+    let changed = false;
+    const calls = hub((url, method) => {
+      if (url.endsWith('/remote/consent')) {
+        changed = true;
+        return {status:409, body:{error:'definition_changed'}};
+      }
+      if (url.endsWith('/api/admin/mcp')) return {status:200, body:{servers:[{
+        ...SERVERS.servers[0], trust:'full', require_tool_consent:true,
+        tools:[{name:'write', description:changed ? 'Changed inputs' : 'Original inputs',
+          definition_digest:changed ? undefined : 'a'.repeat(64), input_schema:{type:'object'}}],
+      }]}};
+      return base(url, method);
+    });
+    render(<McpPanel />);
+    const button = () => screen.getByRole('button', {name:'Allow write once'});
+    await screen.findByText('Original inputs');
+    fireEvent.click(button());
+    await screen.findByText(/tool changed/i);
+    await screen.findByText('Changed inputs');
+    expect(button().disabled).toBe(true);
+    fireEvent.click(button());
+    expect(calls.filter(c => c.url.endsWith('/remote/consent'))).toHaveLength(1);
+  });
+
   it('grants once/session runtime consent and revokes consent from McpPanel (WP-18)', async () => {
     const consentCalls: Array<{ method: string; url: string; body: any }> = [];
     hub((url, method, body) => {
@@ -195,7 +220,7 @@ describe('MCP panel', () => {
               require_tool_consent: true,
               consent_grants: { once_total: 1, session_total: 0, tools: ['create_issue'] },
               options: { max_chat_spend_usd: 5 },
-              tools: [{ name: 'create_issue', description: 'Create Linear issue', read_only: false, cost_usd: 0.1, price_status: 'metered' }],
+              tools: [{ name: 'create_issue', description: 'Create Linear issue', definition_digest: 'a'.repeat(64), input_schema: {type:'object'}, read_only: false, cost_usd: 0.1, price_status: 'metered' }],
             }],
           },
         };
@@ -207,19 +232,20 @@ describe('MCP panel', () => {
     const sessionBtn = screen.getByRole('button', { name: 'Allow create_issue for session' }) as HTMLButtonElement;
     expect(sessionBtn.disabled).toBe(true);
 
+    expect(screen.getByText('Review tool inputs')).toBeTruthy();
     fireEvent.click(onceBtn);
     await waitFor(() => expect(consentCalls).toHaveLength(1));
     expect(consentCalls[0]).toEqual({
       method: 'POST',
       url: expect.stringContaining('/api/admin/mcp/remote/consent'),
-      body: { tool: 'create_issue', duration: 'once' },
+      body: { tool: 'create_issue', definition_digest: 'a'.repeat(64), duration: 'once' },
     });
 
     fireEvent.change(screen.getByLabelText('Session ID for remote'), { target: { value: 'chat-77' } });
     expect((screen.getByRole('button', { name: 'Allow create_issue for session' }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Allow create_issue for session' }));
     await waitFor(() => expect(consentCalls).toHaveLength(2));
-    expect(consentCalls[1].body).toEqual({ tool: 'create_issue', duration: 'session', session_id: 'chat-77' });
+    expect(consentCalls[1].body).toEqual({ tool: 'create_issue', definition_digest: 'a'.repeat(64), duration: 'session', session_id: 'chat-77' });
 
     fireEvent.click(screen.getByRole('button', { name: 'Revoke all consent' }));
     await waitFor(() => expect(consentCalls).toHaveLength(3));

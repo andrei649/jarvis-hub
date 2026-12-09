@@ -27,22 +27,28 @@ opens that conversation where it was last used.
 
 import base64
 import binascii
+import contextlib
 import json
 import logging
 import re
+import sqlite3
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from agents.core import chat_cloud_history
 from agents.core.app_state import get_orch
+from agents.core.commands import Principal
+from agents.core.memory.session_search import CURSOR_PATTERN
+from agents.core.routers._component import component_unavailable
 from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
 from agents.core.validation import is_valid_session_id
 
 router = APIRouter(tags=["sessions"])
-_CURSOR_MAX_CHARS = 512
+_CURSOR_MAX_CHARS = 768  # Includes the optional project ID in the encoded view.
 _CURSOR_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _log = logging.getLogger(__name__)
 
@@ -58,22 +64,27 @@ class ResolveSessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     selector: str
     latest_mode: bool = False
+    view: bool = False
 
 
 @router.post("/sessions/resolve", dependencies=[Depends(admin_guard)])
-async def resolve_session(body: ResolveSessionRequest):
-    """Select and recap without changing the shared active/default session."""
+async def resolve_session(body: ResolveSessionRequest, req: Request):
+    """Return a recap or the selected chat view without changing the shared default."""
     from agents.core.memory.recap import render_recap
     from agents.core.session_continuation import ContinuationRefused, prepare_session
-    from agents.core.session_selectors import SessionSelectionError, resolve
+    from agents.core.session_selectors import SessionSelectionError, resolve_with_instance
 
     orch = get_orch()
     if orch is None:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     try:
         import asyncio
-        sid = await asyncio.to_thread(resolve, orch.checkpoints, body.selector,
-                                      latest_mode=body.latest_mode)
+        sid, instance = await asyncio.to_thread(resolve_with_instance, orch.checkpoints, body.selector,
+                                               latest_mode=body.latest_mode)
+        if body.view:
+            if not instance:
+                return JSONResponse({"error": "session_replaced"}, status_code=409, headers=_NO_STORE)
+            return await view_session(sid, req, expected_session_instance=instance)
         await prepare_session(orch, sid)
         history = await orch.memory.get_history(sid)
     except (SessionSelectionError, ContinuationRefused) as exc:
@@ -102,6 +113,7 @@ class SearchSessionsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str
     limit: StrictInt = 20
+    cursor: str | None = Field(default=None, pattern=CURSOR_PATTERN)
 
 
 class SearchSessionHit(BaseModel):
@@ -117,68 +129,18 @@ class SearchSessionsResponse(BaseModel):
     hits: list[SearchSessionHit]
     truncated: bool
     stopped_by: str | None
-
-
-def _seed_search_candidates(
-    checkpoints, terms: list[str], seen_pairs: set[tuple[str, int]], max_matches: int = 5000
-) -> tuple[list[dict], bool]:
-    """Scan unopened imported/continued SQLite seeds for the owner-only HTTP search route."""
-    from pathlib import Path
-
-    from agents.core.memory import persistence
-    from agents.core.memory.session_search import _match_turn
-
-    conn = getattr(checkpoints, "_conn", None)
-    lock = getattr(checkpoints, "_lock", None)
-    if conn is None or lock is None:
-        return [], False
-    mem_dir = Path(persistence.MEMORY_DIR)
-    with lock:
-        rows = conn.execute(
-            "SELECT session_id, seed_json FROM ("
-            "  SELECT i.session_id AS session_id, i.seed_json AS seed_json, COALESCE(s.started_at, i.created_at) AS ts "
-            "  FROM session_imports i JOIN sessions s ON s.id = i.session_id AND s.instance_id = i.instance_id "
-            "  UNION ALL "
-            "  SELECT c.session_id AS session_id, c.seed_json AS seed_json, COALESCE(s.started_at, c.created_at) AS ts "
-            "  FROM session_continuations c JOIN sessions s ON s.id = c.session_id AND s.instance_id = c.instance_id"
-            ") ORDER BY ts DESC, session_id DESC"
-        ).fetchall()
-    capped = False
-    out: list[dict] = []
-    seen_sids: set[str] = set()
-    for sid, raw_seed in rows:
-        if sid in seen_sids:
-            continue
-        seen_sids.add(sid)
-        if (mem_dir / f"{sid}.json").is_file():
-            continue
-        try:
-            seed_turns = json.loads(raw_seed)
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(seed_turns, list):
-            continue
-        for idx, turn in enumerate(seed_turns):
-            if (sid, idx) in seen_pairs or not isinstance(turn, dict):
-                continue
-            if _match_turn(turn, terms, None) is not None:
-                if len(out) >= max_matches:
-                    capped = True
-                    return out, capped
-                seen_pairs.add((sid, idx))
-                out.append({"session_id": sid, "turn": idx, "role": turn.get("role")})
-    return out, capped
+    next_cursor: str | None = None
 
 
 @router.post("/sessions/search", dependencies=[Depends(admin_guard)], response_model=SearchSessionsResponse)
 async def search_session_messages(body: SearchSessionsRequest):
-    """Find retained user/assistant turns; project only current owner-readable text."""
-    import asyncio
+    """Find retained owner-readable turns. Repeat with next_cursor for more.
 
-    from agents.core.memory.session_search import _match_turn, _snippet, preflight, search_sessions
-    from agents.core.security.quarantine import detect_injection_normalized
-    from agents.core.session_continuation import ContinuationRefused
-    from agents.core.session_transcript import read_transcript
+    Restart on 409 if the search order changed. A bounded page can be empty
+    and still have a cursor. Truncation without a cursor indicates incomplete coverage.
+    """
+    from agents.core.memory.history_search import SearchChanged, search_page
+    from agents.core.memory.session_search import preflight
     from agents.core.tool_rpc import ToolRPCValidationError
 
     orch = get_orch()
@@ -189,53 +151,13 @@ async def search_session_messages(body: SearchSessionsRequest):
     except ToolRPCValidationError as exc:
         return JSONResponse({"error": exc.reason}, status_code=400, headers=_NO_STORE)
     try:
-        # The index narrows candidates; the transcript reader rechecks current durable
-        # identity and redacts the full turn before a snippet is ever derived.
-        candidates = await asyncio.to_thread(search_sessions, clean["query"], limit=20)
-        terms = candidates["terms"]
-        seen_pairs = {(c["session_id"], c["turn"]) for c in candidates["hits"]}
-        seed_hits, seed_capped = await asyncio.to_thread(
-            _seed_search_candidates, orch.checkpoints, terms, seen_pairs
-        )
-        combined = list(candidates["hits"]) + seed_hits
-        histories = {}
-        hits = []
-        unavailable = False
-        for candidate in combined:
-            if len(hits) > clean["limit"]:
-                break
-            if candidate.get("injection_flagged"):
-                continue
-            sid = candidate["session_id"]
-            if sid not in histories:
-                try:
-                    histories[sid] = json.loads(await read_transcript(orch, sid))["turns"]
-                except ContinuationRefused:
-                    histories[sid] = None
-                    unavailable = True
-            turns = histories[sid]
-            if turns is None:
-                continue
-            turn = next((row for row in turns if row["turn"] == candidate["turn"]), None)
-            if turn is None or turn["role"] != candidate["role"]:
-                continue
-            matched = _match_turn(turn, terms, None)
-            if matched is None or detect_injection_normalized(turn["content"]):
-                continue
-            _, first, redacted = matched
-            hits.append({"session_id": sid, "turn": turn["turn"], "role": turn["role"],
-                         "timestamp": turn["timestamp"], "agent_id": turn["agent_id"],
-                         "snippet": _snippet(redacted, first)})
+        result = await search_page(orch, clean["query"], limit=clean["limit"], cursor=body.cursor)
+    except SearchChanged:
+        return JSONResponse({"error": "search_changed"}, status_code=409, headers=_NO_STORE)
     except Exception:
         _log.exception("Failed to search session messages")
         return JSONResponse({"error": "session_search_unavailable"}, status_code=503, headers=_NO_STORE)
-    stopped_by = candidates["stopped_by"] or (
-        "scan_cap" if seed_capped else
-        "history_unavailable" if unavailable else
-        "limit" if len(hits) > clean["limit"] else None
-    )
-    return JSONResponse({"hits": hits[:clean["limit"]], "truncated": stopped_by is not None,
-                         "stopped_by": stopped_by}, headers=_NO_STORE)
+    return JSONResponse(result, headers=_NO_STORE)
 
 
 @router.post("/sessions/import", dependencies=[Depends(admin_guard)])
@@ -260,13 +182,16 @@ async def import_session(body: ImportSessionRequest | RestoreSessionRequest):
     return JSONResponse(result, status_code=201, headers=_NO_STORE)
 
 
-def _encode_sessions_cursor(started_at: str | None, session_id: str, archived: bool) -> str:
+def _encode_sessions_cursor(started_at: str | None, session_id: str, archived: bool,
+                            project_id: str | None = None) -> str:
     payload = {"v": 1, "archived": archived, "started_at": started_at, "id": session_id}
+    if project_id is not None:
+        payload["project_id"] = project_id
     raw = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode("ascii")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def _decode_sessions_cursor(token: str, archived: bool) -> tuple[str | None, str]:
+def _decode_sessions_cursor(token: str, archived: bool, project_id: str | None = None) -> tuple[str | None, str]:
     from agents.core.validation import is_valid_session_id
 
     if (not isinstance(token, str) or not 1 <= len(token) <= _CURSOR_MAX_CHARS
@@ -279,7 +204,10 @@ def _decode_sessions_cursor(token: str, archived: bool) -> tuple[str | None, str
         value = json.loads(raw.decode("ascii"))
     except (binascii.Error, UnicodeError, ValueError, TypeError, json.JSONDecodeError):
         raise HTTPException(status_code=400, detail={"error": "invalid_cursor"}) from None
-    if (not isinstance(value, dict) or set(value) != {"v", "archived", "started_at", "id"}
+    fields = {"v", "archived", "started_at", "id"}
+    if project_id is not None:
+        fields.add("project_id")
+    if (not isinstance(value, dict) or set(value) != fields or value.get("project_id") != project_id
             or type(value["v"]) is not int or value["v"] != 1
             or type(value["archived"]) is not bool or value["archived"] is not archived
             or (value["started_at"] is not None
@@ -294,22 +222,34 @@ async def get_sessions_page(
     archived: bool = False,
     limit: int = Query(default=20, ge=1, le=100),
     cursor: str | None = None,
+    project_id: str | None = None,
+    activity: bool = False,
+    read_state: bool = False,
 ):
     """Owner-only keyset page over the full saved-session list.
 
     The legacy ``GET /sessions`` remains the bounded guest/mobile view. This route
     uses an explicit stable keyset so owners can page through older history without
-    exposing a cursor through the user-guarded endpoint.
+    exposing a cursor through the user-guarded endpoint. An optional exact
+    Workshop project ID filters before pagination and is echoed in the response.
+    Opt in to inspect each saved history for its origin and recorded assistant
+    tool calls. A null count means unavailable. Optional read state refers to the
+    latest saved assistant reply. Listing never marks a reply or selects a chat.
     """
+    from ..session_document import PROJECT_ID_RE
+
+    if project_id is not None and not PROJECT_ID_RE.fullmatch(project_id):
+        return JSONResponse({"error": "invalid_project_id"}, status_code=400, headers=_NO_STORE)
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
     try:
-        before = _decode_sessions_cursor(cursor, archived) if cursor is not None else None
+        before = _decode_sessions_cursor(cursor, archived, project_id) if cursor is not None else None
     except HTTPException:
         return JSONResponse({"error": "invalid_cursor"}, status_code=400, headers=_NO_STORE)
     try:
-        rows, has_more = orch.checkpoints.get_sessions_page(limit, archived=archived, before=before)
+        rows, has_more = orch.checkpoints.get_sessions_page(limit, archived=archived, before=before,
+                                                           project_id=project_id)
     except Exception:
         _log.exception("Failed to read a session page")
         return JSONResponse({"error": "session_page_unavailable"}, status_code=503, headers=_NO_STORE)
@@ -324,11 +264,21 @@ async def get_sessions_page(
     enriched = [{**row, **title_fields(row.get("metadata")), **_stamp_fields(row),
                  **_lineage_fields(sid, others, continued)}
                 for sid, row in zip(ids, rows, strict=True)]
+    if activity or read_state:
+        import asyncio
+
+        from ..session_continuation import saved_activity
+
+        for row in enriched:
+            details = await asyncio.to_thread(saved_activity, orch, row["id"], row.get("instance_id"),
+                                              read_state=read_state)
+            row.update(details if activity else {"read_state": details["read_state"]})
     next_cursor = None
     if has_more and rows:
         last = rows[-1]
-        next_cursor = _encode_sessions_cursor(last.get("started_at"), last["id"], archived)
-    return JSONResponse({"sessions": enriched, "next_cursor": next_cursor}, headers=_NO_STORE)
+        next_cursor = _encode_sessions_cursor(last.get("started_at"), last["id"], archived, project_id)
+    return JSONResponse({"sessions": enriched, "next_cursor": next_cursor,
+                         **({"project_id": project_id} if project_id is not None else {})}, headers=_NO_STORE)
 
 
 @router.get("/sessions", dependencies=[Depends(user_guard)])
@@ -566,9 +516,132 @@ async def delete_session(session_id: str, confirm: str = "", lineage: bool = Fal
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
+def _presence_state(orch, session_id: str) -> tuple[str, str | None]:
+    """Probe durable identity without creating a clock, loading history, or selecting a chat."""
+    from agents.core.session_archive import _files, live_session_ids
+    from agents.core.session_continuation import identity
+
+    try:
+        checkpoints = getattr(orch, "checkpoints", None)
+        conn = getattr(checkpoints, "_conn", None)
+        if conn is None:
+            return "unknown", None
+        with checkpoints._lock:
+            row = conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone()
+            current = identity(conn, session_id) if row else None
+        if row:
+            return ("present", current[1]) if current and current[1] else ("unknown", None)
+        if orch is not None and session_id in live_session_ids(orch):
+            return "unknown", None
+        # A detached transcript or archive can still mean this id is a session.
+        for path in _files(session_id, None).values():
+            try:
+                path.stat()
+            except FileNotFoundError:
+                continue
+            return "unknown", None
+        return "missing", None
+    except Exception:
+        _log.warning("Session presence unavailable", exc_info=True)
+        return "unknown", None
+
+
+class SessionPresence(BaseModel):
+    state: Literal["present", "missing", "unknown"]
+    instance: str | None
+
+
+@router.get("/sessions/{session_id}/presence", dependencies=[Depends(admin_guard)], response_model=SessionPresence)
+async def get_session_presence(req: Request, session_id: str,
+                               wait: int = Query(default=0, ge=0, le=20)):
+    """Owner-only presence; a bounded wait wakes when durable identity is removed."""
+    import asyncio
+
+    from agents.core import session_archive
+
+    if not is_valid_session_id(session_id):
+        return JSONResponse({"error": "invalid session_id"}, status_code=400, headers=_NO_STORE)
+    watcher = session_archive.watch_removal(session_id) if wait else None
+    try:
+        orch = get_orch()
+        state, instance = await asyncio.to_thread(_presence_state, orch, session_id)
+        if wait and state == "present" and watcher is not None:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(watcher[1].wait(), wait)
+            # Auth and store may have changed while this request was parked.
+            await admin_guard(req)
+            orch = get_orch()
+            state, instance = await asyncio.to_thread(_presence_state, orch, session_id)
+        return JSONResponse({"state": state, "instance": instance}, headers=_NO_STORE)
+    finally:
+        if watcher is not None:
+            session_archive.unwatch_removal(session_id, watcher)
+
+
+class SessionProjectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    project_id: str | None = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+
+
+class SessionBranchRequest(SessionProjectRequest):
+    through_turn: StrictInt = Field(ge=0)
+    request_id: str = Field(pattern=r"^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
+
+
+async def _branch_response(session_id, body=None, success=200, *, expected_session_instance=None):
+    from agents.core.foreign_history import ForeignHistoryRefused
+    from agents.core.session_branch import session_branch
+    from agents.core.session_continuation import ContinuationRefused
+
+    try:
+        result = await session_branch(get_orch(), session_id, body,
+                                      expected_session_instance=expected_session_instance)
+        return JSONResponse(result, status_code=success, headers=_NO_STORE)
+    except (ContinuationRefused, ForeignHistoryRefused) as exc:
+        return JSONResponse({"error": exc.reason}, status_code=exc.status, headers=_NO_STORE)
+    except Exception:
+        return JSONResponse({"error": "branch_unavailable"}, status_code=503, headers=_NO_STORE)
+
+
+@router.get("/sessions/{session_id}/branch", dependencies=[Depends(admin_guard)])
+async def review_session_branch(session_id: str, expected_session_instance: str | None = None):
+    return await _branch_response(session_id, expected_session_instance=expected_session_instance)
+
+
+@router.post("/sessions/{session_id}/branch", dependencies=[Depends(admin_guard)], status_code=201)
+async def copy_session_branch(session_id: str, body: SessionBranchRequest):
+    return await _branch_response(session_id, body, 201)
+
+
+@router.put("/sessions/{session_id}/project", dependencies=[Depends(admin_guard)])
+async def move_session_project(session_id: str, body: SessionProjectRequest):
+    return await _branch_response(session_id, body)
+
+
+class SessionReadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    read: bool
+
+
+@router.put("/sessions/{session_id}/read-state", dependencies=[Depends(admin_guard)])
+async def mark_session_reply(session_id: str, body: SessionReadRequest):
+    from agents.core.foreign_history import ForeignHistoryRefused
+    from agents.core.session_continuation import ContinuationRefused
+    from agents.core.session_read_state import mark_reply
+
+    try:
+        return JSONResponse(await mark_reply(get_orch(), session_id, body), headers=_NO_STORE)
+    except (ContinuationRefused, ForeignHistoryRefused) as exc:
+        return JSONResponse({"error": exc.reason}, status_code=exc.status, headers=_NO_STORE)
+    except Exception:
+        return JSONResponse({"error": "read_state_unavailable"}, status_code=503, headers=_NO_STORE)
+
+
 @router.get("/sessions/{session_id}/transcript", dependencies=[Depends(admin_guard)])
 async def get_session_transcript(session_id: str, download: bool = False, references: bool = False,
-                                 transfer: bool = False):
+                                 transfer: bool = False, read_state: bool = False):
     """Preview or download retained user/assistant text with secret redaction."""
     from fastapi.responses import Response
 
@@ -579,9 +652,10 @@ async def get_session_transcript(session_id: str, download: bool = False, refere
     if orch is None:
         return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
     try:
-        if transfer and references:
+        if (transfer and references) or (read_state and (transfer or download or references)):
             raise ContinuationRefused("invalid_projection", 422)
-        raw = await read_transcript(orch, session_id, references=references, transfer=transfer)
+        raw = await read_transcript(orch, session_id, references=references, transfer=transfer,
+                                    read_state=read_state)
     except ContinuationRefused as exc:
         return JSONResponse({"error": exc.reason}, status_code=exc.status, headers=_NO_STORE)
     except Exception:
@@ -664,6 +738,107 @@ async def get_session_plan(session_id: str, req: Request):
     return JSONResponse(todo_tool.TODOS.read(session_id), headers=_NO_STORE)
 
 
+class BackgroundRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["start", "cancel", "dismiss"]
+    expected_session_instance: str = Field(min_length=1)
+    revision: str | None
+    prompt: str | None = None
+    agent: str = "jarvis"
+
+
+@router.get("/sessions/background", dependencies=[Depends(owner_web_principal)])
+async def background_results(session_id: str | None = None, expected_session_instance: str | None = None):
+    import asyncio
+
+    from agents.core import session_background as background
+
+    if ((session_id is None) != (expected_session_instance is None)
+            or (session_id is not None and (not is_valid_session_id(session_id) or not expected_session_instance))):
+        return JSONResponse({"error": "Select an exact saved conversation."}, status_code=422, headers=_NO_STORE)
+    orch = get_orch()
+    if orch is None:
+        return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
+    try:
+        result = await asyncio.to_thread(background.store.list_items, orch.checkpoints,
+                                         session_id, expected_session_instance)
+        return JSONResponse({**result, "scheduler_running": background.available(orch)}, headers=_NO_STORE)
+    except background.HeartbeatRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status, headers=_NO_STORE)
+    except (sqlite3.Error, OSError):
+        return JSONResponse({"error": "Background results unavailable."}, status_code=503, headers=_NO_STORE)
+
+
+@router.post("/sessions/{session_id}/background", dependencies=[Depends(owner_web_principal)])
+async def change_background(session_id: str, body: BackgroundRequest):
+    from agents.core import session_background as background
+
+    if not is_valid_session_id(session_id):
+        return JSONResponse({"error": "invalid session_id"}, status_code=400, headers=_NO_STORE)
+    orch = get_orch()
+    if orch is None:
+        return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
+    try:
+        result = await background.change(orch, session_id, body.expected_session_instance,
+                                         action=body.action, revision=body.revision,
+                                         prompt=body.prompt, agent=body.agent)
+        return JSONResponse(result, headers=_NO_STORE)
+    except background.HeartbeatRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status, headers=_NO_STORE)
+    except (sqlite3.Error, OSError):
+        return JSONResponse({"error": "Check background work before retrying."}, status_code=503, headers=_NO_STORE)
+
+
+class SessionHeartbeatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_session_instance: str
+    action: Literal["start", "pause", "resume", "clear"]
+    revision: str | None
+    prompt: str | None = None
+    agent: str = "jarvis"
+    interval_seconds: StrictInt | None = None
+    limit: StrictInt | None = None
+
+
+async def _session_heartbeat(session_id: str, req: Request, principal, *, expected_session_instance: str,
+                             action: str = "status", revision: str | None = None,
+                             prompt: str | None = None, agent: str = "jarvis",
+                             interval_seconds: int | None = None, limit: int | None = None):
+    from agents.core.foreign_history import http_owner_guard
+    from agents.core.session_heartbeat import HeartbeatRefused, control
+
+    if not is_valid_session_id(session_id):
+        return JSONResponse({"error": "invalid session_id"}, status_code=400, headers=_NO_STORE)
+    orch = get_orch()
+    if orch is None:
+        return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
+    await http_owner_guard(orch.checkpoints, session_id, req)
+    try:
+        result = await control(orch, session_id, principal,
+                               expected_session_instance=expected_session_instance,
+                               action=action, revision=revision, prompt=prompt, agent=agent,
+                               interval_seconds=interval_seconds, limit=10 if limit is None else limit)
+    except HeartbeatRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status, headers=_NO_STORE)
+    return JSONResponse(result, headers=_NO_STORE)
+
+
+@router.get("/sessions/{session_id}/heartbeat")
+async def get_session_heartbeat(session_id: str, req: Request,
+                                principal: Annotated[Principal, Depends(owner_web_principal)],
+                                expected_session_instance: str = Query(...)):
+    return await _session_heartbeat(session_id, req, principal, expected_session_instance=expected_session_instance)
+
+
+@router.post("/sessions/{session_id}/heartbeat")
+async def change_session_heartbeat(session_id: str, body: SessionHeartbeatRequest, req: Request,
+                                   principal: Annotated[Principal, Depends(owner_web_principal)]):
+    return await _session_heartbeat(session_id, req, principal,
+                                    expected_session_instance=body.expected_session_instance,
+                                    action=body.action, revision=body.revision, prompt=body.prompt,
+                                    agent=body.agent, interval_seconds=body.interval_seconds, limit=body.limit)
+
+
 @router.get("/sessions/{session_id}/context", dependencies=[Depends(admin_guard)])
 async def get_session_context(session_id: str):
     """H412 — the context meter: what fills the model's window for this conversation
@@ -680,6 +855,76 @@ async def get_session_context(session_id: str):
         return JSONResponse(await breakdown(orch, session_id), headers=_NO_STORE)
     except MeterUnavailable as exc:
         return JSONResponse({"error": str(exc)}, status_code=409, headers=_NO_STORE)
+
+
+async def _display_history(orch, checkpoints, sid, instance, *, owner):
+    history = await orch.memory.get_history(sid, include_board_sources=owner)
+    shown = history[-20:]
+    if owner:
+        from agents.core.memory.interrupted import for_display
+
+        shown = await for_display(checkpoints, sid, instance, shown,
+                                  queue=getattr(orch, "autonomy_queue", None))
+    return history, shown
+
+
+@router.get("/sessions/{session_id}/view", dependencies=[Depends(user_guard)])
+async def view_session(session_id: str, req: Request, expected_session_instance: str | None = None):
+    """Display one durable session without selecting, resuming, or unarchiving it."""
+    from agents import web
+    from agents.core.foreign_history import http_owner_guard
+    from agents.core.memory.manager import RewindRefused
+    from agents.core.session_continuation import (
+        ContinuationRefused,
+        current_instance,
+        identity,
+        prepare_session,
+    )
+
+    if not is_valid_session_id(session_id):
+        return JSONResponse({"error": "invalid session_id"}, status_code=400, headers=_NO_STORE)
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
+    cp = getattr(orch, "checkpoints", None)
+    if getattr(cp, "_conn", None) is None:
+        error = component_unavailable("continuation_unavailable")
+        error.headers.update(_NO_STORE)
+        return error
+    instance = current_instance(cp, session_id)
+    if instance is None:
+        return JSONResponse({"error": "session_not_found"}, status_code=404, headers=_NO_STORE)
+    await http_owner_guard(cp, session_id, req)
+    if (expected_session_instance is not None and expected_session_instance != instance
+            or current_instance(cp, session_id) != instance):
+        return JSONResponse({"error": "session_replaced"}, status_code=409, headers=_NO_STORE)
+    try:
+        async with orch.turn_lease(session_id) as acquired:
+            if not acquired:
+                raise ContinuationRefused("source_busy")
+            with cp._lock:
+                expected = identity(cp._conn, session_id)
+            if expected is None or expected[1] != instance:
+                raise ContinuationRefused("session_replaced")
+            # A cold rewind must validate its durable head before prepare_session sees it.
+            async with orch.memory._lock:
+                orch.memory._ensure_rewind_ready(session_id, activate=False)
+            await prepare_session(orch, session_id)
+            owner = web._web_principal(req).admin
+            _, shown = await _display_history(orch, cp, session_id, instance, owner=owner)
+            if current_instance(cp, session_id) != instance:
+                raise ContinuationRefused("session_replaced")
+            await http_owner_guard(cp, session_id, req)
+            with cp._lock:
+                if identity(cp._conn, session_id) != expected:
+                    raise ContinuationRefused("session_replaced")
+            return JSONResponse({"session": session_id, "session_instance": instance,
+                                 "turns": shown}, headers=_NO_STORE)
+    except RewindRefused:
+        return JSONResponse({"error": "invalid_history"}, status_code=409, headers=_NO_STORE)
+    except ContinuationRefused as exc:
+        reason = "session_replaced" if exc.reason == "history_identity_changed" else exc.reason
+        return JSONResponse({"error": reason}, status_code=exc.status, headers=_NO_STORE)
 
 
 @router.post("/sessions/resume", dependencies=[Depends(user_guard)])
@@ -717,7 +962,11 @@ async def resume_session(req: Request):
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     from agents.core.foreign_history import http_owner_guard
+    from agents.core.session_continuation import current_instance
+    instance = current_instance(orch.checkpoints, sid)
     await http_owner_guard(orch.checkpoints, sid, req)
+    if current_instance(orch.checkpoints, sid) != instance:
+        return JSONResponse({"error": "session_replaced"}, status_code=409, headers=_NO_STORE)
     from agents.core.foreign_history import ForeignHistoryRefused
     from agents.core.session_continuation import ContinuationRefused
 
@@ -732,13 +981,17 @@ async def resume_session(req: Request):
     if checkpoints is not None:
         _keep(checkpoints, sid)   # H218: resuming an archived chat brings it back (H262: pin kept, kept_at stamped)
     from agents import web
-    history = await orch.memory.get_history(sid, include_board_sources=web._web_principal(req).admin)
+    owner = web._web_principal(req).admin
+    history, shown = await _display_history(orch, checkpoints, sid, instance, owner=owner)
+    if instance and current_instance(orch.checkpoints, sid) != instance:
+        return JSONResponse({"error": "session_replaced"}, status_code=409, headers=_NO_STORE)
     from agents.core.memory.recap import render_recap
 
     # H441 — the recap is rendered from the stored turns, never by a model; "turns"
-    # stays the last 20 raw turns for the clients that replay them.
-    return JSONResponse({"ok": True, "session": sid, "turns": history[-20:],
-                         "recap": render_recap(history)})
+    # stays the last 20 turns with optional owner-only display fragments.
+    return JSONResponse({"ok": True, "session": sid, "turns": shown,
+                         **({"session_instance": instance} if instance else {}),
+                         "recap": render_recap(history)}, headers=_NO_STORE)
 
 
 class ContinueSessionRequest(BaseModel):

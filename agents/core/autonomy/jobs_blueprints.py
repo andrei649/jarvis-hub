@@ -165,7 +165,7 @@ def validate_params(spec, params):
                     raise ValueError(f"{key} must be a number") from None
             if type(value) not in (int, float) or not field.get("minimum", 0) <= value <= 1e12:
                 raise ValueError(f"{key} must be a finite number between 0 and 1000000000000")
-        elif value is not None:
+        elif value is not None or field.get("required"):
             if not isinstance(value, str) or len(value) > field.get("max_length", 500):
                 raise ValueError(f"{key} must be bounded text")
             if field.get("required") and not value.strip():

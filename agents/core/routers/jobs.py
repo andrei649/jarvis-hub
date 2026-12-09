@@ -111,8 +111,12 @@ async def jobs_list():
         return _unavailable()
     requests = [receipt for row in runner.store.dispatch.outstanding()
                 if (receipt := runner.store.dispatch.get(row["id"])) is not None]
+    pending = runner.store.proposals.list()
+    # Older clients label every item in proposals as a new, local-only job.
     return nocache_json({"jobs": [_job_view(runner, job) for job in runner.store.list()], "scheduler": runner.snapshot(),
-                         "requests": requests, "unread_inbox_count": runner.store.outputs.unread_count()})
+                         "requests": requests, "proposals": [p for p in pending if "operation" not in p],
+                         "change_proposals": [p for p in pending if "operation" in p],
+                         "unread_inbox_count": runner.store.outputs.unread_count()})
 
 
 @router.get("/api/jobs/blueprints", dependencies=[Depends(admin_guard)])
@@ -122,13 +126,65 @@ async def jobs_blueprints():
     return nocache_json({"blueprints": blueprint_catalog()})
 
 
+def _replay_creation(runner, bound, payload_hash):
+    job_id = bound["job_id"]
+    if bound["payload_hash"] != payload_hash:
+        return JSONResponse({"error": "idempotency_key_reused",
+                             "detail": "this Idempotency-Key was already used with a different job request"},
+                            status_code=409)
+    job = runner.store.get(job_id)
+    if job is None:
+        return JSONResponse({"error": "job_creation_deleted", "detail": "the original job was deleted",
+                             "job_id": job_id}, status_code=409)
+    if bound["state"] != "complete":
+        return JSONResponse({"error": "job_creation_incomplete",
+                             "detail": "the original job was saved but setup did not complete; inspect it before retrying",
+                             "job_id": job_id}, status_code=409)
+    first = runner.store.dispatch.get(bound["first_run_id"]) if bound["first_run_id"] else None
+    if bound["first_run_id"] and first is None:
+        first = {"id": bound["first_run_id"], "job_id": job_id, "status": "history_unavailable"}
+    confirmation = f"Job already created; current schedule: {job.schedule_text} ({job.cron})"
+    if first:
+        confirmation += f"; first run {first['status'].replace('_', ' ')}"
+    result = nocache_json({"ok": True, "replayed": True, "job": _job_view(runner, job),
+                           "first_run": first, "confirmation": confirmation})
+    result.headers["Idempotent-Replayed"] = "true"
+    return result
+
+def _created(runner, job, first_run, confirmation):
+    # H687 — the first-run receipt (queued now) or null when the job waits for its cadence.
+    return nocache_json({"ok": True, "job": _job_view(runner, job), "first_run": first_run,
+                         "confirmation": confirmation}, status_code=201)
+
+
 @router.post("/api/jobs", dependencies=[Depends(admin_guard)])
-async def jobs_create(body: JobCreateBody):
-    from agents.core.autonomy.jobs import instantiate_blueprint
+async def jobs_create(body: JobCreateBody, request: Request):
+    import hashlib
+    import json
+
+    from agents.core.autonomy.jobs import (
+        JobCreateReplay,
+        JobCreationIncomplete,
+        instantiate_blueprint,
+    )
+    from agents.core.idempotency import InvalidKey, parse_key
 
     runner = _runner()
     if runner is None:
         return _unavailable()
+    try:
+        key = parse_key(request.headers.get("Idempotency-Key"))
+    except InvalidKey as exc:
+        return JSONResponse({"error": "invalid_idempotency_key", "detail": str(exc)}, status_code=400)
+    payload_hash = None
+    if key:
+        # A retry checks the saved job before the UI asks for one-time consent again.
+        payload = body.model_dump(exclude={"confirm_expensive", "acknowledge_training"})
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        payload_hash = hashlib.sha256(canonical.encode()).hexdigest()
+
+    if key and (bound := runner.store.create_receipt(key)) is not None:
+        return _replay_creation(runner, bound, payload_hash)
     try:
         if body.blueprint:
             name, schedule_text, action = instantiate_blueprint(body.blueprint, body.params)
@@ -143,12 +199,52 @@ async def jobs_create(body: JobCreateBody):
             return guarded
         job, first_run, confirmation = runner.arm(name=name, schedule_text=schedule_text, action=action,
                                                   blueprint=body.blueprint, options=body.options,
-                                                  first_run=body.first_run)
+                                                  first_run=body.first_run, create_key=key, payload_hash=payload_hash)
+    except JobCreateReplay as exc:
+        return _replay_creation(runner, exc.receipt, payload_hash)
+    except JobCreationIncomplete as exc:
+        return JSONResponse({"error": "job_creation_incomplete",
+                             "detail": "the job was saved but its first run could not be queued; inspect it",
+                             "job_id": exc.job_id}, status_code=409)
     except ValueError as exc:
         return _refused(str(exc))
-    # H687 — the first-run receipt (queued now) or null when the job waits for its cadence.
-    return nocache_json({"ok": True, "job": _job_view(runner, job), "first_run": first_run,
-                         "confirmation": confirmation}, status_code=201)
+    return _created(runner, job, first_run, confirmation)
+
+
+class ProposalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["accept", "dismiss", "edit", "pause"]
+
+
+@router.post("/api/jobs/proposals/{proposal_id}", dependencies=[Depends(admin_guard)])
+async def decide_job_proposal(proposal_id: str, body: ProposalDecision):
+    """Review a saved suggestion. The caller cannot replace the proposed action."""
+    from agents.core.autonomy.jobs import JobCreateReplay
+    from agents.core.autonomy.jobs_proposals import ProposalConflict
+
+    runner = _runner()
+    if runner is None:
+        return _unavailable()
+    try:
+        if body.decision == "dismiss":
+            if runner.store.proposals.dismiss(proposal_id):
+                return nocache_json({"ok": True, "dismissed": True})
+        elif body.decision == "accept":
+            return _created(runner, *runner.accept_proposal(proposal_id))
+        else:
+            job, operation, replayed = runner.apply_change(proposal_id, body.decision)
+            return nocache_json({"ok": True, "operation": operation, "replayed": replayed,
+                                 "job": _job_view(runner, job)})
+    except JobCreateReplay as exc:
+        return _replay_creation(runner, exc.receipt, proposal_id)
+    except ProposalConflict as exc:
+        return JSONResponse({"error": "proposal_conflict", "detail": str(exc)}, status_code=409)
+    except KeyError:
+        pass
+    except ValueError as exc:
+        return _refused(str(exc))
+    return JSONResponse({"error": "proposal is no longer pending"}, status_code=404)
 
 
 @router.get("/api/jobs/doctor", dependencies=[Depends(admin_guard)])
@@ -180,12 +276,59 @@ async def jobs_incident_ack(incident_id: int):
 
 
 @router.get("/api/jobs/runs", dependencies=[Depends(admin_guard)])
-async def jobs_runs_recent(job_id: str | None = None, limit: int = Query(default=100, ge=1, le=100)):
+async def jobs_runs_recent(job_id: str | None = None, limit: int = Query(default=100, ge=1, le=100),
+                           before: int | None = Query(None, ge=1, le=2**63 - 1)):
     runner = _runner()
     if runner is None:
         return _unavailable()
-    return nocache_json({"runs": [run.as_dict() for run in runner.store.runs_recent(limit=limit,
-                                                                                       job_id=job_id)]})
+    runs, next_before = runner.store.runs_page(limit=limit, job_id=job_id, before=before)
+    return nocache_json({"runs": [run.as_dict() for run in runs], "next_before": next_before})
+
+
+class JobDeliveryReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["retry", "acknowledge"]
+    revision: StrictStr = Field(min_length=1, max_length=128)
+
+
+@router.get("/api/jobs/deliveries", dependencies=[Depends(admin_guard)])
+async def jobs_deliveries(job_id: str | None = None, open_only: bool = True,
+                          before: int | None = Query(None, ge=1, le=2**63 - 1),
+                          limit: int = Query(50, ge=1, le=100)):
+    """Review scheduled text outcomes without exposing message content or account settings."""
+    runner = _runner()
+    if runner is None:
+        return _unavailable()
+    rows = runner.store.deliveries.list(job_id=job_id, open_only=open_only, before=before, limit=limit + 1)
+    return nocache_json({"deliveries": [runner.text_delivery.public(row) for row in rows[:limit]],
+                         "next_before": rows[limit - 1]["id"] if len(rows) > limit else None})
+
+
+@router.get("/api/jobs/deliveries/{delivery_id}", dependencies=[Depends(admin_guard)])
+async def jobs_delivery_preview(delivery_id: int):
+    """Read the exact pending text and its revision only when the owner opens it."""
+    runner = _runner()
+    if runner is None:
+        return _unavailable()
+    row = runner.store.deliveries.preview(delivery_id) if 0 < delivery_id < 2**63 else None
+    if row is None:
+        return nocache_json({"error": "Pending text unavailable. Refresh deliveries."}, 409)
+    return nocache_json(row)
+
+
+@router.post("/api/jobs/deliveries/{delivery_id}", dependencies=[Depends(admin_guard)])
+async def jobs_review_delivery(delivery_id: int, body: JobDeliveryReview):
+    """Retry one proven unsent result or close the receipt without sending. Never rerun the job."""
+    runner = _runner()
+    if runner is None:
+        return _unavailable()
+    if not 0 < delivery_id < 2**63:
+        return nocache_json({"error": "Invalid delivery ID"}, 422)
+    try:
+        row = await runner.text_delivery.review(delivery_id, body.revision, body.action)
+    except ValueError as exc:
+        return nocache_json({"error": str(exc)}, 409)
+    return nocache_json({"delivery": row})
 
 
 class JobInboxReadBody(BaseModel):
@@ -445,13 +588,15 @@ async def jobs_edit(job_id: str, body: JobEditBody):
 
 
 @router.get("/api/jobs/{job_id}/runs", dependencies=[Depends(admin_guard)])
-async def jobs_runs(job_id: str, limit: int = 20):
+async def jobs_runs(job_id: str, limit: int = 20,
+                    before: int | None = Query(None, ge=1, le=2**63 - 1)):
     runner = _runner()
     if runner is None:
         return _unavailable()
     if not 1 <= limit <= 100:
         return _refused("run limit must be 1-100")
-    return nocache_json({"runs": [run.as_dict() for run in runner.store.runs(job_id, limit=limit)]})
+    runs, next_before = runner.store.runs_page(limit=limit, job_id=job_id, before=before)
+    return nocache_json({"runs": [run.as_dict() for run in runs], "next_before": next_before})
 
 
 @router.post("/api/jobs/{job_id}/pause", dependencies=[Depends(admin_guard)])

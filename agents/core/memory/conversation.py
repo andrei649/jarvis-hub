@@ -14,9 +14,26 @@ from agents.core.paths import data_root
 from agents.core.turn_usage import validated_model_calls, validated_reply_usage
 from agents.core.validation import is_valid_session_id
 
+from ..turn_notices import record_history_save_failure, record_saved_reply
 from .persistence import RewindPersistenceError, list_sessions, load_memory_snapshot, save_memory
 
 logger = logging.getLogger("jarvis.memory.conversation")
+
+
+async def _finish_append(write):
+    # Cancelling to_thread cannot stop its writer. Keep the conversation lock
+    # until the older snapshot can no longer overwrite the following turn.
+    worker = asyncio.create_task(write)
+    cancelled = False
+    while not worker.done():
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            cancelled = True
+    result = worker.result()
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -429,11 +446,14 @@ class ConversationMemory:
                 # the actual writes in a worker thread so streaming is never blocked.
                 turn_dict = turn.to_dict()
                 turns_data = [t.to_dict() for t in self.sessions[session_id]]
+                from . import interrupted
+                draft = (None if session_id in self.foreign_origins else
+                         interrupted.writer_for(session_id, self.instances.get(session_id), role, channel))
                 try:
-                    saved = await asyncio.to_thread(
+                    saved = await _finish_append(asyncio.to_thread(
                         self._persist_turn, session_id, turn_dict, turns_data,
                         self.instances.get(session_id), self.revisions[session_id],
-                        session_id in self.rewound_sessions)
+                        session_id in self.rewound_sessions, **({"draft": draft} if draft else {})))
                     if source_scope and not saved:
                         raise OSError("sourced question snapshot was not saved")
                 except Exception:
@@ -445,6 +465,7 @@ class ConversationMemory:
                 if saved and role == "assistant":
                     from .compaction_state import _digest
 
+                    record_saved_reply(session_id, content)
                     return DurableAppendReceipt(
                         session_id, self.instances.get(session_id),
                         self.revisions[session_id], len(turns_data), _digest(turn_dict),
@@ -461,56 +482,54 @@ class ConversationMemory:
 
     def _persist_turn(self, session_id: str, turn_dict: dict, turns_data: list[dict],
                       instance_id: str | None = None, revision: int | None = None,
-                      require_rewind: bool = False):
+                      require_rewind: bool = False, *, draft=None):
         """Blocking persistence, run off the event loop (see add_turn). Per-turn
         durability is unchanged: the snapshot is still written every turn — only the
         thread it runs on differs."""
+        if draft is not None:
+            draft.before_save(turn_dict)
         # A refused sourced question must not leave a journal entry that a retry duplicates.
         sourced = "history_source" in turn_dict or "board_sources" in turn_dict or "workshop_source" in turn_dict
         if not sourced:
             self._append_log_dict(session_id, turn_dict)
-        try:
-            if instance_id:
-                save_memory(session_id, turns_data, instance_id=instance_id, revision=revision,
-                            checkpoint_mgr=self._rewind_checkpoint_mgr,
-                            require_rewind=require_rewind,
-                            foreign_origin=self.foreign_origins.get(session_id))
-            else:
-                save_memory(session_id, turns_data, revision=revision,
-                            checkpoint_mgr=self._rewind_checkpoint_mgr,
-                            require_rewind=require_rewind,
-                            foreign_origin=self.foreign_origins.get(session_id))
-        except RewindPersistenceError:
-            raise
-        except Exception as e:
-            if session_id in self.foreign_origins:
-                raise RewindPersistenceError("foreign conversation append not persisted") from e
-            logger.warning(f"Snapshot save failed: {e}")
+        if not self._write_snapshot(session_id, turns_data, instance_id, revision, require_rewind):
             return False
         if sourced:
             self._append_log_dict(session_id, turn_dict)
+        if draft is not None:
+            draft.after_save(turn_dict)
         return True
 
-    def _save_snapshot(self, session_id: str):
+    def _write_snapshot(self, session_id, turns_data, instance_id, revision, require_rewind) -> bool:
+        try:
+            saved = save_memory(session_id, turns_data, instance_id=instance_id, revision=revision,
+                                checkpoint_mgr=self._rewind_checkpoint_mgr,
+                                require_rewind=require_rewind,
+                                foreign_origin=self.foreign_origins.get(session_id))
+        except RewindPersistenceError as exc:
+            record_history_save_failure(exc)
+            raise
+        except Exception as exc:
+            record_history_save_failure(exc)
+            if session_id in self.foreign_origins:
+                raise RewindPersistenceError("foreign conversation append not persisted") from exc
+            logger.warning(f"Snapshot save failed: {exc}")
+            return False
+        if saved is not True:
+            record_history_save_failure(None)
+            return False
+        return True
+
+    def _save_snapshot(self, session_id: str) -> bool:
         """Full JSON save of the session (kept for direct/synchronous callers)."""
         try:
             turns_data = [t.to_dict() for t in self.sessions.get(session_id, [])]
-            instance_id = self.instances.get(session_id)
-            if instance_id:
-                save_memory(session_id, turns_data, instance_id=instance_id,
-                            revision=self.revisions.get(session_id, 0),
-                            checkpoint_mgr=self._rewind_checkpoint_mgr,
-                            require_rewind=session_id in self.rewound_sessions,
-                            foreign_origin=self.foreign_origins.get(session_id))
-            else:
-                save_memory(session_id, turns_data, revision=self.revisions.get(session_id, 0),
-                            checkpoint_mgr=self._rewind_checkpoint_mgr,
-                            require_rewind=session_id in self.rewound_sessions,
-                            foreign_origin=self.foreign_origins.get(session_id))
-        except RewindPersistenceError:
-            raise
-        except Exception as e:
-            logger.warning(f"Snapshot save failed: {e}")
+        except Exception as exc:
+            record_history_save_failure(exc)
+            logger.warning(f"Snapshot save failed: {exc}")
+            return False
+        return self._write_snapshot(session_id, turns_data, self.instances.get(session_id),
+                                    self.revisions.get(session_id, 0), session_id in self.rewound_sessions)
 
     async def get_history(self, session_id: str, last_n: int = None,
                           *, include_board_sources: bool = False) -> list[dict]:
@@ -539,7 +558,10 @@ class ConversationMemory:
         return "\n".join(lines)
 
     async def clear(self, session_id: str = None):
+        from ..chat_reconnect import forget
+
         async with self._lock:
+            forget(session_id)
             if session_id:
                 self.invalidate_active_images(session_id)
                 self.sessions.pop(session_id, None)

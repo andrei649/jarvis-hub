@@ -7,16 +7,20 @@ Implements the "inspectable & forgettable" principle rigorously:
   ``B_i = ln(Σ_j (now - t_j)^(-d))`` over an item's access times. Recent and
   frequently-accessed memories rank higher; stale ones decay toward forgetting.
 * **Dependency-aware deletion** — when you forget an item, anything *derived from*
-  it (its transitive dependents) is forgotten too, so the fact can't be silently
-  reconstructed later ("recontamination").
+  it through recorded dependency links is included. Other stores such as chats
+  and curated facts have their own removal controls.
 
 Times are epoch seconds; persistence is a single JSON file (atomic writes).
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import secrets
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Optional
 
@@ -38,8 +42,36 @@ def activation(access_times: list[float], now: float, decay: float = DEFAULT_DEC
     return math.log(total) if total > 0 else float("-inf")
 
 
+class ReviewChanged(Exception):
+    """The reviewed set or a backing file changed before confirmation."""
+
+
+def _check_disk(store):
+    if store.path is None:
+        return
+    try:
+        saved = json.loads(store.path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if not store._items:
+            return
+        raise ReviewChanged from None
+    if saved != store._serialize():
+        raise ReviewChanged
+
+
+def _replace_locked(store, items):
+    previous = store._items
+    store._items = items
+    try:
+        store._save()
+    except Exception:
+        store._items = previous
+        raise
+
+
 class DecayMemory(JsonStore):
     def __init__(self, path: str | Path = DEFAULT_PATH, decay: float = DEFAULT_DECAY) -> None:
+        self._review_scope = secrets.token_bytes(32)
         self.decay = decay
         super().__init__(path)
 
@@ -91,12 +123,11 @@ class DecayMemory(JsonStore):
     def ranking(self, now: Optional[float] = None, limit: int = 100) -> list[dict]:
         now = time.time() if now is None else float(now)
         with self._lock:
-            ids = list(self._items.keys())
-        scored = [
-            {"id": i, "activation": round(self.score(i, now), 4),
-             "label": self._items[i].get("label", "")}
-            for i in ids
-        ]
+            scored = [
+                {"id": key, "activation": round(activation(item["accesses"], now, self.decay), 4),
+                 "label": item.get("label", "")}
+                for key, item in self._items.items()
+            ]
         scored.sort(key=lambda r: r["activation"], reverse=True)
         return scored[:max(1, limit)]
 
@@ -106,28 +137,68 @@ class DecayMemory(JsonStore):
 
     # ── dependency-aware deletion ────────────────────────────────────────────
 
-    def _dependents(self, item_id: str) -> list[str]:
-        return [i for i, it in self._items.items() if item_id in it.get("depends_on", [])]
+    def _affected_locked(self, item_id):
+        if item_id not in self._items:
+            return {}
+        children = {}
+        for key, item in self._items.items():
+            for parent in item.get("depends_on", []):
+                children.setdefault(parent, []).append(key)
+        affected = {}
+        stack = [item_id]
+        while stack:
+            key = stack.pop()
+            if key not in affected:
+                affected[key] = self._items[key]
+                stack.extend(children.get(key, ()))
+        return affected
 
     def forget(self, item_id: str) -> list[str]:
-        """Remove *item_id* and its transitive dependents (anti-recontamination)."""
+        """Remove tracking records only. Desktop removal uses reviewed_removal."""
         with self._lock:
-            if item_id not in self._items:
-                return []
-            to_remove: list[str] = []
-            stack = [item_id]
-            seen = set()
-            while stack:
-                cur = stack.pop()
-                if cur in seen or cur not in self._items:
-                    continue
-                seen.add(cur)
-                to_remove.append(cur)
-                stack.extend(self._dependents(cur))
-            for i in to_remove:
-                self._items.pop(i, None)
-            self._save()
-            return to_remove
+            affected = self._affected_locked(item_id)
+            if affected:
+                _replace_locked(self, {k: v for k, v in self._items.items() if k not in affected})
+            return list(affected)
+
+    def reviewed_removal(self, item_id, tiers, approval=None):
+        """Preview or commit the same dependency closure under both store locks."""
+        with self._lock, tiers._lock if tiers is not None else nullcontext():
+            _check_disk(self)
+            if tiers is not None:
+                _check_disk(tiers)
+            elif self.path is not None and (self.path.parent / "cognition" / "living_tiers.json").exists():
+                raise OSError("stored tiers unavailable")
+            affected = self._affected_locked(item_id)
+            if not affected:
+                return None
+            linked = {k: tiers._items[k] for k in affected if tiers is not None and k in tiers._items}
+            # Bind even non-displayed fields and the current profile instance.
+            material = json.dumps([item_id, affected, tiers is not None, linked], sort_keys=True)
+            digest = hashlib.sha256(self._review_scope + material.encode()).hexdigest()
+            if approval is None:
+                return {"ok": True, "id": item_id, "review": digest, "tiers_available": tiers is not None,
+                        "items": [{"id": k, "label": item.get("label", ""),
+                                   "depends_on": list(item.get("depends_on", [])),
+                                   "tier": linked[k]["tier"] if k in linked else None}
+                                  for k, item in affected.items()]}
+            if (not secrets.compare_digest(approval["review"], digest)
+                    or approval["ids"] != list(affected) or approval["tier_ids"] != list(linked)):
+                raise ReviewChanged
+            # Keep the tracking IDs available for another review if interrupted
+            # between the two atomic file writes. Undo the first write on error.
+            remaining = {k: v for k, v in self._items.items() if k not in affected}
+            if linked:
+                original = tiers._items
+                _replace_locked(tiers, {k: v for k, v in original.items() if k not in linked})
+            try:
+                _replace_locked(self, remaining)
+            except Exception:
+                if linked:
+                    _replace_locked(tiers, original)
+                raise
+            self._review_scope = secrets.token_bytes(32)
+            return {"ok": True, "removed": list(affected), "removed_tiers": list(linked)}
 
     def clear(self) -> None:
         with self._lock:

@@ -153,7 +153,7 @@ class PromptBuilder:
         except Exception:
             logger.warning("skill bundle load failed; none loaded", exc_info=True)
             block = ""
-        if load.single and not block:
+        if (load.single or skill_bundles.preload_skills()) and not block:
             raise skill_bundles.SkillUnavailable()
         return block
 

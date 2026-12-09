@@ -54,7 +54,7 @@ backup needs:
   Windows service without the NSSM marker) answers ``restart: "manual"``, and the stage
   and the listing carry ``action_needed`` (``manual_restart_hint``).
   ``backups/restore-history.jsonl`` keeps the trace, deferrals and cancellations included.
-  Process marks (``hub.lock``, ``runtime.pid``) are never archived or restored.
+  Process marks (hub lock, live profile endpoint and runtime PID) are never archived or restored.
 
 CLI: ``nerva backup create|list|verify|restore`` and, for the module itself,
 ``nerva-run -m agents.core.backup create|list|verify|restore`` (the one-command story;
@@ -93,6 +93,7 @@ from agents.core.env_config import env_float, env_int, env_str
 from agents.core.estop import SENTINEL_NAME as ESTOP_SENTINEL
 from agents.core.estop import SPAWN_PAUSE_SENTINEL
 from agents.core.paths import data_root
+from agents.core.profile_endpoint import FILE as PROFILE_ENDPOINT_FILE
 from agents.core.secrets import SecretStore, SecretStoreError, _looks_like_fernet_key
 
 logger = logging.getLogger("jarvis.backup")
@@ -114,7 +115,7 @@ _APPLY_LOCK = "restore.lock"               # held while a restore is checked and
 # archiving one and restoring it planted a stale pid (a reused one reads as a live hub or
 # coordinator) that deferred every later restore (H010 review r2). They are never
 # archived, and a restore keeps what the live root held instead of an archive's copy.
-_PROCESS_MARKS = frozenset({_RUNTIME_PID, "hub.lock"})
+_PROCESS_MARKS = frozenset({_RUNTIME_PID, "hub.lock", PROFILE_ENDPOINT_FILE})
 # Lease files beside a provider-selection store (``.settings.db.selection.lock``, any
 # depth) carry no data either: they exist only to be flock()ed, and the selection gate
 # refuses one that is not 0600. An archived copy came back from a restore as 0644, so
@@ -146,6 +147,10 @@ _ROLLBACK_TAG = "prerestore-"  # automatic rollback points: jarvis-backup-[quick
 # that merely carries the name is archived as a plain file, never "snapshotted".
 _DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 _SQLITE_MAGIC = b"SQLite format 3\x00"
+# Root-only disposable search state; nested files with the same names are owner data.
+_SESSION_INDEX = "session_index.db"
+_SESSION_INDEX_PENDING = "session_index.forget"
+_SESSION_INDEX_CLAIM = re.compile(r"session_index\.forget\.[0-9]+\.[0-9]+\Z")
 QUICK_KEEP_DEFAULT = 5   # automatic quick rollback points kept (JARVIS_BACKUP_QUICK_KEEP)
 STAGE_TTL_HOURS_DEFAULT = 24.0   # a staged restore expires (JARVIS_RESTORE_STAGE_TTL_HOURS)
 RUNTIME_WAIT_DEFAULT = 60.0      # seconds a restore waits for the coordinator to yield the root
@@ -320,9 +325,10 @@ def is_state_db(path: Path) -> bool:
     quick snapshot, integrity-checked by the drill, and stripped of stale sidecars on
     restore (H010 review: ``*.sqlite`` / ``*.sqlite3`` stores were left out)."""
     path = Path(path)
-    if path.suffix not in _DB_SUFFIXES:
+    suffix = os.path.normcase(path.suffix)
+    if suffix not in _DB_SUFFIXES:
         return False
-    if path.suffix == ".db":
+    if suffix == ".db":
         return True
     try:
         with open(path, "rb") as fh:
@@ -546,7 +552,7 @@ def _in_exec_cache(path: Path, root: Path, owner_root: tuple[str, ...] | None = 
 
 
 def _is_process_mark(path: Path, root: Path) -> bool:
-    """A process mark at the top of the data root (``hub.lock``, ``runtime.pid``), or a
+    """A process mark at the top of the data root, or a
     provider-selection lease file at any depth."""
     try:
         parts = Path(path).relative_to(root).parts
@@ -555,6 +561,34 @@ def _is_process_mark(path: Path, root: Path) -> bool:
     if parts and _is_selection_lease(parts[-1]):
         return True
     return len(parts) == 1 and parts[0] in _PROCESS_MARKS
+
+
+def _is_session_index_cache(path: Path, root: Path) -> bool:
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return False
+    if len(parts) != 1:
+        return False
+    name = os.path.normcase(parts[0])
+    return (name in (_SESSION_INDEX, _SESSION_INDEX_PENDING)
+            or name in (_SESSION_INDEX + suffix for suffix in _SQLITE_SIDECARS)
+            or bool(_SESSION_INDEX_CLAIM.fullmatch(name)))
+
+
+def _in_session_index_rebuild(path: Path, root: Path) -> bool:
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return False
+    return len(parts) > 1 and os.path.normcase(parts[0]).startswith(".chat-index-")
+
+
+def _discard_session_index(root: Path) -> None:
+    # Unlink names, including symlinks, never their targets or nested owner data.
+    for path in root.iterdir():
+        if _is_session_index_cache(path, root):
+            path.unlink(missing_ok=True)
 
 
 def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = None,
@@ -576,7 +610,7 @@ def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = No
 
     ``rollback=True`` names the archive as an automatic rollback point
     (``jarvis-backup-[quick-]prerestore-*``): only those are ever pruned by a restore,
-    never a backup the owner made. Process marks (``hub.lock``, ``runtime.pid``) are
+    never a backup the owner made. Process marks (lock, endpoint and PID) are
     never archived.
     """
     src = Path(source_root) if source_root else data_root()
@@ -612,7 +646,8 @@ def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = No
     # written scripts and tool-call mailboxes stay out of an archive (review-H667 m3).
     owner_root = _owner_sandbox_root(src)
     files = [f for f in files
-             if not _in_exec_cache(f, src, owner_root) and not _is_process_mark(f, src)]
+             if not _in_exec_cache(f, src, owner_root) and not _is_process_mark(f, src)
+             and not _is_session_index_cache(f, src) and not _in_session_index_rebuild(f, src)]
     # H694: the ESTOP sentinel is the live kill switch shared by every profile of the
     # install, not owner data. Archiving it would let a later restore reinstate a stale
     # pause for every hub; leaving it out means a restore never touches the live switch
@@ -1158,39 +1193,54 @@ def _restore_into(arc: Path, target: Path, key: Optional[str],
             live_marks[mark] = (target / mark).read_bytes()
         except OSError:
             live_marks[mark] = None
-    with _readable_archive(arc, key) as tarpath:
-        written = archive_safe.extract_tar_path(tarpath, target, limits=backup_limits(),
-                                                compression="gz", last_wins=(_MANIFEST_NAME,),
-                                                superseded=stale, exclude_top=exclude,
-                                                excluded=excluded)
-    for mark, before in live_marks.items():
-        if (mark,) not in written:
-            continue
-        if before is None:
-            (target / mark).unlink(missing_ok=True)
-        else:
-            (target / mark).write_bytes(before)
-    # An older archive may carry a selection lease file with its archived mode; the gate
-    # refuses it. It holds no data, so it is dropped and recreated 0600 on first use.
-    for parts in written:
-        if parts and _is_selection_lease(parts[-1]):
-            target.joinpath(*parts).unlink(missing_ok=True)
-    # A restored DB is a consistent snapshot; a -wal/-shm/-journal left beside it by the
-    # state it replaced would be replayed over it on the next open (the drill below
-    # included). They are dropped before anything opens the DB.
-    for parts in written:
-        db = target.joinpath(*parts) if parts else None
-        if db is not None and is_state_db(db):
-            for sidecar in _SQLITE_SIDECARS:
-                db.with_name(db.name + sidecar).unlink(missing_ok=True)
-    # Post-restore drill on the live target so a corrupt or shortened restore is caught now.
-    problem = _manifest_problem(_read_manifest(target, written), written,
-                                stale=len(stale) + len(excluded))
-    dbs = {p.relative_to(target).as_posix(): _integrity_check(p, target) for p in _state_dbs(target)}
-    return {"restored_to": str(target), "file_count": len(written), "dbs": dbs,
-            "not_restored": sorted({parts[0] for parts in excluded}),
-            "problem": problem,
-            "ok": problem is None and all(v == "ok" for v in dbs.values())}
+    discard_index = False
+    try:
+        with _readable_archive(arc, key) as tarpath:
+            try:
+                written = archive_safe.extract_tar_path(tarpath, target, limits=backup_limits(),
+                                                        compression="gz", last_wins=(_MANIFEST_NAME,),
+                                                        superseded=stale, exclude_top=exclude,
+                                                        excluded=excluded)
+            except archive_safe.ArchiveRejected as exc:
+                discard_index = bool(exc.partial)
+                raise
+            discard_index = True
+        for mark, before in live_marks.items():
+            if (mark,) not in written:
+                continue
+            if before is None:
+                (target / mark).unlink(missing_ok=True)
+            else:
+                (target / mark).write_bytes(before)
+        # An older archive may carry a selection lease file with its archived mode; the gate
+        # refuses it. It holds no data, so it is dropped and recreated 0600 on first use.
+        for parts in written:
+            if parts and _is_selection_lease(parts[-1]):
+                target.joinpath(*parts).unlink(missing_ok=True)
+        # A restored DB is a consistent snapshot; a -wal/-shm/-journal left beside it by the
+        # state it replaced would be replayed over it on the next open (the drill below
+        # included). They are dropped before anything opens the DB.
+        for parts in written:
+            db = target.joinpath(*parts) if parts else None
+            if db is not None and is_state_db(db):
+                for sidecar in _SQLITE_SIDECARS:
+                    db.with_name(db.name + sidecar).unlink(missing_ok=True)
+        # Only an index carried by this archive is checked. An in-place target's old
+        # derived index may be corrupt and is discarded, not part of this restore.
+        problem = _manifest_problem(_read_manifest(target, written), written,
+                                    stale=len(stale) + len(excluded))
+        # Compare native paths so different casing still identifies the same Windows file.
+        archived = {target.joinpath(*parts) for parts in written}
+        dbs = {p.relative_to(target).as_posix(): _integrity_check(p, target)
+               for p in _state_dbs(target)
+               if p in archived or (p != target / _SESSION_INDEX and not _in_session_index_rebuild(p, target))}
+        return {"restored_to": str(target), "file_count": len(written), "dbs": dbs,
+                "not_restored": sorted({parts[0] for parts in excluded}),
+                "problem": problem,
+                "ok": problem is None and all(v == "ok" for v in dbs.values())}
+    finally:
+        if discard_index:
+            _discard_session_index(target)
 
 
 # ── staged in-place restore (H010) ────────────────────────────────

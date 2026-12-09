@@ -13,11 +13,11 @@ import time
 import weakref
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
-from typing import Literal, NotRequired, Optional, TypedDict
+from typing import Annotated, Literal, NotRequired, Optional, TypedDict
 
-from agents.core.env_config import env_flag, env_int, env_list, env_str
+from agents.core.env_config import env_flag, env_int, env_list
 from agents.core.cors_policy import normalize_cors_origins
-from agents.core.host_policy import allowed_hosts, host_accepted
+from agents.core.host_policy import connection_host_accepted
 from agents.core.proxy_trust import (
     announce_trusted_proxies,
     forwarded_client,
@@ -54,7 +54,8 @@ from agents.core.web_helpers import nocache_json as _nocache_json
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
+from agents.core import profile_endpoint
 from agents.core.kanban.chat_sources import BoardReference, BoardSource
 
 logger = logging.getLogger("jarvis.web")
@@ -763,10 +764,13 @@ async def lifespan(application: FastAPI):
     vault_worker = asyncio.create_task(vault_sync.watch(vault_stop), name="vault-live-index")
     # H283: systemd's READY/STOPPING are not sent from here — uvicorn binds the port
     # only after this startup returns; serve.py's NotifyingServer sends them.
-    yield
-    # H161: the clean-shutdown mark first — a later step that hangs must not make this
-    # stop look like an out-of-memory kill to the next start.
-    resource_pressure.monitor().stop()
+    with profile_endpoint.publish(application.state, os.environ, env_int("JARVIS_PORT", 8080),
+                                  installation=install_identity.install_id()):
+        yield
+        # Record clean shutdown before even the endpoint file cleanup can block.
+        resource_pressure.monitor().stop()
+    from agents.core import chat_reconnect
+    await chat_reconnect.cancel()
     vault_stop.set()
     await vault_worker
     # Before the orchestrator closes: in-flight workspace report runs use its model router.
@@ -935,6 +939,21 @@ _NO_STORE_PATHS = {
 
 @app.middleware("http")
 async def _no_store_for_polling(request: Request, call_next):
+    # The CLI checks a content-free probe first. Check again on the actual
+    # request in case another profile has taken over the port in between.
+    expected = request.headers.getlist(profile_endpoint.HEADER)
+    if expected:
+        current = getattr(request.app.state, "profile_run", None)
+        if expected == ["probe"] and request.method == "GET" and request.url.path == "/healthz":
+            response = await call_next(request)
+            if (current and _real_client_host(request) in _LOCALHOSTS
+                    and not getattr(request.state, "untrusted_host", True)):
+                response.headers[profile_endpoint.HEADER] = current
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        if not current or expected != [current]:
+            return JSONResponse({"error": "profile_changed"}, status_code=409,
+                                headers={"Cache-Control": "no-store"})
     response = await call_next(request)
     if request.url.path in _NO_STORE_PATHS:
         response.headers["Cache-Control"] = "no-store"
@@ -997,7 +1016,7 @@ async def _rate_limit(request: Request, call_next):
 # route (a refused request never touches a rate bucket) and INSIDE _security_headers
 # and _golden_signals, so the 400 still carries the headers and is counted.
 # @app.middleware("http") does not cover WebSocket scopes. Kanban's event
-# upgrade calls host_accepted() and the admin guard explicitly in its router.
+# upgrade calls connection_host_accepted() and the admin guard explicitly in its router.
 # The probe paths (_PROBE_PATHS, including the unauthenticated /metrics scrape) are
 # exempt by design so a monitor reaching the box by any name keeps working; a
 # rebound page can therefore still read the golden-signal counters.
@@ -1022,13 +1041,7 @@ def _peer_trust_class(peer: str) -> str:
 async def _host_guard(request: Request, call_next):
     """Refuse a request whose Host header does not name this box (DNS rebinding)."""
     global _host_refusals
-    server = request.scope.get("server") or ("", 0)
-    accepted = host_accepted(
-        request.headers.get("host", ""),
-        bind_host=env_str("JARVIS_HOST", "127.0.0.1"),
-        server_host=server[0] or "",
-        allowed=allowed_hosts(),
-    )
+    accepted = connection_host_accepted(request)
     request.state.untrusted_host = not accepted
     if accepted:
         return await call_next(request)
@@ -1308,6 +1321,8 @@ class ChatRequest(BaseModel):
     agent: str = "jarvis"
     reasoning: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] | None = None
     session_id: str | None = None
+    expected_session_instance: str | None = Field(default=None, min_length=1, max_length=128,
+                                                  pattern=r"^[A-Za-z0-9_-]+$")
     # G11 (H544): /chat/stream only — also send the turn's bounded tool events (tool, call
     # id, status; never arguments or results) as `tool` events, for an editor's tool cards.
     tool_events: bool = False
@@ -1324,6 +1339,18 @@ class ChatRequest(BaseModel):
     workshop_source: WorkshopChatSource | None = None
     allow_workshop_cloud: StrictBool = False
     cloud_history: chat_cloud_history.HistoryChoice | None = None
+    preload_skills: list[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]] | None = Field(
+        default=None, min_length=1, max_length=5,
+    )
+
+    @model_validator(mode="after")
+    def _validate_preload(self):
+        if self.preload_skills:
+            if len(set(self.preload_skills)) != len(self.preload_skills):
+                raise ValueError("choose distinct skills")
+            if self.message.lstrip().startswith("/") or self.cloud_history is not None:
+                raise ValueError("preloaded skills require an ordinary local text turn")
+        return self
 
     @field_validator("session_id")
     @classmethod
@@ -1332,6 +1359,12 @@ class ChatRequest(BaseModel):
         if value is not None and not is_valid_session_id(value):
             raise ValueError("invalid session_id")
         return value
+
+    @model_validator(mode="after")
+    def _instance_requires_session(self):
+        if self.expected_session_instance is not None and self.session_id is None:
+            raise ValueError("expected_session_instance requires session_id")
+        return self
 
     @field_validator("message")
     @classmethod
@@ -1441,6 +1474,7 @@ class ChatResponse(BaseModel):
         return final_text(value)
 
     session_id: str | None = None
+    session_instance: str | None = Field(default=None, exclude_if=lambda value: value is None)
     history_source_used: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     board_sources: list[BoardSource] | None = Field(default=None, exclude_if=lambda value: value is None)
     model_calls: list[ModelCall] | None = Field(default=None, min_length=1, max_length=8,
@@ -1678,6 +1712,10 @@ async def chat(req: ChatRequest, request: Request):
             raise HTTPException(status_code=503, detail="board_reference_unavailable")
         return ChatResponse(reply="Jarvis not initialized.")
     req = _pin_sourced_destination(req, request)
+    if req.expected_session_instance is not None:
+        state = await _guard_chat_request(req, request)
+        if state != "current":
+            return _instance_refusal(state)
     from agents.core.turn_usage import turn_usage_scope
     from agents.core.turn_stops import turn_stops_scope
     disclosure = await chat_cloud_history.prepare(orch, req, owner=_web_principal(request).admin)
@@ -1707,11 +1745,47 @@ async def _busy_command_refusal(request: Request, session_id, message) -> str | 
 async def _guard_chat_request(req: ChatRequest, request: Request):
     from agents.core.foreign_history import http_owner_guard
     origin = await http_owner_guard(orch.checkpoints, req.session_id or getattr(orch, "session_id", None), request)
+    state = _instance_state(req.session_id, req.expected_session_instance)
+    if state != "current":
+        return state
     if (req.history_reference is not None or req.board_references or req.workshop_source) and origin.tainted:
         raise HTTPException(status_code=409, detail="history_destination_untrusted")
     if (_AGENT_SETTINGS.get(req.agent, {}).get("enabled") is False
             or (req.agent != "jarvis" and req.agent not in orch.agents)):
         raise HTTPException(status_code=409, detail="chat_agent_unavailable")
+    return "current"
+
+
+def _session_instance(session_id):
+    from agents.core.session_continuation import current_instance
+
+    return current_instance(getattr(orch, "checkpoints", None), session_id)
+
+
+def _instance_state(session_id, expected_instance) -> str:
+    if expected_instance is None:
+        return "current"
+    from agents.core.session_continuation import identity
+
+    checkpoints = orch.checkpoints
+    with checkpoints._lock:
+        conn = checkpoints._conn
+        if conn is None:
+            return "replaced"
+        if conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
+            return "missing"
+        current = identity(conn, session_id)
+    return "current" if current and current[1] == expected_instance else "replaced"
+
+
+def _instance_matches(session_id, expected_instance) -> bool:
+    return _instance_state(session_id, expected_instance) == "current"
+
+
+def _instance_refusal(state):
+    missing = state == "missing"
+    return JSONResponse({"error": "session_not_found" if missing else "session_replaced"},
+                        status_code=404 if missing else 409)
 
 
 def _pin_sourced_destination(req: ChatRequest, request: Request) -> ChatRequest:
@@ -1887,7 +1961,9 @@ async def _attach_editor_attachments(req: ChatRequest, expansion):
 
 
 async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops):
-    await _guard_chat_request(req, request)
+    state = await _guard_chat_request(req, request)
+    if state != "current":
+        return _instance_refusal(state)
     verified_history = await _history_source(req, request)
     verified_boards = await _verified_board_sources(req)
     expansion = None
@@ -1948,6 +2024,8 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
         notices, notices_token = open_turn_notices()      # H674, bound here for the same reason
         from agents.core.turn_outcome import open_turn_outcome, reset_turn_outcome
         outcome_sink, outcome_token = open_turn_outcome()
+        from agents.core.session_transition import open_session_transition, reset_session_transition
+        transition_sink, transition_token = open_session_transition()
         measured_outcome = None
         from agents.core.lifecycle_budget import WARMUP
         warming = WARMUP.warming
@@ -1955,6 +2033,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
         from agents.core import turn_notices as turn_notices_mod
         from agents.core.routers.chat_pending import http_actor
         live = None
+        bound_session = bound_instance = None
         # Until the handler binds a session, the shared default can belong to another chat.
         reply_session = req.session_id or getattr(orch, "session_id", None)
         try:
@@ -1970,8 +2049,14 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                                             board_sources=[] if verified_boards else None,
                                             usage=collector.snapshot(),
                                             runtime_stops=stops.snapshot())
+                    if not _instance_matches(req.session_id, req.expected_session_instance):
+                        return JSONResponse({"error": "session_replaced"}, status_code=409)
                     if req.session_id is not None:
                         await prepare_session(orch, req.session_id)
+                    if not _instance_matches(req.session_id, req.expected_session_instance):
+                        return JSONResponse({"error": "session_replaced"}, status_code=409)
+                    bound_session = req.session_id or getattr(orch, "session_id", None)
+                    bound_instance = _session_instance(bound_session)
                     from agents.core.routers.chat_pending import http_chat_binding
                     async with http_chat_binding(orch, request, req.session_id or getattr(orch, "session_id", None)):
                         await _bind_status_scope(collector, orch, req.session_id or getattr(orch, "session_id", None))
@@ -1993,8 +2078,14 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                         try:
                             with steer_ctx:
                                 try:
-                                    reply = await orch.handle_input(message, channel="web", agent_override=req.agent if req.agent != "jarvis" else None,
-                                                                   **({"session_id": req.session_id} if req.session_id is not None else {}))
+                                    if not _instance_matches(req.session_id, req.expected_session_instance):
+                                        return JSONResponse({"error": "session_replaced"}, status_code=409)
+                                    reply = await orch.handle_input(
+                                        message, channel="web",
+                                        agent_override=req.agent if req.preload_skills or req.agent != "jarvis" else None,
+                                        **({"preload_skills": tuple(req.preload_skills)} if req.preload_skills else {}),
+                                        **({"session_id": req.session_id} if req.session_id is not None else {}),
+                                    )
                                 except asyncio.CancelledError:
                                     if not turn_interrupts.absorb(live):
                                         raise
@@ -2015,6 +2106,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
             turn_interrupts.unregister(live)
             measured_outcome = outcome_sink.close(usage=collector.snapshot(), status=collector.status_snapshot())
             reset_turn_outcome(outcome_token)
+            reset_session_transition(transition_token)
             queued_approvals[:] = sink
             turn_notices[:] = notices
             reset_turn_approvals(approvals_token)
@@ -2023,6 +2115,8 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
             context_refs.reset_attached(attached_token)
             session_titles.reset_own_words(words_token)
         return ChatResponse(reply=reply, session_id=reply_session if isinstance(reply_session, str) else None,
+                            session_instance=(bound_instance if reply_session == bound_session
+                                              else transition_sink.instance(reply_session)),
                             board_sources=_consumed_board_sources(verified_boards, expansion),
                             history_source_used=(expansion.history_source is None) if verified_history else None,
                             model_calls=collector.reply_model_calls(reply_session),
@@ -2051,7 +2145,8 @@ _CHAT_STREAM_PING_SECONDS = 15.0
 async def _chat_event_stream(orch, message: str, agent: str, agent_override, principal=None, reasoning=None, session_id=None,
                              attached=None, own_words=None, pending_actor=None, pending_current=None, refused=None,
                              tool_events=False, turn_id=None, pending_poll=False, pending_owner=None, board_sources=None,
-                             disclosure=None, local_projects=False):
+                             disclosure=None, local_projects=False, still_bound=None, expected_session_instance=None,
+                             save_partial=False, save_tool_outcomes=False):
     """SSE producer for /chat/stream — cancellation-safe (AUD-7 / F8).
 
     The model turn runs in a background ``runner`` task feeding a queue; this
@@ -2069,7 +2164,18 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
     With *pending_poll* (header ``X-Nerva-Pending: poll``, `nerva chat -i`) the turn's
     questions are offered through ``GET /chat/pending`` exactly as for ``POST /chat``
     (the owner check is *pending_owner*, ``http_owner``) instead of as in-stream events."""
-    queue: asyncio.Queue = asyncio.Queue()
+    # A detached reader can stall at a send. Backpressure tokens and end the
+    # stream as incomplete if synchronous progress callbacks cannot keep up.
+    queue: asyncio.Queue = asyncio.Queue(maxsize=128 if still_bound is not None else 0)
+    overflow = False
+
+    def enqueue_progress(event):
+        nonlocal overflow
+        try:
+            queue.put_nowait(event)
+        except asyncio.QueueFull:
+            overflow = True
+
     # Parity with /chat: the ids this turn pushed onto the approval queue, so a
     # streamed "…requires approval" names something the HUD can act on. Filled by
     # the runner just before it announces the end, because the sink lives in the
@@ -2081,12 +2187,15 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
     from agents.core.channels.outbound_stream import OutboundStream, final_text, safe_notices, safe_prompt
 
     outbound = OutboundStream()
+    draft = None
 
     async def on_token(token: str):
         from agents.core.turn_outcome import current_turn_outcome, record_visible_output
 
         visible = outbound.push(token)
         if visible:
+            if draft is not None:
+                await draft.push(visible)
             record_visible_output(visible)
             await queue.put(("token", visible))
         outcome = current_turn_outcome()
@@ -2117,19 +2226,19 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 usage=snapshot, status=collector.status_snapshot()), usage=snapshot))
             try:
                 if asyncio.get_running_loop() is loop:
-                    queue.put_nowait(event)
+                    enqueue_progress(event)
             except RuntimeError:
-                loop.call_soon_threadsafe(queue.put_nowait, event)
+                loop.call_soon_threadsafe(enqueue_progress, event)
 
         def tool_progress(row):
             # G11 (H544): already cut to tool/call id/status by the trail itself.
             try:
                 if asyncio.get_running_loop() is loop:
-                    queue.put_nowait(("tool", row))
+                    enqueue_progress(("tool", row))
                     return
             except RuntimeError:
                 pass
-            loop.call_soon_threadsafe(queue.put_nowait, ("tool", row))
+            loop.call_soon_threadsafe(enqueue_progress, ("tool", row))
 
         from agents.core.observability.tool_events import turn_listener
         listening = turn_listener(tool_progress) if tool_events else nullcontext()
@@ -2139,6 +2248,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             await run_in_scope(collector, stops, usage_progress)
 
     async def run_in_scope(collector, stops, progress):
+        nonlocal draft
         # The principal is bound inside the task: a ContextVar set on the endpoint would
         # not reliably reach a generator Starlette drives later. The approval collector
         # is bound here for the same reason.
@@ -2162,6 +2272,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
 
         # A queued stop or refusal can finish before the handler binds the requested chat.
         session = session_id or getattr(orch, "session_id", None)
+        bound_session = bound_instance = None
+        steer_entry = None
 
         async def end(text: str, *, queued_stop: bool = False) -> None:
             from agents.core.turn_outcome import record_visible_output
@@ -2178,10 +2290,12 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             turn_notices[:] = notices
             measured = outcome_sink.close(usage=collector.snapshot(), status=collector.status_snapshot())
             await queue.put(("end", (text, session if isinstance(session, str) else None,
+                                      bound_instance if session == bound_session else transition_sink.instance(session),
                                      _selected_turn_outcome(orch, measured, usage=collector.snapshot(),
                                                             session_id=session), collector.snapshot(),
                                      stops.snapshot(), transition_sink.finish(session),
-                                     collector.reply_model_calls(session), collector.reply_usage(session))))
+                                     collector.reply_model_calls(session), collector.reply_usage(session),
+                                     steer_entry.receipt() if steer_entry is not None else None)))
 
         from agents.core import turn_interrupts
         from agents.core import turn_notices as turn_notices_mod
@@ -2203,9 +2317,19 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                     if not acquired:
                         await end(TURN_BUSY_REPLY)
                         return
+                    if not _instance_matches(session_id, expected_session_instance):
+                        await queue.put(("session_replaced", None))
+                        return
                     if session_id is not None:
                         from agents.core.session_continuation import prepare_session
                         await prepare_session(orch, session_id)
+                    if not _instance_matches(session_id, expected_session_instance):
+                        await queue.put(("session_replaced", None))
+                        return
+                    if still_bound is not None and not still_bound():
+                        raise RuntimeError("chat binding changed before dispatch")
+                    bound_session = session_id or getattr(orch, "session_id", None)
+                    bound_instance = _session_instance(bound_session)
                     pending_service = getattr(orch, "_pending_input_service", None)
                     runtime = (pending_service() if pending_actor is not None and callable(pending_service) else None)
                     bound_session = session_id or getattr(orch, "session_id", None)
@@ -2233,10 +2357,19 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                         try:
                             # H223/H224: POST /chat/interrupt stops this streamed turn too,
                             # for the credential that started it and the turn it names.
-                            with steer_ctx:
+                            if save_partial and bound_instance:
+                                from agents.core.memory.interrupted import Capture
+                                draft = Capture(orch.checkpoints, bound_session, bound_instance,
+                                                tools=save_tool_outcomes)
+                            with steer_ctx as steer_entry, draft or nullcontext():
                                 try:
+                                    if not _instance_matches(session_id, expected_session_instance):
+                                        await queue.put(("session_replaced", None))
+                                        return
                                     full = await orch.handle_input_stream(
                                         message, channel="web", on_token=on_token, agent_override=agent_override,
+                                        **({"preload_skills": disclosure.preload_skills}
+                                           if disclosure and disclosure.preload_skills else {}),
                                         **({"session_id": session_id} if session_id is not None else {}),
                                     )
                                 except asyncio.CancelledError:
@@ -2245,9 +2378,28 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                     full = turn_interrupts.INTERRUPTED_REPLY
                                     turn_notices_mod.record_turn_notice(turn_interrupts.NOTICE_CODE,
                                                                         turn_interrupts.NOTICE_TEXT)
+                                    if draft is not None and draft.attempted:
+                                        turn_notices_mod.record_turn_notice(
+                                            "tool_effects_review",
+                                            "An action may still finish. Reopen this chat and check its tool "
+                                            "outcomes and activity before repeating anything.")
+                                    if save_partial and (draft is None or not draft.size):
+                                        turn_notices_mod.record_turn_notice(
+                                            "reply_fragment_not_confirmed",
+                                            "No saved text was confirmed before Stop. Some replies stay hidden "
+                                            "until the final check. Review the conversation and activity before retrying.")
                         finally:
                             code_interruptions.reset_conversation(conversation_token)
-            session = getattr(orch, "session_id", session)
+            actual = getattr(orch, "session_id", session)
+            if still_bound is None:
+                session = actual
+            elif (actual and transition_sink.command == "new"
+                  and actual == transition_sink.session_id):
+                # Only this turn's confirmed /new can move a reconnecting reader.
+                if not still_bound.pin_transition(actual, transition_sink.instance(actual)):
+                    await queue.put(("session_replaced", None))
+                    return
+                session = actual
             await end(full)
         except turn_interrupts.TurnIdInUse:
             await end("Turn ID already in use.")
@@ -2289,6 +2441,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 # Local models can prefill for longer than the client's idle timeout.
                 yield ": ping\n\n"
                 continue
+            if overflow:
+                return
             if kind == "token":
                 yield f"data: {json.dumps({'type': 'token', 'text': data})}\n\n"
             elif kind == "outcome_progress":
@@ -2301,9 +2455,11 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 if not acknowledged.done():
                     acknowledged.set_result(True)
             elif kind == "end":
-                full, actual_session, outcome, usage, stops, transition, model_calls, reply_usage = data
+                full, actual_session, session_instance, outcome, usage, stops, transition, model_calls, reply_usage, steering = data
                 turn_notices[:] = safe_notices(turn_notices)
                 extra = {"session_transition": transition} if transition is not None else {}
+                if steering is not None:
+                    extra["steering"] = steering
                 if model_calls:
                     extra["model_calls"] = model_calls
                     if reply_usage is not None:
@@ -2312,7 +2468,10 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                     extra["history_source_used"] = attached.history_source is None
                 if board_sources is not None:
                     extra["board_sources"] = _consumed_board_sources(board_sources, attached)
-                yield f"data: {json.dumps({'type': 'end', 'agent': agent, 'text': full, 'session_id': actual_session, 'pending_approvals': queued_approvals, 'warming': warming, 'notices': turn_notices, 'outcome': outcome, 'usage': usage, 'runtime_stops': stops, **extra})}\n\n"
+                yield f"data: {json.dumps({'type': 'end', 'agent': agent, 'text': full, 'session_id': actual_session, 'session_instance': session_instance, 'pending_approvals': queued_approvals, 'warming': warming, 'notices': turn_notices, 'outcome': outcome, 'usage': usage, 'runtime_stops': stops, **extra})}\n\n"
+                break
+            elif kind == "session_replaced":
+                yield 'data: {"type":"session_replaced"}\n\n'
                 break
             elif kind == "error":
                 # Same shape on the error end event — a client that always reads the
@@ -2345,7 +2504,20 @@ async def chat_stream(req: ChatRequest, request: Request):
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     req = _pin_sourced_destination(req, request)
-    await _guard_chat_request(req, request)
+    reconnect = "x-nerva-reconnect" in request.headers
+    binding = None
+    if reconnect and req.session_id is None:
+        # A queued or detached turn must never follow a later choice in another tab.
+        sid = getattr(orch, "session_id", None)
+        if not sid:
+            raise HTTPException(status_code=409, detail="stream_unavailable")
+        req = req.model_copy(update={"session_id": sid})
+    if reconnect:
+        from agents.core import chat_reconnect
+        binding = chat_reconnect.Binding(orch, req.session_id, request)
+    state = await _guard_chat_request(req, request)
+    if state != "current":
+        return _instance_refusal(state)
     disclosure = await chat_cloud_history.prepare(orch, req, owner=_web_principal(request).admin)
     verified_history = await _history_source(req, request)
     verified_boards = await _verified_board_sources(req)
@@ -2357,7 +2529,7 @@ async def chat_stream(req: ChatRequest, request: Request):
         except ContinuationRefused as exc:
             return JSONResponse({"error": exc.reason}, status_code=exc.status)
     refused = await _busy_command_refusal(request, req.session_id, req.message)   # H058, see /chat
-    agent_override = req.agent if req.agent != "jarvis" else None
+    agent_override = req.agent if req.preload_skills or req.agent != "jarvis" else None
     # H579: @file:path references are attached for the turn here too, as on /chat.
     from agents.core import context_refs
     from agents.core.commands import preappend_command_name
@@ -2385,15 +2557,25 @@ async def chat_stream(req: ChatRequest, request: Request):
     # H223: `nerva chat -i` asks for the POST /chat question path (GET /chat/pending, which
     # also carries the owner's secret prompts) instead of in-stream clarify events.
     pending_poll = request.headers.get("x-nerva-pending", "").strip().lower() == "poll"
-    return StreamingResponse(
-        _chat_event_stream(orch, message, req.agent, agent_override, principal=_web_principal(request), reasoning=req.reasoning, session_id=req.session_id,
+    stream = _chat_event_stream(orch, message, req.agent, agent_override, principal=_web_principal(request), reasoning=req.reasoning, session_id=req.session_id,
                            disclosure=disclosure,
                            attached=expansion, own_words=req.message, pending_actor=actor, board_sources=verified_boards,
                            pending_current=lambda: actor is not None and http_actor(request) == actor,
                            refused=refused, tool_events=req.tool_events,
                            turn_id=turn_interrupts.turn_id_from(request.headers.get(turn_interrupts.TURN_ID_HEADER)),
                            pending_poll=pending_poll, pending_owner=lambda: http_owner(request),
-                           local_projects=direct_local_owner(request)),
+                            local_projects=direct_local_owner(request), still_bound=binding,
+                            expected_session_instance=req.expected_session_instance,
+                            save_tool_outcomes=request.headers.get("x-nerva-save-tool-outcomes") == "1",
+                            save_partial=(request.headers.get("x-nerva-save-partial") == "1"
+                                          and expansion is not None and not expansion.block
+                                          and not req.message.lstrip().startswith("/")
+                                          and not (req.attachments or req.history_reference or req.board_references
+                                                   or req.workshop_source or req.cloud_history)))
+    if reconnect:
+        return chat_reconnect.start(request, stream, binding)
+    return StreamingResponse(
+        stream,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -3142,16 +3324,10 @@ def _build_mcp_mutating_route_tools():
 
     async def _invoke_memory_remember(args: dict):
         """Same write as ``POST /api/memory/remember`` (sans Request body parse)."""
-        if not orch or not orch.memory:
-            return {"error": "not initialized"}
-        text = args.get("text", "")
-        text = text.strip() if isinstance(text, str) else ""
-        if not text:
-            return {"error": "text required"}
-        metadata = args.get("metadata")
-        metadata = metadata if isinstance(metadata, dict) else {}
-        rid = await orch.memory.remember(text, metadata=metadata)
-        return {"ok": rid is not None, "id": rid}
+        from agents.core.learning.direct_memory import remember
+
+        _, result = await remember(orch, args, origin="remember_mcp")
+        return result
 
     invokers = {"memory_remember": _invoke_memory_remember}
     auditor = orch.audit if orch else None

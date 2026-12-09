@@ -3945,8 +3945,8 @@
    "type": "text",
    "default": null,
    "default_varies": false,
-   "section": "Qdrant Vector Database (optional)",
-   "purpose": "Set to \"qdrant\" to use Qdrant instead of in-memory vector store",
+   "section": "Search memory (optional)",
+   "purpose": "Used when memory.vector_backend is \"environment\". Choose memory (temporary), sqlite (stores indexed text and vectors in this profile), off, or qdrant (separate service). Restart after changes. Switching does not move or erase data.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -4110,8 +4110,8 @@
    "type": "text",
    "default": null,
    "default_varies": false,
-   "section": "Qdrant Vector Database (optional)",
-   "purpose": "Set to \"qdrant\" to use Qdrant instead of in-memory vector store",
+   "section": "Search memory (optional)",
+   "purpose": "Used when memory.vector_backend is \"environment\". Choose memory (temporary), sqlite (stores indexed text and vectors in this profile), off, or qdrant (separate service). Restart after changes. Switching does not move or erase data.",
    "required_when": "",
    "doc": ".env.example"
   },

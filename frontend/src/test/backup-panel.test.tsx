@@ -23,7 +23,7 @@ describe('BackupPanel — data-sovereignty controls are live', () => {
     render(<BackupPanel />);
     await waitFor(() => expect(screen.getByText('jarvis-2026-06-28.tar.gz.enc')).toBeTruthy());
     expect(fn.mock.calls.some((c) => String(c[0]).includes('/api/admin/backup'))).toBe(true);
-    expect(screen.getByText('enc')).toBeTruthy();
+    expect(screen.getByText('encrypted')).toBeTruthy();
     expect(screen.getByText('2.4MB')).toBeTruthy();
   });
 
@@ -37,12 +37,47 @@ describe('BackupPanel — data-sovereignty controls are live', () => {
     ).toBe(true));
   });
 
-  it('runs the restore-drill (POST verify) and surfaces the OK result', async () => {
-    mockFetch({ backups: [], ok: true, file_count: 7 });
+  it('verifies the chosen archive by name and reports its result accessibly', async () => {
+    const name = 'jarvis-backup-quick-old.tar.gz.enc';
+    const fn = vi.fn(async (url, init) => String(url).includes('/api/admin/backup/verify')
+      ? { ok: true, status: 200, json: async () => ({ ok: true, file_count: 7 }) }
+      : { ok: true, status: 200, json: async () => ({ backups: [{ name, bytes: 2048, quick: true, encrypted: true }] }) });
+    global.fetch = fn;
     render(<BackupPanel />);
-    await waitFor(() => expect(screen.getByText('verify')).toBeTruthy());
-    fireEvent.click(screen.getByText('verify'));
-    await waitFor(() => expect(screen.getByText(/restore-drill OK/)).toBeTruthy());
+    fireEvent.click(await screen.findByRole('button', { name: `verify ${name}` }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain(`${name} · restore-drill OK · 7 files`));
+    expect(JSON.parse(fn.mock.calls.find((c) => String(c[0]).includes('/api/admin/backup/verify'))[1].body)).toEqual({ name });
+    expect(screen.queryByRole('button', { name: 'verify' })).toBeNull();
+    expect(screen.getByText('quick')).toBeTruthy();
+    expect(screen.getByText('encrypted')).toBeTruthy();
+  });
+
+  it('keeps older archives reachable and labels plain full backups', async () => {
+    const backups = Array.from({ length: 10 }, (_, i) => ({ name: `backup-${i}.tar.gz`, bytes: 2048, quick: false, encrypted: false }));
+    mockFetch({ backups });
+    render(<BackupPanel />);
+    expect(await screen.findByRole('button', { name: 'verify backup-9.tar.gz' })).toBeTruthy();
+    expect(screen.getAllByText('full')).toHaveLength(10);
+    expect(screen.getAllByText('unencrypted')).toHaveLength(10);
+  });
+
+  it('names the archive and problem when the restore drill fails', async () => {
+    const name = 'bad.tar.gz.enc';
+    global.fetch = vi.fn(async (url) => String(url).includes('/api/admin/backup/verify')
+      ? { ok: true, status: 200, json: async () => ({ ok: false, problem: 'manifest missing' }) }
+      : { ok: true, status: 200, json: async () => ({ backups: [{ name, bytes: 2048, encrypted: true }] }) });
+    render(<BackupPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: `verify ${name}` }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain(`${name} · verify failed · manifest missing`));
+  });
+
+  it('explains that credentials and hooks stay live unless selected', async () => {
+    const name = 'one.tar.gz.enc';
+    mockFetch({ backups: [{ name, bytes: 2048, encrypted: true }] });
+    render(<BackupPanel />);
+    const checkbox = await screen.findByRole('checkbox', { name: `also replace credentials and hooks from ${name}` });
+    expect(checkbox.checked).toBe(false);
+    expect(screen.getByText(/Keep current credentials and hooks by default/)).toBeTruthy();
   });
 
   it('exports the user data (POST export) and reports the size', async () => {

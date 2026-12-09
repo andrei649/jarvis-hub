@@ -16,8 +16,8 @@ class SessionSelectionError(RuntimeError):
         self.candidates = candidates or []
 
 
-_ALL_ROWS_SQL = "SELECT id,started_at,ended_at,metadata FROM sessions"
-_NATIVE_ROWS_SQL = ("SELECT id,started_at,ended_at,metadata FROM sessions "
+_ALL_ROWS_SQL = "SELECT id,started_at,ended_at,metadata,instance_id FROM sessions"
+_NATIVE_ROWS_SQL = ("SELECT id,started_at,ended_at,metadata,instance_id FROM sessions "
                     "WHERE id NOT IN (SELECT session_id FROM session_imports)")
 
 
@@ -58,7 +58,7 @@ def _rows(checkpoints, *, native_only: bool = False) -> _Rows:
             continued_at[parent] = made
     born = {member: index for index, (member, *_rest) in enumerate(lineage)}
     rows = _Rows()
-    for sid, started, ended, raw in values:
+    for sid, started, ended, raw, instance in values:
         try:
             meta = json.loads(raw or "{}")
             if not is_valid_session_id(sid) or not isinstance(meta, dict):
@@ -76,7 +76,7 @@ def _rows(checkpoints, *, native_only: bool = False) -> _Rows:
                 raise ValueError
         except (TypeError, ValueError, OverflowError) as exc:
             raise SessionSelectionError("store_unavailable", 503) from exc
-        rows.append({"id": sid, "title": title, "archived": archived is not None, "numbered": numbered,
+        rows.append({"id": sid, "instance": instance, "title": title, "archived": archived is not None, "numbered": numbered,
                      "activity": activity, "started": start, "born": born.get(sid, -1),
                      "root": roots.get(sid, sid)})
     rows.by_id = {row["id"]: row for row in rows}
@@ -172,9 +172,19 @@ def resolve_title(checkpoints, title: str, *, native_only: bool = False) -> str:
 
 def resolve(checkpoints, selector: str, *, latest_mode: bool = False) -> str:
     """Return one ID; failure never loads history or changes an active session."""
+    return resolve_with_instance(checkpoints, selector, latest_mode=latest_mode)[0]
+
+
+def resolve_with_instance(checkpoints, selector: str, *, latest_mode: bool = False) -> tuple[str, str | None]:
+    """Bind the result to the same database snapshot that supplied its title."""
     if not isinstance(selector, str) or not 0 < len(selector) <= 128 or not selector.strip():
         raise SessionSelectionError("invalid_selector", 400)
     rows = _rows(checkpoints)
+    sid = _select(rows, checkpoints, selector, latest_mode)
+    return sid, rows.by_id[sid]["instance"]
+
+
+def _select(rows, checkpoints, selector, latest_mode):
     if not latest_mode:
         exact = next((row for row in rows if row["id"] == selector), None)
         if exact is not None:

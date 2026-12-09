@@ -134,6 +134,76 @@ it('ignores an old search response after the query changes', async () => {
   view.unmount(); view.opener.remove();
 });
 
+it('pages through owner results, keeps earlier pages, and ignores a stale next page', async () => {
+  const second = { ...hit, session_id: 'later-session', snippet: 'second saved result' };
+  let finish!: (value: any) => void;
+  vi.mocked(apiPost).mockResolvedValueOnce({ hits: [hit], truncated: true, stopped_by: 'limit', next_cursor: 'opaque-1' })
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ hits: [second], truncated: false, stopped_by: null });
+  const view = open();
+  await findHit();
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+  expect(apiPost).toHaveBeenNthCalledWith(2, '/sessions/search',
+    { query: 'old decision', limit: 20, cursor: 'opaque-1' }, { admin: true });
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'later' } });
+  await act(async () => finish({ hits: [hit], truncated: false, stopped_by: null }));
+  expect(screen.queryByText('…the exact old decision…')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+  await screen.findByText('second saved result');
+  expect(screen.queryByRole('button', { name: 'Previous page' })).toBeNull();
+  view.unmount(); view.opener.remove();
+});
+
+it('shows cached previous pages and treats 409 as a request to start over', async () => {
+  const second = { ...hit, session_id: 'second-session', snippet: 'second page' };
+  vi.mocked(apiPost).mockResolvedValueOnce({ hits: [hit], truncated: true, stopped_by: 'page_budget', next_cursor: 'one' })
+    .mockResolvedValueOnce({ hits: [second], truncated: true, stopped_by: 'page_budget', next_cursor: 'two' })
+    .mockRejectedValueOnce(Object.assign(new Error('changed'), { status: 409, body: { error: 'search_changed' } }));
+  const view = open({ lang: 'ro' });
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'old decision' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Caută' }));
+  await screen.findByText('…the exact old decision…');
+  fireEvent.click(screen.getByRole('button', { name: 'Pagina următoare' }));
+  await screen.findByText('second page');
+  fireEvent.click(screen.getByRole('button', { name: 'Pagina anterioară' }));
+  expect(screen.getByText('…the exact old decision…')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Pagina următoare' }));
+  expect(screen.getByText('second page')).toBeTruthy();
+  expect(apiPost).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole('button', { name: 'Pagina următoare' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('Caută din nou');
+  expect(screen.queryByText('second page')).toBeNull();
+  view.unmount(); view.opener.remove();
+});
+
+it('keeps the current page on a failed request and warns when coverage is partial', async () => {
+  vi.mocked(apiPost).mockResolvedValueOnce({ hits: [hit], truncated: true, stopped_by: 'limit', next_cursor: 'one' })
+    .mockRejectedValueOnce(new Error('offline'));
+  const view = open();
+  await findHit();
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+  await screen.findByRole('alert');
+  expect(screen.getByText('…the exact old decision…')).toBeTruthy();
+  view.unmount(); view.opener.remove();
+  vi.mocked(apiPost).mockResolvedValueOnce({ hits: [hit], truncated: false, stopped_by: 'history_unavailable', next_cursor: 'orphan' });
+  const partial = open();
+  await findHit();
+  expect(screen.getByText(/Results are limited/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Next page' })).toBeTruthy();
+  partial.unmount(); partial.opener.remove();
+});
+
+it('clears previously visible owner results after an authorization refusal', async () => {
+  vi.mocked(apiPost).mockResolvedValueOnce({ hits: [hit], truncated: true, stopped_by: 'limit', next_cursor: 'one' })
+    .mockRejectedValueOnce(Object.assign(new Error('signed out'), { status: 403 }));
+  const view = open();
+  await findHit();
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('Only the owner');
+  expect(screen.queryByText('…the exact old decision…')).toBeNull();
+  view.unmount(); view.opener.remove();
+});
+
 it('accepts a codepoint-bounded snippet with emoji and gives an owner-only refusal to guests', async () => {
   const emoji = '😀'.repeat(200);
   vi.mocked(apiPost).mockResolvedValueOnce({ hits: [{ ...hit, snippet: emoji }], truncated: true, stopped_by: 'limit' });

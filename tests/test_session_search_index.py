@@ -13,6 +13,7 @@ import json
 import os
 import sqlite3
 import time
+from pathlib import Path
 
 import pytest
 
@@ -174,6 +175,81 @@ def test_without_fts5_search_falls_back_to_the_bounded_scan(root, monkeypatch):
     assert not (root / session_index.INDEX_NAME).exists()
     persistence.save_memory("session_c", [_turn("user", "牙医")])   # a save never fails over it
     assert (root / "session_c.json").exists()
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_unrelated_json_does_not_make_session_coverage_incomplete(root, monkeypatch, indexed):
+    _write(root, "session_real", [_turn("user", "needle")])
+    (root / "other_state.json").write_text('{"notes": ["needle"]}', encoding="utf-8")
+    (root / "other_list.json").write_text('["needle"]', encoding="utf-8")
+    (root / "broken.json").write_text('{"session_id":', encoding="utf-8")
+    (root / "bad_session.json").write_text('{"session_id": "bad_session", "turns": {}}',
+                                             encoding="utf-8")
+    unreadable = root / "unreadable.json"
+    unreadable.write_text('{"notes": []}', encoding="utf-8")
+    # Keep the real session within the test's small byte limit.
+    monkeypatch.setattr(session_index, "MAX_INDEX_SNAPSHOT_BYTES", 256)
+    monkeypatch.setattr(session_search, "MAX_SNAPSHOT_BYTES", 256)
+    (root / "too_large.json").write_text(json.dumps({"notes": "x" * 250}), encoding="utf-8")
+    original_open = Path.open
+
+    def open_except_unreadable(path, *args, **kwargs):
+        if path == unreadable:
+            raise PermissionError("unreadable")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_except_unreadable)
+    if not indexed:
+        monkeypatch.setattr(session_index, "FTS5_MODULE", "no_such_fts_module")
+
+    out = search_sessions("needle", directory=root)
+    assert out["engine"] == ("fts5" if indexed else "scan")
+    assert [hit["session_id"] for hit in out["hits"]] == ["session_real"]
+    assert out["sessions_scanned"] == 1
+    assert out["sessions_skipped"] == 4
+    if indexed:
+        conn = sqlite3.connect(root / session_index.INDEX_NAME)
+        try:
+            rows = dict(conn.execute("SELECT stem, digest FROM sessions WHERE indexed=0"))
+        finally:
+            conn.close()
+        assert rows["other_state"] == session_index.NON_SESSION_DIGEST
+        assert rows["other_list"] == session_index.NON_SESSION_DIGEST
+        assert rows["bad_session"] != session_index.NON_SESSION_DIGEST
+        assert rows["too_large"] != session_index.NON_SESSION_DIGEST
+        assert rows["unreadable"] != session_index.NON_SESSION_DIGEST
+
+
+def test_old_index_reclassifies_unrelated_json(root):
+    (root / "other_state.json").write_text('{"notes": []}', encoding="utf-8")
+    conn = session_index.open_index(root)
+    try:
+        conn.execute("INSERT INTO sessions (stem, mtime_ns, size, indexed) VALUES (?, 1, 1, 0)",
+                     ("other_state",))
+        conn.execute("UPDATE meta SET value='2' WHERE name='schema'")
+    finally:
+        conn.close()
+
+    out = search_sessions("needle", directory=root)
+    assert out["engine"] == "fts5" and out["sessions_skipped"] == 0
+    conn = sqlite3.connect(root / session_index.INDEX_NAME)
+    try:
+        assert conn.execute("SELECT digest FROM sessions WHERE stem='other_state'").fetchone()[0] == session_index.NON_SESSION_DIGEST
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_owner_paging_ignores_valid_unrelated_json(root, monkeypatch, indexed):
+    _write(root, "session_real", [_turn("user", "needle")])
+    (root / "other_state.json").write_text('{"notes": ["needle"]}', encoding="utf-8")
+    monkeypatch.setattr(session_search, "memory_dir", lambda: root)
+    if not indexed:
+        monkeypatch.setattr(session_index, "FTS5_MODULE", "no_such_fts_module")
+
+    out = session_search.owner_candidates("needle")
+    assert out["stopped_by"] is None
+    assert [hit["session_id"] for hit in out["hits"]] == ["session_real"]
 
 
 # ── every flow that removes a session removes its rows ─────────────────────

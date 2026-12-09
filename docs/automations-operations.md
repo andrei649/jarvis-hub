@@ -1,8 +1,272 @@
 # Inspect and maintain scheduled jobs
 
+## Verify an approved goal
+
+With Company mode enabled, open **Company Room** at `/v2/console/company-room` in the desktop app. Choose **propose a goal**, enter the goal and list each planned step. Use **add task completion check** only if finishing those tasks is itself the result you need. The same choice in a text goal is a separate line reading `verify: plan tasks completed`.
+
+Read the approval card before accepting it. The check requires a nonempty plan. For 20 or more steps, the approval card includes room for grading after the last task. For each row the scheduler looks up a distinct linked queue task and checks its identity, final status and explicit handler success. A task marked done with an error, refusal, simulated result or no work cannot pass. Approval, a running task or an expired wait cannot certify completion. A failed, refused, extra or missing step prevents success. Verify the actual document, delivery or other output separately.
+
+Keep any stronger written requirements. The default scheduler cannot certify free text, an unspecified outcome or a later written subgoal. Those required checks prevent automatic success. Older approvals retain their original meaning. Use a new proposal to opt in.
+
+Nerva pins a fingerprint of the approved criteria at the start. The verifier and judge read the approval again. Changing it, even with a replacement fingerprint, prevents success. Keep the approval and task records available. After a restart a saved verifier pass alone cannot settle a goal. The judge checks the evidence again. Previously settled runs keep their original verdicts.
+
+An owner stop settles on an enabled scheduler sweep, including while a run waits for approval or a timer. Inspect work already sent to the queue separately. Stopping a goal cannot undo an effect. The scheduler still uses a bounded checklist. Automatic replanning, command checks and independent evaluation of output quality remain open.
+
+## Run one task in the background
+
+In a saved desktop Chat, open **Background work** (**Activitate în fundal**) beside the message box. Choose a local agent, enter a plain instruction and select **Start background task**. Try “List the decisions in this conversation.” Leave the hub running. You can work in a different conversation while you wait.
+
+* In an idle Chat, `/bg List the decisions in this conversation` queues one turn with Jarvis. Use `/bg status` or `/bg cancel` there. Use the panel while the chat is busy.
+* Each saved conversation can have one queued or running task alongside its recurring instruction. The turn waits for an idle conversation and uses its history. The model runs locally. Tools can use the network and change files or external services.
+* The owner sees active tasks and notices beside the composer. Visible Chat windows check about every 15 seconds. The list shows up to 50 recent conversations plus the selected one. Refresh the list if a request was interrupted.
+* Choose **Refresh saved messages** to read the result in the current chat, or **Open conversation** to read another chat in a separate window. Your draft stays in the original window. Several results can share a notice. **Dismiss notice** clears that notice without deleting messages. A review stays visible even if a later reply succeeds.
+* **Cancel background task** targets the selected run. An in-flight tool can still finish. Check the conversation and any external effects before repeating work. Archiving cancels queued work. A turn already underway can finish.
+
+Queued tasks survive a restart. If the hub stopped during a turn, Nerva avoids replaying it automatically. Check what happened, cancel any stranded running task and decide whether to start again. Dismiss the review when done. Notices appear inside desktop Chat. Native mobile and other channels have no equivalent panel.
+
+## Repeat an instruction in the same conversation
+
+Open a saved desktop Chat and choose **Options → Scheduled jobs → This conversation: recurring instruction**.
+In Romanian, open **Opțiuni → Sarcini programate** and find **Această conversație: instrucțiune recurentă**.
+
+1. Try a short conversation about a project. Enter “Summarize what changed in this conversation since the last update.” Choose a local agent, one minute and one run for the first trial. Review and confirm.
+2. Keep the hub running. The first turn becomes due one interval after confirmation. A busy chat waits. Other work can delay dispatch. Missed intervals produce at most one catch-up turn.
+3. Use **Refresh recurring instruction** to check the next run, remaining attempts and any reason for a pause. Watch **Background work** for a saved reply or a review notice. Choose **Refresh saved messages** in Chat to read the reply. Your unsent draft stays in the composer.
+4. Pause or clear the instruction to prevent future runs. A claimed turn can still finish. Resume starts a fresh interval and keeps the count. To replace the prompt, clear it and review a new one.
+
+The owner can also type `/hb every 30m Rezumă deciziile noi din această conversație. --times 3` in a saved Chat or a private Telegram conversation. The command starts the instruction immediately with Jarvis selected. The first reply waits for the interval. Use `/heartbeat status`, `/hb pause`, `/hb resume` or `/hb clear` there. A Telegram instruction requires the original active direct conversation with separate channel sessions. It rechecks the owner and destination before sending text. A reset, expiry or unavailable adapter can pause delivery.
+
+Each saved conversation can have one plain instruction of up to 2,000 characters, every minute to every 24 hours, for 1–100 attempts (default 10). These are ordinary owner turns. They use local model routing and the conversation's history. Tools can have side effects and use the network. Telegram sends the result to that conversation. Use a calendar job below for a specific clock time or separate delivery destinations.
+
+The instruction survives a normal restart. Archiving pauses it. Reopening requires an explicit resume. A fork starts without it. Safe mode leaves it dormant. A due turn that encounters emergency stop, a policy refusal, or an unconfirmed save pauses for review. A long delay can exhaust the time allowance (the planned intervals plus one day from start or resume).
+
+**After an interruption**, inspect the conversation and any external effects before resuming. Nerva counts an attempt before dispatch. If the hub stopped mid-turn, the instruction can still show **running**. Pause it, inspect what happened, then resume only if another attempt is appropriate. A failed or uncertain send can leave a local reply. Check the destination before repeating it.
+
+## Manage a reminder from Chat
+
+In desktop Chat, open **Options → Scheduled jobs** (Romanian **Opțiuni → Sarcini programate**). This opens the active profile’s jobs. Your draft stays in the composer. Opening the panel does not submit the message or schedule anything.
+
+1. Choose **Habit reminder**, fill in the habit and check the schedule before pressing **arm**. This creates a recurring reminder. Use **custom job** for a different action.
+2. Pause it before changing the time. Select **edit**, save, check the next run and resume when ready. Check the scheduler status and time zone before relying on delivery.
+3. To remove it, select the delete button and check the name and ID in the confirmation. Close the panel to return to the draft.
+
+## Review a suggestion from Chat
+
+Use an owner desktop Chat with tools enabled and a model that can call them.
+Try “Propose a reminder to take a break every day at 15:00” or
+„Propune-mi un memento pentru o pauză în fiecare zi la ora 15.”
+The agent can call `propose_job` with a template and its fields. A reply
+in Chat alone does not schedule anything.
+
+1. Open **Options → Scheduled jobs → Refresh proposals** (Romanian **Opțiuni → Sarcini programate → Actualizează propunerile**). Check the active profile. If the list is empty, check tool availability or create the task manually.
+2. Check who proposed it, the full message or prompt, the executing agent, time and zone. For a one-time reminder check the exact UTC instant. A relative delay starts when proposed. Dismiss an incorrect or expired suggestion and request a replacement.
+3. **Dismiss** removes the suggestion. **Accept** asks for confirmation, then schedules the reviewed action. There is no immediate test run. Check the scheduler and next run in the job list.
+
+Results start with external delivery off. An agent task can still use its
+configured models and tools, including network services. Review those settings
+before accepting. A missing named agent stops that task from running as a
+different agent. Use the job editor to change delivery.
+
+The profile keeps up to 32 pending suggestions across restarts. Two windows
+accepting the same suggestion share one creation receipt. If a reply is lost,
+refresh and inspect the job list. A retry of that suggestion cannot recreate
+a deleted job. A fresh request such as “in two hours” can propose a different
+instant. Compare pending times before accepting.
+
+## Change or pause a job from Chat
+
+Ask for a change by exact job name or ID. For example, try “Move Lunch to
+13:00 every weekday and change its reminder to Take a walk” or
+„Propune să pui în pauză sarcina Pauză de prânz.” If names repeat, copy
+the ID shown beside the job in **Scheduled jobs**.
+
+Open **Options → Scheduled jobs** and refresh the proposals. Compare the
+current and proposed instructions, time, time zone and result destination.
+Choose **Apply changes** or **Pause** and confirm. **Dismiss** leaves the job
+as it was. A model reply alone cannot approve a suggestion. The change tool
+returns a reference to the model. The saved configuration stays in owner review.
+
+- An edit can change the name, schedule, reminder text or agent prompt. It keeps
+  the executing agent, delivery and other options. A paused job stays paused.
+  Use the job editor for attachment changes, a new destination or resuming.
+- Check **Result delivery** even if you never selected a destination. Existing
+  text jobs can default to Telegram. Expand the details to inspect other
+  settings. Models, tools and scripts may use the network independently.
+- Pausing removes automatic starts. Work already running and queued manual
+  requests can still finish and deliver. Editing can also affect queued work.
+- If the reviewed settings changed, dismiss the stale suggestion and request
+  another. If confirmation was lost, refresh first. Repeating the same decision
+  cannot overwrite a later edit or pause a resumed job. Deleting a job removes
+  outstanding reviews of its configuration.
+- If the change was saved but scheduler setup is unconfirmed, check the job
+  and next run before relying on it. Reconcile the schedule in the editor.
+  A repeated confirmation does not rerun setup.
+
+### What the scheduling trial covered
+
+For H319, a simulated local model used the real Chat tool to propose creation,
+an edit and a pause. The browser trial exercised duplicate confirmation,
+dismissal and refusal of a stale pause. Separate runner tests checked a changed
+trigger, one delivery through a fake Telegram adapter and removal of the trigger
+on pause. A named test agent received the revised prompt and its local result
+appeared unread. These tests use disposable profiles. Verify a real model's
+tool selection and your own delivery destination before moving recurring work.
+
+## Recover a missing creation reply
+
+If **arm** or **create job** loses its reply, check the list first. In the **same tab and profile**, submit the **same details** again. This also works after reloading the page. A successful retry identifies the existing job and reports its current schedule. It does not enqueue another first run.
+
+If the job was deleted or setup stopped halfway, inspect the reported job ID. Use **start a new creation** only if you really want another job. This clears the old attempt. Review the form and submit separately. A new submission after a confirmed success also creates a fresh job.
+
+The desktop keeps a hash of the submitted fields and a random retry key in tab storage. The retry record contains no copy of the message. Keep the tab open. Changing fields, clearing storage, opening another tab, switching profiles or using an older server can lose this protection. On a browser without secure hashing, the tab keeps one pending key shared across forms. The hub checks the fields and refuses a different request until you explicitly start a new creation. If tab storage is unavailable, the desktop stops before sending.
+
+API clients can send an `Idempotency-Key` on `POST /api/jobs`. Keep the same key until the outcome is known. A new creation returns 201. A confirmed retry returns 200 with `replayed: true`. A conflicting payload, deleted job or unconfirmed setup returns 409. The profile database keeps a small receipt even after deletion so a late retry cannot recreate the job. Callers without a key, including separate chat reminder commands, can still create duplicates.
+
+The isolated browser test in `frontend/e2e/routing-consent.spec.ts` creates a future reminder, pauses it, changes its name and schedule, resumes it and confirms deletion. It checks that the draft survives and no chat turn is sent. Two further trials discard a real creation reply and retry after reload or deletion. Actual delivery and automatic suggestions need separate checks.
+
+## Choose a time when clocks change
+
+For a one-time reminder Nerva checks the clock in the scheduler’s time zone.
+In Bucharest, `2026-03-29 03:30` never occurs. Choose another time.
+On October 25 the clock shows 03:30 twice. For `mâine la 03:30` the day before,
+the editor asks you to choose `2026-10-25T03:30+03:00` (first) or
+`2026-10-25T03:30+02:00` (second). A delay such as `peste 45 minute`
+always counts elapsed time. Recurring schedules use the scheduler’s cron rules.
+
+## Check the scheduler and missed runs
+
+Open **Chat → Options → Scheduled jobs** or the Jobs page. In Romanian choose **Opțiuni → Sarcini programate → Actualizează starea planificatorului**. Refresh twice, at least 15 seconds apart, to see whether the last callback advances. This reads the current state without firing a job.
+
+* **Fresh** means a scheduled callback actually ran in the hub process shown by the PID within the last 45 seconds. The time and age describe the displayed reading. Refresh after leaving the panel open. A failed refresh can leave an older reading visible.
+* **Waiting** means the first callback has yet to arrive. **Stale** means the scheduler went at least 45 seconds without one. Check whether the machine slept or the hub is busy. **Unavailable** means the hub cannot confirm the callback. A paused scheduler can still own its timers. Avoid running another copy against the same profile.
+* A recent callback confirms progress in the serving process. It cannot establish that this is the only hub using the profile or that a particular task ran. Check the job history and delivery destination separately.
+
+The recovery scan describes this hub's latest startup check. The list below it can include older starts. It shows the 20 most recent retained slots across jobs, ordered by scheduled UTC time. Expand the list after the first three. Nerva retains up to 32 claims per job and removes them when you delete the job.
+
+| What you see | What to check |
+| --- | --- |
+| Queued | Nerva created a request for a missed slot. Follow the request ID to see its current state. |
+| Merged | An existing request took the slot. Check that request before running the job manually. |
+| Missed | The slot was too old or startup reached its recovery limit. The skipped run has a history entry. |
+| Legacy or unavailable | The old record lacks a decision or the linked history has expired. Inspect available history and the destination before retrying. |
+
+A completed request can point to a failed run. Check the run number and outcome, then [review the delivery](#recover-one-text-delivery). An incomplete or failed scan can already have queued some work. A complete scan covers eligible slots under the [downtime rules](#recover-after-downtime).
+
+Use `nerva jobs list` for the same summary. The owner endpoints `GET /api/jobs` and `GET /api/jobs/doctor` expose `scheduler.pulse` and `scheduler.recovery`. The older `alive` flag still includes a paused engine so a manual tick cannot compete with it.
+
+## Recover after downtime
+
+On startup Nerva considers the newest missed slot for each eligible job. It measures
+lateness in elapsed seconds, even when the local clock repeats an hour. It queues
+eligible recent work or records a skipped run when the window or startup limit
+has passed. Frequent jobs wait for their next slot. A paused job stays paused.
+
+The slot and its queue entry or skipped-run record now commit together. If that
+write is interrupted, the next startup can reconsider the slot. This does not
+repair claims left by older versions or guarantee an external recipient received
+a message. For uncertain sends, [review delivery](#recover-one-text-delivery).
+The local scheduler still needs a running hub to fire on time.
+
+## Find an older run
+
+Open **Chat → Options → Scheduled jobs** or the Jobs page. Choose **runs** beside one job to see its five newest retained attempts. Choose **recent runs** to see twenty across jobs, including jobs you deleted. Match the run number to the one in [scheduler diagnostics](#check-the-scheduler-and-missed-runs). Expand a long entry for its full summary and any separate error.
+
+* **Older attempts** or **Older recent runs** appends the next page. In Romanian choose **Rulări mai vechi**. If loading fails, keep the current page open and retry.
+* **Refresh attempts** or **Refresh recent runs** returns to the newest page. A new run can arrive while you browse. Older pages continue below the last run number already shown.
+* History is bounded. An expired record cannot be reconstructed from its number. Pending work and protected results can outlive the usual retention limit.
+
+From the terminal, use `nerva jobs runs --limit 20`, optionally adding the job ID after `runs`. Copy the suggested `--before` value to continue with the same filters. Add `--json` for the full recorded fields. Both owner run-list endpoints accept `before` and return `next_before`. A null value means there are no older retained matches at the time of the read. Older hubs without this field can show only the first page.
+
+## Inspect jobs from the terminal
+
 Use `nerva jobs list` for saved jobs and scheduler status, and `nerva jobs doctor`
 for a health check. Doctor is read-only and exits nonzero when it finds a problem.
 `nerva jobs status JOB_ID` shows one job and its recent runs.
+
+## Recover one text delivery
+
+In **Console → Jobs → Deliveries**, find the job, run number and destination.
+The list opens on unresolved and held messages. Include closed deliveries to
+see successful sends or decisions you already made. A run can produce useful
+text and still fail during delivery. **Run now** repeats the work and can
+repeat its effects. Use the delivery controls when only the message needs attention.
+
+| State | What to do |
+| --- | --- |
+| Unsent | Inspect the saved output. Retry sends those bytes to this one destination if the current job and destination still match. A refusal can leave the entry open again. |
+| Held | Wait for quiet hours to end. A paused or changed job can keep the message on hold. Acknowledging cancels that queued delivery. |
+| Unknown | Check the destination against the saved text. A send may still be running, partly accepted or interrupted before confirmation. Nerva will not retry it. |
+| Sent | The adapter confirmed acceptance. The recipient may still be unread. |
+| Acknowledged | The owner closed the entry without a send. This says nothing about arrival. |
+
+**Acknowledging discards the saved delivery copy.** Keep a copy first if needed.
+A live send can temporarily prevent review. Refresh if an action fails or the
+revision changes. If you see a legacy hold after upgrading, check the destination
+yourself. Older holds lack enough information to establish whether a send occurred.
+They move to Unknown and no longer flush automatically.
+
+The same controls are available to an administrator from the CLI.
+
+```bash
+nerva jobs deliveries list
+nerva jobs deliveries list --all --job-id JOB_ID
+nerva jobs deliveries show DELIVERY_ID --json
+nerva jobs deliveries retry DELIVERY_ID --revision REVISION
+nerva jobs deliveries acknowledge DELIVERY_ID --revision REVISION
+```
+
+Choose one action for the revision you reviewed. Neither action runs the model,
+script or job again, changes a pause, consumes a repeat, rewrites run history or
+acknowledges an incident. A retry can deliver a spent one-shot result. Safe mode,
+emergency stop, quiet hours, pause, a disabled job or a changed configuration can
+prevent retry. Telegram checks the configured owner, bot and endpoint. Local
+adapters are identified by their channel name. A receipt cannot prove which
+person saw a broadcast or heard audio.
+
+The jobs database retains the original pending text locally, including untrusted
+output. Open it deliberately. The list omits the body. The desktop displays
+plain text and the CLI JSON form includes the exact text. Successful delivery
+or acknowledgement clears that copy. Removing the job deletes its delivery
+records. History, sources and existing backups can still contain the text.
+
+The store accepts up to 1 MiB per output, 64 MiB in pending payloads, 2,048 open
+destinations per job and 8,192 overall. Each destination counts separately.
+A full store can fail a run and repeated failures can pause a job. Resolve older
+entries before resuming. Closed records roll off after 200 per job or 10,000
+overall. A failed transfer can leave a run marked failed even after later recovery.
+Media retains its separate delivery review. Native mobile is unchanged.
+
+Before moving a real schedule, try a disposable job. Interrupt a send, restart
+and compare the saved output to the destination. Verify that only a confirmed
+unsent target can be retried and that reviewing an uncertain result sends nothing.
+Resolve pending deliveries before downgrading. Older versions do not understand
+these decisions. A restored backup also reflects the delivery state at backup time,
+so check the destination before allowing restored work to send.
+
+## Check a job before it starts
+
+Open **Chat → Options → Scheduled jobs → Recheck job readiness**. In Romanian, choose **Verifică din nou pregătirea**. The terminal equivalent is `nerva jobs doctor`. Refresh after changing a model, channel or owner destination. This snapshot checks local configuration without sending a test message or asking a model to respond.
+
+| Finding | What happens | How to recover |
+| --- | --- | --- |
+| Model unavailable | A missing scheduled agent, unusable model path or known provider conflict pauses the job before the turn. | Restore the intended provider or correct the job's model selection. Keep private work on a permitted local model. |
+| Delivery unavailable | Outside quiet hours, a direct ask or brief needs every requested destination. A model-backed script can still deliver to working targets and pauses only if all targets are unavailable. | Connect the channel, configure the owner chat or edit the delivery list. An empty list keeps results local. Preserve other options when replacing the list. |
+| Channel unavailable | A fixed reminder can still save a receipt. A script can still reach a working destination. Quiet hours can hold delivery. | Check each receipt separately. Repair the destination before retrying confirmed non-delivery. |
+
+A failed configuration check records a failure and an incident together with the pause. It spends no one-time or repeat allowance. The same check applies to manual runs and to new model-backed script submissions. An existing approval stays attached to its original attempt. Queue-only tasks, scripts that explicitly skip the model and media reminders retain their own execution paths.
+
+For a local-only result, open **edit → Delivery**, select **Run history only** and save. Use **Recheck job readiness** to refresh both the diagnosis and the job controls. A previous failure can remain in the report after repair. Check the current blockers, inspect the schedule and **resume** deliberately. Acknowledging an incident leaves the job paused. An expired one-time schedule may need a new time or a deliberate manual run. Inspect history before doing either. A changed job cannot be paused by an obsolete check.
+
+A clean snapshot cannot prove a future route, quota, network response, permission or delivery. Prompt-dependent choices and live sends are checked during execution. Runtime failures still use the consecutive-failure policy. A job that fails before starting has no prepared text to retry.
+
+## Acknowledge a scheduled incident
+
+1. Open **Chat → Options → Scheduled jobs → incidents**. Match the job name and ID. Repeated matching failures share one incident. The list shows up to 100 records by newest ID. An older incident may be absent even if it recurred recently.
+2. Check attempts and deliveries before acting. Acknowledge the incident once. If the reply is lost, check the saved state again. A missing record cannot confirm closure.
+3. Leave the job paused until you repair the cause. Closing the incident sends nothing, approves nothing and leaves the schedule unchanged. Coordinate with anyone else managing the same job. Acknowledgement addresses an incident ID that can be reused after resume.
+4. Resume deliberately. Previously alerted or closed signatures return to `detected`. Use the state to check whether an incident is closed. The timestamp records its most recent acknowledgement, including one from a prior episode. Repeating acknowledgement while closed preserves that time.
+
+Use the [readiness check](#check-a-job-before-it-starts) and try a disposable job before relying on unattended work.
 
 ## Runs and incidents
 
@@ -31,7 +295,7 @@ for approval remains a pending approval; incident acknowledgement cannot approve
 Each failed attempt contributes to a durable incident with a stable ID and
 redacted diagnostic. Repeated matching errors share the incident. Acknowledging
 it closes that signature; a different error creates a new incident. The existing
-three-consecutive-failure pause remains. Acknowledgement does not resume a job or
+three-consecutive-failure pause remains for runtime failures. Known configuration blockers pause immediately. Acknowledgement does not resume a job or
 approve an action. Use `jobs resume JOB_ID` to resume after addressing the cause.
 
 Each incident carries a `failure_type` — `rate_limit`, `timeout`, `auth`,

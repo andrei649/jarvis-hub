@@ -24,12 +24,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from agents.core import profile_endpoint
 from agents.core.extensions.manifest import MAX_DECLARATIONS
 
 from . import service_install, skill_sources
 from .client import HubClient, HubError, HubUnavailable, hub_url, is_loopback_url
 from .custom_endpoints import run as cmd_custom_provider
 from .mcp_catalog import run as cmd_mcp
+from .model_picker import run as cmd_model
 from .rooms import run as cmd_rooms
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -131,6 +133,8 @@ def _profile_arg(value: str) -> str:
     """A profile name ``agents.core.paths`` accepts, else a usage error (exit 2)."""
     from agents.core.paths import PROFILE_ENV, profile_error
 
+    if value != value.strip():
+        raise argparse.ArgumentTypeError("profile name must not have surrounding spaces")
     refused = profile_error({PROFILE_ENV: value})
     if refused:
         raise argparse.ArgumentTypeError(refused)
@@ -176,7 +180,7 @@ def _apply_profile_early(raw: list[str]) -> None:
     from agents.core.paths import PROFILE_ENV, profile_error
 
     name = _leading_profile(raw)
-    if name is not None and not profile_error({PROFILE_ENV: name}):
+    if name is not None and name == name.strip() and not profile_error({PROFILE_ENV: name}):
         os.environ.update({PROFILE_ENV: name})
 
 
@@ -193,8 +197,23 @@ def build_parser() -> argparse.ArgumentParser:
     # H574 — the H689 profile for this invocation, before the verb (`nerva -p work doctor`).
     parser.add_argument("-p", "--profile", metavar="NAME", type=_profile_arg,
                         help="use this profile's data root, as JARVIS_PROFILE=NAME would "
-                             "('default' is the main one); online verbs still reach NERVA_HUB_URL")
+                             "('default' is the main one); online verbs discover and verify its local hub "
+                             "(an explicit NERVA_HUB_URL must match)")
     verbs = parser.add_subparsers(dest="verb", required=True, metavar="verb")
+
+    profile_cmd = verbs.add_parser("profile", help="create, inspect, and start isolated local profiles")
+    profile_verbs = profile_cmd.add_subparsers(dest="action", required=True, metavar="action")
+    profile_verbs.add_parser("list", help="list local named profiles").add_argument("--json", action="store_true")
+    profile_verbs.add_parser("status", help="show the profile selected for this command").add_argument("--json", action="store_true")
+    profile_create = profile_verbs.add_parser("create", help="create an empty named profile")
+    profile_create.add_argument("name", type=_profile_arg)
+    profile_create.add_argument("--json", action="store_true")
+    from .profiles import valid_port
+    profile_start = profile_verbs.add_parser("start", help="run an existing named profile on loopback")
+    profile_start.add_argument("name", type=_profile_arg)
+    profile_start.add_argument("--port", type=valid_port, required=True)
+    profile_start.add_argument("--safe-mode", action="store_true")
+    profile_start.add_argument("--check", action="store_true", help="show the launch target without starting it")
 
     from .nous_auth import configure_parser as configure_nous_auth
     configure_nous_auth(verbs)
@@ -202,6 +221,10 @@ def build_parser() -> argparse.ArgumentParser:
     configure_secrets(verbs)
     from .custom_endpoints import register_parser as configure_custom_endpoints
     configure_custom_endpoints(verbs)
+    model = verbs.add_parser("model", help="list local, custom and installed signed choices on the running hub")
+    mode = model.add_mutually_exclusive_group()
+    mode.add_argument("--pick", action="store_true", help="review and select one model interactively")
+    mode.add_argument("--json", action="store_true", help="list choices as JSON without changing anything")
     from .mcp_catalog import register_parser as configure_mcp_catalog
     configure_mcp_catalog(verbs)
     from .rooms import register_parser as configure_rooms
@@ -320,6 +343,26 @@ def build_parser() -> argparse.ArgumentParser:
     config_unset.add_argument("name", help=path_help)
     _selection_flags(config_unset)
     config_verbs.add_parser("check", help="validate every stored value against its declared schema")
+    task_models = config_verbs.add_parser(
+        "task-models", help="show local task model choices and overrides for this profile (offline)")
+    task_mode = task_models.add_mutually_exclusive_group()
+    task_mode.add_argument("--json", action="store_true")
+    task_mode.add_argument("--edit", action="store_true", help="choose a task and enter or clear its local model ID")
+    fallbacks = config_verbs.add_parser("fallbacks", help="ordered, opt-in local model fallbacks for this profile")
+    fallback_verbs = fallbacks.add_subparsers(dest="fallback_action", required=True, metavar="action")
+    fallback_list = fallback_verbs.add_parser("list", help="show fallback order and eligibility limits")
+    fallback_list.add_argument("--json", action="store_true")
+    fallback_add = fallback_verbs.add_parser("add", help="append one local fallback (maximum 4)")
+    fallback_add.add_argument("provider", choices=["lm-studio", "ollama"])
+    fallback_add.add_argument("origin", help="canonical loopback HTTP(S) origin")
+    fallback_add.add_argument("model", help="local model ID")
+    fallback_remove = fallback_verbs.add_parser("remove", help="remove a fallback by its 1-based position")
+    fallback_remove.add_argument("position", type=int)
+    fallback_move = fallback_verbs.add_parser("move", help="move a fallback to a 1-based final position")
+    fallback_move.add_argument("from_position", type=int, metavar="FROM")
+    fallback_move.add_argument("to_position", type=int, metavar="TO")
+    fallback_move.add_argument("--dry-run", action="store_true", help="preview the new order without saving")
+    fallback_verbs.add_parser("clear", help="disable all configured local fallbacks")
     # H006 — the rest of `hermes config`: an editor over the declared settings, the files,
     # and a migration an operator can read before a boot applies it.
     config_edit = config_verbs.add_parser(
@@ -340,6 +383,8 @@ def build_parser() -> argparse.ArgumentParser:
     config_env = config_verbs.add_parser(
         "env", help="every environment variable the hub reads: set or unset, where from, what it is for")
     config_env.add_argument("--set", action="store_true", help="only the variables that are set")
+    config_env.add_argument("--credentials", action="store_true",
+                            help="offline credential sources and affected integrations, names only")
     config_env.add_argument("--json", action="store_true")
     # H258 review m6 — the values a migration step could not carry, kept aside (masked).
     config_retired = config_verbs.add_parser(
@@ -930,6 +975,23 @@ def build_parser() -> argparse.ArgumentParser:
     incidents.add_argument("--job-id")
     incidents.add_argument("--limit", type=int)
     incidents.add_argument("--json", action="store_true")
+    deliveries = jobs_verbs.add_parser("deliveries", help="review scheduled output deliveries or recover one")
+    delivery_verbs = deliveries.add_subparsers(dest="delivery_action", required=True)
+    delivery_list = delivery_verbs.add_parser("list", help="unresolved deliveries including held, newest first")
+    delivery_list.add_argument("--all", action="store_true", help="also include sent and acknowledged deliveries")
+    delivery_list.add_argument("--job-id")
+    delivery_list.add_argument("--before", type=int, help="older than this delivery ID")
+    delivery_list.add_argument("--limit", type=int, default=50)
+    delivery_list.add_argument("--json", action="store_true")
+    delivery_show = delivery_verbs.add_parser("show", help="show saved output for one unsent, held or unknown delivery")
+    delivery_show.add_argument("delivery_id", type=int)
+    delivery_show.add_argument("--json", action="store_true")
+    for action, description in (("retry", "send the original run output to this destination once"),
+                                ("acknowledge", "close without sending or proving arrival")):
+        delivery_action = delivery_verbs.add_parser(action, help=description)
+        delivery_action.add_argument("delivery_id", type=int)
+        delivery_action.add_argument("--revision", required=True, help="revision from deliveries list")
+        delivery_action.add_argument("--json", action="store_true")
     notepad = jobs_verbs.add_parser("notepad", help="read legacy note or manage named job notes")
     notepad.add_argument("job_id")
     notepad.add_argument("operation", nargs="?", choices=("list", "get", "set", "delete"), default="list")
@@ -955,6 +1017,7 @@ def build_parser() -> argparse.ArgumentParser:
     runs = jobs_verbs.add_parser("runs", help="recent attempts, including deleted jobs")
     runs.add_argument("job_id", nargs="?")
     runs.add_argument("--limit", type=int)
+    runs.add_argument("--before", type=int, help="show retained runs older than this run ID")
     runs.add_argument("--json", action="store_true")
 
     todo = verbs.add_parser("todo", help="the checklists the agent keeps while it works")
@@ -968,6 +1031,8 @@ def build_parser() -> argparse.ArgumentParser:
     sessions.add_argument("--json", action="store_true")
     sessions.add_argument("--archived", action="store_true", help="list archived conversations only")
     session_verbs = sessions.add_subparsers(dest="session_action")
+    from .session_branch import register as register_session_branch
+    register_session_branch(session_verbs)
     history = session_verbs.add_parser(
         "history", help="scan paginated owner history with client-side metadata filters",
         description="Read a bounded scan of owner session metadata, filtered client-side. "
@@ -984,6 +1049,11 @@ def build_parser() -> argparse.ArgumentParser:
     history_agent.add_argument("--unassigned", action="store_true", help="missing, null or empty agent")
     history.add_argument("--older-than", dest="older_than_days", type=int, help="started at least DAYS ago, 0..36500")
     history.add_argument("--query", help="literal case-insensitive metadata text, 1..256 characters")
+    history.add_argument("--source", choices=("native", "hermes", "claude", "codex", "nerva", "unknown"),
+                         help="exact recorded session source")
+    history.add_argument("--min-tool-calls", type=int, help="minimum retained assistant tool calls (inclusive)")
+    history.add_argument("--max-tool-calls", type=int, help="maximum retained assistant tool calls (inclusive)")
+    history.add_argument("--interactive", action="store_true", help="browse pages and inspect a selected recap")
     history.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     renamed = session_verbs.add_parser("rename", help="set a human conversation title")
     renamed.add_argument("session_id")
@@ -1070,6 +1140,9 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--usage-file", metavar="PATH",
                       help="write a JSON report of this run (written even when it fails)")
     chat.add_argument("--agent", help="address one agent instead of the router")
+    chat.add_argument("-s", "--skills", action="append", metavar="NAMES",
+                      help="preload 1–5 skills for ordinary text turns; comma-separated or repeated; "
+                           "slash commands and image turns run separately")
     # Keep CLI help/completion stdlib-only; test parity with the runtime ladder.
     chat.add_argument("--reasoning", choices=("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
                       help="reasoning effort for this invocation only")
@@ -1722,7 +1795,7 @@ def _named(value: Any) -> str | None:
 
 
 #: Settings read once, at start: a running hub does not pick them up (review-H667 nit 6).
-_RESTART_SETTINGS = frozenset({("security", "sandbox_temp_dir")})
+_RESTART_SETTINGS = frozenset({("security", "sandbox_temp_dir"), ("memory", "vector_backend")})
 
 
 def _applies_at_restart(category: str, key: str, kind: str) -> bool:
@@ -2130,7 +2203,52 @@ def _coerce_inner(value: str) -> Any:
 
 
 def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
+    if ns.action == "env" and ns.credentials:
+        from .credential_readiness import run
+
+        return run(ns, ctx)
     settings = _settings()
+    if ns.action == "fallbacks":
+        return _config_fallbacks(ns, ctx, settings)
+    if ns.action == "task-models":
+        from agents.core.env_provenance import hub_value
+        from agents.core.llm.auxiliary_text import AuxiliaryConfigError, auxiliary_choices
+
+        try:
+            choices = auxiliary_choices(lookup=lambda name: hub_value(name, ctx.environ) or "")
+        except (AuxiliaryConfigError, RuntimeError, OSError):
+            ctx.err.write("Cannot resolve local task models. Check this profile's settings and model overrides.\n")
+            return EXIT_FAILED
+        if ns.json:
+            ctx.dump(choices)
+        else:
+            ctx.say("Local task models for the next hub launch. Model availability is unchecked.")
+            for number, item in enumerate(choices, 1):
+                choice = (f"{item['model']} ({item['source']})" if item["model"] is not None
+                          else f"active model (fallback {item['fallback']})")
+                ctx.say(f"{number}. {item['task']:<24} {choice}  [{item['env_name']}]")
+            if ns.edit:
+                if ctx.inp is None:
+                    ctx.err.write("Task selection needs an input stream. Use config set instead.\n")
+                    return EXIT_USAGE
+                ctx.say("Enter a task number, or press Enter to cancel.")
+                answer = ctx.inp.readline().strip()
+                if not answer:
+                    return EXIT_OK
+                if answer not in {str(n) for n in range(1, len(choices) + 1)}:
+                    ctx.err.write("Choose a listed task number.\n")
+                    return EXIT_USAGE
+                task = choices[int(answer) - 1]["task"]
+                ctx.say(f"Enter a local model ID for {task}, - to clear, or press Enter to cancel.")
+                model = ctx.inp.readline().strip()
+                if not model:
+                    return EXIT_OK
+                return cmd_config(argparse.Namespace(action="unset" if model == "-" else "set",
+                                                     name=f"llm.auxiliary_models.{task}", value=model), ctx)
+            ctx.say("Open the menu with nerva config task-models --edit")
+            ctx.say("Choose with nerva config set llm.auxiliary_models.TASK MODEL")
+            ctx.say("Remove with nerva config unset llm.auxiliary_models.TASK")
+        return EXIT_OK
     if ns.action == "list":
         groups = settings.get_all()
         if ns.category:
@@ -2204,7 +2322,9 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
                 if ns.action == "unset":
                     value = settings_path.unset_in(current, path)
                 else:
-                    value = settings_path.set_in(current, path, _coerce_inner(ns.value))
+                    # A numeric model ID is still text.
+                    inner = ns.value if (category, key) == ("llm", "auxiliary_models") else _coerce_inner(ns.value)
+                    value = settings_path.set_in(current, path, inner)
             elif ns.action == "unset":
                 value = copy.deepcopy(spec.get("value"))
             else:
@@ -2271,6 +2391,70 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         _check_environment(ctx)
         return EXIT_FAILED if problems or refused else EXIT_OK
     return EXIT_USAGE
+
+
+def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
+    from agents.core.autonomy import mode
+    from agents.core.llm.fallback_settings import fallback_problem, read_local_fallbacks
+    from agents.core.settings_lock import SettingsLockBusy
+
+    name = "llm.local_fallbacks"
+    limits = ("Text and eligible tool rounds on the active local provider and loopback origin. "
+              "Alternatives can see earlier tool results. Pinned requests keep their original route.")
+    if ns.fallback_action == "list":
+        try:
+            rows = read_local_fallbacks()
+        except (OSError, ValueError, RuntimeError) as exc:
+            ctx.err.write(f"{name}: {exc}\n")
+            return EXIT_FAILED
+        if ns.json:
+            ctx.dump({"enabled": bool(rows), "fallbacks": rows, "max_entries": 4, "eligibility": limits})
+        else:
+            ctx.say(f"Local fallback {'enabled' if rows else 'disabled'} ({len(rows)}/4 entries)")
+            for number, item in enumerate(rows, 1):
+                ctx.say(f"{number}. {item['provider']} {item['origin']} {item['model']}")
+            ctx.say(limits)
+        return EXIT_OK
+    try:
+        with mode._write_lock:
+            refusal = _managed_refusal(name, "llm", "local_fallbacks")
+            if refusal:
+                ctx.err.write(refusal + "\n")
+                return EXIT_FAILED
+            rows = [] if ns.fallback_action == "clear" else read_local_fallbacks()
+            if ns.fallback_action == "add":
+                rows.append({"provider": ns.provider, "origin": ns.origin, "model": ns.model})
+            elif ns.fallback_action == "remove":
+                if not 1 <= ns.position <= len(rows):
+                    ctx.err.write(f"{name}: choose a position from 1 to {len(rows)}\n")
+                    return EXIT_FAILED
+                rows.pop(ns.position - 1)
+            elif ns.fallback_action == "move":
+                if not 1 <= ns.from_position <= len(rows) or not 1 <= ns.to_position <= len(rows):
+                    ctx.err.write(f"{name}: choose a position from 1 to {len(rows)}\n")
+                    return EXIT_FAILED
+                if ns.from_position == ns.to_position:
+                    ctx.say(f"{name}: unchanged")
+                    return EXIT_OK
+                rows.insert(ns.to_position - 1, rows.pop(ns.from_position - 1))
+            problem = fallback_problem(rows)
+            if problem:
+                ctx.err.write(problem + "\n")
+                return EXIT_FAILED
+            if ns.fallback_action == "move" and ns.dry_run:
+                ctx.say(f"{name}: would move {ns.from_position} to {ns.to_position}; no changes saved")
+                for number, item in enumerate(rows, 1):
+                    ctx.say(f"{number}. {item['provider']} {item['origin']} {item['model']}")
+                return EXIT_OK
+            refusal = _write_setting(settings, name, "llm", "local_fallbacks", rows, ns)
+            if refusal:
+                ctx.err.write("".join(line + "\n" for line in refusal))
+                return EXIT_FAILED
+    except (OSError, ValueError, RuntimeError, SettingsLockBusy) as exc:
+        ctx.err.write(f"{name}: not changed — {exc}\n")
+        return EXIT_FAILED
+    ctx.say(f"{name}: {'disabled' if not rows else f'{len(rows)} ordered entries saved'}")
+    return EXIT_OK
 
 
 def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
@@ -2779,6 +2963,8 @@ def _busy(exc: sqlite3.Error) -> str:
 
 
 def _when_applied(category: str, key: str, spec: Mapping[str, Any]) -> str:
+    if (category, key) == ("llm", "auxiliary_models"):
+        return "next local task unless overridden. Check nerva config task-models"
     if _applies_at_restart(category, key, str(spec.get("kind", ""))):
         return "restart the hub to apply it"
     if category == "autonomy" and key in ("mode", "agent_modes"):     # H484: synced per tick
@@ -5245,6 +5431,23 @@ def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
         if as_json:
             ctx.dump(status)
             return EXIT_OK
+        if "vector_backend" in status:
+            backend = status["vector_backend"]
+            destination = status.get("vector_destination")
+            if backend == "off":
+                ctx.say("vector recall: off")
+            elif backend in ("memory", "sqlite", "qdrant"):
+                line = f"vector recall: {backend}"
+                if isinstance(destination, Mapping):
+                    if isinstance(destination.get("store"), str):
+                        line += f" · {destination['store']}"
+                    if isinstance(destination.get("embedding"), str):
+                        line += f" · embedding: {destination['embedding']}"
+                else:
+                    line += " · configured store/embedding unavailable"
+                ctx.say(line)
+            else:
+                ctx.say("vector recall: unavailable")
         if not status.get("available"):
             ctx.say("memory: not available on this hub (no cognition module)")
             return EXIT_OK
@@ -5919,6 +6122,68 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
     def machine(payload: Any) -> None:
         ctx.out.write(json.dumps(payload, indent=2, ensure_ascii=True, default=str) + "\n")
 
+    if ns.action == "deliveries":
+        if ns.delivery_action == "list":
+            if not 1 <= ns.limit <= 100 or ns.before is not None and ns.before <= 0:
+                ctx.err.write("delivery limit must be 1-100 and --before must be a positive ID\n")
+                return EXIT_USAGE
+            params = {"limit": ns.limit, "open_only": str(not ns.all).lower()}
+            if ns.before is not None:
+                params["before"] = ns.before
+            if ns.job_id:
+                params["job_id"] = ns.job_id
+            reply = client.get("/api/jobs/deliveries?" + urlencode(params)) or {}
+            if ns.json:
+                machine(reply)
+            else:
+                for row in reply.get("deliveries") or []:
+                    available = ", ".join(action for action, allowed in (("retry", row.get("can_retry")),
+                                                                           ("acknowledge", row.get("can_acknowledge"))) if allowed)
+                    run = ("legacy hold" if isinstance(row.get("run_id"), int) and row["run_id"] < 0
+                           else f"run #{row.get('run_id')}")
+                    ctx.say(f"#{row.get('id')}  job {_log_display(row.get('job_id'), 80)}  "
+                            f"{run}  {_log_display(row.get('target'), 100)}  "
+                            f"{_log_display(row.get('status'), 20)}  attempts {row.get('attempts')}  "
+                            f"revision {_log_display(row.get('revision'), 100)}  {available or 'no action'}")
+                if not reply.get("deliveries"):
+                    ctx.say("no deliveries in this view")
+                if reply.get("next_before") is not None:
+                    ctx.say(f"older deliveries: --before {reply['next_before']}")
+            return EXIT_OK
+        if ns.delivery_action == "show":
+            if ns.delivery_id <= 0:
+                ctx.err.write("show requires a positive delivery ID\n")
+                return EXIT_USAGE
+            reply = client.get(f"/api/jobs/deliveries/{ns.delivery_id}") or {}
+            if not isinstance(reply.get("text"), str):
+                ctx.err.write("unexpected delivery output reply from hub\n")
+                return EXIT_FAILED
+            if ns.json:
+                machine(reply)
+            else:
+                shown = _job_note_display(reply["text"])
+                ctx.out.write(shown + ("" if shown.endswith("\n") else "\n"))
+            return EXIT_OK
+        if ns.delivery_id <= 0 or not ns.revision.strip():
+            ctx.err.write("delivery action requires a positive ID and non-empty --revision\n")
+            return EXIT_USAGE
+        try:
+            reply = client.post(f"/api/jobs/deliveries/{ns.delivery_id}",
+                                {"action": ns.delivery_action, "revision": ns.revision}) or {}
+        except HubError as exc:
+            if exc.status != 409:
+                raise
+            ctx.err.write(f"delivery changed or action refused: {exc.reason}; list again before acting\n")
+            return EXIT_FAILED
+        row = reply.get("delivery") or {}
+        if ns.json:
+            machine(reply)
+        else:
+            ctx.say(f"delivery #{ns.delivery_id}: {_log_display(row.get('status', 'status unavailable'), 30)}; "
+                    + ("check the record before assuming arrival" if ns.delivery_action == "retry"
+                       else ("closed without sending or proving arrival; saved copy discarded" if row.get("status") == "acknowledged"
+                             else "check the record before assuming it is closed")))
+        return EXIT_OK if row.get("status") == ("sent" if ns.delivery_action == "retry" else "acknowledged") else EXIT_FAILED
     if ns.action == "incidents":
         if ns.operation == "ack":
             if ns.incident_id is None or ns.incident_id <= 0 or ns.state or ns.job_id or ns.limit is not None:
@@ -6016,18 +6281,37 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.dump(reply)
             return EXIT_OK
         scheduler = reply.get("scheduler") or {}
+        pulse = scheduler.get("pulse") or {}
+        state = pulse.get("state") or ("alive" if scheduler.get("alive") else "NOT RUNNING")
         ctx.say(
-            f"scheduler {'alive' if scheduler.get('alive') else 'NOT RUNNING'} — "
+            f"scheduler {state} — "
             f"{scheduler.get('runnable', 0)} runnable, {scheduler.get('paused', 0)} paused"
             + (f", {scheduler['held']} held for quiet hours" if scheduler.get("held") else "")
             + (" — quiet hours now" if scheduler.get("quiet_hours") else "")
         )
+        if pulse:
+            proof = (f"PID {pulse['pid']} at {pulse['last_at']} ({pulse['age_s']}s ago)"
+                     if pulse.get("pid") is not None else "no callback confirmed in this process")
+            ctx.say(f"  checked {pulse['observed_at']} · {proof}")
+        recovery = scheduler.get("recovery") or {}
+        if recovery:
+            ctx.say(f"  missed-slot scan {recovery['scan']} · {recovery.get('checked_at') or 'no timestamp'}"
+                    f" · {recovery.get('failures', 0)} known failures")
+            for item in recovery.get("recent", []):
+                detail = item.get("reason") or ""
+                if item.get("request_id"):
+                    detail = f"request {item['request_id']} · {item.get('status') or 'status unavailable'}"
+                if item.get("run_id") is not None:
+                    detail += f" · run {item['run_id']} · {item.get('run_status') or 'outcome unavailable'}"
+                ctx.say(f"    {item['slot']} {item['job_id']} {item['action']} {detail}".rstrip())
+            if recovery.get("more"):
+                ctx.say("    Older slots omitted. Check individual job histories.")
         for job in reply.get("jobs") or []:
             state = "paused" if job.get("paused_reason") else ("on" if job.get("enabled") else "off")
             last = f"{job.get('last_status')} {job.get('last_run_at') or ''}".strip() if job.get("last_status") else "never ran"
             ctx.say(f"{job.get('id')}  {state:6s} {job.get('schedule_text', ''):28s} {job.get('name', '')}  [{last}]")
             due = (scheduler.get("next_runs") or {}).get(job.get("id"))
-            if due and scheduler.get("alive") and state == "on":
+            if due and scheduler.get("alive") and pulse.get("state", "fresh") == "fresh" and state == "on":
                 ctx.say(f"  Next scheduled {due}  {scheduler.get('timezone', '')}")
         if not reply.get("jobs"):
             ctx.say("no jobs — `nerva jobs blueprints` shows what you can arm in one line")
@@ -6132,17 +6416,28 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
         if ns.limit is not None and not 1 <= ns.limit <= 100:
             ctx.err.write("run limit must be 1-100\n")
             return EXIT_USAGE
+        if ns.before is not None and not 1 <= ns.before < 2**63:
+            ctx.err.write("--before must be a positive run ID within the signed 64-bit range\n")
+            return EXIT_USAGE
         path = (f"/api/jobs/{quote(ns.job_id, safe='')}/runs" if ns.job_id else "/api/jobs/runs")
-        reply = client.get(path + ("?" + urlencode({"limit": ns.limit}) if ns.limit is not None else "")) or {}
+        params = {k: v for k, v in (("limit", ns.limit), ("before", ns.before)) if v is not None}
+        reply = client.get(path + ("?" + urlencode(params) if params else "")) or {}
         if ns.json:
             machine(reply)
             return EXIT_OK
         runs = reply.get("runs") or []
         if not runs:
-            ctx.say("no runs yet")
+            ctx.say("no older runs retained" if ns.before is not None else "no runs retained")
         for run in runs:
-            ctx.say(f"{_log_display(run.get('job_id'), 80)}  {_log_display(run.get('started_at'), 40)}  "
+            number = f"#{run['id']}  " if type(run.get("id")) is int else ""
+            end = f" → {_log_display(run['finished_at'], 40)}" if run.get("finished_at") else ""
+            ctx.say(f"{number}{_log_display(run.get('job_id'), 80)}  {_log_display(run.get('started_at'), 40)}{end}  "
                     f"{_log_display(run.get('status'), 20):7s} {_log_display(run.get('summary'), 100)}")
+            if run.get("error") and run["error"] != run.get("summary"):
+                ctx.say(f"  {_log_display(run['error'])}")
+        before = reply.get("next_before")
+        if type(before) is int and before > 0:
+            ctx.say(f"Use --before {before} with the same filters for older runs.")
         return EXIT_OK
     if ns.action in ("delete", "remove"):
         reply = client.request("DELETE", f"/api/jobs/{ns.job_id}") or {}
@@ -6174,6 +6469,9 @@ def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_USAGE
     if getattr(ns, "session_action", None) == "history":
         return _session_history(ns, ctx)
+    if getattr(ns, "session_action", None) in {"branch", "move"}:
+        from .session_branch import run as run_session_branch
+        return run_session_branch(ns, ctx)
     if getattr(ns, "session_action", None) in {"rename", "pin", "unpin", "archive", "unarchive"}:
         return _organize_session(ns, ctx)
     if getattr(ns, "session_action", None) == "transcript":
@@ -6237,12 +6535,19 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
 
     options = {"archived": ns.history_archived, "limit": ns.limit, "max_pages": ns.max_pages,
                "cursor": ns.cursor, "agent": ns.agent, "unassigned": ns.unassigned,
-               "older_than_days": ns.older_than_days, "query": ns.query}
+               "older_than_days": ns.older_than_days, "query": ns.query,
+               "source": ns.source, "min_tool_calls": ns.min_tool_calls,
+               "max_tool_calls": ns.max_tool_calls}
+    if ns.interactive and (ns.json or not (_is_tty(ctx.inp) and _is_tty(ctx.out))):
+        ctx.err.write("Interactive history needs a terminal on stdin and stdout and cannot use --json.\n")
+        return EXIT_USAGE
     try:
         validate_options(**options)
     except ValueError:
         ctx.err.write("Invalid session history options; see sessions history --help.\n")
         return EXIT_USAGE
+    if ns.interactive:
+        return _browse_session_history(ctx, options)
     try:
         document = collect_history(ctx.client(), **options)
         encoded = encode_history(document)
@@ -6261,8 +6566,12 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
         lines = []
         for row in document["sessions"]:
             sid = row.get("resume_id") or row.get("session_id") or row.get("id")
-            lines.append("  ".join(display_text(value) for value in (
-                sid, row.get("started_at"), row.get("agent_id"), row.get("title") or row.get("summary"))).rstrip())
+            fields = (sid, row.get("started_at"), row.get("agent_id"),
+                      row.get("title") or row.get("summary"))
+            if "source" in row:
+                fields += (row["source"],
+                           row["tool_calls"] if row["tool_calls"] is not None else "unknown")
+            lines.append("  ".join(display_text(value) for value in fields).rstrip())
         ctx.say("\n".join(lines) if lines else "No matching sessions in this scan.")
         ctx.err.write(f"Bounded client-side metadata scan: {document['scanned_pages']} pages, "
                       f"{document['scanned_rows']} rows; stop_reason={document['stop_reason']}.\n")
@@ -6270,6 +6579,79 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.err.write(f"Resume with --cursor {document['next_cursor']} and the same filters; "
                           "this is not a fixed snapshot.\n")
     return EXIT_OK
+
+
+def _browse_session_history(ctx: Context, options: dict) -> int:
+    from .session_history import collect_history, display_text
+
+    try:
+        client = ctx.client()
+    except HubUnavailable:
+        ctx.err.write("Session history hub unavailable.\n")
+        return EXIT_NO_HUB
+    options["include_activity"] = True
+    seen_cursors = {options["cursor"]} if options["cursor"] is not None else set()
+    while True:
+        try:
+            document = collect_history(client, **options)
+        except HubUnavailable:
+            ctx.err.write("Session history hub unavailable.\n")
+            return EXIT_NO_HUB
+        except HubError as exc:
+            ctx.err.write("Session history request refused.\n")
+            return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+        except (ValueError, TypeError, RecursionError, UnicodeError, OverflowError):
+            ctx.err.write("Could not read session history.\n")
+            return EXIT_FAILED
+        rows = document["sessions"]
+        for number, row in enumerate(rows, 1):
+            sid = row.get("id") or row["session_id"]
+            title = display_text(row.get("title") or row.get("summary"))[:120]
+            calls = row["tool_calls"] if row["tool_calls"] is not None else "unknown"
+            ctx.say(f"{number}. {sid}  {display_text(row.get('started_at'))[:32]}  "
+                    f"{title}  [{row['source']} · {calls} retained tool call{'s' if calls != 1 else ''}]")
+        if not rows:
+            ctx.say("No matching sessions in this scan.")
+        pages = document["scanned_pages"]
+        more = "More history available." if document["next_cursor"] else "End of history."
+        ctx.say(f"Scanned {pages} page{'s' if pages != 1 else ''}. {more}")
+        while True:
+            ctx.out.write("Select a number, n for next page, or q to quit > ")
+            ctx.out.flush()
+            answer = ctx.inp.readline()
+            if not answer or answer.strip().lower() in ("q", "quit", ""):
+                return EXIT_OK
+            answer = answer.strip().lower()
+            if answer == "n":
+                if document["next_cursor"] is None:
+                    ctx.say("No more pages.")
+                    continue
+                if document["next_cursor"] in seen_cursors:
+                    ctx.err.write("Session history cursor repeated.\n")
+                    return EXIT_FAILED
+                seen_cursors.add(document["next_cursor"])
+                options["cursor"] = document["next_cursor"]
+                break
+            if (len(answer) > 4 or not answer.isascii() or not answer.isdecimal()
+                    or not 1 <= int(answer) <= len(rows)):
+                ctx.say("Choose a shown number, n, or q.")
+                continue
+            sid = rows[int(answer) - 1].get("id") or rows[int(answer) - 1]["session_id"]
+            try:
+                resolved = client.post("/sessions/resolve", {"selector": sid, "latest_mode": False})
+            except HubUnavailable:
+                ctx.err.write("Session recap hub unavailable.\n")
+                return EXIT_NO_HUB
+            except HubError as exc:
+                ctx.err.write("Session recap request refused.\n")
+                return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+            recap = resolved.get("recap") if isinstance(resolved, dict) else None
+            if (not isinstance(resolved, dict) or resolved.get("session_id") != sid
+                    or not isinstance(recap, dict) or not isinstance(recap.get("text"), str)):
+                ctx.err.write("Could not confirm selected session recap.\n")
+                return EXIT_FAILED
+            rendered = "\n".join(display_text(line) for line in recap["text"][:16000].splitlines())
+            ctx.say(rendered + ("\n[recap truncated]" if len(recap["text"]) > 16000 else ""))
 
 
 def _organize_session(ns: argparse.Namespace, ctx: Context) -> int:
@@ -6968,9 +7350,33 @@ def cmd_acp(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+def _preload_skills(raw: list[str] | None) -> list[str]:
+    """Canonical names for the hub's structured skill preload field."""
+    names: list[str] = []
+    for group in raw or []:
+        for value in group.split(","):
+            name = value.strip().removeprefix("/").lower()
+            if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name):
+                raise ValueError(f"invalid skill name {value.strip()!r}; use lowercase letters, digits, _ or -")
+            if name in names:
+                raise ValueError(f"duplicate skill {name!r}")
+            names.append(name)
+            if len(names) > 5:
+                raise ValueError("choose at most five distinct skills")
+    return names
+
+
 def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
     """H224 — `nerva chat -i`: the interactive terminal chat (agents/cli/repl.py)."""
     # H223: MESSAGE, --image and --clipboard-image are the chat's first message.
+    try:
+        skills = _preload_skills(getattr(ns, "skills", None))
+    except ValueError as exc:
+        ctx.err.write(f"--skills: {exc}\n")
+        return EXIT_USAGE
+    if skills and (getattr(ns, "image", None) or getattr(ns, "clipboard_image", False)):
+        ctx.err.write("--skills cannot be used with an image turn; start without an image, then use /image\n")
+        return EXIT_USAGE
     conflicts = [flag for flag, given in (
         ("--file", ns.file), ("-z", getattr(ns, "oneshot", False)),
         ("--json", ns.json), ("--usage-file", getattr(ns, "usage_file", None)),
@@ -7003,7 +7409,8 @@ def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
 
     repl = Repl(ctx, session_id=session if isinstance(session, str) and session else None,
                 agent=ns.agent or None, reasoning=getattr(ns, "reasoning", None),
-                history=not getattr(ns, "no_history", False), readline_module=load_readline())
+                history=not getattr(ns, "no_history", False), readline_module=load_readline(),
+                skills=skills)
     if not repl.start_with(first, getattr(ns, "image", None) or (),
                            bool(getattr(ns, "clipboard_image", False))):
         return EXIT_USAGE
@@ -7086,6 +7493,19 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.err.write(f"{why}\n")
             return finish(EXIT_USAGE, status="usage", reason=why)
 
+        try:
+            skills = _preload_skills(getattr(ns, "skills", None))
+        except ValueError as exc:
+            why = f"--skills: {exc}"
+            ctx.err.write(f"{why}\n")
+            return finish(EXIT_USAGE, status="usage", reason=why)
+        if skills and (message.lstrip().startswith("/") or getattr(ns, "image", None)
+                       or getattr(ns, "clipboard_image", False)):
+            why = ("--skills applies only to ordinary text; run a slash command or image turn "
+                   "on its own")
+            ctx.err.write(f"{why}\n")
+            return finish(EXIT_USAGE, status="usage", reason=why)
+
         selected_session = getattr(ns, "session", None)
         selector = getattr(ns, "resume", None)
         latest_mode = bool(getattr(ns, "continue_latest", False))
@@ -7133,6 +7553,8 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
             return finish(EXIT_USAGE, status="usage", reason=why)
 
         body: dict[str, Any] = {"message": message}
+        if skills:
+            body["preload_skills"] = skills
         if ns.agent:
             body["agent"] = ns.agent
         if getattr(ns, "reasoning", None) is not None:
@@ -8069,6 +8491,51 @@ def cmd_security(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_UNAVAILABLE
 
 
+def cmd_profile(ns: argparse.Namespace, ctx: Context) -> int:
+    from . import profiles
+
+    try:
+        if ns.action == "start":
+            if (ns.name == "default" or (ns.profile is not None and ns.profile != ns.name)
+                    or any(name != ns.name for name in ns._ambient_profiles)):
+                raise profiles.ProfileError("select the same existing named profile for start and -p/JARVIS_PROFILE/NERVA_PROFILE")
+            result = profiles.status({**ctx.environ, "JARVIS_PROFILE": ns.name})
+            if not result["exists"]:
+                raise profiles.ProfileError(f"named profile does not exist: {ns.name}")
+            if not (REPO_ROOT / "scripts" / "start_profile.py").is_file():
+                ctx.err.write("profile start requires this checkout's scripts/start_profile.py launcher\n")
+                return EXIT_UNAVAILABLE
+            from scripts import start_profile
+
+            return start_profile.launch(Path(result["data_root"]), port=ns.port,
+                                        safe_mode=ns.safe_mode, check=ns.check, out=ctx.out)
+        if ns.action == "create":
+            result = profiles.create(ctx.environ, ns.name)
+        elif ns.action == "list":
+            result = profiles.list_profiles(ctx.environ)
+        else:
+            result = profiles.status(ctx.environ)
+    except (profiles.ProfileError, ValueError) as exc:
+        ctx.err.write(f"{exc}\n")
+        return EXIT_USAGE
+    except (OSError, RuntimeError) as exc:
+        ctx.err.write(f"profile {ns.action} failed: {exc}\n")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump(result)
+    elif ns.action == "list":
+        for row in result["profiles"]:
+            ctx.say(f"{'*' if row['active'] else ' '} {row['name']}  {row['data_root']}")
+    elif ns.action == "status":
+        ctx.say(f"active profile: {result['active']}")
+        ctx.say(f"data root: {result['data_root']}")
+        if not result["exists"]:
+            ctx.say("not created yet")
+    else:
+        ctx.say(f"created profile {result['name']}: {result['data_root']}")
+    return EXIT_OK
+
+
 def cmd_auth(ns: argparse.Namespace, ctx: Context) -> int:
     from .nous_auth import run
     return run(ns, ctx)
@@ -8218,6 +8685,7 @@ def cmd_import(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
+    "profile": cmd_profile,
     "secrets": cmd_secrets,
     "kanban": cmd_kanban,
     "project": cmd_project,
@@ -8248,6 +8716,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     # argparse names the verb as typed, so each alias dispatches too.
     **dict.fromkeys(("journey", *_JOURNEY_ALIASES), cmd_journey),
     "provider": cmd_custom_provider,
+    "model": cmd_model,
     "moa": cmd_moa,
     "sync": cmd_sync,
     "pets": cmd_pets,
@@ -8273,6 +8742,8 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
 
 def main(argv: list[str] | None = None, *, context: Context | None = None) -> int:
     raw = list(argv) if argv is not None else sys.argv[1:]
+    ambient = context.environ if context is not None else os.environ
+    ambient_profiles = profile_endpoint.selections(ambient)
     if context is None:
         _apply_profile_early(raw)
     parser = build_parser()
@@ -8281,6 +8752,8 @@ def main(argv: list[str] | None = None, *, context: Context | None = None) -> in
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else EXIT_USAGE
     profile = getattr(ns, "profile", None)
+    if ns.verb == "profile" and ns.action == "start":
+        ns._ambient_profiles = ambient_profiles
     if profile is not None and context is None:
         # Offline verbs resolve the data root from this process's environment.
         os.environ.update({"JARVIS_PROFILE": profile})
@@ -8297,7 +8770,7 @@ def main(argv: list[str] | None = None, *, context: Context | None = None) -> in
     except HubUnavailable as exc:
         ctx.err.write(
             f"{exc.reason}. Start the hub (python serve.py) or point NERVA_HUB_URL at it "
-            f"(now {hub_url(ctx.environ)}).\n"
+            f"(now {exc.url}).\n"
         )
         return EXIT_NO_HUB
     except HubError as exc:

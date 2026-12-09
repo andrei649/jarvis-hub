@@ -1078,8 +1078,9 @@ class Agent:
 
             sink = capture_h391_usage
         from . import trajectory  # H652: the whole turn, kept for training export (opt-in)
-
-        with (clock_scope(manager, snapshot), session_scope(sid), observer_scope(sink) as observer,
+        from .llm.local_fallback import fallback_models
+        with (fallback_models() as alternatives,
+              clock_scope(manager, snapshot), session_scope(sid), observer_scope(sink) as observer,
               text_usage_scope(None),
               trajectory.capture(agent_id=getattr(self, "id", ""), model=model, system=system,
                                  prompt=prompt) as recorded):
@@ -1093,6 +1094,7 @@ class Agent:
                     cached_input_tokens=cached_input_tokens,
                     compaction=compaction if compaction is not None and compaction.session_id == sid else None,
                     **({"recoverable_ollama": recoverable_ollama} if recoverable_ollama else {}),
+                    **({"deadline": deadline} if deadline is not None else {}),
                 )
             if egress_scrubber is not None and raw_on_token is not None:
                 flushed_tail = egress_scrubber.flush()
@@ -1107,7 +1109,7 @@ class Agent:
             )
             if isinstance(response, str) and response != THINKING_EXHAUSTED_REPLY:
                 response = strip_egress_memory_fences(response)
-            if (compaction is not None and len(reported_prompt_usage) == 1
+            if (compaction is not None and self.id not in alternatives and len(reported_prompt_usage) == 1
                     and response != THINKING_EXHAUSTED_REPLY):
                 compaction.observe_usage(
                     reported_prompt_usage[0],
@@ -1168,6 +1170,7 @@ class Agent:
         cached_input_tokens=0,
         compaction=None,
         recoverable_ollama=None,
+        deadline=None,
     ) -> str:
         """Generate through the optional tool loop or the legacy backend path.
 
@@ -1225,18 +1228,6 @@ class Agent:
                     max_tokens=max_tokens,
                 )
 
-        def note_plain_response(response):
-            from .llm.base import is_backend_failure_reply
-            from .turn_outcome import record_agent_observation, record_model_completion
-
-            agent_id = getattr(self, "id", None)
-            if type(agent_id) is not str or not agent_id:
-                return  # A minimal adapter has no source-backed identity for outcome telemetry.
-            if isinstance(response, str) and response.strip() and not is_backend_failure_reply(response.lstrip()):
-                record_model_completion(agent_id)
-            else:
-                record_agent_observation(agent_id, 'failed')
-
         runtime = self.tool_runtime
         if runtime is not None and runtime.can_run(backend, agent_id=self.id):
             check_final_request(prompt)
@@ -1250,64 +1241,98 @@ class Agent:
             check = getattr(getattr(self, "llm_router", None), "check_data_handling", None)
             if callable(check):
                 budget["before_model_call"] = lambda: check(backend, model)
-            with tool_turn(dispatch):
-                response = await runtime.run(
-                    agent_id=self.id,
-                    backend=backend,
-                    model=model,
-                    prompt=prompt,
-                    system=system,
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                    event_sink=self._tool_event_sink(),
-                    **budget,
-                )
+            from .llm.local_fallback import local_order
+
+            order = local_order(self, backend, model) if prepared_route is None and projection is None else None
+            if order is not None:
+                budget["local_order"] = order
+            try:
+                with tool_turn(dispatch):
+                    response = await runtime.run(
+                        agent_id=self.id,
+                        backend=backend,
+                        model=model,
+                        prompt=prompt,
+                        system=system,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        event_sink=self._tool_event_sink(),
+                        **budget,
+                    )
+            finally:
+                if order is not None:
+                    order.active = False
             if on_token is not None and (response or "").strip():
                 emitted = on_token(response)
                 if inspect.isawaitable(emitted):
                     await emitted
             return response
 
+        from .llm.base import is_backend_failure_reply
         from .llm.data_handling import physical_request_scope
         from .llm.usage_context import text_usage_scope
         from .steering import prepare_steering_rows
+        from .turn_outcome import record_agent_observation, record_model_completion
 
-        steering = prepare_steering_rows(getattr(self, "id", ""))
-        if steering.rows:
-            prompt = "\n\n".join([prompt, *(row["content"] for row in steering.rows)])
-        check_final_request(prompt)
-        if steering.rows:
-            trajectory.note_prompt(prompt)  # H652: the saved human turn is what was sent
+        agent_id = getattr(self, "id", "")
+        steering = None
 
+        def stage_prompt():
+            nonlocal steering
+            # Rebuild from the original so a retry includes new guidance without duplicating the prefix.
+            steering = prepare_steering_rows(agent_id)
+            if not steering.rows:
+                return prompt
+            return "\n\n".join([prompt, *(row["content"] for row in steering.rows)])
+
+        final_prompt = stage_prompt()
+        check_final_request(final_prompt)
         check = getattr(getattr(self, "llm_router", None), "check_data_handling", None)
         guard = (lambda: check(backend, model)) if callable(check) else None
         streaming = on_token and hasattr(backend, "generate_stream")
         generate = backend.generate_stream if streaming else backend.generate
-        options = {"on_token": on_token} if streaming else {}
 
-        async def send(*, request_check=None):
-            if request_check is not None:
-                check_final_request(prompt)
-            with cloud_dispatch(dispatch), physical_request_scope(guard, request_check=request_check):
-                if guard:
-                    guard()
-                return await generate(model=model, prompt=prompt, system=system, max_tokens=max_tokens,
-                                      temperature=temperature, **options)
+        async def primary(emit):
+            async def send(*, request_check=None):
+                if request_check is not None:
+                    check_final_request(final_prompt)
+                with cloud_dispatch(dispatch), physical_request_scope(guard, request_check=request_check):
+                    if guard:
+                        guard()
+                    if steering.rows:
+                        trajectory.note_prompt(final_prompt)
+                    return await generate(model=model, prompt=final_prompt, system=system, max_tokens=max_tokens,
+                                          temperature=temperature, **({"on_token": emit} if streaming else {}))
 
-        with text_usage_scope(usage_sink):
             if recoverable_ollama:
                 native, wire_model, deadline = recoverable_ollama[:3]
                 turn_wall = recoverable_ollama[3] if len(recoverable_ollama) > 3 else wall_seconds
-                response = await native.recover_primary_text(
+                return await native.recover_primary_text(
                     wire_model, send, guard, deadline, wall_seconds=turn_wall)
+            return await send()
+
+        with text_usage_scope(usage_sink):
+            if prepared_route is None and projection is None:
+                from .llm.local_fallback import plain_text
+
+                response = await plain_text(
+                    self, backend, model, stage_prompt, system, max_tokens, temperature,
+                    primary, on_token if streaming else None, compaction, deadline,
+                )
             else:
-                response = await send()
-        steering.acknowledge()
+                response = await primary(on_token)
+        completed = isinstance(response, str) and bool(response.strip()) and not is_backend_failure_reply(response.lstrip())
+        if completed:
+            steering.acknowledge()
         if on_token and not streaming:
             emitted = on_token(response)
             if inspect.isawaitable(emitted):
                 await emitted
-        note_plain_response(response)
+        if type(agent_id) is str and agent_id:
+            if completed:
+                record_model_completion(agent_id)
+            else:
+                record_agent_observation(agent_id, 'failed')
         return response
 
     async def process(self, text: str, context: dict, *, prepared=None) -> str:

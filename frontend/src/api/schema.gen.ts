@@ -505,6 +505,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/chat/stream/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Stream
+         * @description Reattach by private key, turn ID and Last-Event-ID. Never start a turn.
+         */
+        post: operations["resume_stream_chat_stream_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/stream/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discard Stream
+         * @description Forget replay data and cancel any remaining work for this stream.
+         */
+        post: operations["discard_stream_chat_stream_discard_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/chat/pending": {
         parameters: {
             query?: never;
@@ -862,6 +902,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/proposals/{proposal_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decide Job Proposal
+         * @description Review a saved suggestion. The caller cannot replace the proposed action.
+         */
+        post: operations["decide_job_proposal_api_jobs_proposals__proposal_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/doctor": {
         parameters: {
             query?: never;
@@ -924,6 +984,50 @@ export interface paths {
         get: operations["jobs_runs_recent_api_jobs_runs_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Jobs Deliveries
+         * @description Review scheduled text outcomes without exposing message content or account settings.
+         */
+        get: operations["jobs_deliveries_api_jobs_deliveries_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/deliveries/{delivery_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Jobs Delivery Preview
+         * @description Read the exact pending text and its revision only when the owner opens it.
+         */
+        get: operations["jobs_delivery_preview_api_jobs_deliveries__delivery_id__get"];
+        put?: never;
+        /**
+         * Jobs Review Delivery
+         * @description Retry one proven unsent result or close the receipt without sending. Never rerun the job.
+         */
+        post: operations["jobs_review_delivery_api_jobs_deliveries__delivery_id__post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4556,6 +4660,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills/marketplace/{name}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Marketplace Versions */
+        get: operations["marketplace_versions_api_skills_marketplace__name__versions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/marketplace/{name}/install-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Marketplace Install Preview */
+        get: operations["marketplace_install_preview_api_skills_marketplace__name__install_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skills/marketplace/{name}/rollback": {
         parameters: {
             query?: never;
@@ -4567,7 +4705,7 @@ export interface paths {
         put?: never;
         /**
          * Marketplace Rollback
-         * @description 0.58 — roll a marketplace skill's package back to its most recent prior version
+         * @description Restore a reviewed catalog revision, or the latest archive for legacy callers
          *     (reversible; the current package is archived first). The restored package replaces
          *     the registry row but is not installed — ``install_skill`` re-deploys it through the
          *     moderation gate. 422 when there's nothing to restore.
@@ -5243,6 +5381,26 @@ export interface paths {
          * @description Compare the running server and loaded tab with the installed checkout and HUD.
          */
         get: operations["runtime_identity_api_status_runtime_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/local-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Local Profile List
+         * @description List local profile names and verified browser origins for the direct owner.
+         */
+        get: operations["local_profile_list_api_admin_local_profiles_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -7825,6 +7983,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/llm/daily-spend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Daily Spend
+         * @description Local estimates for one UTC day and the limit in effect today.
+         */
+        get: operations["daily_spend_api_llm_daily_spend_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/llm/quota": {
         parameters: {
             query?: never;
@@ -9852,7 +10030,11 @@ export interface paths {
         put?: never;
         /**
          * Memory Decay Forget
-         * @description Forget an item + its transitive dependents (anti-recontamination).
+         * @description Review with {id, preview: true}, then send {id, confirm: true, review}.
+         *
+         *     Confirmation queues a separate owner decision (HTTP 202). Only an approved
+         *     request can remove the listed tracking records and matching living memory tiers.
+         *     Saved facts, conversations, external stores and backups are separate.
          */
         post: operations["memory_decay_forget_api_memory_decay_forget_post"];
         delete?: never;
@@ -10213,11 +10395,10 @@ export interface paths {
         };
         /**
          * Memory Proposals
-         * @description H443 — the memory writes the post-turn review (or a ``/refine``) holds for the
-         *     owner (Hermes's ``/memory pending``): each with its facts, the ring each would go to,
-         *     why it waits (``memory.write_approval``, a conversation that read untrusted content,
-         *     the approval dial) and its approval card. Admin-only: a held fact is not yet the
-         *     owner's memory. ``write_approval`` is the gate as the settings store holds it now.
+         * @description List held memory changes, their original destinations and recent outcomes.
+         *
+         *     Only the administrator sees the proposed contents. The current write approval
+         *     setting affects new requests. A pending request still needs a decision.
          */
         get: operations["memory_proposals_api_memory_proposals_get"];
         put?: never;
@@ -10241,9 +10422,8 @@ export interface paths {
          * Memory Proposal Decide
          * @description H443 — approve or reject one held memory write (Hermes's ``/memory approve|reject``).
          *     It decides the proposal's own approval card, and what the card then says is what
-         *     happens: approved, each fact goes through the ring's own checks (the owner's memory
-         *     switch, the injection scan, the budget) and the reply says what landed; rejected,
-         *     nothing is written. Deciding the card in the Decision Inbox does the same.
+         *     happens. Approved writes recheck the original destination. Inspect the returned
+         *     outcome before retrying. Rejection writes nothing to memory.
          */
         post: operations["memory_proposal_decide_api_memory_proposals__proposal_id__decide_post"];
         delete?: never;
@@ -10264,11 +10444,10 @@ export interface paths {
         /**
          * Memory Write Approval
          * @description H443 — the owner turns ``memory.write_approval`` on or off (Hermes's ``/memory
-         *     approval on|off``). On, the post-turn review's and a ``/refine``'s memory writes wait
-         *     for the owner; the model's ``memory`` tool and ``POST /api/memory/remember`` are not
-         *     held by it. The gate is read from the settings store on every review pass, so it
-         *     holds from the next pass on. Recorded in the intent log as ``memory.write_approval``;
-         *     switching it **off** is refused when that record cannot be written.
+         *     approval on|off``). When enabled, post-turn learning, /refine, model memory changes
+         *     and API or MCP remember requests wait for owner approval. Existing proposals keep
+         *     their decisions. Recorded in the intent log as ``memory.write_approval``.
+         *     Switching it **off** is refused when that record cannot be written.
          */
         post: operations["memory_write_approval_api_memory_approval_post"];
         delete?: never;
@@ -10314,7 +10493,7 @@ export interface paths {
         put?: never;
         /**
          * Memory Remember
-         * @description Store a fact in long-term memory with a real embedding, for later recall.
+         * @description Store a vector fact or return HTTP 202 and its pending proposal ID for owner review.
          */
         post: operations["memory_remember_api_memory_remember_post"];
         delete?: never;
@@ -10803,6 +10982,54 @@ export interface paths {
         get: operations["admin_get_category_api_admin_settings__category__get"];
         /** Admin Put Category */
         put: operations["admin_put_category_api_admin_settings__category__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/task-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Admin Task Models
+         * @description Show local task choices in the running profile without contacting a model.
+         */
+        get: operations["admin_task_models_api_admin_task_models_get"];
+        /**
+         * Admin Edit Task Model
+         * @description Update one reviewed override. A null model restores normal resolution.
+         */
+        put: operations["admin_edit_task_model_api_admin_task_models_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/local-fallbacks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Admin Local Fallbacks
+         * @description Review the saved order. Only an explicit catalog request lists local models.
+         */
+        get: operations["admin_local_fallbacks_api_admin_local_fallbacks_get"];
+        /**
+         * Admin Edit Local Fallbacks
+         * @description Replace the reviewed order under the same settings lock as terminal edits.
+         */
+        put: operations["admin_edit_local_fallbacks_api_admin_local_fallbacks_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -13883,7 +14110,7 @@ export interface paths {
         put?: never;
         /**
          * Resolve Session
-         * @description Select and recap without changing the shared active/default session.
+         * @description Return a recap or the selected chat view without changing the shared default.
          */
         post: operations["resolve_session_sessions_resolve_post"];
         delete?: never;
@@ -13903,7 +14130,10 @@ export interface paths {
         put?: never;
         /**
          * Search Session Messages
-         * @description Find retained user/assistant turns; project only current owner-readable text.
+         * @description Find retained owner-readable turns. Repeat with next_cursor for more.
+         *
+         *     Restart on 409 if the search order changed. A bounded page can be empty
+         *     and still have a cursor. Truncation without a cursor indicates incomplete coverage.
          */
         post: operations["search_session_messages_sessions_search_post"];
         delete?: never;
@@ -13945,7 +14175,11 @@ export interface paths {
          *
          *     The legacy ``GET /sessions`` remains the bounded guest/mobile view. This route
          *     uses an explicit stable keyset so owners can page through older history without
-         *     exposing a cursor through the user-guarded endpoint.
+         *     exposing a cursor through the user-guarded endpoint. An optional exact
+         *     Workshop project ID filters before pagination and is echoed in the response.
+         *     Opt in to inspect each saved history for its origin and recorded assistant
+         *     tool calls. A null count means unavailable. Optional read state refers to the
+         *     latest saved assistant reply. Listing never marks a reply or selects a chat.
          */
         get: operations["get_sessions_page_sessions_page_get"];
         put?: never;
@@ -14115,6 +14349,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/presence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Presence
+         * @description Owner-only presence; a bounded wait wakes when durable identity is removed.
+         */
+        get: operations["get_session_presence_sessions__session_id__presence_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/branch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Review Session Branch */
+        get: operations["review_session_branch_sessions__session_id__branch_get"];
+        put?: never;
+        /** Copy Session Branch */
+        post: operations["copy_session_branch_sessions__session_id__branch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Move Session Project */
+        put: operations["move_session_project_sessions__session_id__project_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/read-state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Mark Session Reply */
+        put: operations["mark_session_reply_sessions__session_id__read_state_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/transcript": {
         parameters: {
             query?: never;
@@ -14202,6 +14508,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/background": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Background Results */
+        get: operations["background_results_sessions_background_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/background": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Change Background */
+        post: operations["change_background_sessions__session_id__background_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/heartbeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Session Heartbeat */
+        get: operations["get_session_heartbeat_sessions__session_id__heartbeat_get"];
+        put?: never;
+        /** Change Session Heartbeat */
+        post: operations["change_session_heartbeat_sessions__session_id__heartbeat_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/context": {
         parameters: {
             query?: never;
@@ -14216,6 +14574,26 @@ export interface paths {
          *     compaction tiers of the policy the loop itself uses. Read-only; estimates.
          */
         get: operations["get_session_context_sessions__session_id__context_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/view": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * View Session
+         * @description Display one durable session without selecting, resuming, or unarchiving it.
+         */
+        get: operations["view_session_sessions__session_id__view_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -16603,6 +16981,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workshop/boards/{board_id}/tasks/{task_id}/correction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Change Board Task Correction */
+        post: operations["change_board_task_correction_api_workshop_boards__board_id__tasks__task_id__correction_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workshop/boards/{board_id}/tasks/{task_id}/cancel": {
         parameters: {
             query?: never;
@@ -18494,6 +18889,25 @@ export interface components {
             /** Approval Deadline At */
             approval_deadline_at?: string | null;
         };
+        /** BackgroundRequest */
+        BackgroundRequest: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "start" | "cancel" | "dismiss";
+            /** Expected Session Instance */
+            expected_session_instance: string;
+            /** Revision */
+            revision: string | null;
+            /** Prompt */
+            prompt?: string | null;
+            /**
+             * Agent
+             * @default jarvis
+             */
+            agent: string;
+        };
         /** BlenderPreview */
         BlenderPreview: {
             /**
@@ -18919,6 +19333,8 @@ export interface components {
             reasoning?: ("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra") | null;
             /** Session Id */
             session_id?: string | null;
+            /** Expected Session Instance */
+            expected_session_instance?: string | null;
             /**
              * Tool Events
              * @default false
@@ -18946,6 +19362,8 @@ export interface components {
              */
             allow_workshop_cloud: boolean;
             cloud_history?: components["schemas"]["HistoryChoice"] | null;
+            /** Preload Skills */
+            preload_skills?: string[] | null;
         };
         /** ChatResponse */
         ChatResponse: {
@@ -18953,6 +19371,8 @@ export interface components {
             reply: string;
             /** Session Id */
             session_id?: string | null;
+            /** Session Instance */
+            session_instance?: string | null;
             /** History Source Used */
             history_source_used?: boolean | null;
             /** Board Sources */
@@ -19189,6 +19609,20 @@ export interface components {
              * Format: uuid
              */
             request_id: string;
+        };
+        /** CorrectionBody */
+        CorrectionBody: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "save" | "return" | "discard";
+            /** Expected Revision */
+            expected_revision: number;
+            /** Text */
+            text?: string | null;
+            /** Return Key */
+            return_key?: string | null;
         };
         /** CreateBody */
         CreateBody: {
@@ -20066,6 +20500,10 @@ export interface components {
         InstallSkillBody: {
             /** Name */
             name: string;
+            /** Expected Revision */
+            expected_revision?: string | null;
+            /** Expected Source */
+            expected_source?: string | null;
         };
         /** InstallZipBody */
         InstallZipBody: {
@@ -20122,6 +20560,16 @@ export interface components {
              * @default false
              */
             acknowledge_training: boolean;
+        };
+        /** JobDeliveryReview */
+        JobDeliveryReview: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "retry" | "acknowledge";
+            /** Revision */
+            revision: string;
         };
         /**
          * JobEditBody
@@ -20243,6 +20691,8 @@ export interface components {
              * @enum {string}
              */
             mode: "immediate" | "plan_first";
+            /** Return Key */
+            return_key?: string | null;
         };
         /** LinkBody */
         LinkBody: {
@@ -20282,6 +20732,22 @@ export interface components {
             /** Provider */
             provider?: ("lm-studio" | "ollama") | null;
         };
+        /** LocalProfile */
+        LocalProfile: {
+            /** Name */
+            name: string;
+            /** Origin */
+            origin: string | null;
+        };
+        /** LocalProfiles */
+        LocalProfiles: {
+            /** Active */
+            active: string;
+            /** Profiles */
+            profiles: components["schemas"]["LocalProfile"][];
+            /** Truncated */
+            truncated: boolean;
+        };
         /** LspServerBody */
         LspServerBody: {
             /** Server */
@@ -20313,6 +20779,8 @@ export interface components {
         };
         /** MCPConsentGrantBody */
         MCPConsentGrantBody: {
+            /** Definition Digest */
+            definition_digest: string;
             /** Tool */
             tool: string;
             /**
@@ -21158,6 +21626,14 @@ export interface components {
             /** Bench Agent */
             bench_agent: string;
         };
+        /** ProposalDecision */
+        ProposalDecision: {
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "accept" | "dismiss" | "edit" | "pause";
+        };
         /** ProposalSelection */
         ProposalSelection: {
             /**
@@ -21445,6 +21921,11 @@ export interface components {
              * @default false
              */
             latest_mode: boolean;
+            /**
+             * View
+             * @default false
+             */
+            view: boolean;
         };
         /** RestartBody */
         RestartBody: {
@@ -21478,11 +21959,20 @@ export interface components {
             name: string;
             /** Status */
             status: string;
+            /** Expected Revision */
+            expected_revision?: string | null;
         };
         /** ReviewedSkillBody */
         ReviewedSkillBody: {
             /** Expected Fingerprint */
             expected_fingerprint: string;
+        };
+        /** RollbackSkillBody */
+        RollbackSkillBody: {
+            /** Expected Revision */
+            expected_revision?: string | null;
+            /** Target Revision */
+            target_revision?: string | null;
         };
         /** RoomDemoteBody */
         RoomDemoteBody: {
@@ -21680,6 +22170,8 @@ export interface components {
              * @default 20
              */
             limit: number;
+            /** Cursor */
+            cursor?: string | null;
         };
         /** SearchSessionsResponse */
         SearchSessionsResponse: {
@@ -21689,6 +22181,8 @@ export interface components {
             truncated: boolean;
             /** Stopped By */
             stopped_by: string | null;
+            /** Next Cursor */
+            next_cursor?: string | null;
         };
         /** SecretBody */
         SecretBody: {
@@ -21789,6 +22283,64 @@ export interface components {
              * @default 200
              */
             max_reviews: number;
+        };
+        /** SessionBranchRequest */
+        SessionBranchRequest: {
+            /** Revision */
+            revision: string;
+            /** Project Id */
+            project_id: string | null;
+            /** Through Turn */
+            through_turn: number;
+            /** Request Id */
+            request_id: string;
+        };
+        /** SessionHeartbeatRequest */
+        SessionHeartbeatRequest: {
+            /** Expected Session Instance */
+            expected_session_instance: string;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "start" | "pause" | "resume" | "clear";
+            /** Revision */
+            revision: string | null;
+            /** Prompt */
+            prompt?: string | null;
+            /**
+             * Agent
+             * @default jarvis
+             */
+            agent: string;
+            /** Interval Seconds */
+            interval_seconds?: number | null;
+            /** Limit */
+            limit?: number | null;
+        };
+        /** SessionPresence */
+        SessionPresence: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "present" | "missing" | "unknown";
+            /** Instance */
+            instance: string | null;
+        };
+        /** SessionProjectRequest */
+        SessionProjectRequest: {
+            /** Revision */
+            revision: string;
+            /** Project Id */
+            project_id: string | null;
+        };
+        /** SessionReadRequest */
+        SessionReadRequest: {
+            /** Revision */
+            revision: string;
+            /** Read */
+            read: boolean;
         };
         /** SetupValueBody */
         SetupValueBody: {
@@ -23689,6 +24241,46 @@ export interface operations {
             };
         };
     };
+    resume_stream_chat_stream_resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    discard_stream_chat_stream_discard_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     list_pending_chat_pending_get: {
         parameters: {
             query?: {
@@ -24329,6 +24921,41 @@ export interface operations {
             };
         };
     };
+    decide_job_proposal_api_jobs_proposals__proposal_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProposalDecision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     jobs_doctor_api_jobs_doctor_get: {
         parameters: {
             query?: never;
@@ -24418,12 +25045,113 @@ export interface operations {
             query?: {
                 job_id?: string | null;
                 limit?: number;
+                before?: number | null;
             };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    jobs_deliveries_api_jobs_deliveries_get: {
+        parameters: {
+            query?: {
+                job_id?: string | null;
+                open_only?: boolean;
+                before?: number | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    jobs_delivery_preview_api_jobs_deliveries__delivery_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                delivery_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    jobs_review_delivery_api_jobs_deliveries__delivery_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                delivery_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JobDeliveryReview"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -24801,6 +25529,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                before?: number | null;
             };
             header?: never;
             path: {
@@ -30121,7 +30850,7 @@ export interface operations {
             };
         };
     };
-    marketplace_rollback_api_skills_marketplace__name__rollback_post: {
+    marketplace_versions_api_skills_marketplace__name__versions_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -30131,6 +30860,74 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    marketplace_install_preview_api_skills_marketplace__name__install_preview_get: {
+        parameters: {
+            query: {
+                expected_revision: string;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    marketplace_rollback_api_skills_marketplace__name__rollback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RollbackSkillBody"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -31262,6 +32059,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RuntimeIdentity"];
+                };
+            };
+        };
+    };
+    local_profile_list_api_admin_local_profiles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalProfiles"];
                 };
             };
         };
@@ -35691,6 +36508,37 @@ export interface operations {
             };
         };
     };
+    daily_spend_api_llm_daily_spend_get: {
+        parameters: {
+            query?: {
+                day?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     llm_quota_api_llm_quota_get: {
         parameters: {
             query?: never;
@@ -36149,7 +36997,9 @@ export interface operations {
     };
     selection_status_api_admin_llm_provider_selection_get: {
         parameters: {
-            query?: never;
+            query?: {
+                choices?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -36163,6 +37013,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -40226,6 +41085,121 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_task_models_api_admin_task_models_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    admin_edit_task_model_api_admin_task_models_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Revision */
+                    revision: string;
+                    /** Task */
+                    task: string;
+                    /** Model */
+                    model: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    admin_local_fallbacks_api_admin_local_fallbacks_get: {
+        parameters: {
+            query?: {
+                include_models?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_edit_local_fallbacks_api_admin_local_fallbacks_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Revision */
+                    revision: string;
+                    /** Rows */
+                    rows: {
+                        [key: string]: string;
+                    }[];
+                    /** Acknowledge Context */
+                    acknowledge_context: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
@@ -44755,6 +45729,9 @@ export interface operations {
                 archived?: boolean;
                 limit?: number;
                 cursor?: string | null;
+                project_id?: string | null;
+                activity?: boolean;
+                read_state?: boolean;
             };
             header?: never;
             path?: never;
@@ -45006,12 +45983,184 @@ export interface operations {
             };
         };
     };
+    get_session_presence_sessions__session_id__presence_get: {
+        parameters: {
+            query?: {
+                wait?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionPresence"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_session_branch_sessions__session_id__branch_get: {
+        parameters: {
+            query?: {
+                expected_session_instance?: string | null;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    copy_session_branch_sessions__session_id__branch_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionBranchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    move_session_project_sessions__session_id__project_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionProjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_session_reply_sessions__session_id__read_state_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionReadRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_session_transcript_sessions__session_id__transcript_get: {
         parameters: {
             query?: {
                 download?: boolean;
                 references?: boolean;
                 transfer?: boolean;
+                read_state?: boolean;
             };
             header?: never;
             path: {
@@ -45128,9 +46277,177 @@ export interface operations {
             };
         };
     };
+    background_results_sessions_background_get: {
+        parameters: {
+            query?: {
+                session_id?: string | null;
+                expected_session_instance?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_background_sessions__session_id__background_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackgroundRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_heartbeat_sessions__session_id__heartbeat_get: {
+        parameters: {
+            query: {
+                expected_session_instance: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_session_heartbeat_sessions__session_id__heartbeat_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionHeartbeatRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_session_context_sessions__session_id__context_get: {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    view_session_sessions__session_id__view_get: {
+        parameters: {
+            query?: {
+                expected_session_instance?: string | null;
+            };
             header?: never;
             path: {
                 session_id: string;
@@ -48755,6 +50072,42 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_board_task_correction_api_workshop_boards__board_id__tasks__task_id__correction_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectionBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

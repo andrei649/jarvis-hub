@@ -200,6 +200,7 @@ def native_checkpoints(tmp_path):
 
 def test_a_turn_served_while_warming_is_marked(monkeypatch, native_checkpoints):
     from agents import web
+    from agents.core.session_continuation import current_instance
 
     mock = MagicMock()
     mock.session_id = "warmup_session"
@@ -215,6 +216,7 @@ def test_a_turn_served_while_warming_is_marked(monkeypatch, native_checkpoints):
     assert usage["api_calls"] == 0
     assert reply.pop("runtime_stops") == []
     assert reply == {"reply": "Salut!", "session_id": "warmup_session",
+                     "session_instance": current_instance(native_checkpoints, "warmup_session"),
                      "pending_approvals": [], "warming": True, "notices": [], "outcome": None}
 
 

@@ -52,6 +52,22 @@ def _intent():
                   context={"keywords_found": []})
 
 
+def test_saved_chat_lookups_do_not_trigger_automatic_external_plugins():
+    orch = _Orch({"websearch": object(), "weather": object()})
+    for text in (
+        "Find my weather note with session_search",
+        "Search my chat history for the weather note",
+        "Find that weather report in our previous conversations",
+        "Caută în conversațiile mele din Hermes despre vremea de ieri",
+        "Cauta in istoricul discutiilor despre vremea de ieri",
+        "Găsește mesajul în chatul importat din Hermes",
+    ):
+        assert pg._eligible_plugins(orch, text, _intent()) == []
+    assert [key for key, _ in pg._eligible_plugins(orch, "Search the web for weather", _intent())] == [
+        "weather", "websearch",
+    ]
+
+
 async def test_plugins_run_concurrently_not_serially():
     delay = 0.25
     orch = _Orch({

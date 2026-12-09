@@ -63,6 +63,8 @@ describe('Remember message', () => {
     view.unmount();
     render(<SavedFacts />);
     await waitFor(() => expect(screen.getByText('Chat source: s1 · message 4 · user')).toBeTruthy());
+    fireEvent.click(screen.getByText('Correct fact'));
+    expect(screen.getByText(/removes its source link/)).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('references=true'), expect.objectContaining({ method: 'GET' }));
     localStorage.removeItem('hud.admin_token');
   });

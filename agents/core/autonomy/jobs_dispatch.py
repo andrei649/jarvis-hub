@@ -53,10 +53,11 @@ class ManualDispatch:
             store._conn.commit()
 
     @contextmanager
-    def gate(self, job_id):
+    def gate(self, job_id, *, delivery=False):
         # Fixed stripes bound filesystem growth even as owners delete/recreate jobs.
         stripe = int(hashlib.sha256(job_id.encode()).hexdigest()[:8], 16) % 64
-        path = self.store._path.with_name(self.store._path.name + f".gate-{stripe}")
+        prefix = ".delivery-gate-" if delivery else ".gate-"
+        path = self.store._path.with_name(self.store._path.name + f"{prefix}{stripe}")
         from agents.core.vault import VaultError, _file_lock
 
         with ExitStack() as stack:
@@ -69,7 +70,7 @@ class ManualDispatch:
                 return
             yield True
 
-    def enqueue(self, job_id, *, origin="manual", idempotency_key=None):
+    def enqueue(self, job_id, *, origin="manual", idempotency_key=None, catch_up_slot=None):
         if origin not in ORIGINS:
             raise ValueError(f"unknown request origin {origin!r}")
         from agents.core.idempotency import parse_key
@@ -87,6 +88,8 @@ class ManualDispatch:
         s = self.store
         with s._lock, s._conn:
             s._conn.execute("BEGIN IMMEDIATE")
+            if catch_up_slot is not None:
+                s.claim_catch_up_locked(job_id, catch_up_slot)
             if key_hash is not None:
                 bound = s._conn.execute(
                     "SELECT job_id,request_id,terminal_receipt FROM job_request_keys WHERE profile=? AND key_hash=?",
@@ -132,6 +135,9 @@ class ManualDispatch:
                     (s.profile, key_hash, job_id, request_id),
                 )
             receipt = self._get_unlocked(request_id)
+            if catch_up_slot is not None:
+                s._conn.execute("UPDATE job_catch_ups SET action=?,request_id=? WHERE job_id=? AND slot=?",
+                                ("merged" if existing else "queued", request_id, job_id, catch_up_slot))
         return receipt
 
     def cancel_queued(self, job_id, *, origin, reason):
@@ -195,6 +201,9 @@ class ManualDispatch:
                     request_id,
                 ),
             )
+            if run and run.get("id") is not None:
+                s._conn.execute("UPDATE job_catch_ups SET run_id=? WHERE request_id=? AND run_id IS NULL",
+                                (str(run["id"]), request_id))
             old = s._conn.execute(
                 "SELECT id FROM job_requests WHERE status NOT IN ('queued','running','waiting') "
                 "ORDER BY created_at DESC,id DESC LIMIT -1 OFFSET 200"

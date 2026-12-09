@@ -361,14 +361,17 @@ def test_the_hub_reads_its_own_id_lazily(monkeypatch):
 def test_a_forget_keeps_the_id_and_the_held_hub_lock(tmp_path):
     """F1: the forget sweep erases everything but its keep list; the id, its lock and the
     hub's own lock are on it, so the id survives and a second hub is still refused."""
-    from agents.core import data_purge
+    from agents.core import data_purge, profile_endpoint
 
     before = ii.install_id(tmp_path)
     ii.acquire_hub_lock(tmp_path)
+    endpoint = tmp_path / profile_endpoint.FILE
+    endpoint.write_text('{"port": 1234}', encoding="ascii")
     (tmp_path / "notes.json").write_text('{"a": 1}', encoding="utf-8")
     report = data_purge.purge_data(source_root=str(tmp_path), backup_first=False)
     assert report["ok"] is True
     assert json.loads((tmp_path / "notes.json").read_text(encoding="utf-8")) == {}
+    assert endpoint.read_text(encoding="ascii") == '{"port": 1234}'
     for name in (ii.ID_FILE, ii.LOCK_FILE, ii.HUB_LOCK_FILE):
         assert (tmp_path / name).is_file(), name
     assert _second_hub(tmp_path) == f"REFUSED {os.getpid()}"

@@ -164,8 +164,11 @@ async def test_a_guests_tools_are_the_profile_resolvers_set_not_the_raw_registry
     assert set(expected) < set(registry)                 # the guest is offered less
     assert "file_write" in registry and "file_write" not in expected
     assert payload["posture"] == "operator/guest"
-    assert set(payload["tools"]["withheld"]) == set(registry) - set(expected)
-    assert payload["tools"]["registry"] == len(registry)
+    assert "session_search" in registry and "session_search" not in expected
+    guest_registry = set(registry) - {"session_search"}  # hidden from guests even before profile resolution
+    assert set(payload["tools"]["withheld"]) == guest_registry - set(expected)
+    assert payload["tools"]["registry"] == len(guest_registry)
+    assert "session_search" in _names(await ins.build_inspector(o, "jarvis", view="owner", sections=["tools"]))
 
 
 @pytest.mark.parametrize(("view", "principal", "origin", "posture"), [

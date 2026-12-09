@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else "full"
+VERSION = sys.argv[2] if len(sys.argv) > 2 else "2025-06-18"
 INIT = {}
 LAST = {}
 PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"x" * 64).decode()
@@ -47,7 +48,7 @@ def ask_client(method, params, rid):
 
 def caps():
     out = {}
-    if MODE in ("full", "tools", "hostile", "stderrflood", "idleflood", "project-marker"):
+    if MODE in ("full", "tools", "preinit", "hostile", "stderrflood", "idleflood", "project-marker"):
         out["tools"] = {}
     if MODE in ("full", "resources", "hostile", "stderrflood"):
         out["resources"] = {}
@@ -65,6 +66,12 @@ def handle(msg):
         if MODE == "hang":
             return "hang"
         INIT.update(params)
+        if MODE == "preinit":
+            INIT["preinit_replies"] = [
+                ask_client("sampling/createMessage", {"messages": [], "maxTokens": 1}, "pre-s"),
+                ask_client("elicitation/create", {"message": "input", "requestedSchema":
+                                                  {"type": "object", "properties": {}}}, "pre-e"),
+            ]
         if MODE == "stderrflood":
             sys.stderr.write("X" * 200_000)
             sys.stderr.flush()
@@ -79,7 +86,7 @@ def handle(msg):
                 sys.stdout.flush()
 
             threading.Thread(target=flood, daemon=True).start()
-        return {"protocolVersion": "2025-06-18", "capabilities": caps(),
+        return {"protocolVersion": VERSION, "capabilities": caps(),
                 "serverInfo": {"name": "fake", "version": "1"}}
     if method == "ping":
         return {}

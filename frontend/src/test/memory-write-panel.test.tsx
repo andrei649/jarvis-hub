@@ -38,7 +38,9 @@ const RUN = {
 
 /* Route-aware fetch mock: `routes` maps a url substring -> {body, status}. Anything
    unmatched answers 200 {} so an unrelated panel read never explodes the test. */
+const destination = { store: 'temporary memory', embedding: 'local fixture', revision: 'a'.repeat(64) };
 function mockApi(routes) {
+  routes = [...routes, { match: '/api/memory', method: 'GET', body: { vector_destination: destination } }];
   const calls = [];
   const fn = vi.fn().mockImplementation((url, init) => {
     const u = String(url);
@@ -55,8 +57,9 @@ const bodyOf = (calls, match) => JSON.parse(calls.filter((c) => c.url.includes(m
 
 describe('MemoryWritePanel — the write half of the memory loop', () => {
   it('posts the typed text (and its source) to /api/memory/remember and reports the id', async () => {
-    const calls = mockApi([{ match: '/api/memory/remember', method: 'POST', body: { ok: true, id: 'mem-abc' } }]);
+    const calls = mockApi([{ match: '/api/memory/remember', method: 'POST', body: { ok: true, id: 'mem-abc', verified: true, ...destination } }]);
     render(<MemoryWritePanel />);
+    await screen.findByText(/temporary memory/);
 
     fireEvent.change(screen.getByPlaceholderText(/fact to remember/i), { target: { value: 'Andrei prefers dark mode' } });
     fireEvent.change(screen.getByPlaceholderText(/source/i), { target: { value: 'hud-test' } });
@@ -64,6 +67,7 @@ describe('MemoryWritePanel — the write half of the memory loop', () => {
 
     await waitFor(() => expect(screen.getByText(/stored · mem-abc/)).toBeTruthy());
     const body = bodyOf(calls, '/api/memory/remember');
+    expect(body.destination_revision).toBe(destination.revision);
     expect(body.text).toBe('Andrei prefers dark mode');
     expect(body.metadata).toEqual({ source: 'hud-test' });
   });
@@ -71,22 +75,93 @@ describe('MemoryWritePanel — the write half of the memory loop', () => {
   it('does NOT claim "stored" when the route answers 200 {ok:false} (no embedder)', async () => {
     mockApi([{ match: '/api/memory/remember', method: 'POST', body: { ok: false, id: null } }]);
     render(<MemoryWritePanel />);
+    await screen.findByText(/temporary memory/);
 
     fireEvent.change(screen.getByPlaceholderText(/fact to remember/i), { target: { value: 'x' } });
     fireEvent.click(screen.getByText('remember'));
 
-    await waitFor(() => expect(screen.getByText(/not stored/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/No write confirmed/)).toBeTruthy());
     expect(screen.queryByText(/^stored ·/)).toBeNull();
+  });
+
+  it('reports a 202 proposal as pending and links to the approval panel', async () => {
+    mockApi([{ match: '/api/memory/remember', method: 'POST', status: 202,
+      body: { ok: true, pending: true, proposal_id: 'mp-review', applied: false, id: null } }]);
+    render(<MemoryWritePanel />);
+    await screen.findByText(/temporary memory/);
+
+    fireEvent.change(screen.getByPlaceholderText(/fact to remember/i), { target: { value: 'A fact for review' } });
+    fireEvent.click(screen.getByText('remember'));
+
+    await waitFor(() => expect(screen.getByText('pending approval · mp-review')).toBeTruthy());
+    expect(screen.queryByText(/^stored ·/)).toBeNull();
+    expect(screen.getByText('Review held memory writes').getAttribute('href')).toContain('/v2/console/long-term-memory');
+  });
+
+  it('does not claim stored for an incomplete success response', async () => {
+    mockApi([{ match: '/api/memory/remember', method: 'POST', body: { ok: true, id: null } }]);
+    render(<MemoryWritePanel />);
+    await screen.findByText(/temporary memory/);
+    fireEvent.change(screen.getByPlaceholderText(/fact to remember/i), { target: { value: 'x' } });
+    fireEvent.click(screen.getByText('remember'));
+    await waitFor(() => expect(screen.getByText(/No write confirmed/)).toBeTruthy());
+    expect(screen.queryByText(/^stored ·/)).toBeNull();
+  });
+
+  it('keeps the draft and receipt when the store cannot confirm a write', async () => {
+    mockApi([{ match: '/api/memory/remember', method: 'POST', body: { ok: false, verified: false, id: 'mem-check' } }]);
+    render(<MemoryWritePanel />);
+    await screen.findByText(/temporary memory/);
+    const draft = screen.getByPlaceholderText(/fact to remember/i);
+    fireEvent.change(draft, { target: { value: 'keep me' } });
+    fireEvent.click(screen.getByText('remember'));
+    await screen.findByText(/Check before retrying.*mem-check/);
+    expect(screen.getByDisplayValue('keep me')).toBeTruthy();
+    expect(screen.queryByText(/^stored ·/)).toBeNull();
+  });
+
+  it('blocks an unknown destination and still offers persistent owner facts with setup instructions', async () => {
+    mockApi([
+      { match: '/api/memory', body: { injected: false, cognition: false, switch: true } },
+      { match: '/api/dashboard/today/entries', body: { entries: [] } },
+    ]);
+    render(<MemoryWritePanel />);
+    await screen.findByText(/Destination unavailable/);
+    fireEvent.change(screen.getByPlaceholderText(/fact to remember/i), { target: { value: 'draft' } });
+    expect(screen.getByRole('button', { name: 'remember' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByText(/Keep an editable fact/));
+    await screen.findByText(/Cognition master switch/);
+    expect(screen.getByRole('link', { name: 'Settings' }).getAttribute('href')).toContain('/console/settings');
+    expect(screen.getByRole('button', { name: 'Save fact' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByDisplayValue('draft')).toBeTruthy();
   });
 
   it('surfaces a refusal instead of silently reading as success', async () => {
     mockApi([{ match: '/api/memory/remember', method: 'POST', status: 503, body: { error: 'not initialized' } }]);
     render(<MemoryWritePanel />);
+    await screen.findByText(/temporary memory/);
 
     fireEvent.change(screen.getByPlaceholderText(/fact to remember/i), { target: { value: 'x' } });
     fireEvent.click(screen.getByText('remember'));
 
-    await waitFor(() => expect(screen.getByText(/refused · 503/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Could not confirm.*503/)).toBeTruthy());
+  });
+
+  it('explains disabled search and where to select a persistent backend', async () => {
+    mockApi([{ match: '/api/memory', body: { vector_backend: 'off', vector_destination: null } }]);
+    render(<MemoryWritePanel />);
+    await screen.findByText(/Vector search is off/);
+    expect(screen.getByRole('link', { name: 'Search memory settings' }).getAttribute('href')).toContain('/console/settings');
+    expect(screen.getByRole('button', { name: 'remember' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('points to review and correction for a profile database', async () => {
+    mockApi([{ match: '/api/memory', body: { vector_backend: 'sqlite', vector_destination: {
+      ...destination, store: 'SQLite in this profile (kept after restart)',
+    } } }]);
+    render(<MemoryWritePanel />);
+    await screen.findByText(/SQLite in this profile/);
+    expect(screen.getByRole('link', { name: 'Find, correct or remove indexed text' }).getAttribute('href')).toContain('/console/memory-consolidate');
   });
 });
 

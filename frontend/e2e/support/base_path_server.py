@@ -32,6 +32,12 @@ os.environ['JARVIS_USER_HOME'] = TEST_HOME.name
 os.environ['JARVIS_ROOT_PATH'] = '/one'
 os.environ['JARVIS_USER_TOKEN'] = 'h130-isolated-test-token'
 
+BACKUP_NAME = 'nerva-browser-fixture.tar.gz.enc'
+BACKUP_TOKEN = 'h130-backup-fixture-token'
+BACKUP_CHUNK = b'backup-browser-fixture-' * 256
+BACKUP_CHUNKS = 32
+transport_hits = 0
+
 import uvicorn
 from starlette.responses import JSONResponse, StreamingResponse
 
@@ -49,9 +55,32 @@ for prefix in ('', '/one', '/two/nerva'):
 
 
 async def isolated(scope, receive, send):
+    global transport_hits
     prefix = dict(scope['headers']).get(b'x-test-mount', b'').decode()
     if prefix not in APPS:
         return await JSONResponse({}, status_code=400)(scope, receive, send)
+    if scope['path'] == '/_backup-save':
+        transport_hits += 1
+        return await JSONResponse({'error': 'backup transport reached the network'}, status_code=409)(scope, receive, send)
+    if scope['path'] == '/__test/backup-save-hits':
+        return await JSONResponse({'hits': transport_hits})(scope, receive, send)
+    if prefix == '/one' and scope['path'] == '/api/admin/backup/download' and scope.get('query_string') == f'name={BACKUP_NAME}'.encode():
+        if dict(scope['headers']).get(b'x-admin-token') != BACKUP_TOKEN.encode():
+            return await JSONResponse({'error': 'owner required'}, status_code=401)(scope, receive, send)
+
+        async def chunks():
+            for _ in range(BACKUP_CHUNKS):
+                yield BACKUP_CHUNK
+
+        return await StreamingResponse(chunks(), media_type='application/octet-stream', headers={
+            'Content-Disposition': f'attachment; filename="{BACKUP_NAME}"',
+            'Content-Length': str(len(BACKUP_CHUNK) * BACKUP_CHUNKS),
+            'Cache-Control': 'no-store',
+        })(scope, receive, send)
+    if prefix == '/one' and scope['path'] == '/api/admin/backup' and dict(scope['headers']).get(b'x-admin-token') == BACKUP_TOKEN.encode():
+        return await JSONResponse({'backups': [{'name': BACKUP_NAME,
+                                                 'bytes': len(BACKUP_CHUNK) * BACKUP_CHUNKS,
+                                                 'encrypted': True}]})(scope, receive, send)
     if scope['path'] == '/api/cognition/stream':
         async def frames():
             yield 'data: {"type":"test","text":"ready"}\n\n'
@@ -167,5 +196,7 @@ thread = threading.Thread(target=server.run, daemon=True)
 thread.start()
 
 while not server.started:
+    if not thread.is_alive():
+        raise RuntimeError("The isolated test server failed to start")
     time.sleep(.02)
 ThreadingHTTPServer(('127.0.0.1', PORT), Proxy).serve_forever()

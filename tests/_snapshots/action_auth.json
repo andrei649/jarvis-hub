@@ -29,6 +29,7 @@
   "mcp.mutating": "kernel",
   "media.present": "kernel",
   "media.restore": "kernel",
+  "memory.forget": "kernel",
   "memory_write": "kernel",
   "message": "kernel",
   "model.pull": "kernel",

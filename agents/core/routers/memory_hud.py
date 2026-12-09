@@ -46,8 +46,10 @@ async def memory(req: Request):
     from agents.core.foreign_history import http_owner_guard
     # Another window can change the shared selection during either await.
     session_id = orch.session_id
+    from agents.core.session_continuation import current_instance
+    instance = current_instance(orch.checkpoints, session_id)
     await http_owner_guard(orch.checkpoints, session_id, req)
-    if orch.session_id != session_id:
+    if orch.session_id != session_id or current_instance(orch.checkpoints, session_id) != instance:
         return nocache_json({"error": "session_changed"}, status_code=409)
     from agents import web
     owner_options = {"include_board_sources": True} if web._web_principal(req).admin else {}
@@ -61,9 +63,14 @@ async def memory(req: Request):
         # different facts and the HUD must not draw them the same way.
         return degraded({"session": session_id, "turns": []},
                         what=exc.what, reason="timeout", status_code=503)
-    if orch.session_id != session_id:
+    if owner_options:
+        from agents.core.memory.interrupted import for_display
+        history = await for_display(orch.checkpoints, session_id, instance, history,
+                                    queue=getattr(orch, "autonomy_queue", None))
+    if orch.session_id != session_id or current_instance(orch.checkpoints, session_id) != instance:
         return nocache_json({"error": "session_changed"}, status_code=409)
-    return nocache_json({"session": session_id, "turns": history})
+    return nocache_json({"session": session_id, "turns": history,
+                         **({"session_instance": instance} if instance else {})})
 
 
 @router.post("/memory/clear", dependencies=[Depends(user_guard)])
@@ -136,13 +143,19 @@ async def memory_stats():
         # zero — zero says "nothing is stored" — so it is passed through as null and
         # flagged, and the panel renders it as unknown.
         stored = stats.get("vectors")
+        backend = getattr(orch.memory, "vector_backend", None)
+        dimension = getattr(getattr(orch.memory, "vectors", None), "dimension", 768)
+        if backend not in ("memory", "sqlite", "qdrant", "off"):
+            backend = "memory" if stored else ""
+        if not isinstance(dimension, int):
+            dimension = 768
         body = {
             "sessions": {"total": stats.get("sessions", 0), "current": stats.get("current_session", ""), "active": stats.get("active", stats.get("sessions", 0))},
             "vectors": {
                 "stored": stored,
-                "dimension": 768 if (stored or 0) > 0 else 0,
-                "backend": "in-memory" if (stored or 0) > 0 else "",
-                "available": stored is not None,
+                "dimension": dimension if backend and backend != "off" else 0,
+                "backend": "in-memory" if backend == "memory" else backend,
+                "available": stored is not None and backend != "off",
             },
             "knowledge_graph": {"entities": kg_entities, "relations": kg_relations, "last_seed": kg_last},
             "agent_contexts": contexts,

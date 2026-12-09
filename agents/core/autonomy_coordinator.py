@@ -1071,9 +1071,13 @@ class AutonomyCoordinator:
             audit=lambda: getattr(self._orch, "intent_log", None),
         )
 
+        from .tool_recovery import reviewed_read
+
+        @reviewed_read
         async def _rpc_echo(args):
             return {"echo": args}
 
+        @reviewed_read
         async def _rpc_time(args):
             return {"now": _t.time()}
 
@@ -1567,11 +1571,11 @@ class AutonomyCoordinator:
         )
         # Hermes absorption 3a — the model may search what was actually said. Read-only,
         # inside the data root, bounded, and every hit is scanned for injection before it
-        # reaches the model. Who may ask is the tool profile's decision (3b), not the tool's.
+        # reaches the model. Guest exclusion applies at offer and again at execution.
         from .memory.session_search import register_session_search
 
         # H443: a hit from a conversation known to be unclean taints the turn.
-        register_session_search(server, trust=self._session_trust_check())
+        register_session_search(server, trust=self._session_trust_check(), orch=self._orch)
         # 1.1.0 operator wave — governed file read/list/search/write/delete. Default-off:
         # register_file_tools returns [] and touches nothing unless JARVIS_FILE_TOOLS
         # is set. The two mutating tools are gated, so they can only run from an
@@ -1838,6 +1842,9 @@ class AutonomyCoordinator:
             posture=lambda: tool_profile.posture().key,
             shared_session=_on_shared_session,
         )
+        from .job_proposal_tool import register_job_proposal_tool
+
+        register_job_proposal_tool(server, runner=lambda: getattr(self._orch, "jobs", None))
         # H314 — the model writes its long-term memory (the LivingMemory core and user
         # rings): owner-operator turns only, audited in the intent log, undoable.
         from .memory_tool import register_memory_tool, switched_on
@@ -1851,6 +1858,7 @@ class AutonomyCoordinator:
         register_memory_tool(
             server,
             living=_living_memory,
+            orchestrator=lambda: self._orch,
             # H422: the owner's memory switch (memory.core_enabled), which no posture sets.
             switch=lambda: switched_on(getattr(self._orch, "get_setting", None)),
             audit=lambda: getattr(self._orch, "intent_log", None),

@@ -47,6 +47,167 @@ If you lose the terminal output or a batch stops, use `receipts` to recover each
 
 A Windows trial used synthetic rows in the upstream release and development database layouts from the [December audit](research/2026-12-08-hermes-audit.md). The importer process exited immediately after committing the first of two chats. A fresh process recovered its receipt with the source directory unavailable. After the copy returned, retry preserved the first ID and completed the second import. Both undos succeeded and the source database hash stayed unchanged. This covers process interruption. Power loss and live installations still need separate checks.
 
-The transfer brings only plain user and assistant text, at most 100 text turns per selected conversation. Tool calls, tool results, system prompts, reasoning, structured or media content, model settings, credentials, approvals, skills, grants and jobs are not transferred. The importer requires the visibility fields present in Hermes v0.23.6. Hidden sessions stay out of listings and transfers. It skips marked display events, model-only rows, recognized summary carriers and malformed display metadata. Counts cover active rows only. Review each selected chat before relying on its history. Nerva marks imported turns as foreign history and keeps them inert. The built-in secret scanner redacts recognized credentials in text; arbitrary secrets written in ordinary prose may remain, so review the selected source conversations and restrict access to the destination profile.
+### Continue a long conversation
+
+Generate a new review with this version before applying. Older confirmation hashes expire with this change. Check the displayed title as well as the message counts. New chats retain a cleaned, shortened title when available. Existing Nerva titles stay unchanged.
+
+A long conversation becomes separate, numbered Nerva chats. For example, 205 short messages can become three chats with 100, 100 and 5 messages. Each part fits both native limits of 100 messages and 512 KiB of serialized history. A question and its immediately following answer stay together. The importer refuses a chat with over 2,000 active source rows or an eligible message longer than 32,768 characters after redaction.
+
+Open the last part to continue the most recent exchange. Search older parts for earlier details. Each part has its own history. Continuing one does not automatically supply the others to the model. Check the original for any omitted context.
+
+- Review shows the number of parts and how many have already been imported. The JSON fields are `parts` and `imported_parts`.
+- Apply prints a separate ID and undo hash per part. In JSON, the first part carries the source conversation's omission and redaction totals.
+- If interrupted, repeat the same command against the unchanged copy. A fresh review can also recover missing parts. A source rename requires a new review but does not duplicate previously imported messages. Changed text conflicts with the earlier import.
+- Undo each untouched part separately using its own receipt. Keep this importer available for recovery if you switch to an older version.
+
+**Windows trial.** On disposable copies of both database layouts in the December audit, the importer process exited after committing part one. A new process recovered the receipt. Repeating the transfer preserved the same three destination IDs and all 205 eligible messages. The release-layout trial undid all three parts. On the development layout, the desktop showed one imported and two remaining in the saved partial report. Owner search found the first and last messages and omitted a model-only row. After restart, resuming the last part by title sent its final marker to a loopback test responder. The first part's marker stayed out of that request. Undo protected the continued chat and removed the other two. Both source database hashes stayed unchanged.
+
+### Browse by source and recorded calls
+
+Open **Sessions** as the owner. Select **Show source and tool counts** to inspect saved histories. Choose a source, an inclusive minimum or maximum, or **No recorded calls**. Combine these with the project, archive, date and agent controls. Select **Load older sessions** to search another page, even if the current page has no matches. Use **preview** to read the retained transcript without switching the active conversation.
+
+From an owner terminal, try these examples in the same profile.
+
+```text
+nerva sessions history --interactive --limit 10
+nerva sessions history --interactive --source hermes --archived
+nerva sessions history --min-tool-calls 2 --max-tool-calls 5 --json
+nerva sessions history --source native --max-tool-calls 0
+```
+
+In interactive mode, enter a row number to read its recap, `n` to scan further or `q` to leave. This selects the listed session for inspection. It leaves the active chat unchanged. Each scan respects the result and page limits. For scripts, check the stop reason and continue with the returned cursor when present. Concurrent edits can change later pages.
+
+**What the labels mean**
+
+- `native` means the session has no import lineage. `hermes`, `claude`, `codex` and `nerva` identify the recorded import source, including inherited provenance. A restored Nerva transcript can therefore differ from a native conversation. `unknown` means the source could not be established.
+- Counts include repeated tool names on retained, saved assistant turns in that session. A count of zero means no calls were recorded there. The offline Hermes text transfer strips tool metadata. Compaction, older formats, separate parts and unsaved turns also limit coverage. Check the original history before drawing conclusions about prior actions.
+- An unavailable count appears as unknown and fails numeric filters, including zero. A missing or inconsistent saved history can still have a known source. Reload after a turn finishes to inspect its saved state.
+
+If the desktop reports that counts are unavailable, you can still page through sessions on an older hub that supports pagination. Update the hub to enable the filters.
+
+The owner page reads saved histories only when requested. Browsing does not send their contents to a model or execute any listed tools.
+
+### Track unread replies
+
+Open **Sessions** as the owner and enable **Show read status**. This option reads the retained histories on the pages you load. The browser remembers the switch locally. The hub stores the actual mark in the current profile, so another tab can see it after refresh.
+
+- **Unread** means the latest saved assistant reply needs attention. A new reply changes a previously read conversation back to unread. Sending a question alone leaves its previous reply's status intact while that reply remains in history.
+- **Read** means you explicitly marked that reply read. Previewing, resuming, searching and opening another panel leave the mark alone.
+- **Unmarked** identifies an inherited reply in a copy, import or continuation with no explicit choice. Each conversation has its own mark.
+- **Empty** means no assistant reply is available. **Unknown** means Nerva could not verify the saved state. Neither counts as read.
+
+Filter loaded sessions to **Unread**. Preview the conversation, review the latest reply and choose **mark read**. It leaves the unread list. To put it back, clear the filter, open the preview again and choose **mark unread**. Load older pages to check earlier sessions.
+
+The first page refreshes when the window regains focus unless a preview is open or you have loaded older pages. Use **Reload** to check manually. If another window saves a reply or changes the mark, choose **refresh preview** before marking. Reopen the preview after a hub restart or an uncertain save. A stale action cannot acknowledge a different reply. The mark survives a restart and does not change archive, pin, project or import placement. Older hubs can still show the ordinary list without marks.
+
+This tracks one retained assistant reply per conversation. It does not count individual unread messages or send operating system alerts. As with other session controls, use one hub per profile. A preserved preview can be older than the list. Nerva identifies a reply by the conversation instance, timestamp, agent and text. Identical replies sharing all four values are indistinguishable.
+
+### Branch a chat or move it to a project
+
+Use a branch to try a different answer while keeping the original conversation. Open **Sessions** as the owner, preview the retained conversation and choose **branch or move to project**.
+
+1. Select the last message you want to keep. The copy includes that message. The numbers are saved turn indices, so hidden messages can leave gaps.
+2. Choose a Workshop project or **Unfiled**, then create the branch. This only files the chat. It does not send anything to a model or copy board content.
+3. Choose **resume new chat** when ready. Open Chat to continue. You can rename the copy in Sessions. Its initial name identifies the selected turn. Review the copy to see the immediate source ID, source type and cutoff.
+
+The branch is an independent Nerva text import, even for a native original. Renaming, continuing or deleting one leaves the other intact. Only the displayed redacted text, roles and timestamps through the cutoff are copied. Check the preview for sensitive text the scanner might miss. Hidden instructions, agent IDs, tool calls, attachments and permissions stay behind. Import restrictions still apply. The branch retains its source ID after deletion of the original.
+
+Review covers the retained history of the selected part, up to 100 turns including hidden messages. The transcript limit is 2 MiB. Each copied message needs nonempty text of at most 32,768 characters and a timestamp with a time zone. The encoded copy must fit within 512 KiB. Try an earlier cutoff if it is too large. Editor conversations keep their separate folder scope.
+
+**Move the original.** Choose the destination under **Original chat project** and check every listed ID before confirming. A move covers the continuation family and other saved parts of the same split Hermes import. Independent copies keep their own placement. Choose **Unfiled** to detach, including when a linked board is missing. Moving preserves titles, archive status, pins and messages. A placement change can prevent offline undo of an import. If a move loses its confirmation, review the current placements before trying again.
+
+**Recover a copy.** If the response is lost, retry the same request. The desktop keeps its ID, selection and review revision in this tab's session storage when available. Reopen the preview in the same tab. A matching retry returns the original receipt while the copy still exists, even after the original changes. The receipt gives the project at creation. Review the copy for its current location. If the tab or storage is gone, check Sessions for the copy before starting another one.
+
+The terminal takes the same actions. Substitute the actual session ID, revision, turn number, new request UUID and optional project ID. Keep the exact command for a retry. A fresh UUID starts a separate copy.
+
+```text
+nerva sessions branch ID
+nerva sessions branch ID --revision HASH --through-turn 3 --request-id UUID --project-id PROJECT
+nerva sessions move ID
+nerva sessions move ID --revision HASH --project-id PROJECT
+nerva sessions move ID --revision UPDATED_HASH --detach
+```
+
+Omit `--project-id` on a copy to leave it unfiled. Run the review again before another move. Add `--json` for structured output. An owner review prints the retained text, so keep its output private.
+
+### Find an older message
+
+As the owner, open **Chat → Options → Search chat history**. Enter words from a message. Use **Next page** to go beyond the first 20 matches. **Previous page** returns to the pages already displayed. Choose **Review source** to check the current message before continuing. Opening a result does not send it to a model.
+
+In **Workshop → Find saved work**, use **Next chat page**. Projects, sources and cards stay in place while you browse conversations. Select **Open exact result** to read the matching turn. Changing the query starts over. If the order changes while you browse, run the search again.
+
+Both views include retained native messages, archived conversations and unopened imported or continued text. Ranked snapshots come first, followed by unopened histories in newest-session order. The hub checks each returned message against its current readable transcript, masks recognized secrets and omits flagged text. Guests cannot request any page. Previously displayed pages can age while the dialog is open. Search again to refresh them.
+
+A page can be empty after filtering. Continue if a next button is available. If the hub reports incomplete coverage, narrow the terms or retry when busy conversations are idle. If a known message opens but search keeps missing it, [check the index on a stopped copy](backup-rehearsal.md#repair-chat-search-offline). Deleted turns, unretained messages and omitted import data cannot be recovered through search.
+
+**API.** Send the same query to `POST /sessions/search` and pass the previous `next_cursor` as `cursor`. Keep it private. There are at most 20 results and 100 candidate checks per page. A changed query or reordered prefix can return HTTP 409. Restart without a cursor. When there is no cursor, `truncated` can still signal a scan limit or unavailable history. The indexed search considers up to 5,000 candidates. Its fallback has separate time and snapshot limits. The unopened history scan stops at 5,000 matches, 10,000 records or its three-second processing budget. A skipped snapshot can also make coverage incomplete. Native mobile is unchanged.
+
+### Ask a local model to search
+
+In desktop Chat, sign in as the owner with admin access, select **Frigga** with a local tool-capable model and enable the tool loop. Try this with disposable text first.
+
+> Use session_search to find “orchard” in my chat history. Follow next_cursor until you find the planting date. Tell me which conversation it came from.
+
+The model decides whether to call the tool and follow another page. It can narrow the search to one session or speaker. If a page is too large, request fewer hits. Restart a changed search from the first page. Use manual search above to check the original.
+
+Paged model access requires an owner desktop turn and a strictly local agent using loopback LM Studio or Ollama. The hub rechecks each match, treats imported material as untrusted and keeps this answer out of normal saved chat history. Your **question can be saved**. Copy any answer you need before leaving. Even an empty private lookup can have this behavior. Guests cannot use the tool. Other permitted routes retain their earlier snapshot search without paging.
+
+Explicitly naming `session_search` suppresses automatic plugin lookups for the question. Some English and Romanian history phrases also do this. Wording alone cannot guarantee privacy for arbitrary prompts, other tools or other model routes. Use the manual search for material you want to read without a model.
+
+**December 9 trial.** In a disposable profile, the [built desktop test](../frontend/e2e/routing-consent.spec.ts) opened the final message of a 41-turn import on page three in both Chat and Workshop. It also checked a native match and keyboard focus after paging. A separate trial used a split synthetic Hermes transfer. After switching profiles and restarting, all 103 expected matches appeared once across six pages, even with a different page size. The guest request and the old cursor in an empty profile were refused. A concurrent import changed the result order. Workshop asked for a fresh search and then displayed the new message. [Backend tests](../tests/test_session_transcript.py) cover archived results, changed order, masking and an empty intermediate page.
+
+### File conversations in a Workshop project
+
+Create the destination board first. Stop the destination hub and coordinator. For a named profile, keep the same base `JARVIS_HOME` and set `JARVIS_PROFILE` for every command, or put `-p NAME` before `import`. Use the actual profile directory for `NERVA_DATA`.
+
+```text
+python -m agents.cli.nerva import transfer-hermes review --source-root "HERMES_COPY" --destination-root "NERVA_DATA" --with-projects --json
+python -m agents.cli.nerva import transfer-hermes apply --source-root "HERMES_COPY" --destination-root "NERVA_DATA" --page 1 --session "REVIEWED_HERMES_ID" --project="BOARD_ID" --confirm "PROJECT_HASH"
+```
+
+Use the selected entry's `projects[].review_sha256` for `PROJECT_HASH` on the reviewed page. Check the ID when names match. Alternatively, open the private report in **Sessions → Move chats from Hermes**, choose **Workshop project** and copy the command. If you start the destination to do this, stop it again before applying. Reports can identify projects even after redaction. Keep them private. The untouched starter board is hidden. Existing reports and the default **No project** choice still work for unfiled imports.
+
+Each part records the board ID on the conversation. The importer leaves board cards alone. Choosing a board does not insert its contents into the conversation. Keep the board store idle during transfer. Board checks and session writes use separate stores. The importer rechecks the board before writing each part. If it disappears or its identity changes, inspect receipts and review again. Resume partial imports in the same project. A retry cannot move existing parts between projects. Undo still requires an untouched part and its own receipt.
+
+After restarting, open **Sessions → Choose Workshop project**. Pick a board and use **Load older sessions** or the **archived** tab. Project filtering covers all pages. Text search in this panel covers loaded rows. You can also click a visible project ID, including one whose board has since disappeared. Choose **All projects** to clear the filter. An older hub without project paging cannot provide this view. This workflow is desktop only.
+
+In a disposable named profile, the built desktop generated the command for one 105-message chat. Running it twice returned the same two IDs. With 22 additional chats, two identically named boards held 24 sessions between them. The browser found the expected sessions across two pages, the archive and the other board. A second profile returned none for the first board. Undo removed an untouched part and refused the archived chat. The source database and board file hashes stayed unchanged.
+
+### Recover a missing Workshop project
+
+If a board disappears, its imported conversations stay in the profile. You can move one Hermes conversation, including its surviving parts and continuations, to an existing board or leave it outside projects. New continuations inherit the project. Recovery changes the project link and preserves the conversation IDs, history and origin. It cannot restore deleted boards or cards.
+
+Keep a backup. Select the destination profile as above. Use the **original Hermes ID** shown by receipts. No source copy is required for this repair.
+
+```text
+python -m agents.cli.nerva import transfer-hermes receipts --destination-root "NERVA_DATA" --with-projects
+python -m agents.cli.nerva import transfer-hermes repair-project --destination-root "NERVA_DATA" --session="HERMES_ID" --json
+```
+
+Open the private JSON in **Sessions → Move chats from Hermes**. Check every ID and choose a replacement or **Keep outside projects**. Copy the command, stop the destination hub and coordinator, and run it with the same profile. Keep the board store idle until it finishes. If the file exceeds the desktop limit, omit `--json` and use the choices printed by the CLI.
+
+For a replacement, append `--project="BOARD_ID" --confirm "PROJECT_HASH"` to the repair command. For no project, use `--detach --confirm "REVIEW_SHA256"`. The two choices have separate confirmations. Review again if the parts, placement or target identity change. Restoring the original board also invalidates repair. Conflicting placements require inspection. Session updates commit together. The board file is checked separately before commit, so avoid concurrent board edits.
+
+For an interrupted transfer, generate a fresh **import** review against the same Hermes copy and choose the repaired placement. Repeating the import keeps the IDs of surviving parts. Undo still refuses edited parts. There is no separate undo command for a placement change. Keep the backup if you may need the prior state.
+
+**Desktop recovery trial (H439, December 9).** A forced process exit left only the first 100 messages of a 105-message synthetic Hermes chat. We created a continuation, deleted the board and opened the private repair review in the built desktop. The command refused to write while the profile was running. Offline it moved the surviving part and continuation to a different board with the same title. A fresh import added the last five messages. Repeating it kept the same IDs.
+
+After restart, owner search and transcripts exposed the first, last and continuation markers. The project filter listed the continuation and the final part. A separate older chat from page two stayed outside projects and searchable. None appeared in the guest session list. The stored origins remained Hermes, including the derived continuation. The source copies and post-deletion board file kept their hashes. Regression tests also cover detach, stale choices, rollback on a failed child write and undo protection for earlier edits. This checks local text transfer. Other agents, complete export, deleted board contents and live migration need separate evidence.
+
+### What stays behind
+
+The transfer brings only plain user and assistant text. Tool calls, tool results, system prompts, reasoning, structured or media content, model settings, credentials, approvals, skills, grants and jobs are not transferred. The importer requires the visibility fields present in Hermes v0.23.6. Hidden sessions stay out of listings and transfers. It skips marked display events, model-only rows, recognized summary carriers and malformed display metadata. Counts cover active rows only. Review each selected chat before relying on its history. Nerva marks imported turns as foreign history and keeps them inert. The built-in scanner redacts recognized credentials in text and titles. Arbitrary secrets written in ordinary prose may remain. Review the selected source conversations and restrict access to the destination profile.
+
+### Undo a transfer
 
 Undo removes only the imported Nerva chat while it remains untouched. It refuses a renamed, archived, pinned, resumed, or otherwise edited chat, and leaves the Hermes copy intact. Undo uses local session deletion, including SQLite page clearing and a request to truncate the write-ahead log. Copies, backups and storage remnants can survive. Neither command starts a hub or contacts a network service. Keep the offline copy until you have opened and checked the transferred chats in Nerva.
+
+## Choose conversations in desktop Sessions
+
+Open **Sessions → Move chats from Hermes** at `/v2/console/sessions`. Use the review command above with `--json`. Save its standard output to a new private JSON file outside the repository. In PowerShell, for example, append `| Out-File -Encoding utf8 -NoClobber -FilePath "NEW_PRIVATE_REPORT.json"` after replacing the filename with a private path. Keep the report and your terminal history private. IDs and titles can identify conversations.
+
+Open that file in Sessions. The browser reads it in memory. Review omissions, redactions and conflicts, then tick individual chats. Already imported, changed and unsupported rows stay out of the selection. If you narrow a report that was already limited to exact IDs, generate the new review shown and open its output. A page report can authorize a subset directly.
+
+Check IDs against your own trusted source. A report can be edited. The CLI checks the review token, source bytes, destination and selection again, but the token cannot authenticate displayed titles. Copy the command before stopping the destination hub. Replace both paths and run it with the intended profile selected and offline. Keep the receipt for undo. Close the panel or reload to clear the browser selection. The file stays on disk until you remove it.
+
+The desktop trial used disposable copies of both upstream database layouts in the December audit. It exercised the browser selection, CLI import, repeat and undo, with unchanged source hashes. The native mobile client is unchanged. Wider profile migration and live acceptance remain open.

@@ -13,6 +13,7 @@ from .memory.conversation import (
     validated_history_source,
     validated_workshop_source,
 )
+from .session_document import PROJECT_ID_RE
 from .validation import is_valid_session_id
 
 MAX_SEED_BYTES = 512 * 1024
@@ -36,9 +37,17 @@ def initialize(conn):
     )
     conn.execute("""CREATE TABLE IF NOT EXISTS session_history_instances (
         session_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL, allow_legacy INTEGER NOT NULL DEFAULT 0,
-        foreign_lineage INTEGER NOT NULL DEFAULT 0
+        foreign_lineage INTEGER NOT NULL DEFAULT 0, read_marker TEXT,
+        background_task TEXT, background_notice TEXT
     )""")
-    if "foreign_lineage" not in {row[1] for row in conn.execute("PRAGMA table_info(session_history_instances)")}:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(session_history_instances)")}
+    if "read_marker" not in columns:
+        conn.execute("ALTER TABLE session_history_instances ADD COLUMN read_marker TEXT")
+    if "background_task" not in columns:
+        conn.execute("ALTER TABLE session_history_instances ADD COLUMN background_task TEXT")
+    if "background_notice" not in columns:
+        conn.execute("ALTER TABLE session_history_instances ADD COLUMN background_notice TEXT")
+    if "foreign_lineage" not in columns:
         conn.execute("ALTER TABLE session_history_instances ADD COLUMN foreign_lineage INTEGER NOT NULL DEFAULT 0")
         conn.execute("UPDATE session_history_instances SET foreign_lineage=1 "
                      "WHERE session_id IN (SELECT session_id FROM session_imports)")
@@ -84,6 +93,15 @@ def identity(conn, sid):
         return None
     birth = parse_started_at(lineage[1] if lineage else row[0])
     return (birth, row[1]) if birth else None
+
+
+def current_instance(checkpoints, sid):
+    """Read the durable instance without creating a clock or changing selection."""
+    if checkpoints is None or getattr(checkpoints, "_conn", None) is None or not sid:
+        return None
+    with checkpoints._lock:
+        current = identity(checkpoints._conn, sid)
+    return current[1] if current else None
 
 
 def history_identity(conn, sid):
@@ -222,8 +240,7 @@ def _lineage_title(conn, source, root):
 
 
 def _lineage_stamps(conn, source):
-    """H440 review — a pin and an archive stamp are the conversation's, so its new member
-    is born with the ones its source carries."""
+    """Keep the conversation’s pin, archive status and project when continuing it."""
     row = conn.execute("SELECT metadata FROM sessions WHERE id=?", (source,)).fetchone()
     try:
         meta = json.loads((row[0] if row else None) or "{}")
@@ -231,7 +248,11 @@ def _lineage_stamps(conn, source):
         return {}
     if not isinstance(meta, dict):
         return {}
-    return {key: meta[key] for key in ("pinned_at", "archived_at") if isinstance(meta.get(key), str)}
+    stamps = {key: meta[key] for key in ("pinned_at", "archived_at") if isinstance(meta.get(key), str)}
+    project = meta.get("project_id")
+    if isinstance(project, str) and PROJECT_ID_RE.fullmatch(project):
+        stamps["project_id"] = project
+    return stamps
 
 
 class ContinuationStore:
@@ -442,14 +463,14 @@ def _fresh_editor_session(sid) -> bool:
     return acp_sessions.get(sid) is not None
 
 
-def _load_locked(orch, sid):
-    """Caller holds manager then conversation lock; never switches current ID."""
+def _load_locked(orch, sid, *, saved_only=False):
+    """Normal callers hold both memory locks. Saved-only reads never touch live memory."""
     from .foreign_history import seed as foreign_seed
     from .foreign_history import status_locked, validate_turn_lineage
     from .memory import persistence
     from .memory.conversation import Turn, restored_media
 
-    conversation = orch.memory.conversation
+    conversation = None if saved_only else orch.memory.conversation
     with orch.checkpoints._lock:
         instance, legacy = history_identity(orch.checkpoints._conn, sid)
         head = rewind_head(orch.checkpoints._conn, sid)
@@ -475,7 +496,7 @@ def _load_locked(orch, sid):
             ).fetchone()
         return row == (0,)
 
-    if sid in conversation.sessions:
+    if conversation is not None and sid in conversation.sessions:
         if origin.tainted and conversation.foreign_origins.get(sid) != origin:
             raise ContinuationRefused("invalid_history")
         known = conversation.instances.get(sid)
@@ -515,6 +536,8 @@ def _load_locked(orch, sid):
             seed_json(turns)
         return turns
     path = persistence.memory_dir() / f"{sid}.json"
+    if saved_only and (path.is_symlink() or path.is_junction()):
+        raise ContinuationRefused("invalid_history")
     loaded_revision = 0
     if path.exists():
         # Never silently fall back to an old seed when a newer snapshot is corrupt.
@@ -564,6 +587,8 @@ def _load_locked(orch, sid):
             raise ContinuationRefused("session_not_found", 404)
     if origin.tainted:
         validate_turn_lineage(orch.checkpoints, sid, turns)
+    if saved_only:
+        return turns
     restored = []
     for value in turns:
         turn = Turn(
@@ -592,6 +617,50 @@ def _load_locked(orch, sid):
     if head is not None:
         conversation.rewound_sessions.add(sid)
     return turns
+
+
+def saved_activity(orch, sid, instance, *, read_state=False):
+    """Count recorded calls in the saved history, including repeated tool names."""
+    from .foreign_history import ForeignHistoryRefused, status
+
+    unknown = {"source": "unknown", "tool_calls": None}
+    if read_state:
+        unknown["read_state"] = "unknown"
+    if not instance or not is_valid_session_id(sid):
+        return unknown
+    cp = orch.checkpoints
+    try:
+        if current_instance(cp, sid) != instance:
+            return unknown
+        origin = status(cp, sid)
+        state = "unknown"
+        try:
+            turns = _load_locked(orch, sid, saved_only=True)
+            if read_state:
+                from .session_read_state import read_state_locked
+
+                try:
+                    with cp._lock:
+                        state = read_state_locked(cp._conn, sid, instance, turns)["read_state"]
+                except (ContinuationRefused, KeyError, TypeError, ValueError, RecursionError):
+                    state = "unknown"
+            count = 0
+            for turn in turns:
+                if turn["role"] != "assistant":
+                    continue
+                names = turn.get("tools", [])
+                if not isinstance(names, list) or len(_tool_names(names)) != len(names):
+                    count = None
+                    break
+                count += len(names)
+        except (ContinuationRefused, ForeignHistoryRefused, OSError, ValueError, RecursionError):
+            count = None
+        if current_instance(cp, sid) != instance:
+            return unknown
+        return {"source": origin.source or "native", "tool_calls": count,
+                **({"read_state": state} if read_state else {})}
+    except (ForeignHistoryRefused, sqlite3.Error, RecursionError):
+        return unknown
 
 
 async def prepare_session(orch, sid):
