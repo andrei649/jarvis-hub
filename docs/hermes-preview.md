@@ -87,6 +87,21 @@ If the desktop reports that counts are unavailable, you can still page through s
 
 The owner page reads saved histories only when requested. Browsing does not send their contents to a model or execute any listed tools.
 
+### Track unread replies
+
+Open **Sessions** as the owner and enable **Show read status**. This option reads the retained histories on the pages you load. The browser remembers the switch locally. The hub stores the actual mark in the current profile, so another tab can see it after refresh.
+
+- **Unread** means the latest saved assistant reply needs attention. A new reply changes a previously read conversation back to unread. Sending a question alone leaves its previous reply's status intact while that reply remains in history.
+- **Read** means you explicitly marked that reply read. Previewing, resuming, searching and opening another panel leave the mark alone.
+- **Unmarked** identifies an inherited reply in a copy, import or continuation with no explicit choice. Each conversation has its own mark.
+- **Empty** means no assistant reply is available. **Unknown** means Nerva could not verify the saved state. Neither counts as read.
+
+Filter loaded sessions to **Unread**. Preview the conversation, review the latest reply and choose **mark read**. It leaves the unread list. To put it back, clear the filter, open the preview again and choose **mark unread**. Load older pages to check earlier sessions.
+
+The first page refreshes when the window regains focus unless a preview is open or you have loaded older pages. Use **Reload** to check manually. If another window saves a reply or changes the mark, choose **refresh preview** before marking. Reopen the preview after a hub restart or an uncertain save. A stale action cannot acknowledge a different reply. The mark survives a restart and does not change archive, pin, project or import placement. Older hubs can still show the ordinary list without marks.
+
+This tracks one retained assistant reply per conversation. It does not count individual unread messages or send operating system alerts. As with other session controls, use one hub per profile. A preserved preview can be older than the list. Nerva identifies a reply by the conversation instance, timestamp, agent and text. Identical replies sharing all four values are indistinguishable.
+
 ### Branch a chat or move it to a project
 
 Use a branch to try a different answer while keeping the original conversation. Open **Sessions** as the owner, preview the retained conversation and choose **branch or move to project**.
