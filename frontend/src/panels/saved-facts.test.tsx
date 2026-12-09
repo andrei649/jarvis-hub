@@ -130,11 +130,12 @@ describe('SavedFacts', () => {
 
   it('states that switching off automatic injection does not erase saved facts', async () => {
     vi.mocked(apiGet).mockImplementation(async path => path === '/api/memory'
-      ? { available: true, enabled: false, injected: false }
+      ? { available: true, enabled: false, injected: false, switch: false }
       : { entries: path.endsWith('store=user') ? [entry] : [] });
     render(<SavedFacts />);
     await screen.findByText('Prefers tea');
-    expect(screen.getByText(/Automatic memory is off; new saves are unavailable. Existing facts remain stored/)).toBeTruthy();
+    expect(screen.getByText(/New saves are unavailable. Existing facts remain on disk/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Long-Term Memory' }).getAttribute('href')).toContain('/console/long-term-memory');
     fireEvent.change(screen.getByLabelText('Fact to save'), { target: { value: 'A new fact' } });
     expect((screen.getByRole('button', { name: 'Save fact' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Correct fact: Prefers tea' }) as HTMLButtonElement).disabled).toBe(false);

@@ -352,7 +352,7 @@ export function MemoryWritePanel() {
   return <>
     <details onToggle={ev => { if (ev.currentTarget.open) setShowFacts(true); }}>
       <summary style={{ cursor: 'pointer', padding: '12px 0' }}>{ro ? 'Păstrează o informație editabilă pentru conversații noi, inclusiv după repornire' : 'Keep an editable fact for new chats, even after restart'}</summary>
-      <p>{ro ? 'Completează separat formularul de mai jos. Salvezi direct în profil. Conversațiile noi pot include informația și când alegi un model cloud.' : 'Enter the fact separately below. Saving here writes directly to this profile. New chats can include it even when you choose a cloud model.'}</p>
+      <p>{ro ? 'Completează separat formularul de mai jos. Salvezi direct în profil, fără o aprobare ulterioară.' : 'Enter the fact separately below. Saving here writes directly to this profile without a later approval step.'}</p>
       {showFacts && <SavedFacts />}
     </details>
     <Card title={ro ? 'MEMORIE PENTRU CĂUTARE' : 'REMEMBER FOR SEARCH'} live={asLive(d)} onReload={reload}>

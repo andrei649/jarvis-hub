@@ -64,6 +64,7 @@ export function SaveFactForm({ initialDraft = '', memoryView, chatState, chatSou
   const [saved, setSaved] = useState<Fact | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
+  const ro = useRomanian();
   const [manual, setManual] = useState(false);
   const [sourceFailed, setSourceFailed] = useState(false);
   const live = useRef(true);
@@ -126,7 +127,9 @@ export function SaveFactForm({ initialDraft = '', memoryView, chatState, chatSou
   };
 
   return <>
-    <p style={{ fontSize: 'var(--n-fs-label)', margin: '0 0 8px' }}>Saved facts are shared across agents. With automatic memory on, new owner chats can include them on the selected local or cloud model.</p>
+    <p style={{ fontSize: 'var(--n-fs-label)', margin: '0 0 8px' }}>{ro
+      ? 'Agenții folosesc același profil. Cu memoria activă, începe un chat local cu /new pentru a folosi modificările. Un chat cloud poate omite aceste informații. Verifică istoricul și atașamentele înainte de trimitere.'
+      : 'Agents share this profile. With automatic memory on, start a local owner chat with /new to use changes. Cloud chats can omit saved facts. Check history and attachments before sending.'}</p>
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'end' }}>
       <label style={{ fontSize: 'var(--n-fs-meta)', flex: '1 1 120px' }}>Save in
         <select aria-label="Save in" value={store} disabled={busy || !!saved} tabIndex={0} onChange={e => setStore(e.target.value as Store)} style={{ ...inpS, display: 'block', width: '100%', minWidth: 0, boxSizing: 'border-box' }}>
