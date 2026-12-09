@@ -77,12 +77,12 @@ function RepairView({report}: {report: ReturnType<typeof parseRepair>}) {
   const [placement, choose] = useState('');
   const project = report.projects.find(item => item.id === placement);
   return <>
-    <p role="status">Missing Workshop board {report.missingProjectId} for Hermes chat {report.externalId}. {report.sessionIds.length} imported conversation IDs are affected.</p>
-    <p>Imported conversation IDs:</p>
+    <p role="status">Missing Workshop board {report.missingProjectId} for Hermes chat {report.externalId}.</p>
+    <p>Imported sessions ({report.sessionIds.length})</p>
     <ul>{report.sessionIds.map(id => <li key={id}><bdi>{id}</bdi></li>)}</ul>
-    {report.continuationIds.length > 0 && <><p>Affected continuations:</p>
+    {report.continuationIds.length > 0 && <><p>Continuations ({report.continuationIds.length})</p>
       <ul>{report.continuationIds.map(id => <li key={id}><bdi>{id}</bdi></li>)}</ul></>}
-    <p>Choose where these conversations should appear. Check the IDs and destination, copy the command and stop the destination hub before running it. The original Hermes copy is not needed.</p>
+    <p>Choose where these conversations should appear. Check the IDs and destination, copy the command and stop the destination hub before running it. This changes only the project link. If the import was interrupted, generate a fresh import review before finishing it.</p>
     <p><label>Repair placement <select aria-label="Repair placement" value={placement} style={{maxWidth:'100%'}} onChange={event => choose(event.target.value)}>
       <option value="">Choose placement</option>
       {report.projects.map(item => <option key={item.id} value={item.id}>{item.title} ({item.id})</option>)}
