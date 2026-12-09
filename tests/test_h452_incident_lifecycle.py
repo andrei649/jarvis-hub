@@ -107,6 +107,23 @@ async def test_a_paused_job_alerts_once_per_pause_episode(store, alerts):
     assert len(alerts) == 2
 
 
+def test_ack_time_tracks_the_latest_episode_and_is_stable_on_retry(store, monkeypatch):
+    from datetime import UTC, datetime
+
+    job = _job(store)
+    _runner(store)._failed(store.get(job.id), utc_now(), RuntimeError("model unavailable"))
+    incident_id = store.incidents.list(job_id=job.id)[0]["id"]
+    # Distinct dates make retries and later episodes independent of clock resolution.
+    clock = SimpleNamespace(now=lambda tz: datetime(2026, 1, day, tzinfo=tz))
+    monkeypatch.setattr("agents.core.autonomy.jobs_incidents.datetime", clock)
+    day = 1
+    first = store.incidents.ack(incident_id)["acknowledged_at"]
+    day = 2
+    assert store.incidents.ack(incident_id)["acknowledged_at"] == first
+    store.resume(job.id)
+    assert store.incidents.ack(incident_id)["acknowledged_at"] == clock.now(UTC).isoformat()
+
+
 def test_alerted_signature_does_not_alert_again_without_a_resume(store, alerts):
     job = _job(store)
     runner = _runner(store)
