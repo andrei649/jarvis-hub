@@ -56,15 +56,22 @@ class ScheduledText:
         destination = self.destination(target)
         if self._binding(job, target, destination) != row["binding"]:
             raise ValueError("Job or delivery destination changed")
+        problem = self.destination_problem(target, destination)
+        if problem:
+            raise ValueError(problem)
+        return destination
+
+    @staticmethod
+    def destination_problem(target, destination):
         adapter, owner = destination
         if not callable(getattr(adapter, "send", None)):
-            raise ValueError(f"channel {target!r} is not connected")
+            return f"channel {target!r} is not connected"
         if target == "telegram":
             if not owner:
-                raise ValueError("no owner chat is configured (autonomy.owner_chat_id)")
+                return "no owner chat is configured (autonomy.owner_chat_id)"
             if not owner.lstrip("-").isdecimal() or owner.count("-") > 1 or len(owner) > 20 or not int(owner):
-                raise ValueError("Invalid owner chat configuration")
-        return destination
+                return "Invalid owner chat configuration"
+        return None
 
     def public(self, row):
         result = {k: row[k] for k in ("id", "job_id", "run_id", "target", "revision",

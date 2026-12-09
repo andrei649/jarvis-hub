@@ -360,6 +360,9 @@ class ScriptRuntime:
                 (job.id,)).fetchone()
         if existing:
             return self.run_result(job.id, existing['id'])
+        blocked = self.runner._preflight(job, started)
+        if blocked is not None:
+            return blocked
         run_id = self.attempts.reserve(job, started)
         if run_id is None:
             reason = ONE_SHOT_SPENT if is_one_shot(job.cron) else 'repeat limit exhausted'

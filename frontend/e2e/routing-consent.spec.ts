@@ -2398,6 +2398,55 @@ test('older job attempts stay reachable when another run arrives', async ({page}
   }
 });
 
+test('job readiness protects the last attempt until delivery is repaired', async ({page}) => {
+  await page.context().route('**/*', route =>
+    new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
+  const name = 'Readiness ' + randomUUID();
+  const created = await page.request.post('/api/jobs', {headers: adminHeaders, data: {
+    name, schedule_text: '0 12 1 1 *', first_run: false,
+    action: {type: 'ask', agent: 'frigga', prompt: 'Answer this synthetic scheduled question.'},
+    options: {repeat: 1, deliver: ['unconfigured']},
+  }});
+  expect(created.status()).toBe(201);
+  const id = (await created.json()).job.id;
+  const path = '/api/jobs/' + id;
+  const job = async () => {
+    const response = await page.request.get('/api/jobs', {headers: adminHeaders});
+    expect(response.ok()).toBeTruthy();
+    return (await response.json()).jobs.find((j: {id: string}) => j.id === id);
+  };
+  const run = async () => {
+    expect((await page.request.post(path + '/run', {headers: adminHeaders})).ok()).toBeTruthy();
+  };
+  try {
+    await page.goto('/v2/chat');
+    await page.getByRole('button', {name: 'Options', exact: true}).click();
+    await page.getByRole('button', {name: 'Scheduled jobs', exact: true}).click();
+    const checks = page.getByRole('region', {name: 'Scheduled job readiness'});
+    await expect(checks).toContainText(name);
+    await expect(checks).toContainText("channel 'unconfigured' is not connected");
+    const before = await routing(page);
+    await run();
+    await expect.poll(job, {timeout: 30_000}).toMatchObject({attempts: 0, runnable: false, last_status: 'failed'});
+    const blocked = await routing(page);
+    expect([blocked.local.count, blocked.cloud.count]).toEqual([before.local.count, before.cloud.count]);
+    const edit = await page.request.patch(path, {headers: adminHeaders, data: {options: {repeat: 1, deliver: []}}});
+    expect(edit.ok()).toBeTruthy();
+    await checks.getByRole('button', {name: 'Recheck job readiness'}).click();
+    await expect(checks).toContainText('Snapshot at last check');
+    await expect(checks).not.toContainText("channel 'unconfigured' is not connected");
+    expect((await job()).paused_reason).toBeTruthy();
+    expect((await page.request.post(path + '/resume', {headers: adminHeaders})).ok()).toBeTruthy();
+    await run();
+    await expect.poll(job, {timeout: 30_000}).toMatchObject({attempts: 1, runnable: false, last_status: 'ok'});
+    const after = await routing(page);
+    expect(after.local.count).toBeGreaterThan(before.local.count);
+    expect(after.cloud.count).toBe(before.cloud.count);
+  } finally {
+    expect((await page.request.delete(path, {headers: adminHeaders})).ok()).toBeTruthy();
+  }
+});
+
 test('a lost incident acknowledgement leaves the real job paused until resume', async ({page}) => {
   await page.context().route('**/*', route =>
     new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());

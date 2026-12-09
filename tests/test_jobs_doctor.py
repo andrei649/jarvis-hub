@@ -170,6 +170,10 @@ def test_exhausted_repeat_does_not_require_registration(setup):
 @pytest.mark.asyncio
 async def test_automatic_pause_does_not_hide_execution_failures(setup):
     store, scheduler, _orch, runner, job = setup
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("private runtime failure")
+
+    _orch.process = unavailable
     store.update(job.id, action={"type": "ask", "prompt": "private", "deliver": False})
     for _ in range(3):
         assert (await runner.fire(job.id)).status == "failed"
@@ -204,11 +208,14 @@ def test_delivery_target_from_action_is_checked_without_reading_credentials(setu
                  options={})
     assert "channel_unavailable" in codes(runner.doctor())
     orch.channels["ntfy"] = object()
+    assert "channel_unavailable" in codes(runner.doctor())
+    orch.channels["ntfy"] = SimpleNamespace(send=lambda text: True)
     assert runner.doctor()["ok"] is True
 
 
 def test_non_delivering_ask_does_not_require_a_channel(setup):
     store, _scheduler, _orch, runner, job = setup
+    _orch.process = lambda *args: None
     store.update(job.id, action={"type": "ask", "prompt": "private", "deliver": False},
                  options={"deliver": ["ntfy"]})
     assert runner.doctor()["ok"] is True

@@ -1,5 +1,7 @@
 # HUD v2 — Remaining work (next PR)
 
+Desktop Chat and Jobs show [scheduled configuration problems](../automations-operations.md#check-a-job-before-it-starts) with an explicit recheck. Repair and resume are separate decisions.
+
 Desktop Chat and Jobs can [acknowledge a scheduled incident](../automations-operations.md#acknowledge-a-scheduled-incident) and check the recorded result. Native mobile remains outside this change during the freeze.
 
 Desktop Chat and Jobs show the [scheduler callback and missed-slot history](../automations-operations.md#check-the-scheduler-and-missed-runs). Refresh to inspect the serving process, linked request and recorded run. [Older attempts](../automations-operations.md#find-an-older-run) are available per job and across jobs, including retained records after deletion. Native mobile stays frozen.

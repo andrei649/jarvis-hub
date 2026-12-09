@@ -73,6 +73,10 @@ MAX_RUN_TIMEOUT_SECONDS = 86_400
 SEND_TIMEOUT_SECONDS = 30.0
 
 
+class _ReadinessChanged(Exception):
+    """A concurrent edit invalidated a proposed automatic pause."""
+
+
 class JobRunTimeout(TimeoutError):
     """A plain cron run outlived ``jobs.run_timeout_seconds``."""
 
@@ -169,8 +173,11 @@ class Job:
 
     @property
     def runnable(self) -> bool:
-        return (self.enabled and not self.paused_reason
-                and (not self.options.get("repeat") or self.attempts < self.options["repeat"])
+        return self.enabled and not self.paused_reason and self.has_attempt
+
+    @property
+    def has_attempt(self) -> bool:
+        return ((not self.options.get("repeat") or self.attempts < self.options["repeat"])
                 and not (is_one_shot(self.cron) and self.attempts >= 1))   # H450: a one-shot runs once
 
     def as_dict(self) -> dict:
@@ -1365,7 +1372,8 @@ class JobStore:
             (*keep_args, *keep_args, global_limit))
 
     def record_failure(self, job_id: str, *, started_at: str, finished_at: str,
-                       error_code: str, error: object, broker=None) -> tuple[JobRun, int]:
+                       error_code: str, error: object, broker=None,
+                       block: Job | None = None) -> tuple[JobRun, int]:
         """One durable failed run, live counter and incident in a write transaction."""
         from .jobs_incidents import safe_diagnostic
 
@@ -1374,10 +1382,14 @@ class JobStore:
             conn = self._conn
             conn.execute("BEGIN IMMEDIATE")
             try:
+                if block is not None and self._get_locked(job_id) != block:
+                    raise _ReadinessChanged
                 row = conn.execute("SELECT consecutive_failures FROM jobs WHERE id=?", (job_id,)).fetchone()
                 failures = int(row[0]) + 1 if row else 1
                 paused_reason = (f"{failures} consecutive failures; last: {safe_error}"[:MAX_TEXT]
                                  if failures >= MAX_FAILURES else None)
+                if block is not None:
+                    paused_reason = safe_error[:MAX_TEXT]
                 if row:
                     conn.execute("""UPDATE jobs SET last_run_at=?,last_status=?,last_summary=?,
                         consecutive_failures=?,paused_reason=COALESCE(?,paused_reason),updated_at=?
@@ -2282,6 +2294,9 @@ class JobRunner:
                           or job.options.get('monitor_url'))
         if script_job:
             return await self._script_runtime.fire(job, started)
+        blocked = self._preflight(job, started)
+        if blocked is not None:
+            return blocked
         pending = self.store.start_direct_run(job_id, started)
         if pending is None:
             self.unregister(job_id)
@@ -2340,6 +2355,27 @@ class JobRunner:
             if not deadline.expired():
                 raise               # an inner timeout keeps its own message
             raise JobRunTimeout(f"run exceeded its {seconds}s deadline ({RUN_TIMEOUT_SETTING})") from exc
+
+    def _preflight(self, job: Job, started: str) -> JobRun | None:
+        from .jobs_health import BLOCKING, readiness
+
+        if not job.has_attempt or job.action.get("type") not in {"ask", "brief"} or job.options.get("no_agent"):
+            return None
+        for code, reason in readiness(self, job):
+            if code not in BLOCKING:
+                continue
+            try:
+                run, failures = self.store.record_failure(
+                    job.id, started_at=started, finished_at=utc_now(), error_code=code,
+                    error=f"Paused before execution. {reason}", block=job,
+                )
+            except _ReadinessChanged:
+                return self.store.record_run(job.id, started_at=started, finished_at=utc_now(),
+                                             status=STATUS_SKIPPED, summary="Job changed during readiness check")
+            self._after_pause(job.id)
+            self._incident(job, run.error or "", failures)
+            return run
+        return None
 
     def _failed(self, job: Job, started: str, exc: Exception, *, run_id: int | None = None) -> JobRun:
         finished = utc_now()
@@ -2409,8 +2445,8 @@ class JobRunner:
                 written = persist_problem(
                     ErrorLog(
                         code="E_JOB_PAUSED",
-                        message=(f"job '{job.name}' paused itself after {failures} consecutive "
-                                 f"{incident['failure_type']} failures: {error}"),
+                        message=(f"Job '{job.name}' paused. Consecutive failures: {failures}. "
+                                 f"Latest ({incident['failure_type']}): {error}"),
                         category=ErrorCategory.INTERNAL,
                         severity=ErrorSeverity.ERROR,
                         component=f"job:{job.id}",
@@ -2425,7 +2461,7 @@ class JobRunner:
                 logger.warning("job incident could not be persisted", exc_info=True)
                 with contextlib.suppress(Exception):
                     self.store.incidents.release_alert(incident["id"])
-        logger.error("job '%s' paused itself after %d consecutive failures: %s", job.name, failures, error)
+        logger.error("job '%s' paused (consecutive failures: %d): %s", job.name, failures, error)
 
     # actions ----------------------------------------------------------------
 

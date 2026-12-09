@@ -231,6 +231,22 @@ Resolve pending deliveries before downgrading. Older versions do not understand
 these decisions. A restored backup also reflects the delivery state at backup time,
 so check the destination before allowing restored work to send.
 
+## Check a job before it starts
+
+Open **Chat → Options → Scheduled jobs → Recheck job readiness**. In Romanian, choose **Verifică din nou pregătirea**. The terminal equivalent is `nerva jobs doctor`. Refresh after changing a model, channel or owner destination. This snapshot checks local configuration without sending a test message or asking a model to respond.
+
+| Finding | What happens | How to recover |
+| --- | --- | --- |
+| Model unavailable | A missing scheduled agent, unusable model path or known provider conflict pauses the job before the turn. | Restore the intended provider or correct the job's model selection. Keep private work on a permitted local model. |
+| Delivery unavailable | Outside quiet hours, a direct ask or brief needs every requested destination. A model-backed script can still deliver to working targets and pauses only if all targets are unavailable. | Connect the channel, configure the owner chat or edit the delivery list. An empty list keeps results local. Preserve other options when replacing the list. |
+| Channel unavailable | A fixed reminder can still save a receipt. A script can still reach a working destination. Quiet hours can hold delivery. | Check each receipt separately. Repair the destination before retrying confirmed non-delivery. |
+
+A failed configuration check records a failure and an incident together with the pause. It spends no one-time or repeat allowance. The same check applies to manual runs and to new model-backed script submissions. An existing approval stays attached to its original attempt. Queue-only tasks, scripts that explicitly skip the model and media reminders retain their own execution paths.
+
+After repair, recheck, inspect the schedule and **resume** deliberately. Acknowledging an incident leaves the job paused. An expired one-time schedule may need a new time or a deliberate manual run. Inspect history before doing either. A changed job cannot be paused by an obsolete check.
+
+A clean snapshot cannot prove a future route, quota, network response, permission or delivery. Prompt-dependent choices and live sends are checked during execution. Runtime failures still use the consecutive-failure policy. A job that fails before starting has no prepared text to retry.
+
 ## Acknowledge a scheduled incident
 
 1. Open **Chat → Options → Scheduled jobs → incidents**. Match the job name and ID. Repeated matching failures share one incident. The list shows up to 100 records by newest ID. An older incident may be absent even if it recurred recently.
@@ -238,7 +254,7 @@ so check the destination before allowing restored work to send.
 3. Leave the job paused until you repair the cause. Closing the incident sends nothing, approves nothing and leaves the schedule unchanged. Coordinate with anyone else managing the same job. Acknowledgement addresses an incident ID that can be reused after resume.
 4. Resume deliberately. Previously alerted or closed signatures return to `detected`. Use the state to check whether an incident is closed. The timestamp records its most recent acknowledgement, including one from a prior episode. Repeating acknowledgement while closed preserves that time.
 
-A model or destination can still fail during execution. Check configuration and try a disposable job before relying on unattended work.
+Use the [readiness check](#check-a-job-before-it-starts) and try a disposable job before relying on unattended work.
 
 ## Runs and incidents
 
@@ -267,7 +283,7 @@ for approval remains a pending approval; incident acknowledgement cannot approve
 Each failed attempt contributes to a durable incident with a stable ID and
 redacted diagnostic. Repeated matching errors share the incident. Acknowledging
 it closes that signature; a different error creates a new incident. The existing
-three-consecutive-failure pause remains. Acknowledgement does not resume a job or
+three-consecutive-failure pause remains for runtime failures. Known configuration blockers pause immediately. Acknowledgement does not resume a job or
 approve an action. Use `jobs resume JOB_ID` to resume after addressing the cause.
 
 Each incident carries a `failure_type` — `rate_limit`, `timeout`, `auth`,

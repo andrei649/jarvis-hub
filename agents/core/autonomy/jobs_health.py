@@ -14,6 +14,61 @@ def diagnostics(runner, scheduler) -> dict:
     return {"pulse": read_pulse(scheduler), "recovery": recovery}
 
 
+BLOCKING = {"model_unavailable", "delivery_unavailable"}
+
+
+def readiness(runner, job):
+    """Local configuration only. Keep the final route and send checks at point of use."""
+    from .jobs_text import text_targets
+
+    kind = job.action.get("type")
+    if kind == "ask" and not job.options.get("no_agent"):
+        orch = runner._orch
+        try:
+            agent = runner._scheduled_agent(job.action)
+        except ValueError:
+            yield "model_unavailable", "Restore the scheduled agent or select an available agent."
+        else:
+            if not any(callable(getattr(orch, name, None)) for name in ("process_detailed", "process")):
+                yield "model_unavailable", "No model path is available for ask jobs. Restore the model service."
+            else:
+                from ..llm.job_selection import model_problem
+                issue = model_problem(getattr(orch, "llm_router", None), agent, job.options)
+                if issue:
+                    yield "model_unavailable", issue
+
+    if kind == "task" or (kind == "ask" and not job.action.get("deliver", True)):
+        return
+    if job.action.get("media_ids"):
+        # Media has its own adapter contract and checks account binding when it sends.
+        if "telegram" not in (getattr(runner._orch, "channels", None) or {}):
+            yield "channel_unavailable", "Telegram media delivery is not connected."
+        return
+    targets = text_targets(job.options, job.action.get("channel"))
+    delivery = runner.text_delivery
+    missing = []
+    for target in targets:
+        try:
+            destination = delivery.destination(target)
+        except Exception:
+            # A temporary settings read failure does not establish a missing destination.
+            yield "channel_unavailable", "Could not read delivery settings. Check again before running."
+            continue
+        issue = delivery.destination_problem(target, destination)
+        if issue:
+            missing.append(issue)
+    if not missing:
+        return
+    # Direct sends require every destination. Script output can reach the remaining ones.
+    scripted = any(job.options.get(key) for key in ("script", "monitor_script", "monitor_url"))
+    if ((not scripted or len(missing) == len(targets)) and kind in {"ask", "brief"}
+            and not job.options.get("no_agent") and not runner.quiet_hours()):
+        yield "delivery_unavailable", "Repair the required delivery configuration. " + ". ".join(missing)
+    else:
+        for issue in missing:
+            yield "channel_unavailable", issue
+
+
 def inspect_jobs(runner) -> dict:
     from ..job_toolsets import catalog, resolve_job_policy
     from ..scheduler_health import PULSE_ID
@@ -115,6 +170,9 @@ def inspect_jobs(runner) -> dict:
                 validate_workdir(job.options['workdir'])
             except ValueError as exc:
                 problem(job.id, 'workdir_unavailable', str(exc))
+        if job.has_attempt and (job.runnable or job.paused_reason):
+            for code, reason in readiness(runner, job):
+                problem(job.id, code, reason)
         if not job.runnable:
             continue
         entry = registered.get(f"job-{job.id}")
@@ -122,13 +180,6 @@ def inspect_jobs(runner) -> dict:
             problem(job.id, "not_registered", "Active job is not registered with the scheduler")
         else:
             row["next_run_at"] = next_run(job.id, entry)
-        kind = job.action.get("type")
-        if kind == "task" or (kind == "ask" and not job.action.get("deliver", True)):
-            continue
-        targets = job.options.get("deliver", [job.action.get("channel") or "telegram"])
-        for target in targets:
-            if target not in channels:
-                problem(job.id, "channel_unavailable", f"channel {target!r} is not connected")
     for job_id, entry in registered.items():
         if job_id not in owner_ids and job_id != PULSE_ID:
             outcome = outcomes.get(job_id)

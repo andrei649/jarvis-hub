@@ -859,6 +859,91 @@ it('shows diagnostics and updates job notes through admin endpoints', async()=>{
   await waitFor(()=>expect(calls.find(c=>c.method==='PUT')?.body).toEqual({text:'memo'}));
 });
 
+it('explains blocking and advisory readiness issues for active and paused jobs', async () => {
+  mockFetch({
+    'GET /api/jobs/doctor': {checked_at:'2026-12-09T10:00:00Z', problems:[
+      {job_id:PAUSED.id, code:'model_unavailable', reason:'pinned model is offline'},
+      {job_id:PAUSED.id, code:'delivery_unavailable', reason:'delivery target is missing'},
+      {job_id:JOB.id, code:'channel_unavailable', reason:'channel telegram is not connected'},
+    ]},
+    'GET /api/jobs/blueprints':BLUEPRINTS,
+    'GET /api/jobs':{jobs:[JOB,PAUSED],scheduler:{alive:true}},
+  });
+  render(<JobsPanel/>);
+  const region = await screen.findByRole('region',{name:'Scheduled job readiness'});
+  await waitFor(() => expect(region.textContent).toContain('pinned model is offline'));
+  expect(region.textContent).toContain('inbox (def456def456)');
+  expect(region.textContent).toContain('delivery target is missing');
+  expect(region.textContent).toContain('stand-up (abc123abc123)');
+  expect(region.textContent).toContain('channel telegram is not connected');
+  expect(region.textContent).toMatch(/blocked before (it starts|starting)/i);
+  expect(region.textContent).toMatch(/advisory/i);
+  expect(region.textContent).toMatch(/load.*model|choose.*model/i);
+  expect(region.textContent).toMatch(/connect.*channel|change.*target/i);
+});
+
+it('rechecks readiness after repair and resume without replaying a job', async () => {
+  let repaired = false;
+  const calls = mockFetch({
+    'GET /api/jobs/doctor': () => ({checked_at:'2026-12-09T10:00:00Z', problems: repaired ? [] :
+      [{job_id:PAUSED.id,code:'model_unavailable',reason:'model is offline'}]}),
+    'GET /api/jobs/blueprints':BLUEPRINTS,
+    'GET /api/jobs':{jobs:[PAUSED],scheduler:{alive:true}},
+    [`PATCH /api/jobs/${PAUSED.id}`]: () => { repaired = true; return {ok:true,job:PAUSED}; },
+    [`POST /api/jobs/${PAUSED.id}/resume`]:{ok:true},
+  });
+  render(<JobsPanel/>);
+  const region = await screen.findByRole('region',{name:'Scheduled job readiness'});
+  await waitFor(() => expect(region.textContent).toContain('model is offline'));
+  fireEvent.click(screen.getByText('edit'));
+  fireEvent.click(screen.getByText('save'));
+  await waitFor(() => expect(region.textContent).toMatch(/no job issues reported/i));
+  expect(region.textContent).toMatch(/snapshot|last check/i);
+  fireEvent.click(screen.getByTitle('resume'));
+  await waitFor(() => expect(calls.filter(c => c.url.endsWith('/api/jobs/doctor')).length).toBeGreaterThanOrEqual(3));
+  fireEvent.click(screen.getByRole('button',{name:'Recheck job readiness'}));
+  await waitFor(() => expect(calls.filter(c => c.url.endsWith('/api/jobs/doctor')).length).toBeGreaterThanOrEqual(4));
+  expect(calls.some(c => c.url.endsWith('/run'))).toBe(false);
+});
+
+it('marks a failed recheck unavailable instead of treating cached doctor data as ready', async () => {
+  let unavailable = false;
+  mockFetch({
+    'GET /api/jobs/doctor': () => unavailable
+      ? {__status:503,body:{error:'doctor unavailable'}}
+      : {checked_at:'2026-12-09T10:00:00Z',problems:[]},
+    'GET /api/jobs/blueprints':BLUEPRINTS,
+    'GET /api/jobs':{jobs:[JOB],scheduler:{alive:true}},
+  });
+  render(<JobsPanel/>);
+  const region = await screen.findByRole('region',{name:'Scheduled job readiness'});
+  await waitFor(() => expect(region.textContent).toContain('No job issues reported'));
+  unavailable = true;
+  fireEvent.click(screen.getByRole('button',{name:'Recheck job readiness'}));
+  await waitFor(() => expect(region.textContent).toMatch(/readiness unavailable/i));
+  expect(region.textContent).not.toContain('No job issues reported');
+});
+
+it('gives Romanian repair steps with the unchanged server reason', async () => {
+  const previousLang = document.documentElement.lang;
+  document.documentElement.lang = 'ro';
+  try {
+    mockFetch({
+      'GET /api/jobs/doctor': {checked_at:'2026-12-09T10:00:00Z',problems:[
+        {job_id:PAUSED.id,code:'delivery_unavailable',reason:'destinația exactă lipsește'},
+      ]},
+      'GET /api/jobs/blueprints':BLUEPRINTS,
+      'GET /api/jobs':{jobs:[PAUSED],scheduler:{alive:true}},
+    });
+    render(<JobsPanel/>);
+    const region = await screen.findByRole('region',{name:'Pregătirea sarcinilor programate'});
+    await waitFor(() => expect(region.textContent).toContain('destinația exactă lipsește'));
+    expect(region.textContent).toMatch(/blocată înainte de pornire/i);
+    expect(region.textContent).toMatch(/verifică destinația de livrare/i);
+    expect(screen.getByRole('button',{name:'Verifică din nou pregătirea'})).toBeTruthy();
+  } finally { document.documentElement.lang = previousLang; }
+});
+
 it('edits action and advanced options without resuming the job',async()=>{
   const calls=mockFetch({'GET /api/jobs/blueprints':BLUEPRINTS,'GET /api/jobs':{jobs:[PAUSED],scheduler:{alive:true}},'PATCH /api/jobs/def456def456':{ok:true,job:PAUSED}});
   render(<JobsPanel/>); await screen.findByText('inbox');

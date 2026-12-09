@@ -50,6 +50,91 @@ def validate_pins(options):
         raise ValueError('model/provider pins require an agent')
 
 
+def model_problem(router, agent_id, options) -> str | None:
+    """Check the loaded adapters without selecting a route, probing a server or reading keys."""
+    model, provider = options.get('model'), options.get('provider')
+    if (model or provider) and not callable(getattr(router, 'select_backend', None)):
+        return 'Configure a model router before running this job.'
+    if isinstance(model, str) and model.startswith('moa:') and provider:
+        return 'Remove the provider pin from the MoA job.'
+
+    from ..env_config import env_flag
+    from .hybrid_router import CLOUD_ONLY_AGENTS, HOWARD_OLLAMA_MODEL, LOCAL_ONLY_AGENTS, HybridRouter
+
+    if not isinstance(router, HybridRouter) or not hasattr(router, '_backend_name'):
+        return None
+    local_providers = {'lm-studio', 'ollama'}
+    strict = env_flag('JARVIS_STRICT_LOCAL', False)
+    local = getattr(router, '_local_available', False) or getattr(router, '_ollama_available', False)
+    cloud = any(getattr(router, name, None) is not None
+                for name in ('_gemini_backend', '_claude_backend', '_compatible_backend'))
+    if agent_id in CLOUD_ONLY_AGENTS and (strict or not cloud):
+        return 'Check cloud availability and policy for this cloud-only agent.'
+    if not local and (strict or agent_id in LOCAL_ONLY_AGENTS):
+        return 'Start a local model for this agent.'
+    if not local and not cloud:
+        return 'Configure an available model before running this job.'
+    if provider in local_providers and agent_id in CLOUD_ONLY_AGENTS:
+        return 'Choose a cloud provider for this cloud-only agent.'
+    if provider and provider not in local_providers and (agent_id in LOCAL_ONLY_AGENTS or strict):
+        return 'Choose a local provider for this local-only agent.'
+
+    runtime = getattr(router, '_selected_provider_runtime', None)
+    if provider and provider not in local_providers and getattr(router, '_selected_provider_required', False):
+        if runtime is None or not getattr(runtime, 'active', False):
+            return 'Restore the selected provider before running this job.'
+    if provider and runtime is not None and getattr(runtime, 'active', False):
+        binding = getattr(runtime, 'binding', None)
+        if provider not in local_providers and provider != getattr(binding, 'provider_id', None):
+            return 'Match the job provider to the selected provider.'
+        if provider == getattr(binding, 'provider_id', None) and model and model != getattr(binding, 'model', None):
+            return 'Match the job model to the selected provider model.'
+
+    if provider == 'lm-studio':
+        if (not getattr(router, '_local_available', False)
+                or getattr(router, '_backend_name', None) != 'lm-studio'
+                or getattr(router, '_backend', None) is None):
+            return 'Start the configured LM Studio provider for this job.'
+        backend = router._backend
+        baseline_model = getattr(router, '_local_model', None)
+    elif provider == 'ollama':
+        if (getattr(router, '_local_available', False)
+                and getattr(router, '_backend_name', None) == 'ollama'
+                and getattr(router, '_backend', None) is not None):
+            if getattr(router, '_ollama_available', False):
+                # Either adapter can supply the window, depending on the final route.
+                return None
+            backend = router._backend
+            baseline_model = getattr(router, '_local_model', None)
+        elif (getattr(router, '_ollama_available', False)
+                and getattr(router, '_ollama_backend', None) is not None):
+            backend = router._ollama_backend
+            baseline_model = HOWARD_OLLAMA_MODEL
+        else:
+            return 'Start the configured Ollama provider for this job.'
+    elif provider == 'gemini' and getattr(router, '_gemini_backend', None) is None:
+        return 'Configure the Gemini provider for this job.'
+    elif provider == 'anthropic' and getattr(router, '_claude_backend', None) is None:
+        return 'Configure the Anthropic provider for this job.'
+    elif provider and provider not in local_providers | {'gemini', 'anthropic'}:
+        if (getattr(router, '_compatible_backend', None) is None
+                or getattr(router, '_compatible_provider_id', None) != provider):
+            return 'Configure the requested compatible provider for this job.'
+
+    if provider in local_providers and model and model not in (baseline_model, getattr(router, '_deep_model', None)):
+        from .base import OllamaBackend
+
+        if isinstance(backend, OllamaBackend):
+            window = backend.context_window(model)
+            if window is None or window == 0:
+                return 'Load local model context metadata for this job.'
+            if window < 2048:
+                return 'Choose a local model with a larger context window.'
+        elif not callable(getattr(backend, 'context_window', None)):
+            return 'Load local model context metadata for this job.'
+    return None
+
+
 def current_selection():
     selection = _selection.get()
     if selection is not None:

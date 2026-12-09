@@ -313,7 +313,9 @@ job's configuration and its last attempts.
   unsent, or unconfirmed. Review their receipts in Jobs. Retry only a confirmed unsent
   delivery. Acknowledge a held or unconfirmed one after checking the destination so
   an uncertain send is not duplicated.
-- `channel_unavailable` — the job delivers to a channel that is not connected (the default
+- `model_unavailable` means a scheduled agent or its model configuration cannot run. Restore the selected model or correct the job, then [recheck before resuming](automations-operations.md#check-a-job-before-it-starts).
+- `delivery_unavailable` means a required destination is unavailable for a direct ask or brief, or all destinations are unavailable for a model-backed script. Check the adapter and owner destination. The job pauses before preparing output and retains its run allowance.
+- `channel_unavailable` warns about a missing or unconfirmed destination. Other targets or held deliveries can still work (the default
   is telegram). Connect it in **Admin → settings**, or deliver elsewhere:
   `nerva jobs edit JOB_ID --options '{"deliver":["voice"]}'` (`[]` disables delivery).
 - `last_delivery_failed` — the channel refused or the transport failed: test the channel

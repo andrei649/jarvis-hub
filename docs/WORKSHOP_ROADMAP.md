@@ -2,7 +2,7 @@
 
 ## December 9 · Compare daily work with Hermes 1.0
 
-[Review the 697 requirements and later progress](DAILY_USE_P0.md#where-the-697-requirements-stand) before moving a workflow. For repeated failures, [check the saved incident](automations-operations.md#acknowledge-a-scheduled-incident) and repair the job before resuming it. H452 still needs checks for missing model and delivery configuration before execution.
+[Review the 697 requirements and later progress](DAILY_USE_P0.md#where-the-697-requirements-stand) before moving a workflow. For repeated failures, [check the saved incident](automations-operations.md#acknowledge-a-scheduled-incident) and repair the job before resuming it. H452 now [checks locally known model and delivery blockers](automations-operations.md#check-a-job-before-it-starts) before spending an attempt. Still test provider changes during execution and recovery with real destinations.
 
 Check the [scheduler and missed runs](automations-operations.md#check-the-scheduler-and-missed-runs) before moving unattended work. H451 now shows the serving process, recent callbacks and what happened to missed slots. Use [retained run history](automations-operations.md#find-an-older-run) to match the run number, including after a job is deleted. Compare the request, run and delivery before retrying. Confirm the intended profile and keep one hub per profile.
 

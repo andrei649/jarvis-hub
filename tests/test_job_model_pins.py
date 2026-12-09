@@ -9,6 +9,7 @@ from agents.core.autonomy.jobs import validate_action, validate_options
 from agents.core.llm.job_selection import (
     SelectionError,
     current_selection,
+    model_problem,
     scoped_backend,
     selection_scope,
 )
@@ -357,3 +358,99 @@ async def test_real_ollama_configured_context_bounds_changed_model():
             assert selected_window(model) == 4096
     finally:
         await backend.aclose()
+
+
+def test_offline_pin_readiness_ignores_unpinned_and_unknown_router():
+    assert model_problem(None, 'jarvis', {}) is None
+    assert model_problem(None, 'jarvis', {'provider': 'gemini'})
+    assert model_problem(SimpleNamespace(), 'jarvis', {'provider': 'gemini'})
+    assert model_problem(SimpleNamespace(select_backend=lambda *args: None), 'jarvis', {'provider': 'gemini'}) is None
+    assert model_problem(HybridRouter.__new__(HybridRouter), 'jarvis', {'provider': 'gemini'}) is None
+    assert model_problem(router_fixture(), 'jarvis', {}) is None
+
+
+def test_offline_pin_readiness_rejects_fixed_conflicts_without_routing():
+    router = router_fixture()
+    router._select_backend_inner = lambda *args: pytest.fail('must not route')
+    assert model_problem(router, 'jarvis', {'model': 'moa:committee', 'provider': 'ollama'})
+    assert model_problem(router, 'frigga', {'provider': 'gemini'})
+    assert model_problem(router, 'athena', {'provider': 'lm-studio'})
+    assert model_problem(router, 'jarvis', {'provider': 'lm-studio'}) is None
+
+
+def test_offline_readiness_checks_unpinned_jobs_without_choosing_an_auto_route():
+    router = router_fixture()
+    router._local_available = router._ollama_available = False
+    router._gemini_backend = router._compatible_backend = router._claude_backend = None
+    assert model_problem(router, 'jarvis', {})
+    router._gemini_backend = object()
+    assert model_problem(router, 'jarvis', {}) is None
+    assert model_problem(router, 'frigga', {})
+    router._local_available = True
+    router._gemini_backend = None
+    assert model_problem(router, 'athena', {})
+
+
+def test_offline_readiness_defers_prompt_dependent_deep_slot_and_dual_ollama():
+    router = router_fixture()
+    del router._backend.context_window
+    router._deep_model = 'large'
+    assert model_problem(router, 'jarvis', {'provider': 'lm-studio', 'model': 'large'}) is None
+    router._backend_name = 'ollama'
+    router._ollama_available = True
+    router._ollama_backend = SimpleNamespace(context_window=lambda model: 4096)
+    assert model_problem(router, 'jarvis', {'provider': 'ollama', 'model': 'other'}) is None
+
+
+def test_offline_pin_readiness_respects_global_strict_local(monkeypatch):
+    router = router_fixture()
+    monkeypatch.setenv('JARVIS_STRICT_LOCAL', '1')
+    assert model_problem(router, 'jarvis', {'provider': 'anthropic'})
+
+
+def test_offline_pin_readiness_checks_real_adapter_and_governed_state():
+    router = router_fixture()
+    router._ollama_available = False
+    assert model_problem(router, 'jarvis', {'provider': 'ollama'})
+    router._local_available = False
+    assert model_problem(router, 'jarvis', {'provider': 'lm-studio'})
+    router._selected_provider_required = True
+    assert model_problem(router, 'jarvis', {'provider': 'openrouter'})
+    router._selected_provider_runtime = SimpleNamespace(
+        active=True, binding=SimpleNamespace(provider_id='openrouter', model='selected'))
+    router._compatible_backend = SimpleNamespace()
+    assert model_problem(router, 'jarvis', {'model': 'different', 'provider': 'openrouter'})
+    assert model_problem(router, 'jarvis', {'provider': 'gemini'})
+
+
+@pytest.mark.parametrize('provider', ['gemini', 'anthropic', 'openrouter'])
+def test_offline_pin_readiness_identifies_missing_configured_provider(provider):
+    router = router_fixture()
+    router._gemini_backend = None
+    assert model_problem(router, 'jarvis', {'provider': provider})
+
+
+def test_offline_pin_readiness_uses_known_local_window_only():
+    router = router_fixture()
+    del router._backend.context_window
+    assert model_problem(router, 'jarvis', {'model': 'different', 'provider': 'lm-studio'})
+    assert model_problem(router, 'jarvis', {'model': 'local-default', 'provider': 'lm-studio'}) is None
+    router._backend.context_window = lambda model: 4096
+    assert model_problem(router, 'jarvis', {'model': 'different', 'provider': 'lm-studio'}) is None
+
+
+def test_offline_pin_readiness_accepts_primary_ollama_and_uses_cached_window():
+    from agents.core.llm.base import OllamaBackend
+
+    router = router_fixture()
+    ollama = OllamaBackend.__new__(OllamaBackend)
+    ollama.num_ctx = 0
+    ollama._context_windows = {}
+    router._backend = ollama
+    router._backend_name = 'ollama'
+    router._ollama_backend = None
+    router._ollama_available = False
+    assert model_problem(router, 'jarvis', {'provider': 'ollama'}) is None
+    assert model_problem(router, 'jarvis', {'model': 'other', 'provider': 'ollama'})
+    ollama._context_windows['other'] = 4096
+    assert model_problem(router, 'jarvis', {'model': 'other', 'provider': 'ollama'}) is None

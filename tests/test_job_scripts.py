@@ -61,6 +61,45 @@ def complete(task, stdout='ready\n', ok=True):
 
 
 @scheduled_scripts_posix
+@pytest.mark.asyncio
+async def test_preflight_precedes_new_script_approval_but_preserves_pending_work(tmp_path, scripts, monkeypatch):
+    from agents.core.autonomy import error_logger
+
+    monkeypatch.setattr(error_logger, 'persist_problem', lambda alert: True)
+    store, runner, job, tasks, _, prompts = make_runtime(tmp_path, scripts, no_agent=False)
+    try:
+        adapter = runner._orch.channels.pop('ntfy')
+        assert (await runner.fire(job.id)).status == 'failed'
+        assert not tasks and not prompts and store.get(job.id).attempts == 0
+        runner._orch.channels['ntfy'] = adapter
+        runner.resume(job.id)
+        pending = await runner.fire(job.id)
+        assert pending.status == 'pending' and len(tasks) == 1
+        runner._orch.channels.clear()
+        assert (await runner.fire(job.id)).id == pending.id
+        assert not store.get(job.id).paused_reason and len(tasks) == 1
+    finally:
+        store.close()
+
+
+@scheduled_scripts_posix
+@pytest.mark.asyncio
+async def test_missing_secondary_script_destination_preserves_partial_delivery(tmp_path, scripts):
+    store, runner, job, tasks, outputs, prompts = make_runtime(
+        tmp_path, scripts, no_agent=False, delivery=['absent', 'ntfy'])
+    try:
+        codes = {p['code'] for p in runner.doctor()['problems']}
+        assert 'channel_unavailable' in codes and 'delivery_unavailable' not in codes
+        assert (await runner.fire(job.id)).status == 'pending'
+        complete(tasks[1])
+        await runner.reconcile_scripts()
+        assert len(prompts) == 1 and outputs == ['agent answer']
+        assert store.runs(job.id)[0].status == 'failed'
+    finally:
+        store.close()
+
+
+@scheduled_scripts_posix
 def test_source_snapshot_binds_bytes_not_mutable_path(scripts):
     from agents.core.autonomy.jobs_scripts import snapshot_script
     from agents.core.environments.execution import parse_argv
