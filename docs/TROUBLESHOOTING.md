@@ -305,6 +305,10 @@ job's configuration and its last attempts.
 
 ### Delivery
 
+- `delivery_needs_review` — one or more scheduled text deliveries are held, confirmed
+  unsent, or unconfirmed. Review their receipts in Jobs. Retry only a confirmed unsent
+  delivery. Acknowledge a held or unconfirmed one after checking the destination so
+  an uncertain send is not duplicated.
 - `channel_unavailable` — the job delivers to a channel that is not connected (the default
   is telegram). Connect it in **Admin → settings**, or deliver elsewhere:
   `nerva jobs edit JOB_ID --options '{"deliver":["voice"]}'` (`[]` disables delivery).
