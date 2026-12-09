@@ -10,13 +10,15 @@ The base version can stop a single text reply and [transfer selected short chats
 | --- | --- |
 | [Profiles](profile-lifecycle.md), [credential diagnostics](credential-readiness.md) and [model choice](#model-selection) | Identify the active profile and model. Set [local task models](#choose-the-local-model-for-a-side-task) in Model Setup. Compare the [recorded destination](prompt-attribution.md) with the server you intended. Local fallback needs explicit configuration. |
 | [Interrupted chats](chat-reconnect.md) | Stop a reply with two questions waiting. Reopen, inspect any saved fragment and check tool outcomes before repeating an action. Reconnect, holding, encrypted drafts and hub storage have separate controls. |
-| [Sessions](hermes-preview.md) | Review a local transfer report and select chats. [Long conversations](hermes-preview.md#continue-a-long-conversation) become numbered parts. Search earlier messages and continue the part you choose. Apply and undo still run offline. |
+| [Sessions](hermes-preview.md) | Review a local transfer report, select chats and optionally [file them in a Workshop project](hermes-preview.md#file-conversations-in-a-workshop-project). [Long conversations](hermes-preview.md#continue-a-long-conversation) become numbered parts. Search earlier messages and continue the part you choose. Apply and undo still run offline. |
 | [External tools](mcp-negotiation.md) | Update HTTP approval clients to supply the reviewed `definition_digest`. Review again if a definition changes. |
 | [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
 
 ### Checks on the combined preview
 
-All 5,311 frontend tests and both TypeScript checks passed. The desktop import test checked part counts, selection and clearing the report on reload. The [205-message trial](hermes-preview.md#continue-a-long-conversation) also checked recovery, search, a local reply and undo. The final focused search and transfer run passed 102 tests on each of Windows and Linux.
+For [project placement](hermes-preview.md#file-conversations-in-a-workshop-project), all 5,331 frontend tests and both TypeScript checks passed. Focused backend tests passed on Windows (470) and Linux (490, including the additional foreign import suite). The built desktop passed the review test. A separate browser trial checked two same-name projects, older pages, archive filtering and profile isolation. The source copy and boards stayed unchanged. Tests used disposable data. Full backend execution, native mobile support for this workflow and live migration remain outstanding.
+
+On the earlier preview (`12c3e63a0`), all 5,311 frontend tests and both TypeScript checks passed. The desktop import test checked part counts, selection and clearing the report on reload. The [205-message trial](hermes-preview.md#continue-a-long-conversation) also checked recovery, search, a local reply and undo. The final focused search and transfer run passed 102 tests on each of Windows and Linux.
 
 During development, a broader backend run passed 695 tests on Linux with one skip. Windows passed 683 with twelve skips and one failure because the account could not create a symbolic link. That test passed on Linux. The full backend suite and a live migration remain unverified.
 
@@ -74,7 +76,7 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 
 ### Evidence after the review
 
-**Steps 06 and 07.** H141, H439 and H642 now cover longer text conversations in the [offline transfer](hermes-preview.md). Owner search finds unopened parts in the active profile. Project placement, non-text history and transfer of other profile data remain open.
+**Steps 06 and 07.** H141, H439 and H642 now cover longer text conversations in the [offline transfer](hermes-preview.md). Owner search finds unopened parts in the active profile. You can file all parts in an existing Workshop project and filter active and archived chats by that project. Recovery after losing a board, non-text history, broader profile transfer and a live migration remain open.
 
 **Step 13.** H554 and H555 passed their listed checks locally. The [consent trial](mcp-independent-consent.md) used a new session instance for expiry. Only permitted calls reached the independent server. The [catalog tests](mcp-catalog-change.md) refused an unsafe installation and rejected stale approvals when a tool changed, including after restart. The consent trial passed over stdio and loopback Streamable HTTP with event and JSON replies. The catalog trial used stdio. Remote transport checks and the rest of step 13 remain open. The table preserves the original review counts.
 

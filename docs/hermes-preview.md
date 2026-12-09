@@ -62,6 +62,23 @@ Open the last part to continue the most recent exchange. Search older parts for 
 
 **Windows trial.** On disposable copies of both database layouts in the December audit, the importer process exited after committing part one. A new process recovered the receipt. Repeating the transfer preserved the same three destination IDs and all 205 eligible messages. The release-layout trial undid all three parts. On the development layout, the desktop showed one imported and two remaining in the saved partial report. Owner search found the first and last messages and omitted a model-only row. After restart, resuming the last part by title sent its final marker to a loopback test responder. The first part's marker stayed out of that request. Undo protected the continued chat and removed the other two. Both source database hashes stayed unchanged.
 
+### File conversations in a Workshop project
+
+Create the destination board first. Stop the destination hub and coordinator. For a named profile, keep the same base `JARVIS_HOME` and set `JARVIS_PROFILE` for every command, or put `-p NAME` before `import`. Use the actual profile directory for `NERVA_DATA`.
+
+```text
+python -m agents.cli.nerva import transfer-hermes review --source-root "HERMES_COPY" --destination-root "NERVA_DATA" --with-projects --json
+python -m agents.cli.nerva import transfer-hermes apply --source-root "HERMES_COPY" --destination-root "NERVA_DATA" --page 1 --session "REVIEWED_HERMES_ID" --project="BOARD_ID" --confirm "PROJECT_HASH"
+```
+
+Use the selected entry's `projects[].review_sha256` for `PROJECT_HASH` on the reviewed page. Check the ID when names match. Alternatively, open the private report in **Sessions → Move chats from Hermes**, choose **Workshop project** and copy the command. If you start the destination to do this, stop it again before applying. Reports can identify projects even after redaction. Keep them private. The untouched starter board is hidden. Existing reports and the default **No project** choice still work for unfiled imports.
+
+Each part records the board ID on the conversation. The importer leaves board cards alone. Choosing a board does not insert its contents into the conversation. Keep the board store idle during transfer. Board checks and session writes use separate stores. The importer rechecks the board before writing each part. If it disappears or its identity changes, inspect receipts and review again. Resume partial imports in the same project. A retry cannot move existing parts between projects. Undo still requires an untouched part and its own receipt.
+
+After restarting, open **Sessions → Choose Workshop project**. Pick a board and use **Load older sessions** or the **archived** tab. Project filtering covers all pages. Text search in this panel covers loaded rows. You can also click a visible project ID, including one whose board has since disappeared. Choose **All projects** to clear the filter. An older hub without project paging cannot provide this view. This workflow is desktop only.
+
+In a disposable named profile, the built desktop generated the command for one 105-message chat. Running it twice returned the same two IDs. With 22 additional chats, two identically named boards held 24 sessions between them. The browser found the expected sessions across two pages, the archive and the other board. A second profile returned none for the first board. Undo removed an untouched part and refused the archived chat. The source database and board file hashes stayed unchanged.
+
 ### What stays behind
 
 The transfer brings only plain user and assistant text. Tool calls, tool results, system prompts, reasoning, structured or media content, model settings, credentials, approvals, skills, grants and jobs are not transferred. The importer requires the visibility fields present in Hermes v0.23.6. Hidden sessions stay out of listings and transfers. It skips marked display events, model-only rows, recognized summary carriers and malformed display metadata. Counts cover active rows only. Review each selected chat before relying on its history. Nerva marks imported turns as foreign history and keeps them inert. The built-in scanner redacts recognized credentials in text and titles. Arbitrary secrets written in ordinary prose may remain. Review the selected source conversations and restrict access to the destination profile.
