@@ -1,5 +1,23 @@
 # Inspect and maintain scheduled jobs
 
+## Repeat an instruction in the same conversation
+
+Open a saved desktop Chat and choose **Options → Scheduled jobs → This conversation: recurring instruction**.
+In Romanian, open **Opțiuni → Sarcini programate** and find **Această conversație: instrucțiune recurentă**.
+
+1. Try a short conversation about a project. Enter “Summarize what changed in this conversation since the last update.” Choose a local agent, one minute and one run for the first trial. Review and confirm.
+2. Keep the hub running. The first turn becomes due one interval after confirmation. A busy chat waits. Other work can delay dispatch. Missed intervals produce at most one catch-up turn.
+3. Use **Refresh recurring instruction** to check the next run, remaining attempts and any reason for a pause. Close the dialog and choose **Refresh saved messages** in Chat to read the reply. Your unsent draft stays in the composer.
+4. Pause or clear the instruction to prevent future runs. A claimed turn can still finish. Resume starts a fresh interval and keeps the count. To replace the prompt, clear it and review a new one.
+
+The owner can also type `/hb every 30m Rezumă deciziile noi din această conversație. --times 3` in a saved Chat or a private Telegram conversation. The command starts the instruction immediately with Jarvis selected. The first reply waits for the interval. Use `/heartbeat status`, `/hb pause`, `/hb resume` or `/hb clear` there. A Telegram instruction requires the original active direct conversation with separate channel sessions. It rechecks the owner and destination before sending text. A reset, expiry or unavailable adapter can pause delivery.
+
+Each saved conversation can have one plain instruction of up to 2,000 characters, every minute to every 24 hours, for 1–100 attempts (default 10). These are ordinary owner turns. They use local model routing and the conversation's history. Tools can have side effects and use the network. Telegram sends the result to that conversation. Use a calendar job below for a specific clock time or separate delivery destinations.
+
+The instruction survives a normal restart. Archiving pauses it. Reopening requires an explicit resume. A fork starts without it. Safe mode leaves it dormant. A due turn that encounters emergency stop, a policy refusal, or an unconfirmed save pauses for review. A long delay can exhaust the time allowance (the planned intervals plus one day from start or resume).
+
+**After an interruption**, inspect the conversation and any external effects before resuming. Nerva counts an attempt before dispatch. If the hub stopped mid-turn, the instruction can still show **running**. Pause it, inspect what happened, then resume only if another attempt is appropriate. A failed or uncertain send can leave a local reply. Check the destination before repeating it.
+
 ## Manage a reminder from Chat
 
 In desktop Chat, open **Options → Scheduled jobs** (Romanian **Opțiuni → Sarcini programate**). This opens the active profile’s jobs. Your draft stays in the composer. Opening the panel does not submit the message or schedule anything.

@@ -10,6 +10,7 @@ The base version can stop a single text reply and [transfer selected short chats
 
 | Try | What to check |
 | --- | --- |
+| [Repeat an instruction in the same Chat](automations-operations.md#repeat-an-instruction-in-the-same-conversation) | Try a single local run. Check the saved reply, pause future runs and keep the draft. |
 | [Create, change or pause a task from Chat](automations-operations.md#change-or-pause-a-job-from-chat) | Check the message, time zone, executing agent and delivery destination. Dismiss or confirm in Scheduled jobs. |
 | [Profiles](profile-lifecycle.md), [credential diagnostics](credential-readiness.md) and [model choice](#model-selection) | Identify the active profile and model. Set [local task models](#choose-the-local-model-for-a-side-task) in Model Setup. Compare the [recorded destination](prompt-attribution.md) with the server you intended. [Choose local alternatives](#try-another-model-on-the-same-local-server) if you want automatic retries. |
 | [Interrupted chats](chat-reconnect.md) | [Correct a running local reply](chat-reconnect.md#correct-a-running-local-reply) with **Steer**. Try Stop with two questions waiting. Reopen, inspect any saved fragment and check tool outcomes before repeating an action. Reconnect, holding, encrypted drafts and hub storage have separate controls. |
@@ -24,6 +25,24 @@ The base version can stop a single text reply and [transfer selected short chats
 | [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
 
 ### Checks on the combined preview
+
+For H461 and H577, two [browser trials](../frontend/e2e/routing-consent.spec.ts)
+used the real hub and a simulated local model. The scheduled reply required
+a fact from the original chat. The draft survived, cloud call counts stayed
+unchanged and the instruction stopped at the limit. The command trial exercised
+both command names. [Reopening local storage](../tests/test_session_heartbeat_restart.py)
+restored the correct conversation and left another alone. A fork inherited
+no instruction. [Telegram checks](../tests/test_session_heartbeat_telegram.py)
+used a simulated adapter. H460 still needs confirmation on the intended
+destination. Review interrupted work before resuming.
+
+In a separate three-process check, the first process scheduled a turn, the
+second read its due time and cleared it, and the third found no pending work.
+The selected Linux suite passed 1,193 tests. On Windows, 701 passed with one
+platform-specific file-lock check skipped. Separate Windows checks passed
+153 command and session tests and 75 documentation and status tests.
+The desktop build, both type checks and all 5,509 frontend tests passed.
+The 38,533 backend total is a collection count. Full CI runs separately.
 
 The [retry trial](automations-operations.md#recover-a-missing-creation-reply)
 discarded a committed creation reply. Reloading and submitting the same
@@ -248,7 +267,7 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 
 ### Evidence after the review
 
-As of December 9 the preview has specific progress notes for **53 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
+As of December 9 the preview has specific progress notes for **56 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
 
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
@@ -257,13 +276,13 @@ The table groups each requirement by its original backlog family. A zero means t
 | HM-22 · Approvals and network access | 46 | 2 | [H488](memory-write-review.md), [H555](mcp-catalog-change.md) |
 | HM-07 · Model selection | 36 | 10 | [H370](#check-daily-cloud-spending), [H031, H261](#model-selection), [H381](prompt-attribution.md), [H369, H377, H634](#compare-installed-local-models), [H374, H606, H635](#try-another-model-on-the-same-local-server) |
 | HM-04 · Chat continuity | 30 | 13 | [H210](chat-reconnect.md#when-a-chat-save-cannot-be-confirmed), [H064](chat-reconnect.md#find-name-or-copy-a-conversation-from-chat), [H180](chat-reconnect.md#open-the-same-chat-in-another-window), [H140](chat-reconnect.md#resume-the-same-reply), [H195](hermes-preview.md#branch-a-chat-or-move-it-to-a-project), [H060, H395, H678, H697](chat-reconnect.md), [H141, H436, H437, H439](hermes-preview.md) |
-| HM-13 · Scheduled work | 23 | 8 | [H319](automations-operations.md#review-a-suggestion-from-chat), [H074, H458](automations-operations.md#manage-a-reminder-from-chat), [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
+| HM-13 · Scheduled work | 23 | 11 | [H460, H461, H577](automations-operations.md#repeat-an-instruction-in-the-same-conversation), [H319](automations-operations.md#review-a-suggestion-from-chat), [H074, H458](automations-operations.md#manage-a-reminder-from-chat), [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
 | HM-10 · Skills | 22 | 6 | [H024, H147, H346, H352, H647](skill-versions.md), [H338](chat-skills.md) |
 | HM-16 · External tools | 21 | 2 | [H300](chat-reconnect.md#check-what-an-interrupted-tool-did), [H554](mcp-independent-consent.md) |
 | HM-06 · Profiles | 16 | 4 | [H036, H250](profile-lifecycle.md), [H155](profile-lifecycle.md#open-another-profile-from-the-desktop), [H269](credential-readiness.md) |
 | HM-09 · Memory | 15 | 4 | [H045](memory-write-review.md#local-search-after-restart), [H424, H605](memory-write-review.md), [H425](memory-removal.md) |
 | HM-25 · Migration and recovery | 11 | 4 | [H005](hermes-preview.md#browse-by-source-and-recorded-calls), [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
-| **Total** | **220** | **53** | |
+| **Total** | **220** | **56** | |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 
@@ -485,7 +504,7 @@ The desktop [Chat reminder trial](automations-operations.md#manage-a-reminder-fr
 | Order | Work | First proof | Audit IDs |
 | --- | --- | --- | --- |
 | 16 | [Recover delivery per destination](automations-operations.md#recover-one-text-delivery) | Run one synthetic job, interrupt delivery to one destination, restart and inspect both outcomes. Retry the failed delivery only. Keep an ambiguous delivery open and a paused job paused. | H062, H081, H146, H199, H449, H451, H452, H455, H457, H620, H648 |
-| 17 | Control jobs from the conversation | Create, review, pause, edit and cancel from chat. Review a proposed edit and pause. Check retries across tabs, missed runs and Romanian dates when clocks change. | H072, H073, H074, H284, H319, H458, H460, H461, H577 |
+| 17 | Control jobs from the conversation | Create, review, pause, edit and cancel from chat. Review a proposed edit and pause. Check retries across tabs, missed runs and Romanian dates when clocks change. Try one [recurring instruction](automations-operations.md#repeat-an-instruction-in-the-same-conversation) and check the same conversation after restart. | H072, H073, H074, H284, H319, H458, H460, H461, H577 |
 | 18 | Preserve the agreed goal and its evidence | Freeze acceptance inputs before execution. Change a check mid-run and require review. Park on external work, resume once and distinguish failed evidence from completion. | H462, H463, H464, H593 |
 | 19 | Constrain unattended hooks and external triggers | Prove denial without an operator, reject unauthorized hooks even with optional features off and demonstrate off-process firing using a disposable target. | H021, H459, H514 |
 
