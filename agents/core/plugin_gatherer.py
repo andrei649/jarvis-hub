@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import unicodedata
 from collections.abc import Callable
 
 from .log import log_error
@@ -32,6 +34,15 @@ logger = logging.getLogger("jarvis.orchestrator")
 # stall the whole turn.
 PLUGIN_TIMEOUT_S = 8.0
 PLUGIN_CONCURRENCY = 6
+
+# These are requests about retained text. Sending the whole question to a live
+# plugin because it also mentions "search", weather or mail can disclose it.
+_HISTORY_LOOKUP = re.compile(
+    r"\bsession_search\b|\b(?:chat|conversation|session) history\b"
+    r"|\b(?:my|our|past|previous|old|saved|imported|hermes) (?:chats?|conversations?|sessions?)\b"
+    r"|\bistoric(?:ul)? (?:de |al )?(?:conversati|discuti|chat|mesaj)\w*"
+    r"|\b(?:in|din) (?:conversati|discuti|chatul|chaturile)\w*"
+)
 
 
 def first_target_agent(orch, intent) -> str:
@@ -85,8 +96,11 @@ def _eligible_plugins(orch, text: str, intent) -> list[tuple[str, Callable[[], o
     coroutine — deferred so ``gather_plugin_data`` can await them concurrently.
     Permission-blocked plugins are logged here, exactly as before.
     """
-    keywords = intent.context.get("keywords_found", [])
     text_lower = text.lower()
+    folded = "".join(c for c in unicodedata.normalize("NFD", text_lower) if not unicodedata.combining(c))
+    if _HISTORY_LOOKUP.search(folded):
+        return []
+    keywords = intent.context.get("keywords_found", [])
     specs: list[tuple[str, Callable[[], object]]] = []
 
     if "weather" in keywords or any(w in text_lower for w in ["weather", "vremea", "temperature", "ploaie", "temperatura"]):

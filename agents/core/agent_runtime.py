@@ -1815,7 +1815,7 @@ class AgentToolRuntime:
                 "tool": call.name,
                 "same_as": prior,
                 "notice": _DUPLICATE_NOTICE.format(call_id=prior),
-                "args_preview": ("[private memory query]" if call.name in SECOND_BRAIN_TOOLS
+                "args_preview": ("[private memory query]" if call.name in SECOND_BRAIN_TOOLS or call.name == "session_search"
                                  else safe_args_preview(call.arguments if isinstance(call.arguments, dict) else {})),
             },
             ensure_ascii=False,
@@ -2311,6 +2311,15 @@ class AgentToolRuntime:
         if budget is not None and spent is not None and threshold != math.inf:
             remaining = max(0, budget.per_turn_bytes - int(spent.get("bytes", 0)))
             threshold = min(threshold, max(_MIN_TURN_REMAINDER_BYTES, remaining))
+        # A private page must never become a disk spill or a partial cursor.
+        # Keep the trust verdict even when the model must ask for a smaller page.
+        inner = result.get("result") if isinstance(result, Mapping) else None
+        private_page = tool_name == "session_search" and isinstance(inner, Mapping) and inner.get("private") is True
+        if private_page and size > threshold:
+            result = {"ok": False, "tool": tool_name, "reason": "private_page_reduce_limit",
+                      "result": {"tainted": _declares_taint(result)}}
+            encoded = json.dumps(result)
+            size = len(encoded)
         if size <= threshold:
             if spent is not None:
                 spent["bytes"] = int(spent.get("bytes", 0)) + size
@@ -2325,7 +2334,7 @@ class AgentToolRuntime:
         tag = skill_copy_tag(encoded) if tool_name == TOOL_VIEW else None
         extra = {SKILL_COPY_KEY: tag} if tag is not None else None
         spill = None
-        if self._result_store is not None:
+        if self._result_store is not None and not private_page:
             try:
                 spill = self._result_store.spill(encoded, tool=tool_name)
             except Exception:

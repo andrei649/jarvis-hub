@@ -2061,9 +2061,10 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
             "name": "session_search",
             "gated": False,
             "description": (
-                "Search the owner's past conversations (session transcripts) for keywords; "
-                "every keyword must appear in one turn. Returns bounded snippets, most "
-                "relevant and newest first, and says when a cap stopped the search."
+                "Search saved conversation text for all query words in one turn. In a strictly local "
+                "owner web chat, this includes unopened imports and returns a private, unsaved reply. "
+                "Pass next_cursor as cursor with the same query and filters to continue. Restart on "
+                "search_changed. Other allowed callers search snapshots only."
             ),
             "input_schema": {
                 "type": "object",
@@ -2071,6 +2072,7 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
                     "query": {"type": "string", "minLength": 1, "maxLength": 256},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 20},
                     "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "cursor": {"type": "string", "maxLength": 74},
                     "role": {"type": "string", "enum": ["user", "assistant"]},
                 },
                 "required": ["query"],

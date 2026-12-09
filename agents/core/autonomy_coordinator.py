@@ -1571,11 +1571,11 @@ class AutonomyCoordinator:
         )
         # Hermes absorption 3a — the model may search what was actually said. Read-only,
         # inside the data root, bounded, and every hit is scanned for injection before it
-        # reaches the model. Who may ask is the tool profile's decision (3b), not the tool's.
+        # reaches the model. Guest exclusion applies at offer and again at execution.
         from .memory.session_search import register_session_search
 
         # H443: a hit from a conversation known to be unclean taints the turn.
-        register_session_search(server, trust=self._session_trust_check())
+        register_session_search(server, trust=self._session_trust_check(), orch=self._orch)
         # 1.1.0 operator wave — governed file read/list/search/write/delete. Default-off:
         # register_file_tools returns [] and touches nothing unless JARVIS_FILE_TOOLS
         # is set. The two mutating tools are gated, so they can only run from an

@@ -28,7 +28,6 @@ opens that conversation where it was last used.
 import base64
 import binascii
 import contextlib
-import hashlib
 import json
 import logging
 import re
@@ -41,6 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from agents.core import chat_cloud_history
 from agents.core.app_state import get_orch
+from agents.core.memory.session_search import CURSOR_PATTERN
 from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
 from agents.core.validation import is_valid_session_id
 
@@ -105,7 +105,7 @@ class SearchSessionsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str
     limit: StrictInt = 20
-    cursor: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,8}\.[0-9a-f]{64}$")
+    cursor: str | None = Field(default=None, pattern=CURSOR_PATTERN)
 
 
 class SearchSessionHit(BaseModel):
@@ -124,75 +124,6 @@ class SearchSessionsResponse(BaseModel):
     next_cursor: str | None = None
 
 
-_SEARCH_PAGE_BUDGET = 100
-
-
-def _search_cursor(terms: list[str], candidates: list[dict], position: int) -> str:
-    # Bind the offset to the ordered prefix including the next candidate. It
-    # grants no access. Each page still reads the current redacted transcript.
-    prefix = [(c["session_id"], c["turn"], c["role"]) for c in candidates[:position + 1]]
-    digest = hashlib.sha256(json.dumps([terms, prefix]).encode()).hexdigest()
-    return f"{position}.{digest}"
-
-
-def _seed_search_candidates(
-    checkpoints, terms: list[str], seen_pairs: set[tuple[str, int]], max_matches: int = 5000
-) -> tuple[list[dict], bool]:
-    """Scan unopened imported/continued SQLite seeds for the owner-only HTTP search route."""
-    from agents.core.memory import persistence
-    from agents.core.memory.session_search import _match_turn
-
-    conn = getattr(checkpoints, "_conn", None)
-    lock = getattr(checkpoints, "_lock", None)
-    if conn is None or lock is None:
-        return [], False
-    mem_dir = persistence.memory_dir()
-    with lock:
-        rows = conn.execute(
-            "SELECT session_id, instance_id FROM ("
-            "  SELECT i.session_id, i.instance_id, COALESCE(s.started_at, i.created_at) AS ts "
-            "  FROM session_imports i JOIN sessions s ON s.id = i.session_id AND s.instance_id = i.instance_id "
-            "  UNION ALL "
-            "  SELECT c.session_id, c.instance_id, COALESCE(s.started_at, c.created_at) AS ts "
-            "  FROM session_continuations c JOIN sessions s ON s.id = c.session_id AND s.instance_id = c.instance_id"
-            ") ORDER BY ts DESC, session_id DESC"
-        ).fetchall()
-    capped = False
-    out: list[dict] = []
-    seen_sids: set[str] = set()
-    for sid, instance in rows:
-        if sid in seen_sids:
-            continue
-        seen_sids.add(sid)
-        if (mem_dir / f"{sid}.json").is_file():
-            continue
-        # Keep only one seed body in memory, even for a large imported library.
-        with lock:
-            row = conn.execute(
-                "SELECT seed_json FROM session_imports WHERE session_id=? AND instance_id=? "
-                "UNION ALL SELECT seed_json FROM session_continuations WHERE session_id=? AND instance_id=? LIMIT 1",
-                (sid, instance, sid, instance),
-            ).fetchone()
-        if row is None:
-            continue
-        try:
-            seed_turns = json.loads(row[0])
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(seed_turns, list):
-            continue
-        for idx, turn in enumerate(seed_turns):
-            if (sid, idx) in seen_pairs or not isinstance(turn, dict):
-                continue
-            if _match_turn(turn, terms, None) is not None:
-                if len(out) >= max_matches:
-                    capped = True
-                    return out, capped
-                seen_pairs.add((sid, idx))
-                out.append({"session_id": sid, "turn": idx, "role": turn.get("role")})
-    return out, capped
-
-
 @router.post("/sessions/search", dependencies=[Depends(admin_guard)], response_model=SearchSessionsResponse)
 async def search_session_messages(body: SearchSessionsRequest):
     """Find retained owner-readable turns. Repeat with next_cursor for more.
@@ -200,12 +131,8 @@ async def search_session_messages(body: SearchSessionsRequest):
     Restart on 409 if the search order changed. A bounded page can be empty
     and still have a cursor. Truncation without a cursor indicates incomplete coverage.
     """
-    import asyncio
-
-    from agents.core.memory.session_search import _match_turn, _snippet, owner_candidates, preflight
-    from agents.core.security.quarantine import detect_injection_normalized
-    from agents.core.session_continuation import ContinuationRefused
-    from agents.core.session_transcript import read_transcript
+    from agents.core.memory.history_search import SearchChanged, search_page
+    from agents.core.memory.session_search import preflight
     from agents.core.tool_rpc import ToolRPCValidationError
 
     orch = get_orch()
@@ -216,67 +143,12 @@ async def search_session_messages(body: SearchSessionsRequest):
     except ToolRPCValidationError as exc:
         return JSONResponse({"error": exc.reason}, status_code=400, headers=_NO_STORE)
     try:
-        # The index narrows candidates; the transcript reader rechecks current durable
-        # identity and redacts the full turn before a snippet is ever derived.
-        candidates = await asyncio.to_thread(owner_candidates, clean["query"])
-        terms = candidates["terms"]
-        seen_pairs = {(c["session_id"], c["turn"]) for c in candidates["hits"]}
-        seed_hits, seed_capped = await asyncio.to_thread(
-            _seed_search_candidates, orch.checkpoints, terms, seen_pairs
-        )
-        combined = list(candidates["hits"]) + seed_hits
-        start = 0
-        if body.cursor:
-            start = int(body.cursor.split(".", 1)[0])
-            if start >= len(combined) or body.cursor != _search_cursor(terms, combined, start):
-                return JSONResponse({"error": "search_changed"}, status_code=409, headers=_NO_STORE)
-        last_sid = None
-        turns = {}
-        hits = []
-        unavailable = False
-        next_cursor = None
-        page_stop = None
-        for pos in range(start, len(combined)):
-            if pos - start >= _SEARCH_PAGE_BUDGET:
-                page_stop = "page_budget"
-                next_cursor = _search_cursor(terms, combined, pos)
-                break
-            candidate = combined[pos]
-            if candidate.get("injection_flagged"):
-                continue
-            sid = candidate["session_id"]
-            if sid != last_sid:
-                last_sid = sid
-                try:
-                    history = json.loads(await read_transcript(orch, sid))["turns"]
-                    turns = {row["turn"]: row for row in history}
-                except ContinuationRefused:
-                    turns = {}
-                    unavailable = True
-            turn = turns.get(candidate["turn"])
-            if turn is None or turn["role"] != candidate["role"]:
-                continue
-            matched = _match_turn(turn, terms, None)
-            if matched is None or detect_injection_normalized(turn["content"]):
-                continue
-            if len(hits) == clean["limit"]:
-                page_stop = "limit"
-                next_cursor = _search_cursor(terms, combined, pos)
-                break
-            _, first, redacted = matched
-            hits.append({"session_id": sid, "turn": turn["turn"], "role": turn["role"],
-                         "timestamp": turn["timestamp"], "agent_id": turn["agent_id"],
-                         "snippet": _snippet(redacted, first)})
+        result = await search_page(orch, clean["query"], limit=clean["limit"], cursor=body.cursor)
+    except SearchChanged:
+        return JSONResponse({"error": "search_changed"}, status_code=409, headers=_NO_STORE)
     except Exception:
         _log.exception("Failed to search session messages")
         return JSONResponse({"error": "session_search_unavailable"}, status_code=503, headers=_NO_STORE)
-    stopped_by = candidates["stopped_by"] or (
-        "scan_cap" if seed_capped else
-        "history_unavailable" if unavailable else page_stop
-    )
-    result = {"hits": hits, "truncated": stopped_by is not None, "stopped_by": stopped_by}
-    if next_cursor:
-        result["next_cursor"] = next_cursor
     return JSONResponse(result, headers=_NO_STORE)
 
 

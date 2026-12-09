@@ -1,12 +1,13 @@
 /* Two real turns in one Ledger conversation. The fixture confines both model
    transports to loopback; this spec never replaces the roster or chat stream. */
 import { expect, test, type Page, type Response } from '@playwright/test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 type ModelCall = { provider: string; model: string };
 type End = { type: 'end'; agent: string; text: string; session_id: string | null; model_calls?: ModelCall[] };
 type CloudObservation = { current_turn_seen: boolean; prior_user_seen: boolean; prior_reply_seen: boolean; unrelated_session_seen: boolean };
 type Routing = { local: { count: number; model: string | null; recovered: number; waiting: boolean; tool_returned: boolean; fragment_in_followup: boolean }; cloud: { count: number; model: string | null; paths: string[]; requests: CloudObservation[] } };
+type HistoryProof = Routing & { local: Routing['local'] & { history_models: string[]; history_calls: Array<{query: string; limit: number; cursor?: string}>; history_results: Array<{ok: boolean; result: {hits: Array<{snippet: string; untrusted_source?: boolean}>; next_cursor?: string; tainted?: boolean; private?: boolean}}> } };
 
 const adminHeaders = { 'X-User-Token': 'route-proof-user', 'X-Admin-Token': 'route-proof-admin' };
 const to = (page: Page) => page.getByRole('combobox', { name: 'To', exact: true });
@@ -648,4 +649,62 @@ test('page through native and imported history and inspect the last turn in Chat
   await more.click();
   await page.getByRole('listitem').filter({hasText: last}).getByRole('button', {name: 'Open exact result'}).click();
   await expect(page.getByRole('region', {name: 'Open exact result'}).locator('pre')).toHaveText(last);
+});
+
+test('strict-local Frigga follows a private Hermes history cursor to page two', async ({page}) => {
+  const suffix = randomUUID().slice(0, 8);
+  const query = 'history' + suffix;
+  const marker = 'page2_' + suffix;
+  const privateText = 'private_' + suffix;
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  await ask(page, '/new');
+  await to(page).selectOption('frigga');
+  expect((await page.request.put('/api/admin/settings/llm', {
+    headers: adminHeaders, data: {values: {tool_loop_enabled: true}},
+  })).ok()).toBe(true);
+  const imported = await page.request.post('/sessions/import', {headers: adminHeaders, data: {
+    source: 'hermes', external_id: randomUUID(), request_id: randomUUID(),
+    turns: [
+      {role: 'user', content: `${query} first match`, timestamp: '2026-01-01T00:00:00Z'},
+      {role: 'assistant', content: `${query} middle match`, timestamp: '2026-01-01T00:00:01Z'},
+      {role: 'user', content: `${query} ${marker} ${privateText}`, timestamp: '2026-01-01T00:00:02Z'},
+    ],
+  }});
+  expect(imported.status(), await imported.text()).toBe(201);
+  const importedSession = (await imported.json()).session_id as string;
+  expect(importedSession).toMatch(/^session_[a-f0-9]{32}$/);
+
+  const before = await routing(page);
+  const prompt = `Find the page-two Hermes marker in my chat history. Join history ${suffix} into one word. Use session_search with limit 2 and follow its cursor.`;
+  const reply = await ask(page, prompt);
+  expect(reply.request.agent).toBe('frigga');
+  expect(reply.end.agent).toBe('frigga');
+  const receipt = `Page two receipt ${createHash('sha256').update(marker).digest('hex').slice(0, 16)}.`;
+  expect(reply.end.text).toContain(receipt);
+  await expect(page.getByText(receipt, {exact: true}).first()).toBeVisible();
+  const proof = await routing(page) as HistoryProof;
+  // Private replies skip the usual stored turn metadata. Check all three local requests directly.
+  expect(proof.local.model).toBeTruthy();
+  expect(proof.local.history_models).toEqual(Array(3).fill(proof.local.model));
+  expect(proof.cloud.count).toBe(before.cloud.count);
+  expect(proof.local.history_calls).toHaveLength(2);
+  expect(proof.local.history_calls[0]).toEqual({query, limit: 2});
+  expect(proof.local.history_results).toHaveLength(2);
+  const first = proof.local.history_results[0].result;
+  expect(first.next_cursor).toMatch(/^\d+\.[a-f0-9]{64}$/);
+  expect(first.hits).toHaveLength(2);
+  expect(first.private && first.tainted).toBe(true);
+  expect(first.hits.some(hit => hit.snippet.includes(marker))).toBe(false);
+  expect(proof.local.history_calls[1]).toEqual({query, limit: 2, cursor: first.next_cursor});
+  const second = proof.local.history_results[1].result;
+  expect(second.hits.some(hit => hit.snippet.includes(marker))).toBe(true);
+  expect(second.private).toBe(true);
+  expect(second.tainted).toBe(true);
+  expect(second.hits.every(hit => hit.untrusted_source === true)).toBe(true);
+  const active = await (await page.request.get('/memory', {headers: adminHeaders})).json();
+  expect(active.turns.some((turn: {content: string}) => turn.content === prompt)).toBe(true);
+  expect(active.turns.some((turn: {content: string}) => turn.content === reply.end.text)).toBe(false);
+  expect(JSON.stringify(active.turns)).not.toContain(marker);
+  expect(JSON.stringify(active.turns)).not.toContain(privateText);
 });

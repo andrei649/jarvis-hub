@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -179,6 +180,36 @@ class InterruptibleModel(FakeOpenAIServer):
         self.tool_returned = threading.Event()
 
     def tool_choice(self, payload):
+        messages = payload["messages"]
+        question = next((str(m.get("content", "")) for m in messages
+                         if m.get("role") == "user" and "Find the page-two Hermes marker" in str(m.get("content"))), "")
+        if question:
+            query = re.search(r"history [a-f0-9]{8}", question)
+            results = [m for m in messages if m.get("role") == "tool"
+                       and m.get("tool_call_id") in ("trial_history_1", "trial_history_2")]
+            if not query or not any(t["function"]["name"] == "session_search" for t in payload["tools"]):
+                return {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "History search unavailable."}}
+            if len(results) < 2:
+                cursor = None
+                if results:
+                    first = self._history_result(results[0]["content"])
+                    cursor = first.get("result", {}).get("next_cursor")
+                if results and not cursor:
+                    return {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "History cursor missing."}}
+                arguments = {"query": query.group().replace(" ", ""), "limit": 2}
+                if results:
+                    arguments["cursor"] = cursor
+                call = {"id": f"trial_history_{len(results) + 1}", "type": "function",
+                        "function": {"name": "session_search", "arguments": json.dumps(arguments)}}
+                return {"index": 0, "finish_reason": "tool_calls",
+                        "message": {"role": "assistant", "content": "", "tool_calls": [call]}}
+            second = self._history_result(results[1]["content"])
+            snippets = [hit.get("snippet", "") for hit in second.get("result", {}).get("hits", [])]
+            marker = next((re.search(r"page2_[a-f0-9]{8}", text) for text in snippets
+                           if re.search(r"page2_[a-f0-9]{8}", text)), None)
+            answer = (f"Page two receipt {hashlib.sha256(marker.group().encode()).hexdigest()[:16]}."
+                      if marker else "Page-two marker absent.")
+            return {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": answer}}
         if any("Write the recovery trial note" in str(m.get("content"))
                for m in payload["messages"] if m.get("role") == "user"):
             if any(m.get("tool_call_id") == "trial_write" for m in payload["messages"]):
@@ -203,6 +234,15 @@ class InterruptibleModel(FakeOpenAIServer):
         call = {"id": "trial_clock", "type": "function", "function": {"name": "time", "arguments": "{}"}}
         return {"index": 0, "finish_reason": "tool_calls",
                 "message": {"role": "assistant", "content": "", "tool_calls": [call]}}
+
+    @staticmethod
+    def _history_result(content):
+        # Tool results can be fenced as untrusted data; read only the enclosed JSON.
+        text = str(content)
+        try:
+            return json.loads(text[text.index("{"):text.rindex("}") + 1])
+        except (ValueError, TypeError):
+            return {}
 
     def stream_chunks(self, prompt, reply, model, completion_id):
         if "Pause after a visible fragment" in prompt and "Check the next question" not in prompt:
@@ -319,6 +359,16 @@ def main() -> None:
                     "Recover this synthetic question exactly once" in split_messages(r["body"].get("messages"))[1]
                     for r in completions if r["body"].get("stream") is True
                 )
+                history_requests = [r["body"] for r in completions
+                                    if "Find the page-two Hermes marker" in split_messages(r["body"].get("messages"))[1]
+                                    and r["body"].get("tools")]
+                history_messages = history_requests[-1].get("messages", []) if history_requests else []
+                history_calls = [json.loads(call["function"]["arguments"])
+                                 for message in history_messages for call in message.get("tool_calls", [])
+                                 if call.get("function", {}).get("name") == "session_search"]
+                history_results = [local._history_result(message.get("content", ""))
+                                   for message in history_messages if message.get("role") == "tool"
+                                   and message.get("tool_call_id") in ("trial_history_1", "trial_history_2")]
                 return {
                     "exact_trial": exact_trial,
                     "trial_written": target.is_file() and target.read_bytes() == b"synthetic note",
@@ -328,7 +378,9 @@ def main() -> None:
                                   "Recovered violet notebook" in str(r["body"]) for r in completions
                                   if "Check the next question" in str(r["body"])),
                               "tool_returned": local.tool_returned.is_set(),
-                              "waiting": local.started.is_set() and not local.release.is_set()},
+                              "waiting": local.started.is_set() and not local.release.is_set(),
+                              "history_models": [r["model"] for r in history_requests],
+                              "history_calls": history_calls, "history_results": history_results},
                     "cloud": cloud.snapshot(request.query_params.get("expected_reply", "")),
                 }
 

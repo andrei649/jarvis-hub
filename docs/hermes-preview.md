@@ -72,7 +72,19 @@ Both views include retained native messages, archived conversations and unopened
 
 A page can be empty after filtering. Continue if a next button is available. If the hub reports incomplete coverage, narrow the terms or retry when busy conversations are idle. Deleted turns, unretained messages and omitted import data cannot be recovered through search.
 
-**API.** Send the same query to `POST /sessions/search` and pass the previous `next_cursor` as `cursor`. Keep it private. There are at most 20 results and 100 candidate checks per page. A changed query or reordered prefix can return HTTP 409. Restart without a cursor. When there is no cursor, `truncated` can still signal a scan limit or unavailable history. The indexed search considers up to 5,000 candidates. Its fallback has separate time and snapshot limits. Unopened histories contribute at most 5,000 matches. This desktop change leaves the model tool and native mobile unchanged.
+**API.** Send the same query to `POST /sessions/search` and pass the previous `next_cursor` as `cursor`. Keep it private. There are at most 20 results and 100 candidate checks per page. A changed query or reordered prefix can return HTTP 409. Restart without a cursor. When there is no cursor, `truncated` can still signal a scan limit or unavailable history. The indexed search considers up to 5,000 candidates. Its fallback has separate time and snapshot limits. The unopened history scan stops at 5,000 matches, 10,000 records or its three-second processing budget. A skipped snapshot can also make coverage incomplete. Native mobile is unchanged.
+
+### Ask a local model to search
+
+In desktop Chat, sign in as the owner with admin access, select **Frigga** with a local tool-capable model and enable the tool loop. Try this with disposable text first.
+
+> Use session_search to find “orchard” in my chat history. Follow next_cursor until you find the planting date. Tell me which conversation it came from.
+
+The model decides whether to call the tool and follow another page. It can narrow the search to one session or speaker. If a page is too large, request fewer hits. Restart a changed search from the first page. Use manual search above to check the original.
+
+Paged model access requires an owner desktop turn and a strictly local agent using loopback LM Studio or Ollama. The hub rechecks each match, treats imported material as untrusted and keeps this answer out of normal saved chat history. Your **question can be saved**. Copy any answer you need before leaving. Even an empty private lookup can have this behavior. Guests cannot use the tool. Other permitted routes retain their earlier snapshot search without paging.
+
+Explicitly naming `session_search` suppresses automatic plugin lookups for the question. Some English and Romanian history phrases also do this. Wording alone cannot guarantee privacy for arbitrary prompts, other tools or other model routes. Use the manual search for material you want to read without a model.
 
 **December 9 trial.** In a disposable profile, the [built desktop test](../frontend/e2e/routing-consent.spec.ts) opened the final message of a 41-turn import on page three in both Chat and Workshop. It also checked a native match and keyboard focus after paging. A separate trial used a split synthetic Hermes transfer. After switching profiles and restarting, all 103 expected matches appeared once across six pages, even with a different page size. The guest request and the old cursor in an empty profile were refused. A concurrent import changed the result order. Workshop asked for a fresh search and then displayed the new message. [Backend tests](../tests/test_session_transcript.py) cover archived results, changed order, masking and an empty intermediate page.
 

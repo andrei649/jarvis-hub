@@ -313,6 +313,8 @@ def _posture_allows(
     gated = bool(tool.get("gated"))
     name = str(tool.get("name") or "")
     third_party = name.startswith(MCP_TOOL_PREFIX)
+    if name == "session_search" and posture.principal == PRINCIPAL_GUEST:
+        return False
     if posture.surface == SURFACE_OPERATOR:
         if posture.principal == PRINCIPAL_OWNER:
             return True

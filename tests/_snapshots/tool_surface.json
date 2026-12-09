@@ -2010,7 +2010,7 @@
         "handler_ref": null,
         "limitations": ""
       },
-      "description": "Search the owner's past conversations (session transcripts) for keywords; every keyword must appear in one turn. Returns bounded snippets, most relevant and newest first, and says when a cap stopped the search.",
+      "description": "Search saved conversation text for all query words in one turn. In a strictly local owner web chat, this includes unopened imports and returns a private, unsaved reply. Pass next_cursor as cursor with the same query and filters to continue. Restart on search_changed. Other allowed callers search snapshots only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2035,6 +2035,10 @@
               "user",
               "assistant"
             ]
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 74
           }
         },
         "required": [

@@ -33,7 +33,7 @@ _COPILOT_PROCESS: subprocess.Popen | None = None
 _MAX_QUERY = 512
 _MAX_RESULT = 6000
 SECOND_BRAIN_TOOLS = frozenset({"search_second_brain", "search_private_memory", "search_ai_knowledge"})
-_TOOL_LOCAL_BACKEND: ContextVar[bool] = ContextVar("second_brain_tool_local_backend", default=False)
+_TOOL_LOCAL_BACKEND: ContextVar[str | None] = ContextVar("second_brain_tool_local_backend", default=None)
 _LOCAL_PROJECT_VIEW: ContextVar[bool] = ContextVar("second_brain_local_project_view", default=False)
 
 
@@ -83,7 +83,13 @@ def strict_loopback_backend(agent_id: str, backend: object, route: str = "") -> 
 def tool_backend_local() -> bool:
     from agents.core.llm.physical_local import physical_local_required
 
-    return _TOOL_LOCAL_BACKEND.get() and physical_local_required()
+    return _TOOL_LOCAL_BACKEND.get() == "direct" and physical_local_required()
+
+
+def history_backend_local() -> bool:
+    from agents.core.llm.physical_local import physical_local_required
+
+    return _TOOL_LOCAL_BACKEND.get() in ("direct", "guarded_history") and physical_local_required()
 
 
 def sources_configured() -> bool:
@@ -100,7 +106,7 @@ def private_context_active() -> bool:
     return turn_tools.private()
 
 
-def _private_read_begin(tool: str, local_only: Callable[[], bool]) -> bool:
+def begin_private_read(tool: str, local_only: Callable[[], bool]) -> bool:
     from agents.core import trajectory
     from agents.core.memory import turn_tools
 
@@ -112,7 +118,13 @@ def _private_read_begin(tool: str, local_only: Callable[[], bool]) -> bool:
 
 
 def bind_tool_backend(agent_id: str, backend: object, route: str = ""):
-    return _TOOL_LOCAL_BACKEND.set(strict_loopback_backend(agent_id, backend, route))
+    from agents.core.security.guardrails import GuardrailsEngine
+
+    # Recognize the desktop wrapper for conversation history only. Vault access
+    # retains its existing requirement for a directly bound local backend.
+    if type(backend) is GuardrailsEngine and strict_loopback_backend(agent_id, backend._backend, route):
+        return _TOOL_LOCAL_BACKEND.set("guarded_history")
+    return _TOOL_LOCAL_BACKEND.set("direct" if strict_loopback_backend(agent_id, backend, route) else None)
 
 
 def reset_tool_backend(token) -> None:
@@ -452,18 +464,18 @@ def register_second_brain_tools(server, *, local_only: Callable[[], bool],
         return {"query": query.strip()}
 
     async def _vault(args: dict) -> dict:
-        if not _private_read_begin("search_second_brain", local_only):
+        if not begin_private_read("search_second_brain", local_only):
             return {"ok": False, "reason": "strict_local_required"}
         return await asyncio.to_thread(search_vault, args["query"], local_only=local_only)
 
     async def _mcp(args: dict) -> dict:
-        if not _private_read_begin("search_private_memory", local_only):
+        if not begin_private_read("search_private_memory", local_only):
             return {"ok": False, "reason": "strict_local_required"}
         return await asyncio.to_thread(call_mcp, "search_memory_and_connections",
                                        {"question": args["query"]}, local_only=local_only)
 
     async def _fts(args: dict) -> dict:
-        if not _private_read_begin("search_ai_knowledge", local_only):
+        if not begin_private_read("search_ai_knowledge", local_only):
             return {"ok": False, "reason": "strict_local_required"}
         return await asyncio.to_thread(search_fts, args["query"], source="ai_kb", local_only=local_only)
 

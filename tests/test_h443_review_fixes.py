@@ -199,7 +199,7 @@ async def test_search_memory_taints_a_hit_from_a_conversation_known_unclean(hub)
     assert (await server.handler({"query": "IBAN"}))["tainted"] is False
     # The hub wires both tools to its ledger's standing.
     source = (repo_root / "agents" / "core" / "autonomy_coordinator.py").read_text(encoding="utf-8")
-    assert "register_session_search(server, trust=self._session_trust_check())" in source
+    assert "register_session_search(server, trust=self._session_trust_check(), orch=self._orch)" in source
     assert source.count("trust=self._session_trust_check()") == 2
 
 
