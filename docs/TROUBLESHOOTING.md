@@ -272,7 +272,9 @@ job's configuration and its last attempts.
 
 ### Timing
 
-- `scheduler_not_running` / `scheduler_unreadable` — the scheduler is stopped. Is the hub
+- For `scheduler_pulse_waiting`, refresh after 15 seconds. For `scheduler_pulse_stale` or `scheduler_pulse_unavailable`, check whether the hub slept, stalled or restarted. Compare the process ID and last callback in [Scheduled jobs](automations-operations.md#check-the-scheduler-and-missed-runs).
+- For `recovery_incomplete`, `recovery_failed`, `recovery_skipped` or `recovery_unavailable`, inspect retained slots, run history and actual deliveries before retrying. Some work may already have run.
+- For `scheduler_not_running` or `scheduler_unreadable`, check whether the scheduler is paused, stopped or inaccessible. Is the hub
   in safe mode (`GET /healthz`)? Safe mode puts no owner job on the scheduler: restart
   without `--safe-mode`. Otherwise restart the hub. While it is down, `nerva jobs tick`
   fires due jobs once by hand (it refuses while the scheduler runs).

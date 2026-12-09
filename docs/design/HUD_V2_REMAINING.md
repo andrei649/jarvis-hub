@@ -1,5 +1,7 @@
 # HUD v2 — Remaining work (next PR)
 
+Desktop Chat and Jobs show the [scheduler callback and missed-slot history](../automations-operations.md#check-the-scheduler-and-missed-runs). Refresh to inspect the serving process, linked request and recorded run. Native mobile stays frozen.
+
 Desktop Chat supports [one recurring instruction per saved conversation](../automations-operations.md#repeat-an-instruction-in-the-same-conversation).
 The [Background work panel](../automations-operations.md#run-one-task-in-the-background) reports saved replies and reviews for recurring and one-off work. Start or cancel one task per saved chat. Refresh saved messages or open another conversation from its notice. Live Telegram delivery and notifications outside desktop Chat remain open. Native mobile stays frozen.
 

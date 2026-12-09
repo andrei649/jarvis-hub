@@ -121,6 +121,27 @@ the editor asks you to choose `2026-10-25T03:30+03:00` (first) or
 `2026-10-25T03:30+02:00` (second). A delay such as `peste 45 minute`
 always counts elapsed time. Recurring schedules use the scheduler’s cron rules.
 
+## Check the scheduler and missed runs
+
+Open **Chat → Options → Scheduled jobs** or the Jobs page. In Romanian choose **Opțiuni → Sarcini programate → Actualizează starea planificatorului**. Refresh twice, at least 15 seconds apart, to see whether the last callback advances. This reads the current state without firing a job.
+
+* **Fresh** means a scheduled callback actually ran in the hub process shown by the PID within the last 45 seconds. The time and age describe the displayed reading. Refresh after leaving the panel open. A failed refresh can leave an older reading visible.
+* **Waiting** means the first callback has yet to arrive. **Stale** means the scheduler went at least 45 seconds without one. Check whether the machine slept or the hub is busy. **Unavailable** means the hub cannot confirm the callback. A paused scheduler can still own its timers. Avoid running another copy against the same profile.
+* A recent callback confirms progress in the serving process. It cannot establish that this is the only hub using the profile or that a particular task ran. Check the job history and delivery destination separately.
+
+The recovery scan describes this hub's latest startup check. The list below it can include older starts. It shows the 20 most recent retained slots across jobs, ordered by scheduled UTC time. Expand the list after the first three. Nerva retains up to 32 claims per job and removes them when you delete the job.
+
+| What you see | What to check |
+| --- | --- |
+| Queued | Nerva created a request for a missed slot. Follow the request ID to see its current state. |
+| Merged | An existing request took the slot. Check that request before running the job manually. |
+| Missed | The slot was too old or startup reached its recovery limit. The skipped run has a history entry. |
+| Legacy or unavailable | The old record lacks a decision or the linked history has expired. Inspect available history and the destination before retrying. |
+
+A completed request can point to a failed run. Check the run number and outcome, then [review the delivery](#recover-one-text-delivery). An incomplete or failed scan can already have queued some work. A complete scan covers eligible slots under the [downtime rules](#recover-after-downtime).
+
+Use `nerva jobs list` for the same summary. The owner endpoints `GET /api/jobs` and `GET /api/jobs/doctor` expose `scheduler.pulse` and `scheduler.recovery`. The older `alive` flag still includes a paused engine so a manual tick cannot compete with it.
+
 ## Recover after downtime
 
 On startup Nerva considers the newest missed slot for each eligible job. It measures
