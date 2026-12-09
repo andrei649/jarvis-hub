@@ -236,13 +236,20 @@ def resolve_auxiliary_model(
     return choice["model"] or active_model or choice["fallback"]
 
 
+def _auxiliary_wire_model(backend, model: str) -> str:
+    if type(backend) is OllamaBackend:
+        from .physical_local import ollama_local_selector
+        return ollama_local_selector(model)
+    return model
+
+
 def json_schema_supported(backend, model: str) -> bool:
     """H440 — whether ``backend`` constrains an answer to a JSON schema for ``model``: it
     declares the capability and has not seen this model on this server refuse one."""
     if getattr(backend, "supports_json_schema", False) is not True:
         return False
     refused = getattr(backend, "json_schema_refused", None)
-    return not (callable(refused) and refused(model) is True)
+    return not (callable(refused) and refused(_auxiliary_wire_model(backend, model)) is True)
 
 
 def local_json_schema_supported(router, task: str) -> bool:
@@ -262,10 +269,7 @@ def prepare_local_auxiliary(router, task: str, *, private_direct: bool = False):
     active_model = None if task == "session_title" else getattr(router, "active_model", None)
     model = resolve_auxiliary_model(task, active_model)
     backend = router.local_backend
-    wire_model = model
-    if type(backend) is OllamaBackend:
-        from .physical_local import ollama_local_selector
-        wire_model = ollama_local_selector(model)
+    wire_model = _auxiliary_wire_model(backend, model)
 
     async def generate(*, system: str, prompt: str, max_tokens: int,
                        temperature: float, summary_idle: float | None = None,

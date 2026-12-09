@@ -1283,7 +1283,7 @@ class OllamaBackend(LLMBackend):
         except _OllamaReasoningExhausted:
             raise
         except Exception as e:
-            if _schema_refused(self, model, json_schema, e):
+            if _schema_refused(self, ollama_wire_model(model), json_schema, e):
                 raise JsonSchemaRejected("Ollama refused the JSON schema") from e
             return local_backend_degraded_reply("Ollama", f"Ollama ({self.base_url})", e, model=model)
 
