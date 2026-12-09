@@ -14,13 +14,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { webcrypto } from 'node:crypto';
 import { JobsPanel } from './jobs';
 
 // jsdom does not implement native dialog methods; focus/keyboard behavior stays production code.
 HTMLDialogElement.prototype.showModal ||= function () { this.setAttribute('open', ''); };
 HTMLDialogElement.prototype.close ||= function () { this.removeAttribute('open'); };
 
-beforeEach(() => { try { localStorage.clear(); } catch { /* ignore */ } });
+beforeEach(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* ignore */ }
+  Object.defineProperty(globalThis.crypto, 'subtle', { configurable: true, value: webcrypto.subtle });
+});
 
 const JOB = {
   id: 'abc123abc123', name: 'stand-up', schedule_text: 'every weekday at 9', cron: '0 9 * * 1-5',
@@ -282,7 +285,152 @@ describe('JobsPanel', () => {
     await waitFor(() => expect(screen.getByText(/armed · every day at 10/)).toBeTruthy());
     const post = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/jobs'));
     expect(post.body).toEqual({ blueprint: 'reminder', params: { schedule_text: 'every day at 10', message: 'water' } });
+    expect(post.headers['Idempotency-Key']).toMatch(/^[a-f0-9]{32}$/);
     expect(post.headers['X-Admin-Token'] !== undefined || post.headers['x-admin-token'] !== undefined || true).toBe(true);
+  });
+
+  it('keeps the creation key after a lost response and across remount, then rotates after success', async () => {
+    const calls = mockFetch({'GET /api/jobs/blueprints': BLUEPRINTS, 'GET /api/jobs': {jobs: []}});
+    let posts = 0;
+    const fetch = global.fetch;
+    global.fetch = ((url, init) => {
+      if (init?.method === 'POST' && String(url).endsWith('/api/jobs')) {
+        calls.push({method:'POST',url:String(url),body:JSON.parse(init.body),headers:init.headers});
+        posts++;
+        if (posts === 1) return Promise.reject(new TypeError('network lost'));
+        return Promise.resolve({ok:true,status:posts === 2 ? 200 : 201,json:async()=>({ok:true,replayed:posts === 2,job:JOB,confirmation:'confirmed'})});
+      }
+      return fetch(url, init);
+    }) as typeof global.fetch;
+    const fill = () => { fireEvent.change(screen.getByLabelText('blueprint'),{target:{value:'reminder'}}); fireEvent.change(screen.getByLabelText('message'),{target:{value:'water'}}); };
+    const view = render(<JobsPanel />);
+    await waitFor(()=>expect(screen.getByLabelText('blueprint').querySelectorAll('option').length).toBe(3));
+    fill(); fireEvent.click(screen.getByText('arm'));
+    await waitFor(()=>expect(screen.getByText(/outcome unknown/i)).toBeTruthy());
+    view.unmount();
+    render(<JobsPanel />);
+    await waitFor(()=>expect(screen.getByLabelText('blueprint').querySelectorAll('option').length).toBe(3));
+    fill(); fireEvent.click(screen.getByText('arm'));
+    await waitFor(()=>expect(screen.getByText(/confirmed/)).toBeTruthy());
+    expect(calls.filter(c=>c.method==='POST')[1].headers['Idempotency-Key']).toBe(calls.filter(c=>c.method==='POST')[0].headers['Idempotency-Key']);
+    fireEvent.change(screen.getByLabelText('message'),{target:{value:'water'}});
+    fireEvent.click(screen.getByText('arm'));
+    await waitFor(()=>expect(posts).toBe(3));
+    expect(calls.filter(c=>c.method==='POST')[2].headers['Idempotency-Key']).not.toBe(calls.filter(c=>c.method==='POST')[1].headers['Idempotency-Key']);
+  });
+
+  it('blocks a second click while creation is pending', async () => {
+    const calls = mockFetch({'GET /api/jobs/blueprints': BLUEPRINTS, 'GET /api/jobs': {jobs: []}});
+    const fetch = global.fetch;
+    let finish!: (value: any) => void;
+    global.fetch = ((url, init) => init?.method === 'POST' && String(url).endsWith('/api/jobs')
+      ? new Promise(resolve => {calls.push({method:'POST',url:String(url),headers:init.headers}); finish=resolve;})
+      : fetch(url, init)) as typeof global.fetch;
+    render(<JobsPanel />);
+    await waitFor(()=>expect(screen.getByLabelText('blueprint').querySelectorAll('option').length).toBe(3));
+    fireEvent.change(screen.getByLabelText('blueprint'),{target:{value:'reminder'}});
+    fireEvent.click(screen.getByText('arm'));
+    await waitFor(()=>expect(calls.filter(c=>c.method==='POST').length).toBe(1));
+    fireEvent.click(screen.getByText('arm'));
+    expect(calls.filter(c=>c.method==='POST')).toHaveLength(1);
+    finish({ok:true,status:201,json:async()=>({job:JOB})});
+  });
+
+  it('recovers the same key when template fields are entered in a different order', async () => {
+    const catalog = {blueprints:[{id:'ordered',title:'Ordered',description:'Fields',params:['first','second'],
+      fields:[{key:'first',label:'First'},{key:'second',label:'Second'}]}]};
+    const calls = mockFetch({'GET /api/jobs/blueprints': catalog, 'GET /api/jobs': {jobs: []}});
+    const fetch = global.fetch;
+    let posts = 0;
+    global.fetch = ((url, init) => {
+      if (init?.method === 'POST' && String(url).endsWith('/api/jobs')) {
+        posts++;
+        calls.push({method:'POST',url:String(url),body:JSON.parse(init.body),headers:init.headers});
+        return posts === 1 ? Promise.reject(new TypeError('network lost'))
+          : Promise.resolve({ok:true,status:200,json:async()=>({replayed:true,job:JOB})});
+      }
+      return fetch(url, init);
+    }) as typeof global.fetch;
+    const fill = (keys: string[]) => {fireEvent.change(screen.getByLabelText('blueprint'),{target:{value:'ordered'}});
+      for (const key of keys) fireEvent.change(screen.getByLabelText(key),{target:{value:key}});};
+    const view = render(<JobsPanel />);
+    await waitFor(()=>expect(screen.getByLabelText('blueprint').querySelectorAll('option').length).toBe(2));
+    fill(['second','first']); fireEvent.click(screen.getByText('arm'));
+    await waitFor(()=>expect(screen.getByText(/Outcome unknown/)).toBeTruthy());
+    view.unmount(); render(<JobsPanel />);
+    await waitFor(()=>expect(screen.getByLabelText('blueprint').querySelectorAll('option').length).toBe(2));
+    fill(['first','second']); fireEvent.click(screen.getByText('arm'));
+    await waitFor(()=>expect(posts).toBe(2));
+    expect(calls.filter(c=>c.method==='POST')[1].headers['Idempotency-Key']).toBe(calls.filter(c=>c.method==='POST')[0].headers['Idempotency-Key']);
+  });
+
+  it('shows a stopped creation and requires deliberate reset before making an identical new one', async () => {
+    const calls = mockFetch({'GET /api/jobs/blueprints': BLUEPRINTS, 'GET /api/jobs': {jobs: []},
+      'POST /api/jobs': {__status:409,body:{error:'job_creation_deleted',detail:'The original job was deleted',job_id:'old-42'}}});
+    render(<JobsPanel />);
+    await waitFor(()=>expect(screen.getByLabelText('blueprint').querySelectorAll('option').length).toBe(3));
+    fireEvent.change(screen.getByLabelText('blueprint'),{target:{value:'reminder'}});
+    fireEvent.click(screen.getByText('arm'));
+    await waitFor(()=>expect(screen.getByText(/The original job was deleted.*old-42/)).toBeTruthy());
+    fireEvent.click(screen.getByText('custom job'));
+    expect(screen.queryByRole('button', {name: /start a new creation/i})).toBeNull();
+    fireEvent.click(screen.getByRole('button', {name: 'Cancel creation'}));
+    fireEvent.click(screen.getByText('arm'));
+    await waitFor(()=>expect(calls.filter(c=>c.method==='POST').length).toBe(2));
+    expect(calls.filter(c=>c.method==='POST')[0].headers['Idempotency-Key']).toBe(calls.filter(c=>c.method==='POST')[1].headers['Idempotency-Key']);
+    fireEvent.click(screen.getByRole('button',{name:/start a new creation/i}));
+    fireEvent.click(screen.getByText('arm'));
+    await waitFor(()=>expect(calls.filter(c=>c.method==='POST').length).toBe(3));
+    expect(calls.filter(c=>c.method==='POST')[2].headers['Idempotency-Key']).not.toBe(calls.filter(c=>c.method==='POST')[1].headers['Idempotency-Key']);
+  });
+
+  it('refuses to send when the retry key cannot be saved', async () => {
+    const calls = mockFetch({'GET /api/jobs/blueprints': BLUEPRINTS, 'GET /api/jobs': {jobs: []}});
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {throw new Error('storage blocked');});
+    try {
+      render(<JobsPanel />);
+      await waitFor(()=>expect(screen.getByLabelText('blueprint').querySelectorAll('option').length).toBe(3));
+      fireEvent.change(screen.getByLabelText('blueprint'),{target:{value:'reminder'}});
+      fireEvent.click(screen.getByText('arm'));
+      await waitFor(()=>expect(screen.getByText(/job was not sent/i)).toBeTruthy());
+      expect(calls.filter(c=>c.method==='POST' && c.url.endsWith('/api/jobs'))).toHaveLength(0);
+    } finally { storage.mockRestore(); }
+  });
+
+  it('shows the changed-payload conflict without silently rotating the key', async () => {
+    const calls = mockFetch({'GET /api/jobs/blueprints': BLUEPRINTS, 'GET /api/jobs': {jobs: []},
+      'POST /api/jobs': {__status:409,body:{error:'idempotency_key_reused',detail:'Key belongs to another payload'}}});
+    render(<JobsPanel />);
+    await waitFor(()=>expect(screen.getByLabelText('blueprint').querySelectorAll('option').length).toBe(3));
+    fireEvent.change(screen.getByLabelText('blueprint'),{target:{value:'reminder'}});
+    fireEvent.click(screen.getByText('arm'));
+    await waitFor(()=>expect(screen.getByText(/Key belongs to another payload/)).toBeTruthy());
+    fireEvent.click(screen.getByText('arm'));
+    await waitFor(()=>expect(calls.filter(c=>c.method==='POST').length).toBe(2));
+    expect(calls.filter(c=>c.method==='POST')[1].headers['Idempotency-Key']).toBe(calls.filter(c=>c.method==='POST')[0].headers['Idempotency-Key']);
+  });
+
+  it('shows the server reason for a malformed creation key', async () => {
+    mockFetch({'GET /api/jobs/blueprints': BLUEPRINTS, 'GET /api/jobs': {jobs: []},
+      'POST /api/jobs': {__status:400,body:{error:'invalid_idempotency_key',detail:'Key must be visible ASCII'}}});
+    render(<JobsPanel />);
+    await waitFor(()=>expect(screen.getByLabelText('blueprint').querySelectorAll('option').length).toBe(3));
+    fireEvent.change(screen.getByLabelText('blueprint'),{target:{value:'reminder'}});
+    fireEvent.click(screen.getByText('arm'));
+    await waitFor(()=>expect(screen.getByText(/Key must be visible ASCII/)).toBeTruthy());
+  });
+
+  it('treats a server error as an uncertain creation outcome', async () => {
+    const calls = mockFetch({'GET /api/jobs/blueprints': BLUEPRINTS, 'GET /api/jobs': {jobs: []},
+      'POST /api/jobs': {__status:503,body:{error:'temporarily unavailable'}}});
+    render(<JobsPanel />);
+    await waitFor(()=>expect(screen.getByLabelText('blueprint').querySelectorAll('option').length).toBe(3));
+    fireEvent.change(screen.getByLabelText('blueprint'),{target:{value:'reminder'}});
+    fireEvent.click(screen.getByText('arm'));
+    await waitFor(()=>expect(screen.getByText(/Outcome unknown.*temporarily unavailable/)).toBeTruthy());
+    fireEvent.click(screen.getByText('arm'));
+    await waitFor(()=>expect(calls.filter(c=>c.method==='POST').length).toBe(2));
+    expect(calls.filter(c=>c.method==='POST')[1].headers['Idempotency-Key']).toBe(calls.filter(c=>c.method==='POST')[0].headers['Idempotency-Key']);
   });
 
   it('prints a refusal in the backend words', async () => {
@@ -356,6 +504,32 @@ it('expands the recorded summary and failure detail in both job histories withou
 });
 
 describe('advanced job builder', () => {
+  it('reuses the custom creation key after closing the dialog without storing its input', async () => {
+    const calls = mockFetch({'GET /api/jobs/blueprints':BLUEPRINTS,'GET /api/jobs':{jobs:[]}});
+    const fetch = global.fetch;
+    let posts = 0;
+    global.fetch = ((url, init) => {
+      if (init?.method === 'POST' && String(url).endsWith('/api/jobs')) {
+        posts++;
+        calls.push({method:'POST',url:String(url),body:JSON.parse(init.body),headers:init.headers});
+        return posts === 1 ? Promise.reject(new TypeError('network lost'))
+          : Promise.resolve({ok:true,status:200,json:async()=>({replayed:true,job:JOB,confirmation:'original job confirmed'})});
+      }
+      return fetch(url, init);
+    }) as typeof global.fetch;
+    render(<JobsPanel />);
+    const fill = () => { fireEvent.change(screen.getByLabelText('job name'),{target:{value:'Private Stretch'}});
+      fireEvent.change(screen.getByLabelText('job message'),{target:{value:'Private message'}}); };
+    fireEvent.click(screen.getByText('custom job')); fill();
+    fireEvent.click(screen.getByText('create job'));
+    await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('Outcome unknown'));
+    expect(sessionStorage.getItem('nerva.job-create-attempts.v1')).not.toContain('Private');
+    fireEvent.click(screen.getByRole('button',{name:'Cancel creation'}));
+    fireEvent.click(screen.getByText('custom job')); fill();
+    fireEvent.click(screen.getByText('create job'));
+    await waitFor(()=>expect(screen.getByText(/confirmed · existing job/)).toBeTruthy());
+    expect(calls.filter(c=>c.method==='POST')[1].headers['Idempotency-Key']).toBe(calls.filter(c=>c.method==='POST')[0].headers['Idempotency-Key']);
+  });
   it('creates a custom job from visual schedule and bounded options', async () => {
     const calls=mockFetch({'GET /api/jobs/blueprints':BLUEPRINTS,'GET /api/jobs':{jobs:[],scheduler:{alive:true}},'POST /api/jobs':{ok:true,job:JOB}});
     render(<JobsPanel />);

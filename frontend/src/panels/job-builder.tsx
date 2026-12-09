@@ -69,7 +69,7 @@ export function OptionsEditor({value,onChange,toolsets=[]}: {value:JobOptions;on
   </fieldset>;
 }
 
-export function JobBuilder({onSave,toolsets=[]}: {onSave:(body:Record<string,unknown>)=>void;toolsets?:JobToolset[]}) {
+export function JobBuilder({onSave,toolsets=[],busy=false}: {onSave:(body:Record<string,unknown>)=>void;toolsets?:JobToolset[];busy?:boolean}) {
   const [name,setName]=useState(''); const [when,setWhen]=useState('0 9 * * *');
   const [kind,setKind]=useState('remind'); const [text,setText]=useState('');
   const [agent,setAgent]=useState('jarvis'); const [brief,setBrief]=useState('morning');
@@ -99,6 +99,6 @@ export function JobBuilder({onSave,toolsets=[]}: {onSave:(body:Record<string,unk
     {kind==='task' && <><label>Registered task kind<input aria-label="task kind" style={inpS} value={taskKind} onChange={e=>setTaskKind(e.target.value)}/></label><label>Payload JSON<textarea aria-label="task payload" style={inpS} value={payload} onChange={e=>setPayload(e.target.value)}/></label><label>Requested risk tier<select aria-label="task tier" style={inpS} value={tier} onChange={e=>setTier(Number(e.target.value))}>{[0,1,2,3].map(n=><option key={n}>{n}</option>)}</select></label><small>Enqueued for the autonomy policy; a requested tier grants no authority.</small></>}
     <OptionsEditor toolsets={toolsets} value={options} onChange={setOptions}/>
     {error && <div role="alert">{error}</div>}
-    <button className="tool-btn" onClick={save}>create job</button>
+    <button className="tool-btn" disabled={busy} onClick={save}>create job</button>
   </div>;
 }

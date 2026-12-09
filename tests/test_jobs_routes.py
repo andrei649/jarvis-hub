@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -9,9 +11,95 @@ from fastapi.testclient import TestClient
 
 from agents import web
 from agents.core import estop
-from agents.core.autonomy.jobs import JobRunner, JobStore
+from agents.core.autonomy.jobs import JobCreateReplay, JobRunner, JobStore
 
 ADMIN = {"x-admin-token": "secret"}
+
+
+def test_create_key_replays_across_connections_and_rejects_changes(hub):
+    client, orch, _telegram = hub
+    body = {"name": "water", "schedule_text": "every day at 10",
+            "action": {"type": "remind", "message": "drink water"}}
+    headers = {**ADMIN, "Idempotency-Key": "create-water"}
+    first = client.post("/api/jobs", json=body, headers=headers)
+    assert first.status_code == 201
+    other = JobStore(orch.jobs.store._path)
+    original_runner = orch.jobs
+    try:
+        orch.jobs = JobRunner(other, orch=orch, scheduler=lambda: _Scheduler(), quiet=lambda: False)
+        replay = client.post("/api/jobs", json=body, headers=headers)
+        assert replay.status_code == 200 and replay.json()["replayed"] is True
+        assert replay.json()["job"]["id"] == first.json()["job"]["id"]
+        assert len(other.list()) == 1
+        changed = client.post("/api/jobs", json={**body, "name": "tea"}, headers=headers)
+        assert changed.status_code == 409 and changed.json()["error"] == "idempotency_key_reused"
+        assert len(other.list()) == 1
+    finally:
+        orch.jobs = original_runner
+        other.close()
+
+
+def test_create_key_deleted_job_is_not_recreated(hub):
+    client, orch, _telegram = hub
+    body = {"name": "water", "schedule_text": "every day at 10",
+            "action": {"type": "remind", "message": "drink water"}}
+    headers = {**ADMIN, "Idempotency-Key": "create-delete"}
+    created = client.post("/api/jobs", json=body, headers=headers)
+    job_id = created.json()["job"]["id"]
+    assert client.delete(f"/api/jobs/{job_id}", headers=ADMIN).status_code == 200
+    replay = client.post("/api/jobs", json=body, headers=headers)
+    assert replay.status_code == 409 and replay.json()["error"] == "job_creation_deleted"
+    assert replay.json()["job_id"] == job_id and not orch.jobs.store.list()
+
+
+def test_create_key_ignores_one_time_consent_flags_on_retry(hub):
+    client, orch, _telegram = hub
+    body = {"name": "water", "schedule_text": "every day at 10",
+            "action": {"type": "remind", "message": "drink water"}}
+    headers = {**ADMIN, "Idempotency-Key": "create-consented"}
+    created = client.post("/api/jobs", json={**body, "confirm_expensive": True,
+                                              "acknowledge_training": True}, headers=headers)
+    assert created.status_code == 201
+    retry = client.post("/api/jobs", json=body, headers=headers)
+    assert retry.status_code == 200 and retry.json()["job"]["id"] == created.json()["job"]["id"]
+    assert len(orch.jobs.store.list()) == 1
+
+
+def test_create_key_rejects_malformed_header_after_admin_guard(hub):
+    client, orch, _telegram = hub
+    body = {"name": "water", "schedule_text": "every day at 10",
+            "action": {"type": "remind", "message": "water"}}
+    bad = {"Idempotency-Key": "bad key"}
+    assert client.post("/api/jobs", json=body, headers=bad).status_code == 401
+    refused = client.post("/api/jobs", json=body, headers={**ADMIN, **bad})
+    assert refused.status_code == 400 and refused.json()["error"] == "invalid_idempotency_key"
+    assert orch.jobs.store.list() == []
+
+
+def test_create_key_is_atomic_across_store_connections(tmp_path):
+    path = tmp_path / "jobs.db"
+    stores = [JobStore(path), JobStore(path)]
+    barrier = threading.Barrier(2)
+
+    def create(store):
+        barrier.wait()
+        try:
+            return store.create(name="water", schedule_text="every day at 10",
+                                action={"type": "remind", "message": "water"},
+                                create_key="simultaneous", payload_hash="canonical").id
+        except JobCreateReplay as replay:
+            return replay.receipt["job_id"]
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            ids = list(pool.map(create, stores))
+        assert ids[0] == ids[1] and len(stores[0].list()) == 1
+        receipt = stores[1].create_receipt("simultaneous")
+        assert receipt["job_id"] == ids[0] and receipt["state"] == "pending"
+        assert "simultaneous" not in str(receipt) and "water" not in str(receipt)
+    finally:
+        for store in stores:
+            store.close()
 
 
 class _Scheduler:

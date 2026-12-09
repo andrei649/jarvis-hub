@@ -25,7 +25,7 @@ import { JobCreateDialog } from './job-create-dialog';
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, actA, refusalReason, inpS } from '../panel-kit';
-import { useSelectionGuard, type GuardFlags } from '../selection-guard';
+import { useSelectionGuard, guardRefusal, type GuardFlags } from '../selection-guard';
 import { usePageHeader } from '../page-header';
 import { navigateHud } from '../hud-routing';
 import { useAppearanceContext } from '../theme/appearance-context';
@@ -43,6 +43,7 @@ export function onceAt(job: any): string {
 export function armNote(reply: any): string {
   const job = reply?.job || {};
   const cadence = `${job.schedule_text || ''} (${job.one_shot ? onceAt(job) : job.cron || ''})`;
+  if (reply?.replayed === true) return `confirmed · existing job ${job.id || ''} · ${reply.confirmation || cadence}`;
   if (typeof reply?.confirmation === 'string' && reply.confirmation) return `armed · ${reply.confirmation}`;
   if (job.one_shot) return `armed · ${cadence}`;   // H450: no cadence and never a first run
   return reply?.first_run ? `armed · first run now, then ${cadence}` : `armed · ${cadence}, on its cadence`;
@@ -50,6 +51,43 @@ export function armNote(reply: any): string {
 
 const JOBS_PATH = '/api/jobs';
 const BLUEPRINTS_PATH = '/api/jobs/blueprints';
+const CREATE_ATTEMPTS = 'nerva.job-create-attempts.v1';
+
+type CreateAttempts = Record<string, string>;
+function savedAttempts(): CreateAttempts {
+  const raw = sessionStorage.getItem(CREATE_ATTEMPTS);
+  const attempts = raw ? JSON.parse(raw) : {};
+  if (!attempts || typeof attempts !== 'object' || Array.isArray(attempts) ||
+      Object.entries(attempts).some(([digest, key]) => !/^[a-f0-9]{64}$/.test(digest) || typeof key !== 'string' || !/^[a-f0-9]{32}$/.test(key)))
+    throw new Error('invalid saved job creation attempts');
+  return attempts;
+}
+
+async function creationDigest(body: Record<string, unknown>): Promise<string> {
+  const canonical = JSON.stringify(body, (_, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+      : value);
+  const bytes = new TextEncoder().encode(canonical);
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function creationKey(digest: string): string {
+  const attempts = savedAttempts();
+  if (attempts[digest]) return attempts[digest];
+  const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  sessionStorage.setItem(CREATE_ATTEMPTS, JSON.stringify({...attempts, [digest]: key}));
+  return key;
+}
+
+function clearCreationKey(digest: string, key: string): void {
+  const attempts = savedAttempts();
+  if (attempts[digest] === key) {
+    delete attempts[digest];
+    sessionStorage.setItem(CREATE_ATTEMPTS, JSON.stringify(attempts));
+  }
+}
 
 type RunReceipt = {id:string; job_id:string; status:string; created_at?:string; reason?:string; run?:{status:string; summary:string}|null};
 const pendingReceipt = (r:RunReceipt) => ['queued','running','waiting'].includes(r.status);
@@ -242,6 +280,9 @@ export function JobsPanel() {
   const [prompt, setPrompt] = useState('');
   const [agent, setAgent] = useState('');
   const [note, setNote] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
+  const [creationRecovery, setCreationRecovery] = useState<{digest: string; key: string; custom: boolean} | null>(null);
   const [runNote, setRunNote] = useState<Record<string, string>>({});
   const [receipts,setReceipts] = useState<Record<string,RunReceipt>>({});
   useEffect(() => {
@@ -294,6 +335,61 @@ export function JobsPanel() {
   const chosen = blueprints.find((b) => b.id === blueprint) || null;
   const params: string[] = (chosen && chosen.params) || [];
 
+  const submitCreate = async (body: Record<string, unknown>, done: (reply: any) => void, flags: GuardFlags = {}) => {
+    if (creatingRef.current) return;
+    creatingRef.current = true;
+    setCreating(true);
+    let digest: string;
+    let key: string;
+    try {
+      digest = await creationDigest(body);
+      key = creationKey(digest);
+    } catch (error) {
+      setNote(`refused · Browser storage or secure hashing is unavailable; job was not sent. ${String(error)}`);
+      creatingRef.current = false;
+      setCreating(false);
+      return;
+    }
+    try {
+      const reply = await apiPost(JOBS_PATH, {...body, ...flags}, {admin:true, idempotencyKey:key});
+      let cleanupFailed = false;
+      try { clearCreationKey(digest, key); } catch { cleanupFailed = true; }
+      setCreationRecovery(null);
+      done(reply);
+      if (cleanupFailed) setNote(`${armNote(reply)} · browser retry record could not be cleared; identical new creation may replay this job`);
+    } catch (error: any) {
+      if (guardRefusal(error)) {
+        guard.catchGuard((confirmed) => submitCreate(body, done, confirmed), (err) => setNote(`refused · ${refusalReason(err)}`))(error);
+      } else if (error?.status === 409 && ['job_creation_deleted','job_creation_incomplete','idempotency_key_reused'].includes(error?.body?.error)) {
+        const detail = error.body.detail || error.body.error;
+        setNote(`refused · ${detail}${error.body.job_id ? ` · job ${error.body.job_id}` : ''}. Retry checks this same attempt; start a new creation only if you intend another job.`);
+        setCreationRecovery({digest, key, custom});
+      } else if (error?.status === 400 && error?.body?.error === 'invalid_idempotency_key') {
+        setCreationRecovery(null);
+        setNote(`refused · ${error.body.detail || error.body.error}`);
+      } else {
+        setCreationRecovery(null);
+        setNote(error?.status && error.status < 500
+          ? `refused · ${refusalReason(error)}`
+          : `Outcome unknown · ${error?.status ? refusalReason(error) : String(error)}. Retry the same details to check safely.`);
+      }
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
+    }
+  };
+
+  const recovery = creationRecovery && creationRecovery.custom === custom &&
+    <button type="button" className="tool-btn" disabled={creating} onClick={() => {
+      try {
+        clearCreationKey(creationRecovery.digest, creationRecovery.key);
+        setCreationRecovery(null);
+        setNote('New creation ready. Review the details and submit again to schedule it.');
+      } catch {
+        setNote('Browser storage unavailable. The attempt was not reset.');
+      }
+    }}>start a new creation</button>;
+
   const arm = () => {
     if (!chosen) { setNote('pick a blueprint first'); return; }
     const p: Record<string, string | number> = { ...typed };
@@ -305,16 +401,10 @@ export function JobsPanel() {
     // Governed effect on the owner's behalf: MUST carry onErr so a 422 (a schedule that fires
     // too often, a blueprint missing its message) is printed, not swallowed.
     const body = { blueprint: chosen.id, params: p, ...(Object.keys(options).length ? {options} : {}) };
-    const send = (flags: GuardFlags = {}) => actA(JOBS_PATH, { ...body, ...flags },
-      (r: any) => { setNote(armNote(r)); setMessage(''); setPrompt(''); reload(); },
-      guard.catchGuard(send, (err: any) => setNote(`refused · ${refusalReason(err, 'could not arm the job')}`)));
-    send();
+    void submitCreate(body, (r: any) => { setNote(armNote(r)); setMessage(''); setPrompt(''); reload(); });
   };
   const createCustom = (body: Record<string, unknown>) => {
-    const send = (flags: GuardFlags = {}) => actA(JOBS_PATH, { ...body, ...flags },
-      (r: any) => { setNote(armNote(r)); setCustom(false); reload(); },
-      guard.catchGuard(send, (err: any) => setNote(`refused · ${refusalReason(err)}`)));
-    send();
+    void submitCreate(body, (r: any) => { setNote(armNote(r)); setCustom(false); reload(); });
   };
 
   const drive = (id: string, op: 'run' | 'pause' | 'resume') =>
@@ -593,15 +683,16 @@ export function JobsPanel() {
             <ScheduleBuilder onChange={setWhen}/>
             <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} value={options} onChange={setOptions}/>
             <div style={{ display: 'flex', gap: 6 }}>
-              <button className="tool-btn" onClick={arm}>arm</button>
+              <button className="tool-btn" disabled={creating} onClick={arm}>arm</button>
               <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', alignSelf: 'center' }}>a task-type job still crosses the approval queue; a reminder never touches the model</span>
             </div>
           </div>
         )}
-        <button className="tool-btn" onClick={()=>{setNote(null);setCustom(true);}}>custom job</button>
-        {custom && <JobCreateDialog toolsets={arr(toolCatalog.d, 'toolsets')} onClose={()=>{guard.cancel();setCustom(false);}} error={note} guard={guard.view} onSave={createCustom}/>}
+        <button className="tool-btn" disabled={creating} onClick={()=>{setNote(null);setCreationRecovery(null);setCustom(true);}}>custom job</button>
+        {custom && <JobCreateDialog toolsets={arr(toolCatalog.d, 'toolsets')} onClose={()=>{guard.cancel();setCreationRecovery(null);setCustom(false);}} error={note} guard={guard.view} onSave={createCustom} busy={creating} recovery={recovery}/>}
         {!custom && guard.view}
         {note && !custom && <Note c={note.startsWith('refused') ? 'var(--red)' : 'var(--accent-light)'}>{note}</Note>}
+        {!custom && recovery}
       </div>
     </Card>
   );

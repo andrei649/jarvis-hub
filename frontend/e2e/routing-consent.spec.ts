@@ -2124,6 +2124,86 @@ test('scheduled jobs in Chat preserve the draft through a reminder lifecycle', a
   await expect(button('Delete ' + name)).toHaveCount(0);
 });
 
+for (const deleted of [false, true]) {
+  const outcome = deleted ? 'after deletion' : 'after reload';
+  test(`scheduled jobs in Chat recover a lost creation reply ${outcome}`, async ({page}) => {
+    await page.context().route('**/*', route =>
+      new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
+    await page.goto('/v2/chat');
+    const habit = 'Private reminder ' + randomUUID();
+    const when = `0 12 1 ${(new Date().getUTCMonth() + 6) % 12 + 1} *`;
+    const button = (name: string) => page.getByRole('button', {name, exact: true});
+    const prepare = async () => {
+      await button('Options').click();
+      await button('Scheduled jobs').click();
+      await button('Habit reminder').click();
+      await page.getByLabel('habit', {exact: true}).fill(habit);
+      await page.getByLabel('when', {exact: true}).fill(when);
+    };
+    await prepare();
+    const path = new URL('/api/jobs', page.url()).href;
+    const keys: (string | null)[] = [];
+    let original = '';
+    await page.route(path, async route => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      keys.push(await route.request().headerValue('Idempotency-Key'));
+      if (keys.length > 1) return route.fallback();
+      // Let the real hub commit. Only the return trip fails.
+      const response = await route.fetch();
+      expect(response.status()).toBe(201);
+      original = (await response.json()).job.id;
+      await route.abort('failed');
+    });
+    const lost = page.waitForEvent('requestfailed', r => r.url() === path && r.method() === 'POST');
+    await button('arm').click();
+    await lost;
+    expect(original).toBeTruthy();
+    await expect(page.getByText(/Outcome unknown/)).toBeVisible();
+    if (deleted) {
+      const removed = await page.request.delete(path + '/' + original, {headers: adminHeaders});
+      expect(removed.ok()).toBeTruthy();
+    }
+    expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain(habit);
+    await page.reload();
+    await prepare();
+    const retried = page.waitForResponse(r => r.url() === path && r.request().method() === 'POST');
+    await button('arm').click();
+    const replay = await retried;
+    const matchingIds = async (): Promise<string[]> => {
+      const list = await page.request.get(path, {headers: adminHeaders});
+      expect(list.ok()).toBeTruthy();
+      return (await list.json()).jobs
+        .filter((job: {action: {message?: string}}) => job.action.message === habit)
+        .map((job: {id: string}) => job.id);
+    };
+    try {
+      expect(await matchingIds()).toEqual(deleted ? [] : [original]);
+      expect(keys[0]).toBeTruthy();
+      expect(keys).toEqual([keys[0], keys[0]]);
+      if (deleted) {
+        expect(replay.status()).toBe(409);
+        expect(await replay.json()).toMatchObject({error: 'job_creation_deleted', job_id: original});
+        await button('start a new creation').click();
+        expect(await matchingIds()).toEqual([]);
+        const fresh = page.waitForResponse(r => r.url() === path && r.request().method() === 'POST');
+        await button('arm').click();
+        expect((await fresh).status()).toBe(201);
+        expect(keys[2]).toBeTruthy();
+        expect(keys[2]).not.toBe(keys[0]);
+        const ids = await matchingIds();
+        expect(ids).toHaveLength(1);
+        expect(ids[0]).not.toBe(original);
+      } else {
+        expect(replay.status()).toBe(200);
+        expect(await replay.json()).toMatchObject({replayed: true, job: {id: original}, first_run: null});
+        await expect(page.getByText('confirmed · existing job ' + original, {exact: false})).toBeVisible();
+      }
+    } finally {
+      for (const id of await matchingIds()) await page.request.delete(path + '/' + id, {headers: adminHeaders});
+    }
+  });
+}
+
 test('daily cloud spend reconciles a reported turn and stops the next cloud call while local Chat works', async ({page}) => {
   const headers = adminHeaders;
   const report = async () => {

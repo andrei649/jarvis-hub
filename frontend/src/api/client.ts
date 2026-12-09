@@ -367,9 +367,10 @@ export async function apiPutBytes<T = unknown>(path: string, data: Blob, opts?: 
 }
 
 export async function apiPost<T = unknown>(path: string, body?: unknown,
-  opts?: { admin?: boolean; accept?: AcceptRefusal; timeoutMs?: number }): Promise<T> {
-  const reqOpts = (opts?.admin !== undefined || opts?.timeoutMs !== undefined)
-    ? { admin: opts?.admin, timeoutMs: opts?.timeoutMs }
+  opts?: { admin?: boolean; accept?: AcceptRefusal; timeoutMs?: number; idempotencyKey?: string }): Promise<T> {
+  const reqOpts = (opts?.admin !== undefined || opts?.timeoutMs !== undefined || opts?.idempotencyKey !== undefined)
+    ? { admin: opts?.admin, timeoutMs: opts?.timeoutMs,
+        headers: opts?.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : undefined }
     : undefined;
   const res = await request('POST', path, body, reqOpts);
   if (!res.ok) {

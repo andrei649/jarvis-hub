@@ -121,6 +121,51 @@ def test_an_interval_instruction_queues_one_first_run_at_creation(hub):
     assert request["request"]["run"]["id"] == runs[0]["id"]
 
 
+def test_keyed_first_run_retries_report_current_receipt_once(hub):
+    client, orch, _tg, _stop = hub
+    headers = {**ADMIN, "Idempotency-Key": "digest-first-run"}
+    body = {"name": "water", "schedule_text": "every 2 hours",
+            "action": {"type": "remind", "message": "water"}, "first_run": True}
+    created = client.post("/api/jobs", json=body, headers=headers)
+    assert created.status_code == 201
+    job_id = created.json()["job"]["id"]
+    first_id = created.json()["first_run"]["id"]
+    replay = client.post("/api/jobs", json=body, headers=headers)
+    assert replay.status_code == 200 and replay.json()["first_run"]["id"] == first_id
+    assert replay.json()["replayed"] is True
+    assert len(orch.jobs.store.dispatch.outstanding()) == 1
+    asyncio.run(orch.jobs.drain_manual())
+    assert len(_runs(client, job_id)) == 1
+    again = client.post("/api/jobs", json=body, headers=headers)
+    assert again.status_code == 200 and again.json()["first_run"]["status"] != "queued"
+    assert "now" not in again.json()["confirmation"]
+    assert len(_runs(client, job_id)) == 1 and len(orch.jobs.store.list()) == 1
+    assert not orch.jobs.store.dispatch.outstanding()
+    with orch.jobs.store._lock, orch.jobs.store._conn:
+        orch.jobs.store._conn.execute("DELETE FROM job_requests WHERE id=?", (first_id,))
+    old_history = client.post("/api/jobs", json=body, headers=headers)
+    assert old_history.status_code == 200
+    assert old_history.json()["first_run"]["status"] == "history_unavailable"
+
+
+def test_keyed_create_interrupted_after_insert_is_not_replayed(hub, monkeypatch):
+    client, orch, _tg, _stop = hub
+    headers = {**ADMIN, "Idempotency-Key": "interrupted-create"}
+    original = orch.jobs.register
+
+    def interrupted(_job):
+        raise RuntimeError("interrupted after insert")
+
+    monkeypatch.setattr(orch.jobs, "register", interrupted)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        client.post("/api/jobs", json=ASK_EVERY_2H, headers=headers)
+    monkeypatch.setattr(orch.jobs, "register", original)
+    [job] = orch.jobs.store.list()
+    retry = client.post("/api/jobs", json=ASK_EVERY_2H, headers=headers)
+    assert retry.status_code == 409 and retry.json()["error"] == "job_creation_incomplete"
+    assert retry.json()["job_id"] == job.id and len(orch.jobs.store.list()) == 1
+
+
 def test_a_calendar_schedule_waits_for_its_slot(hub):
     client, orch, telegram, _stop = hub
     for created in (_create(client, blueprint="morning_brief"),
