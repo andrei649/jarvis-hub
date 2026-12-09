@@ -21,6 +21,10 @@ The base version can stop a single text reply and [transfer selected short chats
 
 ### Checks on the combined preview
 
+For [local model choice](#compare-installed-local-models), two simulated providers shared a model name in a 27-choice catalog. Their loaded windows were 8,192 and 4,096 tokens. The terminal selected the last entry. In a separate trial, the desktop selected the same provider and model, and a fresh terminal confirmed both. The Romanian view retained the selection after reload at 390 pixels. The inventory tests cover failed refresh, duplicate identities, mismatched revisions, unavailable fields and zero GPU memory.
+
+During development, 382 focused Windows tests passed. After the native context fallback and terminal wording changes, 63 affected Windows tests passed. Linux passed 383 focused tests. The desktop passed 5,400 frontend tests and 18 browser scenarios. After translating the remaining picker controls, both TypeScript checks, 29 affected tests and the narrow desktop trial passed again. Live hardware performance, external prices and the full backend run remain unverified.
+
 For [ordered chat skills](chat-skills.md), the desktop trial selected three procedures, reordered them and removed one. The local responder received the remaining two once each in the chosen order. The Romanian controls were checked at 390 pixels. Three separate terminal calls to a disposable hub selected two procedures, one and then none. Only the requested bodies reached the chat model. Both HTTP paths also repeated five selections over four turns, preserved the original question and stopped repeating them on clear. A regression covers the default desktop recipient when classification suggests another agent.
 
 The frontend passed 5,396 tests, both TypeScript checks and 17 browser scenarios. On Windows, 654 focused tests passed and 22 were skipped. The wider Linux selection passed 739 tests and skipped 10 shell checks because zsh was unavailable. The full backend run, live providers, native mobile and migration of a real profile remain open.
@@ -111,14 +115,14 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 
 ### Evidence after the review
 
-As of December 9 the preview has specific progress notes for **34 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
+As of December 9 the preview has specific progress notes for **37 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
 
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
 | Backlog family | P0 at review | With new evidence | IDs and trials |
 | --- | ---: | ---: | --- |
 | HM-22 · Approvals and network access | 46 | 2 | [H488](memory-write-review.md), [H555](mcp-catalog-change.md) |
-| HM-07 · Model selection | 36 | 3 | [H031, H261](#model-selection), [H381](prompt-attribution.md) |
+| HM-07 · Model selection | 36 | 6 | [H031, H261](#model-selection), [H381](prompt-attribution.md), [H369, H377, H634](#compare-installed-local-models) |
 | HM-04 · Chat continuity | 30 | 8 | [H060, H395, H678, H697](chat-reconnect.md), [H141, H436, H437, H439](hermes-preview.md) |
 | HM-13 · Scheduled work | 23 | 5 | [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
 | HM-10 · Skills | 22 | 6 | [H024, H147, H346, H352, H647](skill-versions.md), [H338](chat-skills.md) |
@@ -126,7 +130,7 @@ The table groups each requirement by its original backlog family. A zero means t
 | HM-06 · Profiles | 16 | 1 | [H269](credential-readiness.md) |
 | HM-09 · Memory | 15 | 4 | [H045](memory-write-review.md#local-search-after-restart), [H424, H605](memory-write-review.md), [H425](memory-removal.md) |
 | HM-25 · Migration and recovery | 11 | 3 | [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
-| **Total** | **220** | **34** | |
+| **Total** | **220** | **37** | |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 
@@ -158,6 +162,24 @@ The 220 P0 entries span 26 steps. The [full inventory](research/2026-12-08-herme
 These trials can advance several rows together. Keep the audit totals dated until the complete requirements are reassessed.
 
 ## Model selection
+
+### Compare installed local models
+
+As the owner, open **Model Setup → Browse local models**. Choose LM Studio or Ollama, then search for part of a name. The list includes matches beyond the first twenty. Open **Details** to read the full identifier, especially if two providers use the same name. Only choose **set default** when you want to change the hub's local selection. Check the [actual route](prompt-attribution.md) on your next turn. Agent policy and task overrides still apply.
+
+The same reported values appear in `nerva model`, its interactive picker and its JSON output. Missing fields mean the server supplied no usable value. Older hubs can return names without details.
+
+| Value | How to use it |
+| --- | --- |
+| Loaded context | The token window reported for the running instance. A window of 8,192 can be much smaller than the catalog maximum of 131,072. Instructions, history and the reply share the window. |
+| Catalog maximum | A model limit. Increasing the loaded window can require more memory. |
+| Catalog size and resident VRAM | Compare package size separately from current GPU memory use. A reported zero is meaningful. Neither value establishes that the next load will fit. |
+| Parameters and quantization | Check the variant before comparing sizes or performance. |
+| Vision and tool training | Provider declarations. They grant no permissions and do not guarantee that the current chat adapter supports the feature. |
+
+The hub refreshes its inventory on demand after an eight-second cache window. Reload after that interval if a server changed. It reads the configured [LM Studio native catalog](https://lmstudio.ai/docs/developer/rest/list) alongside the existing compatibility and [legacy status](https://lmstudio.ai/docs/developer/rest/endpoints) lists. Exact loaded instance IDs determine context. An unavailable legacy probe can leave lifecycle status unknown even when native details are present. For Ollama the hub combines [installed tags](https://docs.ollama.com/api/tags) and [running models](https://docs.ollama.com/api/ps), withholding runtime details across a known digest mismatch. A failed refresh leaves unavailable fields unknown. No model is downloaded or prompted by listing.
+
+These desktop and terminal changes advance H369, H377 and H634. Cloud price refresh, a combined desktop picker across provider types and measured fit and speed on real hardware remain open. Native mobile stays frozen.
 
 ### Choose a model on the running hub
 
