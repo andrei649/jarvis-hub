@@ -1018,6 +1018,7 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
             <button type="button" className="n-btn n-btn--sm n-btn--bare" onClick={dismissDropped}>{s.dismiss}</button>
           </p>}
         </div>
+        {reconnectingChat && <div className="n-composer__reconnect-status" role="status">{s.reconnecting}</div>}
         <div className="n-composer__field" style={{position:'relative'}}>
           <ContextRefHints items={refs} onPick={ref=>setVal(acceptRef(val,ref))}/>
           <label className="n-composer__label" htmlFor={inputId} data-visually-hidden="">{recipientName ? fmt(s.composerLabel, { agent: recipientName }) : s.toChoose}</label>
@@ -1149,7 +1150,6 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
             <button type="button" className="n-tmenu__item" disabled={previousImageDisabled}
               onClick={() => { closeOptions(); void draft.loadActiveImages(); }}>{s.usePreviousImage}</button>
           </TalkMenu>
-          {reconnectingChat && <span className="n-composer__reconnect-status" role="status">{s.reconnecting}</span>}
           <span className="n-composer__keys" title={s.keysTitle}>
             <span><code>/</code> {s.keysCommands}</span><span><code>@</code> {s.keysFiles}</span>
           </span>

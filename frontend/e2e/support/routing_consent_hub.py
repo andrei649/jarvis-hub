@@ -36,6 +36,11 @@ from fake_openai_server import embed as fixture_embed
 from workspace_hub import scrubbed  # noqa: E402
 
 LOCAL_MODEL = "nerva-routing-local"
+RECONNECT_PROMPT = "Finish the synthetic reconnect archive note"
+RECONNECT_FIRST = ("North star lights the archive. The reading room opens at noon. "
+                   "A librarian sets out three notebooks beside the window. "
+                   "The oldest one contains a hand drawn map of the village. ")
+RECONNECT_REPLY = RECONNECT_FIRST + "Amber ink marks the second line. The final page is blue."
 STEER_CORRECTION = "Use the cobalt ending instead."
 STEER_ANSWER = "The cobalt ending was used."
 ADMIN_TOKEN = "route-proof-admin"
@@ -197,6 +202,8 @@ class InterruptibleModel(FakeOpenAIServer):
         self.steer_trial_active = False
         self.steer_primary_status = 503
         self.steer_trial_start_at = 0
+        self.reconnect_waiting = threading.Event()
+        self.reconnect_release = threading.Event()
 
     def failure_status(self, payload):
         model = payload.get("model")
@@ -300,6 +307,14 @@ class InterruptibleModel(FakeOpenAIServer):
             return {}
 
     def stream_chunks(self, prompt, reply, model, completion_id):
+        if RECONNECT_PROMPT in prompt:
+            yield {"id": completion_id, "model": model, "object": "chat.completion.chunk",
+                   "choices": [{"index": 0, "finish_reason": None,
+                                "delta": {"content": RECONNECT_FIRST}}]}
+            self.reconnect_waiting.set()
+            self.reconnect_release.wait(30)
+            yield from super().stream_chunks(prompt, RECONNECT_REPLY[len(RECONNECT_FIRST):], model, completion_id)
+            return
         if model == "trial-ready" and "fallback-trial-steer" in prompt:
             reply = STEER_ANSWER if prompt.count(STEER_CORRECTION) == 1 else "Correction missing or repeated."
         if "Pause after a visible fragment" in prompt and "Check the next question" not in prompt:
@@ -324,6 +339,7 @@ class InterruptibleModel(FakeOpenAIServer):
 
     def stop(self):
         self.release.set()
+        self.reconnect_release.set()
         super().stop()
 
 
@@ -458,6 +474,23 @@ def main() -> None:
 
             web.app.add_api_route(
                 "/__test/fallback-steer", fallback_steer_trial, methods=["GET", "POST", "PUT", "DELETE"],
+                dependencies=[Depends(web._admin_guard)], include_in_schema=False,
+            )
+
+            async def reconnect_trial(request: Request) -> dict:
+                if request.method == "PUT":
+                    local.reconnect_release.set()
+                with local._lock:
+                    calls = sum(row["path"] == "/v1/chat/completions"
+                                and row["body"].get("stream") is True
+                                and RECONNECT_PROMPT in split_messages(row["body"].get("messages"))[1]
+                                for row in local.requests)
+                return {"prompt": RECONNECT_PROMPT, "first": RECONNECT_FIRST,
+                        "reply": RECONNECT_REPLY, "waiting": local.reconnect_waiting.is_set()
+                        and not local.reconnect_release.is_set(), "calls": calls}
+
+            web.app.add_api_route(
+                "/__test/reconnect-stream", reconnect_trial, methods=["GET", "PUT"],
                 dependencies=[Depends(web._admin_guard)], include_in_schema=False,
             )
 

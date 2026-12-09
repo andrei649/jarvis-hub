@@ -2473,12 +2473,12 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (447 files, 103,427 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (447 files, 103,473 LOC)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
 - frontend/src/api/actions.ts (237L) apis:/api/agents,/api/channels/inbox,/api/ops/estop+8
 - frontend/src/api/backup-save.ts (57L)
-- frontend/src/api/client.ts (589L) apis:/api/canvas/blender-export,/api/canvas/blender-preview,/api/canvas/export+2
+- frontend/src/api/client.ts (626L) apis:/api/canvas/blender-export,/api/canvas/blender-preview,/api/canvas/export+2
 - frontend/src/api/decisions.ts (197L) apis:/api/autonomy/tasks/{}/preview
 - frontend/src/api/images.ts (383L) apis:/api/media,/api/media/generate,/api/media/generated+1
 - frontend/src/api/live.ts (621L) apis:/api/a2a/peers,/api/admin/agents/stats,/api/admin/env+16
@@ -2490,7 +2490,7 @@
 - frontend/src/api/status-chrome.ts (36L)
 - frontend/src/api/ttsStream.ts (166L)
 - frontend/src/api/types.ts (103L)
-- frontend/src/app.tsx (1759L) apis:/api/analytics/locality,/api/onboarding/command-center,/api/security/audit/verify
+- frontend/src/app.tsx (1768L) apis:/api/analytics/locality,/api/onboarding/command-center,/api/security/audit/verify
 - frontend/src/appearance.ts (246L) apis:/api/preferences/appearance
 - frontend/src/artifacts.tsx (363L) apis:/api/canvas,/api/canvas/post
 - frontend/src/base-path.ts (20L)

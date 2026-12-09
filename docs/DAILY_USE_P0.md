@@ -139,7 +139,7 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 
 ### Evidence after the review
 
-As of December 9 the preview has specific progress notes for **42 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
+As of December 9 the preview has specific progress notes for **43 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
 
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
@@ -147,14 +147,14 @@ The table groups each requirement by its original backlog family. A zero means t
 | --- | ---: | ---: | --- |
 | HM-22 · Approvals and network access | 46 | 2 | [H488](memory-write-review.md), [H555](mcp-catalog-change.md) |
 | HM-07 · Model selection | 36 | 9 | [H031, H261](#model-selection), [H381](prompt-attribution.md), [H369, H377, H634](#compare-installed-local-models), [H374, H606, H635](#try-another-model-on-the-same-local-server) |
-| HM-04 · Chat continuity | 30 | 9 | [H195](hermes-preview.md#branch-a-chat-or-move-it-to-a-project), [H060, H395, H678, H697](chat-reconnect.md), [H141, H436, H437, H439](hermes-preview.md) |
+| HM-04 · Chat continuity | 30 | 10 | [H140](chat-reconnect.md#resume-the-same-reply), [H195](hermes-preview.md#branch-a-chat-or-move-it-to-a-project), [H060, H395, H678, H697](chat-reconnect.md), [H141, H436, H437, H439](hermes-preview.md) |
 | HM-13 · Scheduled work | 23 | 5 | [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
 | HM-10 · Skills | 22 | 6 | [H024, H147, H346, H352, H647](skill-versions.md), [H338](chat-skills.md) |
 | HM-16 · External tools | 21 | 2 | [H300](chat-reconnect.md#check-what-an-interrupted-tool-did), [H554](mcp-independent-consent.md) |
 | HM-06 · Profiles | 16 | 1 | [H269](credential-readiness.md) |
 | HM-09 · Memory | 15 | 4 | [H045](memory-write-review.md#local-search-after-restart), [H424, H605](memory-write-review.md), [H425](memory-removal.md) |
 | HM-25 · Migration and recovery | 11 | 4 | [H005](hermes-preview.md#browse-by-source-and-recorded-calls), [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
-| **Total** | **220** | **42** | |
+| **Total** | **220** | **43** | |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 
@@ -182,6 +182,7 @@ The 220 P0 entries span 26 steps. The [full inventory](research/2026-12-08-herme
 
 | Requirement | What passed | What to keep open |
 | --- | --- | --- |
+| H140 | The browser displayed the opening words, lost the stream and received a temporary refusal on resume. The next attempt reconstructed the full reply before the final confirmation. Reload showed the same text. One question reached the model. | Recovery is opt-in for ordinary desktop text in the same tab. Check history after a restart. |
 | H697 | Deleting a conversation in one window notified the other. The draft survived. After explicit recovery, the model and saved history each received the question once. A replacement with the same ID also required review. | Other clients and attachment flows |
 | H060, H395 | Stop during a broken stream held two follow-ups until the user chose one. Desktop corrections now have separate queue and consumption receipts. A missing match leaves an editable copy. | Workshop tasks, other input types, cross-window recovery and longer outages |
 | H678 | An opted-in visible reply fragment survived Stop or reload without being replayed to the model. | Replies with no visible fragment and other adapters |

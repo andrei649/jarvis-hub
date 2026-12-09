@@ -189,9 +189,9 @@ it('marks a reply incomplete when the accepted relay cannot recover it', async (
   fireEvent.click(screen.getByRole('button', { name: 'Reconnect text replies' }));
   fireEvent.change(document.querySelector('[data-composer]')!, { target: { value: 'Question' } });
   fireEvent.click(composerSend());
-  await waitFor(() => expect(document.querySelector('.n-composer__reconnect-status')?.textContent).toBe('Reconnecting…'));
+  await screen.findByText(/Reconnecting to the same reply/);
   await act(async () => releaseResume(new Response('{}', { status: 404 })));
-  await screen.findByText(/Connection ended before completion/);
+  await screen.findByText(/no longer available to resume/i);
   expect(screen.getByText('Partial')).toBeTruthy();
   expect(document.querySelector('.n-composer__reconnect-status')).toBeNull();
 });

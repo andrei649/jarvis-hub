@@ -62,6 +62,15 @@ Same flow but step 7 calls `backend.generate_stream(..., on_token=on_token)`.
 - Same `detect_llm_control` short-circuit as non-streaming (step 2b): the narrated
   result is pushed via `on_token` and returned before routing.
 
+### Recover a desktop text reply
+
+With [reconnect](chat-reconnect.md#resume-the-same-reply) enabled, the desktop
+submits one prompt. `agents/core/chat_reconnect.py` retains ordered events in
+the serving process. `frontend/src/api/client.ts` advances the cursor after
+handling each event. Only a resume request can repeat. A later interruption
+gets a fresh retry window if the cursor advanced. A missing stream or an
+invalid cursor leaves the visible fragment marked incomplete.
+
 ### Chat recipient and routing policy
 
 The authenticated `GET /api/agents` roster includes each agent's configured

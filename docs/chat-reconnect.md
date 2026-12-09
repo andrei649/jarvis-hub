@@ -12,6 +12,29 @@ Use **Stop** to interrupt deliberately. An action already in progress may
 still finish. If recovery fails, inspect the conversation, approvals and
 activity before deciding whether to send another message.
 
+### Resume the same reply
+
+Leave the tab open. When you see **Reconnecting to the same reply**, Nerva
+asks for the text and events after the last one it received. You can still
+choose **Stop**. If the reply is unavailable or the retry window ends, read
+the visible fragment and check history and activity. An action may have
+finished even if its confirmation never arrived.
+
+Some replies appear all at once. For example, when Nerva needs the complete
+text to check for private values, it can wait until generation finishes
+before displaying the first word. Reconnection also works during that wait.
+
+The desktop retries a broken connection or a temporary gateway error on
+resume for up to ten seconds. It respects a server request to wait. Getting
+another numbered event gives a later interruption a fresh window. Empty
+connections do not extend it. If the first request returns a gateway error
+(502 or 504), the desktop can look for that same turn even before seeing
+any text. It never submits the prompt again during recovery.
+
+This works in the original tab while the hub still has the reply in memory.
+After a reload, open history for a completed reply. To keep unfinished text
+on the hub, enable the separate interrupted-text option before starting.
+
 ### Correct a running local reply
 
 While a text reply is running in Chat, type a short correction and choose
@@ -250,7 +273,10 @@ turn after the model receives the clock result.
 The [server regressions](../tests/test_chat_reconnect.py) exercise disconnect,
 ordering, Stop, expiry, erasure, identity changes and a lost final frame after
 a recorded effect. The [desktop trial](../frontend/e2e/routing-consent.spec.ts)
-cuts the first response and counts deliveries at a loopback model. These cover
+cuts the reply after visible text, refuses the first resume attempt and checks
+the reconstructed text before releasing the final confirmation. After reload
+it checks the same saved reply and one request to the loopback model. A second
+trial breaks the stream before the first word appears. These cover
 short interruptions for H140 and H177. A separate H060 and H395 trial holds
 two questions, cuts the reply during Stop, checks the interruption receipt
 and releases only the second question. Its model and history each see that

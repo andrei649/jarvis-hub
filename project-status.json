@@ -225,7 +225,7 @@
   "routes": 1017,
   "tests": {
     "backend": 38374,
-    "frontend": 5443,
+    "frontend": 5448,
     "mobile": 534
   },
   "version": "1.0.0"

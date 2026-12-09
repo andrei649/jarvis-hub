@@ -8,6 +8,8 @@ Read the [Olympus comparison](research/2026-12-09-hermes-olympus.md). The releas
 
 Follow the [implementation order for all 220 P0 contracts](DAILY_USE_P0.md). Begin with one local conversation, verify its actual model and recover it after interruption. Move individual workflows as they pass the trials below.
 
+For step 02, [resume a desktop text reply](chat-reconnect.md#resume-the-same-reply) after the first words appear. Check that the rest arrives once. A hub restart or a closed tab still needs separate recovery from history. Keep two-window recovery and Workshop corrections open.
+
 For step 01, [compare installed local models](DAILY_USE_P0.md#compare-installed-local-models). Filter by provider, inspect the loaded context and check the full model ID before switching. Measure actual memory use and speed separately on the target machine. [Set a local fallback order](DAILY_USE_P0.md#try-another-model-on-the-same-local-server), check which model answered and clear the list. Keep cross-provider recovery and separate auxiliary chains open.
 
 For step 11, [combine up to five skills](chat-skills.md) in Chat and try a repeated selection in the terminal. Check the order and clear it before switching tasks. Then [compare and restore a skill](skill-versions.md) in the desktop Marketplace. Verify which instructions load after restarting. Keep third-party imports and execution permissions separate.

@@ -792,12 +792,17 @@ function App({ floating = false }: {
     setThinking({ label: t.think + ' · routing', route: null });
     const updateBubble=(change:(message:any)=>any)=>setMessages((messages)=>messages.map(message=>message._turnId===id?change(message):message));
     let receivedFrame=false;
-    const incomplete=()=>{
+    const incomplete=(reason?: 'unavailable' | 'timeout')=>{
       if (holdEnabledNow.current) holdAfterStop.current = true;
       settle('');
-      markIncomplete(lang==='ro'
-        ? 'Conexiunea s-a închis înainte de confirmarea rezultatului. Răspunsul poate fi incomplet. Verifică istoricul și activitatea înainte să retrimiți.'
-        : 'Connection ended before completion. The reply may be incomplete. Check history and activity before sending again.');
+      const cause = reason === 'unavailable'
+        ? (lang==='ro' ? 'Răspunsul nu mai poate fi reluat din acest punct.' : 'This reply is no longer available to resume from this point.')
+        : reason === 'timeout'
+          ? (lang==='ro' ? 'Timpul de reconectare a expirat.' : 'The reconnect window ended.')
+          : (lang==='ro' ? 'Conexiunea s-a închis înainte de confirmarea rezultatului.' : 'Connection ended before completion.');
+      markIncomplete(cause + (lang==='ro'
+        ? ' Răspunsul poate fi incomplet. Verifică istoricul și activitatea înainte să retrimiți.'
+        : ' The reply may be incomplete. Check history and activity before sending again.'));
     };
     // Only /new has a replay binding for both sides of a session transition.
     const ordinaryTextTurn = source === 'typed' && !demo &&
@@ -960,7 +965,11 @@ function App({ floating = false }: {
       if(!closed && epoch===turnEpoch.current && id===latestTextTurn.current)setCurrentOutcome(null);
       if (requestedSession && err?.status===409 && err?.body?.error==='session_replaced') { refusedSession(true); return; }
       if (requestedSession && err?.status===404 && err?.body?.error==='session_not_found') { refusedSession(false); return; }
-      if((receivedFrame || err?.reconnectUncertain) && err?.name!=='AbortError'){incomplete();return;}
+      if((receivedFrame || err?.reconnectUncertain) && err?.name!=='AbortError'){
+        const unavailable = err?.reconnectUncertain && (err.status===404 || err.status===409);
+        incomplete(unavailable ? 'unavailable' : err?.reconnectExpired ? 'timeout' : undefined);
+        return;
+      }
       if (history && err?.name !== 'AbortError') {
         setMessages(messages => [...messages.filter(message => message._turnId !== id && message._historyTurnId !== id), { role: 'agent', who: 'system',
           role_label: '', ts: fmtTimeShort(new Date()), text: lang === 'ro'

@@ -527,7 +527,12 @@ export async function postReconnectStream(path: '/chat/stream', body: unknown, o
     let initial: Response | undefined;
     try { initial = await send(path); }
     catch (error) { sendUncertain = true; current(); /* The send may have reached the hub; only resume it. */ }
-    if (initial) {
+    // A gateway can lose the response after forwarding the prompt. Only look up that turn.
+    const gatewayLostReply = initial?.status === 502 || initial?.status === 504;
+    if (gatewayLostReply) {
+      sendUncertain = true;
+      void initial?.body?.cancel().catch(() => {});
+    } else if (initial) {
       if (!initial.ok) await failMutation('POST', path, initial);
       accepted = initial.headers.get('X-Nerva-Reconnect') === '1';
       if (!accepted) return readLegacyStream(initial, path, onEvent);
@@ -536,21 +541,53 @@ export async function postReconnectStream(path: '/chat/stream', body: unknown, o
     }
     if (complete) return;
     opts.onReconnectStateChange?.(true);
-    const deadline = Date.now() + 10_000;
+    let deadline = Date.now() + 10_000;
+    let backoff = 250;
+    const waitToResume = async (retryAfter?: string | null) => {
+      current();
+      const requested = !retryAfter ? 0 : /^\d+$/.test(retryAfter)
+        ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+      const delay = Math.min(deadline - Date.now(), Math.max(backoff, requested || 0));
+      backoff = Math.min(backoff * 2, 1000);
+      await new Promise<void>(resolve => {
+        const done = () => {
+          clearTimeout(timer);
+          opts.signal?.removeEventListener('abort', done);
+          resolve();
+        };
+        const timer = setTimeout(done, delay);
+        opts.signal?.addEventListener('abort', done, {once:true});
+      });
+      current();
+    };
+    if (gatewayLostReply && initial?.headers.has('Retry-After')) await waitToResume(initial.headers.get('Retry-After'));
     while (!complete && Date.now() < deadline) {
       current();
       let response: Response;
       try { response = await send('/chat/stream/resume', cursor, Math.min(2000, deadline - Date.now())); }
-      catch { current(); await new Promise(resolve => setTimeout(resolve, 150)); continue; }
+      catch { await waitToResume(); continue; }
+      if ([502, 503, 504].includes(response.status)) {
+        void response.body?.cancel().catch(() => {});
+        await waitToResume(response.headers.get('Retry-After'));
+        continue;
+      }
       if (!response.ok) await failMutation('POST', '/chat/stream/resume', response);
       if (response.headers.get('X-Nerva-Reconnect') !== '1') throw new Error('chat resume not accepted');
       accepted = true;
       opts.onReconnectStateChange?.(false);
+      const before = cursor;
       try { await readOrdered(response); }
       catch (error) { if (!(error as { transport?: boolean })?.transport) throw error; current(); }
-      if (!complete) { opts.onReconnectStateChange?.(true); await new Promise(resolve => setTimeout(resolve, 150)); }
+      if (!complete) {
+        opts.onReconnectStateChange?.(true);
+        // A later break gets its own window only after actual progress.
+        if (cursor > before) {
+          deadline = Date.now() + 10_000;
+          backoff = 250;
+        } else await waitToResume();
+      }
     }
-    if (!complete) throw new Error('chat stream incomplete after reconnection');
+    if (!complete) throw Object.assign(new Error('chat stream incomplete after reconnection'), {reconnectExpired:true});
   } catch (error) {
     unrecoverable = true;
     if ((accepted || sendUncertain) && !opts.signal?.aborted && error instanceof Error)

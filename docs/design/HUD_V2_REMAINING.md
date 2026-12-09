@@ -1,9 +1,11 @@
 # HUD v2 — Remaining work (next PR)
 
-Desktop Chat can [reconnect a typed reply](../chat-reconnect.md) in the same
+Desktop Chat can [reconnect a typed reply](../chat-reconnect.md#resume-the-same-reply) in the same
 page. In **Options**, enable reconnect or **Hold follow-ups** independently.
 The latter keeps later typed messages in the tab for individual release. A short interruption can now recover
-ordered events without submitting the prompt again. Owners can also opt into [saved fragments](../chat-reconnect.md#read-an-interrupted-answer-after-reopening)
+ordered events without submitting the prompt again. A notice above the input
+explains the retry. If the window ends or the hub can no longer resume,
+check the fragment and activity before repeating work. Owners can also opt into [saved fragments](../chat-reconnect.md#read-an-interrupted-answer-after-reopening)
 and reopen recent interrupted text after a reload or hub restart. Desktop users can separately enable
 [encrypted browser copies](../chat-reconnect.md#recover-unsent-text) of
 the composer and held text. Unlocking is read-only. Live generation,

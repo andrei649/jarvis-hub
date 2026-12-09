@@ -177,6 +177,142 @@ for (const interruption of ['Stop', 'reload']) {
   });
 }
 
+// The later provider setup can defer all visible text until completion.
+test('a visible short stream retries a busy resume and completes the same reply once', async ({page}) => {
+  await routing(page);
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  const session = (await ask(page, '/new')).end.session_id;
+  await to(page).selectOption('frigga');
+  const options = page.getByRole('button', {name: 'Options', exact: true});
+  const option = page.getByRole('button', {name: 'Reconnect text replies'});
+  await options.click();
+  await expect(option).toHaveAttribute('aria-pressed', 'false');
+  await option.click();
+  await expect(options).toContainText('Reconnect on');
+  await page.keyboard.press('Escape');
+  const before = await routing(page);
+  const trial = '/__test/reconnect-stream';
+  type Trial = {prompt: string; first: string; reply: string; waiting: boolean; calls: number};
+  const read = async (): Promise<Trial> => {
+    const response = await page.request.get(trial, {headers: adminHeaders});
+    expect(response.status()).toBe(200);
+    return response.json() as Promise<Trial>;
+  };
+  const {prompt, first, reply: expectedReply} = await read();
+  const requests: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/chat/stream') requests.push('send ' + request.postDataJSON().message);
+    if (path === '/chat/stream/resume') requests.push('resume ' + request.headers()['last-event-id']);
+  });
+  let releaseResume!: () => void;
+  const holdResume = new Promise<void>(resolve => { releaseResume = resolve; });
+  let resumeAttempts = 0;
+  await page.route('**/chat/stream/resume', async route => {
+    if (++resumeAttempts === 1) {
+      await route.fulfill({status: 503, contentType: 'application/json', body: '{"error":"transient"}'});
+    } else {
+      await holdResume;
+      await route.continue();
+    }
+  });
+
+  // Forward real events until the browser has painted a fragment.
+  const cutReply = await page.evaluateHandle(() => {
+    let cut!: () => string;
+    const original = window.fetch.bind(window);
+    window.fetch = async (...args) => {
+      const response = await original(...args);
+      if (new URL(response.url).pathname === '/chat/stream/resume' && response.ok) {
+        // The end frame contains a full copy that could hide a dropped or repeated token.
+        const frames = await response.text();
+        const end = frames.lastIndexOf('id: ');
+        if (end < 0 || !/"type"\s*:\s*"end"/.test(frames.slice(end))) throw new Error('Missing final reply');
+        return new Response(new ReadableStream<Uint8Array>({start(controller) {
+          const encoder = new TextEncoder();
+          controller.enqueue(encoder.encode(frames.slice(0, end)));
+          window.addEventListener('finish-reply', () => {
+            controller.enqueue(encoder.encode(frames.slice(end)));
+            controller.close();
+          }, {once:true});
+        }}), {headers:response.headers});
+      }
+      if (new URL(response.url).pathname !== '/chat/stream' ||
+          response.headers.get('X-Nerva-Reconnect') !== '1') return response;
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let prefix = '';
+      let dropped = false;
+      const interrupted = new ReadableStream<Uint8Array>({
+        start(controller) {
+          cut = () => {
+            dropped = true;
+            void reader.cancel().catch(() => {});
+            controller.close();
+            const complete = prefix.slice(0, prefix.lastIndexOf('\n\n') + 2);
+            return Array.from(complete.matchAll(/^id: (\d+)/gm)).pop()![1];
+          };
+        },
+        async pull(controller) {
+          const {done, value} = await reader.read();
+          if (dropped) return;
+          if (done) return controller.close();
+          prefix += decoder.decode(value, {stream:true});
+          controller.enqueue(value);
+        },
+      });
+      return new Response(interrupted, {headers: response.headers, status: response.status});
+    };
+    return () => cut();
+  });
+
+  await field(page).fill(prompt);
+  await send(page).click();
+  const visibleReply = page.locator('[data-turn="reply"]').last().locator('[data-turn-body]');
+  await expect(visibleReply).toContainText(first.split(' ')[0], {timeout: 30_000});
+  expect(first.startsWith((await visibleReply.innerText()).trim())).toBe(true);
+  await expect.poll(async () => (await read()).waiting).toBe(true);
+  expect(requests).toEqual(['send ' + prompt]);
+  const refusedResume = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/stream/resume' && r.status() === 503);
+  const cursor = await cutReply.evaluate(cut => cut());
+  const transient = await refusedResume;
+  expect(transient.headers()['retry-after']).toBeUndefined();
+  const expectedRequests = ['send ' + prompt, 'resume ' + cursor, 'resume ' + cursor];
+  await expect.poll(() => requests).toEqual(expectedRequests);
+  const notice = page.locator('.n-composer__reconnect-status');
+  await expect(notice).toContainText('Your question will not be sent again');
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({width:390, height:820});
+  await expect(notice).toBeVisible();
+  expect(await notice.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+  await page.setViewportSize(viewport);
+  expect((await read()).waiting).toBe(true);
+  const successfulResume = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/stream/resume' && r.status() === 200);
+  releaseResume();
+  expect((await page.request.put(trial, {headers: adminHeaders})).status()).toBe(200);
+  await successfulResume;
+  await expect(visibleReply).toHaveText(expectedReply, {timeout: 30_000});
+  await page.evaluate(() => window.dispatchEvent(new Event('finish-reply')));
+  await expect(page.locator('[data-turn="reply"] [data-marker="localRunner"]')).toHaveCount(1);
+  await expect(visibleReply).toHaveText(expectedReply);
+  expect(requests).toEqual(expectedRequests);
+  const after = await routing(page);
+  expect(after.cloud.count).toBe(before.cloud.count);
+  expect((await read()).calls).toBe(1);
+  const history = await page.request.get('/memory', {headers: adminHeaders});
+  expect(history.status()).toBe(200);
+  const transcript = await history.json();
+  expect(transcript.session).toBe(session);
+  expect(transcript.turns.filter((turn: {content:string}) => turn.content === prompt)).toHaveLength(1);
+  expect(transcript.turns.filter((turn: {role:string; content:string}) => turn.role === 'assistant' && turn.content === expectedReply)).toHaveLength(1);
+  await page.reload();
+  await expect(visibleReply).toHaveText(expectedReply);
+  expect(await page.evaluate(() => sessionStorage.getItem('nerva.chat.session_id'))).toBe(session);
+  await options.click();
+  await expect(option).toHaveAttribute('aria-pressed', 'false');
+});
+
 test('cloud history is current-only by default, then includes the reviewed session only', async ({ page }) => {
   const initial = await routing(page);
   expect(initial.cloud.count).toBe(0);

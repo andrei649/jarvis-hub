@@ -410,8 +410,8 @@
 .n-composer__reconnect-on, .n-composer__reconnect-status {
   color: var(--n-emph);
   font-size: var(--n-fs-meta);
-  white-space: nowrap;
 }
+.n-composer__reconnect-on { white-space: nowrap; }
 .n-tmenu__choice { display: flex; flex-direction: column; }
 .n-tmenu__help, .n-tmenu__hint {
   font-size: var(--n-fs-meta);

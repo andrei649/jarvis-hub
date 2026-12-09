@@ -130,6 +130,90 @@ it('discards an accepted relay after malformed JSON without resending the prompt
   expect(paths).toEqual(['/chat/stream', '/chat/stream/discard']);
 });
 
+it('waits out a temporary gateway failure and resumes each break from the last delivered token', async () => {
+  vi.useFakeTimers();
+  const cursors: string[] = [];
+  const words: string[] = [];
+  const fetcher = vi.fn(async (path: string, init: RequestInit) => {
+    if (path === '/chat/stream') return accepted(frame(1, {type:'token', text:'one'}));
+    if (path === '/chat/stream/discard') return new Response(null, {status:204});
+    expect(init.body).toBeUndefined();
+    cursors.push(new Headers(init.headers).get('Last-Event-ID')!);
+    if (cursors.length === 1) return new Response(null, {status:503, headers:{'Retry-After':'5'}});
+    if (cursors.length === 2) return accepted(new ReadableStream({
+      start(controller) {
+        setTimeout(() => {
+          controller.enqueue(new TextEncoder().encode(frame(2, {type:'token', text:'two'})));
+          controller.close();
+        }, 6000);
+      },
+    }));
+    return accepted(frame(3, {type:'end'}));
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const run = expect(postReconnectStream('/chat/stream', {}, e => { if (e.text) words.push(e.text); },
+    {turnId:'c'.repeat(32), isCurrent:() => true})).resolves.toBeUndefined();
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(cursors).toEqual(['1']);
+  await vi.advanceTimersByTimeAsync(12000);
+  await run;
+  expect(cursors).toEqual(['1', '1', '2']);
+  expect(words).toEqual(['one', 'two']);
+  expect(fetcher.mock.calls.filter(([path]) => path === '/chat/stream')).toHaveLength(1);
+});
+
+it.each([502, 504])('bounds resume retries on HTTP %i even if no frame arrives', async status => {
+  vi.useFakeTimers();
+  const paths: string[] = [];
+  vi.stubGlobal('fetch', async (path:string) => {
+    paths.push(path);
+    return path === '/chat/stream' ? accepted('') : new Response(null, {status});
+  });
+  const run = expect(postReconnectStream('/chat/stream', {}, () => {},
+    {turnId:'d'.repeat(32), isCurrent:() => true})).rejects.toMatchObject({reconnectUncertain:true, reconnectExpired:true});
+  await vi.advanceTimersByTimeAsync(10001);
+  await run;
+  expect(paths.filter(path => path === '/chat/stream')).toHaveLength(1);
+  expect(paths.filter(path => path.endsWith('/resume')).length).toBeGreaterThan(1);
+  expect(paths.length).toBeLessThan(20);
+  expect(paths[paths.length - 1]).toBe('/chat/stream/discard');
+});
+
+it('checks for an existing reply after a gateway timeout without submitting the question twice', async () => {
+  const paths: string[] = [];
+  vi.stubGlobal('fetch', async (path:string, init:RequestInit) => {
+    paths.push(path);
+    if (path === '/chat/stream') return new Response(null, {status:504});
+    if (path === '/chat/stream/discard') return new Response(null, {status:204});
+    expect(init.body).toBeUndefined();
+    expect(new Headers(init.headers).get('Last-Event-ID')).toBe('0');
+    return accepted(frame(1, {type:'end', text:'done'}));
+  });
+  const events: string[] = [];
+  await postReconnectStream('/chat/stream', {}, e => events.push(e.text),
+    {turnId:'e'.repeat(32), isCurrent:() => true});
+  expect(events).toEqual(['done']);
+  expect(paths).toEqual(['/chat/stream','/chat/stream/resume','/chat/stream/discard']);
+});
+
+it('honours Stop during a dated retry delay', async () => {
+  vi.useFakeTimers();
+  const ctl = new AbortController();
+  const paths: string[] = [];
+  vi.stubGlobal('fetch', async (path:string) => {
+    paths.push(path);
+    return path === '/chat/stream' ? accepted('') : new Response(null, {
+      status:503, headers:{'Retry-After':new Date(Date.now()+8000).toUTCString()},
+    });
+  });
+  const run = expect(postReconnectStream('/chat/stream', {}, () => {},
+    {turnId:'e'.repeat(32), isCurrent:() => true, signal:ctl.signal})).rejects.toMatchObject({name:'AbortError'});
+  await vi.advanceTimersByTimeAsync(1500);
+  ctl.abort();
+  await run;
+  expect(paths).toEqual(['/chat/stream','/chat/stream/resume','/chat/stream/discard']);
+});
+
 it('does not resume after HTTP refusal or identity change', async () => {
   const fetcher = vi.fn(async () => new Response('{}', { status: 403 }));
   vi.stubGlobal('fetch', fetcher);
