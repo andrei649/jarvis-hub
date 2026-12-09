@@ -1,7 +1,7 @@
 import { UnsentCopies, recoveryTitle } from './home/talk/UnsentCopies';
 import {ComposerImages,useComposerImages} from './composer-images';
 import { useVaultNotes, VaultNoteReview } from './composer-vault';
-import { ComposerSkills, skillDraftWarning } from './composer-skills';
+import { ComposerSkills, selectedSkillInstruction, skillDraftWarning } from './composer-skills';
 import { OfficeAttached, OfficeButton, OfficeReview, useOfficeDocument } from './composer-office';
 import { openWorkshopImport } from './workshop-import';
 import { useWorkshopCard, WorkshopReturn } from './composer-workshop-card';
@@ -431,20 +431,33 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
   // The Blender option is offered only on a live, selected turn; leaving one turns the mode off,
   // so Send is never held by a mode whose switch is not on screen.
   useLayoutEffect(() => { if (!selectedTurn || demo) setBlenderMode(false); }, [selectedTurn, demo]);
-  const pickedSkill = useRef<{ command: string; agent: string; sessionId: string } | null>(null);
-  const picked = pickedSkill.current;
-  const typed = val.trimStart();
-  const skillArgs = picked && (typed === picked.command || (typed.startsWith(picked.command) && /\s/.test(typed.charAt(picked.command.length))))
-    ? typed.slice(picked.command.length) : null;
-  const skillWarning = picked && skillArgs !== null ? skillDraftWarning(picked.command, skillArgs, lang) : '';
+  const [pickedSkill, setPickedSkill] = useState<{ commands: string[]; agent: string; sessionId: string; owner: string } | null>(null);
+  const [skillOwner, setSkillOwner] = useState(historyOwnerKey);
+  useEffect(() => {
+    const check = () => setSkillOwner(historyOwnerKey());
+    const unsubscribe = onOwnerSession(check);
+    window.addEventListener('storage', check);
+    return () => { unsubscribe(); window.removeEventListener('storage', check); };
+  }, []);
+  const skillArgs = pickedSkill ? selectedSkillInstruction(val, pickedSkill.commands) : null;
+  const skillScopeMatches = pickedSkill && pickedSkill.agent === agent && pickedSkill.sessionId === sessionId
+    && pickedSkill.owner === skillOwner && selectedTurn;
+  const selectedSkills = skillScopeMatches && skillArgs !== null ? pickedSkill.commands : [];
+  const skillWarning = selectedSkills.length ? skillDraftWarning(selectedSkills.join(' '), ' ' + skillArgs, lang) : '';
   useLayoutEffect(() => {
-    if (!picked) return;
-    if (skillArgs === null) { pickedSkill.current = null; return; }
-    if (picked.agent !== agent || picked.sessionId !== sessionId || !selectedTurn) {
-      pickedSkill.current = null;
-      setVal(val.slice(0, val.length - typed.length) + skillArgs.replace(/^\s/, ''));
+    if (!pickedSkill) return;
+    if (skillArgs === null) { setPickedSkill(null); return; }
+    if (!skillScopeMatches) {
+      setPickedSkill(null);
+      setVal(skillArgs);
     }
-  }, [picked, skillArgs, val, agent, sessionId, selectedTurn, typed]);
+  }, [pickedSkill, skillArgs, skillScopeMatches]);
+  function changeSkillStack(commands: string[]) {
+    if (skillArgs === null || !pickedSkill) return;
+    setVal(commands.length ? commands.join(' ') + ' ' + skillArgs : skillArgs);
+    setPickedSkill(commands.length ? { ...pickedSkill, commands } : null);
+    composerInput.current?.focus();
+  }
   const [sentCount,setSentCount]=useState(0);
   const [releasingFollowup, setReleasingFollowup] = useState<number | null>(null);
   const [heldReviewEpoch, setHeldReviewEpoch] = useState(0);
@@ -994,6 +1007,21 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
           {typedLength > COUNT_FROM && <span className="n-composer__count" id={countId} data-over={typedLength > limit ? '' : undefined}>
             {fmt(s.count, { n: typedLength.toLocaleString(locale), max: limit.toLocaleString(locale) })}</span>}
         </div>
+        {selectedSkills.length > 0 && <div role="region" aria-label={lang === 'ro' ? 'Abilități selectate' : 'Selected skills'}>
+          <strong>{lang === 'ro' ? 'Abilități selectate' : 'Selected skills'}</strong>
+          <ol>{selectedSkills.map((command, index) => <li key={command}>
+            <code>{command}</code>{' '}
+            <button type="button" className="n-btn n-btn--sm n-btn--bare" disabled={index === 0}
+              aria-label={lang === 'ro' ? `Mută ${command.slice(1)} mai sus` : `Move ${command.slice(1)} up`}
+              onClick={() => { const next = [...selectedSkills]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; changeSkillStack(next); }}>↑</button>
+            <button type="button" className="n-btn n-btn--sm n-btn--bare" disabled={index === selectedSkills.length - 1}
+              aria-label={lang === 'ro' ? `Mută ${command.slice(1)} mai jos` : `Move ${command.slice(1)} down`}
+              onClick={() => { const next = [...selectedSkills]; [next[index], next[index + 1]] = [next[index + 1], next[index]]; changeSkillStack(next); }}>↓</button>
+            <button type="button" className="n-btn n-btn--sm n-btn--bare"
+              aria-label={lang === 'ro' ? `Elimină ${command.slice(1)}` : `Remove ${command.slice(1)}`}
+              onClick={() => changeSkillStack(selectedSkills.filter(value => value !== command))}>×</button>
+          </li>)}</ol>
+        </div>}
         <div className="n-composer__bar" data-composer-bar="">
           <TalkMenu hook="attach" menuLabel={s.attach} open={attachOpen} onOpenChange={setAttachOpen} buttonRef={attachButton}
             hold={office.expanded || boardResult.reviewing} buttonClassName="n-btn n-btn--bare n-composer__tool"
@@ -1071,10 +1099,14 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
               <span className="n-tmenu__help" id={holdHelpId}>{s.holdHelp}</span>
             </div>}
             {selectedTurn && !draft.enabled && !boardInUse && <div className="n-tmenu__item n-tmenu__item--embed" data-embed="skills">
-              <ComposerSkills key={`${agent}:${sessionId}:${sentCount}`} agent={agent} draft={val} lang={lang}
+              <ComposerSkills key={`${agent}:${sessionId}:${skillOwner}:${sentCount}`} agent={agent} draft={val} selected={selectedSkills} lang={lang}
                 onInsert={(command, isSkill) => {
-                  pickedSkill.current = isSkill ? { command, agent, sessionId } : null;
-                  setVal(command + ' ' + val); setOptionsOpen(false); composerInput.current?.focus();
+                  const instruction = selectedSkills.length ? skillArgs : val;
+                  if (instruction === null) return;
+                  const commands = [...selectedSkills, command];
+                  setPickedSkill(isSkill ? { commands, agent, sessionId, owner: skillOwner } : null);
+                  setVal(isSkill ? commands.join(' ') + ' ' + instruction : command + ' ' + val);
+                  setOptionsOpen(false); composerInput.current?.focus();
                 }}/>
             </div>}
             {cfg && onCfg && <div className="n-tmenu__choice">

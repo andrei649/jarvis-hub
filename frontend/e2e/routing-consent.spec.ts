@@ -41,12 +41,74 @@ const ask = (page: Page, prompt: string) => streamAfter(page, async () => {
   await send(page).click();
 });
 
+type SkillStackProof = { installed: boolean; matched_calls: number;
+  marker_counts: Record<string, number>; marker_order: string[] };
+
 test.beforeEach(async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'routing-consent', 'isolated routing-consent lane only');
   await page.addInitScript(() => {
     localStorage.setItem('hud.firstrun.dismissed', '1');
     localStorage.setItem('hud.seen', '1');
   });
+});
+
+test('ordered skill picker sends the edited stack once and loads only its selected skills in order', async ({page}) => {
+  const fixture = '/__test/skill-stack';
+  const installed = await page.request.post(fixture, {headers: adminHeaders});
+  expect(installed.status()).toBe(200);
+  expect((await installed.json() as SkillStackProof).installed).toBe(true);
+  const proof = async () => {
+    const response = await page.request.get(fixture, {headers: adminHeaders});
+    expect(response.status()).toBe(200);
+    return await response.json() as SkillStackProof;
+  };
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  await to(page).selectOption('frigga');
+  const task = 'Synthetic stacked skill browser proof.';
+  await field(page).fill(task);
+  const choose = async (name: string) => {
+    await page.getByRole('button', {name: 'Options', exact: true}).click();
+    await page.getByRole('button', {name: 'Skills', exact: true}).click();
+    await page.getByRole('button', {name: `Trial Order ${name.toUpperCase()} — /trial-order-${name}`}).click();
+  };
+  for (const name of ['a', 'b', 'c']) await choose(name);
+  const selected = page.getByRole('region', {name: 'Selected skills'});
+  await expect(selected).toContainText('/trial-order-a');
+  await expect(field(page)).toHaveValue('/trial-order-a /trial-order-b /trial-order-c ' + task);
+  await selected.getByRole('button', {name: 'Move trial-order-c up'}).click();
+  await selected.getByRole('button', {name: 'Remove trial-order-a'}).click();
+  const message = '/trial-order-c /trial-order-b ' + task;
+  await expect(field(page)).toHaveValue(message);
+  expect((await proof()).matched_calls).toBe(0);
+
+  await page.setViewportSize({width: 390, height: 844});
+  const language = async (code: 'en' | 'ro') => {
+    const saved = page.waitForResponse(r => r.request().method() === 'PUT'
+      && new URL(r.url()).pathname === '/api/preferences/appearance' && r.ok()
+      && r.request().postDataJSON().lang === code);
+    await page.getByRole('radio', {name: new RegExp('^' + code.toUpperCase() + ' ')}).click();
+    await saved;
+  };
+  await language('ro');
+  try {
+    await expect(page.getByRole('region', {name: 'Abilități selectate'})
+      .getByRole('button', {name: 'Elimină trial-order-c'})).toBeVisible();
+  } finally {
+    await language('en');
+  }
+  await expect(field(page)).toHaveValue(message);
+  expect((await proof()).matched_calls).toBe(0);
+
+  const sent = await streamAfter(page, () => send(page).click());
+  expect(sent.request.agent).toBe('frigga');
+  expect((sent.request as {message?: string}).message).toBe(message);
+  await expect.poll(async () => (await proof()).matched_calls).toBe(1);
+  const observed = await proof();
+  expect(observed.marker_counts).toMatchObject({
+    'trial-order-a': 0, 'trial-order-b': 1, 'trial-order-c': 1,
+  });
+  expect(observed.marker_order).toEqual(['trial-order-c', 'trial-order-b']);
 });
 
 // Exercise visible streaming before the cloud trial installs its synthetic provider key.

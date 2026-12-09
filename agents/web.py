@@ -13,7 +13,7 @@ import time
 import weakref
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
-from typing import Literal, NotRequired, Optional, TypedDict
+from typing import Annotated, Literal, NotRequired, Optional, TypedDict
 
 from agents.core.env_config import env_flag, env_int, env_list, env_str
 from agents.core.cors_policy import normalize_cors_origins
@@ -1328,6 +1328,18 @@ class ChatRequest(BaseModel):
     workshop_source: WorkshopChatSource | None = None
     allow_workshop_cloud: StrictBool = False
     cloud_history: chat_cloud_history.HistoryChoice | None = None
+    preload_skills: list[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]] | None = Field(
+        default=None, min_length=1, max_length=5,
+    )
+
+    @model_validator(mode="after")
+    def _validate_preload(self):
+        if self.preload_skills:
+            if len(set(self.preload_skills)) != len(self.preload_skills):
+                raise ValueError("choose distinct skills")
+            if self.message.lstrip().startswith("/") or self.cloud_history is not None:
+                raise ValueError("preloaded skills require an ordinary local text turn")
+        return self
 
     @field_validator("session_id")
     @classmethod
@@ -2057,8 +2069,12 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                                 try:
                                     if not _instance_matches(req.session_id, req.expected_session_instance):
                                         return JSONResponse({"error": "session_replaced"}, status_code=409)
-                                    reply = await orch.handle_input(message, channel="web", agent_override=req.agent if req.agent != "jarvis" else None,
-                                                                   **({"session_id": req.session_id} if req.session_id is not None else {}))
+                                    reply = await orch.handle_input(
+                                        message, channel="web",
+                                        agent_override=req.agent if req.preload_skills or req.agent != "jarvis" else None,
+                                        **({"preload_skills": tuple(req.preload_skills)} if req.preload_skills else {}),
+                                        **({"session_id": req.session_id} if req.session_id is not None else {}),
+                                    )
                                 except asyncio.CancelledError:
                                     if not turn_interrupts.absorb(live):
                                         raise
@@ -2339,6 +2355,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                         return
                                     full = await orch.handle_input_stream(
                                         message, channel="web", on_token=on_token, agent_override=agent_override,
+                                        **({"preload_skills": disclosure.preload_skills}
+                                           if disclosure and disclosure.preload_skills else {}),
                                         **({"session_id": session_id} if session_id is not None else {}),
                                     )
                                 except asyncio.CancelledError:
@@ -2496,7 +2514,7 @@ async def chat_stream(req: ChatRequest, request: Request):
         except ContinuationRefused as exc:
             return JSONResponse({"error": exc.reason}, status_code=exc.status)
     refused = await _busy_command_refusal(request, req.session_id, req.message)   # H058, see /chat
-    agent_override = req.agent if req.agent != "jarvis" else None
+    agent_override = req.agent if req.preload_skills or req.agent != "jarvis" else None
     # H579: @file:path references are attached for the turn here too, as on /chat.
     from agents.core import context_refs
     from agents.core.commands import preappend_command_name

@@ -777,11 +777,15 @@ class _Load:
 _TURN: contextvars.ContextVar[dict | None] = contextvars.ContextVar("nerva_skill_bundle_turn", default=None)
 
 
-def bind_turn() -> contextvars.Token:
+def bind_turn(preload: tuple[str, ...] = ()) -> contextvars.Token:
     """Open one turn for a bundle load (``Orchestrator.handle_input`` and
     ``handle_input_stream`` do, once a turn). The holder is mutable, so a load the turn
     begins is seen by every prompt it builds, in a copied context too."""
-    return _TURN.set({"load": None})
+    return _TURN.set({"load": None, "preload": preload})
+
+
+def preload_skills() -> tuple[str, ...]:
+    return (_TURN.get() or {}).get("preload", ())
 
 
 def reset_turn(token: contextvars.Token) -> None:
@@ -873,7 +877,7 @@ def _begin_members(bundle: Bundle | None, skill_name: str, members: tuple[str, .
                 note(name, "view")
         except Exception:
             logger.debug("bundle load: usage note skipped for %s", name, exc_info=True)
-    if not load.single:
+    if not load.single and not preload_skills():
         record_turn_notice(NOTICE_CODE if bundle is not None else "skill_slash",
                            _summary(load, readable, skipped))
     return None
@@ -988,8 +992,8 @@ def turn_block(loader: Any, agent: str, *, session: str, template_vars: Any = No
                            + "; ".join(f"{n} ({why})" for n, why in late) + ".")
     skipped += late
     count = len(loaded)
-    if load.single:
-        if not count:
+    if load.single or preload_skills():
+        if not count or late:
             return ""
         # Only announce success once this agent's prompt actually contains the skill.
         record_turn_notice("skill_slash", _summary(load, loaded, skipped))
@@ -1034,7 +1038,8 @@ def commit_turn() -> int:
     from .tools import LEDGER
 
     load = current_load()
-    if load is None:
+    # The client repeats explicit selections. Carrying them would undo a later clear.
+    if load is None or preload_skills():
         return 0
     recorded = 0
     for session, agent, skill, digest, reply, rendered in load.reads:

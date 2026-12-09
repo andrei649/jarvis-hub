@@ -2828,11 +2828,17 @@ class Orchestrator:
             return True  # unreadable quick commands: no shadowing
 
     def _skill_turn_agent(self, channel, agent_override, intent):
-        """Run one explicitly selected skill with one recipient, without fan-out or re-teaching."""
+        """Keep desktop skill selections with the recipient shown in the picker."""
         load = skill_bundles.current_load()
-        if not load or not load.single:
+        if not load or load.bundle is not None:
             return agent_override
         agent = agent_override
+        if not agent and channel == "web":
+            from .chat_cloud_history import selected_agent
+
+            agent = selected_agent()
+        if not load.single and not agent:
+            return agent_override
         if not agent:
             # The HUD sends no override for Jarvis. Keep its own procedures with it.
             skill = self.skills.get_skill(load.skill_name)
@@ -2846,17 +2852,19 @@ class Orchestrator:
         return agent
 
     async def _begin_skill_load(self, text: str, agent_override: str | None = None):
-        """H079: an owner's single skill loads through the shared guarded turn context."""
-        if current_principal().admin is not True:
-            return None, False
+        """Resolve explicit skills through the same owner and per-agent checks."""
+        preload = skill_bundles.preload_skills()
         loader = getattr(self, "skills", None)
-        if loader is None:
+        if current_principal().admin is not True or loader is None:
+            if preload:
+                return CommandOutcome("skill", "refused", "The skill could not be loaded; nothing was sent to the model."), False
             return None, False
         from .skills import slash_load
         from .skills.template_vars import SETTING as TEMPLATE_VARS_SETTING
 
         try:
-            inv = slash_load.resolve(text, loader, taken=self._command_name_taken)
+            inv = (slash_load.resolve_preload(preload, loader, taken=self._command_name_taken)
+                   if preload else slash_load.resolve(text, loader, taken=self._command_name_taken))
             if inv is None:
                 return None, False
             answer = slash_load.begin_load(inv, loader, owner=True, agent=agent_override or "",
@@ -3026,7 +3034,8 @@ class Orchestrator:
 
     async def _second_brain_project_reply(self, text: str, channel: str, agent_override: str | None):
         """A bounded project answer from the validated register, before any cloud route."""
-        if channel != "web" or agent_override not in (None, "jarvis") or current_principal().admin is not True:
+        if (skill_bundles.preload_skills() or channel != "web" or agent_override not in (None, "jarvis")
+                or current_principal().admin is not True):
             return None
         from .memory.second_brain import local_project_view_allowed, project_reply
 
@@ -3631,7 +3640,7 @@ class Orchestrator:
 
     @measure_turn_latency
     async def handle_input(self, text: str, channel: str = "voice", agent_override: str = None,
-                           session_id: str = None) -> str:
+                           session_id: str = None, preload_skills: tuple[str, ...] = ()) -> str:
         from .session_continuation import CONTINUATION_REFUSED_REPLY, ContinuationRefused
         from .approval_outcomes import bind_approval_turn, close_approval_turn
 
@@ -3643,7 +3652,7 @@ class Orchestrator:
         channel_token = skill_switches.bind_turn_channel(channel)
         # H326: one real turn for the loaded-skills carry, however many prompts it builds.
         carry_token = bind_carry_turn()
-        bundle_token = skill_bundles.bind_turn()   # H026: a /<bundle> load is this turn's
+        bundle_token = skill_bundles.bind_turn(preload_skills)   # H026: a /<bundle> load is this turn's
         # The reply is one string, so an approval this turn queues would otherwise
         # be unnameable. The collector adopts a sink the caller opened (that is how
         # /chat reads the ids back); otherwise the turn gets its own, so a voice or
@@ -3847,7 +3856,8 @@ class Orchestrator:
             return project_reply
 
         t_c0 = time.perf_counter()
-        intent = await self.router.classify(text, self.agents)
+        classify = self.router.classify_deterministic if skill_bundles.preload_skills() else self.router.classify
+        intent = await classify(text, self.agents)
         if reply_language:
             intent.context = {**(intent.context or {}), "_reply_language": reply_language}
         t_classify = int((time.perf_counter() - t_c0) * 1000)
@@ -3982,7 +3992,8 @@ class Orchestrator:
 
     @measure_turn_latency
     async def handle_input_stream(self, text: str, channel: str = "voice", on_token: Callable = None,
-                                  agent_override: str = None, session_id: str = None) -> str:
+                                  agent_override: str = None, session_id: str = None,
+                                  preload_skills: tuple[str, ...] = ()) -> str:
         from .session_continuation import CONTINUATION_REFUSED_REPLY, ContinuationRefused
         from .approval_outcomes import bind_approval_turn, close_approval_turn
 
@@ -3991,7 +4002,7 @@ class Orchestrator:
         origin_token = bind_turn_action_origin(channel)
         channel_token = skill_switches.bind_turn_channel(channel)   # see handle_input
         carry_token = bind_carry_turn()          # H326: see handle_input
-        bundle_token = skill_bundles.bind_turn()   # H026: see handle_input
+        bundle_token = skill_bundles.bind_turn(preload_skills)   # H026: see handle_input
         approvals_token = bind_turn_approvals()  # see handle_input
         meter_token = _TURN_METER_MAPS.set({})
         unproven_token = open_unproven_reads()     # H443: read an unproven conversation
@@ -4214,7 +4225,8 @@ class Orchestrator:
             return project_reply
 
         t_c0 = time.perf_counter()
-        intent = await self.router.classify(text, self.agents)
+        classify = self.router.classify_deterministic if skill_bundles.preload_skills() else self.router.classify
+        intent = await classify(text, self.agents)
         t_classify = int((time.perf_counter() - t_c0) * 1000)
         t_route = 5
         if reply_language:
@@ -4714,8 +4726,9 @@ class Orchestrator:
         return plugin_gatherer.any_agent_can(self, plugin, intent)
 
     async def _gather_plugin_data(self, text: str, intent) -> dict:
-        if _turn_is_guest():
-            return {}          # G12 review: a guest never reads the owner's live data
+        if _turn_is_guest() or skill_bundles.preload_skills():
+            # Keep automatic lookups out of explicitly local skill turns.
+            return {}
         return await plugin_gatherer.gather_plugin_data(self, text, intent)
 
     def _extract_location(self, text: str) -> str:

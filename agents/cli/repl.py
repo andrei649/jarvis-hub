@@ -74,6 +74,7 @@ LOCAL_COMMANDS: dict[str, str] = {
     "/image": "attach an image file to the next message (it goes to the vision model)",
     "/paste-image": "attach the clipboard's image to the next message",
     "/switch": "list your sessions; /switch N, /switch <id> or /switch new",
+    "/preload": "show selected preload skills; /preload clear removes them",
     "/model": "list the hub's local models; /model N or /model <id> switches (owner only)",
     "/queue": "messages waiting for the running turn; /queue clear, /queue drop N, /queue edit N",
     "/copy": "copy the last answer to the clipboard (OSC 52; the terminal must allow it)",
@@ -366,6 +367,8 @@ class Outgoing:
     message: str
     images: list[str] = field(default_factory=list)
     clipboard_image: bool = False
+    preload_skills: list[str] = field(default_factory=list)
+    skills_generation: int = 0
 
 
 class Repl:
@@ -375,11 +378,14 @@ class Repl:
 
     def __init__(self, ctx, *, session_id: str | None = None, agent: str | None = None,
                  reasoning: str | None = None, history: bool = True,
-                 reader: Callable[[str], str] | None = None, readline_module: Any = None) -> None:
+                 reader: Callable[[str], str] | None = None, readline_module: Any = None,
+                 skills: Iterable[str] = ()) -> None:
         self.ctx = ctx
         self.session_id = session_id
         self.agent = agent
         self.reasoning = reasoning
+        self.skills = list(skills)
+        self._skills_generation = 0
         self.history_file = history_path(ctx.environ) if history and history_enabled(ctx.environ) else None
         self._reader = reader or input
         self._rl = readline_module
@@ -652,6 +658,13 @@ class Repl:
             self.queue_command(rest)
         elif head == "/switch":
             self.switch(rest)
+        elif head == "/preload":
+            if not rest:
+                self.say("preload skills: " + (", ".join(self.skills) if self.skills else "none"))
+            elif rest == "clear":
+                self.clear_skills()
+            else:
+                self.say("usage: /preload [clear]")
         elif head == "/model":
             self.model(rest)
         elif head == "/copy":
@@ -793,6 +806,7 @@ class Repl:
             with self._lock:
                 self.session_id = None
                 self._generation += 1
+                self.clear_skills(quiet_if_empty=True)
             self.say("the next message starts in the hub's current conversation "
                      "(send /new to start a fresh one)")
             return
@@ -830,7 +844,25 @@ class Repl:
         with self._lock:
             self.session_id = chosen
             self._generation += 1
+            self.clear_skills(quiet_if_empty=True)
         self.say(f"now in {chosen}")
+
+    def clear_skills(self, *, quiet_if_empty: bool = False) -> None:
+        with self._wake:
+            had_skills = bool(self.skills)
+            self.skills = []
+            self._skills_generation += 1
+            kept = [item for item in self.queue if not item.preload_skills]
+            dropped = len(self.queue) - len(kept)
+            self.queue.clear()
+            self.queue.extend(kept)
+            self._wake.notify_all()
+        if had_skills:
+            self.say("preload skills cleared")
+        elif not quiet_if_empty and not dropped:
+            self.say("no preload skills selected")
+        if dropped:
+            self.say(f"dropped {dropped} queued message(s) with preload skills")
 
     def model(self, rest: str) -> None:
         from .chat_prompts import card_safe
@@ -931,7 +963,17 @@ class Repl:
             if self._rl is not None and not keep_out_of_history(text):
                 with contextlib.suppress(Exception):
                     self._rl.add_history(text)
-        item = Outgoing(text, list(self.staged_images), self.staged_clipboard)
+        if head.lower() in {"/new", "/reset"} or (head.lower() == "/agent" and rest.strip()):
+            self.clear_skills(quiet_if_empty=True)
+        with self._lock:
+            skills = (list(self.skills) if not stripped.startswith("/")
+                      and not (self.staged_images or self.staged_clipboard) else [])
+            generation = self._skills_generation
+        if stripped.startswith("/") and self.skills:
+            self.say("slash commands run without preload skills; selection stays for text turns")
+        if (self.staged_images or self.staged_clipboard) and self.skills:
+            self.say("image turns run without preload skills; selection stays for text turns")
+        item = Outgoing(text, list(self.staged_images), self.staged_clipboard, skills, generation)
         self.staged_images, self.staged_clipboard = [], False
         with self._wake:
             busy = self.running or bool(self.queue)
@@ -964,6 +1006,9 @@ class Repl:
         import secrets
 
         with self._lock:
+            if item.preload_skills and item.skills_generation != self._skills_generation:
+                self.say("queued message was not sent: preload selection changed")
+                return
             session, generation = self.session_id, self._generation
             self.inflight = {"session_id": session, "turn_id": None, "generation": generation,
                              "kind": "vision" if item.images or item.clipboard_image else "chat",
@@ -982,6 +1027,8 @@ class Repl:
         from .client import HubError, HubUnavailable
 
         body: dict[str, Any] = {"message": item.message}
+        if item.preload_skills:
+            body["preload_skills"] = list(item.preload_skills)
         if session:
             body["session_id"] = session
         if self.agent:
@@ -1297,6 +1344,8 @@ class Repl:
             threading.Thread(target=self._poll_battery, name="nerva-chat-battery", daemon=True).start()
             self.say("Nerva chat. Enter sends · Alt+Enter newline · Ctrl+C clears / stops / exits · "
                      "/keys for the rest")
+            if self.skills:
+                self.say("preload skills: " + ", ".join(self.skills) + " (/preload clear)")
             with contextlib.suppress(Exception):      # where it runs: never a reason not to start
                 for line in self.where_lines():
                     self.say(line)

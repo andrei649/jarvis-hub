@@ -19115,6 +19115,8 @@ export interface components {
              */
             allow_workshop_cloud: boolean;
             cloud_history?: components["schemas"]["HistoryChoice"] | null;
+            /** Preload Skills */
+            preload_skills?: string[] | null;
         };
         /** ChatResponse */
         ChatResponse: {

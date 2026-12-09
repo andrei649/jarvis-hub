@@ -445,6 +445,37 @@ def main() -> None:
                 dependencies=[Depends(web._admin_guard)], include_in_schema=False,
             )
 
+            async def skill_stack_trial(request: Request) -> dict:
+                market = web.orch.marketplace
+                if market.skills_dir.resolve() != (home / "skills").resolve():
+                    raise HTTPException(409, "Expected disposable skills folder")
+                names = ("trial-order-a", "trial-order-b", "trial-order-c")
+                markers = {name: "NERVA_SYNTHETIC_" + name.replace("-", "_").upper() for name in names}
+                if request.method == "POST":
+                    for name in names:
+                        folder = market.skills_dir / name
+                        folder.mkdir(exist_ok=True)
+                        (folder / "SKILL.md").write_text(
+                            f"# {name}\n> Synthetic ordering check\n**Version:** 1.0\n\n"
+                            f"Follow the {markers[name]} instruction marker.\n", encoding="utf-8"
+                        )
+                        web.orch.skills._load_skill(folder, discovery_root=market.skills_dir)
+                with local._lock:
+                    completions = [row for row in local.requests if row["path"] == "/v1/chat/completions"
+                                   and "Synthetic stacked skill browser proof." in str(row["body"])]
+                content = "\n".join(_text_values(completions[-1]["body"].get("messages", []))) if completions else ""
+                positions = {name: content.find(marker) for name, marker in markers.items()}
+                return {"installed": all(name in web.orch.skills.skills for name in names),
+                        "matched_calls": len(completions),
+                        "marker_counts": {name: content.count(marker) for name, marker in markers.items()},
+                        "marker_order": [name for name in sorted(names, key=lambda value: positions[value])
+                                         if positions[name] >= 0]}
+
+            web.app.add_api_route(
+                "/__test/skill-stack", skill_stack_trial, methods=["GET", "POST"],
+                dependencies=[Depends(web._admin_guard)], include_in_schema=False,
+            )
+
             async def decay_trial(request: Request) -> dict:
                 body = await request.json() if request.method == "POST" else request.query_params
                 prefix = str(body.get("prefix", ""))

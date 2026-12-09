@@ -1120,6 +1120,9 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--usage-file", metavar="PATH",
                       help="write a JSON report of this run (written even when it fails)")
     chat.add_argument("--agent", help="address one agent instead of the router")
+    chat.add_argument("-s", "--skills", action="append", metavar="NAMES",
+                      help="preload 1–5 skills for ordinary text turns; comma-separated or repeated; "
+                           "slash commands and image turns run separately")
     # Keep CLI help/completion stdlib-only; test parity with the runtime ladder.
     chat.add_argument("--reasoning", choices=("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
                       help="reasoning effort for this invocation only")
@@ -7197,9 +7200,33 @@ def cmd_acp(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+def _preload_skills(raw: list[str] | None) -> list[str]:
+    """Canonical names for the hub's structured skill preload field."""
+    names: list[str] = []
+    for group in raw or []:
+        for value in group.split(","):
+            name = value.strip().removeprefix("/").lower()
+            if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name):
+                raise ValueError(f"invalid skill name {value.strip()!r}; use lowercase letters, digits, _ or -")
+            if name in names:
+                raise ValueError(f"duplicate skill {name!r}")
+            names.append(name)
+            if len(names) > 5:
+                raise ValueError("choose at most five distinct skills")
+    return names
+
+
 def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
     """H224 — `nerva chat -i`: the interactive terminal chat (agents/cli/repl.py)."""
     # H223: MESSAGE, --image and --clipboard-image are the chat's first message.
+    try:
+        skills = _preload_skills(getattr(ns, "skills", None))
+    except ValueError as exc:
+        ctx.err.write(f"--skills: {exc}\n")
+        return EXIT_USAGE
+    if skills and (getattr(ns, "image", None) or getattr(ns, "clipboard_image", False)):
+        ctx.err.write("--skills cannot be used with an image turn; start without an image, then use /image\n")
+        return EXIT_USAGE
     conflicts = [flag for flag, given in (
         ("--file", ns.file), ("-z", getattr(ns, "oneshot", False)),
         ("--json", ns.json), ("--usage-file", getattr(ns, "usage_file", None)),
@@ -7232,7 +7259,8 @@ def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
 
     repl = Repl(ctx, session_id=session if isinstance(session, str) and session else None,
                 agent=ns.agent or None, reasoning=getattr(ns, "reasoning", None),
-                history=not getattr(ns, "no_history", False), readline_module=load_readline())
+                history=not getattr(ns, "no_history", False), readline_module=load_readline(),
+                skills=skills)
     if not repl.start_with(first, getattr(ns, "image", None) or (),
                            bool(getattr(ns, "clipboard_image", False))):
         return EXIT_USAGE
@@ -7315,6 +7343,19 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.err.write(f"{why}\n")
             return finish(EXIT_USAGE, status="usage", reason=why)
 
+        try:
+            skills = _preload_skills(getattr(ns, "skills", None))
+        except ValueError as exc:
+            why = f"--skills: {exc}"
+            ctx.err.write(f"{why}\n")
+            return finish(EXIT_USAGE, status="usage", reason=why)
+        if skills and (message.lstrip().startswith("/") or getattr(ns, "image", None)
+                       or getattr(ns, "clipboard_image", False)):
+            why = ("--skills applies only to ordinary text; run a slash command or image turn "
+                   "on its own")
+            ctx.err.write(f"{why}\n")
+            return finish(EXIT_USAGE, status="usage", reason=why)
+
         selected_session = getattr(ns, "session", None)
         selector = getattr(ns, "resume", None)
         latest_mode = bool(getattr(ns, "continue_latest", False))
@@ -7362,6 +7403,8 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
             return finish(EXIT_USAGE, status="usage", reason=why)
 
         body: dict[str, Any] = {"message": message}
+        if skills:
+            body["preload_skills"] = skills
         if ns.agent:
             body["agent"] = ns.agent
         if getattr(ns, "reasoning", None) is not None:
