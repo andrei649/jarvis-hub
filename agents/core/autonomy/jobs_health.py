@@ -50,12 +50,13 @@ def inspect_jobs(runner) -> dict:
     if getattr(scheduler, "_nerva_health_error", False):
         problem(None, "health_recording_failed", "Scheduler outcomes could not be persisted")
     evidence = diagnostics(runner, scheduler)
-    pulse = evidence["pulse"]["state"]
-    if pulse in {"waiting", "stale", "unavailable"}:
-        problem(None, "scheduler_pulse_" + pulse, "No recent scheduler callback confirmed in this hub process")
-    scan = evidence["recovery"]["scan"]
-    if scan in {"failed", "incomplete", "unavailable", "skipped"}:
-        problem(None, "recovery_" + scan, "Check missed slots and request history before repeating work")
+    # Keep the public codes explicit so the troubleshooting guide can check their spelling.
+    pulse = f"scheduler_pulse_{evidence['pulse']['state']}"
+    if pulse in {"scheduler_pulse_waiting", "scheduler_pulse_stale", "scheduler_pulse_unavailable"}:
+        problem(None, pulse, "No recent scheduler callback confirmed in this hub process")
+    scan = f"recovery_{evidence['recovery']['scan']}"
+    if scan in {"recovery_failed", "recovery_incomplete", "recovery_unavailable", "recovery_skipped"}:
+        problem(None, scan, "Check missed slots and request history before repeating work")
 
     def next_run(job_id, entry):
         value = getattr(entry, "next_run_time", None)
