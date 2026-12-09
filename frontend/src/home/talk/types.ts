@@ -96,6 +96,7 @@ export interface ConversationProps {
 
 /** Today's InputBar props (cockpit.tsx), unchanged. */
 export interface InputBarProps {
+  readonly chatWindow?: { open?: () => void; refresh: () => void; notice?: string };
   readonly holdFollowups?: boolean;
   readonly heldFollowups?: readonly HeldFollowup[];
   readonly heldBusy?: boolean;

@@ -35,6 +35,30 @@ This works in the original tab while the hub still has the reply in memory.
 After a reload, open history for a completed reply. To keep unfinished text
 on the hub, enable the separate interrupted-text option before starting.
 
+### Open the same chat in another window
+
+In a saved conversation, choose **Options → Open chat in a new window**.
+Allow pop-ups for your hub if the browser blocks it. The new window opens
+the saved conversation and checks that the selected agent is still available
+to the signed-in user. Your unsent draft stays in the original window.
+
+Use **Options → Refresh saved messages** to see replies saved in the other
+window without losing what you are typing. Refresh reads the latest 20
+messages. Check any unfinished reply before refreshing. A live stream and
+its Stop control stay in the window where you sent the question.
+
+Opening, refreshing or reloading a paired window does not select a new
+default chat on the hub or unarchive a conversation. **Resume** in Sessions
+still does both when needed. If a conversation was deleted or replaced,
+check the notice and choose what to open. If a reply is still running, wait
+for it to finish and refresh again.
+
+The two windows share the browser's sign-in. Each keeps its own selection
+in tab storage. The new window receives the conversation identifier, its
+instance and the saved recipient choice. The address contains none of them.
+Closing a window can lose unsent text. Enable [encrypted draft recovery](#recover-unsent-text)
+first if you need it.
+
 ### Correct a running local reply
 
 While a text reply is running in Chat, type a short correction and choose

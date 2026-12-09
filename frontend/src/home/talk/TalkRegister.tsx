@@ -78,6 +78,7 @@ export function TalkRegister(props: TalkRegisterProps) {
       recipientSwitch={talk.recipientSwitch} onRecipientSwitch={talk.onRecipientSwitch}
       recipientRefusal={talk.recipientRefusal} recipientHold={talk.recipientHold}
       recipientSwitchDropped={talk.recipientSwitchDropped} onRecipientSwitchDropped={talk.onRecipientSwitchDropped}
+      chatWindow={talk.chatWindow}
       reconnectChat={talk.reconnectChat} reconnectingChat={talk.reconnectingChat} onReconnectChatChange={talk.onReconnectChatChange}
       draftInstance={talk.draftInstance} saveInterruptedText={talk.saveInterruptedText} onSaveInterruptedTextChange={talk.onSaveInterruptedTextChange}
       holdFollowups={talk.holdFollowups} heldFollowups={talk.heldFollowups} heldBusy={talk.heldBusy} holdAfterStop={talk.holdAfterStop} heldProblem={talk.heldProblem}

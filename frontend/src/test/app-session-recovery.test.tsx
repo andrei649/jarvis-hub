@@ -14,7 +14,7 @@ vi.mock('../gap', () => ({ FirstRunGate: () => null }));
 
 const event = (payload: unknown) => `data: ${JSON.stringify(payload)}\n\n`;
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
-let requests: Array<{ path: string; body?: any }> = [];
+let requests: Array<{ path: string; body?: any; method?: string }> = [];
 
 beforeEach(() => {
   cleanup();
@@ -56,9 +56,9 @@ it('binds a desktop refresh after startup returned no conversation', async () =>
 it('warns before send, rechecks a retirement and keeps the unsent draft in the chosen chat', async () => {
   sessionStorage.setItem('nerva.chat.session_id', 'old');
   let present = false;
-  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
-    requests.push({path});
-    if (path === '/sessions/resume') return json(200, {session:'old', session_instance:'old-instance', turns:[{role:'assistant',content:'Old answer'}]});
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    requests.push({path, method:init?.method});
+    if (path === '/sessions/old/view') return json(200, {session:'old', session_instance:'old-instance', turns:[{role:'assistant',content:'Old answer'}]});
     if (path.startsWith('/sessions/old/presence?')) return json(200, present
       ? {state:'present', instance:'replacement'} : {state:'missing', instance:null});
     if (path === '/memory') return json(200, {session:'current', session_instance:'current-instance', turns:[]});
@@ -66,6 +66,8 @@ it('warns before send, rechecks a retirement and keeps the unsent draft in the c
   }));
   await mount();
   await screen.findByText('Old answer');
+  expect(requests.find(r => r.path === '/sessions/old/view')?.method).toBe('GET');
+  expect(requests.some(r => r.path === '/sessions/resume')).toBe(false);
   const field = document.querySelector<HTMLTextAreaElement>('[data-composer]')!;
   fireEvent.change(field, {target:{value:'Unsent draft'}});
   await screen.findByText(/This chat is no longer available/);
@@ -87,7 +89,7 @@ it('cancels the watch on selection and ignores a late missing result', async () 
   let finish!: (r: Response) => void;
   let signal!: AbortSignal;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-    if (path === '/sessions/resume') return json(200, {session:'old', session_instance:'old-instance', turns:[{role:'assistant',content:'Old answer'}]});
+    if (path === '/sessions/old/view') return json(200, {session:'old', session_instance:'old-instance', turns:[{role:'assistant',content:'Old answer'}]});
     if (path.startsWith('/sessions/old/presence?')) {
       signal = init!.signal!;
       return new Promise<Response>(resolve => {finish=resolve;});
@@ -110,7 +112,7 @@ it('offers explicit recovery after a refused send, keeps newer typing and never 
   let refuse!: (r: Response) => void;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: { body?: string }) => {
     requests.push({ path, body: init?.body ? JSON.parse(init.body) : undefined });
-    if (path === '/sessions/resume') return json(200, { session: 'old', session_instance:'old-instance', turns: [{role:'assistant', content:'Earlier answer'}] });
+    if (path === '/sessions/old/view') return json(200, { session: 'old', session_instance:'old-instance', turns: [{role:'assistant', content:'Earlier answer'}] });
     if (path === '/chat/stream' && refuse) return new Response(event({type:'end', text:'Accepted once', session_id:'current', session_instance:'current-instance'}));
     if (path === '/chat/stream') return new Promise<Response>(resolve => { refuse = resolve; });
     if (path === '/memory') return json(200, {session:'current', session_instance:'current-instance', turns:[{role:'assistant', content:'Current answer'}]});
@@ -145,7 +147,7 @@ it('offers explicit recovery after a refused send, keeps newer typing and never 
 it('requires explicit review after same-ID replacement and binds the restored send to the new instance', async () => {
   sessionStorage.setItem('nerva.chat.session_id', 'same');
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: {body?: string}) => {
-    if (path === '/sessions/resume') return json(200, {
+    if (path === '/sessions/same/view') return json(200, {
       session:'same', session_instance:'before', turns:[{role:'assistant',content:'Original chat'}],
     });
     if (path === '/memory') return json(200, {
@@ -181,7 +183,7 @@ it('discards a delayed recovery read after another window selects a conversation
   sessionStorage.setItem('nerva.chat.session_id', 'old');
   let finish!: (r: Response) => void;
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
-    if (path === '/sessions/resume') return json(200, {session:'old', session_instance:'old-instance', turns:[{role:'assistant',content:'Old answer'}]});
+    if (path === '/sessions/old/view') return json(200, {session:'old', session_instance:'old-instance', turns:[{role:'assistant',content:'Old answer'}]});
     if (path === '/chat/stream') return json(404, {error:'session_not_found'});
     if (path === '/memory') return new Promise<Response>(resolve => {finish=resolve;});
     return json(200, {});
@@ -204,7 +206,7 @@ it('retains the refused draft after a stale read and ignores a retry dismissed i
   let finish!: (r: Response) => void;
   let reads = 0;
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
-    if (path === '/sessions/resume') return json(200, {session:'old', session_instance:'old-instance', turns:[{role:'assistant',content:'Old answer'}]});
+    if (path === '/sessions/old/view') return json(200, {session:'old', session_instance:'old-instance', turns:[{role:'assistant',content:'Old answer'}]});
     if (path === '/chat/stream') return json(404, {error:'session_not_found'});
     if (path === '/memory') return ++reads === 1 ? json(409, {}) : new Promise<Response>(resolve => {finish=resolve;});
     return json(200, {});
@@ -230,7 +232,7 @@ it.each([[403, 'session_not_found'], [404, 'proxy error']] as const)(
     sessionStorage.setItem('nerva.chat.session_id', 'old');
     vi.stubGlobal('fetch', vi.fn(async (path: string) => {
       requests.push({path});
-      if (path === '/sessions/resume') return json(200, {session:'old', session_instance:'old-instance', turns:[{role:'assistant',content:'Old answer'}]});
+      if (path === '/sessions/old/view') return json(200, {session:'old', session_instance:'old-instance', turns:[{role:'assistant',content:'Old answer'}]});
       if (path === '/chat/stream') return json(status, {error});
       return json(200, {});
     }));
@@ -289,7 +291,7 @@ it('rehydrates exact missing-session 404 to current memory and sends the next tu
   sessionStorage.setItem('nerva.chat.session_id', 'old');
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: { body?: string }) => {
     requests.push({ path, body: init?.body ? JSON.parse(init.body) : undefined });
-    if (path === '/sessions/resume') return json(404, { error: "session 'old' not found" });
+    if (path === '/sessions/old/view') return json(404, { error: 'session_not_found' });
     if (path === '/memory') return json(200, { session: 'current', session_instance:'current-instance', turns: [
       { role: 'assistant', content: 'Recovered current transcript' },
     ] });
@@ -312,10 +314,10 @@ it('rehydrates exact missing-session 404 to current memory and sends the next tu
 });
 
 it.each([
-  ['403', () => json(403, { error: "session 'old' not found" })],
-  ['503', () => json(503, { error: "session 'old' not found" })],
-  ['proxy 404', () => json(404, { detail: "session 'old' not found" })],
-  ['mismatched 404', () => json(404, { error: "session 'other' not found" })],
+  ['403', () => json(403, { error: 'session_not_found' })],
+  ['503', () => json(503, { error: 'session_not_found' })],
+  ['proxy 404', () => json(404, { detail: 'session_not_found' })],
+  ['replacement 409', () => json(409, { error: 'session_replaced' })],
   ['network failure', () => new TypeError('offline')],
 ])('startup %s preserves the selected id and does not read fallback memory', async (_label, reply) => {
   sessionStorage.setItem('nerva.chat.session_id', 'old');
@@ -323,7 +325,7 @@ it.each([
   let rejectResume!: (error: unknown) => void;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: { body?: string }) => {
     requests.push({ path, body: init?.body ? JSON.parse(init.body) : undefined });
-    if (path === '/sessions/resume') return new Promise<Response>((resolve, reject) => {
+    if (path === '/sessions/old/view') return new Promise<Response>((resolve, reject) => {
       releaseResume = resolve; rejectResume = reject;
     });
     return json(200, {});
@@ -346,7 +348,7 @@ it('a terminal-looking 503 after an existing transcript does not replace the mes
   let releaseResume!: (response: Response) => void;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: { body?: string }) => {
     requests.push({ path, body: init?.body ? JSON.parse(init.body) : undefined });
-    if (path === '/sessions/resume') return new Promise<Response>((resolve) => { releaseResume = resolve; });
+    if (path === '/sessions/old/view') return new Promise<Response>((resolve) => { releaseResume = resolve; });
     return json(200, {});
   }));
   await mount();
@@ -355,7 +357,7 @@ it('a terminal-looking 503 after an existing transcript does not replace the mes
     sessionId: 'old', turns: [{ role: 'assistant', content: 'Existing old transcript' }],
   } })));
   expect(screen.getByText('Existing old transcript')).toBeTruthy();
-  await act(async () => releaseResume(json(503, { error: "session 'old' not found" })));
+  await act(async () => releaseResume(json(503, { error: 'session_not_found' })));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
   expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('old');
   expect(screen.getByText('Existing old transcript')).toBeTruthy();
@@ -367,7 +369,7 @@ it('keeps new work in the composer until a selected chat has a confirmed instanc
   let releaseMemory!: (response: Response) => void;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: { body?: string }) => {
     requests.push({ path, body: init?.body ? JSON.parse(init.body) : undefined });
-    if (path === '/sessions/resume') return json(404, { error: "session 'old' not found" });
+    if (path === '/sessions/old/view') return json(404, { error: 'session_not_found' });
     if (path === '/memory') return new Promise<Response>((resolve) => { releaseMemory = resolve; });
     if (path === '/chat/stream') return new Response(
       event({ type: 'start', agent: 'jarvis' }) + event({ type: 'end', agent: 'jarvis', text: 'Completed during recovery' }),

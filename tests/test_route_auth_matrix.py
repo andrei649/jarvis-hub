@@ -343,6 +343,8 @@ IN_HANDLER_TIER_SITES = {
     "agents/core/routers/sessions.py:resume_session": (
         "tests/test_h440_title_lineage.py::test_a_guest_cannot_resume_an_imported_session_by_its_title",
         "tests/test_session_transcript.py::test_board_receipt_only_in_owner_resume_projection"),
+    "agents/core/routers/sessions.py:view_session": (
+        "tests/test_session_view.py::test_view_user_access_and_owner_only_board_sources",),
     "agents/core/routers/memory_hud.py:memory": (
         "tests/test_session_transcript.py::test_board_receipt_only_in_owner_resume_projection",),
     "agents/core/routers/sessions.py:get_recent_plans": (

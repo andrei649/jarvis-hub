@@ -493,6 +493,7 @@
   "GET /sessions/{session_id}/todo": "user",
   "GET /sessions/{session_id}/trajectories": "admin",
   "GET /sessions/{session_id}/transcript": "admin",
+  "GET /sessions/{session_id}/view": "user",
   "GET /skills": "user",
   "GET /skills/hermes/catalog": "user",
   "GET /skills/imported": "user",

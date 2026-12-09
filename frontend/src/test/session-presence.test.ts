@@ -19,7 +19,8 @@ it('reconnects after an outage and only announces a definite retirement', async 
   await vi.advanceTimersByTimeAsync(30_000);
   expect(present).toHaveBeenCalledWith('one');
   expect(missing).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1000);
+  expect(fetch.mock.calls[1][0]).toBe('/sessions/selected/presence?wait=0');
+  await vi.advanceTimersByTimeAsync(4000);
   expect(missing).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(fetch).toHaveBeenCalledTimes(3);

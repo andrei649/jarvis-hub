@@ -73,6 +73,13 @@ invalid cursor leaves the visible fragment marked incomplete.
 
 ### Chat recipient and routing policy
 
+Desktop Chat reads a selected conversation through `GET /sessions/{session_id}/view`
+on reload and refresh. The reader checks the durable instance across the read
+and uses the same display rules as explicit resume. It leaves the hub selection
+and archive flag alone. [Separate browser windows](chat-reconnect.md#open-the-same-chat-in-another-window)
+also supply the expected instance. Use `POST /sessions/resume` only for an
+intentional selection.
+
 The authenticated `GET /api/agents` roster includes each agent's configured
 `chat_routing` policy. Jarvis delegates recipient selection to the orchestrator.
 For named agents, the hub reads the live router policy without loading a model

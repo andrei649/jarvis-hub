@@ -480,14 +480,14 @@ test('a stale instance for the same chat ID needs review before a single restore
   expect(session).toBeTruthy();
   // Simulate a tab that saw an older instance. The hub, refusal and both sends are real.
   const stale = '1'.repeat(32);
-  await page.route('**/sessions/resume', async route => {
+  await page.route('**/sessions/*/view', async route => {
     const response = await route.fetch();
     const snapshot = await response.json();
     expect(snapshot.session).toBe(session);
     expect(snapshot.session_instance).toBeTruthy();
     await route.fulfill({response, json:{...snapshot, session_instance:stale}});
   }, {times:1});
-  const resumed = page.waitForResponse(r => new URL(r.url()).pathname === '/sessions/resume');
+  const resumed = page.waitForResponse(r => new URL(r.url()).pathname === '/sessions/' + session + '/view');
   await page.reload();
   await resumed;
   await to(page).selectOption('frigga');
@@ -1757,4 +1757,56 @@ test('a later reply stays unread across two windows until its own preview is mar
   } finally {
     await other.close();
   }
+});
+
+
+test('a separate chat window reads the exact saved conversation without moving the default', async ({page,context}) => {
+  const snapshot = async () => (await page.request.get('/memory',{headers:adminHeaders})).json();
+  const options = async (target:Page, name:string) => {
+    await target.getByRole('button',{name:'Options',exact:true}).click();
+    await target.getByRole('button',{name,exact:true}).click();
+  };
+  await page.goto('/v2/chat');
+  await ask(page,'/new');
+  await to(page).selectOption('frigga');
+  const prompt = 'List three colors for the window study';
+  const original = (await ask(page,prompt)).end.session_id;
+  const before = await snapshot();
+  expect(before.session).toBe(original);
+  await field(page).fill('Keep this draft in the first window');
+  const passive:string[]=[];
+  context.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if(path==='/sessions/resume' || path==='/chat/stream') passive.push(path);
+  });
+  const opening = context.waitForEvent('page');
+  await options(page,'Open chat in a new window');
+  const child = await opening;
+  await expect(child.getByText(prompt,{exact:true})).toBeVisible();
+  expect(await child.evaluate(()=>window.opener===null)).toBe(true);
+  expect(new URL(child.url()).pathname).toBe('/v2/chat');
+  expect(child.url()).not.toContain(original!);
+  await expect(field(child)).toHaveValue('');
+  await expect(to(child)).toHaveValue('frigga');
+  expect(passive).toEqual([]);
+  const followup = 'Add a fourth color for the study';
+  const sent = await ask(child,followup);
+  expect(sent.end.session_id).toBe(original);
+  expect(sent.request).toMatchObject({expected_session_instance:before.session_instance});
+  const other = await context.newPage();
+  await other.goto('/v2/chat');
+  const current = (await ask(other,'/new')).end.session_id;
+  expect(current).not.toBe(original);
+  expect((await snapshot()).session).toBe(current);
+  passive.length=0;
+  await child.reload();
+  await expect(child.getByText(followup,{exact:true})).toHaveCount(1);
+  await page.setViewportSize({width:390,height:820});
+  await options(page,'Refresh saved messages');
+  await expect(page.getByText(followup,{exact:true})).toHaveCount(1);
+  await expect(field(page)).toHaveValue('Keep this draft in the first window');
+  expect((await snapshot()).session).toBe(current);
+  expect(passive).toEqual([]);
+  await child.close();
+  await other.close();
 });

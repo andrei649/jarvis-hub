@@ -20,7 +20,9 @@ Desktop text sends and held follow-ups now check the [selected chat instance](..
 
 December 8 · Desktop Chat watches the selected conversation while the tab is open. If another window deletes it, Nerva can offer **Open current chat** before the next send. Your draft stays in the field. Check the recipient and attachments after switching. The notice never sends, selects or resumes a conversation by itself.
 
-The owner-only presence read waits up to 20 seconds for a deletion, rechecks access after waiting and returns no transcript. A disconnected tab checks again when it reconnects. A refused, unavailable or ambiguous read cannot declare the conversation gone. Before opening another chat from this notice the client checks again. A refused send still has its own recovery path on older hubs.
+The owner-only presence endpoint supports waiting up to 20 seconds for a deletion and returns no transcript. The browser checks about every four seconds while connected. Short reads leave connections available for other windows. A refused, unavailable or ambiguous read cannot declare the conversation gone. Before opening another chat from this notice the client checks again. A refused send still has its own recovery path on older hubs.
+
+Desktop Chat can [open the same conversation in another window](../chat-reconnect.md#open-the-same-chat-in-another-window). Refresh the saved messages from Options. Live generation stays in its original window. Native shell pop-outs, cross-device continuity and native mobile remain outside this browser trial.
 
 The two-window routing test uses a disposable hub, a real deletion and local model responders. It checks the notice, the draft and the single restored send in the new history. Reusing the same ID for another conversation still needs a send-time identity check. Native mobile stays frozen.
 

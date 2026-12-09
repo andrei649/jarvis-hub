@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { apiGet, apiPost } from './api/client';
+import { apiGet } from './api/client';
+import { readChatView } from './chat-window';
 import { defineStrings, fmt, pick } from './frame/strings';
 import { TALK_STRINGS } from './home/talk/strings';
 import { fmtTimeShort } from './primitives';
@@ -38,7 +39,8 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
                                        selectedSessionId: () => string | null = noSelectedSession,
                                        recovery?: SessionRecovery,
                                        activityGeneration?: () => string | number,
-                                       acceptsSnapshot?: (snapshot: any) => boolean) {
+                                       acceptsSnapshot?: (snapshot: any) => boolean,
+                                       readSelected: (id:string) => Promise<unknown> = readChatView) {
   const sync = useRef({ busy, pending: false, generation: 0 });
   const resume = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
@@ -56,7 +58,7 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
       const request = ++sync.current.generation;
       const selected = selectedSessionId();
       const capturedActivity = activityGeneration?.();
-      const history = selected ? apiPost('/sessions/resume', { session_id: selected }, { admin: true }) : apiGet('/memory', { admin: true });
+      const history = selected ? readSelected(selected) : apiGet('/memory', { admin: true });
       history.then((r: any) => {
         if (!active || sync.current.busy || request !== sync.current.generation ||
             selected !== selectedSessionId() ||
@@ -92,7 +94,7 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
       active = false; sync.current.generation += 1; resume.current = null;
       channel?.close(); window.removeEventListener('focus', refresh); window.removeEventListener('nerva-desktop-handoff', refresh);
     };
-  }, [setMessages, demo, selectedSessionId, recovery, activityGeneration, acceptsSnapshot]);
+  }, [setMessages, demo, selectedSessionId, recovery, activityGeneration, acceptsSnapshot, readSelected]);
   useEffect(() => { if (!busy) resume.current?.(); }, [busy]);
 }
 /* The desktop controls' words, in the language the rest of their window speaks: the owner's, from

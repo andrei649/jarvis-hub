@@ -28,7 +28,7 @@ import { noticeMessages } from './turn-notices';
 import { toolActivity, turnOutcome, type TurnOutcome } from './turn-outcome';
 import { createLatestRefreshRunner, loadJarvisData } from './api/loaders';
 import { PREVIEW_MODE_LIVE_KEYS, useLiveModes } from './api/live';
-import { postStream, postReconnectStream, apiGet, apiPost, apiFetchOnce, getToken, getAdminToken } from './api/client';
+import { postStream, postReconnectStream, apiGet, apiFetchOnce, getToken, getAdminToken } from './api/client';
 import type { CloudHistoryPreview, CloudHistorySend } from './cloud-history';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession } from './api/owner-session';
 import { pendingQuestion, PendingQuestion, type Question, type QuestionAnswer } from './pending-question';
@@ -42,6 +42,7 @@ import { useDemoMode } from './demo-mode';
 import { notifyDesktopConversation, useDesktopConversation, useDesktopDecisionNotifications, useQuickEntryFocus } from './desktop';
 import { useListeningIndicator } from './listening';
 import { SessionRecovery } from './session-recovery';
+import { CHAT_RECIPIENT_KEY, CHAT_SESSION_KEY, openChatWindow, readChatView, saveSelection, windowInstance } from './chat-window';
 import { chatIsMissing, watchChat } from './session-presence';
 import { modelCalls, replyUsage } from './model-call-provenance';
 import { selectableChatAgents } from './chat-routing-policy';
@@ -106,8 +107,6 @@ const PERSONALISATION_PATH = '/v2/console/appearance';
 /** The audit chain's verdict as signals/hooks.ts useAuditVerify reads it ("Verify the record again"). */
 const AUDIT_VERIFY_PATH = '/api/security/audit/verify';
 
-const CHAT_SESSION_KEY = 'nerva.chat.session_id';
-const CHAT_RECIPIENT_KEY = 'nerva.chat.recipient';
 const recipientPrincipal = () => JSON.stringify([getToken(), getAdminToken(), ownerSession()?.signed_in ? csrfToken() : '']);
 /** The owner's choice of recipient, kept for this tab; `name` is the display name the hub's roster
  *  gave the agent when it was chosen (a choice refused after a reload names the agent as the owner
@@ -270,6 +269,7 @@ function App({ floating = false }: {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessionId.current);
   const sessionGeneration = useRef(0);
   const sessionInstance = useRef<string | null>(null);
+  const [windowNotice, setWindowNotice] = useState<'blocked'|'retry'|'updated'|'opened'|null>(null);
   const [missingChat, setMissingChat] = useState<{
     session: string; samePrincipal: () => boolean; drafts: string[]; recovered?: boolean; failed?: boolean; early?: boolean; replaced?: boolean;
   } | null>(null);
@@ -346,7 +346,8 @@ function App({ floating = false }: {
     sessionInstance.current = nextInstance;
     sessionId.current = id;
     setActiveSessionId(id);
-    try { sessionStorage.setItem(CHAT_SESSION_KEY, id); } catch { /* storage unavailable */ }
+    saveSelection(id, nextInstance);
+    setWindowNotice(null);
     if (mappedTurns) setMessages(mappedTurns);
   }, [clearRecipient]);
   useEffect(() => {
@@ -431,6 +432,28 @@ function App({ floating = false }: {
     }
     return true;
   }, [warnReplacement, selectSession]);
+  const readSelected = useCallback(async (id:string) => {
+    const pinned = windowInstance(id);
+    const generation = sessionActivityGeneration(), principal = recipientPrincipal();
+    const samePrincipal = () => recipientPrincipal() === principal;
+    const current = () => sessionId.current === id && generation === sessionActivityGeneration() && samePrincipal();
+    try {
+      const view = await readChatView(id, sessionInstance.current || pinned);
+      return current() ? view : null;
+    } catch (error:any) {
+      if (!current()) return null;
+      if (error.status === 409 && error.body?.error === 'session_replaced') {
+        warnReplacement();
+        return null;
+      }
+      if (pinned && error.status === 404 && error.body?.error === 'session_not_found') {
+        setMissingChat(previous => previous?.session === id ? previous : {session:id, samePrincipal, drafts:[]});
+        return null;
+      }
+      setWindowNotice('retry');
+      throw error;
+    }
+  }, [sessionActivityGeneration, warnReplacement]);
   useEffect(() => {
     if (demo || !activeSessionId) return;
     const principal = recipientPrincipal();
@@ -469,7 +492,7 @@ function App({ floating = false }: {
   }, [selectSession]);
   const [thinking, setThinking] = useState(null);
   useDesktopConversation(setMessages, !!thinking, demo, selectedSessionId,
-    sessionRecovery.current, sessionActivityGeneration, acceptsSnapshot);
+    sessionRecovery.current, sessionActivityGeneration, acceptsSnapshot, readSelected);
   useQuickEntryFocus();
   useDesktopDecisionNotifications(!floating && !demo);
   const inspectBlend = useRef<((file: File) => boolean) | null>(null);
@@ -611,7 +634,7 @@ function App({ floating = false }: {
       latestTextTurn.current === expectedLatestTextTurn &&
       !turnBusy.current && textTurns.current.size === 0;
     const history = savedId
-      ? apiPost('/sessions/resume', { session_id: savedId }, { admin: true }).catch(async (error) => {
+      ? readSelected(savedId).catch(async (error) => {
           const healed = await sessionRecovery.current?.recover(savedId, error, isCurrent);
           if (healed) return null;  // the shared recovery committed the current session + transcript
           throw error;              // transient, protected or stale: preserve selection and messages
@@ -628,7 +651,7 @@ function App({ floating = false }: {
       })
       .catch(() => {});
     return () => { active = false; _rehydrated.current = false; };
-  }, [demo, selectSession]);
+  }, [demo, selectSession, readSelected]);
 
   // hotkeys (H209): every shortcut is an action in shortcuts.ts, rebindable from the
   // Keyboard Shortcuts panel (mod+/); nothing here spells a key.
@@ -918,7 +941,7 @@ function App({ floating = false }: {
         if (changed && ['/new', '/reset', '/undo'].includes(text.trim())) {
           if (text.trim() === '/undo') {
             const commandEpoch = turnEpoch.current;
-            apiPost('/sessions/resume', { session_id: evt.session_id }, { admin: true })
+            readSelected(evt.session_id)
               .then((r: any) => {
                 if (sessionId.current === evt.session_id && turnEpoch.current === commandEpoch && Array.isArray(r?.turns)) {
                   if (acceptsSnapshot(r)) selectSession(evt.session_id, r.turns, false, r.session_instance);
@@ -1470,10 +1493,39 @@ function App({ floating = false }: {
     const current=()=>attempt===recoveryAttempt.current && generation===sessionActivityGeneration() &&
       sessionId.current===rejected.session && rejected.samePrincipal() && !textTurns.current.size && !turnBusy.current;
     const confirmed=!rejected.early || await chatIsMissing(rejected.session);
-    const opened=confirmed && await sessionRecovery.current?.recoverMissing(rejected.session,current,rejected.replaced ? sessionInstance.current : undefined);
+    const opened=confirmed && await sessionRecovery.current?.recoverMissing(rejected.session,current,
+      rejected.replaced ? sessionInstance.current || windowInstance(rejected.session) : undefined);
     if (!opened && current()) setMissingChat({...rejected,failed:true});
   };
+  const refreshSaved = async () => {
+    const id = sessionId.current;
+    if (!id || textTurns.current.size || turnBusy.current) return;
+    try {
+      const view = await readSelected(id);
+      if (!view || textTurns.current.size || turnBusy.current) return;
+      selectSession(id, view.turns, false, view.session_instance);
+      setWindowNotice('updated');
+    } catch { setWindowNotice('retry'); }
+  };
   const talkInput = (): TalkInput => ({
+    chatWindow: !demo && activeSessionId ? {
+      open: sessionInstance.current && (!missingChat || missingChat.recovered) ? () => {
+        const id = sessionId.current, instance = sessionInstance.current, recipient = savedRecipient();
+        if (!id || !instance) return;
+        const choice = recipient?.session === id ? JSON.stringify({
+          session:id, agent:recipient.agent, name:recipient.name, credential:recipient.credential,
+        }) : null;
+        const opened = openChatWindow(id, instance, choice);
+        setWindowNotice(opened ? 'opened' : 'blocked');
+      } : undefined,
+      refresh: refreshSaved,
+      notice: windowNotice ? {
+        blocked: lang === 'ro' ? 'Permite ferestrele noi și stocarea locală, apoi încearcă din nou.' : 'Allow pop-ups and local storage, then try again.',
+        retry: lang === 'ro' ? 'Nu am putut citi conversația. În Opțiuni, actualizează mesajele salvate.' : 'Could not load this chat. In Options, refresh saved messages.',
+        updated: lang === 'ro' ? 'Mesajele salvate au fost actualizate.' : 'Saved messages refreshed.',
+        opened: lang === 'ro' ? 'Ciorna rămâne aici. Pentru răspunsurile din cealaltă fereastră, actualizează mesajele din Opțiuni.' : 'Your draft stays here. Use Options to refresh replies from the other window.',
+      }[windowNotice] : undefined,
+    } : undefined,
     missingChat: !demo && missingChat?.session===activeSessionId && missingChat?.samePrincipal() ? {
       drafts: missingChat.drafts, replaced: missingChat.replaced, failed: !!missingChat.failed, early: !!missingChat.early,
       open: missingChat.recovered ? undefined : openCurrentChat,

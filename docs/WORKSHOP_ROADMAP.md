@@ -10,6 +10,8 @@ Follow the [implementation order for all 220 P0 contracts](DAILY_USE_P0.md). Beg
 
 For step 02, [resume a desktop text reply](chat-reconnect.md#resume-the-same-reply) after the first words appear. Check that the rest arrives once. A hub restart or a closed tab still needs separate recovery from history. Keep two-window recovery and Workshop corrections open.
 
+For step 26, [open a second browser window](chat-reconnect.md#open-the-same-chat-in-another-window) and refresh a saved reply while keeping a draft in the first. Verify that a third conversation stays selected on the hub. Moving a live reply between windows and running on another machine remain separate checks.
+
 For step 01, [compare installed local models](DAILY_USE_P0.md#compare-installed-local-models). Filter by provider, inspect the loaded context and check the full model ID before switching. Measure actual memory use and speed separately on the target machine. [Set a local fallback order](DAILY_USE_P0.md#try-another-model-on-the-same-local-server), check which model answered and clear the list. Keep cross-provider recovery and separate auxiliary chains open.
 
 For step 11, [combine up to five skills](chat-skills.md) in Chat and try a repeated selection in the terminal. Check the order and clear it before switching tasks. Then [compare and restore a skill](skill-versions.md) in the desktop Marketplace. Verify which instructions load after restarting. Keep third-party imports and execution permissions separate.

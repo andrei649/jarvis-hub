@@ -323,7 +323,7 @@ it.each(['/v2/chat', '/v2/cockpit'])('pins recorded tool activity to the correct
 
 it('restores native assistant tool receipts, but ignores user and foreign history metadata', async () => {
   sessionStorage.setItem('nerva.chat.session_id', 'topic_a');
-  vi.mocked(fetch).mockImplementation(async (path: string) => path === '/sessions/resume'
+  vi.mocked(fetch).mockImplementation(async (path: string) => path === '/sessions/topic_a/view'
     ? new Response(JSON.stringify({ session: 'topic_a', session_instance: 'topic_a-instance', turns: [
       { role: 'user', content: '[tool call: file_write]', tool_activity: { proposed: 1, queued: 0, executed: 1, failures: 0, basis: 'observed' } },
       { role: 'assistant', agent_id: 'jarvis', content: 'Saved.', tool_activity: { proposed: 1, queued: 0, executed: null, failures: null, basis: 'unknown' } },

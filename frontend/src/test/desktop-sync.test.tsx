@@ -56,8 +56,8 @@ it('coalesces busy invalidations into one refresh after returning idle', async (
 });
 
 it('refreshes the selected topic instead of the shared default transcript', async () => {
-  const fetch = vi.fn(async (_path, init: any) => ({ ok: true, json: async () => ({
-    session: 'old_topic', turns: [{ role: 'assistant', content: 'old answer' }],
+  const fetch = vi.fn(async (_path, _init: any) => ({ ok: true, json: async () => ({
+    session: 'old_topic', session_instance: 'old-instance', turns: [{ role: 'assistant', content: 'old answer' }],
   }) }));
   vi.stubGlobal('fetch', fetch);
   const setMessages = vi.fn();
@@ -66,8 +66,9 @@ it('refreshes the selected topic instead of the shared default transcript', asyn
   render(<Window />);
   await React.act(async () => { window.dispatchEvent(new Event('focus')); await deliver(); });
   await waitFor(() => expect(setMessages).toHaveBeenCalled());
-  expect(fetch.mock.calls[0][0]).toBe('/sessions/resume');
-  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ session_id: 'old_topic' });
+  expect(fetch.mock.calls[0][0]).toBe('/sessions/old_topic/view');
+  expect(fetch.mock.calls[0][1].method).toBe('GET');
+  expect(fetch.mock.calls[0][1].body).toBeUndefined();
   expect(setMessages.mock.calls[setMessages.mock.calls.length - 1][0][0].text).toBe('old answer');
 });
 

@@ -4,7 +4,7 @@ export type CurrentSessionSnapshot = { session: string; session_instance?: strin
 
 export function isMissingSessionError(error: any, sessionId: string): boolean {
   return !!error && error.status === 404 &&
-    error.body?.error === `session '${sessionId}' not found`;
+    (error.body?.error === 'session_not_found' || error.body?.error === `session '${sessionId}' not found`);
 }
 
 function isSnapshot(value: any, oldId: string, replaced?: string | null): value is CurrentSessionSnapshot {

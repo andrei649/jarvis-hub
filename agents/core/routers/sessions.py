@@ -747,6 +747,74 @@ async def get_session_context(session_id: str):
         return JSONResponse({"error": str(exc)}, status_code=409, headers=_NO_STORE)
 
 
+async def _display_history(orch, checkpoints, sid, instance, *, owner):
+    history = await orch.memory.get_history(sid, include_board_sources=owner)
+    shown = history[-20:]
+    if owner:
+        from agents.core.memory.interrupted import for_display
+
+        shown = await for_display(checkpoints, sid, instance, shown,
+                                  queue=getattr(orch, "autonomy_queue", None))
+    return history, shown
+
+
+@router.get("/sessions/{session_id}/view", dependencies=[Depends(user_guard)])
+async def view_session(session_id: str, req: Request, expected_session_instance: str | None = None):
+    """Display one durable session without selecting, resuming, or unarchiving it."""
+    from agents import web
+    from agents.core.foreign_history import http_owner_guard
+    from agents.core.memory.manager import RewindRefused
+    from agents.core.session_continuation import (
+        ContinuationRefused,
+        current_instance,
+        identity,
+        prepare_session,
+    )
+
+    if not is_valid_session_id(session_id):
+        return JSONResponse({"error": "invalid session_id"}, status_code=400, headers=_NO_STORE)
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503, headers=_NO_STORE)
+    cp = getattr(orch, "checkpoints", None)
+    if getattr(cp, "_conn", None) is None:
+        return JSONResponse({"error": "continuation_unavailable"}, status_code=503, headers=_NO_STORE)
+    instance = current_instance(cp, session_id)
+    if instance is None:
+        return JSONResponse({"error": "session_not_found"}, status_code=404, headers=_NO_STORE)
+    await http_owner_guard(cp, session_id, req)
+    if (expected_session_instance is not None and expected_session_instance != instance
+            or current_instance(cp, session_id) != instance):
+        return JSONResponse({"error": "session_replaced"}, status_code=409, headers=_NO_STORE)
+    try:
+        async with orch.turn_lease(session_id) as acquired:
+            if not acquired:
+                raise ContinuationRefused("source_busy")
+            with cp._lock:
+                expected = identity(cp._conn, session_id)
+            if expected is None or expected[1] != instance:
+                raise ContinuationRefused("session_replaced")
+            # A cold rewind must validate its durable head before prepare_session sees it.
+            async with orch.memory._lock:
+                orch.memory._ensure_rewind_ready(session_id, activate=False)
+            await prepare_session(orch, session_id)
+            owner = web._web_principal(req).admin
+            _, shown = await _display_history(orch, cp, session_id, instance, owner=owner)
+            if current_instance(cp, session_id) != instance:
+                raise ContinuationRefused("session_replaced")
+            await http_owner_guard(cp, session_id, req)
+            with cp._lock:
+                if identity(cp._conn, session_id) != expected:
+                    raise ContinuationRefused("session_replaced")
+            return JSONResponse({"session": session_id, "session_instance": instance,
+                                 "turns": shown}, headers=_NO_STORE)
+    except RewindRefused:
+        return JSONResponse({"error": "invalid_history"}, status_code=409, headers=_NO_STORE)
+    except ContinuationRefused as exc:
+        reason = "session_replaced" if exc.reason == "history_identity_changed" else exc.reason
+        return JSONResponse({"error": reason}, status_code=exc.status, headers=_NO_STORE)
+
+
 @router.post("/sessions/resume", dependencies=[Depends(user_guard)])
 async def resume_session(req: Request):
     try:
@@ -802,12 +870,7 @@ async def resume_session(req: Request):
         _keep(checkpoints, sid)   # H218: resuming an archived chat brings it back (H262: pin kept, kept_at stamped)
     from agents import web
     owner = web._web_principal(req).admin
-    history = await orch.memory.get_history(sid, include_board_sources=owner)
-    shown = history[-20:]
-    if owner:
-        from agents.core.memory.interrupted import for_display
-        shown = await for_display(checkpoints, sid, instance, shown,
-                                  queue=getattr(orch, "autonomy_queue", None))
+    history, shown = await _display_history(orch, checkpoints, sid, instance, owner=owner)
     if instance and current_instance(orch.checkpoints, sid) != instance:
         return JSONResponse({"error": "session_replaced"}, status_code=409, headers=_NO_STORE)
     from agents.core.memory.recap import render_recap

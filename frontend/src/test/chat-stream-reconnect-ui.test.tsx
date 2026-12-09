@@ -131,7 +131,7 @@ it('sends the separate interrupted-text choice only on ordinary typed chat, with
 it('reopens an interrupted fragment beside its question as display-only plain text', async () => {
   sessionStorage.setItem('nerva.chat.session_id', 'saved-session');
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
-    if (path === '/sessions/resume') return Response.json({ session: 'saved-session', session_instance: 'instance-1', turns: [
+    if (path === '/sessions/saved-session/view') return Response.json({ session: 'saved-session', session_instance: 'instance-1', turns: [
       { role: 'user', content: 'Original question', interrupted_reply: { text: '**Partial** <script>alert(1)</script>', truncated: true },
         tool_outcomes: [
           { tool: '**write_file** <script>alert(1)</script>', outcome: 'unknown', task_id: 7 },

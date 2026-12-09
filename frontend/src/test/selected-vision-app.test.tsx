@@ -73,7 +73,7 @@ it('invalidates a pending review when the selected topic changes',async()=>{
       if(JSON.parse(init!.body!).session_id==='old_session')return new Promise<Response>(resolve=>{releasePrepare=resolve;});
       return new Response(JSON.stringify(selectedStatus('new_session')));
     }
-    if(path==='/sessions/resume')return new Response(JSON.stringify({session:'old_session',turns:[]}));
+    if(path==='/sessions/old_session/view')return new Response(JSON.stringify({session:'old_session',session_instance:'old-instance',turns:[]}));
     return new Response(JSON.stringify({configured:false,revision:'0',preferences:{}}));
   }));
   render(<App/>);await attach();
@@ -95,7 +95,7 @@ it('uses the selected agent and aborts its image answer when the agent changes',
     requests.push({path,body:init?.body,signal:init?.signal});
     if(path.endsWith('/selected-prepare'))return new Response(JSON.stringify(selectedStatus('current_session')));
     if(path.endsWith('/selected-chat'))return new Promise<Response>(resolve=>{releaseChat=resolve;});
-    if(path==='/sessions/resume')return new Response(JSON.stringify({session:'current_session',turns:[]}));
+    if(path==='/sessions/current_session/view')return new Response(JSON.stringify({session:'current_session',session_instance:'current-instance',turns:[]}));
     return new Response(JSON.stringify({configured:false,revision:'0',preferences:{}}));
   }));
   render(<App/>);
