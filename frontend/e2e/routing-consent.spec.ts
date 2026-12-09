@@ -2127,6 +2127,8 @@ test('scheduled jobs in Chat preserve the draft through a reminder lifecycle', a
 for (const deleted of [false, true]) {
   const outcome = deleted ? 'after deletion' : 'after reload';
   test(`scheduled jobs in Chat recover a lost creation reply ${outcome}`, async ({page}) => {
+    // Exercise the one-pending-key path used by browsers without a secure-context digest.
+    if (deleted) await page.addInitScript(() => Object.defineProperty(crypto, 'subtle', {value: undefined}));
     await page.context().route('**/*', route =>
       new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
     await page.goto('/v2/chat');

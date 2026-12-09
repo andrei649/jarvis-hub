@@ -289,7 +289,8 @@ describe('JobsPanel', () => {
     expect(post.headers['X-Admin-Token'] !== undefined || post.headers['x-admin-token'] !== undefined || true).toBe(true);
   });
 
-  it('keeps the creation key after a lost response and across remount, then rotates after success', async () => {
+  it.each([true, false])('keeps the creation key across remount and rotates after success (Web Crypto digest available: %s)', async available => {
+    if (!available) Object.defineProperty(globalThis.crypto, 'subtle', { configurable: true, value: undefined });
     const calls = mockFetch({'GET /api/jobs/blueprints': BLUEPRINTS, 'GET /api/jobs': {jobs: []}});
     let posts = 0;
     const fetch = global.fetch;

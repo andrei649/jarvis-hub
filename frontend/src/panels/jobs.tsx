@@ -58,12 +58,14 @@ function savedAttempts(): CreateAttempts {
   const raw = sessionStorage.getItem(CREATE_ATTEMPTS);
   const attempts = raw ? JSON.parse(raw) : {};
   if (!attempts || typeof attempts !== 'object' || Array.isArray(attempts) ||
-      Object.entries(attempts).some(([digest, key]) => !/^[a-f0-9]{64}$/.test(digest) || typeof key !== 'string' || !/^[a-f0-9]{32}$/.test(key)))
+      Object.entries(attempts).some(([digest, key]) => !/^(?:pending|[a-f0-9]{64})$/.test(digest) || typeof key !== 'string' || !/^[a-f0-9]{32}$/.test(key)))
     throw new Error('invalid saved job creation attempts');
   return attempts;
 }
 
 async function creationDigest(body: Record<string, unknown>): Promise<string> {
+  // Plain HTTP on a LAN lacks subtle. Share one pending key and let the hub reject changed fields.
+  if (!crypto.subtle) return 'pending';
   const canonical = JSON.stringify(body, (_, value) =>
     value && typeof value === 'object' && !Array.isArray(value)
       ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
@@ -345,7 +347,7 @@ export function JobsPanel() {
       digest = await creationDigest(body);
       key = creationKey(digest);
     } catch (error) {
-      setNote(`refused · Browser storage or secure hashing is unavailable; job was not sent. ${String(error)}`);
+      setNote(`refused · Could not save a retry key. The job was not sent. ${String(error)}`);
       creatingRef.current = false;
       setCreating(false);
       return;
