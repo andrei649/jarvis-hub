@@ -17,7 +17,8 @@ class SessionSelectionError(RuntimeError):
 
 
 _ALL_ROWS_SQL = "SELECT id,started_at,ended_at,metadata,instance_id FROM sessions"
-_NATIVE_ROWS_SQL = (_ALL_ROWS_SQL + " WHERE id NOT IN (SELECT session_id FROM session_imports)")
+_NATIVE_ROWS_SQL = ("SELECT id,started_at,ended_at,metadata,instance_id FROM sessions "
+                    "WHERE id NOT IN (SELECT session_id FROM session_imports)")
 
 
 _LINEAGE_SQL = "SELECT session_id, parent_id, root_id, created_at FROM session_continuations ORDER BY created_at, rowid"
