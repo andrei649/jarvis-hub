@@ -245,9 +245,12 @@ def _scheduler_outcome_codes() -> set[str]:
 def test_every_jobs_doctor_problem_code_is_in_the_jobs_tree():
     source = (REPO / "agents" / "core" / "autonomy" / "jobs_health.py").read_text(encoding="utf-8")
     codes = set(re.findall(r"problem\([^,]+,\s*[\"']([a-z_]+)[\"']\s*,", source))
+    codes |= set(re.findall(r'yield\s+"([a-z_]+)",', source))
+    codes |= set(re.findall(r'"((?:scheduler_pulse|recovery)_[a-z]+)"', source))
     assert '"last_run_" + outcome["status"]' in source  # the derived codes below
     codes |= _scheduler_outcome_codes()
-    assert {"scheduler_not_running", "channel_unavailable", "toolsets_unavailable"} <= codes
+    assert {"scheduler_not_running", "channel_unavailable", "toolsets_unavailable",
+            "model_unavailable", "delivery_unavailable", "scheduler_pulse_stale", "recovery_failed"} <= codes
     spans = set(_spans(_section("Scheduled jobs")))
     missing = sorted(codes - spans)
     assert not missing, f"nerva jobs doctor codes the jobs tree does not explain: {missing}"
@@ -589,11 +592,9 @@ def test_jobs_tree_covers_channel_permissions_spent_one_shots_and_unattended_too
     delivery = _subsection("Scheduled jobs", "Delivery")
     assert "allowed to post" in delivery and 'nerva send --channel telegram "test"' in delivery
     # a one-shot runs once: it stops being runnable, and the jobs doctor skips it
-    class _Spent:
-        enabled, paused_reason, options, attempts = True, None, {}, 1
-        cron = jobs.ONE_SHOT_PREFIX + "2099-01-01T00:00:00+00:00"
-
-    assert jobs.Job.runnable.fget(_Spent()) is False
+    spent = jobs.Job(id="once", name="once", schedule_text="once", action={},
+                     cron=jobs.ONE_SHOT_PREFIX + "2099-01-01T00:00:00+00:00", attempts=1)
+    assert not spent.has_attempt and not spent.runnable
     health = (REPO / "agents" / "core" / "autonomy" / "jobs_health.py").read_text(encoding="utf-8")
     assert "if not job.runnable:\n            continue" in health
     timing = _subsection("Scheduled jobs", "Timing")

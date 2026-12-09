@@ -492,14 +492,14 @@ function ProposalReview({ro, proposals, loading, unavailable, reload}: {
 export function JobsPanel() {
   const appearance = useAppearanceContext();
   const ro = (appearance?.preferences?.language || (typeof document !== 'undefined' ? document.documentElement.lang : '')) === 'ro';
-  const { d, e, loading, reload } = useApi(JOBS_PATH, true, true);
+  const { d, e, loading, reload: reloadJobs } = useApi(JOBS_PATH, true, true);
   const bp = useApi(BLUEPRINTS_PATH, true, true);
   const toolCatalog = useApi('/api/jobs/doctor', true, true);
-  const [doctorStale, setDoctorStale] = useState(false);
-  useEffect(() => {
-    if (toolCatalog.d && !toolCatalog.e) setDoctorStale(false);
-  }, [toolCatalog.d, toolCatalog.e]);
-  const refreshReadiness = () => { setDoctorStale(true); toolCatalog.reload(); };
+  const reloadDoctor = toolCatalog.reload;
+  const reload = React.useCallback(() => {
+    reloadJobs();
+    reloadDoctor();
+  }, [reloadJobs, reloadDoctor]);
   const jobs: any[] = arr(d, 'jobs');
   const proposals = [...arr(d, 'proposals'), ...arr(d, 'change_proposals')] as JobProposal[];
   const scheduler: any = (d && (d as any).scheduler) || null;
@@ -688,10 +688,10 @@ export function JobsPanel() {
     // Governed effect on the owner's behalf: MUST carry onErr so a 422 (a schedule that fires
     // too often, a blueprint missing its message) is printed, not swallowed.
     const body = { blueprint: chosen.id, params: p, ...(Object.keys(options).length ? {options} : {}) };
-    void submitCreate(body, (r: any) => { setNote(armNote(r)); setMessage(''); setPrompt(''); reload(); refreshReadiness(); });
+    void submitCreate(body, (r: any) => { setNote(armNote(r)); setMessage(''); setPrompt(''); reload(); });
   };
   const createCustom = (body: Record<string, unknown>) => {
-    void submitCreate(body, (r: any) => { setNote(armNote(r)); setCustom(false); reload(); refreshReadiness(); });
+    void submitCreate(body, (r: any) => { setNote(armNote(r)); setCustom(false); reload(); });
   };
 
   const drive = (id: string, op: 'run' | 'pause' | 'resume') =>
@@ -711,14 +711,13 @@ export function JobsPanel() {
               : `Incident status after resume is unavailable (${refusalReason(error)}). Refresh incidents.`));
         }
         reload();
-        refreshReadiness();
       },
       (err: any) => setRunNote((m) => ({ ...m, [id]: `refused · ${refusalReason(err)}` })));
 
   const remove = (id: string, name: string) => {
     if (!window.confirm(ro ? `Ștergi sarcina „${name}” (${id})?` : `Delete scheduled job “${name}” (${id})?`)) return;
     apiDelete(`${JOBS_PATH}/${encodeURIComponent(id)}`, { admin: true })
-      .then(() => { reload(); refreshReadiness(); })
+      .then(() => { reload(); })
       .catch((err: any) => setRunNote((m) => ({ ...m, [id]: `refused · ${refusalReason(err)}` })));
   };
 
@@ -744,7 +743,6 @@ export function JobsPanel() {
         setEditing((m) => ({ ...m, [id]: null }));
         setRunNote((m) => ({ ...m, [id]: `edited · ${r?.job?.schedule_text || ''} (${r?.job?.one_shot ? onceAt(r.job) : r?.job?.cron || ''})` }));
         reload();
-        refreshReadiness();
       })
       .catch(guard.catchGuard(send, (err: any) => setRunNote((m) => ({ ...m, [id]: `refused · ${refusalReason(err, 'could not edit the job')}` }))));
     send();
@@ -754,7 +752,7 @@ export function JobsPanel() {
 
   const alive = scheduler ? scheduler.alive === true : null;
   const doctor: any = toolCatalog.d;
-  const checkedProblems = !doctorStale && !toolCatalog.loading && !toolCatalog.e && Array.isArray(doctor?.problems)
+  const checkedProblems = !toolCatalog.loading && !toolCatalog.e && Array.isArray(doctor?.problems)
     ? doctor.problems as {job_id: string | null; code: string; reason: string}[] : null;
   const issueHelp = (code: string) => {
     if (code === 'model_unavailable') return ro
@@ -766,7 +764,10 @@ export function JobsPanel() {
     if (code === 'channel_unavailable') return ro
       ? 'Avertizare privind livrarea. Conectează canalul sau schimbă destinația în Edit, apoi verifică din nou. Unele livrări pot fi parțiale sau amânate.'
       : 'Advisory delivery warning. Connect the channel or change the target in Edit, then recheck. Some delivery may be partial or deferred.';
-    return ro ? 'Verifică motivul raportat și apoi verifică din nou.' : 'Review the reported reason, then recheck.';
+    if (code === 'last_run_failed') return ro
+      ? 'Acesta este rezultatul anterior. După remediere, verifică dacă mai există blocaje și reia sarcina când ești pregătit.'
+      : 'This is the previous result. After repair, check for remaining blockers and resume when ready.';
+    return null;
   };
   const nextRuns = alive && !e && (!scheduler?.pulse || scheduler.pulse.state === 'fresh') ? scheduler.next_runs : null;
   useEffect(() => {
@@ -786,9 +787,9 @@ export function JobsPanel() {
       <section role="region" aria-label={ro ? 'Pregătirea sarcinilor programate' : 'Scheduled job readiness'}
         style={{border:'1px solid var(--panel-line)',borderRadius:4,padding:8,margin:'8px 0'}}>
         <Row><strong>{ro ? 'Pregătirea sarcinilor' : 'Job readiness'}</strong>
-          <button type="button" className="tool-btn" disabled={toolCatalog.loading} onClick={refreshReadiness} style={{marginLeft:'auto'}}>
+          <button type="button" className="tool-btn" disabled={toolCatalog.loading} onClick={reload} style={{marginLeft:'auto'}}>
             {ro ? 'Verifică din nou pregătirea' : 'Recheck job readiness'}</button></Row>
-        {checkedProblems === null ? <Note c="var(--amber)">{toolCatalog.loading || doctorStale && !toolCatalog.e
+        {checkedProblems === null ? <Note c="var(--amber)">{toolCatalog.loading
           ? (ro ? 'Se verifică pregătirea. Starea actuală rămâne necunoscută.' : 'Checking readiness. Current state is unknown.')
           : (ro ? `Pregătirea nu este disponibilă${toolCatalog.e ? `: ${toolCatalog.e}` : ''}. Verifică din nou.`
             : `Readiness unavailable${toolCatalog.e ? `: ${toolCatalog.e}` : ''}. Recheck.`)}</Note>

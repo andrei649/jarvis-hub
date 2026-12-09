@@ -243,7 +243,7 @@ Open **Chat → Options → Scheduled jobs → Recheck job readiness**. In Roman
 
 A failed configuration check records a failure and an incident together with the pause. It spends no one-time or repeat allowance. The same check applies to manual runs and to new model-backed script submissions. An existing approval stays attached to its original attempt. Queue-only tasks, scripts that explicitly skip the model and media reminders retain their own execution paths.
 
-After repair, recheck, inspect the schedule and **resume** deliberately. Acknowledging an incident leaves the job paused. An expired one-time schedule may need a new time or a deliberate manual run. Inspect history before doing either. A changed job cannot be paused by an obsolete check.
+For a local-only result, open **edit → Delivery**, select **Run history only** and save. Use **Recheck job readiness** to refresh both the diagnosis and the job controls. A previous failure can remain in the report after repair. Check the current blockers, inspect the schedule and **resume** deliberately. Acknowledging an incident leaves the job paused. An expired one-time schedule may need a new time or a deliberate manual run. Inspect history before doing either. A changed job cannot be paused by an obsolete check.
 
 A clean snapshot cannot prove a future route, quota, network response, permission or delivery. Prompt-dependent choices and live sends are checked during execution. Runtime failures still use the consecutive-failure policy. A job that fails before starting has no prepared text to retry.
 
