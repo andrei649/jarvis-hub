@@ -293,6 +293,7 @@ test('a visible short stream retries a busy resume and completes the same reply 
   expect((await page.request.put(trial, {headers: adminHeaders})).status()).toBe(200);
   await successfulResume;
   await expect(visibleReply).toHaveText(expectedReply, {timeout: 30_000});
+  await expect(page.getByRole('button', {name:'Stop this reply'})).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event('finish-reply')));
   await expect(page.locator('[data-turn="reply"] [data-marker="localRunner"]')).toHaveCount(1);
   await expect(visibleReply).toHaveText(expectedReply);

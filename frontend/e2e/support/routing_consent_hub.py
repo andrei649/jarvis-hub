@@ -33,7 +33,6 @@ sys.path.insert(0, str(ROOT / "tests" / "support"))
 import fake_openai_server as model_fixture  # noqa: E402
 from fake_openai_server import FakeOpenAIServer, split_messages  # noqa: E402
 from fake_openai_server import embed as fixture_embed
-from workspace_hub import scrubbed  # noqa: E402
 
 LOCAL_MODEL = "nerva-routing-local"
 RECONNECT_PROMPT = "Finish the synthetic reconnect archive note"
@@ -367,11 +366,16 @@ def main() -> None:
         workspace = home / "workspace"
         workspace.mkdir()
         target = workspace / "trial.txt"
-        environ = scrubbed(dict(os.environ))
+        # Inherited credentials can delay visible text even with a loopback model.
+        runtime = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR",
+                   "LANG", "LC_ALL", "PYTHONUTF8", "PYTHONDONTWRITEBYTECODE"}
+        environ = {key: value for key, value in os.environ.items() if key.upper() in runtime}
         environ.update({
             "PYTHON_DOTENV_DISABLED": "1", "PYTHONUNBUFFERED": "1",
             "HOME": str(home), "USERPROFILE": str(home),
-            "XDG_CONFIG_HOME": str(home), "APPDATA": str(home),
+            "XDG_CONFIG_HOME": str(home), "APPDATA": str(home), "LOCALAPPDATA": str(home),
+            "HTTP_PROXY": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9",
+            "ALL_PROXY": "http://127.0.0.1:9", "NO_PROXY": "127.0.0.1,localhost",
             "JARVIS_USER_HOME": str(home),
             "JARVIS_HOME": str(home), "JARVIS_KEY_DIR": str(keys),
             "JARVIS_PORT": str(args.hub_port), "JARVIS_ADMIN_TOKEN": ADMIN_TOKEN,
