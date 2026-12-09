@@ -4726,7 +4726,6 @@ export function BackupPanel() {
   const [msg, setMsg] = useState(null);
   const sz = (b) => typeof b === 'number' ? (b >= 1e6 ? (b / 1e6).toFixed(1) + 'MB' : Math.max(1, Math.round(b / 1024)) + 'KB') : '—';
   const create = () => actA('/api/admin/backup', {}, (r) => { setMsg(r && r.bytes ? 'backup created · ' + sz(r.bytes) : 'backup created'); reload(); });
-  const verify = () => actA('/api/admin/backup/verify', {}, (r) => setMsg(r && r.ok ? 'restore-drill OK · ' + (r.file_count || 0) + ' files' : 'verify failed'));
   const exportMe = () => actA('/api/admin/export', {}, (r) => setMsg(r && r.bytes ? 'export written · ' + sz(r.bytes) : 'export written'));
   // forget-me (C9, destructive) — the backend requires {"confirm":"FORGET"}; the UI mirrors
   // that hard-to-fat-finger acknowledgement with the tier-3 typed confirmation (H168).
@@ -4740,24 +4739,24 @@ export function BackupPanel() {
   return (
     <Card title="BACKUP · EXPORT · FORGET" live={asLive(d)} sub={d ? `${backups.length} snapshots` : null} onReload={reload}>
       <State e={e} loading={loading} n={backups.length} />
-      {backups.slice(0, 8).map((b, i) => (
-        <Row key={b.name ?? i}>
-          <span style={{ ...mono, color: 'var(--ink-2)' }}>{b.name}</span>
-          <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
-            {b.encrypted && <Tag c="var(--green)">enc</Tag>}
-            <Tag>{sz(b.bytes)}</Tag>
-            {b.name && <BackupRowActions name={b.name} uploaded={!!b.uploaded} onNote={(s) => { setMsg(s); reload(); }} />}
-          </span>
-        </Row>
-      ))}
       <StagedRestore staged={d && d.pending_restore} onDone={(s) => { setMsg(s); reload(); }} />
       <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
         <button className="tool-btn" onClick={create}>back up now</button>
-        <button className="tool-btn" onClick={verify}>verify</button>
         <button className="tool-btn" onClick={exportMe}>export my data</button>
         <BackupUpload onDone={(s) => { setMsg(s); reload(); }} />
       </div>
-      {msg && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
+      {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6, overflowWrap: 'anywhere' }}>{msg}</div>}
+      {backups.map((b, i) => (
+        <div className="n-row" key={JSON.stringify([b.name ?? i, b.modified_at, b.bytes])} style={{ flexWrap: 'wrap' }}>
+          <span style={{ ...mono, color: 'var(--ink-2)', flex: '1 1 240px', minWidth: 0, overflowWrap: 'anywhere' }}>{b.name}</span>
+          <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap', maxWidth: '100%' }}>
+            <Tag>{b.quick ? 'quick' : 'full'}</Tag>
+            <Tag c={b.encrypted ? 'var(--green)' : 'var(--amber)'}>{b.encrypted ? 'encrypted' : 'unencrypted'}</Tag>
+            <Tag>{sz(b.bytes)}</Tag>
+            {b.name && <BackupRowActions name={b.name} uploaded={!!b.uploaded} onRestore={reload} />}
+          </span>
+        </div>
+      ))}
       <CheckpointList />
       <div style={{ marginTop: 8 }}>
         <ConfirmAction tier={RISK_TIER.IRREVERSIBLE_OR_MONEY} label="forget me…" phrase="FORGET" armedLabel="confirm erase"

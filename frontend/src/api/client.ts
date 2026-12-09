@@ -1,4 +1,5 @@
 import { appUrl } from '../base-path';
+import { backupSaveWorker, saveBackup } from './backup-save';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, ownerSession, requireSignIn } from './owner-session';
 /* HUD v2 · API client — same-origin fetch with an optional user token and graceful
    errors. The guarded endpoints (/api/agents, /dashboard, /tasks, /ticker) are
@@ -318,7 +319,7 @@ export async function apiExportBlender(source: string): Promise<Blob> {
  *  - No header credential (the owner's cookie session, or loopback): an anchor to the
  *    same-origin URL; the browser streams it straight to disk with the cookie.
  *  - A header token: the File System Access API, piping the response body to the file.
- *  - Neither: refused (`stream_unavailable`) rather than buffered as a Blob. */
+ *  - For backups without a picker, the HUD worker can hand the stream to the browser. */
 export async function apiDownload(path: string, filename: string, opts?: { admin?: boolean }): Promise<'navigated' | 'streamed'> {
   const headers = buildHeaders(opts?.admin);
   const needsHeader = !!(headers['X-User-Token'] || headers['X-Admin-Token']);
@@ -329,16 +330,27 @@ export async function apiDownload(path: string, filename: string, opts?: { admin
     return 'navigated';
   }
   const picker = (globalThis as any).showSaveFilePicker;
-  if (typeof picker !== 'function') {
+  const backup = path.startsWith('/api/admin/backup/download?');
+  const worker = typeof picker !== 'function' && backup
+    ? backupSaveWorker() : null;
+  if (typeof picker !== 'function' && !worker) {
     throw Object.assign(new Error('stream_unavailable'), { status: 0, body: { error: 'this browser cannot stream a download sent with a token: sign in as the owner (session) or copy the archive from the backups folder' } });
   }
-  const handle = await picker({ suggestedName: filename });
+  const handle = worker ? null : await picker({ suggestedName: filename });
   headers.Accept = 'application/octet-stream';
-  const res = await fetch(appUrl(path), { method: 'GET', headers, credentials: 'same-origin', cache: 'no-store' });
+  const res = await fetch(appUrl(path), { method: 'GET', headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
   if (!res.ok || !res.body) {
     let body: unknown;
     try { body = await res.json(); } catch { /* non-JSON */ }
     throw Object.assign(new Error(`GET ${path} -> ${res.status}`), { status: res.status, body });
+  }
+  if (backup && (res.status !== 200 || res.headers.get('Content-Type')?.split(';')[0] !== 'application/octet-stream')) {
+    await res.body.cancel();
+    throw Object.assign(new Error('invalid_backup'), {body:{error:'Expected a complete backup archive'}});
+  }
+  if (worker) {
+    await saveBackup(worker, res, filename);
+    return 'navigated';
   }
   const writable = await handle.createWritable();
   await res.body.pipeTo(writable);
