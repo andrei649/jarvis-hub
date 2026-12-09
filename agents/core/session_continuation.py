@@ -13,6 +13,7 @@ from .memory.conversation import (
     validated_history_source,
     validated_workshop_source,
 )
+from .session_document import PROJECT_ID_RE
 from .validation import is_valid_session_id
 
 MAX_SEED_BYTES = 512 * 1024
@@ -231,8 +232,7 @@ def _lineage_title(conn, source, root):
 
 
 def _lineage_stamps(conn, source):
-    """H440 review — a pin and an archive stamp are the conversation's, so its new member
-    is born with the ones its source carries."""
+    """Keep the conversation’s pin, archive status and project when continuing it."""
     row = conn.execute("SELECT metadata FROM sessions WHERE id=?", (source,)).fetchone()
     try:
         meta = json.loads((row[0] if row else None) or "{}")
@@ -240,7 +240,11 @@ def _lineage_stamps(conn, source):
         return {}
     if not isinstance(meta, dict):
         return {}
-    return {key: meta[key] for key in ("pinned_at", "archived_at") if isinstance(meta.get(key), str)}
+    stamps = {key: meta[key] for key in ("pinned_at", "archived_at") if isinstance(meta.get(key), str)}
+    project = meta.get("project_id")
+    if isinstance(project, str) and PROJECT_ID_RE.fullmatch(project):
+        stamps["project_id"] = project
+    return stamps
 
 
 class ContinuationStore:

@@ -182,3 +182,67 @@ it.each([
   await screen.findByRole('alert');
   expect(screen.queryByRole('checkbox')).toBeNull();
 });
+
+const importedId = 'session_' + '1'.repeat(32);
+const repair = {mode: 'repair_review', external_id: 'hermes-original', missing_project_id: 'lost_board',
+  session_ids: [importedId], review_sha256: hash, projects};
+
+it('explains how to recover a missing board from an ordinary review, including completed imports', async () => {
+  render(<HermesReview />);
+  fireEvent.click(screen.getByText('Move chats from Hermes'));
+  load({...report, shown: 1, sessions: [{...row, imported_parts: 1, existing_project_id: 'lost_board', conflict: 'already_imported'}], projects});
+  expect(await screen.findByText(/Missing Workshop board lost_board/)).toBeTruthy();
+  expect(screen.getByText(/repair-project --destination-root "NERVA_DATA" --session=one --json/)).toBeTruthy();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+});
+
+it('shows repair scope and creates only an explicitly chosen offline command', async () => {
+  const request = vi.spyOn(globalThis, 'fetch');
+  try {
+    render(<HermesReview />);
+    fireEvent.click(screen.getByText('Move chats from Hermes'));
+    load({...repair, continuation_ids: ['continued_one']});
+    expect(await screen.findByText(/Missing Workshop board lost_board/)).toBeTruthy();
+    expect(screen.getByText(importedId)).toBeTruthy();
+    expect(screen.getByText(/continued_one/)).toBeTruthy();
+    expect(screen.queryByLabelText('Next command')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Repair placement'), {target: {value: 'work_1'}});
+    expect(command()).toBe(`python -m agents.cli.nerva import transfer-hermes repair-project --destination-root "NERVA_DATA" --session=hermes-original --project=work_1 --confirm ${projectHash}`);
+    fireEvent.change(screen.getByLabelText('Repair placement'), {target: {value: '!detach'}});
+    expect(command()).toContain(`--detach --confirm ${hash}`);
+    expect(command()).not.toContain('--project=');
+    expect(request).not.toHaveBeenCalled();
+  } finally { request.mockRestore(); }
+});
+
+it.each([
+  {...repair, external_id: 'bad;id'},
+  {...repair, missing_project_id: 'work_1'},
+  {...repair, session_ids: []},
+  {...repair, session_ids: [importedId, importedId]},
+  {...repair, session_ids: ['session_' + 'A'.repeat(32)]},
+  {...repair, review_sha256: hash.toUpperCase()},
+  {...repair, projects: [{...projects[0], id: 'bad;id'}]},
+  {...repair, continuation_ids: ['continued_one', 'continued_one']},
+  {...repair, continuation_ids: [importedId]},
+])('rejects malformed repair report: %j', async bad => {
+  render(<HermesReview />);
+  fireEvent.click(screen.getByText('Move chats from Hermes'));
+  load(bad);
+  await screen.findByRole('alert');
+  expect(screen.queryByLabelText('Next command')).toBeNull();
+});
+
+it('clears incompatible repair choices when the file changes', async () => {
+  render(<HermesReview />);
+  fireEvent.click(screen.getByText('Move chats from Hermes'));
+  load(repair);
+  fireEvent.change(await screen.findByLabelText('Repair placement'), {target: {value: '!detach'}});
+  expect(command()).toContain('--detach');
+  load({...repair, external_id: 'another'});
+  expect(await screen.findByText(/Hermes chat another/)).toBeTruthy();
+  expect(screen.queryByLabelText('Next command')).toBeNull();
+  load({...report, shown: 1, sessions: [row]});
+  expect(await screen.findByRole('checkbox', {name: /one/})).toBeTruthy();
+  expect(screen.queryByLabelText('Next command')).toBeNull();
+});

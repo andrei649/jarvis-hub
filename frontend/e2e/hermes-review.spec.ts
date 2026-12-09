@@ -31,6 +31,19 @@ test('Sessions reviews a private Hermes selection locally and drops it on reload
   const command = page.getByLabel('Next command');
   await expect(command).toHaveValue(/apply .*--session=sample --project=board-trial --confirm b{64}$/);
   expect(await command.evaluate(el => el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+  const repair = {mode:'repair_review', external_id:marker, missing_project_id:'gone',
+    session_ids:['session_' + '1'.repeat(32)], continuation_ids:['session_' + '2'.repeat(32)],
+    review_sha256:'c'.repeat(64), projects:report.projects};
+  await page.getByLabel('Local review file').setInputFiles({
+    name:'repair.json', mimeType:'application/json', buffer:Buffer.from(JSON.stringify(repair)),
+  });
+  const placement = page.getByLabel('Repair placement');
+  await expect(placement).toHaveValue('');
+  await expect(command).toHaveCount(0);
+  await placement.selectOption('board-trial');
+  await expect(command).toHaveValue(/repair-project .*--session=private-review-only --project=board-trial --confirm b{64}$/);
+  await placement.selectOption({label:'Keep outside projects'});
+  await expect(command).toHaveValue(/--detach --confirm c{64}$/);
   expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain(marker);
   await page.reload();
   await open.click();
