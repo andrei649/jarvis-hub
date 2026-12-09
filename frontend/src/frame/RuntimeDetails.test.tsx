@@ -24,6 +24,7 @@ it('shows loaded and served UI plus backend drift with safe manual recovery and 
   apiGet.mockResolvedValue(runtime);
   render(<RuntimeDetails hub={hub()} lang="en" demo={false} />);
   await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/api/status/runtime'));
+  expect((await screen.findByRole('button', { name: /runtime details.*work/i })).textContent).toContain('work');
   fireEvent.click(screen.getByRole('button', { name: /runtime details/i }));
   const panel = document.querySelector('.n-runfoot__runtime-panel') as HTMLElement;
   expect(panel.textContent).toContain('index-loaded.js');

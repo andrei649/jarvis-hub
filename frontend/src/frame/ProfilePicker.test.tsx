@@ -29,7 +29,8 @@ describe('ProfilePicker', () => {
     }
     expect(screen.getByText('Current')).toBeTruthy();
     expect(screen.getByText('Unavailable')).toBeTruthy();
-    expect(screen.getByText('python scripts/nerva.py profile start work --port 8123 --safe-mode')).toBeTruthy();
+    expect(screen.getByText('python scripts/nerva.py profile start work --port 8123')).toBeTruthy();
+    expect(screen.getByText(/--safe-mode/).textContent).toMatch(/jobs|sarcin/i);
     expect(screen.queryByText(/private|secret/)).toBeNull();
   });
 

@@ -22,7 +22,7 @@ const STRINGS = defineStrings({
     demo: 'Profiles are unavailable in demo mode.',
     truncated: 'Only some profiles were returned.', separate: 'Each link opens that profile in a separate tab. Sign in there separately if asked.',
     start: 'If this named profile is stopped, run this from the Nerva checkout:',
-    port: 'Replace 8123 with a free port if needed.',
+    port: 'Choose a free port. Normal startup can resume scheduled jobs. For recovery, add --safe-mode to skip owner jobs and customizations.',
     addresses: 'Selectable addresses',
   },
   ro: { open: 'Profiluri', close: 'Închide profilurile', title: 'Profiluri locale', current: 'Curent',
@@ -32,7 +32,7 @@ const STRINGS = defineStrings({
     demo: 'Profilurile nu sunt disponibile în modul demonstrativ.',
     truncated: 'Au fost returnate doar unele profiluri.', separate: 'Fiecare legătură deschide profilul într-o filă separată. Autentifică-te acolo separat dacă ți se cere.',
     start: 'Dacă acest profil este oprit, rulează din directorul Nerva:',
-    port: 'Înlocuiește 8123 cu un port liber dacă este nevoie.',
+    port: 'Alege un port liber. Pornirea normală poate relua sarcinile programate. Pentru recuperare, adaugă --safe-mode ca să pornești fără sarcinile și personalizările tale.',
     addresses: 'Adrese selectabile',
   },
 });
@@ -110,7 +110,7 @@ export function ProfilePicker({ lang, demo }: { lang: Lang; demo: boolean }) {
               {DESTINATIONS.map((destination) => <code key={destination.path}>{profile.origin}{destination.path}</code>)}
             </details>}
             {profile.origin === null && profile.name !== 'default' && <p>{s.start}<br />
-              <code>python scripts/nerva.py profile start {profile.name} --port 8123 --safe-mode</code><br />{s.port}</p>}
+              <code>python scripts/nerva.py profile start {profile.name} --port 8123</code><br />{s.port}</p>}
           </div>)}
           {data.truncated && <p>{s.truncated}</p>}
           <p>{s.separate}</p>
