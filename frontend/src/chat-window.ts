@@ -2,6 +2,10 @@ import {apiGet} from './api/client';
 import {appUrl} from './base-path';
 import type {CurrentSessionSnapshot} from './session-recovery';
 
+export function windowCommand(text:string) {
+  return /^\/(open|branch)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+}
+
 export const CHAT_SESSION_KEY = 'nerva.chat.session_id';
 export const CHAT_RECIPIENT_KEY = 'nerva.chat.recipient';
 const bindingKey = 'nerva.chat.window';

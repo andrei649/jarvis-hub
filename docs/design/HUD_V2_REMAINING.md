@@ -1,5 +1,10 @@
 # HUD v2 — Remaining work (next PR)
 
+In [desktop Chat](../chat-reconnect.md#find-name-or-copy-a-conversation-from-chat),
+`/open` selects a saved conversation in the current window and `/branch` opens
+the existing copy review. Native mobile has no equivalent command dialog.
+The shared owner command `/title` reads or renames the selected conversation.
+
 Desktop Chat can [reconnect a typed reply](../chat-reconnect.md#resume-the-same-reply) in the same
 page. In **Options**, enable reconnect or **Hold follow-ups** independently.
 The latter keeps later typed messages in the tab for individual release. A short interruption can now recover

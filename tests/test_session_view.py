@@ -186,3 +186,32 @@ async def test_view_owner_only_interrupted_reply_and_tool_outcome(host, monkeypa
     row = owner.json()["turns"][-1]
     assert row["interrupted_reply"]["text"] == "partial answer"
     assert row["tool_outcomes"] == [{"tool": "tool", "outcome": "unknown"}]
+
+
+@pytest.mark.asyncio
+async def test_resolve_view_by_title_preserves_default_and_refuses_replacement(host, monkeypatch):
+    from agents.core import session_selectors
+
+    orch, _ = host
+    await seed(orch, "first", "first only")
+    orch.checkpoints.rename_session("first", "Trip notes")
+    http = client(monkeypatch, orch)
+    body = {"selector": "Trip notes", "view": True}
+    assert http.post("/sessions/resolve", headers=GUEST, json=body).status_code in {401, 403}
+    result = http.post("/sessions/resolve", headers=OWNER, json=body)
+    assert result.status_code == 200
+    assert result.json() == http.get("/sessions/first/view", headers=OWNER).json()
+    assert result.headers["cache-control"] == "no-store"
+    assert orch.session_id == "existing-default"
+    original = session_selectors.resolve_with_instance
+
+    # The name lookup saw an older instance. Keep the replacement's store internally consistent.
+    def stale_lookup(*args, **kwargs):
+        sid, instance = original(*args, **kwargs)
+        return sid, instance + "-old"
+
+    monkeypatch.setattr(session_selectors, "resolve_with_instance", stale_lookup)
+    refused = http.post("/sessions/resolve", headers=OWNER, json=body)
+    assert refused.status_code == 409
+    assert refused.json() == {"error": "session_replaced"}
+    assert orch.session_id == "existing-default"

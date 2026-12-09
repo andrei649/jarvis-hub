@@ -106,3 +106,71 @@ it('can retry a busy saved chat without switching the default or sending text', 
   await choose('Refresh saved messages');
   await screen.findByText('Loaded when idle');
 });
+
+async function command(text:string) {
+  HTMLDialogElement.prototype.showModal ||= function () { this.setAttribute('open',''); };
+  HTMLDialogElement.prototype.close ||= function () { this.removeAttribute('open'); };
+  const input = document.querySelector('[data-composer]')!;
+  fireEvent.change(input,{target:{value:text}});
+  fireEvent.click(document.querySelector('[data-composer-send]')!);
+}
+
+it('opens a named chat locally and lets the owner disambiguate without sending a model turn', async () => {
+  const selectors:string[]=[];
+  vi.stubGlobal('fetch',vi.fn(async (path:string, init?:RequestInit)=>{
+    if(path==='/memory')return Response.json(snapshot('First answer'));
+    if(path==='/sessions/resolve'){
+      const body=JSON.parse(String(init?.body));
+      expect(body.view).toBe(true);
+      selectors.push(body.selector);
+      return body.selector==='Trip notes'
+        ? Response.json({error:'ambiguous_selector',candidates:[{id:'beta',title:'Trip notes north'}]},{status:409})
+        : Response.json({...snapshot('Other answer'),session:'beta',session_instance:'other'});
+    }
+    return Response.json({});
+  }));
+  render(<App/>);
+  await screen.findByText('First answer');
+  await command('/open Trip notes');
+  fireEvent.click(await screen.findByRole('button',{name:/Trip notes north/}));
+  await screen.findByText('Other answer');
+  expect(selectors).toEqual(['Trip notes','beta']);
+  expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('beta');
+  expect(vi.mocked(fetch).mock.calls.some(([p])=>p==='/chat/stream'||p==='/sessions/resume')).toBe(false);
+});
+
+it('ignores a delayed open after closing and keeps a failed branch review bound to the selected instance', async () => {
+  let finish!:(r:Response)=>void;
+  vi.stubGlobal('fetch',vi.fn(async (path:string)=>{
+    if(path==='/memory')return Response.json(snapshot('Keep me'));
+    if(path==='/sessions/resolve')return new Promise<Response>(resolve=>{finish=resolve;});
+    if(path==='/sessions/alpha/branch?expected_session_instance=original')
+      return Response.json({error:'session_replaced'},{status:409});
+    return Response.json({});
+  }));
+  render(<App/>);
+  await screen.findByText('Keep me');
+  await command('/open latest');
+  await waitFor(()=>expect(finish).toBeTypeOf('function'));
+  fireEvent.click(screen.getByRole('button',{name:'Close'}));
+  finish(Response.json({...snapshot('Too late'),session:'beta'}));
+  await command('/branch');
+  await screen.findByText(/Could not review this chat/);
+  expect(vi.mocked(fetch).mock.calls.some(([p])=>p==='/sessions/alpha/branch?expected_session_instance=original')).toBe(true);
+  expect(screen.queryByText('Too late')).toBeNull();
+  expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('alpha');
+});
+
+it('keeps the open menu action disabled while a draft is present', async () => {
+  vi.stubGlobal('fetch',async (path:string)=>Response.json(path==='/memory'?snapshot('Draft source'):{}));
+  render(<App/>);
+  await screen.findByText('Draft source');
+  const input = document.querySelector('[data-composer]') as HTMLTextAreaElement;
+  fireEvent.change(input,{target:{value:'Still writing'}});
+  openComposerMenu('options');
+  const button = await screen.findByRole('button',{name:'Open a saved chat'}) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  expect(input.value).toBe('Still writing');
+  expect(screen.queryByRole('dialog',{name:'Open a saved chat'})).toBeNull();
+});

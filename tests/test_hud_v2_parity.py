@@ -568,7 +568,6 @@ MACHINE_FACING: dict[str, str] = {
     "/sessions/{session_id}/trajectories":
         "H652: training-data export read by `nerva sessions export ID --sharegpt` and by "
         "trainers/scripts; JSONL for a fine-tune, not a HUD view",
-    "/sessions/resolve": "Owner CLI resolves -c/-r selectors and retrieves a free recap (agents/cli/nerva.py)",
     # /api/status/slots left this list with HUD Phase B: the Work overview's "Running now" reads the
     # slot holders (frontend/src/signals/hooks.ts useSlots), as `nerva status` does.
     "/api/skills/bundles/reload":

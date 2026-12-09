@@ -78,7 +78,10 @@ on reload and refresh. The reader checks the durable instance across the read
 and uses the same display rules as explicit resume. It leaves the hub selection
 and archive flag alone. [Separate browser windows](chat-reconnect.md#open-the-same-chat-in-another-window)
 also supply the expected instance. Use `POST /sessions/resume` only for an
-intentional selection.
+intentional selection. Desktop `/open` requests `view: true` from the owner-only
+`POST /sessions/resolve`. The ID and instance come from the same selector snapshot.
+The default CLI response remains a recap. Desktop `/branch` binds review to the
+selected instance and opens the copy using the instance in its creation receipt.
 
 The authenticated `GET /api/agents` roster includes each agent's configured
 `chat_routing` policy. Jarvis delegates recipient selection to the orchestrator.

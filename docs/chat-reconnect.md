@@ -35,6 +35,23 @@ This works in the original tab while the hub still has the reply in memory.
 After a reload, open history for a completed reply. To keep unfinished text
 on the hub, enable the separate interrupted-text option before starting.
 
+### Find, name or copy a conversation from Chat
+
+Use these commands in a signed-in owner chat. Finish the current reply and send the command on its own. Leave attachments out.
+
+| Type | What happens |
+| --- | --- |
+| `/sessions` | List up to five recent conversations with IDs. |
+| `/title` or `/title Trip notes` | Read the saved name or give the selected conversation a one-line name of up to 100 characters. |
+| `/open Trip notes` | Open by title in this desktop tab. An exact ID, a unique prefix or `latest` also works. Choose from the matches if the name is ambiguous. |
+| `/open` | Enter a name or ID. With an empty composer you can also choose **Options → Open a saved chat**. |
+| `/branch` | Review the redacted messages, select the last one to copy, optionally choose a project and create the copy. **Open copy** switches this tab. The original stays intact. |
+| `/context` | Inspect the estimated context budget for this conversation. |
+
+**Keep emergency controls separate.** Bare `/resume` and `/unpause` lift the hub emergency stop. Supplying an argument refuses that action. Use `/open` to continue a conversation.
+
+Opening a chat reads up to 20 recent messages without changing the shared default or archive state. Check the recipient before sending the next question. The desktop handles `/open` and `/branch` locally. Neither needs a model call. The branch review uses the same limits and retry receipt as [Sessions](hermes-preview.md#branch-a-chat-or-move-it-to-a-project).
+
 ### Open the same chat in another window
 
 In a saved conversation, choose **Options → Open chat in a new window**.

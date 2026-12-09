@@ -354,6 +354,9 @@ class CommandRegistry:
         oversized = _oversized(name, text)
         if oversized is not None:
             return self._observed(oversized)
+        if name == "resume" and args:
+            return self._observed(CommandOutcome(
+                name, "refused", "/resume and /unpause take no arguments. To continue a chat, use desktop /open <title or ID>. Emergency stop unchanged."))
         try:
             from .command_source import source_for_dispatch
 
@@ -517,6 +520,34 @@ def _sessions(ctx: CommandContext) -> str:
         note = "  (earlier part, still in use)" if sid in continued else ""
         lines.append(f"{sid}  {started}  {title}".rstrip() + note)
     return "Recent sessions:\n" + "\n".join(lines)
+
+
+def _title(ctx: CommandContext) -> str:
+    """Read or rename only the conversation bound to this turn."""
+    from .session_titles import TitleRefused, human_title
+    from .validation import is_valid_session_id
+
+    session = getattr(ctx.orch, "session_id", None)
+    store = getattr(ctx.orch, "checkpoints", None)
+    if not session or not is_valid_session_id(session) or store is None:
+        return "There is no conversation here to title."
+    if not ctx.args:
+        current = store.session_title(session)["title"]
+        return f"This conversation is titled {current}" if current else "This conversation has no title yet."
+    title = human_title(ctx.args)
+    if not title:
+        return "A title must be one line of 1 to 100 characters. Nothing changed."
+    try:
+        done = store.rename_session(session, title)
+    except TitleRefused as exc:
+        if exc.reason == "title_taken":
+            return "Another conversation already goes by that name. Nothing changed."
+        return "That name is reserved for selecting a conversation. Nothing changed."
+    if done is None:
+        return "The session store is unavailable. Nothing changed."
+    if not done:
+        return "This conversation was not found. Nothing changed."
+    return f"This conversation is now titled {title}"
 
 
 def _usage(ctx: CommandContext) -> str:
@@ -1281,6 +1312,8 @@ def build_default_registry() -> CommandRegistry:
     registry.register(SlashCommand("approvals", "show or set how much runs without asking (the approval mode)",
                                    _approvals, tier=ADMIN, usage="[auto|ask|off]"))
     registry.register(SlashCommand("sessions", "the five most recent sessions", _sessions))
+    registry.register(SlashCommand("title", "show or rename this conversation", _title,
+                                   tier=ADMIN, usage="[new name]"))
     registry.register(SlashCommand("new", "start a fresh conversation and save this one", _session_change, tier=ADMIN))
     registry.register(SlashCommand("reset", "same as /new", _session_change, tier=ADMIN))
     registry.register(SlashCommand("undo", "remove the last exchange while preserving history", _session_change, tier=ADMIN))

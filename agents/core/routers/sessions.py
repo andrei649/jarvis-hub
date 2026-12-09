@@ -61,22 +61,27 @@ class ResolveSessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     selector: str
     latest_mode: bool = False
+    view: bool = False
 
 
 @router.post("/sessions/resolve", dependencies=[Depends(admin_guard)])
-async def resolve_session(body: ResolveSessionRequest):
-    """Select and recap without changing the shared active/default session."""
+async def resolve_session(body: ResolveSessionRequest, req: Request):
+    """Return a recap or the selected chat view without changing the shared default."""
     from agents.core.memory.recap import render_recap
     from agents.core.session_continuation import ContinuationRefused, prepare_session
-    from agents.core.session_selectors import SessionSelectionError, resolve
+    from agents.core.session_selectors import SessionSelectionError, resolve_with_instance
 
     orch = get_orch()
     if orch is None:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     try:
         import asyncio
-        sid = await asyncio.to_thread(resolve, orch.checkpoints, body.selector,
-                                      latest_mode=body.latest_mode)
+        sid, instance = await asyncio.to_thread(resolve_with_instance, orch.checkpoints, body.selector,
+                                               latest_mode=body.latest_mode)
+        if body.view:
+            if not instance:
+                return JSONResponse({"error": "session_replaced"}, status_code=409, headers=_NO_STORE)
+            return await view_session(sid, req, expected_session_instance=instance)
         await prepare_session(orch, sid)
         history = await orch.memory.get_history(sid)
     except (SessionSelectionError, ContinuationRefused) as exc:
@@ -581,13 +586,14 @@ class SessionBranchRequest(SessionProjectRequest):
     request_id: str = Field(pattern=r"^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
 
 
-async def _branch_response(session_id, body=None, success=200):
+async def _branch_response(session_id, body=None, success=200, *, expected_session_instance=None):
     from agents.core.foreign_history import ForeignHistoryRefused
     from agents.core.session_branch import session_branch
     from agents.core.session_continuation import ContinuationRefused
 
     try:
-        result = await session_branch(get_orch(), session_id, body)
+        result = await session_branch(get_orch(), session_id, body,
+                                      expected_session_instance=expected_session_instance)
         return JSONResponse(result, status_code=success, headers=_NO_STORE)
     except (ContinuationRefused, ForeignHistoryRefused) as exc:
         return JSONResponse({"error": exc.reason}, status_code=exc.status, headers=_NO_STORE)
@@ -596,8 +602,8 @@ async def _branch_response(session_id, body=None, success=200):
 
 
 @router.get("/sessions/{session_id}/branch", dependencies=[Depends(admin_guard)])
-async def review_session_branch(session_id: str):
-    return await _branch_response(session_id)
+async def review_session_branch(session_id: str, expected_session_instance: str | None = None):
+    return await _branch_response(session_id, expected_session_instance=expected_session_instance)
 
 
 @router.post("/sessions/{session_id}/branch", dependencies=[Depends(admin_guard)], status_code=201)

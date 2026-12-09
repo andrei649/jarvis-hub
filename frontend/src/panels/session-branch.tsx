@@ -6,7 +6,7 @@ type Review = { session_id: string; revision: string; source: string; project_id
   projects: Project[]; members: { session_id: string; project_id: string | null }[];
   turns: { turn: number; role: 'user' | 'assistant'; content: string; agent_id: string | null; timestamp: string }[];
   branch_from: null | { session_id: string; through_turn: number; source: string } };
-export type BranchReceipt = { session_id: string; source_session_id: string; through_turn: number;
+export type BranchReceipt = { session_id: string; session_instance?: string; source_session_id: string; through_turn: number;
   project_id: string | null; turn_count: number; existing: boolean };
 
 const id = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -64,8 +64,8 @@ const REFUSALS = new Set(['owner_required', 'admin_required', 'session_not_found
   'review_changed', 'project_missing', 'invalid_turn']);
 const reason = (error: any) => REFUSALS.has(error?.body?.error) ? error.body.error : 'unavailable';
 
-export function SessionBranch({ sid, onBranch, onMove }: { sid: string;
-  onBranch: (receipt: BranchReceipt) => void; onMove: (result: { session_id: string; project_id: string | null; moved: number }) => void }) {
+export function SessionBranch({ sid, instance, onBranch, onMove }: { sid: string; instance?: string;
+  onBranch: (receipt: BranchReceipt) => void; onMove?: (result: { session_id: string; project_id: string | null; moved: number }) => void }) {
   const [review, setReview] = useState<Review | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -82,7 +82,7 @@ export function SessionBranch({ sid, onBranch, onMove }: { sid: string;
     const request = ++generation.current;
     setLoading(true); setReview(null); setConfirmMove(false); setError('');
     try {
-      const result = await apiGet(path, { admin: true });
+      const result = await apiGet(instance ? path + '?expected_session_instance=' + encodeURIComponent(instance) : path, { admin: true });
       if (request !== generation.current) return;
       if (!validBranchReview(result, sid)) throw Error('invalid review');
       const saved = savedRequest(sid) || pending;
@@ -94,6 +94,7 @@ export function SessionBranch({ sid, onBranch, onMove }: { sid: string;
       if (request === generation.current) setError(`Could not review this chat · ${e?.message === 'invalid review' ? 'invalid response' : reason(e)}`);
     } finally { if (request === generation.current) setLoading(false); }
   };
+  useEffect(() => { if (instance) void load(); }, [sid, instance]);
   const branch = async () => {
     if (!review || (turn === null && !pending) || busy) return;
     const body = pending || { revision: review.revision, through_turn: turn, project_id: branchProject,
@@ -105,7 +106,8 @@ export function SessionBranch({ sid, onBranch, onMove }: { sid: string;
       const result = await apiPost(path, body, { admin: true });
       if (request !== generation.current) return;
       if (!validReceipt(result, sid, body.through_turn, body.project_id,
-        review.revision === body.revision ? review.turns.filter(t => t.turn <= body.through_turn).length : null)) throw Error('invalid receipt');
+        review.revision === body.revision ? review.turns.filter(t => t.turn <= body.through_turn).length : null)
+        || (instance && !id(result.session_instance))) throw Error('invalid receipt');
       setPending(null); try { sessionStorage.removeItem(pendingKey(sid)); } catch { /* Storage may be disabled. */ }
       onBranch(result);
     } catch (e: any) {
@@ -123,7 +125,7 @@ export function SessionBranch({ sid, onBranch, onMove }: { sid: string;
     } finally { if (request === generation.current) setBusy(false); }
   };
   const move = async () => {
-    if (!review || busy || !confirmMove || !review.members.some(m => m.project_id !== moveProject)
+    if (!onMove || !review || busy || !confirmMove || !review.members.some(m => m.project_id !== moveProject)
       || (moveProject !== null && !review.projects.some(p => p.id === moveProject))) return;
     const request = generation.current;
     setBusy(true); setError('');
@@ -173,7 +175,7 @@ export function SessionBranch({ sid, onBranch, onMove }: { sid: string;
           {busy ? 'saving…' : pending ? 'retry same branch request' : `create independent branch through message ${turn}`}
         </button>
       </>}
-      <div style={{ borderTop: '1px solid var(--panel-line)', marginTop: 10, paddingTop: 8 }}>
+      {onMove && <div style={{ borderTop: '1px solid var(--panel-line)', marginTop: 10, paddingTop: 8 }}>
         <p>Move or detach the original and its {review.members.length - 1} related part{review.members.length === 2 ? '' : 's'}. This preserves history but changes project placement and may affect offline import undo.</p>
         <div style={{ overflowWrap: 'anywhere' }}>Affected: {review.members.map(m => `${m.session_id} (${m.project_id ?? 'unfiled'})`).join(', ')}</div>
         <label>Original chat project <select aria-label={`Project for original ${sid}`} value={moveProject ?? ''} style={{ maxWidth: '100%' }}
@@ -191,7 +193,7 @@ export function SessionBranch({ sid, onBranch, onMove }: { sid: string;
             {moveProject === null ? 'detach original and related parts' : 'move original and related parts'}
           </button>
         </>}
-      </div>
+      </div>}
     </>}
   </section>;
 }

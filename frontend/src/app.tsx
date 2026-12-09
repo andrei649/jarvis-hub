@@ -42,7 +42,8 @@ import { useDemoMode } from './demo-mode';
 import { notifyDesktopConversation, useDesktopConversation, useDesktopDecisionNotifications, useQuickEntryFocus } from './desktop';
 import { useListeningIndicator } from './listening';
 import { SessionRecovery } from './session-recovery';
-import { CHAT_RECIPIENT_KEY, CHAT_SESSION_KEY, openChatWindow, readChatView, saveSelection, windowInstance } from './chat-window';
+import { ChatSessionDialog, type ChatCommand } from './chat-session-dialog';
+import { CHAT_RECIPIENT_KEY, CHAT_SESSION_KEY, openChatWindow, readChatView, saveSelection, windowInstance, windowCommand } from './chat-window';
 import { chatIsMissing, watchChat } from './session-presence';
 import { modelCalls, replyUsage } from './model-call-provenance';
 import { selectableChatAgents } from './chat-routing-policy';
@@ -269,6 +270,7 @@ function App({ floating = false }: {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessionId.current);
   const sessionGeneration = useRef(0);
   const sessionInstance = useRef<string | null>(null);
+  const [chatCommand,setChatCommand] = useState<ChatCommand|null>(null);
   const [windowNotice, setWindowNotice] = useState<'blocked'|'retry'|'updated'|'opened'|null>(null);
   const [missingChat, setMissingChat] = useState<{
     session: string; samePrincipal: () => boolean; drafts: string[]; recovered?: boolean; failed?: boolean; early?: boolean; replaced?: boolean;
@@ -347,6 +349,7 @@ function App({ floating = false }: {
     sessionId.current = id;
     setActiveSessionId(id);
     saveSelection(id, nextInstance);
+    setChatCommand(null);
     setWindowNotice(null);
     if (mappedTurns) setMessages(mappedTurns);
   }, [clearRecipient]);
@@ -389,6 +392,7 @@ function App({ floating = false }: {
       holdAfterStop.current = false;
       recoveryAttempt.current++;
       setWatchIdentity(value => value + 1);
+      setChatCommand(null);
       setMissingChat(null);
       if (discoveringOwner && ownerSession() && !getToken()) {
         discoveringOwner = false;
@@ -1148,6 +1152,18 @@ function App({ floating = false }: {
     setRecipientSwitch(id === null ? null : { id, from: activeId, demo, at: Date.now(), ...(name ? { name } : {}) });
   }, [activeId, demo]);
   const submit=useCallback((text:string,vision?:VisionDraft,excerpts?:ChatAttachment[],directReply=false,options?:HistorySend | { awaitAdmission: true; workshopCard?: WorkshopCardRef; allowWorkshopCloud?: boolean } | BoardSend | CloudHistorySend, releasing?: HeldFollowup)=>{
+    const local = windowCommand(text);
+    if (local && !demo) {
+      if (vision || excerpts?.length || options || releasing || thinking || turnBusy.current || textTurns.current.size) return false;
+      const generation = sessionGeneration.current, principal = recipientPrincipal();
+      setChatCommand({
+        kind: local[1].toLowerCase() === 'open' ? 'open' : 'branch',
+        selector: local[2]?.trim() || '', session: sessionId.current, instance: sessionInstance.current,
+        current: () => generation === sessionGeneration.current && principal === recipientPrincipal() &&
+          !turnBusy.current && !textTurns.current.size,
+      });
+      return true;
+    }
     if (!demo && !vision && sessionId.current && !sessionInstance.current) {
       warnReplacement();
       return false;
@@ -1557,10 +1573,14 @@ function App({ floating = false }: {
     recipientHold, recipientSwitchDropped: liveDropped, onRecipientSwitchDropped: () => setSwitchDropped(null),
   });
 
+  const sessionDialog = !demo && chatCommand && <ChatSessionDialog command={chatCommand} ro={frameLang === 'ro'}
+    close={() => setChatCommand(null)} select={view => selectSession(view.session, view.turns, false, view.session_instance)}/>;
+
   // The floating desktop window: the conversation page's floating variant.
   if (floating) return <AppearanceProvider value={appearanceApi}><RouteBoundary routeKey={`floating:${demo}`}>
     <div {...rootAttrs} className="hud-root desktop-floating" data-frame-root="ledger">
       {questionPanel}
+      {sessionDialog}
       <ChatPage variant="floating" talk={talkInput()} turns={turns} hub={hub} lang={frameLang} demo={demo} navigate={navigateHud}
         awaitingAnswer={!!question}
         notices={<>{appearanceNotice}<Notices lang={frameLang} hub={hub} page={pageForRoute(route)} demo={demo} onExitDemo={exitDemo} /></>} />
@@ -1645,6 +1665,7 @@ function App({ floating = false }: {
             turns={turns} question={question} live={liveModes.live} onDemo={() => setDemo(true)} onFind={openFind} modeBody={modeBody} />
         </Frame>
       )}
+      {sessionDialog}
       {provModal && <ProvModal prov={provModal} onClose={() => setProvModal(null)} />}
       {dossier && <RouteBoundary overlay><Dossier id={dossier} onClose={() => setDossier(null)} onOpen={setDossier} agents={agents}
         onChanged={() => refreshNow.current()} onWriteTo={canWriteTo(dossier) ? writeTo : undefined} lang={lang} /></RouteBoundary>}

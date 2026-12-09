@@ -1,3 +1,4 @@
+import {windowCommand} from './chat-window';
 import { UnsentCopies, recoveryTitle } from './home/talk/UnsentCopies';
 import {ComposerImages,useComposerImages} from './composer-images';
 import { useVaultNotes, VaultNoteReview } from './composer-vault';
@@ -627,7 +628,14 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   const cardReady = cardCompatible && !turnActive && recipientStatus === 'ready' && !switchPending && !skillWarning;
   const cardReadyNow = useRef(false);
   cardReadyNow.current = cardReady;
+  const plainChat = selectedTurn && !demo && !turnActive && !draft.enabled && !officeActive &&
+    !boardInUse && !currentHistory && !vault.selected.length && !blenderMode && !visibleCloudReview && !cloudSending;
+  const localCommand = plainChat && !!windowCommand(val);
   const submit=()=>{
+    if (localCommand) {
+      if (!tooLong && onSubmit(val.trim()) !== false) { setVal(''); setDirectReplyScope(''); }
+      return;
+    }
     if (visibleCloudReview || cloudSending) return;
     if (recipientStatus !== 'ready' || switchPending) return;
     if (officeSending || vault.busy || boardResult.busy || boardResult.reviewing || skillWarning) return;
@@ -816,7 +824,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
     [tooLong, plural(lang, s.whyTooLong, typedLength - limit,
       { n: (typedLength - limit).toLocaleString(locale), max: limit.toLocaleString(locale) }), null],
   ];
-  const blocker = blockers.find(([on]) => on) || null;
+  const blocker = localCommand && !tooLong ? null : blockers.find(([on]) => on) || null;
   const sendDisabled = !!blocker;
   const why = blocker ? blocker[1] : null;
   const describedBy = blocker ? (blocker[2] || (why ? whyId : undefined)) : undefined;
@@ -1082,6 +1090,15 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
           </button>
           <TalkMenu hook="options" menuLabel={s.options} ariaLabel={s.options} open={optionsOpen} onOpenChange={setOptionsOpen} buttonRef={optionsButton}
             buttonClassName="n-btn n-btn--bare n-composer__tool" label={<>{s.options}{chevron}{reconnectChat && <small className="n-composer__reconnect-on">· {s.reconnectOn}</small>}</>}>
+            {selectedTurn && !demo && <div className="n-tmenu__choice">
+              <button type="button" className="n-tmenu__item" aria-haspopup="dialog" disabled={!plainChat || !!val.trim()}
+                onClick={() => { closeOptions(); onSubmit('/open'); }}>
+                {lang === 'ro' ? 'Deschide o conversație salvată' : 'Open a saved chat'}
+              </button>
+              <span className="n-tmenu__help">{lang === 'ro'
+                ? 'Cu câmpul gol poți deschide alt chat. Comenzi în chat — /sessions pentru listă, /open pentru deschidere, /title pentru titlu și /branch pentru copiere.'
+                : 'Clear the draft to open another chat. Type /sessions to list, /open to switch, /title to name or /branch to copy.'}</span>
+            </div>}
             {chatWindow?.open && <button type="button" className="n-tmenu__item"
               onClick={() => { closeOptions(); chatWindow.open?.(); }}>
               {lang === 'ro' ? 'Deschide conversația în altă fereastră' : 'Open chat in a new window'}

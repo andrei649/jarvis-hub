@@ -1810,3 +1810,51 @@ test('a separate chat window reads the exact saved conversation without moving t
   await child.close();
   await other.close();
 });
+
+
+test('name, open and branch a saved conversation from Chat without another model request', async ({page}) => {
+  await page.setViewportSize({width:390,height:820});
+  await page.goto('/v2/chat');
+  await ask(page,'/new');
+  await to(page).selectOption('frigga');
+  const prompt = 'List three shapes for the notebook';
+  const original = (await ask(page,prompt)).end.session_id;
+  const name = 'Notebook ' + original;
+  const before = await routing(page);
+  expect((await ask(page,'/title ' + name)).end.text).toContain(name);
+  expect((await ask(page,'/title')).end.text).toContain(name);
+  const other = (await ask(page,'/new')).end.session_id;
+  expect(other).not.toBe(original);
+  const defaults = async () => (await (await page.request.get('/memory',{headers:adminHeaders})).json()).session;
+  const local = async (command:string) => {
+    await field(page).fill(command);
+    await send(page).click();
+  };
+  await local('/open ' + name);
+  await expect(page.getByText(prompt,{exact:true})).toBeVisible();
+  expect(await defaults()).toBe(other);
+  await to(page).selectOption('frigga');
+  const renamed = 'Revised ' + name;
+  expect((await ask(page,'/title ' + renamed)).end.text).toContain(renamed);
+  const lookup = await page.request.post('/sessions/resolve',{headers:adminHeaders,data:{selector:renamed}});
+  expect((await lookup.json()).session_id).toBe(original);
+  await local('/branch');
+  const dialog = page.getByRole('dialog',{name:'Branch this chat'});
+  await dialog.getByRole('radio').first().check();
+  await dialog.getByRole('button',{name:/create independent branch through message/}).click();
+  await dialog.getByRole('button',{name:'Open copy'}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(prompt,{exact:true})).toBeVisible();
+  const copy = await page.evaluate(()=>sessionStorage.getItem('nerva.chat.session_id'));
+  expect(copy).toBeTruthy();
+  expect([original,other]).not.toContain(copy);
+  expect(await defaults()).toBe(other);
+  await page.reload();
+  await expect(page.getByText(prompt,{exact:true})).toBeVisible();
+  const after = await routing(page);
+  expect([after.local.count,after.cloud.count]).toEqual([before.local.count,before.cloud.count]);
+  await to(page).selectOption('frigga');
+  expect((await ask(page,'Add a fourth shape')).request.session_id).toBe(copy);
+  const source = await page.request.get('/sessions/' + original + '/view',{headers:adminHeaders});
+  expect((await source.json()).turns.map((t:{content:string})=>t.content)).not.toContain('Add a fourth shape');
+});

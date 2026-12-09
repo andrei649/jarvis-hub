@@ -8,7 +8,7 @@ import pytest
 from agents.core import workshop_studio
 from agents.core.foreign_history import status
 from agents.core.memory.manager import MemoryManager
-from agents.core.session_continuation import create_continuation
+from agents.core.session_continuation import create_continuation, current_instance
 from agents.core.session_import import import_turns
 from tests.test_session_transcript import client, host, seed  # noqa: F401
 
@@ -38,6 +38,19 @@ def request(view, project=None, turn=0):
     }
 
 
+async def test_review_expected_instance_rejects_stale_window_before_disclosure(setup):
+    orch, http, _ = setup
+    await seed(orch)
+    instance = current_instance(orch.checkpoints, "chosen")
+    assert http.get(URL, params={"expected_session_instance": instance}).status_code == 200
+    stale = http.get(URL, params={"expected_session_instance": "previous"})
+    assert stale.status_code == 409
+    assert stale.json() == {"error": "session_replaced"}
+    assert stale.headers["cache-control"] == "no-store"
+    assert "chosen text" not in stale.text
+    assert http.get(URL).status_code == 200
+
+
 async def test_independent_prefix_is_redacted_replayable_and_resumable(setup):
     orch, http, project = setup
     secret = "sk-" + "A" * 44
@@ -58,6 +71,7 @@ async def test_independent_prefix_is_redacted_replayable_and_resumable(setup):
     sid = first.json()["session_id"]
     assert first.json() == {
         "session_id": sid,
+        "session_instance": http.get(f"/sessions/{sid}/view").json()["session_instance"],
         "source_session_id": "chosen",
         "through_turn": 3,
         "project_id": project,

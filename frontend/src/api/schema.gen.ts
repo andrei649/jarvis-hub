@@ -14050,7 +14050,7 @@ export interface paths {
         put?: never;
         /**
          * Resolve Session
-         * @description Select and recap without changing the shared active/default session.
+         * @description Return a recap or the selected chat view without changing the shared default.
          */
         post: operations["resolve_session_sessions_resolve_post"];
         delete?: never;
@@ -21733,6 +21733,11 @@ export interface components {
              * @default false
              */
             latest_mode: boolean;
+            /**
+             * View
+             * @default false
+             */
+            view: boolean;
         };
         /** RestartBody */
         RestartBody: {
@@ -45714,7 +45719,9 @@ export interface operations {
     };
     review_session_branch_sessions__session_id__branch_get: {
         parameters: {
-            query?: never;
+            query?: {
+                expected_session_instance?: string | null;
+            };
             header?: never;
             path: {
                 session_id: string;

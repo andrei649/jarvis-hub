@@ -94,29 +94,18 @@ def _review_locked(cp, sid, expected, turns, boards, body):
     return view, metadata
 
 
-def _receipt(sid, body, child, count, existing):
-    return {
-        "session_id": child,
-        "source_session_id": sid,
-        "through_turn": body.through_turn,
-        "project_id": body.project_id,
-        "turn_count": count,
-        "existing": existing,
-    }
-
-
-def _saved_copy(cp, sid, body, external_id):
+def _saved_copy(cp, sid, body, external_id, *, existing=True):
     # Recover the original placement receipt even if the source or board has since disappeared.
     with cp._lock, cp._conn as db:
         db.execute("BEGIN")
         row = db.execute(
-            "SELECT i.session_id,i.external_id,s.metadata FROM session_imports i "
+            "SELECT i.session_id,i.external_id,s.metadata,i.instance_id FROM session_imports i "
             "LEFT JOIN sessions s ON s.id=i.session_id AND s.instance_id=i.instance_id WHERE i.request_id=?",
             (body.request_id,),
         ).fetchone()
         if row is None:
             return None
-        child, key, raw = row
+        child, key, raw, instance = row
         if key != external_id or not raw or status_locked(db, child).source != "nerva":
             raise ContinuationRefused("request_id_conflict")
         meta = json.loads(raw)
@@ -126,10 +115,18 @@ def _saved_copy(cp, sid, body, external_id):
         count = meta["branch_from"]["copied_turns"]
         if type(count) is not int or not 1 <= count <= body.through_turn + 1:
             raise ContinuationRefused("branch_changed")
-        return _receipt(sid, body, child, count, True)
+        return {
+            "session_id": child,
+            "session_instance": instance,
+            "source_session_id": sid,
+            "through_turn": body.through_turn,
+            "project_id": body.project_id,
+            "turn_count": count,
+            "existing": existing,
+        }
 
 
-async def session_branch(orch, sid, body=None):
+async def session_branch(orch, sid, body=None, *, expected_session_instance=None):
     if acp_sessions.is_editor_conversation(sid):
         raise ContinuationRefused(EDITOR_SESSION_SOURCE)
     cp = orch.checkpoints
@@ -140,6 +137,8 @@ async def session_branch(orch, sid, body=None):
         if saved is not None:
             return saved
     async with reviewed_transcript(orch, sid) as (raw, expected, _):
+        if expected_session_instance is not None and expected_session_instance != expected[1]:
+            raise ContinuationRefused("session_replaced")
         turns = json.loads(raw)["turns"]
         with workshop_studio.get_workshop_store().project_choices() as boards:
 
@@ -181,7 +180,10 @@ async def session_branch(orch, sid, body=None):
                         "project_id": body.project_id,
                     },
                 )
-                return _receipt(sid, body, receipt["session_id"], len(prefix), receipt["existing"])
+                saved = _saved_copy(cp, sid, body, external_id, existing=receipt["existing"])
+                if not saved or saved["session_id"] != receipt["session_id"]:
+                    raise ContinuationRefused("branch_changed")
+                return saved
 
             with cp._lock, cp._conn as db:
                 db.execute("BEGIN" if body is None else "BEGIN IMMEDIATE")
