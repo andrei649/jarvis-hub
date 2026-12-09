@@ -10,15 +10,19 @@ The base version can stop a single text reply and [transfer selected short chats
 | --- | --- |
 | [Profiles](profile-lifecycle.md), [credential diagnostics](credential-readiness.md) and [model choice](#model-selection) | Identify the active profile and model. Set [local task models](#choose-the-local-model-for-a-side-task) in Model Setup. Compare the [recorded destination](prompt-attribution.md) with the server you intended. Local fallback needs explicit configuration. |
 | [Interrupted chats](chat-reconnect.md) | Stop a reply with two questions waiting. Reopen, inspect any saved fragment and check tool outcomes before repeating an action. Reconnect, holding, encrypted drafts and hub storage have separate controls. |
-| [Sessions](hermes-preview.md) | Review a local transfer report and select chats. Apply and undo still run offline. |
+| [Sessions](hermes-preview.md) | Review a local transfer report and select chats. [Long conversations](hermes-preview.md#continue-a-long-conversation) become numbered parts. Search earlier messages and continue the part you choose. Apply and undo still run offline. |
 | [External tools](mcp-negotiation.md) | Update HTTP approval clients to supply the reviewed `definition_digest`. Review again if a definition changes. |
 | [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
 
 ### Checks on the combined preview
 
-All 5,300 frontend tests and both TypeScript checks passed. Ten browser scenarios passed against the built desktop client with local responders. In a separate two-profile trial on one port, a tab from the previous profile could not overwrite a model choice. The original choice survived switching back. These trials used synthetic data.
+All 5,311 frontend tests and both TypeScript checks passed. The desktop import test checked part counts, selection and clearing the report on reload. The [205-message trial](hermes-preview.md#continue-a-long-conversation) also checked recovery, search, a local reply and undo. The final focused search and transfer run passed 102 tests on each of Windows and Linux.
 
-The final focused backend run for task routing and related behavior passed the same 758 tests on Windows and Linux. Linux collected 38,084 tests across the project. The full backend suite and a live migration remain unverified on this branch.
+During development, a broader backend run passed 695 tests on Linux with one skip. Windows passed 683 with twelve skips and one failure because the account could not create a symbolic link. That test passed on Linux. The full backend suite and a live migration remain unverified.
+
+On the previous preview (`35ba01669`), ten browser scenarios passed against the built desktop client with local responders. In a separate two-profile trial on one port, a tab from the previous profile could not overwrite a model choice. The original choice survived switching back. These trials used synthetic data.
+
+The focused backend run for task routing and related behavior passed the same 758 tests on Windows and Linux. That run used local responders.
 
 The earlier combined build (`5acc37891`) recovered a Romanian draft after restarting both the browser and the hub. A clean Linux profile served the client and shut down on interrupt. Its focused Linux backend run passed 2,188 tests and skipped nine. On Windows, 328 passed, one was skipped and two could not create symbolic links with the available privileges. Both link tests passed on Linux. A separate Windows junction check preserved the original activation record.
 
@@ -44,7 +48,7 @@ Try one local text conversation with disposable files. Check the version in the 
 
 [Runtime details](design/HUD_V2_REMAINING.md) identify stale tabs and servers. Stop targets a single pending or running text turn. For [short disconnects](chat-reconnect.md), enable reconnect and hold follow-ups in desktop Chat. Try releasing one question after Stop. To read a saved fragment on reopening, enable [Save interrupted text to this hub](chat-reconnect.md#read-an-interrupted-answer-after-reopening) separately. Keep a copy of unsent drafts before closing the tab.
 
-For a migration rehearsal, [inventory a copy and select two short text chats](hermes-preview.md). Use a separate offline destination. Review omissions, apply, list receipts and repeat. Both destination IDs should stay the same. Undo both before resuming or editing either chat. Verify that neither receipt remains and the source hash is unchanged. Record unsupported data separately. Keep real schedules disabled in the destination.
+For a migration rehearsal, [inventory a copy and select one short and one long chat](hermes-preview.md). Use a separate offline destination. Review omissions and part counts, apply, list receipts and repeat. All destination IDs should stay the same. Undo every part before resuming or editing any chat. Verify that no selected receipt remains and the source hash is unchanged. Record unsupported data separately. Keep real schedules disabled in the destination.
 
 ## Where the 697 requirements stand
 
@@ -69,6 +73,8 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 | [20–26](#extend-the-workflows-that-passed) | 54 | Extend proven workflows across more models, memory stores, skills and clients. |
 
 ### Evidence after the review
+
+**Steps 06 and 07.** H141, H439 and H642 now cover longer text conversations in the [offline transfer](hermes-preview.md). Owner search finds unopened parts in the active profile. Project placement, non-text history and transfer of other profile data remain open.
 
 **Step 13.** H554 and H555 passed their listed checks locally. The [consent trial](mcp-independent-consent.md) used a new session instance for expiry. Only permitted calls reached the independent server. The [catalog tests](mcp-catalog-change.md) refused an unsafe installation and rejected stale approvals when a tool changed, including after restart. The consent trial passed over stdio and loopback Streamable HTTP with event and JSON replies. The catalog trial used stdio. Remote transport checks and the rest of step 13 remain open. The table preserves the original review counts.
 

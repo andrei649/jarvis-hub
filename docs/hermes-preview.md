@@ -47,7 +47,26 @@ If you lose the terminal output or a batch stops, use `receipts` to recover each
 
 A Windows trial used synthetic rows in the upstream release and development database layouts from the [December audit](research/2026-12-08-hermes-audit.md). The importer process exited immediately after committing the first of two chats. A fresh process recovered its receipt with the source directory unavailable. After the copy returned, retry preserved the first ID and completed the second import. Both undos succeeded and the source database hash stayed unchanged. This covers process interruption. Power loss and live installations still need separate checks.
 
-The transfer brings only plain user and assistant text, at most 100 text turns per selected conversation. Tool calls, tool results, system prompts, reasoning, structured or media content, model settings, credentials, approvals, skills, grants and jobs are not transferred. The importer requires the visibility fields present in Hermes v0.23.6. Hidden sessions stay out of listings and transfers. It skips marked display events, model-only rows, recognized summary carriers and malformed display metadata. Counts cover active rows only. Review each selected chat before relying on its history. Nerva marks imported turns as foreign history and keeps them inert. The built-in secret scanner redacts recognized credentials in text; arbitrary secrets written in ordinary prose may remain, so review the selected source conversations and restrict access to the destination profile.
+### Continue a long conversation
+
+Generate a new review with this version before applying. Older confirmation hashes expire with this change. Check the displayed title as well as the message counts. New chats retain a cleaned, shortened title when available. Existing Nerva titles stay unchanged.
+
+A long conversation becomes separate, numbered Nerva chats. For example, 205 short messages can become three chats with 100, 100 and 5 messages. Each part fits both native limits of 100 messages and 512 KiB of serialized history. A question and its immediately following answer stay together. The importer refuses a chat with over 2,000 active source rows or an eligible message longer than 32,768 characters after redaction.
+
+Open the last part to continue the most recent exchange. Search older parts for earlier details. Each part has its own history. Continuing one does not automatically supply the others to the model. Check the original for any omitted context.
+
+- Review shows the number of parts and how many have already been imported. The JSON fields are `parts` and `imported_parts`.
+- Apply prints a separate ID and undo hash per part. In JSON, the first part carries the source conversation's omission and redaction totals.
+- If interrupted, repeat the same command against the unchanged copy. A fresh review can also recover missing parts. A source rename requires a new review but does not duplicate previously imported messages. Changed text conflicts with the earlier import.
+- Undo each untouched part separately using its own receipt. Keep this importer available for recovery if you switch to an older version.
+
+**Windows trial.** On disposable copies of both database layouts in the December audit, the importer process exited after committing part one. A new process recovered the receipt. Repeating the transfer preserved the same three destination IDs and all 205 eligible messages. The release-layout trial undid all three parts. On the development layout, the desktop showed one imported and two remaining in the saved partial report. Owner search found the first and last messages and omitted a model-only row. After restart, resuming the last part by title sent its final marker to a loopback test responder. The first part's marker stayed out of that request. Undo protected the continued chat and removed the other two. Both source database hashes stayed unchanged.
+
+### What stays behind
+
+The transfer brings only plain user and assistant text. Tool calls, tool results, system prompts, reasoning, structured or media content, model settings, credentials, approvals, skills, grants and jobs are not transferred. The importer requires the visibility fields present in Hermes v0.23.6. Hidden sessions stay out of listings and transfers. It skips marked display events, model-only rows, recognized summary carriers and malformed display metadata. Counts cover active rows only. Review each selected chat before relying on its history. Nerva marks imported turns as foreign history and keeps them inert. The built-in scanner redacts recognized credentials in text and titles. Arbitrary secrets written in ordinary prose may remain. Review the selected source conversations and restrict access to the destination profile.
+
+### Undo a transfer
 
 Undo removes only the imported Nerva chat while it remains untouched. It refuses a renamed, archived, pinned, resumed, or otherwise edited chat, and leaves the Hermes copy intact. Undo uses local session deletion, including SQLite page clearing and a request to truncate the write-ahead log. Copies, backups and storage remnants can survive. Neither command starts a hub or contacts a network service. Keep the offline copy until you have opened and checked the transferred chats in Nerva.
 
