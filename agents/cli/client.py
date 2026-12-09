@@ -165,7 +165,7 @@ class HubClient:
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None, **kwargs: Any) -> HubClient:
         env = os.environ if environ is None else environ
-        if env.get("JARVIS_PROFILE") or env.get("NERVA_PROFILE"):
+        if profile_endpoint.selections(env):
             from agents.core.env_alias import conflicts, normalized
 
             if set(conflicts(env)) & {"JARVIS_PROFILE", "JARVIS_HOME", "JARVIS_MEMORY_DIR", "JARVIS_USER_HOME"}:

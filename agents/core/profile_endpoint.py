@@ -11,11 +11,18 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
-from agents.core.paths import data_root, profile_name
+from agents.core.env_alias import preferred_name
+from agents.core.paths import PROFILE_ENV, data_root, profile_name
 
 FILE = "hub.endpoint.json"
 HEADER = "X-Nerva-Profile-Run"
 _LOG = logging.getLogger(__name__)
+
+
+def selections(environ: Mapping[str, str]) -> tuple[str, ...]:
+    """Keep both spellings visible until the CLI can reject conflicting choices."""
+    return tuple(environ[key] for key in (PROFILE_ENV, preferred_name(PROFILE_ENV))
+                 if key and environ.get(key))
 
 
 def _identity(root: Path, run: str) -> str:

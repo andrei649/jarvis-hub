@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from agents.core import profile_endpoint
 from agents.core.extensions.manifest import MAX_DECLARATIONS
 
 from . import service_install, skill_sources
@@ -8711,8 +8712,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
 def main(argv: list[str] | None = None, *, context: Context | None = None) -> int:
     raw = list(argv) if argv is not None else sys.argv[1:]
     ambient = context.environ if context is not None else os.environ
-    ambient_profiles = tuple(ambient[key] for key in ("JARVIS_PROFILE", "NERVA_PROFILE")
-                             if ambient.get(key))
+    ambient_profiles = profile_endpoint.selections(ambient)
     if context is None:
         _apply_profile_early(raw)
     parser = build_parser()
