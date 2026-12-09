@@ -14,8 +14,8 @@ MAX_OPEN = 8_192
 MAX_OPEN_PER_JOB = 2_048
 MAX_TERMINAL_PER_JOB = 200
 MAX_TERMINAL = 10_000
-SUMMARY_COLUMNS = ("id,run_id,job_id,target,binding,revision,status,created_at,"
-                   "attempts,held_id,'' AS text")
+_SUMMARY = ("SELECT id,run_id,job_id,target,binding,revision,status,created_at,"
+            "attempts,held_id,'' AS text FROM job_deliveries ")
 
 
 def _view(row):
@@ -164,7 +164,7 @@ class JobDeliveries:
     def get(self, receipt_id: int) -> dict | None:
         with self.store._lock:
             return _view(self.store._conn.execute(
-                f"SELECT {SUMMARY_COLUMNS} FROM job_deliveries WHERE id=?", (receipt_id,)
+                _SUMMARY + "WHERE id=?", (receipt_id,)
             ).fetchone())
 
     def preview(self, receipt_id: int) -> dict | None:
@@ -179,7 +179,7 @@ class JobDeliveries:
     def by_hold(self, held_id: int) -> dict | None:
         with self.store._lock:
             return _view(self.store._conn.execute(
-                f"SELECT {SUMMARY_COLUMNS} FROM job_deliveries WHERE held_id=?", (held_id,)
+                _SUMMARY + "WHERE held_id=?", (held_id,)
             ).fetchone())
 
     def list(self, *, job_id=None, limit=100, open_only=False, before=None) -> list[dict]:
@@ -187,20 +187,13 @@ class JobDeliveries:
             raise ValueError("delivery limit must be 1-101")
         if before is not None and (type(before) is not int or before <= 0):
             raise ValueError("invalid delivery cursor")
-        clauses, args = [], []
-        if job_id is not None:
-            clauses.append("job_id=?")
-            args.append(str(job_id))
-        if open_only:
-            clauses.append("status IN ('unsent','held','sending','unknown')")
-        if before is not None:
-            clauses.append("id<?")
-            args.append(before)
-        query = f"SELECT {SUMMARY_COLUMNS} FROM job_deliveries"
-        if clauses:
-            query += " WHERE " + " AND ".join(clauses)
         with self.store._lock:
-            rows = self.store._conn.execute(query + " ORDER BY id DESC LIMIT ?", (*args, limit)).fetchall()
+            rows = self.store._conn.execute(
+                _SUMMARY + "WHERE (:job IS NULL OR job_id=:job) AND (:before IS NULL OR id<:before) "
+                "AND (:all_states OR status IN ('unsent','held','sending','unknown')) "
+                "ORDER BY id DESC LIMIT :limit",
+                {"job": job_id, "before": before, "all_states": not open_only, "limit": limit},
+            ).fetchall()
         return [_view(row) for row in rows]
 
     def open_count(self, job_id) -> int:
