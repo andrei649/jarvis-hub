@@ -2602,6 +2602,15 @@ class AutonomyWorker:
         except Exception:
             logger.warning("capability outcome record failed", exc_info=True)
 
+    @classmethod
+    def task_succeeded(cls, task: Task) -> bool:
+        """A finished handler can still report refusal, failure or no work."""
+        if task.status != TaskStatus.DONE or not isinstance(task.result, dict):
+            return False
+        if task.result.get("ok", True) is not True:
+            return False
+        return cls._attempt_outcome(task, success=True, result=task.result, error=None) is True
+
     @staticmethod
     def _attempt_outcome(
         task: Task,

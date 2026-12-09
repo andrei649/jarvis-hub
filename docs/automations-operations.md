@@ -4,7 +4,7 @@
 
 With Company mode enabled, open **Company Room** at `/v2/console/company-room` in the desktop app. Choose **propose a goal**, enter the goal and list each planned step. Use **add task completion check** only if finishing those tasks is itself the result you need. The same choice in a text goal is a separate line reading `verify: plan tasks completed`.
 
-Read the approval card before accepting it. The check requires a nonempty plan. For each row the scheduler looks up a distinct linked queue task and checks its identity and final status. Approval, a running task or an expired wait cannot certify completion. A failed, refused, extra or missing step prevents success. Verify the actual document, delivery or other output separately.
+Read the approval card before accepting it. The check requires a nonempty plan. For 20 or more steps, the approval card includes room for grading after the last task. For each row the scheduler looks up a distinct linked queue task and checks its identity, final status and explicit handler success. A task marked done with an error, refusal, simulated result or no work cannot pass. Approval, a running task or an expired wait cannot certify completion. A failed, refused, extra or missing step prevents success. Verify the actual document, delivery or other output separately.
 
 Keep any stronger written requirements. The default scheduler cannot certify free text, an unspecified outcome or a later written subgoal. Those required checks prevent automatic success. Older approvals retain their original meaning. Use a new proposal to opt in.
 

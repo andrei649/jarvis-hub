@@ -240,6 +240,48 @@ async def test_default_grading_checks_the_approved_plan_against_the_queue(world,
     assert world.ledger.budget_state(run.id)["exceeded"] is None
 
 
+@pytest.mark.parametrize("result", [
+    {"status": "failed"}, {"status": "noop"}, {"status": "refused"}, {},
+    {"status": "ok", "ok": False}, {"ok": True, "data": {"_degraded": True}},
+])
+async def test_done_without_a_successful_handler_result_cannot_pass(world, result):
+    from agents.core.autonomy.goal_intake import draft_from_text
+
+    text = "Prepare brief\nstep: research: gather notes\nverify: plan tasks completed"
+    tid = _goal_task(world.q, draft_from_text(text, now=T0))
+    run = _open(world, tid)
+    _finish(world.q, tid)
+    runtime = _runtime(world, use_default_graders=True)
+    await runtime.sweep()
+    step, = world.ledger.steps(run.id)
+    _approve(world.q, step.task_id)
+    world.q.transition(step.task_id, TaskStatus.RUNNING)
+    world.q.transition(step.task_id, TaskStatus.DONE, result=result)
+    world.clock[0] += 300
+    await runtime.sweep()
+    assert world.ledger.get(run.id).status == "failed"
+
+
+async def test_long_opt_in_plan_keeps_room_for_grading(world):
+    from agents.core.autonomy.goal_intake import draft_from_text
+
+    rows = "\n".join(f"step: research: gather note {i}" for i in range(20))
+    draft = draft_from_text(f"Gather notes\n{rows}\nverify: plan tasks completed", now=T0)
+    tid = _goal_task(world.q, draft)
+    run = _open(world, tid)
+    _finish(world.q, tid)
+    runtime = _runtime(world, use_default_graders=True)
+    for i in range(20):
+        await runtime.sweep()
+        steps = world.ledger.steps(run.id)
+        assert len(steps) == i + 1
+        _approve(world.q, steps[-1].task_id)
+        _finish(world.q, steps[-1].task_id)
+        world.clock[0] += 300
+    await runtime.sweep()
+    assert world.ledger.get(run.id).status == "succeeded"
+
+
 @pytest.mark.parametrize("change", ["none", "approval", "task", "legacy"])
 async def test_default_judge_rechecks_evidence_after_reopening_the_ledger(world, change):
     from agents.core.autonomy.company_runtime import _default_graders
@@ -265,7 +307,7 @@ async def test_default_judge_rechecks_evidence_after_reopening_the_ledger(world,
         world.q.update_payload(tid, {**edited.as_payload(), "fingerprint": edited.fingerprint()})
     elif change == "task":
         with sqlite3.connect(world.path / "tasks.db") as db:
-            db.execute("UPDATE tasks SET status = 'failed' WHERE id = ?", (step.task_id,))
+            db.execute("UPDATE tasks SET result = ? WHERE id = ?", ('{"status":"noop"}', step.task_id))
     reopened = WorkRunLedger(world.path / "work.db", clock=lambda: world.clock[0])
     try:
         verify, judge = _default_graders(reopened, world.q.get)

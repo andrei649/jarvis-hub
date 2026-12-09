@@ -267,7 +267,7 @@ export function CompanyRoomPanel() {
           </Field>
           <Row>
             <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-              20 steps, a day to run; it waits in the decision inbox until you accept it.
+              Review the step limit and deadline on the card. The goal waits in the decision inbox for approval.
             </span>
             <button
               className="tool-btn" style={{ marginLeft: 'auto' }}

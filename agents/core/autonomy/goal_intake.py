@@ -133,6 +133,7 @@ REFUSALS: Mapping[str, str] = {
         "write`), `scope: unrestricted`, or `step: <kind>: <what>` lines (a limit in words, "
         "like `boundaries: only docs/`, is kept as a boundary but is not a scope)"),
     "invalid_plan_step": "a step names its kind first: `step: research: read the Q3 figures`",
+    "completion_needs_steps": "add at least one plan step to check task completion",
     "plan_step_out_of_scope": (
         "a step's kind is not in the goal's scope (`scope:` names step kinds; say a limit in "
         "words with `boundaries:` or `files:`)"),
@@ -337,11 +338,16 @@ def draft_from_text(
         }
         for kind, summary in parsed.steps
     )
+    check_tasks = any(c.probe_ref == goal_contract.PLAN_TASKS_COMPLETED for c in checks)
+    if check_tasks and not plan:
+        raise GoalContractError("completion_needs_steps")
+    # At the step limit the supervisor settles the budget before it can grade.
+    slots = len(plan) + 1 if check_tasks else len(plan)
     return GoalDraft(
         title=title,
         scope_kinds=scope,
         unrestricted=unrestricted,
-        budget=Budget(max_steps=max(DEFAULT_MAX_STEPS, len(plan))),
+        budget=Budget(max_steps=max(DEFAULT_MAX_STEPS, slots)),
         deadline_at=moment + DEFAULT_DEADLINE_SECONDS,
         stop_conditions=tuple(stops) or (DEFAULT_STOP,),
         checks=checks,

@@ -360,6 +360,8 @@ async def _walk(checklist: ChecklistPlanner, context: Any) -> Any:
 
 def _plan_tasks_completed(ledger, run_id, goal, read_task) -> bool:
     """Only certify the queued work named on the card, never its quality."""
+    from agents.core.autonomy.worker import AutonomyWorker
+
     plan = goal.plan_steps()
     # Read one extra row so omitted, repeated, refused or failed work cannot pass.
     steps = ledger.steps(run_id, limit=len(plan) + 1)
@@ -373,7 +375,7 @@ def _plan_tasks_completed(ledger, run_id, goal, read_task) -> bool:
             return False
         seen.add(step.task_id)
         task = read_task(step.task_id)
-        if task is None or task.id != step.task_id or task.status != "done":
+        if task is None or task.id != step.task_id or not AutonomyWorker.task_succeeded(task):
             return False
         if any(getattr(task, key) != row.task.get(key) for key in ("agent", "kind", "title")):
             return False
