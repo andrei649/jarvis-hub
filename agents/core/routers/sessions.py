@@ -125,8 +125,6 @@ def _seed_search_candidates(
     checkpoints, terms: list[str], seen_pairs: set[tuple[str, int]], max_matches: int = 5000
 ) -> tuple[list[dict], bool]:
     """Scan unopened imported/continued SQLite seeds for the owner-only HTTP search route."""
-    from pathlib import Path
-
     from agents.core.memory import persistence
     from agents.core.memory.session_search import _match_turn
 
@@ -134,7 +132,7 @@ def _seed_search_candidates(
     lock = getattr(checkpoints, "_lock", None)
     if conn is None or lock is None:
         return [], False
-    mem_dir = Path(persistence.MEMORY_DIR)
+    mem_dir = persistence.memory_dir()
     with lock:
         rows = conn.execute(
             "SELECT session_id, seed_json FROM ("

@@ -964,6 +964,10 @@ def test_session_search_scans_beyond_two_hundred_unopened_seeds_without_duplicat
     from agents.core.session_import import import_turns
 
     orch, root = host
+    # Production resolves the active profile lazily. The fixture's directory
+    # override otherwise hides a failure before any imported seed is searched.
+    monkeypatch.setattr(persistence, "data_root", lambda: root)
+    monkeypatch.setattr(persistence, "MEMORY_DIR", None)
     cp = orch.checkpoints
     http = client(monkeypatch, orch)
     owner = {"X-Admin-Token": "owner-secret"}
