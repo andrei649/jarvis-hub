@@ -10,7 +10,7 @@ The base version can stop a single text reply and [transfer selected short chats
 
 | Try | What to check |
 | --- | --- |
-| [Ask Chat to propose a scheduled task](automations-operations.md#review-a-suggestion-from-chat) | Check the message, time zone and executing agent. Dismiss or confirm in Scheduled jobs. |
+| [Create, change or pause a task from Chat](automations-operations.md#change-or-pause-a-job-from-chat) | Check the message, time zone, executing agent and delivery destination. Dismiss or confirm in Scheduled jobs. |
 | [Profiles](profile-lifecycle.md), [credential diagnostics](credential-readiness.md) and [model choice](#model-selection) | Identify the active profile and model. Set [local task models](#choose-the-local-model-for-a-side-task) in Model Setup. Compare the [recorded destination](prompt-attribution.md) with the server you intended. [Choose local alternatives](#try-another-model-on-the-same-local-server) if you want automatic retries. |
 | [Interrupted chats](chat-reconnect.md) | [Correct a running local reply](chat-reconnect.md#correct-a-running-local-reply) with **Steer**. Try Stop with two questions waiting. Reopen, inspect any saved fragment and check tool outcomes before repeating an action. Reconnect, holding, encrypted drafts and hub storage have separate controls. |
 | [Sessions](hermes-preview.md) | Review a local transfer report, select chats and optionally [file them in a Workshop project](hermes-preview.md#file-conversations-in-a-workshop-project). [Long conversations](hermes-preview.md#continue-a-long-conversation) become numbered parts. [Filter sessions by source and recorded calls](hermes-preview.md#browse-by-source-and-recorded-calls). [Track unread replies](hermes-preview.md#track-unread-replies). [Branch from a selected message or move the original](hermes-preview.md#branch-a-chat-or-move-it-to-a-project). [Page through earlier messages](hermes-preview.md#find-an-older-message) in Chat or Workshop and continue the part you choose. You can also [ask a strictly local model to search](hermes-preview.md#ask-a-local-model-to-search) in an owner desktop turn. If a board disappears, [review and repair the project link](hermes-preview.md#recover-a-missing-workshop-project). Apply, repair and undo run offline. |
@@ -48,7 +48,10 @@ For H319, H074 and H458, a simulated local model proposed two reminders
 through the real Chat tool. Neither ran on proposal. After reload the owner
 dismissed one, cancelled a confirmation, then accepted the other from two
 windows. One job remained with external delivery off and zero attempts.
-Model requests to change or pause a job still need a review flow.
+The [edit and pause trial](automations-operations.md#what-the-scheduling-trial-covered)
+then changed that reminder, rejected an outdated pause and accepted a fresh
+one. H319 now has evidence for all three bounded actions with simulated
+delivery. Try the intended model and destination before switching.
 
 For H074 and H458, the [Chat reminder trial](automations-operations.md#manage-a-reminder-from-chat)
 used a disposable profile. The scheduled job stayed deleted after reload.
@@ -482,7 +485,7 @@ The desktop [Chat reminder trial](automations-operations.md#manage-a-reminder-fr
 | Order | Work | First proof | Audit IDs |
 | --- | --- | --- | --- |
 | 16 | [Recover delivery per destination](automations-operations.md#recover-one-text-delivery) | Run one synthetic job, interrupt delivery to one destination, restart and inspect both outcomes. Retry the failed delivery only. Keep an ambiguous delivery open and a paused job paused. | H062, H081, H146, H199, H449, H451, H452, H455, H457, H620, H648 |
-| 17 | Control jobs from the conversation | Create, review, pause, edit and cancel from chat. Review proposed changes and pauses, retries across tabs, missed runs and Romanian dates when clocks change. | H072, H073, H074, H284, H319, H458, H460, H461, H577 |
+| 17 | Control jobs from the conversation | Create, review, pause, edit and cancel from chat. Review a proposed edit and pause. Check retries across tabs, missed runs and Romanian dates when clocks change. | H072, H073, H074, H284, H319, H458, H460, H461, H577 |
 | 18 | Preserve the agreed goal and its evidence | Freeze acceptance inputs before execution. Change a check mid-run and require review. Park on external work, resume once and distinguish failed evidence from completion. | H462, H463, H464, H593 |
 | 19 | Constrain unattended hooks and external triggers | Prove denial without an operator, reject unauthorized hooks even with optional features off and demonstrate off-process firing using a disposable target. | H021, H459, H514 |
 

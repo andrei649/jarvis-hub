@@ -23,13 +23,52 @@ in Chat alone does not schedule anything.
 Results start with external delivery off. An agent task can still use its
 configured models and tools, including network services. Review those settings
 before accepting. A missing named agent stops that task from running as a
-different agent. Use the existing job editor for later changes or delivery.
+different agent. Use the job editor to change delivery.
 
 The profile keeps up to 32 pending suggestions across restarts. Two windows
 accepting the same suggestion share one creation receipt. If a reply is lost,
 refresh and inspect the job list. A retry of that suggestion cannot recreate
 a deleted job. A fresh request such as “in two hours” can propose a different
 instant. Compare pending times before accepting.
+
+## Change or pause a job from Chat
+
+Ask for a change by exact job name or ID. For example, try “Move Lunch to
+13:00 every weekday and change its reminder to Take a walk” or
+„Propune să pui în pauză sarcina Pauză de prânz.” If names repeat, copy
+the ID shown beside the job in **Scheduled jobs**.
+
+Open **Options → Scheduled jobs** and refresh the proposals. Compare the
+current and proposed instructions, time, time zone and result destination.
+Choose **Apply changes** or **Pause** and confirm. **Dismiss** leaves the job
+as it was. A model reply alone cannot approve a suggestion. The change tool
+returns a reference to the model. The saved configuration stays in owner review.
+
+- An edit can change the name, schedule, reminder text or agent prompt. It keeps
+  the executing agent, delivery and other options. A paused job stays paused.
+  Use the job editor for attachment changes, a new destination or resuming.
+- Check **Result delivery** even if you never selected a destination. Existing
+  text jobs can default to Telegram. Expand the details to inspect other
+  settings. Models, tools and scripts may use the network independently.
+- Pausing removes automatic starts. Work already running and queued manual
+  requests can still finish and deliver. Editing can also affect queued work.
+- If the reviewed settings changed, dismiss the stale suggestion and request
+  another. If confirmation was lost, refresh first. Repeating the same decision
+  cannot overwrite a later edit or pause a resumed job. Deleting a job removes
+  outstanding reviews of its configuration.
+- If the change was saved but scheduler setup is unconfirmed, check the job
+  and next run before relying on it. Reconcile the schedule in the editor.
+  A repeated confirmation does not rerun setup.
+
+### What the scheduling trial covered
+
+For H319, a simulated local model used the real Chat tool to propose creation,
+an edit and a pause. The browser trial exercised duplicate confirmation,
+dismissal and refusal of a stale pause. Separate runner tests checked a changed
+trigger, one delivery through a fake Telegram adapter and removal of the trigger
+on pause. A named test agent received the revised prompt and its local result
+appeared unread. These tests use disposable profiles. Verify a real model's
+tool selection and your own delivery destination before moving recurring work.
 
 ## Recover a missing creation reply
 
