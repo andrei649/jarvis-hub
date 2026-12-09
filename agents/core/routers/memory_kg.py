@@ -567,7 +567,7 @@ async def memory_decay_ranking(limit: int = Query(100, ge=1, le=1000)):
     d = getattr(orch, "decay", None) if orch else None
     if d is None:
         return nocache_json({"ranking": []})
-    # ranking() takes the store's threading.Lock once per item — off-loop.
+    # ranking() scores the items under the store lock — off-loop.
     return nocache_json({"ranking": await _kg_call(d.ranking, limit=limit)})
 
 
@@ -583,24 +583,39 @@ async def memory_decay_candidates(threshold: float = 0.0):
     return nocache_json({"threshold": threshold, "candidates": candidates})
 
 
-@router.post("/api/memory/decay/forget", dependencies=[Depends(user_guard)])
+@router.post("/api/memory/decay/forget", dependencies=[Depends(admin_guard)])
 async def memory_decay_forget(req: Request):
-    """Forget an item + its transitive dependents (anti-recontamination)."""
-    _, d, err = require_component("decay", "decay memory not available")
+    """Review with {id, preview: true}, then send {id, confirm: true, review}.
+
+    Confirmation queues a separate owner decision (HTTP 202). Only an approved
+    request can remove the listed tracking records and matching living memory tiers.
+    Saved facts, conversations, external stores and backups are separate.
+    """
+    from agents.core.memory import removal
+    from agents.core.memory.decay import ReviewChanged
+
+    orch, _, err = require_component("decay", "decay memory not available")
     if err is not None:
         return err
     try:
         body = await req.json()
     except Exception:
-        body = {}
-    item_id = (body or {}).get("id", "")
-    if not item_id:
-        return JSONResponse({"error": "id required"}, status_code=400)
-    # forget() deletes + rewrites the decay JSON file under the store lock.
-    removed = await _kg_call(d.forget, item_id)
-    if not removed:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    return nocache_json({"ok": True, "removed": removed})
+        body = None
+    if not isinstance(body, dict) or not isinstance(body.get("id"), str) or not body["id"].strip():
+        return nocache_json({"error": "id required"}, 400)
+    review = body.get("review")
+    if set(body) == {"id", "preview"} and body["preview"] is True:
+        review = None
+    elif (set(body) != {"id", "confirm", "review"} or body["confirm"] is not True
+          or not isinstance(review, str) or len(review) != 64 or not review.isascii()):
+        return nocache_json({"error": "Review the affected items before confirming removal."}, 400)
+    try:
+        status, result = await _kg_call(removal.request, orch, body["id"], review)
+    except ReviewChanged:
+        return nocache_json({"error": "Memory changed. Reload and review the current items."}, 409)
+    except (OSError, ValueError, TypeError, KeyError):
+        return nocache_json({"error": "Memory unavailable. Reload before retrying."}, 503)
+    return nocache_json(result, status)
 
 
 # ── H12.3 Knowledge-graph editor (query / edit / delete entities + relations) ─

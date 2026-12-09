@@ -740,7 +740,7 @@
   "POST /api/memory/consolidate": "user",
   "POST /api/memory/consolidate/apply": "user",
   "POST /api/memory/core/undo": "admin",
-  "POST /api/memory/decay/forget": "user",
+  "POST /api/memory/decay/forget": "admin",
   "POST /api/memory/eval/run": "user",
   "POST /api/memory/proposals/{proposal_id}/decide": "admin",
   "POST /api/memory/remember": "user",

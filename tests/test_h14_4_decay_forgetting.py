@@ -66,9 +66,10 @@ def test_persistence(tmp_path):
 
 # ── endpoints ────────────────────────────────────────────────────────────────
 
-def test_decay_endpoints():
+def test_decay_endpoints(monkeypatch):
     from agents import web
-    with TestClient(web.app) as c:
+    monkeypatch.setenv("JARVIS_ADMIN_TOKEN", "test-owner")
+    with TestClient(web.app, headers={"X-Admin-Token": "test-owner"}) as c:
         if getattr(web.orch, "decay", None) is None:
             return
         web.orch.decay.clear()
@@ -76,6 +77,7 @@ def test_decay_endpoints():
         assert c.get("/api/memory/decay/ranking").status_code == 200
         assert c.get("/api/memory/decay/candidates", params={"threshold": 100}).status_code == 200
         assert c.post("/api/memory/decay/forget", json={}).status_code == 400
-        ok = c.post("/api/memory/decay/forget", json={"id": "e1"})
-        assert ok.status_code == 200 and "e1" in ok.json()["removed"]
-        assert c.post("/api/memory/decay/forget", json={"id": "e1"}).status_code == 404
+        plan = c.post("/api/memory/decay/forget", json={"id": "e1", "preview": True}).json()
+        assert [row["id"] for row in plan["items"]] == ["e1"]
+        assert c.post("/api/memory/decay/forget", json={"id": "e1"}).status_code == 400
+        assert c.post("/api/memory/decay/forget", json={"id": "missing", "preview": True}).status_code == 404

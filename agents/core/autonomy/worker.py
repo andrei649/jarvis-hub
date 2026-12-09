@@ -364,6 +364,11 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "file.write": (),
     "model.pull": (),
     "report.export": (),
+    "memory.forget": (
+        "human_decision_required", "decision_not_approval", "payload_required",
+        "unchanged_human_approval_required", "payload_changed", "removal_not_allowed",
+        "review_changed", "record_missing",
+    ),
     # settings.voice_command — irreversible.execute and command_settings.apply_approved,
     # returned as ``refused``; a store that fails while applying is returned as
     # ``failed`` / ``provider_store_unavailable``, a failure (round 3, item 5).

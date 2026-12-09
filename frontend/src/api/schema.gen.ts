@@ -9892,7 +9892,11 @@ export interface paths {
         put?: never;
         /**
          * Memory Decay Forget
-         * @description Forget an item + its transitive dependents (anti-recontamination).
+         * @description Review with {id, preview: true}, then send {id, confirm: true, review}.
+         *
+         *     Confirmation queues a separate owner decision (HTTP 202). Only an approved
+         *     request can remove the listed tracking records and matching living memory tiers.
+         *     Saved facts, conversations, external stores and backups are separate.
          */
         post: operations["memory_decay_forget_api_memory_decay_forget_post"];
         delete?: never;

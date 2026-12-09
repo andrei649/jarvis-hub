@@ -708,3 +708,139 @@ test('strict-local Frigga follows a private Hermes history cursor to page two', 
   expect(JSON.stringify(active.turns)).not.toContain(marker);
   expect(JSON.stringify(active.turns)).not.toContain(privateText);
 });
+
+test('memory removal requires a fresh review of every dependent before forgetting', async ({page}) => {
+  const prefix = 'trial-' + randomUUID().slice(0, 8);
+  const id = (name: string) => `${prefix}-${name}`;
+  const initial = ['root', 'child', 'grandchild', 'survivor'].map(id).sort();
+  const affected = ['root', 'child', 'grandchild', 'late'].map(id).sort();
+  type TrialState = {decay: string[]; tiers_available: boolean; tiers: string[]};
+  type Review = {ok: boolean; id: string; review: string; tiers_available: boolean;
+    items: Array<{id: string; label: string; depends_on: string[]; tier: string | null}>};
+  const seed = async (phase: 'initial' | 'late') => {
+    const response = await page.request.post('/__test/decay-trial', {
+      headers: adminHeaders, data: {prefix, phase},
+    });
+    expect(response.status(), await response.text()).toBe(200);
+    return await response.json() as TrialState;
+  };
+  const state = async () => {
+    const response = await page.request.get(`/__test/decay-trial?prefix=${prefix}`, {headers: adminHeaders});
+    expect(response.status()).toBe(200);
+    return await response.json() as TrialState;
+  };
+  const first = await seed('initial');
+  expect(first.decay).toEqual(initial);
+  expect(first.tiers).toEqual(first.tiers_available ? initial : []);
+
+  await page.goto('/v2/console/memory-hygiene');
+  const reviewRoot = page.getByText('Synthetic root', {exact: true}).locator('..')
+    .getByRole('button', {name: 'review removal of this item'});
+  const dialog = page.getByRole('dialog', {name: 'Review memory removal'});
+  const preview = async (open: () => Promise<void> = () => reviewRoot.click()) => {
+    const pending = page.waitForResponse(r => new URL(r.url()).pathname === '/api/memory/decay/forget'
+      && r.request().postDataJSON().preview === true);
+    await open();
+    const response = await pending;
+    expect(response.status(), await response.text()).toBe(200);
+    expect(response.request().postDataJSON()).toEqual({id: id('root'), preview: true});
+    return await response.json() as Review;
+  };
+  const one = await preview();
+  expect(one).toMatchObject({ok: true, id: id('root'), tiers_available: first.tiers_available});
+  expect(one.items.map(item => item.id).sort()).toEqual(affected.filter(item => item !== id('late')));
+  expect(one.items.find(item => item.id === id('child'))?.depends_on).toContain(id('root'));
+  expect(one.items.find(item => item.id === id('grandchild'))?.depends_on).toContain(id('child'));
+  expect(one.items.every(item => first.tiers_available ? typeof item.tier === 'string' : item.tier === null)).toBe(true);
+  await expect(dialog).toContainText('Synthetic root');
+  await expect(dialog).toContainText(id('child'));
+  await expect(dialog).toContainText(id('grandchild'));
+  await dialog.getByRole('button', {name: 'cancel'}).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await state()).toEqual(first);
+
+  const stale = await preview();
+  expect(stale.items).toHaveLength(3);
+  const withLate = await seed('late');
+  expect(withLate.decay).toEqual([...initial, id('late')].sort());
+  expect(withLate.tiers).toEqual(withLate.tiers_available ? withLate.decay : []);
+  await dialog.getByRole('textbox', {name: 'type REMOVE to confirm removal'}).fill('REMOVE');
+  const refused = page.waitForResponse(r => new URL(r.url()).pathname === '/api/memory/decay/forget'
+    && r.request().postDataJSON().confirm === true);
+  await dialog.getByRole('button', {name: 'request removal'}).click();
+  const refusal = await refused;
+  expect(refusal.status()).toBe(409);
+  expect(refusal.request().postDataJSON()).toEqual({id: id('root'), confirm: true, review: stale.review});
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(/Review changed.*review again/i)).toBeVisible();
+  expect(await state()).toEqual(withLate);
+
+  const fresh = await preview(() => page.getByRole('button', {name: 'review again'}).click());
+  expect(fresh.items.map(item => item.id).sort()).toEqual(affected);
+  await expect(dialog).toContainText(id('late'));
+  await dialog.getByRole('textbox', {name: 'type REMOVE to confirm removal'}).fill('REMOVE');
+  const requested = page.waitForResponse(r => new URL(r.url()).pathname === '/api/memory/decay/forget'
+    && r.request().postDataJSON().confirm === true);
+  await dialog.getByRole('button', {name: 'request removal'}).click();
+  const request = await requested;
+  expect(request.status(), await request.text()).toBe(202);
+  expect(request.request().postDataJSON()).toEqual({id: id('root'), confirm: true, review: fresh.review});
+  const receipt = await request.json() as {ok: boolean; pending: string};
+  expect(receipt).toEqual({ok: true, pending: expect.stringMatching(/^\d+$/)});
+  await expect(page.getByText(`Pending task ${receipt.pending}`, {exact: false})).toBeVisible();
+  const inboxLink = page.getByRole('link', {name: 'Open Decision Inbox'});
+  await expect(inboxLink).toHaveAttribute('href', `/v2/console/decision-inbox?card=${receipt.pending}`);
+  expect(await state()).toEqual(withLate);
+
+  const taskId = Number(receipt.pending);
+  const task = async () => {
+    const response = await page.request.get('/autonomy/tasks?limit=200', {headers: adminHeaders});
+    expect(response.status()).toBe(200);
+    const body = await response.json() as {tasks: Array<{id: number; kind: string; status: string;
+      payload: {id: string; ids: string[]; tier_ids: string[]}; result: null | {
+        status: string; ok: boolean; removed: string[]; removed_tiers: string[]; audited: boolean}}>};
+    return body.tasks.find(item => item.id === taskId);
+  };
+  expect(await task()).toMatchObject({id: taskId, kind: 'memory.forget', status: 'blocked',
+    payload: {id: id('root'), ids: expect.arrayContaining(affected),
+      tier_ids: first.tiers_available ? expect.arrayContaining(affected) : []}});
+  await inboxLink.click();
+  await expect(page).toHaveURL(new RegExp(`/v2/console/decision-inbox\\?card=${taskId}$`));
+  const card = page.locator(`#decision-card-${taskId}`);
+  await expect(card).toHaveAttribute('data-focused', 'true');
+  const scope = card.getByRole('region', {name: 'Reviewed memory removal scope'});
+  await expect(scope.getByText(`Tracking IDs (${affected.length})`)).toBeVisible();
+  expect((await scope.locator('ul').first().locator('li').allTextContents()).sort()).toEqual(affected);
+  await expect(scope.getByText(`Living tier IDs (${first.tiers_available ? affected.length : 0})`)).toBeVisible();
+  if (first.tiers_available) {
+    expect((await scope.locator('ul').nth(1).locator('li').allTextContents()).sort()).toEqual(affected);
+  } else {
+    await expect(scope.getByText('No matches.')).toBeVisible();
+  }
+  expect(await state()).toEqual(withLate);
+  await card.getByTitle('accept').click();
+  await card.getByRole('textbox', {name: /^type sign to accept /}).fill('sign');
+  const decided = page.waitForResponse(r => new URL(r.url()).pathname === `/autonomy/tasks/${taskId}/decision`
+    && r.request().method() === 'POST');
+  await card.getByRole('button', {name: 'confirm accept'}).click();
+  const decision = await decided;
+  expect(decision.status(), await decision.text()).toBe(200);
+  expect(decision.request().postDataJSON()).toEqual({action: 'accept'});
+  expect((await decision.json()).task.status).toBe('approved');
+  const tick = await page.request.post('/__test/decay-trial', {
+    headers: adminHeaders, data: {prefix, phase: 'tick', task_id: receipt.pending},
+  });
+  expect(tick.status(), await tick.text()).toBe(200);
+  await expect.poll(async () => (await task())?.status).toBe('done');
+  const done = (await task())!;
+  expect(done.result).toMatchObject({status: 'ok', ok: true, audited: true});
+  expect(done.result!.removed.sort()).toEqual(affected);
+  expect(done.result!.removed_tiers.sort()).toEqual(first.tiers_available ? affected : []);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/v2\/console\/memory-hygiene$/);
+  await page.reload();
+  expect(await state()).toEqual({decay: [id('survivor')], tiers_available: first.tiers_available,
+    tiers: first.tiers_available ? [id('survivor')] : []});
+  await expect(page.getByText('Synthetic survivor', {exact: true})).toBeVisible();
+  await expect(page.getByText('Synthetic root', {exact: true})).toHaveCount(0);
+});

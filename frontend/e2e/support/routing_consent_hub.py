@@ -283,7 +283,7 @@ def main() -> None:
 
     import httpx
     import uvicorn
-    from fastapi import Depends
+    from fastapi import Depends, HTTPException
 
     with tempfile.TemporaryDirectory(prefix="nerva-routing-consent-") as temp:
         run_dir = Path(temp)
@@ -386,6 +386,58 @@ def main() -> None:
 
             web.app.add_api_route(
                 "/__test/routing", routing_snapshot, methods=["GET"],
+                dependencies=[Depends(web._admin_guard)], include_in_schema=False,
+            )
+
+            async def decay_trial(request: Request) -> dict:
+                body = await request.json() if request.method == "POST" else request.query_params
+                prefix = str(body.get("prefix", ""))
+                if re.fullmatch(r"trial-[a-f0-9]{8}", prefix) is None:
+                    raise HTTPException(400, "synthetic trial prefix required")
+                decay = web.orch.decay
+                cog = getattr(web.orch, "cognition", None)
+                living = cog.module("memory") if cog else None
+                tiers = getattr(living, "tiers", None)
+                ids = {name: f"{prefix}-{name}" for name in ("root", "child", "grandchild", "late", "survivor")}
+                if request.method == "POST":
+                    phase = body.get("phase")
+                    if phase == "initial":
+                        rows = (("root", []), ("child", [ids["root"]]),
+                                ("grandchild", [ids["child"]]), ("survivor", []))
+                    elif phase == "late":
+                        rows = (("late", [ids["root"]]),)
+                    elif phase == "tick":
+                        task_id = str(body.get("task_id", ""))
+                        queue = web.orch.autonomy_queue
+                        task = queue.get(int(task_id)) if task_id.isdecimal() else None
+                        affected = {ids[name] for name in ("root", "child", "grandchild", "late")}
+                        payload = task.payload if task is not None else {}
+                        if (task is None or task.kind != "memory.forget" or payload.get("id") != ids["root"]
+                                or set(payload.get("ids", [])) != affected
+                                or set(payload.get("tier_ids", [])) != (affected if tiers is not None else set())):
+                            raise HTTPException(400, "not this synthetic removal task")
+                        if task.status == "approved":
+                            approved = [item.id for item in queue.list(status="approved", limit=100000)]
+                            if approved == [task.id]:
+                                await web.orch.autonomy.tick(limit=1)
+                            elif queue.get(task.id).status not in ("running", "done"):
+                                raise HTTPException(409, "another task is approved")
+                        elif task.status not in ("running", "done"):
+                            raise HTTPException(409, "synthetic removal is not approved")
+                        return {"task": queue.get(task.id).to_dict()}
+                    else:
+                        raise HTTPException(400, "unknown trial phase")
+                    for name, parents in rows:
+                        decay.add(ids[name], ts=1, depends_on=parents, label=f"Synthetic {name}")
+                        if tiers is not None:
+                            tiers.add(ids[name], {"summary": f"Synthetic {name}"})
+                present = {row["id"] for row in decay.ranking(limit=1000)}
+                return {"decay": sorted(present.intersection(ids.values())),
+                        "tiers_available": tiers is not None,
+                        "tiers": sorted(item for item in ids.values() if tiers is not None and tiers.get(item))}
+
+            web.app.add_api_route(
+                "/__test/decay-trial", decay_trial, methods=["GET", "POST"],
                 dependencies=[Depends(web._admin_guard)], include_in_schema=False,
             )
             # Windows Proactor can use ConnectEx without socket.connect. Choose

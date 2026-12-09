@@ -22,6 +22,7 @@ import { AppearancePanel } from './panels/appearance';
 import { WebhooksPanel } from './panels/webhooks';
 import { McpPanel } from './panels/mcp';
 import { LongTermMemoryPanel } from './panels/long-term-memory';
+import { MemoryApprovalScope, MemoryRemovalReview, memoryApprovalScope, useRomanian } from './panels/memory-removal';
 import { SessionUsage } from './panels/session-usage';
 import { SkillSwitchesPanel } from './panels/skill-switches';
 import { ProviderCheckPanel } from './panels/provider-check';
@@ -148,8 +149,8 @@ function DiffView({ text }) {
 
 /* ── Memory / Knowledge ─────────────────────────────────── */
 /* HUD-v3 C3 (KG edit/delete + memory forget). The Memory cluster had spaces/docs/notes
-   but no knowledge-graph control: this lists/searches entities, deletes one, and forgets
-   a memory item by id (ACT-R decay, transitive). All user-guarded. */
+   but no knowledge-graph control: this lists/searches entities, deletes one, and reviews
+   a memory item by id for owner-approved removal. */
 /* HUD-v3 §4.3 — Ambient Capture, the privacy promise made visible. The opt-in passive
    capture backend (redacted previews, local) had no UI: this shows the captured stream
    with each item INDIVIDUALLY DELETABLE (DELETE /api/capture/{id}) + clear-all. All
@@ -223,9 +224,11 @@ export function CapturePanel() {
   );
 }
 export function KgPanel() {
+  const ro = useRomanian();
   const { d, e, loading, reload } = useApi('/api/kg/entities');
   const ents = arr(d, 'entities');
   const [forgetId, setForgetId] = useState('');
+  const [removalId, setRemovalId] = useState<string | null>(null);
   const [msg, setMsg] = useState(null);
   /* DRA-27 (write legs) — the graph was read-only from the HUD: nothing in any client ever
      posted `/api/kg/relations` or `/api/kg/ingest`. Both are contract- AND kernel-mediated
@@ -255,16 +258,6 @@ export function KgPanel() {
       writeErr);
   };
   const del = (name) => apiDelete('/api/kg/entities/' + encodeURIComponent(name)).then(reload).catch(() => {});
-  /* The old `r.error ? 'not found'` branch here was DEAD: apiPost throws on the route's 404
-     and act's `.catch(() => {})` ate it, so a bad id silently cleared the box and looked like
-     a successful forget. onErr (added with DRA-52) is what makes the refusal reachable. */
-  const forget = () => {
-    if (!forgetId.trim()) return;
-    const id = forgetId.trim();
-    act('/api/memory/decay/forget', { id },
-      () => { setMsg('forgotten · ' + id); setForgetId(''); reload(); },
-      (err) => setMsg(err?.status === 404 ? 'not found · ' + id : `forget refused · ${err?.status || 'error'}`));
-  };
   /* PNL-059: the route answers 200 with {entities: [], error} when the store is
      down — reading only `entities` rendered a dead graph as a clean empty one
      under a green LIVE chip. */
@@ -284,9 +277,11 @@ export function KgPanel() {
         </Row>
       ))}
       <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-        <input value={forgetId} onChange={(ev) => setForgetId(ev.target.value)} placeholder="memory item id to forget" style={{ ...inpS, ...MONO, flex: 1 }} />
-        <button className="tool-btn" onClick={forget}>forget</button>
+        <input value={forgetId} onChange={(ev) => setForgetId(ev.target.value)} disabled={removalId !== null} placeholder="memory item id to forget" style={{ ...inpS, ...MONO, flex: 1 }} />
+        <button className="tool-btn" disabled={removalId !== null} onClick={() => { if (forgetId.trim()) setRemovalId(forgetId.trim()); }}>{ro ? 'verifică ștergerea' : 'review removal'}</button>
       </div>
+      {removalId && <MemoryRemovalReview id={removalId} onClose={() => setRemovalId(null)}
+        onRefresh={() => { reload(); }} />}
       <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
         <input value={relSrc} onChange={(ev) => setRelSrc(ev.target.value)} placeholder="source" style={{ ...inpS, flex: 1, minWidth: 0 }} />
         <input value={relRel} onChange={(ev) => setRelRel(ev.target.value)} placeholder="relation" style={{ ...inpS, flex: 1, minWidth: 0 }} />
@@ -312,7 +307,7 @@ export function KgPanel() {
   );
 }
 /* DRA-27 (write legs) — `POST /api/memory/remember` had no client caller anywhere, so the
-   HUD could forget a memory but never make one. Placed beside MEMORY HYGIENE on purpose:
+   HUD could request removal of a memory but never make one. Placed beside MEMORY HYGIENE on purpose:
    they are the two halves of the same loop.
 
    Honesty: the route answers **200 `{ok:false, id:null}`** when the embedder is unavailable
@@ -352,20 +347,16 @@ export function MemoryWritePanel() {
   );
 }
 /* DRA-27 (hygiene cut) — `GET /api/memory/decay/candidates` had no client caller, which left
-   the forget loop half-built: KgPanel could already forget an item BY ID, but nothing told the
-   operator which ids had decayed far enough to be worth forgetting. This lists them at an
-   adjustable threshold and forgets from the row.
-
-   Forgetting is transitive by design (`decay.forget` removes an item AND its dependents, the
-   anti-recontamination rule), so the row says so rather than presenting it as a single delete. */
+   removal loop half-built: KgPanel could request removal by ID, but nothing told the
+   operator which ids had decayed far enough to review. This lists them at an
+   adjustable threshold and opens the same reviewed approval flow from each row. */
 export function MemoryHygienePanel() {
+  const ro = useRomanian();
+  const reviewLabel = ro ? 'verifică ștergerea acestei înregistrări' : 'review removal of this item';
   const [threshold, setThreshold] = useState(0.3);
   const { d, e, loading, reload } = useApi(`/api/memory/decay/candidates?threshold=${threshold}`);
   const cands = arr(d, 'candidates');
-  const [msg, setMsg] = useState(null);
-  const forget = (id) => act('/api/memory/decay/forget', { id },
-    (r) => { setMsg(`forgot ${id} · ${arr(r, 'removed').length || 1} item(s)`); reload(); },
-    (err) => setMsg(err?.status === 404 ? `not found · ${id}` : `forget refused · ${err?.status || 'error'}`));
+  const [removalId, setRemovalId] = useState<string | null>(null);
   return (
     <Card title="MEMORY HYGIENE" live={asLive(d)} sub={d ? `${cands.length} below ${threshold}` : null} onReload={reload}>
       <State e={e} loading={loading} n={cands.length} />
@@ -374,10 +365,12 @@ export function MemoryHygienePanel() {
           <span style={{ ...noteS, color: 'var(--ink-2)' }}>{c.label || c.id}</span>
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
             <Tag c="var(--amber)">{c.activation}</Tag>
-            <button className="tool-btn" title="forget this item and its dependents" onClick={() => forget(c.id)}>✕</button>
+            <button className="tool-btn" title={reviewLabel} aria-label={reviewLabel}
+              disabled={removalId !== null} onClick={() => setRemovalId(c.id)}>✕</button>
           </span>
         </Row>
       ))}
+      {removalId && <MemoryRemovalReview id={removalId} onClose={() => setRemovalId(null)} onRefresh={reload} />}
       <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
         <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>threshold</span>
         <input
@@ -386,9 +379,8 @@ export function MemoryHygienePanel() {
           style={{ ...inpS, width: 70 }}
         />
       </div>
-      {msg && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
       <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
-        ACT-R activation below the threshold — ✕ forgets the item AND its dependents.
+        {ro ? 'Activare ACT-R sub prag — ✕ deschide verificarea înregistrării și a celor dependente.' : 'ACT-R activation below the threshold — ✕ opens a review of the item and its dependents.'}
       </div>
     </Card>
   );
@@ -4393,8 +4385,8 @@ export function DecisionInboxPanel() {
                 phrase={acceptPhrase(t)} enterConfirms={false} repeatConfirms={false} armedLabel="confirm accept" cancelLabel="cancel"
                 inputLabel={`type ${acceptPhrase(t)} to accept ${t.title || t.kind || ('task ' + t.id)}`}
                 groupLabel={`confirming accept of ${t.title || t.kind || ('task ' + t.id)}`}
-                disabled={demo || inFlight.has(t.id)} onConfirm={() => decide(t.id, 'accept')} />
-              {!isImageProposal(t) && t.kind !== VOICE_COMMAND_KIND && <button className="tool-btn" title="edit" disabled={demo || inFlight.has(t.id)} onClick={() => startEdit(t)}>edit</button>}
+                disabled={demo || inFlight.has(t.id) || (t.kind === 'memory.forget' && !memoryApprovalScope(t))} onConfirm={() => decide(t.id, 'accept')} />
+              {!isImageProposal(t) && t.kind !== VOICE_COMMAND_KIND && t.kind !== 'memory.forget' && <button className="tool-btn" title="edit" disabled={demo || inFlight.has(t.id)} onClick={() => startEdit(t)}>edit</button>}
               <button className="tool-btn" title="reject" disabled={demo || inFlight.has(t.id)} onClick={(ev) => { if (firstClick(ev)) decide(t.id, 'reject'); }}>✕</button>
               <button className="tool-btn" title="defer" disabled={demo || inFlight.has(t.id)} onClick={(ev) => { if (firstClick(ev)) decide(t.id, 'defer'); }}>defer</button>
               {groupLeaders.has(t.id) && <ConfirmAction tier={RISK_TIER.REVERSIBLE} className="tool-btn" label="reject group" repeatConfirms={false}
@@ -4511,6 +4503,7 @@ export function DecisionInboxPanel() {
           </div>}
           {t.kind === RETENTION_KIND && <RetentionCard task={t} />}
           {t.kind === VOICE_COMMAND_KIND && <VoiceCommandCard task={t} />}
+          {t.kind === 'memory.forget' && <MemoryApprovalScope task={t} />}
           {t.rollback && <div style={{ margin: '3px 0 7px 12px', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
             <div><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)' }}>rollback · </span>{t.rollback.description}</div>
             {t.rollback.limitations && <div style={{ color: 'var(--amber)', marginTop: 2 }}>{t.rollback.limitations}</div>}
@@ -4550,7 +4543,7 @@ export function DecisionInboxPanel() {
                 )}
             </div>
           )}
-          {editing === t.id && (
+          {editing === t.id && t.kind !== 'memory.forget' && (
             <div style={{ margin: '6px 0' }}>
               <textarea value={draft} onChange={(ev) => setDraft(ev.target.value)} style={{ ...codeS, minHeight: 80 }} />
               {!draftPayload && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>the payload is not a JSON object yet</div>}

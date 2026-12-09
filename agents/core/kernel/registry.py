@@ -86,9 +86,11 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     # mediated with a MANDATORY capability token (kernel.TOKEN_MANDATORY_KINDS); the
     # high-frequency *internal* ingestion path (incremental.ingest from
     # _record_interactions, seed_graph, reflection) writes graph methods directly and is
-    # NOT gated (a halt must not freeze per-turn memory). Memory.remember (vector write),
-    # /consolidate (plan-only) and /decay/forget (ACT-R op) are not KG writes → out of scope.
+    # NOT gated (a halt must not freeze per-turn memory). Memory.remember (vector write)
+    # and /consolidate (plan-only) are outside this KG write scope.
     "kg.write": Mediation.KERNEL,
+    # Reviewed tracking and living memory removal has its own irreversible approval.
+    "memory.forget": Mediation.KERNEL,
     # ORIZONT 29 wave 1 — the Media Director's present() capability is mediated at
     # the CapabilityActionAPI facade (reversible tier; contract-gated before the
     # kernel; NullMediaDriver default until the owner wires real device drivers).
