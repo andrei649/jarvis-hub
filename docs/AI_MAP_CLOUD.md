@@ -1237,7 +1237,7 @@
 - registry.py (71L) by:4 sym:MonitorRegistry:11 tst:test_h33_ambient_adapters+4 — Versioned owner-managed registry for declarat
 - runtime.py (233L) by:5 sym:AmbientRuntime:27,build_ambient_runtime:91 tst:test_h33_ambient_engine+2 — Default-off composition root for the H33 ambi
 - store.py (798L) by:6 sym:AmbientStoreError:24,AmbientStore:41 caps:_MAX_BYTES=67108864,_MAX_ROWS=100000 tst:test_h33_ambient_adapters+4 — Fail-closed SQLite state for H33 monitors, de
-### Domain: autonomy [agents/core/autonomy/*] (82 modules, 39,017 LOC)
+### Domain: autonomy [agents/core/autonomy/*] (82 modules, 39,018 LOC)
 - __init__.py (108L) by:23 tst:test_action_audit_sink+83 — autonomy — Proactive Cortex (ORIZONT 6).
 - action_approvals.py (426L) sym:ActionApprovalQueue:52 tst:test_action_approvals_persist+27 — action_approvals.py — H10.18 Action-Level App
 - advisory_judgements.py (340L) by:3 sym:JudgementCapacity:39,AdvisoryJudgements:65 tst:test_h277_task_judge+1 — Bounded, optional advisory work shared by act
@@ -1275,7 +1275,7 @@
 - jobs_dispatch.py (323L) by:4 sym:IdempotencyKeyReused:15,identity:19 tst:test_job_model_pins — Durable manual requests; acceptance grants no
 - jobs_gates.py (33L) by:2 sym:wake_agent_suppressed:5,is_silent_response:19 tst:test_h069_outbound_safety+1 — Pure scheduled-response protocols; these neve
 - jobs_guard.py (936L) by:4 sym:JobGuardBlocked:71,invisible_characters:125 caps:MAX_REFERENCED_BYTES=1048576,MAX_REFERENCED_FILES=64 tst:test_h457_unattended_guards — Guards specific to the unattended lane (H457)
-- jobs_health.py (157L) by:1 sym:diagnostics:6,inspect_jobs:17 — Read-only scheduler diagnostics; never execut
+- jobs_health.py (158L) by:1 sym:diagnostics:6,inspect_jobs:17 — Read-only scheduler diagnostics; never execut
 - jobs_incidents.py (186L) by:2 sym:safe_diagnostic:14,classify_failure:51 tst:test_h452_incident_lifecycle — Durable, owner-acknowledgeable scheduled-job
 - jobs_media.py (443L) by:1 sym:validate_media:22,MediaRefusal:43 env:AUTONOMY_OWNER_CHAT_ID,NERVA_BINARY_ARTIFACTS,NERVA_MEDIA_CATALOG caps:MAX_FILES=8 tst:test_jobs_media — Owner-bound scheduled media. No paths, remote
 - jobs_monitor.py (104L) by:3 sym:install:11,generation:31 — Bounded, scrubbed script snapshots with atomi
@@ -2492,7 +2492,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (456 files, 105,079 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (456 files, 105,134 LOC)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
 - frontend/src/api/actions.ts (237L) apis:/api/agents,/api/channels/inbox,/api/ops/estop+8
@@ -2700,7 +2700,7 @@
 - frontend/src/panels/integrations.tsx (323L) apis:/api/admin/integrations,/api/admin/integrations/search-choice,/api/admin/integrations/video-choice+3
 - frontend/src/panels/job-builder.tsx (104L)
 - frontend/src/panels/job-create-dialog.tsx (49L)
-- frontend/src/panels/jobs.tsx (948L) apis:/api/jobs,/api/jobs/blueprints,/api/jobs/deliveries/{}+4
+- frontend/src/panels/jobs.tsx (1003L) apis:/api/jobs,/api/jobs/blueprints,/api/jobs/deliveries/{}+4
 - frontend/src/panels/kanban/api.ts (155L) apis:/api/kanban
 - frontend/src/panels/kanban/board-switcher.tsx (161L)
 - frontend/src/panels/kanban/board.tsx (316L)
