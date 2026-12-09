@@ -1187,6 +1187,81 @@ test('reviewed fallback order survives reload, handles two refusals and stops on
   }
 });
 
+test('a mid-turn Steer reaches the next local fallback once after a held 503', async ({page}) => {
+  const path = '/api/admin/local-fallbacks';
+  const trial = '/__test/fallback-steer';
+  const correction = 'Use the cobalt ending instead.';
+  const original = 'Answer this synthetic question fallback-trial-steer';
+  const read = async () => {
+    const response = await page.request.get(trial, {headers: adminHeaders});
+    expect(response.status()).toBe(200);
+    return await response.json() as {waiting: boolean; calls: Array<{model: string; title: boolean; users: string[]; correction_seen: boolean}>};
+  };
+  const initial = await (await page.request.get(path, {headers: adminHeaders})).json();
+  const cloudBefore = (await routing(page)).cloud.count;
+  const mainCalls = (calls: Array<{model: string; title: boolean; users: string[]}>) => calls.filter(call =>
+    !call.title && [initial.primary, 'trial-ready'].includes(call.model)
+    && call.users.some(row => row.includes(original)));
+  expect(initial.rows).toEqual([]);
+  expect((await page.request.post('/__test/fallback-order', {headers: adminHeaders})).ok()).toBe(true);
+  try {
+    const saved = await page.request.put(path, {headers: adminHeaders, data: {
+      revision: initial.revision,
+      rows: [{provider: initial.provider, origin: initial.origin, model: 'trial-ready'}],
+      acknowledge_context: true,
+    }});
+    expect(saved.status(), await saved.text()).toBe(200);
+    expect((await page.request.post(trial, {headers: adminHeaders})).ok()).toBe(true);
+    await page.goto('/v2/chat');
+    await to(page).selectOption('frigga');
+    const incoming = page.waitForResponse(r => r.request().method() === 'POST'
+      && new URL(r.url()).pathname === '/chat/stream', {timeout: 20000});
+    await field(page).fill(original);
+    await send(page).click();
+    await expect.poll(async () => (await read()).waiting, {timeout: 8000}).toBe(true);
+    await field(page).fill(correction);
+    const steered = page.waitForResponse(r => new URL(r.url()).pathname === '/chat/steer', {timeout: 8000});
+    await expect(page.locator('[data-composer-steer]')).toBeVisible();
+    await page.locator('[data-composer-steer]').click();
+    const steerResponse = await steered;
+    expect(steerResponse.request().postDataJSON().message).toBe(correction);
+    expect(steerResponse.status(), await steerResponse.text()).toBe(200);
+    expect(await steerResponse.json()).toMatchObject({ok: true, status: 'queued'});
+    await expect(field(page)).toHaveValue('');
+    expect(mainCalls((await read()).calls).map(call => call.model)).toEqual([initial.primary]);
+    expect((await page.request.put(trial, {headers: adminHeaders})).ok()).toBe(true);
+    const response = await incoming;
+    expect(response.status()).toBe(200);
+    const frames = (await response.text()).split(/\r?\n/)
+      .filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)) as {type: string; text?: string});
+    expect(frames.some(frame => frame.type === 'error')).toBe(false);
+    const end = frames.find(frame => frame.type === 'end');
+    expect(end?.text).toBe('The cobalt ending was used.');
+    await expect(page.getByText('The cobalt ending was used.', {exact: true})).toBeVisible();
+    await expect.poll(async () => (await read()).calls.some(call => call.title), {timeout: 5000}).toBe(true);
+    const proof = await read();
+    const main = mainCalls(proof.calls);
+    expect(main.map(call => call.model)).toEqual([initial.primary, 'trial-ready']);
+    expect(main[0].users.join('\n')).not.toContain(correction);
+    const users = main[1].users.join('\n');
+    expect(users).toContain(original);
+    expect(users.split(correction)).toHaveLength(2);
+    expect(users.indexOf(original)).toBeLessThan(users.indexOf(correction));
+    expect(proof.calls.filter(call => !main.includes(call)).every(call => !call.correction_seen)).toBe(true);
+    expect((await routing(page)).cloud.count).toBe(cloudBefore);
+  } finally {
+    await page.request.delete(trial, {headers: adminHeaders});
+    const current = await (await page.request.get(path, {headers: adminHeaders})).json();
+    if (current.rows.length) {
+      const cleared = await page.request.put(path, {headers: adminHeaders, data: {
+        revision: current.revision, rows: [], acknowledge_context: false,
+      }});
+      expect(cleared.status(), await cleared.text()).toBe(200);
+    }
+    await page.request.delete('/__test/fallback-order', {headers: adminHeaders});
+  }
+});
+
 test('browse saved origins and repeated calls across pages without resuming a chat', async ({page}) => {
   const examples = new Map<string, {count: number; answer: string}>();
   for (let i = 0; i < 24; i++) {

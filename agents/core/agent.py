@@ -1228,18 +1228,6 @@ class Agent:
                     max_tokens=max_tokens,
                 )
 
-        def note_plain_response(response):
-            from .llm.base import is_backend_failure_reply
-            from .turn_outcome import record_agent_observation, record_model_completion
-
-            agent_id = getattr(self, "id", None)
-            if type(agent_id) is not str or not agent_id:
-                return  # A minimal adapter has no source-backed identity for outcome telemetry.
-            if isinstance(response, str) and response.strip() and not is_backend_failure_reply(response.lstrip()):
-                record_model_completion(agent_id)
-            else:
-                record_agent_observation(agent_id, 'failed')
-
         runtime = self.tool_runtime
         if runtime is not None and runtime.can_run(backend, agent_id=self.id):
             check_final_request(prompt)
@@ -1280,17 +1268,25 @@ class Agent:
                     await emitted
             return response
 
+        from .llm.base import is_backend_failure_reply
         from .llm.data_handling import physical_request_scope
         from .llm.usage_context import text_usage_scope
         from .steering import prepare_steering_rows
+        from .turn_outcome import record_agent_observation, record_model_completion
 
-        steering = prepare_steering_rows(getattr(self, "id", ""))
-        if steering.rows:
-            prompt = "\n\n".join([prompt, *(row["content"] for row in steering.rows)])
-        check_final_request(prompt)
-        if steering.rows:
-            trajectory.note_prompt(prompt)  # H652: the saved human turn is what was sent
+        agent_id = getattr(self, "id", "")
+        steering = None
 
+        def stage_prompt():
+            nonlocal steering
+            # Rebuild from the original so a retry includes new guidance without duplicating the prefix.
+            steering = prepare_steering_rows(agent_id)
+            if not steering.rows:
+                return prompt
+            return "\n\n".join([prompt, *(row["content"] for row in steering.rows)])
+
+        final_prompt = stage_prompt()
+        check_final_request(final_prompt)
         check = getattr(getattr(self, "llm_router", None), "check_data_handling", None)
         guard = (lambda: check(backend, model)) if callable(check) else None
         streaming = on_token and hasattr(backend, "generate_stream")
@@ -1299,11 +1295,13 @@ class Agent:
         async def primary(emit):
             async def send(*, request_check=None):
                 if request_check is not None:
-                    check_final_request(prompt)
+                    check_final_request(final_prompt)
                 with cloud_dispatch(dispatch), physical_request_scope(guard, request_check=request_check):
                     if guard:
                         guard()
-                    return await generate(model=model, prompt=prompt, system=system, max_tokens=max_tokens,
+                    if steering.rows:
+                        trajectory.note_prompt(final_prompt)
+                    return await generate(model=model, prompt=final_prompt, system=system, max_tokens=max_tokens,
                                           temperature=temperature, **({"on_token": emit} if streaming else {}))
 
             if recoverable_ollama:
@@ -1318,17 +1316,23 @@ class Agent:
                 from .llm.local_fallback import plain_text
 
                 response = await plain_text(
-                    self, backend, model, prompt, system, max_tokens, temperature,
+                    self, backend, model, stage_prompt, system, max_tokens, temperature,
                     primary, on_token if streaming else None, compaction, deadline,
                 )
             else:
                 response = await primary(on_token)
-        steering.acknowledge()
+        completed = isinstance(response, str) and bool(response.strip()) and not is_backend_failure_reply(response.lstrip())
+        if completed:
+            steering.acknowledge()
         if on_token and not streaming:
             emitted = on_token(response)
             if inspect.isawaitable(emitted):
                 await emitted
-        note_plain_response(response)
+        if type(agent_id) is str and agent_id:
+            if completed:
+                record_model_completion(agent_id)
+            else:
+                record_agent_observation(agent_id, 'failed')
         return response
 
     async def process(self, text: str, context: dict, *, prepared=None) -> str:

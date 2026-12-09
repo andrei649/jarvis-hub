@@ -120,7 +120,7 @@ class LocalOrder:
         self.agent.llm_router.check_data_handling(self.backend, self.model)
 
     @contextmanager
-    def dispatch(self, status_window, *, check_tool_payload=None):
+    def dispatch(self, status_window, *, check_tool_payload=None, text_prompt=None):
         target = self.model
         actual = wire_model(self.provider, target)
         path = "/api/chat" if check_tool_payload is not None else "/api/generate"
@@ -137,6 +137,8 @@ class LocalOrder:
             recorder = trajectory.active_recorder()
             if recorder is not None:
                 recorder.model = actual
+                if text_prompt is not None:
+                    trajectory.note_prompt(text_prompt)
             models = _answered.get()
             if models is not None:
                 models[self.agent.id] = actual
@@ -172,7 +174,7 @@ def local_order(agent, backend, model):
     return LocalOrder(agent, backend, native, provider, origin, model, order)
 
 
-async def plain_text(agent, backend, model, prompt, system, max_tokens, temperature,
+async def plain_text(agent, backend, model, stage_prompt, system, max_tokens, temperature,
                      primary, on_token, compaction, deadline):
     order = local_order(agent, backend, model)
     if order is None:
@@ -201,10 +203,11 @@ async def plain_text(agent, backend, model, prompt, system, max_tokens, temperat
             raise DataHandlingRefused("invalid local fallback window")
         instructions = agent.model_system_prompt(backend, target, system)
         budget = compaction or TurnCompaction("", False, 0)
+        prompt = stage_prompt()
         budget.guard_request(prompt=prompt, system=instructions, model=target,
                              window_tokens=window.tokens or window_for(target), max_tokens=max_tokens)
 
-        with order.dispatch(window.authoritative_tokens()):
+        with order.dispatch(window.authoritative_tokens(), text_prompt=prompt):
             trajectory.note_system(instructions)
             if on_token:
                 return await backend.generate_stream(model=target, prompt=prompt, system=instructions,

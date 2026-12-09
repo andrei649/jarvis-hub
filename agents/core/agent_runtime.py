@@ -1052,15 +1052,18 @@ class AgentToolRuntime:
             # Errors propagate before provider I/O; an unreadable gate never widens.
             from .approval_outcomes import mark_invocation_outcomes_visible
             from .chat_cloud_history import tool_model_round
+            from .llm.base import is_backend_failure_reply
             from .llm.data_handling import physical_request_scope
             from .llm.local_fallback import forward_failures
             from .llm.provider_errors import provider_failure_scope
             from .turn_usage import model_usage_scope
 
             # Retry generation only. Tool effects, approvals, steering and the deadline stay in this loop.
+            latest_steering = steering
             while True:
                 switched = bool(local_order and local_order.index)
                 portable = local_order is not None and _portable_tool_history(messages)
+                fresh_rows = []
                 if switched:
                     if not portable:
                         return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.REPLAY_REFUSED)
@@ -1073,6 +1076,11 @@ class AgentToolRuntime:
                     if max_tokens <= 0:
                         max_tokens = max(1, known_window // 4)
                     schema_tokens = estimate_tokens(json.dumps([tool.as_openai() for tool in tools]))
+                    retry_steering = prepare_steering_rows(agent_id)
+                    if retry_steering.rows[:len(latest_steering.rows)] == latest_steering.rows:
+                        fresh_rows = retry_steering.rows[len(latest_steering.rows):]
+                        messages.extend(fresh_rows)
+                        latest_steering = retry_steering
                     request_budget = self._context_budget(model, max_tokens, known_window)
                     if estimate_tokens(json.dumps(messages, ensure_ascii=False)) + schema_tokens > request_budget:
                         return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.CONTEXT_REFUSED)
@@ -1134,6 +1142,21 @@ class AgentToolRuntime:
                             max_tokens=max_tokens,
                             temperature=temperature,
                         )
+                if fresh_rows:
+                    for row in fresh_rows:
+                        trajectory.note_message(row)
+                model_succeeded = bool(turn.tool_calls or (
+                    turn.finish_reason != PROVIDER_REJECTED_FINISH
+                    and (turn.content or "").strip()
+                    and not is_backend_failure_reply(turn.content.lstrip())))
+                if local_order is not None and model_succeeded:
+                    latest_steering.acknowledge()
+                if fresh_rows:
+                    await self._emit(event_sink, {
+                        "event": "tool_loop_steered",
+                        "agent_id": _bounded_identity(agent_id),
+                        "count": len(fresh_rows),
+                    })
                 if local_order is None:
                     break
                 if (turn.tool_calls or turn.provider_replay is not None or not portable
@@ -1146,14 +1169,12 @@ class AgentToolRuntime:
                                         metadata=metadata, backend=backend), messages)
                 messages[0] = {**messages[0], "content": rebuilt}
                 trajectory.note_system(rebuilt)
-            steering.acknowledge()
+            if local_order is None:
+                steering.acknowledge()
             self._report_usage(usage_sink, turn, observe_context=not switched)
             if not turn.tool_calls:
-                from .llm.base import is_backend_failure_reply
                 from .turn_outcome import record_agent_observation, record_model_completion
-                if (turn.finish_reason == PROVIDER_REJECTED_FINISH
-                        or not (turn.content or '').strip()
-                        or is_backend_failure_reply(turn.content.lstrip())):
+                if not model_succeeded:
                     record_agent_observation(agent_id, 'failed')
                 else:
                     # H395: if the user sent a mid-turn /steer while this final model round

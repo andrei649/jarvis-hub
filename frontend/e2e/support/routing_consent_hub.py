@@ -36,6 +36,8 @@ from fake_openai_server import embed as fixture_embed
 from workspace_hub import scrubbed  # noqa: E402
 
 LOCAL_MODEL = "nerva-routing-local"
+STEER_CORRECTION = "Use the cobalt ending instead."
+STEER_ANSWER = "The cobalt ending was used."
 ADMIN_TOKEN = "route-proof-admin"
 USER_TOKEN = "route-proof-user"
 CANONICAL_HOST = "generativelanguage.googleapis.com"
@@ -190,12 +192,24 @@ class InterruptibleModel(FakeOpenAIServer):
         self.release = threading.Event()
         self.tool_returned = threading.Event()
         self.fallback_attempts = None
+        self.steer_started = threading.Event()
+        self.steer_release = threading.Event()
+        self.steer_trial_active = False
+        self.steer_trial_start_at = 0
 
     def failure_status(self, payload):
         model = payload.get("model")
         if model not in (LOCAL_MODEL, "trial-busy", "trial-ready"):
             return None
         text = split_messages(payload.get("messages"))[1]
+        if "fallback-trial-steer" in text:
+            with self._lock:
+                active = self.steer_trial_active
+            if active and model == LOCAL_MODEL:
+                self.steer_started.set()
+                self.steer_release.wait(15)
+                return 503
+            return None
         markers = re.findall(r"fallback-trial-(busy|denied|cleared)", text)
         if not markers:
             return None
@@ -212,6 +226,11 @@ class InterruptibleModel(FakeOpenAIServer):
         # This responder always answers directly, even when the reopened chat
         # contains prompts from earlier trials that requested tools.
         if payload.get("model") == "trial-ready":
+            prompt = split_messages(payload.get("messages"))[1]
+            if "fallback-trial-steer" in prompt:
+                answer = STEER_ANSWER if prompt.count(STEER_CORRECTION) == 1 else "Correction missing or repeated."
+                return {"index": 0, "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": answer}}
             return {"index": 0, "finish_reason": "stop",
                     "message": {"role": "assistant", "content": "Local alternative answered."}}
         messages = payload["messages"]
@@ -279,6 +298,8 @@ class InterruptibleModel(FakeOpenAIServer):
             return {}
 
     def stream_chunks(self, prompt, reply, model, completion_id):
+        if model == "trial-ready" and "fallback-trial-steer" in prompt:
+            reply = STEER_ANSWER if prompt.count(STEER_CORRECTION) == 1 else "Correction missing or repeated."
         if "Pause after a visible fragment" in prompt and "Check the next question" not in prompt:
             yield {"id": completion_id, "model": model, "object": "chat.completion.chunk",
                    "choices": [{"index": 0, "finish_reason": None, "delta": {
@@ -404,6 +425,36 @@ def main() -> None:
 
             web.app.add_api_route(
                 "/__test/fallback-order", fallback_trial, methods=["GET", "POST", "DELETE"],
+                dependencies=[Depends(web._admin_guard)], include_in_schema=False,
+            )
+
+            async def fallback_steer_trial(request: Request) -> dict:
+                if request.method == "POST":
+                    with local._lock:
+                        local.steer_trial_active = True
+                        local.steer_trial_start_at = len(local.requests)
+                        local.steer_started.clear()
+                        local.steer_release.clear()
+                elif request.method in ("PUT", "DELETE"):
+                    local.steer_release.set()
+                    if request.method == "DELETE":
+                        with local._lock:
+                            local.steer_trial_active = False
+                with local._lock:
+                    calls = [{"model": row["body"].get("model"),
+                              "title": any(message.get("role") == "system"
+                                           and "You give conversations short titles." in str(message.get("content", ""))
+                                           for message in row["body"].get("messages", [])),
+                              "correction_seen": STEER_CORRECTION in str(row["body"]),
+                              "users": [message.get("content", "") for message in row["body"].get("messages", [])
+                                        if message.get("role") == "user"]}
+                             for row in local.requests[local.steer_trial_start_at:]
+                             if row["path"] == "/v1/chat/completions"]
+                return {"waiting": local.steer_started.is_set() and not local.steer_release.is_set(),
+                        "calls": calls}
+
+            web.app.add_api_route(
+                "/__test/fallback-steer", fallback_steer_trial, methods=["GET", "POST", "PUT", "DELETE"],
                 dependencies=[Depends(web._admin_guard)], include_in_schema=False,
             )
 

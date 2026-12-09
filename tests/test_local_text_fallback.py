@@ -103,6 +103,68 @@ async def test_ordered_retry_drops_intermediate_errors_and_records_each_wire_mod
     assert result.notices and "third" in str(result.notices) and "private question" not in str(result.notices)
 
 
+@pytest.mark.parametrize("stream", [False, True])
+async def test_corrections_arriving_during_failures_reach_each_next_model_once(configure, stream, monkeypatch):
+    from agents.core import trajectory
+    from agents.core.steering import steering_scope
+    from agents.core.subagents import SteerChannel, SteerMessage
+
+    configure(row("second"), row("third"))
+    monkeypatch.setattr(trajectory, "capture_enabled", lambda: True)
+    channel = SteerChannel("trial")
+    notes = ["keep the cover blue", "use the revised notebook title", "add the date"]
+    channel.push(SteerMessage("trial", notes[0], origin="user"))
+    seen = []
+
+    def answer(request, body):
+        seen.append(json.dumps(body))
+        if len(seen) < 3:
+            channel.push(SteerMessage("trial", notes[len(seen)], origin="user"))
+            return httpx.Response(503)
+        channel.push(SteerMessage("trial", "arrived after the last request"))
+        return success(body)
+
+    with steering_scope(channel, agent_id="friday"):
+        with trajectory.capture(agent_id="friday", model="first", system="", prompt="original") as record:
+            result = await call(answer, stream=stream)
+        assert record.model == "third" and all(record.prompt.count(note) == 1 for note in notes)
+        assert result.seen == ["first", "second", "third"]
+        assert [[prompt.count(note) for note in notes] for prompt in seen] == [
+            [1, 0, 0], [1, 1, 0], [1, 1, 1],
+        ]
+        assert seen[-1].index(notes[0]) < seen[-1].index(notes[1]) < seen[-1].index(notes[2])
+        assert [item["text"] for item in channel.delivered] == notes
+        assert [item["text"] for item in channel.peek()] == ["arrived after the last request"]
+        assert result.reply == "done"
+
+
+@pytest.mark.parametrize("too_large", [False, True])
+async def test_rejected_retry_does_not_consume_guidance(configure, too_large):
+    from agents.core.conversation_clock import CompactionClockRefused
+    from agents.core.steering import steering_scope
+    from agents.core.subagents import SteerChannel, SteerMessage
+
+    configure(row("second"))
+    channel = SteerChannel("trial")
+    seen = []
+
+    def answer(request, body):
+        seen.append(body["model"])
+        if len(seen) == 1:
+            channel.push(SteerMessage("trial", "revise " * (550 if too_large else 1)))
+        return httpx.Response(503)
+
+    with steering_scope(channel, agent_id="friday"):
+        if too_large:
+            with pytest.raises(CompactionClockRefused):
+                await call(answer, setup=lambda a: setattr(a.llm_router._backend, "context_window", lambda m: 512))
+            assert seen == ["first"]
+        else:
+            result = await call(answer)
+            assert seen == ["first", "second"] and is_backend_failure_reply(result.reply)
+        assert channel.pending == 1 and not channel.delivered
+
+
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 422])
 async def test_refusals_do_not_fall_through(configure, status):
     configure(row("second"))
