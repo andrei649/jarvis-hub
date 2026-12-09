@@ -312,8 +312,11 @@ export function MemoryWritePanel() {
   const { d, e, loading, reload } = useApi('/api/memory');
   const dest = d?.vector_destination;
   const ready = !loading && !e && !!dest?.store && !!dest?.embedding && /^[a-f0-9]{64}$/.test(dest?.revision);
-  const storeLabel = (store: string) => ro && store === 'temporary memory (cleared when the hub stops)'
-    ? 'memorie temporară, se pierde când oprești Nerva' : store;
+  const storeLabel = (store: string) => {
+    if (ro && store === 'temporary memory (cleared when the hub stops)') return 'memorie temporară, se pierde când oprești Nerva';
+    if (ro && store === 'SQLite in this profile (kept after restart)') return 'SQLite în acest profil, se păstrează după repornire';
+    return store;
+  };
   const [showFacts, setShowFacts] = useState(false);
   const [text, setText] = useState('');
   const [source, setSource] = useState('');
@@ -359,7 +362,15 @@ export function MemoryWritePanel() {
       <p style={{ overflowWrap: 'anywhere' }}>{ready
         ? <>{ro ? 'Stocare' : 'Storage'} · {storeLabel(dest.store)}<br />{ro ? 'Serviciu configurat pentru căutare' : 'Configured embedding provider'} · {dest.embedding}</>
         : loading ? (ro ? 'Verific destinația…' : 'Checking destination…')
-          : (ro ? 'Destinație indisponibilă. Reîncarcă înainte de trimitere.' : 'Destination unavailable. Reload before sending.')}</p>
+          : !e && d?.vector_backend === 'off' ? (ro ? 'Căutarea vectorială este oprită.' : 'Vector search is off.')
+            : (ro ? 'Destinație indisponibilă. Reîncarcă înainte de trimitere.' : 'Destination unavailable. Reload before sending.')}</p>
+      <p><a href={routeHref('/v2/console/settings')}>{ro ? 'Setări pentru memoria de căutare' : 'Search memory settings'}</a>
+        {ro ? ' · Caută memory.vector_backend. Alege sqlite pentru a păstra textul indexat pe disc sau off pentru a opri căutarea vectorială. Salvează și repornește Nerva. Schimbarea nu mută și nu șterge datele.'
+          : ' · Find memory.vector_backend. Choose sqlite to keep indexed text on disk or off to disable vector search. Save and restart Nerva. Switching leaves existing data in place.'}</p>
+      {ready && d.vector_backend === 'sqlite' && <p>
+        <a href={routeHref('/v2/console/memory-consolidate')}>{ro ? 'Caută, corectează sau șterge textul indexat' : 'Find, correct or remove indexed text'}</a>
+        {ro ? ' · Pentru folosirea în conversații, verifică separat memory.recall_enabled.' : ' · To use results in chat, check memory.recall_enabled separately.'}
+      </p>}
       <p>{ro ? 'Dacă aprobarea este activă, verifică propunerea în Long-Term Memory.' : 'If approval is on, review the proposal in Long-Term Memory.'}</p>
       <textarea disabled={busy} aria-label={ro ? 'Text pentru căutare' : 'Fact to remember'} value={text}
         onChange={ev => setText(ev.target.value)} placeholder={ro ? 'Ce vrei să găsești mai târziu?' : 'fact to remember, in plain language…'} style={taS} />

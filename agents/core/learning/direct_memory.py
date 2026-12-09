@@ -32,6 +32,8 @@ async def remember(orch, body, *, origin):
     # The recall store otherwise permits metadata.text to replace the fact.
     if metadata.get("text", text) != text or "_record_id" in metadata:
         return 400, {"error": "metadata cannot override the reviewed text or record ID"}
+    if getattr(orch.memory, "vector_backend", None) == "off":
+        return 503, {"error": "Vector memory is off. Select a backend and restart before saving."}
     try:
         before, destination = await asyncio.to_thread(orch.memory.vector_review_destination)
     except Exception:
@@ -102,7 +104,10 @@ def apply_direct(orch, rec, *, loop, living, switched_on):
     if rec["origin"] == "remember_mcp" and not _mcp_still_allowed(orch, {"text": text, "metadata": metadata}):
         return {"outcome": "blocked"}
     memory = orch.memory
-    before, _ = memory.vector_review_destination()
+    try:
+        before, _ = memory.vector_review_destination()
+    except ValueError:
+        return {"outcome": "stale"}
     if before != rec["direct"]["before"]:
         return {"outcome": "stale"}
 

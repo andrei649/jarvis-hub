@@ -143,13 +143,19 @@ async def memory_stats():
         # zero — zero says "nothing is stored" — so it is passed through as null and
         # flagged, and the panel renders it as unknown.
         stored = stats.get("vectors")
+        backend = getattr(orch.memory, "vector_backend", None)
+        dimension = getattr(getattr(orch.memory, "vectors", None), "dimension", 768)
+        if backend not in ("memory", "sqlite", "qdrant", "off"):
+            backend = "memory" if stored else ""
+        if not isinstance(dimension, int):
+            dimension = 768
         body = {
             "sessions": {"total": stats.get("sessions", 0), "current": stats.get("current_session", ""), "active": stats.get("active", stats.get("sessions", 0))},
             "vectors": {
                 "stored": stored,
-                "dimension": 768 if (stored or 0) > 0 else 0,
-                "backend": "in-memory" if (stored or 0) > 0 else "",
-                "available": stored is not None,
+                "dimension": dimension if backend and backend != "off" else 0,
+                "backend": "in-memory" if backend == "memory" else backend,
+                "available": stored is not None and backend != "off",
             },
             "knowledge_graph": {"entities": kg_entities, "relations": kg_relations, "last_seed": kg_last},
             "agent_contexts": contexts,

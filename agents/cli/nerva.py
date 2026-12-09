@@ -1755,7 +1755,7 @@ def _named(value: Any) -> str | None:
 
 
 #: Settings read once, at start: a running hub does not pick them up (review-H667 nit 6).
-_RESTART_SETTINGS = frozenset({("security", "sandbox_temp_dir")})
+_RESTART_SETTINGS = frozenset({("security", "sandbox_temp_dir"), ("memory", "vector_backend")})
 
 
 def _applies_at_restart(category: str, key: str, kind: str) -> bool:
@@ -5378,6 +5378,23 @@ def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
         if as_json:
             ctx.dump(status)
             return EXIT_OK
+        if "vector_backend" in status:
+            backend = status["vector_backend"]
+            destination = status.get("vector_destination")
+            if backend == "off":
+                ctx.say("vector recall: off")
+            elif backend in ("memory", "sqlite", "qdrant"):
+                line = f"vector recall: {backend}"
+                if isinstance(destination, Mapping):
+                    if isinstance(destination.get("store"), str):
+                        line += f" · {destination['store']}"
+                    if isinstance(destination.get("embedding"), str):
+                        line += f" · embedding: {destination['embedding']}"
+                else:
+                    line += " · configured store/embedding unavailable"
+                ctx.say(line)
+            else:
+                ctx.say("vector recall: unavailable")
         if not status.get("available"):
             ctx.say("memory: not available on this hub (no cognition module)")
             return EXIT_OK

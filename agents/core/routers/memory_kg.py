@@ -304,7 +304,11 @@ async def memory_consolidate_preview(q: str = "", top_k: int = Query(20, ge=1, l
                              "existing": [], "total": 0, "query": q, "tainted": False})
     async with _recall_scope():
         try:
-            hits = await _fused_recall(memory, q, top_k)
+            if getattr(memory, "vector_backend", None) == "sqlite" and not q.strip():
+                rows = await asyncio.to_thread(memory.vectors.recent, top_k)
+                hits = [{"id": r["id"], "sources": ["vector"], "payload": r} for r in rows]
+            else:
+                hits = await _fused_recall(memory, q, top_k)
         except Exception as e:
             return error_json(e, 200, "memory recall failed", extra={
                 "available": True, "existing": [], "total": 0, "query": q, "tainted": False})
@@ -312,16 +316,21 @@ async def memory_consolidate_preview(q: str = "", top_k: int = Query(20, ge=1, l
         tainted = _mark_if_tainted(guarded)
         existing = []
         for row, hit in zip(guarded, hits, strict=False):
+            if row.get("dropped"):
+                continue
             adapted = existing_from_hits([hit])
             if not adapted:
                 continue
             entry = adapted[0]
+            if getattr(memory, "vector_backend", None) == "sqlite" and entry["persistable"]:
+                entry["vector_revision"] = row.get("payload", {}).get("vector_revision")
             if row.get("injection_flagged"):
                 entry["text"] = REDACTION
                 entry["injection_flagged"] = True
             entry["tainted"] = bool(row.get("tainted"))
             existing.append(entry)
         return nocache_json({"available": True, "existing": existing, "total": len(existing),
+                             "vector_backend": "sqlite" if getattr(memory, "vector_backend", None) == "sqlite" else None,
                              "query": q, "tainted": tainted,
                              "action_origin": current_action_origin()})
 
@@ -356,6 +365,7 @@ async def _persist_consolidation(memory, plan: list[dict], existing: list[dict],
                                  on_removed=None) -> dict:
     """Write an applied plan back to the live vector store, honestly.
 
+    SQLite changes the reviewed row atomically. For the other stores,
     ADD → ``remember``; UPDATE → remove + ``remember`` under the same id (a plain
     re-add would leave the stale vector behind); DELETE → remove. Rows the preview
     marked non-persistable (graph-only) are *skipped with a reason*, as is an ADD
@@ -381,6 +391,20 @@ async def _persist_consolidation(memory, plan: list[dict], existing: list[dict],
             elif kind in (UPDATE, DELETE):
                 if not by_id.get(target, {}).get("persistable", False):
                     skipped.append({"index": idx, "op": kind, "reason": "not_vector_backed"})
+                    continue
+                if getattr(memory, "vector_backend", None) == "sqlite":
+                    text = op["text"] if kind == UPDATE else None
+                    reason = None
+                    try:
+                        reason = await memory.change_local_vector(
+                            target, by_id[target].get("vector_revision"), text)
+                    finally:
+                        if reason is None and on_removed is not None:
+                            on_removed()
+                    if reason:
+                        skipped.append({"index": idx, "op": kind, "reason": reason})
+                    else:
+                        persisted[kind] += 1
                     continue
                 removed = None  # unknown until the call returns: a cancelled call may still remove
                 try:
@@ -431,6 +455,15 @@ async def memory_consolidate_apply(req: Request):
     if reasons:
         return JSONResponse({"error": "plan not admissible", "reason": reasons[0],
                              "reasons": reasons}, status_code=422)
+    if not dry_run:
+        if getattr(getattr(orch, "memory", None), "vector_backend", None) == "sqlite":
+            from agents.core import safe_mode
+
+            await admin_guard(req)
+            if safe_mode.enabled():
+                return nocache_json({"error": "safe mode"}, 409)
+        elif any(isinstance(row, dict) and row.get("vector_revision") for row in existing):
+            return nocache_json({"error": "memory destination changed"}, 409)
     store = ListStore(existing)
     report = await _kg_call(eng.apply_report, plan, store, dry_run=dry_run)
     out = {"ok": not report["errors"], "dry_run": dry_run, "counts": report["counts"],
@@ -1132,6 +1165,8 @@ async def _memory_status_body(orch) -> dict:
     from agents.core.learning.core_block import CORE_BLOCK_MAX_CHARS
     from agents.core.memory_tool import switched_on
 
+    backend = getattr(getattr(orch, "memory", None), "vector_backend", None)
+    vector_backend = backend if isinstance(backend, str) else None
     try:
         revision, destination = await asyncio.to_thread(orch.memory.vector_review_destination)
         vector_destination = {**destination, "revision": revision}
@@ -1143,7 +1178,7 @@ async def _memory_status_body(orch) -> dict:
     if living is None:
         return {"available": False, "enabled": False, "switch": switch, "cognition": False,
                 "injected": False, "tool": False, "stores": {}, "builtin_files": {},
-                "vector_destination": vector_destination}
+                "vector_backend": vector_backend, "vector_destination": vector_destination}
     cog = getattr(orch, "cognition", None)
     cognition_on = bool(cog.sub_enabled("memory_enabled"))
     enabled = cognition_on and switch
@@ -1155,6 +1190,7 @@ async def _memory_status_body(orch) -> dict:
         "safe_mode": safe, "injected": enabled and not safe,
         "tool": enabled and not safe and _memory_tool_offered(orch),
         "stores": stores,
+        "vector_backend": vector_backend,
         "vector_destination": vector_destination,
         "builtin_files": {target: stores[target]["bytes"] for target in stores},
         "block_max_chars": CORE_BLOCK_MAX_CHARS,

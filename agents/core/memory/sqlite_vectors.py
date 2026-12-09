@@ -1,0 +1,300 @@
+"""Private, local SQLite vector storage with namespace-scoped recall."""
+
+from __future__ import annotations
+
+import hashlib
+import heapq
+import json
+import math
+import os
+import sqlite3
+import stat
+import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from pathlib import Path
+from typing import Any
+
+from .private_db import ensure_private
+from .store import VectorRecord, VectorStore
+
+_SIDECARS = ("-journal", "-wal", "-shm")
+
+
+def _files(path: Path) -> tuple[Path, ...]:
+    return (path, *(Path(str(path) + suffix) for suffix in _SIDECARS))
+
+
+def _guard_files(path: Path) -> None:
+    for parent in path.parents:
+        if parent.is_symlink() or (hasattr(parent, "is_junction") and parent.is_junction()):
+            raise ValueError(f"refusing linked database directory: {parent}")
+    for candidate in _files(path):
+        try:
+            info = candidate.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise ValueError(f"refusing linked database file: {candidate}")
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"database file is not regular: {candidate}")
+        if info.st_nlink != 1:
+            raise ValueError(f"refusing hardlinked database file: {candidate}")
+
+
+def _harden_files(path: Path) -> None:
+    if os.name == "nt":
+        from agents.core.persistence.private_file import harden_private_file
+
+        for candidate in _files(path):
+            if candidate.exists():
+                harden_private_file(candidate)
+    else:
+        for candidate in _files(path):
+            if candidate.exists():
+                os.chmod(candidate, 0o600)
+
+
+@contextmanager
+def _connection(path: Path, *, create: bool) -> Iterator[sqlite3.Connection | None]:
+    _guard_files(path)
+    if not create and not path.exists():
+        yield None
+        return
+    if os.name == "nt":
+        from agents.core.llm.providers.store_windows import secure_root
+
+        # Journal files inherit the parent ACL before SQLite can create them.
+        secure_root(path.absolute().parent, error_cls=OSError, create_intermediate=create)
+    elif create:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    if create:
+        _guard_files(path)
+        ensure_private(path)
+        _guard_files(path)
+    _harden_files(path)
+    _guard_files(path)
+    # mode=rw prevents SQLite from silently creating a file after a failed private create.
+    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=rw", uri=True, timeout=5)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA secure_delete=ON")
+        try:
+            yield conn
+        finally:
+            _guard_files(path)
+            _harden_files(path)
+
+
+def _delete_where(conn: sqlite3.Connection, key: str, value: Any) -> int:
+    if not isinstance(key, str) or not key:
+        raise ValueError("metadata key must be a nonempty string")
+    conn.execute("BEGIN IMMEDIATE")
+    ids = [row["rowid"] for row in conn.execute("SELECT rowid, metadata FROM vectors")
+           if json.loads(row["metadata"]).get(key) == value]
+    conn.executemany("DELETE FROM vectors WHERE rowid=?", ((rowid,) for rowid in ids))
+    return len(ids)
+
+
+def remove_session(path: Path, session_id: str) -> int:
+    """Erase a session from an inactive database without creating one."""
+    with _connection(Path(path), create=False) as conn:
+        if conn is None:
+            return 0
+        with conn:
+            return _delete_where(conn, "session", session_id)
+
+
+class SQLiteVectorStore(VectorStore):
+    """Store vectors at *path*; on Windows, its parent must be dedicated and private."""
+
+    def __init__(self, path: Path, namespace: str, dimension: int = 768):
+        if not isinstance(namespace, str) or not namespace:
+            raise ValueError("namespace must be a nonempty string")
+        if not isinstance(dimension, int) or isinstance(dimension, bool) or dimension <= 0:
+            raise ValueError("dimension must be a positive integer")
+        self.path = Path(path)
+        self.namespace = namespace
+        self.dimension = dimension
+        with _connection(self.path, create=True) as conn, conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS namespaces ("
+                "name TEXT PRIMARY KEY, dimension INTEGER NOT NULL)"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS vectors ("
+                "namespace TEXT NOT NULL, id TEXT NOT NULL, vector TEXT NOT NULL, "
+                "metadata TEXT NOT NULL, timestamp REAL NOT NULL, PRIMARY KEY(namespace, id))"
+            )
+            conn.execute("INSERT OR IGNORE INTO namespaces VALUES (?, ?)", (namespace, dimension))
+            actual = conn.execute(
+                "SELECT dimension FROM namespaces WHERE name=?", (namespace,)
+            ).fetchone()[0]
+            if actual != dimension:
+                raise ValueError(f"namespace dimension is {actual}, requested {dimension}")
+
+    def _vector(self, vector: list[float]) -> list[float]:
+        if len(vector) != self.dimension:
+            raise ValueError(f"Expected dim={self.dimension}, got {len(vector)}")
+        try:
+            values = [float(value) for value in vector]
+        except (TypeError, ValueError) as exc:
+            raise ValueError("vector must contain finite numbers") from exc
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError("vector must contain finite numbers")
+        return values
+
+    def add(self, record_id: str, vector: list[float], metadata: dict = None):
+        if not isinstance(record_id, str) or not record_id:
+            raise ValueError("record id must be a nonempty string")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise ValueError("metadata must be a dictionary")
+        values = self._vector(vector)
+        payload = json.dumps(metadata or {}, allow_nan=False)
+        with _connection(self.path, create=True) as conn, conn:
+            conn.execute(
+                "INSERT INTO vectors VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(namespace, id) DO UPDATE SET "
+                "vector=excluded.vector, metadata=excluded.metadata, "
+                "timestamp=max(excluded.timestamp, vectors.timestamp + 0.000001)",
+                (self.namespace, record_id, json.dumps(values), payload, time.time()),
+            )
+
+    def get(self, record_id: str) -> VectorRecord | None:
+        with _connection(self.path, create=True) as conn:
+            row = conn.execute(
+                "SELECT vector, metadata, timestamp FROM vectors "
+                "WHERE namespace=? AND id=?",
+                (self.namespace, record_id),
+            ).fetchone()
+        if row is None:
+            return None
+        record = VectorRecord(record_id, json.loads(row["vector"]), json.loads(row["metadata"]))
+        record.timestamp = row["timestamp"]
+        return record
+
+    def remove(self, record_id: str):
+        with _connection(self.path, create=True) as conn, conn:
+            conn.execute("DELETE FROM vectors WHERE namespace=? AND id=?", (self.namespace, record_id))
+
+    def __len__(self) -> int:
+        with _connection(self.path, create=True) as conn:
+            return conn.execute("SELECT count(*) FROM vectors WHERE namespace=?", (self.namespace,)).fetchone()[0]
+
+    def _revision(self, row: sqlite3.Row) -> str:
+        identity = (str(self.path.absolute()), self.namespace, row["id"],
+                    row["timestamp"], row["metadata"])
+        return hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest()
+
+    def is_current(self, record_id: str, revision: str) -> bool:
+        with _connection(self.path, create=True) as conn:
+            row = conn.execute(
+                "SELECT id, metadata, timestamp FROM vectors WHERE namespace=? AND id=?",
+                (self.namespace, record_id),
+            ).fetchone()
+            return row is not None and self._revision(row) == revision
+
+    def change_if_current(
+        self, record_id: str, revision: str, *, text: str | None = None,
+        vector: list[float] | None = None,
+    ) -> bool:
+        """Apply an edit or delete only to the exact record version displayed."""
+        if (text is None) != (vector is None):
+            raise ValueError("text and vector must be supplied together")
+        values = self._vector(vector) if vector is not None else None
+        with _connection(self.path, create=True) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT id, metadata, timestamp FROM vectors WHERE namespace=? AND id=?",
+                (self.namespace, record_id),
+            ).fetchone()
+            if row is None or self._revision(row) != revision:
+                return False
+            if values is None:
+                conn.execute("DELETE FROM vectors WHERE namespace=? AND id=?",
+                             (self.namespace, record_id))
+            else:
+                metadata = json.loads(row["metadata"])
+                metadata["text"] = text
+                conn.execute(
+                    "UPDATE vectors SET vector=?, metadata=?, timestamp=? "
+                    "WHERE namespace=? AND id=?",
+                    (json.dumps(values), json.dumps(metadata, allow_nan=False),
+                     max(time.time(), math.nextafter(row["timestamp"], math.inf)),
+                     self.namespace, record_id),
+                )
+            return True
+
+    def _search(self, query: list[float], k: int, sender: str | None = None) -> list[dict[str, Any]]:
+        values = self._vector(query)
+        if k <= 0:
+            return []
+        norm = math.hypot(*values)
+        if norm == 0:
+            return []
+        heap: list[tuple[float, float, str, dict[str, Any]]] = []
+        with _connection(self.path, create=True) as conn:
+            rows = conn.execute(
+                "SELECT id, vector, metadata, timestamp FROM vectors WHERE namespace=?",
+                (self.namespace,),
+            )
+            for row in rows:
+                metadata = json.loads(row["metadata"])
+                if sender is not None and metadata.get("sender") != sender:
+                    continue
+                vector = json.loads(row["vector"])
+                other_norm = math.hypot(*vector)
+                score = math.fsum(
+                    (x / norm) * (y / other_norm)
+                    for x, y in zip(values, vector, strict=True)
+                ) if other_norm else 0.0
+                hit = {"id": row["id"], "score": score, "metadata": metadata,
+                       "vector_revision": self._revision(row)}
+                item = (score, row["timestamp"], row["id"], hit)
+                if len(heap) < k:
+                    heapq.heappush(heap, item)
+                elif item > heap[0]:
+                    heapq.heapreplace(heap, item)
+        return [item[3] for item in sorted(heap, reverse=True)]
+
+    def search(self, query: list[float], k: int = 5) -> list[dict[str, Any]]:
+        return self._search(query, k)
+
+    def search_by_text_subset(self, query: list[float], sender: str = None, k: int = 5) -> list[dict[str, Any]]:
+        return self._search(query, k, sender)
+
+    def recent(self, k: int) -> list[dict]:
+        with _connection(self.path, create=True) as conn:
+            rows = conn.execute(
+                "SELECT id, metadata, timestamp FROM vectors WHERE namespace=? "
+                "ORDER BY timestamp DESC, id LIMIT ?", (self.namespace, max(0, k)),
+            )
+            return [{"id": row["id"], "metadata": json.loads(row["metadata"]),
+                     "vector_revision": self._revision(row)} for row in rows]
+
+    def search_by_sender(self, sender: str, k: int = 10) -> list[dict]:
+        if k <= 0:
+            return []
+        with _connection(self.path, create=True) as conn:
+            rows = conn.execute(
+                "SELECT id, metadata, timestamp FROM vectors "
+                "WHERE namespace=? ORDER BY timestamp DESC",
+                (self.namespace,),
+            )
+            hits = []
+            for row in rows:
+                metadata = json.loads(row["metadata"])
+                if metadata.get("sender") == sender:
+                    hits.append({"id": row["id"], "metadata": metadata,
+                                 "timestamp": row["timestamp"],
+                                 "vector_revision": self._revision(row)})
+                    if len(hits) == k:
+                        break
+            return hits
+
+    def remove_where(self, key: str, value: Any) -> int:
+        with _connection(self.path, create=True) as conn, conn:
+            return _delete_where(conn, key, value)
+
+    def clear(self) -> None:
+        with _connection(self.path, create=True) as conn, conn:
+            conn.execute("DELETE FROM vectors")

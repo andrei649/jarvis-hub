@@ -428,6 +428,9 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="memory",  key="compression_max_turn_hold_seconds", value=10,   label="Wait at most this many seconds for a conversation summary before answering (0 = never wait)", kind="number"),
     dict(category="memory",  key="compression_summary_idle_seconds", value=60,    label="Stop a conversation summary that sends nothing for this many seconds", kind="number"),
     dict(category="memory",  key="persist",          value=True,                  label="Persist to disk",    kind="toggle"),
+    dict(category="memory", key="vector_backend", value="environment",
+         label="Vector recall backend (environment uses VECTOR_BACKEND; SQLite stores indexed text locally; no automatic migration when switching; restart to apply)",
+         kind="select", opts=["environment", "memory", "sqlite", "off"]),
     # O26-P0.3 (F2): long-term recall was read via get_setting but never seeded,
     # so it could not be enabled from the admin UI at all (put_category refuses
     # unknown keys). Default stays OFF — the Product Posture / onboarding

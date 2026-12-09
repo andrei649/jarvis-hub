@@ -146,6 +146,23 @@ describe('MemoryWritePanel — the write half of the memory loop', () => {
 
     await waitFor(() => expect(screen.getByText(/Could not confirm.*503/)).toBeTruthy());
   });
+
+  it('explains disabled search and where to select a persistent backend', async () => {
+    mockApi([{ match: '/api/memory', body: { vector_backend: 'off', vector_destination: null } }]);
+    render(<MemoryWritePanel />);
+    await screen.findByText(/Vector search is off/);
+    expect(screen.getByRole('link', { name: 'Search memory settings' }).getAttribute('href')).toContain('/console/settings');
+    expect(screen.getByRole('button', { name: 'remember' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('points to review and correction for a profile database', async () => {
+    mockApi([{ match: '/api/memory', body: { vector_backend: 'sqlite', vector_destination: {
+      ...destination, store: 'SQLite in this profile (kept after restart)',
+    } } }]);
+    render(<MemoryWritePanel />);
+    await screen.findByText(/SQLite in this profile/);
+    expect(screen.getByRole('link', { name: 'Find, correct or remove indexed text' }).getAttribute('href')).toContain('/console/memory-consolidate');
+  });
 });
 
 describe('MemoryEvalPanel — the memory harness has a run button', () => {

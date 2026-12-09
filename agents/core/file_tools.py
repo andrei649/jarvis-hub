@@ -289,7 +289,7 @@ SECRET_PATH_PARTS = frozenset({
 })
 _HUB_SELF_STATE_DIRS = frozenset({
     "keys", "checkpoints", "file_snapshots", "sessions", "oauth",
-    "mcp_tokens", "mcp-tokens", "pairing", "secrets", "audit",
+    "mcp_tokens", "mcp-tokens", "pairing", "secrets", "audit", "vector_memory",
 })
 _HUB_SELF_STATE_FILES = frozenset({
     "settings.db", "memory.db", "autonomy.db", "audit.db", "sessions.db",

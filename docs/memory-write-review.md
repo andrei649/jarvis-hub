@@ -22,7 +22,15 @@ The H605 trial used four separate hub processes and a local test responder. It i
 
 ## Search memory
 
-**Memory Write → Remember for search** shows the configured embedding service and store. The service can receive the text. A cached embedding or local fallback can also satisfy the request. The default store clears when the hub stops. Turning on write approval does not change this lifetime. A separately configured Qdrant service manages its own persistence. Keep profiles on independent services because the default collection name is shared.
+**Memory Write → Remember for search** shows the configured embedding service and store. The service can receive the text. A cached embedding or local fallback can also satisfy the request with the temporary store; SQLite requires a matching model embedding. The default store clears when the hub stops. Turning on write approval does not change this lifetime. A separately configured Qdrant service manages its own persistence. Keep profiles on independent Qdrant services because the default collection name is shared.
+
+## Local search after restart
+
+On the desktop, run `nerva config set memory.vector_backend sqlite`, then restart the hub. Load a local LM Studio or Ollama embedding model with the configured `EMBED_BACKEND`, `EMBED_MODEL` and `VECTOR_DIMENSION` (default 768). `nerva memory status` reports the active vector backend, store and embedding destination; `nerva config get memory.vector_backend` reports the saved choice. Choose `memory` for a temporary store or `off` to disable vector writes and recall, then restart. `environment` uses `VECTOR_BACKEND` (default `memory`); Qdrant remains an environment choice, not a `config set` choice. Switching stores does not migrate records.
+
+SQLite keeps indexed text, metadata and vectors as plaintext in this profile under `vector_memory/vectors.db`. Protect the profile and its backups. The current embedding destination and dimension select which records search can see; changing the model or destination leaves older records on disk but outside current recall. Restore the matching setup or re-index source content. Automatic turn indexing (`memory.embed_turns`, boot default `MEMORY_EMBED_TURNS=false`) and prompt injection (`memory.recall_enabled`, default off) are separate switches. Saving one reviewed fact for search does not turn either on.
+
+In **Memory → Consolidate**, a blank SQLite preview shows recent indexed records without asking the embedding model; similarity search uses the configured embedding service. Use neutral search terms because the query also appears in the request URL and may appear in logs. The preview is bounded, so it is not a full inventory. Review a record before editing or deleting it. SQLite checks the displayed revision and applies the change to that indexed record; a stale result calls for a fresh preview. These edits do not rewrite the original chat, document or other memory stores. The preview needs a user read; applying a SQLite edit or delete needs admin access and is refused in safe mode. This is a desktop workflow; native mobile is outside this feature. A session delete also removes that session's SQLite vectors even while SQLite is not the active backend. Copies in backups or other stores may remain.
 
 ## Try it with disposable facts
 
