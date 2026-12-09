@@ -52,10 +52,6 @@ def test_refuse_wrong_package_and_unreadable_or_oversize_local_tree(tmp_path, mo
     market = SkillMarketplace(str(tmp_path / "skills"), str(tmp_path / "registry.db"))
     with pytest.raises(ValueError):
         install_preview.preview(market, "another", package())
-    with monkeypatch.context() as alias:
-        alias.setattr(market, "_safe_skill_dir", lambda name: market.skills_dir / "other")
-        with pytest.raises(ValueError, match="direct skill folder"):
-            install_preview.preview(market, "sample", package())
     root = market.skills_dir / "sample"
     root.mkdir()
     (root / "big").write_bytes(b"1234")

@@ -34,13 +34,16 @@ describe('MarketplacePanel revisions', () => {
     render(<MarketplacePanel />);
     await openVersions();
     expect(screen.getAllByText(/Current package/).length).toBeGreaterThan(0);
-    expect(screen.getByText(previous.sha256)).toBeTruthy();
+    const details = screen.getByText(previous.sha256).closest('details');
+    expect(details.open).toBe(false);
+    fireEvent.click(details.querySelector('summary'));
+    expect(details.open).toBe(true);
     expect(screen.getByText(/signature present/i)).toBeTruthy();
     expect(screen.getByText(/signature absent/i)).toBeTruthy();
     await screen.findByText('main.py');
     expect(screen.getByText('new.py')).toBeTruthy();
     expect(screen.getByText('old.py')).toBeTruthy();
-    expect(screen.getByText(/checksum verified; signer not verified/i)).toBeTruthy();
+    expect(screen.getByText(/checksum verified. Signer not verified/i)).toBeTruthy();
     expect(screen.getByRole('radio', { name: /1\.0, published 2026-12-01, SHA-256 d+/i })).toBeTruthy();
     expect(fn.mock.calls.find(([url]) => String(url).endsWith('/weather/versions'))[1].headers['X-Admin-Token']).toBe('adm');
     expect(fn.mock.calls.find(([url]) => String(url).includes('/install-preview?'))[1].headers['X-Admin-Token']).toBe('adm');

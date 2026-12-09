@@ -95,12 +95,28 @@ export function MarketplacePanel() {
   const current = versions?.current;
   const target = versions?.archived.find((revision) => revision.revision === selected);
   const canInstall = !!(current && preview?.source_revision && !previewError && current.review_status === 'approved' && !busy && !detailLoading);
-  const facts = (revision: Revision) => <div style={{ ...noteS, margin: '4px 0 8px' }}>
-    <div>{revision.description || t('No description', 'Fără descriere')} · {t('Author', 'Autor')}: {revision.author || '—'} · {t('Published', 'Publicat')}: {revision.published_at || '—'}</div>
-    <div style={{ overflowWrap: 'anywhere' }}>{t('Package SHA-256', 'SHA-256 pachet')}: <span style={mono}>{revision.sha256 || '—'}</span></div>
-    <div style={{ overflowWrap: 'anywhere' }}>{t('Revision ID', 'ID revizie')}: <span style={mono}>{revision.revision}</span></div>
-    <div>{t('Declared agents', 'Agenți declarați')}: {revision.agents?.join(', ') || '—'} · {t('Declared requirements', 'Cerințe declarate')}: {revision.requires?.join(', ') || '—'}</div>
-    <div>{revision.signed ? t('Signature present', 'Semnătură prezentă') : t('Signature absent', 'Semnătură absentă')}; {t('presence does not verify the signer or safety', 'prezența nu verifică semnatarul sau siguranța')} · {t('Review', 'Revizuire')}: {revision.review_status || 'pending'}</div>
+  const status = (value: string) => {
+    if (value === 'approved') return t('approved', 'aprobată');
+    if (value === 'rejected') return t('rejected', 'respinsă');
+    return t('pending', 'în așteptare');
+  };
+  const published = (value: string) => {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleString(ro ? 'ro-RO' : 'en');
+  };
+  const facts = (revision: Revision) => <div style={{ ...noteS, margin: '4px 0 8px', overflowWrap: 'anywhere' }}>
+    <div>{revision.description || t('No description', 'Fără descriere')}</div>
+    <div>{published(revision.published_at)} · {status(revision.review_status)}</div>
+    <div>{t('Author', 'Autor')} · {revision.author && revision.author !== 'unknown' ? revision.author : t('unknown', 'necunoscut')}</div>
+    <div>{t('Declared agents', 'Agenți declarați')} · {revision.agents?.join(', ') || '—'}</div>
+    <div>{t('Declared requirements', 'Cerințe declarate')} · {revision.requires?.join(', ') || '—'}</div>
+    <details>
+      <summary style={{ cursor: 'pointer' }}>SHA-256 · {revision.sha256.slice(0, 12)}…</summary>
+      <div>{revision.signed ? t('Signature present', 'Semnătură prezentă') : t('Signature absent', 'Semnătură absentă')}</div>
+      <div>{t('Published', 'Publicat')} · {revision.published_at}</div>
+      <div>{t('Package SHA-256', 'SHA-256 pachet')} · <span style={mono}>{revision.sha256}</span></div>
+      <div>{t('Revision ID', 'ID revizie')} · <span style={mono}>{revision.revision}</span></div>
+    </details>
   </div>;
 
   return <Card title="SKILLS MARKETPLACE" live={asLive(d)} sub={skills.length} onReload={() => { ++sequence.current; setVersions(null); setPreview(null); setSelected(''); reload(); }}>
@@ -109,7 +125,7 @@ export function MarketplacePanel() {
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', minWidth: 0 }}>
         <span style={{ ...mono, color: 'var(--accent-light)', minWidth: 0, overflowWrap: 'anywhere' }}>{skill.name}</span>
         <Tag>{skill.version || '—'}</Tag>
-        {skill.installable === false ? <Tag>{t('broker only', 'doar broker')}</Tag> : <Tag>{skill.review_status || 'pending'}</Tag>}
+        {skill.installable === false ? <Tag>{t('broker only', 'doar broker')}</Tag> : <Tag>{status(skill.review_status)}</Tag>}
         {skill.installable === false
           ? <span style={noteS}>{t('Acquired package: deploy through the sandbox broker.', 'Pachet achiziționat: se instalează prin brokerul izolat.')}</span>
           : <button className="tool-btn" aria-label={`${t('Review revisions for', 'Verifică reviziile pentru')} ${skill.name}`} disabled={busy} onClick={() => void load(skill.name)}>{t('review revisions', 'verifică reviziile')}</button>}
@@ -121,6 +137,11 @@ export function MarketplacePanel() {
       {current && <>
         <h3 style={{ ...noteS, margin: '8px 0 2px' }}>{t('Current catalog revision', 'Revizia curentă din catalog')} · {current.version}</h3>
         {facts(current)}
+        {preview && <div style={noteS}>{preview.signature_check === 'verified'
+          ? t('The keyed signature matches.', 'Semnătura corespunde cheii configurate.')
+          : preview.signature_check === 'integrity_only'
+            ? t('Checksum verified. Signer not verified.', 'Suma de control corespunde. Identitatea autorului rămâne neverificată.')
+            : t('Signature not verified.', 'Semnătura nu a fost verificată.')}</div>}
         <div>{t('Catalog changes do not replace installed files.', 'Modificările din catalog nu înlocuiesc fișierele instalate.')}</div>
         {current.review_status !== 'approved' && <ConfirmAction
           key={`approve-${current.revision}`} tier={RISK_TIER.REVERSIBLE}
@@ -138,10 +159,10 @@ export function MarketplacePanel() {
         />}
         <h3 style={{ ...noteS, margin: '10px 0 2px' }}>{t('Archived catalog revisions', 'Revizii arhivate în catalog')}</h3>
         {versions!.archived.length === 0 && <div>{t('No archived revision available.', 'Nu există revizii arhivate.')}</div>}
-        {versions!.archived.map((revision) => <label key={revision.revision} style={{ display: 'block', margin: '6px 0' }}>
-          <input type="radio" name="marketplace-revision" aria-label={`${t('Select revision', 'Selectează revizia')} ${revision.version}, ${t('published', 'publicată')} ${revision.published_at}, SHA-256 ${revision.sha256}`} checked={selected === revision.revision} disabled={busy} onChange={() => setSelected(revision.revision)} /> {t('Catalog', 'Catalog')} · {revision.version}
+        {versions!.archived.map((revision) => <div key={revision.revision} style={{ display: 'block', margin: '6px 0' }}>
+          <label><input type="radio" name="marketplace-revision" aria-label={`${t('Select revision', 'Selectează revizia')} ${revision.version}, ${t('published', 'publicată')} ${revision.published_at}, SHA-256 ${revision.sha256}`} checked={selected === revision.revision} disabled={busy} onChange={() => setSelected(revision.revision)} /> {t('Version', 'Versiunea')} {revision.version}</label>
           {facts(revision)}
-        </label>)}
+        </div>)}
         {target && <ConfirmAction
           key={`restore-${target.revision}`} tier={RISK_TIER.REVERSIBLE}
           label={t('Restore catalog revision', 'Restaurează revizia din catalog')}
@@ -155,11 +176,6 @@ export function MarketplacePanel() {
         {!preview && !previewError && <div role="status">{t('Installed files not checked yet.', 'Fișierele instalate nu au fost verificate încă.')}</div>}
         {preview && <>
           <div>{preview.installed ? t('A local copy is installed.', 'O copie locală este instalată.') : t('No local copy is installed.', 'Nu există o copie locală instalată.')} {t('Unchanged files', 'Fișiere neschimbate')}: {preview.unchanged}</div>
-          <div>{preview.signature_check === 'verified'
-            ? t('Current package: keyed signature verified.', 'Pachetul curent: semnătură cu cheie verificată.')
-            : preview.signature_check === 'integrity_only'
-              ? t('Current package: checksum verified; signer not verified.', 'Pachetul curent: suma de control verificată; semnatarul nu este verificat.')
-              : t('Current package: signature not verified.', 'Pachetul curent: semnătura nu este verificată.')}</div>
           {(['added', 'changed', 'removed'] as const).map((kind) => <div key={kind}>{t(kind, { added: 'Adăugate', changed: 'Modificate', removed: 'Eliminate' }[kind])}: {preview[kind].length ? <ul>{preview[kind].map((path) => <li key={path} style={{ ...mono, overflowWrap: 'anywhere' }}>{path}</li>)}</ul> : '—'}</div>)}
           <div style={{ ...noteS, color: 'var(--amber)' }}>{t('Back up local edits first. Installing replaces the local files and removes prior execution approval.', 'Faceți mai întâi o copie de siguranță a modificărilor locale. Instalarea înlocuiește fișierele locale și elimină aprobarea anterioară de execuție.')}</div>
         </>}

@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -116,7 +117,7 @@ def test_guarded_install_serializes_competing_review_writer(tmp_path, monkeypatc
     assert m.versions_view("foo")["current"]["review_status"] == "rejected"
 
 
-def test_guarded_install_refuses_aliased_target(tmp_path, monkeypatch):
+def test_guarded_install_refuses_aliased_target(tmp_path):
     from agents.core.skills import install_preview
 
     m = market(tmp_path)
@@ -125,13 +126,27 @@ def test_guarded_install_refuses_aliased_target(tmp_path, monkeypatch):
     m.set_review_status("foo", "approved", expected_revision=pending)
     approved = m.versions_view("foo")["current"]["revision"]
 
-    def alias(_market, _name):
-        raise ValueError("aliased target")
+    source = m.skills_dir / "source"
+    alias = m.skills_dir / "foo"
+    if os.name == "nt":
+        import _winapi
 
-    monkeypatch.setattr(install_preview, "target", alias)
-    with pytest.raises(StaleMarketplaceRevision):
-        m.install_skill("foo", expected_revision=approved)
-    assert not (m.skills_dir / "foo").exists()
+        _winapi.CreateJunction(str(source), str(alias))
+    else:
+        alias.symlink_to(source, target_is_directory=True)
+    try:
+        (source / "keep.txt").write_bytes(b"local edit")
+        with pytest.raises(ValueError, match="direct skill folder"):
+            install_preview.preview(m, "foo", m.preview_package("foo", approved))
+        with pytest.raises(StaleMarketplaceRevision):
+            m.install_skill("foo", expected_revision=approved,
+                            expected_source=install_preview.source_revision(source))
+        assert (source / "keep.txt").read_bytes() == b"local edit"
+    finally:
+        if os.name == "nt":
+            alias.rmdir()
+        else:
+            alias.unlink()
 
 
 def test_guarded_body_validation_and_empty_legacy_rollback():
