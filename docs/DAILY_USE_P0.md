@@ -21,6 +21,14 @@ The base version can stop a single text reply and [transfer selected short chats
 
 ### Checks on the combined preview
 
+For H395, try [returning a Workshop correction](chat-reconnect.md#return-a-workshop-correction-to-chat).
+The isolated browser checks below used synthetic tasks and loopback model
+responders. The selected Linux suite passed 311 tests. On Windows, 310 passed
+before the final deadline change and all ten task tests passed afterwards.
+Both TypeScript checks and the production build passed. Two unrelated
+interface tests failed on the first run. All 5,474 passed on the full rerun.
+The 38,433 backend count comes from collection. A full backend run is separate.
+
 For H155, open **Profiles** in the top bar of the desktop browser. Choose a running profile and a destination. The footer shows the selected name when runtime details load. An isolated Windows browser trial opened a named Chat from the default profile and returned through the picker. The target tab had separate browser storage, no opener and no referring URL.
 
 The picker fit at 390 pixels. Both profiles opened Sessions, Skills and Jobs. On the named hub, the Jobs and imported Skills pages finished loading their empty lists. The trial ran in safe mode. It did not arm a job or install a skill. Marking a synthetic session unread in the named profile left it unavailable from the default hub. After exchanging ports and restarting, fresh links followed the intended profile. The two-hub trial explicitly mapped its local hostnames to loopback. A separate Chrome check without resolver overrides reached a local profile hostname and got HTTP 400 for its old Chat address after the accepted profile changed.
@@ -77,7 +85,7 @@ Windows and Linux each passed 247 focused backend tests. All 5,453 frontend test
 
 For [Steer during a local retry](chat-reconnect.md#correct-a-running-local-reply), a controlled server held the first request until the desktop accepted a correction. After HTTP 503, the next model received the original question followed by one copy of the correction. The local title request omitted it. Separate tests exercised streaming, ordinary text, a smaller input limit and a tool loop with earlier effects.
 
-For H395, try **Steer** again and press **Stop** before the next request. Open **Correction** and inspect the conversation. If the change is still needed, choose **Move to composer**, edit and send. A matching receipt clears a consumed copy, including when the stream ends before the separate queue confirmation arrives. The desktop preserves a newer draft. Optional encrypted recovery labels corrections separately. Returning guidance from Workshop tasks remains open under D37.
+For H395, try **Steer** again and press **Stop** before the next request. Open **Correction** and inspect the conversation. If the change is still needed, choose **Move to composer**, edit and send. A matching receipt clears a consumed copy, including when the stream ends before the separate queue confirmation arrives. The desktop preserves a newer draft. Optional encrypted recovery labels corrections separately. For a board task, [save a correction or return it to Chat](chat-reconnect.md#return-a-workshop-correction-to-chat). The text on the board is shared. In a separate local trial, the first model request failed with HTTP 503. Its replacement included the new instruction once and the result identified the revision. A browser trial stopped a planned task, returned a saved instruction, moved it into the original composer without sending and reopened the readable board copy. Two windows then claimed a new revision together. One request succeeded and one conflicted. Even after dropping the successful response, both windows showed the saved text for manual recovery. Repeat across a real app restart before relying on unattended recovery.
 
 The recovery change passed 693 focused backend checks on Linux and 691 on Windows with two POSIX skips. All 5,443 frontend tests passed. A desktop trial interrupted a real local HTTP stream, read the resumed receipt, then saved and unlocked an unconfirmed correction after reload without another send. The models and conversations in this trial were synthetic.
 
@@ -241,7 +249,7 @@ The 220 P0 entries span 26 steps. The [full inventory](research/2026-12-08-herme
 | H140 | The browser displayed the opening words, lost the stream and received a temporary refusal on resume. The next attempt reconstructed the full reply before the final confirmation. Reload showed the same text. One question reached the model. | Recovery is opt-in for ordinary desktop text in the same tab. Check history after a restart. |
 | H180 | Three browser windows kept separate selections. Refreshing saved messages preserved a local draft and left the shared default unchanged. Reload checked the identity of the selected conversation. | Refresh is manual. A running reply stays in its original window. Native windows remain open. |
 | H697 | Deleting a conversation in one window notified the other. The draft survived. After explicit recovery, the model and saved history each received the question once. A replacement with the same ID also required review. | Other clients and attachment flows |
-| H060, H395 | Stop during a broken stream held two follow-ups until the user chose one. Desktop corrections now have separate queue and consumption receipts. A missing match leaves an editable copy. | Workshop tasks, other input types, cross-window recovery and longer outages |
+| H060, H395 | Stop during a broken stream held two follow-ups until the user chose one. Desktop corrections now have separate queue and consumption receipts. A missing match leaves an editable copy. Workshop can return a held correction once for review. | Other input types, recovery across a full restart and longer outages |
 | H678 | An opted-in visible reply fragment survived Stop or reload without being replayed to the model. | Replies with no visible fragment and other adapters |
 | H300 | Reopening showed the recorded outcome of an approved file operation. | Actions without matching evidence still require a manual check |
 

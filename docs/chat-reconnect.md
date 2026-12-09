@@ -124,7 +124,8 @@ clear the message box and choose **Move to composer**. Edit the text and
 decide whether to send it. If the original conversation cannot be confirmed,
 copy the text manually. **Discard copy** removes the local reminder only.
 Neither action starts a turn. A new question still follows your usual model,
-approval and hold settings. Workshop tasks have no automatic handoff.
+approval and hold settings. [Workshop tasks](#return-a-workshop-correction-to-chat)
+have a separate, explicit return action.
 
 Copies normally last only in this tab. To keep readable text across reloads,
 enable [encrypted recovery](#recover-unsent-text) before the interruption.
@@ -135,6 +136,35 @@ for that live turn and a one-based `steering.position`. A terminal stream
 event can report the same queue and `steering.consumed`, the number taken
 from the front in order. Only clear a matching copy at or below that count.
 Keep it when either receipt is missing. These fields contain no message text.
+
+### Return a Workshop correction to Chat
+
+1. Open a saved conversation and choose the agent. In the same browser,
+   open **Workshop → Board tasks**. Check the conversation link notice
+   before launching a task. Older tasks and tasks launched without a
+   confirmed conversation support manual copying.
+2. Select **Save correction** on the task. This shares up to 2,000 characters
+   with everyone who can read the board. Keep private chat details out of it.
+   The latest saved instruction can enter a planned run or one retry after
+   a local model failure, within the original time limit. Saving alone
+   starts no work and cannot change a request already sent.
+3. Check the result. A receipt records which revision went to the model
+   for that saved draft. Read the draft before applying it. A later correction
+   stays available. If another window edited it, compare both versions before
+   replacing the saved one.
+4. To continue in Chat, stop the task or wait for it to finish. With the
+   original conversation and agent selected, choose **Return to Chat** on
+   a held correction. Open the unsent copy, choose **Move to composer** when
+   the box is empty, edit and send when ready. No card or permission travels
+   with the text. A second window cannot claim that revision again.
+
+The board keeps the text after return. If the reply was lost, check Chat
+first and copy the text manually if needed. The return link uses a random
+value kept in this browser and checks the signed-in identity, agent and
+exact conversation instance. Changing identity or clearing browser storage
+can break the link. Treat the board as shared even when the link is unavailable.
+Discarding a board correction cannot recall an earlier request or erase a
+copy already moved into Chat.
 
 ### Read an interrupted answer after reopening
 

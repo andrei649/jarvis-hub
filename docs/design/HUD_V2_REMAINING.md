@@ -38,7 +38,7 @@ Desktop Chat can [open the same conversation in another window](../chat-reconnec
 
 The two-window routing test uses a disposable hub, a real deletion and local model responders. It checks the notice, the draft and the single restored send in the new history. Reusing the same ID for another conversation still needs a send-time identity check. Native mobile stays frozen.
 
-Desktop Chat [Steer](../chat-reconnect.md#correct-a-running-local-reply) keeps unconfirmed corrections available after Stop or a lost connection. Optional encrypted copies label corrections separately. Returning guidance from Workshop tasks remains open. Native mobile stays frozen.
+Desktop Chat [Steer](../chat-reconnect.md#correct-a-running-local-reply) keeps unconfirmed corrections available after Stop or a lost connection. Optional encrypted copies label corrections separately. [Workshop tasks](../chat-reconnect.md#return-a-workshop-correction-to-chat) can now save a shared correction and return a held revision once to the original desktop chat. Two windows retained a readable copy after a lost response. Check recovery across a full restart. Native mobile stays frozen.
 
 Desktop Sessions offers [explicit read and unread marks](../hermes-preview.md#track-unread-replies) with a filter over loaded pages. Native mobile remains frozen. System alerts, background delivery and unread message counts are outside this control.
 
