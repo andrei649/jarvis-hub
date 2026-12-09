@@ -663,6 +663,33 @@ class MemoryManager:
             logger.warning(f"embed failed: {e}")
             return None
 
+    def vector_review_destination(self) -> tuple[str, dict]:
+        """Bind a pending write to its configured stores without embedding any text."""
+        from urllib.parse import urlsplit
+
+        def host(url):
+            parsed = urlsplit(url)
+            return f"{parsed.hostname or 'unknown'}:{parsed.port or (443 if parsed.scheme == 'https' else 80)}"
+
+        embedder = self._get_embedder()
+        client = embedder._policy_client() if embedder.backend in ("ollama", "lmstudio") else None
+        endpoint = str(getattr(client, "base_url", "") or getattr(embedder, "base_url", "") or "")
+        remote = getattr(self.vectors, "url", "")
+        identity = [embedder.backend, embedder.model, endpoint, type(self.vectors).__name__,
+                    remote, getattr(self.vectors, "collection", ""), self.vectors.dimension]
+        digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        store = (f"Qdrant at {host(remote)}" if remote else
+                 "temporary memory (cleared when the hub stops)")
+        provider = embedder.backend if not client else f"{embedder.backend} at {host(endpoint)}"
+        return digest, {"store": store, "embedding": provider}
+
+    async def remembered_matches(self, record_id: str, text: str, metadata: dict) -> bool:
+        """A degraded remote store can return from add without keeping the record."""
+        async with self._store_lock:
+            row = await asyncio.to_thread(self.vectors.get, record_id)
+        return bool(row and row.id == record_id and row.metadata.get("text") == text
+                    and all(k in row.metadata and row.metadata[k] == v for k, v in metadata.items()))
+
     async def remember(self, text: str, record_id: str = None, metadata: dict = None) -> Optional[str]:
         """Embed `text` and store it in the vector store for later recall.
         Returns the record id, or None if it could not be embedded/stored.

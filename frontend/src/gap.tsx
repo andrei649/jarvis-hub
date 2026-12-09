@@ -310,10 +310,8 @@ export function KgPanel() {
    HUD could request removal of a memory but never make one. Placed beside MEMORY HYGIENE on purpose:
    they are the two halves of the same loop.
 
-   Honesty: the route answers **200 `{ok:false, id:null}`** when the embedder is unavailable
-   — the write is accepted and then silently not stored. Printing "stored" for that would be
-   the exact lie this panel exists to avoid, so `ok:false` gets its own copy, and a 4xx/5xx
-   refusal (apiPost throws) reaches `onErr` and is rendered rather than swallowed. */
+   A 202 pending proposal is not stored. The route can also answer 200 `{ok:false, id:null}`
+   when no embedding was produced; only a confirmed id is reported as stored. */
 export function MemoryWritePanel() {
   const [text, setText] = useState('');
   const [source, setSource] = useState('');
@@ -326,22 +324,27 @@ export function MemoryWritePanel() {
     act('/api/memory/remember', { text: t, metadata: { source: source.trim() || 'hud' } },
       (r) => {
         setLast(r);
-        if (r?.ok) { setMsg(`stored · ${r.id}`); setText(''); }
-        else setMsg('not stored — the write was accepted but no embedding was produced');
+        if (r?.pending === true && r?.proposal_id && r?.applied === false) {
+          setMsg(`pending approval · ${r.proposal_id}`);
+          setText('');
+        }
+        else if (r?.ok && r?.id && r?.applied !== false) { setMsg(`stored · ${r.id}`); setText(''); }
+        else setMsg('not stored — no record or pending proposal was confirmed');
       },
       (err) => { setLast(null); setMsg(`refused · ${err?.status || 'error'}`); });
   };
   return (
-    <Card title="REMEMBER" live={asLive(last, last?.ok)} sub={last ? (last.ok ? 'stored' : 'not stored') : null}>
+    <Card title="REMEMBER" live={asLive(last)} sub={last ? (last.pending ? 'pending approval' : last.ok && last.id && last.applied !== false ? 'stored' : 'not stored') : null}>
       <textarea value={text} onChange={(ev) => setText(ev.target.value)} placeholder="fact to remember, in plain language…" style={taS} />
       <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
         <input value={source} onChange={(ev) => setSource(ev.target.value)} placeholder="source (optional)" style={{ ...inpS, flex: 1 }} />
         <button className="tool-btn" onClick={remember}>remember</button>
       </div>
       {msg && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
+      {last?.pending === true && <a className="tool-btn" href={routeHref('/v2/console/long-term-memory')} style={{ display: 'inline-block', marginTop: 6 }}>Review held memory writes</a>}
       <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
-        Long-term vector memory. Without an embedder the route still answers 200 — this card says
-        "not stored" for that case rather than claiming a write that did not happen.
+        Long-term vector memory. When write approval is on, review the proposal in Long-Term Memory.
+        A missing record ID is never reported as stored.
       </div>
     </Card>
   );

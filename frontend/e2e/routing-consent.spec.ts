@@ -844,3 +844,105 @@ test('memory removal requires a fresh review of every dependent before forgettin
   await expect(page.getByText('Synthetic survivor', {exact: true})).toBeVisible();
   await expect(page.getByText('Synthetic root', {exact: true})).toHaveCount(0);
 });
+
+test('gated vector remember waits for desktop review before storing', async ({page}) => {
+  const marker = randomUUID().slice(0, 8);
+  const rejectedText = `Synthetic review ${marker} rejected`;
+  const approvedText = `Synthetic review ${marker} approved`;
+  const source = `trial-${marker}`;
+  const proposals = async () => {
+    const response = await page.request.get('/api/memory/proposals', {headers: adminHeaders});
+    expect(response.status(), await response.text()).toBe(200);
+    return await response.json() as {write_approval: boolean; pending: Array<{id: string}>;
+      decided: Array<{id: string; status: string}>};
+  };
+  const vector = async (proposalId: string, text: string) => {
+    const response = await page.request.get('/__test/review-vector', {headers: adminHeaders,
+      params: {record_id: `mem-${proposalId.slice(3)}`, text}});
+    expect(response.status(), await response.text()).toBe(200);
+    return await response.json() as {found: boolean; record_id: string;
+      metadata: Record<string, string> | null; dimensions: number | null; embedding_requests: number};
+  };
+  const initial = (await proposals()).write_approval;
+  expect(initial, 'the disposable hub starts with write approval off').toBe(false);
+  try {
+    await page.goto('/v2/console/long-term-memory');
+    await page.getByRole('button', {name: 'switch write approval on'}).click();
+    await page.getByRole('button', {name: 'confirm on'}).click();
+    await expect.poll(async () => (await proposals()).write_approval).toBe(true);
+    await expect(page.getByText(/write approval is on: the post-turn review/)).toBeVisible();
+
+    const submit = async (text: string) => {
+      await page.goto('/v2/console/memory-write');
+      await page.getByPlaceholder(/fact to remember/).fill(text);
+      await page.getByPlaceholder('source (optional)').fill(source);
+      const request = page.waitForResponse(r => new URL(r.url()).pathname === '/api/memory/remember'
+        && r.request().method() === 'POST');
+      await page.getByRole('button', {name: 'remember', exact: true}).click();
+      const response = await request;
+      expect(response.status(), await response.text()).toBe(202);
+      expect(response.request().postDataJSON()).toEqual({text, metadata: {source}});
+      const receipt = await response.json() as {ok: boolean; pending: boolean; applied: boolean;
+        id: null; proposal_id: string};
+      expect(receipt).toMatchObject({ok: true, pending: true, applied: false, id: null,
+        proposal_id: expect.stringMatching(/^mp-d-[a-f0-9]{24}$/)});
+      await expect(page.getByText(`pending approval · ${receipt.proposal_id}`)).toBeVisible();
+      await expect(page.getByText(/^stored ·/)).toHaveCount(0);
+      await page.getByRole('link', {name: 'Review held memory writes'}).click();
+      await expect(page).toHaveURL(/\/v2\/console\/long-term-memory$/);
+      const card = page.getByRole('button', {name: `approve ${receipt.proposal_id}`}).locator('xpath=../..');
+      await expect(card).toContainText(text);
+      await expect(card).toContainText('vector');
+      await expect(card).toContainText('add');
+      await expect(card).toContainText(`"source": "${source}"`);
+      await expect(card).toContainText('source: /api/memory/remember');
+      await expect(card).toContainText('Store: temporary memory (cleared when the hub stops)');
+      await expect(card).toContainText('Embedding: lmstudio at 127.0.0.1:46792');
+      return receipt.proposal_id;
+    };
+
+    const rejected = await submit(rejectedText);
+    expect(await vector(rejected, rejectedText)).toMatchObject({found: false, embedding_requests: 0});
+    const rejectResponse = page.waitForResponse(r => new URL(r.url()).pathname ===
+      `/api/memory/proposals/${rejected}/decide` && r.request().method() === 'POST');
+    await page.getByRole('button', {name: `reject ${rejected}`}).click();
+    const reject = await rejectResponse;
+    expect(reject.status(), await reject.text()).toBe(200);
+    expect(await reject.json()).toMatchObject({status: 'rejected', applied: false});
+    await page.reload();
+    expect((await proposals()).decided).toContainEqual(expect.objectContaining({id: rejected, status: 'rejected'}));
+    expect(await vector(rejected, rejectedText)).toMatchObject({found: false, embedding_requests: 0});
+
+    const approved = await submit(approvedText);
+    expect(await vector(approved, approvedText)).toMatchObject({found: false, embedding_requests: 0});
+    const approveResponse = page.waitForResponse(r => new URL(r.url()).pathname ===
+      `/api/memory/proposals/${approved}/decide` && r.request().method() === 'POST');
+    await page.getByRole('button', {name: `approve ${approved}`}).click();
+    const approve = await approveResponse;
+    expect(approve.status(), await approve.text()).toBe(200);
+    const applied = await approve.json() as {applied: boolean; status: string;
+      proposal: {record_id?: string; operations: Array<{outcome?: string}>}};
+    expect(applied).toMatchObject({applied: true, status: 'applied',
+      proposal: {record_id: `mem-${approved.slice(3)}`, operations: [{outcome: 'added'}]}});
+    await expect(page.getByText(/approved · written · record mem-d-/)).toBeVisible();
+    await page.reload();
+    expect((await proposals()).decided).toContainEqual(expect.objectContaining({id: approved, status: 'applied'}));
+    const recent = page.getByRole('region', {name: 'Recent direct memory decisions'});
+    await expect(recent).toContainText(`${approved} · /api/memory/remember · applied`);
+    await expect(recent).toContainText(`record ${applied.proposal.record_id}`);
+    await expect(recent).not.toContainText(approvedText);
+    expect(await vector(approved, approvedText)).toMatchObject({found: true,
+      record_id: applied.proposal.record_id, dimensions: 768,
+      metadata: {source, text: approvedText}, embedding_requests: 1});
+    expect(await vector(rejected, rejectedText)).toMatchObject({found: false, embedding_requests: 0});
+
+    await page.getByRole('button', {name: 'switch write approval off'}).click();
+    await page.getByRole('button', {name: 'confirm off'}).click();
+    await expect.poll(async () => (await proposals()).write_approval).toBe(initial);
+  } finally {
+    const restore = await page.request.post('/api/memory/approval', {
+      headers: adminHeaders, data: {enabled: initial},
+    });
+    expect(restore.status(), await restore.text()).toBe(200);
+  }
+});

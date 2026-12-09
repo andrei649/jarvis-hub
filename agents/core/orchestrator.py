@@ -1690,11 +1690,12 @@ class Orchestrator:
             require_scope=True,
         )
 
-    def _memory_proposal_apply(self):
+    def _memory_proposal_apply(self, loop=None):
         """H443 — the writer of an approved memory proposal: the living memory while
         cognition memory and the owner's switch are on, the review's injection scan, the
         intent log."""
         from .learning.background_review import _default_detect
+        from .learning.direct_memory import apply_direct
         from .learning.memory_proposals import apply_to_rings
         from .memory_tool import switched_on
 
@@ -1704,8 +1705,13 @@ class Orchestrator:
                 return None
             return cog.module("memory")
 
-        return apply_to_rings(_living, switched_on=lambda: switched_on(self.get_setting),
-                              detect=_default_detect, audit=lambda: getattr(self, "intent_log", None))
+        def enabled():
+            return switched_on(self.get_setting)
+
+        return apply_to_rings(_living, switched_on=enabled, detect=_default_detect,
+                              audit=lambda: getattr(self, "intent_log", None),
+                              direct=lambda rec: apply_direct(self, rec, loop=loop, living=_living,
+                                                              switched_on=enabled))
 
     async def settle_memory_proposals(self, proposal_id: Optional[str] = None) -> dict:
         """H443 — bring held memory writes to what their approval cards say (one, or all):
@@ -1716,10 +1722,11 @@ class Orchestrator:
             return {}
         queue = getattr(self, "action_approvals", None)
         try:
-            apply = self._memory_proposal_apply()
+            from .learning.direct_memory import settle_off_loop
+            apply = self._memory_proposal_apply(asyncio.get_running_loop())
             if proposal_id is not None:
-                return await asyncio.to_thread(store.settle_one, str(proposal_id), queue, apply)
-            return await asyncio.to_thread(store.settle, queue, apply)
+                return await settle_off_loop(store.settle_one, str(proposal_id), queue, apply)
+            return await settle_off_loop(store.settle, queue, apply)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1733,9 +1740,10 @@ class Orchestrator:
         if store is None:
             return {"ok": False, "reason": "unavailable"}
         try:
-            return await asyncio.to_thread(
+            from .learning.direct_memory import settle_off_loop
+            return await settle_off_loop(
                 store.decide, str(proposal_id), bool(approved), getattr(self, "action_approvals", None),
-                self._memory_proposal_apply(), by=by, reason=reason)
+                self._memory_proposal_apply(asyncio.get_running_loop()), by=by, reason=reason)
         except asyncio.CancelledError:
             raise
         except Exception:

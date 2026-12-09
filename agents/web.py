@@ -3291,16 +3291,10 @@ def _build_mcp_mutating_route_tools():
 
     async def _invoke_memory_remember(args: dict):
         """Same write as ``POST /api/memory/remember`` (sans Request body parse)."""
-        if not orch or not orch.memory:
-            return {"error": "not initialized"}
-        text = args.get("text", "")
-        text = text.strip() if isinstance(text, str) else ""
-        if not text:
-            return {"error": "text required"}
-        metadata = args.get("metadata")
-        metadata = metadata if isinstance(metadata, dict) else {}
-        rid = await orch.memory.remember(text, metadata=metadata)
-        return {"ok": rid is not None, "id": rid}
+        from agents.core.learning.direct_memory import remember
+
+        _, result = await remember(orch, args, origin="remember_mcp")
+        return result
 
     invokers = {"memory_remember": _invoke_memory_remember}
     auditor = orch.audit if orch else None

@@ -1855,6 +1855,7 @@ class AutonomyCoordinator:
         register_memory_tool(
             server,
             living=_living_memory,
+            orchestrator=lambda: self._orch,
             # H422: the owner's memory switch (memory.core_enabled), which no posture sets.
             switch=lambda: switched_on(getattr(self._orch, "get_setting", None)),
             audit=lambda: getattr(self._orch, "intent_log", None),

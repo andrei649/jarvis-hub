@@ -75,7 +75,29 @@ describe('MemoryWritePanel — the write half of the memory loop', () => {
     fireEvent.change(screen.getByPlaceholderText(/fact to remember/i), { target: { value: 'x' } });
     fireEvent.click(screen.getByText('remember'));
 
-    await waitFor(() => expect(screen.getByText(/not stored/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/not stored — no record/)).toBeTruthy());
+    expect(screen.queryByText(/^stored ·/)).toBeNull();
+  });
+
+  it('reports a 202 proposal as pending and links to the approval panel', async () => {
+    mockApi([{ match: '/api/memory/remember', method: 'POST', status: 202,
+      body: { ok: true, pending: true, proposal_id: 'mp-review', applied: false, id: null } }]);
+    render(<MemoryWritePanel />);
+
+    fireEvent.change(screen.getByPlaceholderText(/fact to remember/i), { target: { value: 'A fact for review' } });
+    fireEvent.click(screen.getByText('remember'));
+
+    await waitFor(() => expect(screen.getByText('pending approval · mp-review')).toBeTruthy());
+    expect(screen.queryByText(/^stored ·/)).toBeNull();
+    expect(screen.getByText('Review held memory writes').getAttribute('href')).toContain('/v2/console/long-term-memory');
+  });
+
+  it('does not claim stored for an incomplete success response', async () => {
+    mockApi([{ match: '/api/memory/remember', method: 'POST', body: { ok: true, id: null } }]);
+    render(<MemoryWritePanel />);
+    fireEvent.change(screen.getByPlaceholderText(/fact to remember/i), { target: { value: 'x' } });
+    fireEvent.click(screen.getByText('remember'));
+    await waitFor(() => expect(screen.getByText(/not stored — no record/)).toBeTruthy());
     expect(screen.queryByText(/^stored ·/)).toBeNull();
   });
 

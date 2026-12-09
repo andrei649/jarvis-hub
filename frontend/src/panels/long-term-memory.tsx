@@ -14,13 +14,12 @@
    behind a typed RESET that states what it erases. Whatever the hub answers is shown in
    its own words, and both views are re-read.
 
-   H443 — the memory writes the post-turn review (or a /refine) holds for the owner.
+   H443 — memory writes held for the owner, including direct writes when approval is on.
    `GET /api/memory/proposals` (admin) lists each held write with its facts, the ring each
    would go to and why it waits; approve or reject posts to
    `POST /api/memory/proposals/{id}/decide` and the hub's answer is shown as it is (what
    landed, what a ring refused). `memory.write_approval` is switched here too
-   (`POST /api/memory/approval`): it holds the review's and /refine's writes only — the
-   model's memory tool and /api/memory/remember still write at once, and the panel says so. */
+   (`POST /api/memory/approval`). */
 import React, { useState } from 'react';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { Card, Row, State, Tag, actA, arr, asLive, inpS, mono, refusalReason, useApi } from '../panel-kit';
@@ -46,6 +45,12 @@ export const HELD_REASONS: Record<string, string> = {
 const OUTCOMES: Record<string, string> = {
   added: 'written', duplicate: 'already kept', blocked: 'blocked as prompt-injection',
   refused: 'refused: the ring is full or the fact too long', memory_off: 'not written: memory is off',
+  changed: 'change applied', stale: 'not applied: the original changed',
+  uncertain: 'outcome uncertain: check the store before retrying',
+};
+const ORIGINS: Record<string, string> = {
+  background_review: 'background review', refine: '/refine', memory_tool: 'model memory tool',
+  remember_api: '/api/memory/remember', remember_mcp: 'MCP remember',
 };
 
 /** H443 — the held writes' status in words: the oldest one's age and how many were not
@@ -63,13 +68,25 @@ export function heldStats(s: any): string {
   return parts.join(' · ');
 }
 
-/** What the hub answered to a decision, in its own terms: never "approved" for a write that did not land. */
+function outcomeLabel(op: any): string {
+  if (op.action && op.outcome === 'blocked') return 'blocked by current policy or content checks';
+  if (op.action && op.outcome === 'refused') return 'the destination refused the write';
+  return OUTCOMES[String(op.outcome)] || String(op.outcome || 'not written yet');
+}
+
+/** Report the actual result separately from approval. */
 export function decisionMessage(r: any, approved: boolean): string {
   if (!approved) return r?.status === 'rejected' ? 'rejected · nothing written' : `not rejected · ${String(r?.reason || r?.status || 'unknown')}`;
   const ops = arr(r?.proposal, 'operations');
-  const told = ops.map((op: any) => OUTCOMES[String(op.outcome)] || 'not written yet').join(' · ');
+  const told = ops.map(outcomeLabel).join(' · ');
+  const direct = ops.some((op: any) => op.action || op.target === 'vector');
+  if (r?.status === 'applying') return `approved, applying · ${told || String(r?.reason || 'not written yet')}`;
+  if (r?.applied === true && direct) return `approved · ${told || 'change applied'}${r?.proposal?.undo_ref ? ` · undo ${r.proposal.undo_ref}` : ''}${r?.proposal?.record_id ? ` · record ${r.proposal.record_id}` : ''}`;
   if (r?.applied === true) return `approved · ${num(r.written)} written${ops.length ? ` (${told})` : ''}`;
-  return `approved, nothing written · ${told || String(r?.reason || r?.status || 'unknown')}`;
+  if (ops.some((op: any) => op.outcome === 'uncertain')) return `approved, outcome uncertain · ${told}`;
+  if (ops.some((op: any) => op.outcome === 'changed' || op.outcome === 'added')) return `approved, partially applied · ${told}`;
+  if (r?.status === 'failed') return `approved, nothing applied · ${told || String(r?.reason || 'failed')}`;
+  return `not confirmed · ${told || String(r?.reason || r?.status || 'unknown')}`;
 }
 /** A reset's targets and the rings each erases (memory_tool.RESET_TARGETS). */
 export const RESET_RINGS: Record<string, string[]> = { all: ['memory', 'user'], memory: ['memory'], user: ['user'] };
@@ -157,13 +174,14 @@ export function LongTermMemoryPanel() {
   const gate = (on: boolean) => actA(APPROVAL_PATH, { enabled: on },
     (r: any) => {
       setMsg(r && r.write_approval === on
-        ? (on ? 'write approval on · the review\'s and /refine\'s memory writes now wait for you'
-          : 'write approval off · the review writes memory on its own again')
+        ? (on ? 'write approval on · reviews, model memory writes and remember requests now wait for you'
+          : 'write approval off · model memory writes, remember requests and clean reviews write immediately')
         : `not switched · the hub still reads ${r && r.write_approval ? 'on' : 'off'}`);
       held.reload();
     },
     (err) => { setMsg(`not switched · ${refusalReason(err, String(err?.status || 'error'))}`); held.reload(); });
   const pending = arr(h, 'pending');
+  const recent = arr(h, 'decided').filter((p: any) => ['memory_tool', 'remember_api', 'remember_mcp'].includes(p.origin));
   const undo = (ref: string) => {
     setBusy(ref);
     setMsg(null);
@@ -266,15 +284,14 @@ export function LongTermMemoryPanel() {
           )}
           <div style={{ fontSize: 'var(--n-fs-meta)', margin: '2px 0 4px' }}>
             {h.write_approval === true
-              ? 'write approval is on: the post-turn review and /refine ask before they write.'
-              : 'write approval is off: the post-turn review and /refine write on their own, except from a conversation that read untrusted content or was not watched from its start.'}
-            {' '}The model's memory tool and /api/memory/remember are not held by it.
+              ? 'write approval is on: the post-turn review, /refine, model memory tool and /api/memory/remember ask before they write.'
+              : 'write approval is off: model memory writes, remember requests and clean reviews write immediately; untrusted or unwatched reviews still wait.'}
           </div>
           <ConfirmAction tier={RISK_TIER.REVERSIBLE}
             label={h.write_approval === true ? 'switch write approval off' : 'switch write approval on'}
             armedLabel={h.write_approval === true ? 'confirm off' : 'confirm on'}
-            prompt={h.write_approval === true ? 'let the post-turn review write memory on its own again?'
-              : 'hold the post-turn review\'s and /refine\'s memory writes for your approval?'}
+            prompt={h.write_approval === true ? 'let model memory writes, remember requests and clean reviews write immediately again?'
+              : 'hold review, model memory tool and remember writes for your approval?'}
             onConfirm={() => gate(h.write_approval !== true)} />
           {h.available === false && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>not available on this hub</div>}
           {h.available !== false && pending.length === 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>none waiting</div>}
@@ -282,9 +299,10 @@ export function LongTermMemoryPanel() {
             <div key={p.id} style={{ borderTop: '1px solid var(--panel-line)', marginTop: 6, paddingTop: 4 }}>
               <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
                 <span style={{ ...mono }}>{p.id}</span>{' · '}
-                {p.origin === 'refine' ? '/refine' : 'background review'}{' · '}
+                source: {ORIGINS[String(p.origin)] || String(p.origin || 'unknown')}{p.session_id ? ` · session ${String(p.session_id)}` : ''}{' · '}
+                {p.actor ? `actor ${String(p.actor)} · ` : ''}
                 {HELD_REASONS[String(p.reason)] || String(p.reason || 'held')}
-                {p.status === 'applying' ? ' · approved, not written yet (retried)' : ''}
+                {p.status === 'applying' ? ' · approved, check the outcome before retrying' : ''}
               </div>
               {p.tainted === true && (
                 <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>
@@ -294,8 +312,15 @@ export function LongTermMemoryPanel() {
               {arr(p, 'operations').map((op: any, i: number) => (
                 <Row key={i}>
                   <Tag>{RING_LABELS[String(op.target)] || String(op.target)}</Tag>
-                  <span style={{ fontSize: 'var(--n-fs-label)' }}>{String(op.text)}</span>
-                  {op.outcome && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{OUTCOMES[String(op.outcome)] || String(op.outcome)}</span>}
+                  {op.action && <Tag>{String(op.action)}</Tag>}
+                  {op.target === 'vector' && <span>Store: {String(op.store || 'vector memory')} · Embedding: {String(op.embedding || 'configured provider')}</span>}
+                  {op.action === 'replace' || op.action === 'remove'
+                    ? <span style={{ fontSize: 'var(--n-fs-label)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>Before: {String(op.old_text ?? '')}</span> : null}
+                  {op.action === 'remove' ? null : <span style={{ fontSize: 'var(--n-fs-label)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                    {op.action === 'replace' ? 'After: ' : ''}{String(op.text ?? '')}
+                  </span>}
+                  {op.metadata && <pre style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 'var(--n-fs-meta)' }}>Metadata: {JSON.stringify(op.metadata, null, 2)}</pre>}
+                  {op.outcome && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{outcomeLabel(op)}</span>}
                 </Row>
               ))}
               {p.status === 'pending' && (
@@ -308,6 +333,16 @@ export function LongTermMemoryPanel() {
               )}
             </div>
           ))}
+          {recent.length > 0 && <section aria-label="Recent direct memory decisions" style={{ overflowWrap: 'anywhere' }}>
+            <h4>Recent direct memory decisions</h4>
+            {recent.map((p: any) => <p key={p.id}>
+              {p.id} · {ORIGINS[p.origin]} · {String(p.status)}
+              {p.operations?.[0]?.outcome && <> · {outcomeLabel(p.operations[0])}</>}
+              {p.record_id && <> · record {String(p.record_id)}</>}
+              {p.undo_ref && <> · undo {String(p.undo_ref)}</>}
+              {p.operations?.[0]?.store && <> · {String(p.operations[0].store)}</>}
+            </p>)}
+          </section>}
         </div>
       )}
       {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}

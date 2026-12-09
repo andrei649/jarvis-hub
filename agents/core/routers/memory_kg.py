@@ -1251,11 +1251,11 @@ async def _memory_proposals_body(orch) -> dict:
 
 @router.get("/api/memory/proposals", dependencies=[Depends(admin_guard)])
 async def memory_proposals():
-    """H443 — the memory writes the post-turn review (or a ``/refine``) holds for the
-    owner (Hermes's ``/memory pending``): each with its facts, the ring each would go to,
-    why it waits (``memory.write_approval``, a conversation that read untrusted content,
-    the approval dial) and its approval card. Admin-only: a held fact is not yet the
-    owner's memory. ``write_approval`` is the gate as the settings store holds it now."""
+    """List held memory changes, their original destinations and recent outcomes.
+
+    Only the administrator sees the proposed contents. The current write approval
+    setting affects new requests. A pending request still needs a decision.
+    """
     return nocache_json(await _memory_proposals_body(get_orch()))
 
 
@@ -1263,9 +1263,8 @@ async def memory_proposals():
 async def memory_proposal_decide(proposal_id: str, body: MemoryProposalDecision):
     """H443 — approve or reject one held memory write (Hermes's ``/memory approve|reject``).
     It decides the proposal's own approval card, and what the card then says is what
-    happens: approved, each fact goes through the ring's own checks (the owner's memory
-    switch, the injection scan, the budget) and the reply says what landed; rejected,
-    nothing is written. Deciding the card in the Decision Inbox does the same."""
+    happens. Approved writes recheck the original destination. Inspect the returned
+    outcome before retrying. Rejection writes nothing to memory."""
     orch = get_orch()
     if orch is None or getattr(orch, "memory_proposals", None) is None:
         return nocache_json({"ok": False, "reason": "unavailable",
@@ -1290,11 +1289,10 @@ async def memory_proposal_decide(proposal_id: str, body: MemoryProposalDecision)
 @router.post("/api/memory/approval", dependencies=[Depends(admin_guard)])
 async def memory_write_approval(body: MemoryApprovalBody):
     """H443 — the owner turns ``memory.write_approval`` on or off (Hermes's ``/memory
-    approval on|off``). On, the post-turn review's and a ``/refine``'s memory writes wait
-    for the owner; the model's ``memory`` tool and ``POST /api/memory/remember`` are not
-    held by it. The gate is read from the settings store on every review pass, so it
-    holds from the next pass on. Recorded in the intent log as ``memory.write_approval``;
-    switching it **off** is refused when that record cannot be written."""
+    approval on|off``). When enabled, post-turn learning, /refine, model memory changes
+    and API or MCP remember requests wait for owner approval. Existing proposals keep
+    their decisions. Recorded in the intent log as ``memory.write_approval``.
+    Switching it **off** is refused when that record cannot be written."""
     from agents.core.learning.memory_proposals import set_write_approval, write_approval_required
 
     orch = get_orch()
@@ -1360,22 +1358,15 @@ async def memory_reset(body: dict):
 
 @router.post("/api/memory/remember", dependencies=[Depends(user_guard)])
 async def memory_remember(req: Request):
-    """Store a fact in long-term memory with a real embedding, for later recall."""
-    orch = get_orch()
-    if not orch or not orch.memory:
-        return JSONResponse({"error": "not initialized"}, status_code=503)
+    """Store a vector fact or return HTTP 202 and its pending proposal ID for owner review."""
+    from agents.core.learning.direct_memory import remember
+
     try:
         body = await req.json()
     except Exception:
         body = {}
-    text = (body or {}).get("text", "")
-    text = text.strip() if isinstance(text, str) else ""
-    if not text:
-        return JSONResponse({"error": "text required"}, status_code=400)
-    metadata = (body or {}).get("metadata")
-    metadata = metadata if isinstance(metadata, dict) else {}
-    rid = await orch.memory.remember(text, metadata=metadata)
-    return nocache_json({"ok": rid is not None, "id": rid})
+    status, result = await remember(get_orch(), body, origin="remember_api")
+    return nocache_json(result, status)
 
 
 @router.get("/api/memory/recall", dependencies=[Depends(user_guard)])

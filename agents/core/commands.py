@@ -1145,11 +1145,9 @@ async def _memory(ctx: CommandContext) -> str:
     if sub == "approval":
         if len(words) == 1:
             on = await asyncio.to_thread(mp.write_approval_required)
-            return (f"Memory write approval is {'on' if on else 'off'}: the post-turn review and /refine "
-                    + ("ask before they write memory." if on else
-                       "write on their own, except from a conversation that read untrusted content or "
-                       "was not watched from its start.")
-                    + " The model's memory tool and /api/memory/remember are not held by it.")
+            return (f"Memory write approval is {'on' if on else 'off'}. It covers post-turn review, "
+                    "/refine, the model's memory tool and remember requests from the API or MCP. "
+                    "Untrusted background proposals still need review when this is off.")
         wanted = {"on": True, "off": False}.get(words[1].lower()) if len(words) == 2 else None
         if wanted is None:
             return _MEMORY_USAGE
@@ -1183,6 +1181,14 @@ async def _memory(ctx: CommandContext) -> str:
         current = str(getattr(orch, "session_id", "") or "default")
         for rec in waiting[:20]:
             ops = rec.get("operations") or []
+            if rec.get("origin") in mp.DIRECT:
+                lines.append(f"- {rec['id']}: {rec['origin']} ({rec['status']}). "
+                             "Read the exact changes in Long-Term Memory before approving this ID.")
+                if local:
+                    import json
+                    for op in mp.public(rec)["operations"]:
+                        lines.append("    " + json.dumps(op, ensure_ascii=True))
+                continue
             why = STAGE_REASONS.get(str(rec.get("reason")), str(rec.get("reason") or "held"))
             lines.append(f"- {rec['id']}: {len(ops)} fact(s), {why}"
                          + (" [approved, retrying]" if rec.get("status") == mp.STATUS_APPLYING else ""))
@@ -1211,7 +1217,11 @@ async def _memory(ctx: CommandContext) -> str:
             return "Held memory writes cannot be decided on this hub; nothing changed."
         by = f"{ctx.principal.channel}:{ctx.principal.sender or 'owner'}"
         lines = []
+        individual = {rec["id"] for rec in waiting if rec.get("origin") in mp.DIRECT}
         for pid in chosen[:mp.MAX_PENDING]:
+            if approved and target == "all" and pid in individual:
+                lines.append(f"- {pid}: still pending. Review and approve direct writes individually.")
+                continue
             if not ctx.principal.admin:          # the owner, re-checked at the write
                 return "Only the owner can decide held memory writes."
             result = await decide(pid, approved, by=by)
@@ -1221,7 +1231,12 @@ async def _memory(ctx: CommandContext) -> str:
             elif approved and result.get("applied"):
                 lines.append(f"- {pid}: approved, {result.get('written', 0)} written")
             elif approved and result.get("status") == mp.STATUS_FAILED:
-                lines.append(f"- {pid}: approved, nothing written (memory is off, or every fact was refused)")
+                proposal = result.get("proposal") or {}
+                if proposal.get("origin") in mp.DIRECT:
+                    outcome = proposal["operations"][0].get("outcome", "unknown")
+                    lines.append(f"- {pid}: {outcome}. Check Long-Term Memory before trying again.")
+                else:
+                    lines.append(f"- {pid}: approved, nothing written (memory is off, or every fact was refused)")
             elif not approved and result.get("status") == mp.STATUS_REJECTED:
                 lines.append(f"- {pid}: rejected, nothing written")
             elif reason == "apply_incomplete":
@@ -1231,7 +1246,7 @@ async def _memory(ctx: CommandContext) -> str:
                 status = reason.split(":", 1)[1]
                 done = {mp.STATUS_APPLIED: "approved and written", mp.STATUS_APPLYING: "approved, being written",
                         mp.STATUS_REJECTED: "rejected", mp.STATUS_EXPIRED: "expired",
-                        mp.STATUS_FAILED: "approved, nothing written"}.get(status, status or "closed")
+                        mp.STATUS_FAILED: "check the outcome in Long-Term Memory"}.get(status, status or "closed")
                 lines.append(f"- {pid}: already decided ({done})")
             else:
                 lines.append(f"- {pid}: not decided ({reason or result.get('status') or 'unknown'})")

@@ -103,6 +103,12 @@ existing chat-note route. Neither step dispatches a worker or calls a model.
 
 ### Recall injection
 
+With [memory write approval](memory-write-review.md) enabled, direct model batches
+and HTTP or MCP remember requests use the same private proposal ledger as background
+review. `learning/direct_memory.py` preserves their destination. Settlement runs in
+a separate worker so the hub can embed and verify an approved vector on its own
+event loop. A durable attempt marker prevents replay after an ambiguous interruption.
+
 The Memory view reads curated ring entries by store. An owner can create a
 fact through `POST /api/dashboard/today/entries`, or correct a listed entry
 with PATCH on its current ID. Creation crosses the same `kg.write` checks

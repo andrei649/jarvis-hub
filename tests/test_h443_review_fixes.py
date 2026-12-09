@@ -300,6 +300,19 @@ async def test_memory_approve_and_reject_use_the_same_settle_path_exactly_once(h
     assert "group" in await _memory_cmd(hub, "approve all", principal=OWNER_GROUP)
 
 
+async def test_direct_writes_need_individual_approval_and_keep_remote_previews_private(hub):
+    result = mp.stage_direct(hub.orch, origin="remember_api", operations=[
+        {"target": "vector", "action": "add", "text": "private example", "metadata": {"source": "fixture"}}
+    ])
+    pid = result["proposal_id"]
+    assert "private example" in await _memory_cmd(hub, "pending")
+    remote = await _memory_cmd(hub, "pending", principal=OWNER_TELEGRAM, sid="tg-1")
+    assert pid in remote and "private example" not in remote
+    assert "individually" in await _memory_cmd(hub, "approve all")
+    assert hub.store.get(pid)["status"] == mp.STATUS_PENDING
+    assert "rejected" in await _memory_cmd(hub, f"reject {pid}")
+
+
 async def test_memory_approval_switches_through_the_audited_writer(hub):
     assert "is now on" in await _memory_cmd(hub, "approval on") and mp.write_approval_required() is True
     assert "approval is on" in await _memory_cmd(hub, "approval")

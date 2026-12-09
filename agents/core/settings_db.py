@@ -445,10 +445,8 @@ DEFAULTS: list[dict[str, Any]] = [
     # disk. Its own row, so no product posture overrides it (the wave-1 postures force
     # cognition.memory_enabled on); only POST /api/memory/switch writes it (ROUTE_ONLY).
     dict(category="memory",  key="core_enabled",     value=True,                  label="Curated memory in prompts: the agent notes and the user profile (nerva memory off|on)", kind="toggle"),
-    # H443 (Hermes memory.write_approval, default false): the post-turn review's and
-    # /refine's memory writes wait for the owner. The model's memory tool and
-    # POST /api/memory/remember are not held by it (H424).
-    dict(category="memory",  key="write_approval",   value=False,                 label="Hold the post-turn review's and /refine's memory writes for my approval (the memory tool and /api/memory/remember still write at once)", kind="toggle"),
+    dict(category="memory", key="write_approval", value=False,
+         label="Review writes from post-turn learning, /refine, the memory tool and /api/memory/remember (including MCP) before saving", kind="toggle"),
     # O26-P0.3 (F2): the H21 cognition subsystem read cognition.* flags that were
     # never seeded — un-toggleable from the product. Master OFF (default-off
     # discipline); sub-flags ON so flipping the single master wakes the layer

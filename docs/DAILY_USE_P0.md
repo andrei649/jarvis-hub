@@ -12,7 +12,7 @@ The base version can stop a single text reply and [transfer selected short chats
 | [Interrupted chats](chat-reconnect.md) | Stop a reply with two questions waiting. Reopen, inspect any saved fragment and check tool outcomes before repeating an action. Reconnect, holding, encrypted drafts and hub storage have separate controls. |
 | [Sessions](hermes-preview.md) | Review a local transfer report, select chats and optionally [file them in a Workshop project](hermes-preview.md#file-conversations-in-a-workshop-project). [Long conversations](hermes-preview.md#continue-a-long-conversation) become numbered parts. [Page through earlier messages](hermes-preview.md#find-an-older-message) in Chat or Workshop and continue the part you choose. You can also [ask a strictly local model to search](hermes-preview.md#ask-a-local-model-to-search) in an owner desktop turn. If a board disappears, [review and repair the project link](hermes-preview.md#recover-a-missing-workshop-project). Apply, repair and undo run offline. |
 | [Backups](backup-rehearsal.md) | Verify the exact archive, download it and restore a copy into an empty directory. If search misses a saved message, [check or rebuild the index offline](backup-rehearsal.md#repair-chat-search-offline). Check a conversation and its Workshop project before moving more work. |
-| [Memory removal](memory-removal.md) | Review dependents and matching living records, then reject or approve the exact IDs in the Decision Inbox. Other sources remain. |
+| [Memory approval](memory-write-review.md) and [removal](memory-removal.md) | Inspect model edits and the destination of a remember request. Try rejection before accepting one. For tracked removal, review the dependent IDs in the Decision Inbox. Other sources remain. |
 | [External tools](mcp-negotiation.md) | Update HTTP approval clients to supply the reviewed `definition_digest`. Review again if a definition changes. |
 | [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
 
@@ -90,14 +90,14 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 
 ### Evidence after the review
 
-As of December 9 the preview has specific progress notes for **19 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
+As of December 9 the preview has specific progress notes for **21 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
 
 | Where to try it | IDs with new evidence |
 | --- | --- |
 | [Model choice](#model-selection) and [destination](prompt-attribution.md) | H031, H261, H269, H381 |
 | [Conversation recovery](chat-reconnect.md) | H060, H300, H395, H678, H697 |
 | [Transfer and search](hermes-preview.md), [backup and repair](backup-rehearsal.md) | H141, H162, H436, H437, H439, H642, H693 |
-| [Reviewed memory removal](memory-removal.md) | H425 |
+| [Direct memory approval](memory-write-review.md) and [reviewed removal](memory-removal.md) | H424, H425, H488 |
 | [External tool consent](mcp-independent-consent.md) and [catalog changes](mcp-catalog-change.md) | H554, H555 |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.

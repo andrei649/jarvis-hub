@@ -10257,11 +10257,10 @@ export interface paths {
         };
         /**
          * Memory Proposals
-         * @description H443 — the memory writes the post-turn review (or a ``/refine``) holds for the
-         *     owner (Hermes's ``/memory pending``): each with its facts, the ring each would go to,
-         *     why it waits (``memory.write_approval``, a conversation that read untrusted content,
-         *     the approval dial) and its approval card. Admin-only: a held fact is not yet the
-         *     owner's memory. ``write_approval`` is the gate as the settings store holds it now.
+         * @description List held memory changes, their original destinations and recent outcomes.
+         *
+         *     Only the administrator sees the proposed contents. The current write approval
+         *     setting affects new requests. A pending request still needs a decision.
          */
         get: operations["memory_proposals_api_memory_proposals_get"];
         put?: never;
@@ -10285,9 +10284,8 @@ export interface paths {
          * Memory Proposal Decide
          * @description H443 — approve or reject one held memory write (Hermes's ``/memory approve|reject``).
          *     It decides the proposal's own approval card, and what the card then says is what
-         *     happens: approved, each fact goes through the ring's own checks (the owner's memory
-         *     switch, the injection scan, the budget) and the reply says what landed; rejected,
-         *     nothing is written. Deciding the card in the Decision Inbox does the same.
+         *     happens. Approved writes recheck the original destination. Inspect the returned
+         *     outcome before retrying. Rejection writes nothing to memory.
          */
         post: operations["memory_proposal_decide_api_memory_proposals__proposal_id__decide_post"];
         delete?: never;
@@ -10308,11 +10306,10 @@ export interface paths {
         /**
          * Memory Write Approval
          * @description H443 — the owner turns ``memory.write_approval`` on or off (Hermes's ``/memory
-         *     approval on|off``). On, the post-turn review's and a ``/refine``'s memory writes wait
-         *     for the owner; the model's ``memory`` tool and ``POST /api/memory/remember`` are not
-         *     held by it. The gate is read from the settings store on every review pass, so it
-         *     holds from the next pass on. Recorded in the intent log as ``memory.write_approval``;
-         *     switching it **off** is refused when that record cannot be written.
+         *     approval on|off``). When enabled, post-turn learning, /refine, model memory changes
+         *     and API or MCP remember requests wait for owner approval. Existing proposals keep
+         *     their decisions. Recorded in the intent log as ``memory.write_approval``.
+         *     Switching it **off** is refused when that record cannot be written.
          */
         post: operations["memory_write_approval_api_memory_approval_post"];
         delete?: never;
@@ -10358,7 +10355,7 @@ export interface paths {
         put?: never;
         /**
          * Memory Remember
-         * @description Store a fact in long-term memory with a real embedding, for later recall.
+         * @description Store a vector fact or return HTTP 202 and its pending proposal ID for owner review.
          */
         post: operations["memory_remember_api_memory_remember_post"];
         delete?: never;

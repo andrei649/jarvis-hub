@@ -30,7 +30,9 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests" / "support"))
 
+import fake_openai_server as model_fixture  # noqa: E402
 from fake_openai_server import FakeOpenAIServer, split_messages  # noqa: E402
+from fake_openai_server import embed as fixture_embed
 from workspace_hub import scrubbed  # noqa: E402
 
 LOCAL_MODEL = "nerva-routing-local"
@@ -305,6 +307,8 @@ def main() -> None:
             "JARVIS_USER_TOKEN": USER_TOKEN, "JARVIS_LOG_LEVEL": "warning",
             "JARVIS_LLM_WARMUP": "0", "JARVIS_MCP_AUTOCONNECT": "0",
             "JARVIS_LM_STUDIO_URL": f"http://127.0.0.1:{args.local_port}",
+            "EMBED_BASE_URL": f"http://127.0.0.1:{args.local_port}",
+            "EMBED_MODEL": LOCAL_MODEL,
             "JARVIS_OLLAMA_URL": "http://127.0.0.1:9", "NERVA_WORKSPACE_SCHEDULER": "0",
             "MEMORY_EMBED_TURNS": "0", "JARVIS_FILE_TOOLS": "1",
             "JARVIS_FILE_ROOTS": str(workspace), "JARVIS_FILE_WRITE_ROOTS": str(workspace),
@@ -312,6 +316,8 @@ def main() -> None:
         os.environ.clear()
         os.environ.update(environ)
 
+        # The existing responder's default is 64 dimensions; the real memory store needs 768.
+        model_fixture.embed = lambda text: fixture_embed(text, dimensions=768)
         local = InterruptibleModel(port=args.local_port, model=LOCAL_MODEL).start()
         cloud = GeminiLoopback(args.cloud_port)
         cloud.start()
@@ -386,6 +392,26 @@ def main() -> None:
 
             web.app.add_api_route(
                 "/__test/routing", routing_snapshot, methods=["GET"],
+                dependencies=[Depends(web._admin_guard)], include_in_schema=False,
+            )
+
+            async def review_vector_trial(request: Request) -> dict:
+                record_id = request.query_params.get("record_id", "")
+                text = request.query_params.get("text", "")
+                if (re.fullmatch(r"mem-d-[a-f0-9]{24}", record_id) is None
+                        or re.fullmatch(r"Synthetic review [a-f0-9]{8} (rejected|approved)", text) is None):
+                    raise HTTPException(400, "synthetic review record and text required")
+                record = await asyncio.to_thread(web.orch.memory.vectors.get, record_id)
+                with local._lock:
+                    embedded = sum(row["body"].get("input") == text for row in local.requests
+                                   if row["path"] == "/v1/embeddings")
+                return {"found": record is not None, "record_id": record_id,
+                        "metadata": record.metadata if record else None,
+                        "dimensions": len(record.vector) if record else None,
+                        "embedding_requests": embedded}
+
+            web.app.add_api_route(
+                "/__test/review-vector", review_vector_trial, methods=["GET"],
                 dependencies=[Depends(web._admin_guard)], include_in_schema=False,
             )
 
