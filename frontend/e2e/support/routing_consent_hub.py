@@ -461,7 +461,9 @@ def main() -> None:
                         )
                         web.orch.skills._load_skill(folder, discovery_root=market.skills_dir)
                 with local._lock:
+                    # The title model also sees the original question on a fresh chat.
                     completions = [row for row in local.requests if row["path"] == "/v1/chat/completions"
+                                   and row["body"].get("model") == LOCAL_MODEL
                                    and "Synthetic stacked skill browser proof." in str(row["body"])]
                 content = "\n".join(_text_values(completions[-1]["body"].get("messages", []))) if completions else ""
                 positions = {name: content.find(marker) for name, marker in markers.items()}
