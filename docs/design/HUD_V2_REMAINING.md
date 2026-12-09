@@ -22,7 +22,7 @@ The owner-only presence read waits up to 20 seconds for a deletion, rechecks acc
 
 The two-window routing test uses a disposable hub, a real deletion and local model responders. It checks the notice, the draft and the single restored send in the new history. Reusing the same ID for another conversation still needs a send-time identity check. Native mobile stays frozen.
 
-Desktop Chat [Steer](../chat-reconnect.md#correct-a-running-local-reply) can guide the next eligible local retry. Recovery after Stop and return from Workshop remain open. Native mobile stays frozen.
+Desktop Chat [Steer](../chat-reconnect.md#correct-a-running-local-reply) keeps unconfirmed corrections available after Stop or a lost connection. Optional encrypted copies label corrections separately. Returning guidance from Workshop tasks remains open. Native mobile stays frozen.
 
 Desktop Sessions offers [explicit read and unread marks](../hermes-preview.md#track-unread-replies) with a filter over loaded pages. Native mobile remains frozen. System alerts, background delivery and unread message counts are outside this control.
 

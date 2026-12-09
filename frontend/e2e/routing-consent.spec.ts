@@ -1189,6 +1189,15 @@ test('reviewed fallback order survives reload, handles two refusals and stops on
 });
 
 test('Steer is consumed by a local fallback, and unconsumed guidance stays editable after Stop or a normal answer', async ({page}) => {
+  const settings = '/api/admin/settings/llm';
+  const {llm} = await (await page.request.get(settings, {headers: adminHeaders})).json();
+  const previous = llm.find((row: {key: string}) => row.key === 'tool_loop_enabled').value;
+  expect(typeof previous).toBe('boolean');
+  const toolLoop = async (enabled: boolean) => {
+    expect((await page.request.put(settings, {
+      headers: adminHeaders, data: {values: {tool_loop_enabled: enabled}},
+    })).ok()).toBe(true);
+  };
   const path = '/api/admin/local-fallbacks';
   const trial = '/__test/fallback-steer';
   const correction = 'Use the cobalt ending instead.';
@@ -1301,6 +1310,8 @@ test('Steer is consumed by a local fallback, and unconsumed guidance stays edita
     expect(outgoing.filter(message => message === edited)).toHaveLength(1);
 
     // A successful primary reply has no later model call to consume its guidance.
+    // Use plain text here. The tool loop can start a further round for late guidance.
+    await toolLoop(false);
     await ask(page, '/new');
     await to(page).selectOption('frigga');
     await expect(to(page)).toHaveValue('frigga');
@@ -1384,6 +1395,7 @@ test('Steer is consumed by a local fallback, and unconsumed guidance stays edita
     expect((await routing(page)).cloud.count).toBe(cloudBefore);
   } finally {
     await page.request.delete(trial, {headers: adminHeaders});
+    await toolLoop(previous);
     const current = await (await page.request.get(path, {headers: adminHeaders})).json();
     if (current.rows.length) {
       const cleared = await page.request.put(path, {headers: adminHeaders, data: {

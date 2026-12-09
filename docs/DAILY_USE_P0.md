@@ -21,7 +21,11 @@ The base version can stop a single text reply and [transfer selected short chats
 
 ### Checks on the combined preview
 
-For [Steer during a local retry](chat-reconnect.md#correct-a-running-local-reply), a controlled server held the first request until the desktop accepted a correction. After HTTP 503, the next model received the original question followed by one copy of the correction. The local title request omitted it. Separate tests exercised streaming, ordinary text, a smaller input limit and a tool loop with earlier effects. Recovery of unused guidance after Stop or return from Workshop is still open under H395 and D37.
+For [Steer during a local retry](chat-reconnect.md#correct-a-running-local-reply), a controlled server held the first request until the desktop accepted a correction. After HTTP 503, the next model received the original question followed by one copy of the correction. The local title request omitted it. Separate tests exercised streaming, ordinary text, a smaller input limit and a tool loop with earlier effects.
+
+For H395, try **Steer** again and press **Stop** before the next request. Open **Correction** and inspect the conversation. If the change is still needed, choose **Move to composer**, edit and send. A matching receipt clears a consumed copy, including when the stream ends before the separate queue confirmation arrives. The desktop preserves a newer draft. Optional encrypted recovery labels corrections separately. Returning guidance from Workshop tasks remains open under D37.
+
+The recovery change passed 693 focused backend checks on Linux and 691 on Windows with two POSIX skips. All 5,443 frontend tests passed. A desktop trial interrupted a real local HTTP stream, read the resumed receipt, then saved and unlocked an unconfirmed correction after reload without another send. The models and conversations in this trial were synthetic.
 
 The retry change passed 451 focused tests on Linux and 449 on Windows, where two POSIX permission checks were skipped. All 23 desktop routing scenarios passed with synthetic conversations and local responders. No live provider or personal history was needed.
 
@@ -179,7 +183,7 @@ The 220 P0 entries span 26 steps. The [full inventory](research/2026-12-08-herme
 | Requirement | What passed | What to keep open |
 | --- | --- | --- |
 | H697 | Deleting a conversation in one window notified the other. The draft survived. After explicit recovery, the model and saved history each received the question once. A replacement with the same ID also required review. | Other clients and attachment flows |
-| H060, H395 | Stop during a broken stream held two follow-ups until the user chose one. | Other input types and longer outages |
+| H060, H395 | Stop during a broken stream held two follow-ups until the user chose one. Desktop corrections now have separate queue and consumption receipts. A missing match leaves an editable copy. | Workshop tasks, other input types, cross-window recovery and longer outages |
 | H678 | An opted-in visible reply fragment survived Stop or reload without being replayed to the model. | Replies with no visible fragment and other adapters |
 | H300 | Reopening showed the recorded outcome of an approved file operation. | Actions without matching evidence still require a manual check |
 

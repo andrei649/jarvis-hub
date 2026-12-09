@@ -25,10 +25,29 @@ take up to 32. The replacement must have room for the updated request.
 In a tool loop, earlier tool results stay in the conversation. Guidance
 cannot approve an action. A partial streamed answer prevents automatic replay.
 
-If the turn ends without another request, check the answer before continuing.
-Repeat any missed correction explicitly. Do the same after **Stop**, a lost
-connection or a restart. A correction has no guaranteed handoff to a later
-turn or a Workshop task.
+Chat keeps a copy below the conversation until it can match the correction
+to a successful model request. The model may still ignore the instruction.
+If you press **Stop**, lose the connection or get a final answer before the
+next request, look for **Correction**. A copy can remain even when the model
+received the text, for example if the receipt was lost. Check the reply and
+any actions first.
+
+Open the copy. Once the turn ends, return to the same conversation and agent,
+clear the message box and choose **Move to composer**. Edit the text and
+decide whether to send it. If the original conversation cannot be confirmed,
+copy the text manually. **Discard copy** removes the local reminder only.
+Neither action starts a turn. A new question still follows your usual model,
+approval and hold settings. Workshop tasks have no automatic handoff.
+
+Copies normally last only in this tab. To keep readable text across reloads,
+enable [encrypted recovery](#recover-unsent-text) before the interruption.
+Opening a saved copy never resumes the request.
+
+For clients, a successful `POST /chat/steer` includes a random `steering.queue`
+for that live turn and a one-based `steering.position`. A terminal stream
+event can report the same queue and `steering.consumed`, the number taken
+from the front in order. Only clear a matching copy at or below that count.
+Keep it when either receipt is missing. These fields contain no message text.
 
 ### Read an interrupted answer after reopening
 
@@ -137,6 +156,8 @@ In desktop Chat, open **Options → Recover unsent text**. Enter a separate
 passphrase of at least 12 characters, choose **Start saving** and wait for
 the stop button before closing the dialog. Saving starts off. It stops on
 reload or a change of recipient, conversation or conversation instance.
+While enabled, it also saves unconfirmed corrections, labelled separately
+from ordinary follow-ups. A saved copy can outlive a later confirmation.
 If a first send assigns the chat an ID, enable saving again in that chat.
 Wait for **Unsent text saved** before leaving. Text typed during a pending
 or failed write may be missing. A stale copy can include a message already sent.

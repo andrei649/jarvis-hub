@@ -2,7 +2,7 @@
 
 ## December 9 · Compare daily work with Hermes 1.0
 
-Read the [Olympus comparison](research/2026-12-09-hermes-olympus.md). The release includes the sources behind all 35 earlier comparisons. The next ten checks, D36–D45, cover subsequent development and overlap the existing work. The preview has persistent read marks and [corrections during local retries](chat-reconnect.md#correct-a-running-local-reply). Next, check background alerts, recover guidance after Stop and on returning from Workshop, verify model destinations, restart jobs and reconnect tools. Keep the 220 daily priorities and the original ratings.
+Read the [Olympus comparison](research/2026-12-09-hermes-olympus.md). The release includes the sources behind all 35 earlier comparisons. The next ten checks, D36–D45, cover subsequent development and overlap the existing work. The preview has persistent read marks and [correction recovery after Stop or disconnect](chat-reconnect.md#correct-a-running-local-reply). Next, check background alerts, return unused guidance from Workshop to the correct chat, verify model destinations, restart jobs and reconnect tools. Keep the 220 daily priorities and the original ratings.
 
 ## December 8 · Make Nerva the daily assistant
 
