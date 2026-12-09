@@ -164,7 +164,7 @@ H436 passed its [desktop paging trial](hermes-preview.md#find-an-older-message) 
 
 **Step 13.** H554 and H555 passed their listed checks locally. The [consent trial](mcp-independent-consent.md) used a new session instance for expiry. Only permitted calls reached the independent server. The [catalog tests](mcp-catalog-change.md) refused an unsafe installation and rejected stale approvals when a tool changed, including after restart. The consent trial passed over stdio and loopback Streamable HTTP with event and JSON replies. The catalog trial used stdio. Remote transport checks and the rest of step 13 remain open. The table preserves the original review counts.
 
-The 220 P0 entries span 26 steps. The [full inventory](research/2026-12-08-hermes-audit.csv) retains the original ratings and acceptance criteria. The [35 newer comparisons](research/2026-12-08-hermes-changes.csv) overlap this inventory. Eleven call for development, thirteen need verification, five can wait and six are outside scope.
+The 220 P0 entries span 26 steps. The [full inventory](research/2026-12-08-hermes-audit.csv) retains the original ratings and acceptance criteria. The [35 newer comparisons](research/2026-12-08-hermes-changes.csv) overlap this inventory. Eleven call for development, thirteen need verification, five can wait and six are outside scope. The [Hermes 1.0 follow-up](research/2026-12-09-hermes-olympus.md) checks their release sources and adds D36–D45 as trials inside existing families. Start with the two-window unread test in D36.
 
 **Desktop evidence since the review, step 02.** The [browser trials](../frontend/e2e/routing-consent.spec.ts) passed on this combined build with disposable conversations and local model responders.
 

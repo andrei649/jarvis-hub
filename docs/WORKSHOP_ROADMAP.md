@@ -1,5 +1,9 @@
 # Nerva product roadmap · December 2026
 
+## December 9 · Compare daily work with Hermes 1.0
+
+Read the [Olympus comparison](research/2026-12-09-hermes-olympus.md). The release includes the sources behind all 35 earlier comparisons. The next ten checks, D36–D45, cover subsequent development and overlap the existing work. Start with persistent read state, corrections during retries, actual model destinations, job restarts and tool reconnects. Keep the 220 daily priorities and the original ratings.
+
 ## December 8 · Make Nerva the daily assistant
 
 Follow the [implementation order for all 220 P0 contracts](DAILY_USE_P0.md). Begin with one local conversation, verify its actual model and recover it after interruption. Move individual workflows as they pass the trials below.
