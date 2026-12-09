@@ -54,7 +54,7 @@ backup needs:
   Windows service without the NSSM marker) answers ``restart: "manual"``, and the stage
   and the listing carry ``action_needed`` (``manual_restart_hint``).
   ``backups/restore-history.jsonl`` keeps the trace, deferrals and cancellations included.
-  Process marks (``hub.lock``, ``runtime.pid``) are never archived or restored.
+  Process marks (hub lock, live profile endpoint and runtime PID) are never archived or restored.
 
 CLI: ``nerva backup create|list|verify|restore`` and, for the module itself,
 ``nerva-run -m agents.core.backup create|list|verify|restore`` (the one-command story;
@@ -93,6 +93,7 @@ from agents.core.env_config import env_float, env_int, env_str
 from agents.core.estop import SENTINEL_NAME as ESTOP_SENTINEL
 from agents.core.estop import SPAWN_PAUSE_SENTINEL
 from agents.core.paths import data_root
+from agents.core.profile_endpoint import FILE as PROFILE_ENDPOINT_FILE
 from agents.core.secrets import SecretStore, SecretStoreError, _looks_like_fernet_key
 
 logger = logging.getLogger("jarvis.backup")
@@ -114,7 +115,7 @@ _APPLY_LOCK = "restore.lock"               # held while a restore is checked and
 # archiving one and restoring it planted a stale pid (a reused one reads as a live hub or
 # coordinator) that deferred every later restore (H010 review r2). They are never
 # archived, and a restore keeps what the live root held instead of an archive's copy.
-_PROCESS_MARKS = frozenset({_RUNTIME_PID, "hub.lock"})
+_PROCESS_MARKS = frozenset({_RUNTIME_PID, "hub.lock", PROFILE_ENDPOINT_FILE})
 # Lease files beside a provider-selection store (``.settings.db.selection.lock``, any
 # depth) carry no data either: they exist only to be flock()ed, and the selection gate
 # refuses one that is not 0600. An archived copy came back from a restore as 0644, so
@@ -551,7 +552,7 @@ def _in_exec_cache(path: Path, root: Path, owner_root: tuple[str, ...] | None = 
 
 
 def _is_process_mark(path: Path, root: Path) -> bool:
-    """A process mark at the top of the data root (``hub.lock``, ``runtime.pid``), or a
+    """A process mark at the top of the data root, or a
     provider-selection lease file at any depth."""
     try:
         parts = Path(path).relative_to(root).parts
@@ -609,7 +610,7 @@ def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = No
 
     ``rollback=True`` names the archive as an automatic rollback point
     (``jarvis-backup-[quick-]prerestore-*``): only those are ever pruned by a restore,
-    never a backup the owner made. Process marks (``hub.lock``, ``runtime.pid``) are
+    never a backup the owner made. Process marks (lock, endpoint and PID) are
     never archived.
     """
     src = Path(source_root) if source_root else data_root()

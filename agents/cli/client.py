@@ -18,6 +18,8 @@ import urllib.request
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
+from agents.core import profile_endpoint
+
 DEFAULT_HUB_URL = "http://127.0.0.1:8080"
 
 
@@ -139,7 +141,8 @@ def hub_open(request, timeout: float = 30.0):
 
 
 #: Headers only the client itself sets (content type and credentials).
-_OWN_HEADERS = frozenset({"accept", "content-type", "x-admin-token", "x-user-token"})
+_OWN_HEADERS = frozenset({"accept", "content-type", "x-admin-token", "x-user-token",
+                          profile_endpoint.HEADER.lower()})
 
 
 class HubClient:
@@ -157,16 +160,57 @@ class HubClient:
         self.user_token = user_token
         self._opener = opener
         self._timeout = timeout
+        self._profile_run: str | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None, **kwargs: Any) -> HubClient:
         env = os.environ if environ is None else environ
-        return cls(
-            hub_url(env),
+        if env.get("JARVIS_PROFILE") or env.get("NERVA_PROFILE"):
+            from agents.core.env_alias import conflicts, normalized
+
+            if set(conflicts(env)) & {"JARVIS_PROFILE", "JARVIS_HOME", "JARVIS_MEMORY_DIR", "JARVIS_USER_HOME"}:
+                raise HubError(409, "Conflicting local profile settings. Use one spelling for each setting.")
+            env = normalized(env)
+        url = hub_url(env)
+        selected = (env.get("JARVIS_PROFILE") or "").strip()
+        run = None
+        if selected:
+            if selected == "default":
+                run = "default"
+            else:
+                try:
+                    port, run = profile_endpoint.read(env)
+                except (OSError, RuntimeError, ValueError):
+                    raise HubError(409, "No usable local profile endpoint. Start the selected profile "
+                                   "with nerva profile start NAME --port PORT.") from None
+                if not (env.get("NERVA_HUB_URL") or "").strip():
+                    url = f"http://127.0.0.1:{port}"
+            if not is_loopback_url(url) or urllib.parse.urlsplit(url).username is not None:
+                raise HubError(409, "Local profile selection requires a loopback hub. For a remote "
+                               "hub, select its URL without a local profile.")
+        client = cls(
+            url,
             admin_token=(env.get("JARVIS_ADMIN_TOKEN") or "").strip(),
             user_token=(env.get("JARVIS_USER_TOKEN") or "").strip(),
             **kwargs,
         )
+        client._profile_run = run
+        return client
+
+    def open_request(self, request: urllib.request.Request, *, timeout: float,
+                     opener: Callable[..., Any] | None = None):
+        dial = opener or self._opener
+        if self._profile_run:
+            # Never include the question, action, or account headers in the probe.
+            header = profile_endpoint.HEADER
+            probe = urllib.request.Request(f"{self.base_url}/healthz",
+                                           headers={header: "probe", "Cache-Control": "no-cache"})
+            with dial(probe, timeout=min(timeout, 5.0)) as response:
+                if response.headers.get(header) != self._profile_run:
+                    raise HubError(409, "The hub does not match the selected profile. Check "
+                                   "NERVA_HUB_URL and restart the intended profile with this version.")
+            request.add_header(header, self._profile_run)
+        return dial(request, timeout=timeout)
 
     def _sends_admin_token(self) -> bool:
         """The admin token goes to a hub on this machine, or over https to one the owner
@@ -192,7 +236,7 @@ class HubClient:
             f"{self.base_url}{path}", data=data, method=method, headers=sent
         )
         try:
-            with self._opener(request, timeout=self._timeout if timeout is None else timeout) as response:
+            with self.open_request(request, timeout=self._timeout if timeout is None else timeout) as response:
                 raw = response.read()
         except urllib.error.HTTPError as exc:
             reason, usage, stops = _error_details(exc)
@@ -221,7 +265,7 @@ class HubClient:
                 **self._headers(), "Accept": "text/event-stream"}
         request = urllib.request.Request(f"{self.base_url}{path}", data=data, method="POST", headers=sent)
         try:
-            response = self._opener(request, timeout=self._timeout if timeout is None else timeout)
+            response = self.open_request(request, timeout=self._timeout if timeout is None else timeout)
         except urllib.error.HTTPError as exc:
             reason, usage, stops = _error_details(exc)
             raise HubError(exc.code, reason, usage=usage, runtime_stops=stops) from None

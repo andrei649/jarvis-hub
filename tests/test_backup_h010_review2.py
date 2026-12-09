@@ -382,12 +382,15 @@ def test_a_restore_being_applied_cannot_be_cancelled(root):
 
 def test_process_marks_are_never_archived_or_restored(root):
     live = str(os.getppid())
+    (root / "hub.endpoint.json").write_text("temporary", encoding="ascii")
     (root / "runtime.pid").write_text(live, encoding="ascii")
     (root / "hub.lock").write_text(live, encoding="ascii")
     made = bk.create_backup(source_root=str(root))
     with tarfile.open(made["archive"], "r:gz") as tar:
         names = tar.getnames()
     assert "runtime.pid" not in names and "hub.lock" not in names
+    assert "hub.endpoint.json" not in names
+    (root / "hub.endpoint.json").unlink()
     # The operator stops what had the root open, then restores.
     (root / "runtime.pid").unlink()
     (root / "hub.lock").unlink()

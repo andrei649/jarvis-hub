@@ -188,7 +188,10 @@ class HubBackend:
 
         def reader():
             try:
-                response = self._opener(request, timeout=STREAM_TIMEOUT_SECONDS)
+                response = self.client.open_request(request, timeout=STREAM_TIMEOUT_SECONDS, opener=self._opener)
+            except HubError as exc:
+                put(("refused", exc.status))
+                return
             except urllib.error.HTTPError as exc:
                 put(("refused", exc.code))
                 return

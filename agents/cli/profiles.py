@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -17,6 +18,12 @@ from agents.core.paths import (
 
 class ProfileError(ValueError):
     pass
+
+
+def valid_port(value: str) -> int:
+    if not value.isascii() or not value.isdecimal() or len(value) > 5 or not 1 <= int(value) <= 65535:
+        raise argparse.ArgumentTypeError("port must be a number from 1 to 65535")
+    return int(value)
 
 
 def _linked(path: Path) -> bool:

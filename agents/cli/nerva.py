@@ -196,16 +196,23 @@ def build_parser() -> argparse.ArgumentParser:
     # H574 — the H689 profile for this invocation, before the verb (`nerva -p work doctor`).
     parser.add_argument("-p", "--profile", metavar="NAME", type=_profile_arg,
                         help="use this profile's data root, as JARVIS_PROFILE=NAME would "
-                             "('default' is the main one); online verbs still reach NERVA_HUB_URL")
+                             "('default' is the main one); online verbs discover and verify its local hub "
+                             "(an explicit NERVA_HUB_URL must match)")
     verbs = parser.add_subparsers(dest="verb", required=True, metavar="verb")
 
-    profile_cmd = verbs.add_parser("profile", help="create and inspect isolated local profiles")
+    profile_cmd = verbs.add_parser("profile", help="create, inspect, and start isolated local profiles")
     profile_verbs = profile_cmd.add_subparsers(dest="action", required=True, metavar="action")
     profile_verbs.add_parser("list", help="list local named profiles").add_argument("--json", action="store_true")
     profile_verbs.add_parser("status", help="show the profile selected for this command").add_argument("--json", action="store_true")
     profile_create = profile_verbs.add_parser("create", help="create an empty named profile")
     profile_create.add_argument("name", type=_profile_arg)
     profile_create.add_argument("--json", action="store_true")
+    from .profiles import valid_port
+    profile_start = profile_verbs.add_parser("start", help="run an existing named profile on loopback")
+    profile_start.add_argument("name", type=_profile_arg)
+    profile_start.add_argument("--port", type=valid_port, required=True)
+    profile_start.add_argument("--safe-mode", action="store_true")
+    profile_start.add_argument("--check", action="store_true", help="show the launch target without starting it")
 
     from .nous_auth import configure_parser as configure_nous_auth
     configure_nous_auth(verbs)
@@ -8456,13 +8463,27 @@ def cmd_profile(ns: argparse.Namespace, ctx: Context) -> int:
     from . import profiles
 
     try:
+        if ns.action == "start":
+            if (ns.name == "default" or (ns.profile is not None and ns.profile != ns.name)
+                    or any(name != ns.name for name in ns._ambient_profiles)):
+                raise profiles.ProfileError("select the same existing named profile for start and -p/JARVIS_PROFILE/NERVA_PROFILE")
+            result = profiles.status({**ctx.environ, "JARVIS_PROFILE": ns.name})
+            if not result["exists"]:
+                raise profiles.ProfileError(f"named profile does not exist: {ns.name}")
+            if not (REPO_ROOT / "scripts" / "start_profile.py").is_file():
+                ctx.err.write("profile start requires this checkout's scripts/start_profile.py launcher\n")
+                return EXIT_UNAVAILABLE
+            from scripts import start_profile
+
+            return start_profile.launch(Path(result["data_root"]), port=ns.port,
+                                        safe_mode=ns.safe_mode, check=ns.check, out=ctx.out)
         if ns.action == "create":
             result = profiles.create(ctx.environ, ns.name)
         elif ns.action == "list":
             result = profiles.list_profiles(ctx.environ)
         else:
             result = profiles.status(ctx.environ)
-    except profiles.ProfileError as exc:
+    except (profiles.ProfileError, ValueError) as exc:
         ctx.err.write(f"{exc}\n")
         return EXIT_USAGE
     except (OSError, RuntimeError) as exc:
@@ -8689,6 +8710,9 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
 
 def main(argv: list[str] | None = None, *, context: Context | None = None) -> int:
     raw = list(argv) if argv is not None else sys.argv[1:]
+    ambient = context.environ if context is not None else os.environ
+    ambient_profiles = tuple(ambient[key] for key in ("JARVIS_PROFILE", "NERVA_PROFILE")
+                             if ambient.get(key))
     if context is None:
         _apply_profile_early(raw)
     parser = build_parser()
@@ -8697,6 +8721,8 @@ def main(argv: list[str] | None = None, *, context: Context | None = None) -> in
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else EXIT_USAGE
     profile = getattr(ns, "profile", None)
+    if ns.verb == "profile" and ns.action == "start":
+        ns._ambient_profiles = ambient_profiles
     if profile is not None and context is None:
         # Offline verbs resolve the data root from this process's environment.
         os.environ.update({"JARVIS_PROFILE": profile})
@@ -8713,7 +8739,7 @@ def main(argv: list[str] | None = None, *, context: Context | None = None) -> in
     except HubUnavailable as exc:
         ctx.err.write(
             f"{exc.reason}. Start the hub (python serve.py) or point NERVA_HUB_URL at it "
-            f"(now {hub_url(ctx.environ)}).\n"
+            f"(now {exc.url}).\n"
         )
         return EXIT_NO_HUB
     except HubError as exc:

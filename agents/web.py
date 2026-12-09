@@ -55,6 +55,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
+from agents.core import profile_endpoint
 from agents.core.kanban.chat_sources import BoardReference, BoardSource
 
 logger = logging.getLogger("jarvis.web")
@@ -763,7 +764,8 @@ async def lifespan(application: FastAPI):
     vault_worker = asyncio.create_task(vault_sync.watch(vault_stop), name="vault-live-index")
     # H283: systemd's READY/STOPPING are not sent from here — uvicorn binds the port
     # only after this startup returns; serve.py's NotifyingServer sends them.
-    yield
+    with profile_endpoint.publish(application.state, os.environ, env_int("JARVIS_PORT", 8080)):
+        yield
     # H161: the clean-shutdown mark first — a later step that hangs must not make this
     # stop look like an out-of-memory kill to the next start.
     resource_pressure.monitor().stop()
@@ -937,6 +939,21 @@ _NO_STORE_PATHS = {
 
 @app.middleware("http")
 async def _no_store_for_polling(request: Request, call_next):
+    # The CLI checks a content-free probe first. Check again on the actual
+    # request in case another profile has taken over the port in between.
+    expected = request.headers.getlist(profile_endpoint.HEADER)
+    if expected:
+        current = getattr(request.app.state, "profile_run", None)
+        if expected == ["probe"] and request.method == "GET" and request.url.path == "/healthz":
+            response = await call_next(request)
+            if (current and _real_client_host(request) in _LOCALHOSTS
+                    and not getattr(request.state, "untrusted_host", True)):
+                response.headers[profile_endpoint.HEADER] = current
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        if not current or expected != [current]:
+            return JSONResponse({"error": "profile_changed"}, status_code=409,
+                                headers={"Cache-Control": "no-store"})
     response = await call_next(request)
     if request.url.path in _NO_STORE_PATHS:
         response.headers["Cache-Control"] = "no-store"

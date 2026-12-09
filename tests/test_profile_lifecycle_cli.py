@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -9,10 +10,13 @@ import sys
 
 import pytest
 
+from agents.cli import nerva
 
-def run_cli(tmp_path, *args, profile=None):
+
+def run_cli(tmp_path, *args, profile=None, alias_profile=None):
     env = os.environ.copy()
     env.pop("JARVIS_PROFILE", None)
+    env.pop("NERVA_PROFILE", None)
     env.pop("JARVIS_ENV", None)
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
@@ -20,6 +24,8 @@ def run_cli(tmp_path, *args, profile=None):
                JARVIS_HOME=str(tmp_path / "install"), JARVIS_TESTING="1", PYTHONUTF8="1")
     if profile:
         env["JARVIS_PROFILE"] = profile
+    if alias_profile:
+        env["NERVA_PROFILE"] = alias_profile
     return subprocess.run([sys.executable, "-m", "agents.cli.nerva", *args],
                           env=env, text=True, capture_output=True, timeout=30)
 
@@ -94,6 +100,70 @@ def test_archive_is_not_offered_without_runtime_safe_locking(tmp_path):
     result = run_cli(tmp_path, "profile", "archive", "demo")
     assert result.returncode != 0
     assert not (tmp_path / "install-profiles").exists()
+
+
+@pytest.mark.parametrize("selection", [(), ("-p", "demo"), ("--profile=demo",)])
+def test_start_check_uses_existing_profile_and_context_output(tmp_path, monkeypatch, selection):
+    from scripts import start_profile
+
+    root = tmp_path / "install-profiles" / "demo"
+    root.mkdir(parents=True)
+    (root / ".env").write_text("SYNTHETIC_SECRET=do-not-print-this\n", encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    out, err = io.StringIO(), io.StringIO()
+    ctx = nerva.Context(environ={"JARVIS_HOME": str(tmp_path / "install"), "HOME": str(home),
+                                 "JARVIS_TESTING": "1"}, out=out, err=err)
+    monkeypatch.setattr(start_profile.subprocess, "Popen", lambda *a, **kw: pytest.fail("started hub"))
+    monkeypatch.setattr(start_profile.os, "execve", lambda *a: pytest.fail("started hub"))
+    before = list(root.iterdir())
+    assert nerva.main([*selection, "profile", "start", "demo", "--port", "8123", "--check"],
+                      context=ctx) == 0
+    assert f"Profile:  {root}" in out.getvalue()
+    assert "http://127.0.0.1:8123" in out.getvalue()
+    assert "do-not-print-this" not in out.getvalue() + err.getvalue()
+    assert list(root.iterdir()) == before
+    assert not (tmp_path / "install").exists()
+
+
+@pytest.mark.parametrize("port", ["0", "65536", "bad", "-1", "1" * 5000])
+def test_start_requires_valid_explicit_port(tmp_path, port):
+    result = run_cli(tmp_path, "profile", "start", "demo", "--port", port, "--check")
+    assert result.returncode == 2
+    assert not (tmp_path / "install-profiles").exists()
+
+
+def test_start_refuses_missing_profile_and_conflicting_selection(tmp_path):
+    missing = run_cli(tmp_path, "profile", "start", "demo", "--port", "8123", "--check")
+    assert missing.returncode == 2 and not missing.stdout
+    assert run_cli(tmp_path, "profile", "start", "demo", "--check").returncode == 2
+    assert run_cli(tmp_path, "profile", "start", "default", "--port", "8123", "--check").returncode == 2
+    assert run_cli(tmp_path, "profile", "create", "demo").returncode == 0
+    assert run_cli(tmp_path, "profile", "create", "house").returncode == 0
+    for selected, profile in (((), "house"), (("-p", "house"), None),
+                              (("--profile=house",), None)):
+        refused = run_cli(tmp_path, *selected, "profile", "start", "demo",
+                          "--port", "8123", "--check", profile=profile)
+        assert refused.returncode == 2 and not refused.stdout
+    alias_conflict = run_cli(tmp_path, "profile", "start", "demo", "--port", "8123",
+                             "--check", alias_profile="house")
+    assert alias_conflict.returncode == 2 and not alias_conflict.stdout
+    matching = run_cli(tmp_path, "-p", "demo", "profile", "start", "demo",
+                       "--port", "8123", "--check", profile="demo")
+    assert matching.returncode == 0, matching.stderr
+    assert "http://127.0.0.1:8123" in matching.stdout
+
+
+def test_start_reports_missing_checkout_launcher(tmp_path, monkeypatch):
+    root = tmp_path / "install-profiles" / "demo"
+    root.mkdir(parents=True)
+    out, err = io.StringIO(), io.StringIO()
+    ctx = nerva.Context(environ={"JARVIS_HOME": str(tmp_path / "install"), "JARVIS_TESTING": "1"},
+                        out=out, err=err)
+    monkeypatch.setattr(nerva, "REPO_ROOT", tmp_path)
+    assert nerva.main(["profile", "start", "demo", "--port", "8123", "--check"], context=ctx) == 5
+    assert out.getvalue() == ""
+    assert "scripts/start_profile.py" in err.getvalue()
 
 
 def _directory_link(link, target):

@@ -2,6 +2,7 @@
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -47,9 +48,48 @@ def test_check_prints_selected_paths_without_reading_dotenv_or_starting_the_hub(
     assert start_profile.main(["--check", str(profile)]) == 0
     output = capsys.readouterr()
     assert str(profile) in output.out and str(start_profile.ROOT) in output.out
+    assert "URL:" not in output.out  # The profile .env may choose a port when none was supplied.
     assert "do-not-print-this" not in output.out + output.err
     assert list(profile.iterdir()) == [dotenv]
     assert not (tmp_path / "hub").exists()
+
+
+@pytest.mark.parametrize("port", ["0", "65536", "abc", "1.5", "1" * 5000])
+def test_script_rejects_invalid_port_without_launching(tmp_path, port, monkeypatch):
+    profile = tmp_path / "hub-profiles" / "studio"
+    profile.mkdir(parents=True)
+    monkeypatch.setattr(start_profile.subprocess, "Popen", lambda *a, **kw: pytest.fail("started hub"))
+    with pytest.raises(SystemExit) as refused:
+        start_profile.main([str(profile), "--port", port])
+    assert refused.value.code == 2
+
+
+@pytest.mark.parametrize("platform", ["nt", "posix"])
+def test_explicit_port_reaches_clean_child_on_both_platforms(tmp_path, monkeypatch, platform):
+    profile = tmp_path / "hub-profiles" / "studio"
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("JARVIS_PORT", "9999")
+    monkeypatch.setenv("NERVA_PORT", "9998")
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-private")
+    expected_env = start_profile.profile_environment(profile)
+    expected_env["JARVIS_PORT"] = "8123"
+    command = [sys.executable, "-s", str(start_profile.ROOT / "serve.py"), "--safe-mode"]
+    fake_os = SimpleNamespace(name=platform, environ=os.environ, path=os.path,
+                              chdir=MagicMock(), execve=MagicMock(side_effect=SystemExit(23)))
+    monkeypatch.setattr(start_profile, "os", fake_os)
+    popen = MagicMock()
+    popen.return_value.__enter__.return_value.wait.return_value = 23
+    monkeypatch.setattr(start_profile.subprocess, "Popen", popen)
+    if platform == "nt":
+        assert start_profile.launch(profile, port=8123, safe_mode=True) == 23
+        popen.assert_called_once_with(command, cwd=start_profile.ROOT, env=expected_env, shell=False)
+    else:
+        with pytest.raises(SystemExit, match="23"):
+            start_profile.launch(profile, port=8123, safe_mode=True)
+        fake_os.chdir.assert_called_once_with(start_profile.ROOT)
+        fake_os.execve.assert_called_once_with(sys.executable, command, expected_env)
+        popen.assert_not_called()
+    assert "OPENAI_API_KEY" not in expected_env and "NERVA_PORT" not in expected_env
 
 
 def test_normal_launch_runs_this_checkout_and_forwards_safe_mode(tmp_path, monkeypatch):
