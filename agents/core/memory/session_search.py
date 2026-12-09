@@ -41,7 +41,6 @@ imports through the desktop transcript reader and keep the answer private.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 import sqlite3
@@ -56,7 +55,7 @@ from agents.core.memory.persistence import memory_dir
 from agents.core.security.quarantine import detect_injection
 from agents.core.security.rag_guard import REDACTION
 from agents.core.security.recall_taint import mark_turn_recall_tainted
-from agents.core.session_files import is_session_snapshot_payload, is_session_stem
+from agents.core.session_files import is_session_stem
 from agents.core.tool_rpc import ToolRPCValidationError
 from agents.core.validation import is_valid_session_id
 
@@ -171,17 +170,6 @@ def _candidates(root: Path, session_id: str | None) -> list[Path]:
     return [path for _mtime, _stem, path in keyed]
 
 
-def _load(path: Path) -> dict | None:
-    try:
-        if path.stat().st_size > MAX_SNAPSHOT_BYTES:
-            return None
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return None
-    return data if is_session_snapshot_payload(data) else None
-
-
 def _snippet(text: str, index: int) -> str:
     if len(text) <= SNIPPET_CHARS:
         return text
@@ -274,9 +262,9 @@ def _scan(root: Path, terms: list[str], role: str | None, session_id: str | None
         if scanned >= MAX_SESSIONS:
             stopped_by = "max_sessions"
             break
-        payload = _load(path)
+        payload, classification = session_index.read_snapshot(path, MAX_SNAPSHOT_BYTES)
         if payload is None:
-            skipped += 1
+            skipped += classification == "skipped"
             continue
         scanned += 1
         try:
@@ -344,7 +332,7 @@ def _search_index(root: Path, terms: list[str], role: str | None,
             (match, session_id, session_id, role, role, MAX_INDEX_CANDIDATES + 1),
         ).fetchall()
         recorded = conn.execute(
-            "SELECT stem, indexed FROM sessions WHERE ? IS NULL OR stem = ?",
+            "SELECT stem, indexed, digest FROM sessions WHERE ? IS NULL OR stem = ?",
             (session_id, session_id),
         ).fetchall()
     except sqlite3.Error as exc:
@@ -355,7 +343,9 @@ def _search_index(root: Path, terms: list[str], role: str | None,
     pending = [stem for stem in synced["pending"] if session_id is None or stem == session_id]
     unsynced = set(pending)
     scanned = sum(1 for row in recorded if row["indexed"] and row["stem"] not in unsynced)
-    skipped = sum(1 for row in recorded if not row["indexed"] and row["stem"] not in unsynced)
+    skipped = sum(1 for row in recorded if not row["indexed"]
+                  and row["digest"] != session_index.NON_SESSION_DIGEST
+                  and row["stem"] not in unsynced)
     stopped_by = None
     if len(rows) > MAX_INDEX_CANDIDATES:
         rows = rows[:MAX_INDEX_CANDIDATES]

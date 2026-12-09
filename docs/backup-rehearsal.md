@@ -25,7 +25,38 @@ Check the output after each command and stop on a mismatch. Leave overwrite prot
 
 The desktop upload path accepts encrypted archives with a matching key up to 512 MiB. Server encryption and decryption can still need memory for the whole archive. A live desktop restore requires approval and applies on a subsequent startup. It keeps current credentials and hooks by default. Offline extraction can include the archived copies.
 
+## Repair chat search offline
+
+Use this when an older conversation opens but search misses its words. The saved conversations and the search database are separate. A verified **full** backup lets you rehearse on a copy. Quick database backups can omit the conversation files.
+
+1. Stop the hub, background coordinator and other writers for the profile. Keep the original and the verified archive. Restore into a new empty directory as above. Use the absolute path of that directory for `PROFILE_DIRECTORY`.
+2. From the repository with the project environment active, run the commands below. The first check can report `missing` in a fresh restore. If it reports `current`, you can skip rebuilding.
+
+```sh
+python -m scripts.chat_index check "PROFILE_DIRECTORY"
+python -m scripts.chat_index rebuild "PROFILE_DIRECTORY"
+python -m scripts.chat_index check "PROFILE_DIRECTORY"
+```
+
+3. Expect `current` and exit code zero after repair. Reopen the isolated copy. In [Chat or Workshop](hermes-preview.md#find-an-older-message), check an older message, a recent one and an imported conversation. Keep the original until you have compared the result.
+
+| Result | Next action |
+| --- | --- |
+| `missing`, `stale` or `damaged` | Rebuild on the stopped copy. Normal search can create a missing index on demand. |
+| `active` or `changed` | Stop writers and retry on a stable copy. |
+| `sidecars` | Use a verified fresh restore. Keep SQLite journals with their original database. |
+| `incomplete` | Inspect unreadable, malformed or oversized snapshots privately. The command leaves the previous index in place. |
+| `unavailable` | Check the directory, permissions, free space and SQLite FTS5 support. Linked paths are refused. |
+
+Both commands take the profile lock and can update its process marker. Allow space for a new index and, during checking, a private working copy of the old one. Checks compare stored rows and searchable text against a fresh build and verify SQLite and full-text integrity. Rebuild replaces only the derived search database after checking the new copy. Keep interrupted `.chat-index-*` working directories private. Neither command starts the hub.
+
+`expected_turns` counts indexed snapshot turns. Unopened imports and continuations can also appear in search through the checkpoint database. Rebuilding cannot recover deleted messages, omitted import data or damaged source snapshots. This procedure covers desktop chat search only.
+
+New archives omit the root chat index and its temporary state. Older archives may contain verbatim search text and still need normal verification. Keep them private. On restore the hub discards the derived index so subsequent searches use the restored messages.
+
 ## What passed in the December 9 preview
+
+For H693, a stopped test profile lost search rows, then saved another conversation. The checker reported stale data. A verified encrypted restore rebuilt all 104 matches. The source remained stale and the conversation file hashes matched. A [separate regression](../tests/test_h693_chat_index.py) reopened a native conversation and an unopened Hermes import after restoring from a profile with an unreadable index.
 
 For H162, a named test profile created a full encrypted archive. Chromium and Firefox saved it with header authentication and no picker. Chromium also saved it with an owner session. All three files matched the original name and SHA-256. The trial found no archive entry in browser Cache Storage.
 

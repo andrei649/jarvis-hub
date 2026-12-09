@@ -4,6 +4,8 @@
 
 Follow the [implementation order for all 220 P0 contracts](DAILY_USE_P0.md). Begin with one local conversation, verify its actual model and recover it after interruption. Move individual workflows as they pass the trials below.
 
+For the migration rehearsal, [check search on a restored copy](backup-rehearsal.md#repair-chat-search-offline) before moving more history. The desktop preview can rebuild its chat index while the profile is stopped.
+
 Start with **SW-01** in the [active backlog](../BACKLOG.md#daily-use-after-hermes--2026-12-08). The [new audit](research/2026-12-08-hermes-audit.md) maps every original contract and the newer upstream work. The previous finish line covered nine selected outcomes. That decision and the December Workshop results remain valid within their original scope.
 
 **Proposed first use.** Start on Windows with a fresh local profile, one familiar model, one project and synthetic copies. Keep Hermes available. Use Nerva for a low-risk task as soon as the running build and the local route are clear. A browser tab can point at an older server. Check both versions before judging a feature. Adapt the five tasks to actual use and record any substitutions before the trial.
