@@ -28,7 +28,7 @@
 | Domain | Mods | LOC | Routes | Top Hub Modules (used_by) |
 |---|---:|---:|---:|---|
 | core | 246 | 100,277 | 0 | __init__.py(214), paths.py(210), web_helpers.py(106) |
-| routers | 121 | 38,468 | 942 | _deps.py(108), _component.py(20), integrations_setup.py(7) |
+| routers | 121 | 38,510 | 942 | _deps.py(108), _component.py(20), integrations_setup.py(7) |
 | autonomy | 79 | 38,015 | 0 | queue.py(28), __init__.py(21), policy.py(18) |
 | llm | 105 | 33,166 | 0 | __init__.py(47), data_handling.py(37), base.py(36) |
 | kanban | 49 | 22,578 | 46 | kanban_db.py(28), __init__.py(28), context.py(27) |
@@ -38,7 +38,7 @@
 | cli | 29 | 16,554 | 0 | nerva.py(10), client.py(8), chat_prompts.py(3) |
 | channels | 48 | 14,638 | 0 | outbound_safety.py(19), outbound.py(9), __init__.py(9) |
 | observability | 29 | 13,592 | 0 | capability_registry.py(8), egress_monitor.py(6), tool_events.py(6) |
-| memory | 41 | 13,187 | 0 | __init__.py(21), persistence.py(14), manager.py(8) |
+| memory | 41 | 13,206 | 0 | __init__.py(21), persistence.py(14), manager.py(8) |
 | workspace | 24 | 13,174 | 0 | __init__.py(28), errors.py(18), db.py(17) |
 | mcp | 18 | 10,958 | 0 | client.py(6), http_transport.py(6), catalog.py(5) |
 | vendor | 81 | 8,660 | 0 | __init__.py(24), base.py(20), providers.py(20) |

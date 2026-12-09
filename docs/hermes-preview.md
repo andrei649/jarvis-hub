@@ -62,6 +62,20 @@ Open the last part to continue the most recent exchange. Search older parts for 
 
 **Windows trial.** On disposable copies of both database layouts in the December audit, the importer process exited after committing part one. A new process recovered the receipt. Repeating the transfer preserved the same three destination IDs and all 205 eligible messages. The release-layout trial undid all three parts. On the development layout, the desktop showed one imported and two remaining in the saved partial report. Owner search found the first and last messages and omitted a model-only row. After restart, resuming the last part by title sent its final marker to a loopback test responder. The first part's marker stayed out of that request. Undo protected the continued chat and removed the other two. Both source database hashes stayed unchanged.
 
+### Find an older message
+
+As the owner, open **Chat → Options → Search chat history**. Enter words from a message. Use **Next page** to go beyond the first 20 matches. **Previous page** returns to the pages already displayed. Choose **Review source** to check the current message before continuing. Opening a result does not send it to a model.
+
+In **Workshop → Find saved work**, use **Next chat page**. Projects, sources and cards stay in place while you browse conversations. Select **Open exact result** to read the matching turn. Changing the query starts over. If the order changes while you browse, run the search again.
+
+Both views include retained native messages, archived conversations and unopened imported or continued text. Ranked snapshots come first, followed by unopened histories in newest-session order. The hub checks each returned message against its current readable transcript, masks recognized secrets and omits flagged text. Guests cannot request any page. Previously displayed pages can age while the dialog is open. Search again to refresh them.
+
+A page can be empty after filtering. Continue if a next button is available. If the hub reports incomplete coverage, narrow the terms or retry when busy conversations are idle. Deleted turns, unretained messages and omitted import data cannot be recovered through search.
+
+**API.** Send the same query to `POST /sessions/search` and pass the previous `next_cursor` as `cursor`. Keep it private. There are at most 20 results and 100 candidate checks per page. A changed query or reordered prefix can return HTTP 409. Restart without a cursor. When there is no cursor, `truncated` can still signal a scan limit or unavailable history. The indexed search considers up to 5,000 candidates. Its fallback has separate time and snapshot limits. Unopened histories contribute at most 5,000 matches. This desktop change leaves the model tool and native mobile unchanged.
+
+**December 9 trial.** In a disposable profile, the [built desktop test](../frontend/e2e/routing-consent.spec.ts) opened the final message of a 41-turn import on page three in both Chat and Workshop. It also checked a native match and keyboard focus after paging. A separate trial used a split synthetic Hermes transfer. After switching profiles and restarting, all 103 expected matches appeared once across six pages, even with a different page size. The guest request and the old cursor in an empty profile were refused. A concurrent import changed the result order. Workshop asked for a fresh search and then displayed the new message. [Backend tests](../tests/test_session_transcript.py) cover archived results, changed order, masking and an empty intermediate page.
+
 ### File conversations in a Workshop project
 
 Create the destination board first. Stop the destination hub and coordinator. For a named profile, keep the same base `JARVIS_HOME` and set `JARVIS_PROFILE` for every command, or put `-p NAME` before `import`. Use the actual profile directory for `NERVA_DATA`.

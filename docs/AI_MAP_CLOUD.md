@@ -912,26 +912,26 @@
 - POST /api/self-improvement/enable :141 (self_improvement_enable) [admin_guard]
 - GET /api/self-improvement/status :106 (self_improvement_status) [admin_guard]
 ### agents/core/routers/sessions.py (20) <- ui:cockpit.tsx
-- POST /api/chat/cloud-history/preview :54 (preview_cloud_history)
-- GET /sessions :349 (get_sessions) [user_guard]
-- POST /sessions/continue :847 (continue_session) [admin_guard]
-- POST /sessions/import :242 (import_session) [admin_guard]
-- GET /sessions/page :299 (get_sessions_page) [admin_guard]
-- POST /sessions/resolve :66 (resolve_session) [admin_guard]
-- POST /sessions/resume :762 (resume_session) [user_guard]
-- POST /sessions/search :174 (search_session_messages) [admin_guard]
-- GET /sessions/todo :709 (get_recent_plans) [user_guard]
-- DELETE /sessions/{session_id} :544 (delete_session) [admin_guard]
-- POST /sessions/{session_id}/archive :467 (archive_session) [user_guard]
-- GET /sessions/{session_id}/context :744 (get_session_context) [admin_guard]
-- POST /sessions/{session_id}/pin :479 (pin_session) [user_guard]
-- GET /sessions/{session_id}/presence :619 (get_session_presence) [admin_guard]
-- PATCH /sessions/{session_id}/title :496 (rename_session) [user_guard]
-- GET /sessions/{session_id}/todo :729 (get_session_plan) [user_guard]
-- GET /sessions/{session_id}/trajectories :674 (get_session_trajectories) [admin_guard]
-- GET /sessions/{session_id}/transcript :646 (get_session_transcript) [admin_guard]
-- POST /sessions/{session_id}/unarchive :473 (unarchive_session) [user_guard]
-- POST /sessions/{session_id}/unpin :485 (unpin_session) [user_guard]
+- POST /api/chat/cloud-history/preview :55 (preview_cloud_history)
+- GET /sessions :391 (get_sessions) [user_guard]
+- POST /sessions/continue :889 (continue_session) [admin_guard]
+- POST /sessions/import :284 (import_session) [admin_guard]
+- GET /sessions/page :341 (get_sessions_page) [admin_guard]
+- POST /sessions/resolve :67 (resolve_session) [admin_guard]
+- POST /sessions/resume :804 (resume_session) [user_guard]
+- POST /sessions/search :197 (search_session_messages) [admin_guard]
+- GET /sessions/todo :751 (get_recent_plans) [user_guard]
+- DELETE /sessions/{session_id} :586 (delete_session) [admin_guard]
+- POST /sessions/{session_id}/archive :509 (archive_session) [user_guard]
+- GET /sessions/{session_id}/context :786 (get_session_context) [admin_guard]
+- POST /sessions/{session_id}/pin :521 (pin_session) [user_guard]
+- GET /sessions/{session_id}/presence :661 (get_session_presence) [admin_guard]
+- PATCH /sessions/{session_id}/title :538 (rename_session) [user_guard]
+- GET /sessions/{session_id}/todo :771 (get_session_plan) [user_guard]
+- GET /sessions/{session_id}/trajectories :716 (get_session_trajectories) [admin_guard]
+- GET /sessions/{session_id}/transcript :688 (get_session_transcript) [admin_guard]
+- POST /sessions/{session_id}/unarchive :515 (unarchive_session) [user_guard]
+- POST /sessions/{session_id}/unpin :527 (unpin_session) [user_guard]
 ### agents/core/routers/skill_curator.py (8)
 - GET /api/curator/backups :180 (backups) [admin_guard]
 - GET /api/curator/ledger :173 (ledger) [admin_guard]
@@ -2008,7 +2008,7 @@
 - openrouter_image.py (270L) by:2 sym:model_capabilities:67,normalize_request:73 tst:test_openrouter_image — Fixed OpenRouter image catalog and bounded na
 - registry.py (220L) by:3 sym:strict_json:20,registry_fingerprint:32 tst:test_h517_local_provider+3 — Data-only local image protocols. Reading conf
 - xai_image.py (187L) by:2 sym:model_capabilities:36,normalize_request:41 tst:test_xai_image — Fixed xAI Imagine image request and result co
-### Domain: memory [agents/core/memory/*] (41 modules, 13,187 LOC)
+### Domain: memory [agents/core/memory/*] (41 modules, 13,206 LOC)
 - __init__.py (4L) by:21 tst:test_atomic_json_writes+68
 - _episode_operations.py (1267L) by:2 sym:EpisodeAuditEvent:66,EpisodeMutation:264 caps:_MAX_AUDIT_REASON_CHARS=1024 — Deterministic manual operations for the bound
 - _episode_retrieval.py (61L) by:1 sym:retrieve_episodes:14 — Current-revision selection for the bounded Ep
@@ -2044,7 +2044,7 @@
 - second_brain.py (479L) by:8 sym:local_project_view:53,local_project_view_allowed:62 env:NERVA_AI_KB_FTS_DB,NERVA_AUTOSTART_MEMORY_COPILOT,NERVA_MEMORY_COPILOT_SCRIPT tst:test_second_brain_memory+1 — Read-only, local-only bridge to the owner's c
 - seed_graph.py (81L) by:1 sym:seed_graph:49 env:NERVA_PUBLIC_PROFILE tst:test_h206_memory_explorer+2 — Seed the knowledge graph with known facts abo
 - session_index.py (581L) by:4 sym:IndexUnavailable:98,index_path:115 caps:MAX_INDEX_SNAPSHOT_BYTES=64000000,MAX_TURN_CHARS=20000 tst:test_session_index_erasure+2 — session_index.py — the CJK-aware FTS5 index o
-- session_search.py (497L) by:2 sym:preflight:123,match_for_terms:287 caps:DEFAULT_LIMIT=5,MAX_INDEX_SECONDS=2.0 tst:test_h443_review_fixes+7 — session_search.py — the model searches what w
+- session_search.py (516L) by:2 sym:preflight:123,match_for_terms:287 caps:DEFAULT_LIMIT=5,MAX_INDEX_SECONDS=2.0 tst:test_h443_review_fixes+7 — session_search.py — the model searches what w
 - session_undo.py (32L) by:1 sym:undo_last_exchange:15 — Conversation-only undo backed by the durable
 - store.py (766L) by:8 sym:VectorRecord:53,VectorStore:63 opt:numpy tst:test_data_purge_memory+13 — store.py — Memory stores for Jarvis.
 - timeline.py (393L) by:3 sym:learning_entry_id:90,ring_fact_id:96 tst:test_h046_journey+2 — timeline.py — unified "Today in Jarvis" feed
@@ -2138,7 +2138,7 @@
 - weather.py (48L) sym:WeatherPlugin:9 tst:test_plugin_honesty+1
 - web_providers.py (725L) by:5 sym:PolicyBlock:98,ProviderFailure:104 env:SEARXNG_URL,TAVILY_API_KEY tst:test_h310_web_parity+5 — web_providers.py — the search backends behind
 - websearch.py (717L) by:3 sym:PageRead:127,SearchOutcome:158 caps:MAX_RESULT_URL_CHARS=2048 tst:test_first_run_command_center+10 — websearch.py — Web search plugin for Vision (
-### Domain: routers [agents/core/routers/*] (121 modules, 38,468 LOC)
+### Domain: routers [agents/core/routers/*] (121 modules, 38,510 LOC)
 - __init__.py (7L) by:7 tst:test_action_auth_matrix+284 — Per-domain FastAPI routers extracted from the
 - _component.py (81L) by:20 sym:ResolvedComponent:44,component_unavailable:52 tst:test_comfyui_history_outcome+17 — Shared `orch.<component>` → 503 guard for the
 - _deps.py (57L) by:108 sym:user_guard:26,admin_guard:30 tst:test_agent_opinions+80 — Lazy auth-guard dependencies for extracted ro
@@ -2232,7 +2232,7 @@
 - security_hud.py (99L) by:1 sym:get_security:31,security_status:45 — Security HUD reads (bare /security + /securit
 - security_skills.py (77L) by:1 sym:MapBody:26,PlaybookBody:31 — Security Skills pack (0.42) — curated defensi
 - self_improvement.py (165L) by:1 sym:self_improvement_status:106,self_improvement_enable:141 tst:test_g1_managed_review+1 — Self-Improvement dashboard: read-only aggrega
-- sessions.py (856L) by:1 sym:preview_cloud_history:54,ResolveSessionRequest:59 tst:test_cli_session_history+16 — Session endpoints — extracted from web.py (CL
+- sessions.py (898L) by:1 sym:preview_cloud_history:55,ResolveSessionRequest:60 tst:test_cli_session_history+16 — Session endpoints — extracted from web.py (CL
 - skill_curator.py (229L) by:1 sym:CuratorArgs:36,PreviewBody:75 tst:test_h027_curator_route — Owner-only, review-bound HTTP surface for the
 - skill_setup.py (150L) by:2 sym:same_origin_write:50,skill_setup:93 — G20 skills distribution, H342: the values a s
 - skill_taps.py (237L) by:1 sym:taps_list:51,TapAddBody:60 tst:test_g20_skills_distribution — G20 skills distribution, H025/H335: skill tap
@@ -2450,7 +2450,7 @@
 - win_job_process.py (542L) by:4 sym:JobCleanupUnverified:38,new_child_nonce:42 tst:test_workspace_ocr+1 — Windows-only, parent-owned Job process for th
 - workshop_publications.py (256L) by:2 sym:create_draft:52,validate_activate:105 — Named, immutable Workshop copies in Workspace
 
-## 6. Complete Frontend TS/TSX & JS Surface (443 files, 101,920 LOC)
+## 6. Complete Frontend TS/TSX & JS Surface (443 files, 102,013 LOC)
 - frontend/src/agent-roster.tsx (190L) apis:/api/admin/agents,/api/admin/agents/roster,/api/agent-templates
 - frontend/src/analytics.ts (108L) apis:/api/analytics/event
 - frontend/src/api/actions.ts (237L) apis:/api/agents,/api/channels/inbox,/api/ops/estop+8
@@ -2474,7 +2474,7 @@
 - frontend/src/blender-export.tsx (203L)
 - frontend/src/board-sources.tsx (84L)
 - frontend/src/burst.tsx (403L)
-- frontend/src/chat-history-search.tsx (232L)
+- frontend/src/chat-history-search.tsx (276L)
 - frontend/src/chat-routing-policy.tsx (8L)
 - frontend/src/chat-task-dialog.tsx (98L)
 - frontend/src/cloud-history.ts (22L)
@@ -2774,7 +2774,7 @@
 - frontend/src/workshop-studio/WorkshopDeepResearch.tsx (256L)
 - frontend/src/workshop-studio/WorkshopHandoff.tsx (138L) apis:/api/workshop/handoff/inspect
 - frontend/src/workshop-studio/WorkshopPublication.tsx (155L) apis:/api/workspace/session,/api/workspace/workshop-publications,/api/workspace/workshop-publications/recipients
-- frontend/src/workshop-studio/WorkshopSearch.tsx (158L)
+- frontend/src/workshop-studio/WorkshopSearch.tsx (207L)
 - frontend/src/workshop-studio/WorkshopSources.tsx (236L)
 - frontend/src/workspace/api/account.ts (45L) apis:/api/workspace/departments,/api/workspace/invites/accept,/api/workspace/invites/lookup+11
 - frontend/src/workspace/api/admin.ts (85L) apis:/api/workspace/admin/audit/verify,/api/workspace/admin/departments,/api/workspace/admin/departments/{}+7

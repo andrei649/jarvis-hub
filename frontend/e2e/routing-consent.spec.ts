@@ -587,10 +587,22 @@ test('task model choices survive reload and a stale window cannot overwrite them
   await first.getByRole('button', {name:'Clear profile override'}).click();
   await expect(first).toContainText('Task model saved.');
   await expect(first.getByRole('button', {name:'Clear profile override'})).toHaveCount(0);
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('jarvis:locale_changed', {detail:'ro'})));
-  const ro = page.getByRole('region', {name:'Modele pentru sarcini'});
-  await expect(ro.getByLabel('ID model', {exact:true})).toBeVisible();
-  expect(await ro.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  // Language persists in the shared test profile across browser contexts.
+  const language = async (code: 'EN' | 'RO') => {
+    const saved = page.waitForResponse(r => r.request().method() === 'PUT'
+      && new URL(r.url()).pathname === '/api/preferences/appearance' && r.ok()
+      && r.request().postDataJSON().lang === code.toLowerCase(), {timeout: 15000});
+    await page.getByRole('radio', {name: new RegExp('^' + code + ' ')}).click();
+    await saved;
+  };
+  await language('RO');
+  try {
+    const ro = page.getByRole('region', {name:'Modele pentru sarcini'});
+    await expect(ro.getByLabel('ID model', {exact:true})).toBeVisible();
+    expect(await ro.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  } finally {
+    await language('EN');
+  }
 });
 
 test('page through native and imported history and inspect the last turn in Chat and Workshop', async ({page}) => {
@@ -598,6 +610,7 @@ test('page through native and imported history and inspect the last turn in Chat
   const query = 'history' + id.slice(0, 8);
   const last = query + ' imported 40';
   await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
   await ask(page, '/new');
   await to(page).selectOption('frigga');
   await ask(page, query + ' native');
