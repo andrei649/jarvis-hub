@@ -14,12 +14,24 @@ from agents.core.tool_rpc import ToolRPCServer, bind_tool_turn, reset_tool_turn
 class Runner:
     def __init__(self):
         self.calls = []
+        self.change_calls = []
 
     def propose(self, blueprint, params, *, agent):
         self.calls.append((blueprint, params, agent))
         if params.get("message") == "Refuse":
             raise ValueError("bad schedule")
         return {"id": "jp-1", "blueprint": blueprint, "agent": agent}
+
+    def propose_change(self, operation, job, changes, *, agent):
+        self.change_calls.append((operation, job, changes, agent))
+        if job == "secret error":
+            raise ValueError("stored private message: password")
+        if job == "safe error":
+            error = ValueError("stored private message: password")
+            error.public_reason = "Choose an existing job."
+            raise error
+        return {"id": "jp-change", "operation": operation, "name": "Private name",
+                "action": {"message": "stored private message: password"}}
 
 
 async def call(server, args, *, principal=None, origin="generated", turn="t1", actor="friday"):
@@ -54,6 +66,28 @@ async def test_owner_chat_proposes_with_bound_actor_and_never_arms():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("args,operation,changes", [
+    ({"operation": "edit", "job": "Daily reminder", "changes": {"message": "New text"}},
+     "edit", {"message": "New text"}),
+    ({"operation": "pause", "job": "job-id"}, "pause", {}),
+    ({"operation": "pause", "job": "job-id", "changes": {}}, "pause", {}),
+])
+async def test_change_proposal_only_returns_review_handle(args, operation, changes):
+    runner = Runner()
+    server = ToolRPCServer(enqueue=lambda *a, **k: 1)
+    register_job_proposal_tool(server, runner=lambda: runner)
+
+    result = await call(server, args)
+
+    assert result == {"ok": True, "proposal": {"id": "jp-change", "operation": operation},
+                      "applied": False, "review": result["review"]}
+    assert "Scheduled jobs" in result["review"]
+    assert "Private name" not in str(result)
+    assert "stored private message" not in str(result)
+    assert runner.change_calls == [(operation, args["job"], changes, "friday")]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("principal,origin,turn", [
     (Principal(channel="web", admin=False), "generated", "t1"),
     (Principal(channel="telegram", admin=True), "generated", "t1"),
@@ -70,6 +104,23 @@ async def test_only_clean_interactive_web_owner_turn_can_propose(principal, orig
                         principal=principal, origin=origin, turn=turn)
     assert result["ok"] is False
     assert runner.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("principal,origin,turn", [
+    (Principal(channel="web", admin=False), "generated", "t1"),
+    (Principal(channel="telegram", admin=True), "generated", "t1"),
+    (Principal(channel="web", admin=True), "inbound", "t1"),
+    (Principal(channel="web", admin=True), "generated", None),
+])
+async def test_change_requires_clean_interactive_web_owner_turn(principal, origin, turn):
+    runner = Runner()
+    server = ToolRPCServer(enqueue=lambda *a, **k: 1)
+    register_job_proposal_tool(server, runner=lambda: runner)
+    result = await call(server, {"operation": "pause", "job": "Private name"},
+                        principal=principal, origin=origin, turn=turn)
+    assert result["ok"] is False
+    assert runner.change_calls == []
 
 
 @pytest.mark.asyncio
@@ -135,6 +186,32 @@ async def test_bad_arguments_missing_runner_and_backend_refusal_do_not_schedule(
     assert result == {"ok": False, "reason": "job_proposal_refused", "detail": "bad schedule"}
 
 
+@pytest.mark.asyncio
+async def test_change_shape_and_refusals_do_not_leak_saved_details():
+    runner = Runner()
+    server = ToolRPCServer(enqueue=lambda *a, **k: 1)
+    register_job_proposal_tool(server, runner=lambda: runner)
+    invalid = (
+        {"operation": "edit", "job": "id"},
+        {"operation": "pause", "job": "id", "changes": {"message": "x"}},
+        {"operation": "edit", "job": "id", "changes": {"cron": "x"}},
+        {"operation": "edit", "job": "id", "changes": {"name": 3}},
+        {"operation": "edit", "job": " ", "changes": {"name": "x"}},
+        {"operation": "edit", "job": "id", "changes": {"name": "x"}, "params": {}},
+        {"operation": "create", "job": "id", "changes": {"name": "x"}},
+    )
+    for args in invalid:
+        assert await call(server, args) == {"ok": False, "reason": "job_proposal_bad_args"}
+    assert runner.change_calls == []
+
+    generic = await call(server, {"operation": "pause", "job": "secret error"})
+    safe = await call(server, {"operation": "pause", "job": "safe error"})
+    assert generic == {"ok": False, "reason": "job_proposal_refused",
+                       "detail": "The requested change could not be proposed."}
+    assert safe == {"ok": False, "reason": "job_proposal_refused", "detail": "Choose an existing job."}
+    assert "password" not in str((generic, safe))
+
+
 def test_schema_is_derived_from_the_live_blueprint_catalog():
     from agents.core.autonomy.jobs import blueprint_catalog
 
@@ -152,3 +229,6 @@ def test_schema_is_derived_from_the_live_blueprint_catalog():
     assert schema["properties"]["blueprint"]["enum"] == [item["id"] for item in catalog]
     assert set(schema["properties"]["params"]["properties"]) == {
         field["key"] for item in catalog for field in item["fields"]}
+    assert schema["properties"]["operation"]["enum"] == ["edit", "pause"]
+    assert set(schema["properties"]["changes"]["properties"]) == {
+        "name", "schedule_text", "message", "prompt"}

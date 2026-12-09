@@ -111,8 +111,11 @@ async def jobs_list():
         return _unavailable()
     requests = [receipt for row in runner.store.dispatch.outstanding()
                 if (receipt := runner.store.dispatch.get(row["id"])) is not None]
+    pending = runner.store.proposals.list()
+    # Older clients label every item in proposals as a new, local-only job.
     return nocache_json({"jobs": [_job_view(runner, job) for job in runner.store.list()], "scheduler": runner.snapshot(),
-                         "requests": requests, "proposals": runner.store.proposals.list(),
+                         "requests": requests, "proposals": [p for p in pending if "operation" not in p],
+                         "change_proposals": [p for p in pending if "operation" in p],
                          "unread_inbox_count": runner.store.outputs.unread_count()})
 
 
@@ -211,13 +214,14 @@ async def jobs_create(body: JobCreateBody, request: Request):
 class ProposalDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    decision: Literal["accept", "dismiss"]
+    decision: Literal["accept", "dismiss", "edit", "pause"]
 
 
 @router.post("/api/jobs/proposals/{proposal_id}", dependencies=[Depends(admin_guard)])
 async def decide_job_proposal(proposal_id: str, body: ProposalDecision):
-    """Review a saved template. The caller cannot replace the proposed action."""
+    """Review a saved suggestion. The caller cannot replace the proposed action."""
     from agents.core.autonomy.jobs import JobCreateReplay
+    from agents.core.autonomy.jobs_proposals import ProposalConflict
 
     runner = _runner()
     if runner is None:
@@ -226,10 +230,16 @@ async def decide_job_proposal(proposal_id: str, body: ProposalDecision):
         if body.decision == "dismiss":
             if runner.store.proposals.dismiss(proposal_id):
                 return nocache_json({"ok": True, "dismissed": True})
-        else:
+        elif body.decision == "accept":
             return _created(runner, *runner.accept_proposal(proposal_id))
+        else:
+            job, operation, replayed = runner.apply_change(proposal_id, body.decision)
+            return nocache_json({"ok": True, "operation": operation, "replayed": replayed,
+                                 "job": _job_view(runner, job)})
     except JobCreateReplay as exc:
         return _replay_creation(runner, exc.receipt, proposal_id)
+    except ProposalConflict as exc:
+        return JSONResponse({"error": "proposal_conflict", "detail": str(exc)}, status_code=409)
     except KeyError:
         pass
     except ValueError as exc:

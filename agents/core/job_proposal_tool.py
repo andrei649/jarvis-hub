@@ -33,12 +33,18 @@ def _schema(catalog: list[dict]) -> dict:
         "type": "object",
         "properties": {
             "blueprint": {"type": "string", "enum": [item["id"] for item in catalog],
-                          "description": "Choose an existing Scheduled jobs blueprint."},
+                          "description": "For a new job, choose an existing Scheduled jobs blueprint."},
             "params": {"type": "object", "properties": properties,
                        "additionalProperties": False,
-                       "description": "Use only fields supported by the selected blueprint; its required fields must be supplied."},
+                       "description": "For a new job, use only fields supported by the selected blueprint; supply its required fields."},
+            "operation": {"type": "string", "enum": ["edit", "pause"],
+                          "description": "For an existing job, request an edit or pause for owner review."},
+            "job": {"type": "string", "description": "Exact existing job name or ID; required with operation."},
+            "changes": {"type": "object", "properties": {
+                key: {"type": "string"} for key in ("name", "schedule_text", "message", "prompt")},
+                "additionalProperties": False,
+                "description": "For edit, supply one or more changed fields. For pause, omit or leave empty."},
         },
-        "required": ["blueprint", "params"],
         "additionalProperties": False,
     }
 
@@ -77,32 +83,55 @@ def register_job_proposal_tool(server: Any, *, runner: Callable[[], Any]) -> str
     async def _handle(args: dict) -> dict:
         if not _owner_context() or current_tool_turn() is None:
             return {"ok": False, "reason": "job_proposal_owner_chat_only"}
-        if (set(args) != {"blueprint", "params"} or not isinstance(args["blueprint"], str)
-                or not isinstance(args["params"], dict)):
+        if not isinstance(args, dict):
             return {"ok": False, "reason": "job_proposal_bad_args"}
-        blueprint, params = args["blueprint"], args["params"]
-        try:
-            instantiate_blueprint(blueprint, params)
-        except (ValueError, TypeError) as exc:
-            return {"ok": False, "reason": "job_proposal_invalid", "detail": str(exc)}
+        change = "operation" in args
+        if change:
+            operation, job, changes = args.get("operation"), args.get("job"), args.get("changes", {})
+            if (not {"operation", "job"} <= args.keys() or set(args) - {"operation", "job", "changes"}
+                    or operation not in ("edit", "pause") or not isinstance(job, str) or not job.strip()
+                    or not isinstance(changes, dict) or set(changes) - {"name", "schedule_text", "message", "prompt"}
+                    or any(not isinstance(value, str) for value in changes.values())
+                    or (operation == "pause" and changes) or (operation == "edit" and not changes)):
+                return {"ok": False, "reason": "job_proposal_bad_args"}
+        else:
+            if (set(args) != {"blueprint", "params"} or not isinstance(args["blueprint"], str)
+                    or not isinstance(args["params"], dict)):
+                return {"ok": False, "reason": "job_proposal_bad_args"}
+            blueprint, params = args["blueprint"], args["params"]
+            try:
+                instantiate_blueprint(blueprint, params)
+            except (ValueError, TypeError) as exc:
+                return {"ok": False, "reason": "job_proposal_invalid", "detail": str(exc)}
         target = runner()
-        if target is None or not callable(getattr(target, "propose", None)):
+        method = "propose_change" if change else "propose"
+        if target is None or not callable(getattr(target, method, None)):
             return {"ok": False, "reason": "job_proposals_unavailable"}
         actor = current_tool_actor()
         if not actor:
             return {"ok": False, "reason": "job_proposal_actor_unavailable"}
         try:
-            proposal = await asyncio.to_thread(target.propose, blueprint, params, agent=actor)
+            if change:
+                proposal = await asyncio.to_thread(target.propose_change, operation, job, changes, agent=actor)
+            else:
+                proposal = await asyncio.to_thread(target.propose, blueprint, params, agent=actor)
         except ValueError as exc:
-            return {"ok": False, "reason": "job_proposal_refused", "detail": str(exc)}
+            detail = getattr(exc, "public_reason", None) if change else str(exc)
+            return {"ok": False, "reason": "job_proposal_refused",
+                    "detail": detail if isinstance(detail, str) else "The requested change could not be proposed."}
         except Exception:
             logger.warning("job proposal unavailable", exc_info=True)
             return {"ok": False, "reason": "job_proposals_unavailable"}
+        if change:
+            return {"ok": True, "proposal": {"id": proposal["id"], "operation": operation},
+                    "applied": False, "review": REVIEW}
         return {"ok": True, "proposal": proposal, "scheduled": False, "review": REVIEW}
 
     server.register_tool(
         TOOL_NAME, _handle, gated=False,
-        description=("Propose a scheduled job for the owner to review. It does not create, arm or run a job. "
+        description=("Propose a new scheduled job with blueprint and params, or request an edit or pause "
+                     "of an existing job with operation and its exact name or ID. Edit requires changes; "
+                     "pause takes no changes. Every request waits for owner review and does not apply or run a job. "
                      "The owner reviews it in Chat → Options → Scheduled jobs; results stay in Jobs. "
                      + descriptions),
         input_schema=_schema(catalog), capability_id="tool:propose_job",

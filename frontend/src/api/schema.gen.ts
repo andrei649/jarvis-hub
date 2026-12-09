@@ -913,7 +913,7 @@ export interface paths {
         put?: never;
         /**
          * Decide Job Proposal
-         * @description Review a saved template. The caller cannot replace the proposed action.
+         * @description Review a saved suggestion. The caller cannot replace the proposed action.
          */
         post: operations["decide_job_proposal_api_jobs_proposals__proposal_id__post"];
         delete?: never;
@@ -21561,7 +21561,7 @@ export interface components {
              * Decision
              * @enum {string}
              */
-            decision: "accept" | "dismiss";
+            decision: "accept" | "dismiss" | "edit" | "pause";
         };
         /** ProposalSelection */
         ProposalSelection: {

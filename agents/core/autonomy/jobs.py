@@ -1080,7 +1080,10 @@ class JobStore:
 
     def get(self, job_id: str) -> Job | None:
         with self._lock:
-            row = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (str(job_id),)).fetchone()
+            return self._get_locked(job_id)
+
+    def _get_locked(self, job_id: str) -> Job | None:
+        row = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (str(job_id),)).fetchone()
         return self._row_to_job(row) if row else None
 
     def list(self) -> list[Job]:
@@ -1136,6 +1139,7 @@ class JobStore:
         options: dict | None = None,
         continuity: bool | None = None,
         context_from: str | list[str] | None = None,
+        proposal: dict | None = None,
     ) -> Job:
         """Change what an existing job *is*, under the same rules that created it.
 
@@ -1222,6 +1226,8 @@ class JobStore:
                     cron, _description = resolve_schedule(text, zone=self._schedule_zone())
                     fields["schedule_text"] = text
                     fields["cron"] = cron
+                if proposal is not None:
+                    self.proposals.claim_change_locked(proposal, current, fields.get("cron", current.cron))
                 for key in ("action", "options"):
                     if key in fields:
                         fields[key] = json.dumps(fields[key], ensure_ascii=False)
@@ -1292,6 +1298,9 @@ class JobStore:
                 self._conn.execute("BEGIN IMMEDIATE")
                 # A historical run and incident remain inspectable after configuration removal.
                 cursor = self._conn.execute("DELETE FROM jobs WHERE id = ?", (str(job_id),))
+                # Pending reviews contain a copy of the old configuration.
+                self._conn.execute("DELETE FROM job_proposals WHERE json_extract(details, '$.job_id')=?",
+                                   (str(job_id),))
                 self._conn.execute("DELETE FROM job_latest_outputs WHERE job_id = ?", (str(job_id),))
                 self._conn.execute("DELETE FROM job_run_inbox WHERE job_id = ?", (str(job_id),))
                 self._conn.execute("DELETE FROM job_notepad_kv WHERE job_id = ?", (str(job_id),))
@@ -1942,6 +1951,12 @@ class JobRunner:
     def propose(self, blueprint: str, params: dict, *, agent: str) -> dict:
         return self.store.proposals.propose(blueprint, params, agent=agent)
 
+    def propose_change(self, operation: str, job: str, changes: dict, *, agent: str) -> dict:
+        return self.store.proposals.propose_change(operation, job, changes, agent=agent)
+
+    def apply_change(self, proposal_id: str, operation: str):
+        return self.store.proposals.apply_change(self, proposal_id, operation)
+
     def _scheduled_agent(self, action):
         agent = str(action.get("agent") or "jarvis")
         # Interactive routing can fall back to Jarvis. A scheduled prompt must
@@ -2097,10 +2112,13 @@ class JobRunner:
 
     def pause(self, job_id: str, reason: str) -> Job:
         job = self.store.pause(job_id, reason)
+        self._after_pause(job_id)
+        return job
+
+    def _after_pause(self, job_id: str) -> None:
         self.unregister(job_id)
         self.store.dispatch.cancel_queued(job_id, origin=("first_run", "first_run_asked"),
                                           reason="job paused before its first run")
-        return job
 
     def resume(self, job_id: str) -> Job:
         job = self.store.resume(job_id)

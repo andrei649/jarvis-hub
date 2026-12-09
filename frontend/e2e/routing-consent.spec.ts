@@ -2092,15 +2092,18 @@ test('review model proposals in Chat and accept once across two windows', async 
   };
   const before = await jobs();
   const cloud = (await routing(page)).cloud.count;
-  try {
-    await enableTools(true);
-    for (const blueprint of ['reminder', 'habit_reminder']) {
-      const reply = await ask(page, `Propose the trial ${blueprint} for month ${month}. Use propose_job for owner review.`);
-      expect(reply.end.text).toContain('Review the pending suggestion');
+  const propose = async (...requests: string[]) => {
+    try {
+      await enableTools(true);
+      for (const request of requests) {
+        const reply = await ask(page, `Propose the trial ${request}. Use propose_job for owner review.`);
+        expect(reply.end.text).toContain('Review the pending suggestion');
+      }
+    } finally {
+      await enableTools(previous);
     }
-  } finally {
-    await enableTools(previous);
-  }
+  };
+  await propose(`reminder for month ${month}`, `habit_reminder for month ${month}`);
   expect((await routing(page)).cloud.count).toBe(cloud);
   const pending = await jobs();
   expect(pending.jobs).toHaveLength(before.jobs.length);
@@ -2108,14 +2111,13 @@ test('review model proposals in Chat and accept once across two windows', async 
   const open = async (target: Page) => {
     await target.getByRole('button', {name: 'Options', exact: true}).click();
     await target.getByRole('button', {name: 'Scheduled jobs', exact: true}).click();
-    const region = target.getByRole('region', {name: 'Pending automation review'});
-    await expect(region).toContainText('Stretch after lunch');
-    await expect(region).toContainText(`0 12 1 ${month} *`);
-    await expect(region).toContainText('frigga');
-    return region;
+    return target.getByRole('region', {name: 'Pending automation review'});
   };
   await page.reload();
   const panel = await open(page);
+  await expect(panel).toContainText('Stretch after lunch');
+  await expect(panel).toContainText(`0 12 1 ${month} *`);
+  await expect(panel).toContainText('frigga');
   await panel.getByRole('button', {name: 'Dismiss Habit reminder'}).click();
   await expect.poll(async () => (await jobs()).proposals.length).toBe(1);
   const second = await page.context().newPage();
@@ -2138,6 +2140,36 @@ test('review model proposals in Chat and accept once across two windows', async 
   expect(job.attempts).toBe(0);
   expect(after.requests.some((r: {job_id: string}) => r.job_id === job.id)).toBe(false);
   await second.close();
+  const current = async () => (await jobs()).jobs.find((j: {id: string}) => j.id === job.id);
+  const confirm = async (name: string) => {
+    page.once('dialog', dialog => dialog.accept());
+    await panel.getByRole('button', {name, exact: true}).click();
+  };
+  await page.reload();
+  await to(page).selectOption('frigga');
+  await propose(`edit for job ${job.id}`, `pause for job ${job.id}`);
+  expect((await current()).action.message).toBe('Stretch after lunch');
+  await open(page);
+  await expect(panel).toContainText('Stretch after lunch');
+  await expect(panel).toContainText('Walk around the block');
+  await confirm('Apply changes to Reminder');
+  await expect.poll(async () => (await current()).name).toBe('Afternoon walk');
+  const conflict = page.waitForResponse(r => r.url().includes('/api/jobs/proposals/') && r.status() === 409);
+  await confirm('Pause Reminder');
+  await conflict;
+  expect((await current()).paused_reason).toBeFalsy();
+  await panel.getByRole('button', {name: 'Dismiss Reminder', exact: true}).click();
+  await expect.poll(async () => (await jobs()).change_proposals.length).toBe(0);
+  await page.reload();
+  await to(page).selectOption('frigga');
+  await propose(`pause_again for job ${job.id}`);
+  await open(page);
+  await confirm('Pause Afternoon walk');
+  await expect.poll(async () => (await current()).paused_reason).toBeTruthy();
+  expect((await current()).action.message).toBe('Walk around the block');
+  expect((await current()).options.deliver).toEqual([]);
+  expect((await current()).attempts).toBe(0);
+  expect((await routing(page)).cloud.count).toBe(cloud);
   expect((await page.request.delete('/api/jobs/' + job.id, {headers: adminHeaders})).ok()).toBeTruthy();
 });
 

@@ -172,6 +172,106 @@ describe('JobsPanel', () => {
     } finally { confirm.mockRestore(); }
   });
 
+  it('reviews an edit against the exact existing job, options and action before applying it', async () => {
+    const before = {...JOB, options: {deliver: ['telegram:owner'], webhook: 'https://example.test/hook'}, created_at: '2026-09-01T08:00:00Z'};
+    const edit = {...proposal, id: 'p-edit', operation: 'edit', blueprint: null, job_id: JOB.id,
+      name: 'stand-up tomorrow', schedule_text: 'every weekday at 10', cron: '0 10 * * 1-5',
+      action: {type: 'ask', agent: 'friday', prompt: 'Send full report to team'}, before};
+    const calls = mockFetch({
+      'POST /api/jobs/proposals/p-edit': {ok: true, operation: 'edit', job: {...before, name: edit.name}, confirmation: 'Updated schedule'},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [before], change_proposals: [edit], scheduler: {alive: true}},
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      render(<JobsPanel />);
+      const region = await screen.findByRole('region', {name: 'Pending automation review'});
+      expect(region.textContent).toContain(JOB.id);
+      expect(region.textContent).toContain('Before');
+      expect(region.textContent).toContain('After');
+      expect(region.textContent).toContain('stand-up tomorrow');
+      expect(region.textContent).toContain('telegram:owner');
+      expect(region.textContent).toContain('https://example.test/hook');
+      expect(region.textContent).toContain('paused job stays paused');
+      expect(region.textContent).toContain('Existing queued work, including a pending first run, can still run');
+      expect(region.textContent).not.toContain('Accepting schedules this task');
+      expect(screen.getByLabelText('Current action for stand-up').textContent).toContain('stand-up');
+      expect(screen.getByLabelText('Proposed action for stand-up').textContent).toContain('Send full report to team');
+      expect(screen.getAllByText(JOB.id).length).toBeGreaterThan(1);
+      fireEvent.click(screen.getByRole('button', {name: 'Apply changes to stand-up'}));
+      expect(calls.filter(c => c.method === 'POST')).toHaveLength(0);
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining(JOB.id));
+      confirm.mockReturnValue(true);
+      fireEvent.click(screen.getByRole('button', {name: 'Apply changes to stand-up'}));
+      await waitFor(() => expect(calls.find(c => c.method === 'POST')?.body).toEqual({decision: 'edit'}));
+      expect((await screen.findByRole('status')).textContent).toContain('Changes applied');
+      expect(screen.getByRole('status').textContent).not.toContain('Scheduled');
+    } finally { confirm.mockRestore(); }
+  });
+
+  it('reviews a pause in Romanian and leaves running work explicit', async () => {
+    const previousLang = document.documentElement.lang;
+    document.documentElement.lang = 'ro';
+    const pause = {...proposal, id: 'p-pause', operation: 'pause', blueprint: null, job_id: JOB.id,
+      name: JOB.name, schedule_text: JOB.schedule_text, cron: JOB.cron, action: JOB.action,
+      before: {...JOB, delivery: ['telegram'], options: {}, created_at: '2026-09-01T08:00:00Z'}};
+    const calls = mockFetch({
+      'POST /api/jobs/proposals/p-pause': {ok: true, operation: 'pause', job: {...JOB, paused_reason: 'paused by the owner'}, confirmation: 'Paused'},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [JOB], change_proposals: [pause], scheduler: {alive: true}},
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      render(<JobsPanel />);
+      const region = await screen.findByRole('region', {name: 'Verificarea automatizărilor propuse'});
+      expect(region.textContent).toContain('lucrările deja în execuție continuă');
+      expect(region.textContent).toContain('Livrarea rezultatului · telegram');
+      expect(region.textContent).not.toContain('Acceptarea programează');
+      fireEvent.click(screen.getByRole('button', {name: 'Pune în pauză stand-up'}));
+      await waitFor(() => expect(calls.find(c => c.method === 'POST')?.body).toEqual({decision: 'pause'}));
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining(JOB.id));
+      expect((await screen.findByRole('status')).textContent).toContain('Pusă în pauză');
+    } finally { confirm.mockRestore(); document.documentElement.lang = previousLang; }
+  });
+
+  it('refreshes an edit conflict without applying the stale proposal again', async () => {
+    const edit = {...proposal, id: 'p-edit', operation: 'edit', blueprint: null, job_id: JOB.id,
+      before: {...JOB, options: {}, created_at: '2026-09-01T08:00:00Z'}};
+    const calls = mockFetch({
+      'POST /api/jobs/proposals/p-edit': {__status: 409, body: {error: 'proposal_conflict', detail: 'The change was saved but scheduler setup is unconfirmed.'}},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [JOB], change_proposals: [edit], scheduler: {alive: true}},
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      render(<JobsPanel />);
+      fireEvent.click(await screen.findByRole('button', {name: 'Apply changes to stand-up'}));
+      await waitFor(() => expect(calls.filter(c => c.method === 'GET' && c.url.endsWith('/api/jobs')).length).toBeGreaterThan(1));
+      expect(calls.filter(c => c.method === 'POST')).toHaveLength(1);
+      expect(screen.getByRole('status').textContent).toContain('saved but scheduler setup is unconfirmed');
+    } finally { confirm.mockRestore(); }
+  });
+
+  it('describes a replayed pause decision without claiming the job is still paused', async () => {
+    const pause = {...proposal, id: 'p-pause', operation: 'pause', blueprint: null, job_id: JOB.id,
+      name: JOB.name, schedule_text: JOB.schedule_text, cron: JOB.cron, action: JOB.action,
+      before: {...JOB, options: {}, created_at: '2026-09-01T08:00:00Z'}};
+    mockFetch({
+      'POST /api/jobs/proposals/p-pause': {ok: true, operation: 'pause', replayed: true, job: JOB, confirmation: 'Current job is running'},
+      'GET /api/jobs/blueprints': BLUEPRINTS,
+      'GET /api/jobs': {jobs: [JOB], change_proposals: [pause], scheduler: {alive: true}},
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      render(<JobsPanel />);
+      fireEvent.click(await screen.findByRole('button', {name: 'Pause stand-up'}));
+      const status = await screen.findByRole('status');
+      expect(status.textContent).toContain('This pause decision was already applied');
+      expect(status.textContent).not.toContain('Current job is running');
+      expect(status.textContent).not.toContain('Already paused');
+    } finally { confirm.mockRestore(); }
+  });
+
   it('reviews unresolved deliveries first, pages, and can include closed records', async () => {
     const first = {id: 7, job_id: JOB.id, run_id: 12, target: 'owner-chat', status: 'held',
       revision: 'r1', attempts: 0, created_at: '2026-12-09T08:00:00Z', can_retry: false, can_acknowledge: true};

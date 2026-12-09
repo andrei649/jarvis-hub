@@ -1942,7 +1942,7 @@
         "handler_ref": null,
         "limitations": ""
       },
-      "description": "Propose a scheduled job for the owner to review. It does not create, arm or run a job. The owner reviews it in Chat → Options → Scheduled jobs; results stay in Jobs. morning_brief: What happened overnight and what needs you, from the task queue and memory. Parameters: schedule_text; evening_retro: What was delivered today and what is still waiting on you. Parameters: schedule_text; reminder: A fixed message to you, on a schedule. No model is involved. Parameters: schedule_text, message; ask_agent: A prompt to one agent, on a schedule. The agent keeps a notepad between runs so it reports what changed, not the same three things every morning. Parameters: schedule_text, prompt, agent; inbox_watch: Every two hours Friday checks the inbox for anything that needs you and reports only what is new since her last note. Parameters: schedule_text; price_watch: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, product, threshold; competitor_watch: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, competitor; weekly_review: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, focus; calendar_preview: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, horizon; research_digest: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, topic; project_checkin: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, project; meeting_prep: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, meeting; learning_review: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, subject; habit_reminder: A fixed reminder. No model. Parameters: schedule_text, habit; subscription_review: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, scope; backup_review: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, scope",
+      "description": "Propose a new scheduled job with blueprint and params, or request an edit or pause of an existing job with operation and its exact name or ID. Edit requires changes; pause takes no changes. Every request waits for owner review and does not apply or run a job. The owner reviews it in Chat → Options → Scheduled jobs; results stay in Jobs. morning_brief: What happened overnight and what needs you, from the task queue and memory. Parameters: schedule_text; evening_retro: What was delivered today and what is still waiting on you. Parameters: schedule_text; reminder: A fixed message to you, on a schedule. No model is involved. Parameters: schedule_text, message; ask_agent: A prompt to one agent, on a schedule. The agent keeps a notepad between runs so it reports what changed, not the same three things every morning. Parameters: schedule_text, prompt, agent; inbox_watch: Every two hours Friday checks the inbox for anything that needs you and reports only what is new since her last note. Parameters: schedule_text; price_watch: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, product, threshold; competitor_watch: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, competitor; weekly_review: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, focus; calendar_preview: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, horizon; research_digest: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, topic; project_checkin: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, project; meeting_prep: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, meeting; learning_review: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, subject; habit_reminder: A fixed reminder. No model. Parameters: schedule_text, habit; subscription_review: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, scope; backup_review: Uses configured agent capabilities; unavailable sources are reported explicitly. Parameters: schedule_text, scope",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1966,7 +1966,7 @@
               "subscription_review",
               "backup_review"
             ],
-            "description": "Choose an existing Scheduled jobs blueprint."
+            "description": "For a new job, choose an existing Scheduled jobs blueprint."
           },
           "params": {
             "type": "object",
@@ -2048,13 +2048,40 @@
               }
             },
             "additionalProperties": false,
-            "description": "Use only fields supported by the selected blueprint; its required fields must be supplied."
+            "description": "For a new job, use only fields supported by the selected blueprint; supply its required fields."
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "edit",
+              "pause"
+            ],
+            "description": "For an existing job, request an edit or pause for owner review."
+          },
+          "job": {
+            "type": "string",
+            "description": "Exact existing job name or ID; required with operation."
+          },
+          "changes": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "schedule_text": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "description": "For edit, supply one or more changed fields. For pause, omit or leave empty."
           }
         },
-        "required": [
-          "blueprint",
-          "params"
-        ],
         "additionalProperties": false
       }
     },

@@ -39,6 +39,142 @@ def test_pending_template_survives_reopen_and_never_queues_an_immediate_model_tu
         second.store.close()
 
 
+def test_review_changes_by_name_or_id_and_replay_after_restart(tmp_path):
+    path = tmp_path / "jobs.db"
+    owner = runner(path)
+    try:
+        job = owner.store.create(name="Lunch", schedule_text="every day at 12",
+                                 action={"type": "remind", "message": "Read"}, options={"deliver": []})
+        pause = owner.propose_change("pause", "lunch", {}, agent="friday")
+        assert pause["before"]["runnable"] and owner.store.get(job.id).runnable
+        paused, op, replay = owner.apply_change(pause["id"], "pause")
+        assert (paused.runnable, op, replay) == (False, "pause", False)
+        edit = owner.propose_change("edit", job.id, {"name": "Break", "message": "Walk",
+                                    "schedule_text": "in 2 hours"}, agent="friday")
+        assert edit["before"]["name"] == "Lunch" and edit["before"]["action"]["message"] == "Read"
+        assert edit["action"]["message"] == "Walk"
+        assert owner.store.get(job.id).name == "Lunch"
+        with pytest.raises(KeyError):
+            owner.accept_proposal(edit["id"])
+        changed, op, replay = owner.apply_change(edit["id"], "edit")
+        assert (changed.name, op, replay) == ("Break", "edit", False)
+        assert changed.id == job.id and changed.cron == edit["cron"]
+        assert changed.action["message"] == "Walk" and not changed.runnable
+        assert changed.options["deliver"] == [] and not owner.store.dispatch.outstanding()
+        owner.resume(job.id)
+    finally:
+        owner.store.close()
+    reopened = runner(path)
+    try:
+        assert reopened.apply_change(pause["id"], "pause")[2]
+        assert reopened.apply_change(edit["id"], "edit")[2]
+        assert reopened.store.get(job.id).runnable
+        assert len(reopened.store.list()) == 1
+        assert not reopened.store.proposals.list()
+    finally:
+        reopened.store.close()
+
+
+def test_reject_ambiguous_names_and_unreviewable_changes(tmp_path):
+    owner = runner(tmp_path / "jobs.db")
+    try:
+        for _ in range(2):
+            job = owner.store.create(name="Lunch", schedule_text="every day at 12",
+                                     action={"type": "remind", "message": "Read"})
+        with pytest.raises(ValueError, match="ID"):
+            owner.propose_change("pause", "Lunch", {}, agent="jarvis")
+        for op, patch in [("resume", {}), ("pause", {"message": "x"}), ("edit", {}),
+                          ("edit", {"prompt": "x"}), ("edit", {"deliver": ["telegram"]}),
+                          ("edit", {"name": "Lunch"}), ("edit", {"schedule_text": None})]:
+            with pytest.raises(ValueError):
+                owner.propose_change(op, job.id, patch, agent="jarvis")
+        assert not owner.store.proposals.list()
+        pause = owner.propose_change("pause", job.id, {}, agent="jarvis")
+        assert pause["job_id"] == job.id and pause["before"]["delivery"] == ["telegram"]
+        owner.store.update(job.id, action={**job.action, "media_ids": ["attachment"]})
+        with pytest.raises(ValueError, match="attachments"):
+            owner.propose_change("edit", job.id, {"message": "Other"}, agent="jarvis")
+    finally:
+        owner.store.close()
+
+
+def test_lost_scheduler_setup_never_reapplies_the_decision(tmp_path, monkeypatch):
+    owner = runner(tmp_path / "jobs.db")
+    try:
+        job = owner.store.create(name="Lunch", schedule_text="every day at 12",
+                                 action={"type": "remind", "message": "Read"})
+        edit = owner.propose_change("edit", job.id, {"name": "Walk"}, agent="friday")
+
+        def interrupted(_job):
+            raise RuntimeError("scheduler interrupted")
+
+        monkeypatch.setattr(owner, "register", interrupted)
+        with pytest.raises(ValueError, match="saved but scheduler setup is unconfirmed"):
+            owner.apply_change(edit["id"], "edit")
+        assert owner.store.get(job.id).name == "Walk"
+        owner.store.edit(job.id, name="Later")
+        with pytest.raises(ValueError, match="unconfirmed"):
+            owner.apply_change(edit["id"], "edit")
+        assert owner.store.get(job.id).name == "Later"
+    finally:
+        owner.store.close()
+
+
+def test_two_connections_apply_one_reviewed_edit_once(tmp_path, monkeypatch):
+    path = tmp_path / "jobs.db"
+    a, b = runner(path), runner(path)
+    try:
+        job = a.store.create(name="Lunch", schedule_text="every day at 12",
+                             action={"type": "remind", "message": "Read"})
+        edit = a.propose_change("edit", job.id, {"name": "Walk"}, agent="friday")
+        original = a.store.edit
+
+        def another_window_first(*args, **kwargs):
+            assert not b.apply_change(edit["id"], "edit")[2]
+            b.edit(job.id, name="Changed again")
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(a.store, "edit", another_window_first)
+        current, operation, replay = a.apply_change(edit["id"], "edit")
+        assert replay and operation == "edit" and current.name == "Changed again"
+        assert a.store.get(job.id).name == current.name
+    finally:
+        a.store.close()
+        b.store.close()
+
+
+@pytest.mark.parametrize("operation", ["pause", "edit"])
+def test_concurrent_change_refuses_stale_review_inside_transaction(tmp_path, operation):
+    path = tmp_path / "jobs.db"
+    a, b = runner(path), runner(path)
+    try:
+        job = a.store.create(name="Read", schedule_text="every day at 7",
+                             action={"type": "ask", "agent": "jarvis", "prompt": "Read notes"},
+                             options={"deliver": []})
+        patch = {"prompt": "Read more"} if operation == "edit" else {}
+        p = a.propose_change(operation, job.id, patch, agent="friday")
+        b.edit(job.id, options={"deliver": ["telegram"]})
+        with pytest.raises(ValueError, match="changed"):
+            a.apply_change(p["id"], operation)
+        current = a.store.get(job.id)
+        assert current.runnable and current.action == job.action
+        assert a.store.proposals.dismiss(p["id"])
+        fresh = a.propose_change(operation, job.id, patch, agent="friday")
+        a._pinned_timezone = ZoneInfo("Europe/Bucharest")
+        with pytest.raises(ValueError, match="zone"):
+            a.apply_change(fresh["id"], operation)
+        a._pinned_timezone = ZoneInfo("UTC")
+        b.store.update(job.id, last_summary="ordinary progress")
+        changed, _, _ = a.apply_change(fresh["id"], operation)
+        assert changed.options["deliver"] == ["telegram"]
+        assert changed.last_summary == "ordinary progress"
+        if operation == "edit":
+            assert changed.action == {**job.action, "prompt": "Read more"}
+    finally:
+        a.store.close()
+        b.store.close()
+
+
 @pytest.mark.asyncio
 async def test_reviewed_agent_must_still_exist_at_approval_and_at_execution(tmp_path):
     owner = runner(tmp_path / "jobs.db")

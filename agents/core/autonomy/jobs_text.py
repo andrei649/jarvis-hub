@@ -15,6 +15,10 @@ from .jobs_dispatch import identity
 logger = logging.getLogger(__name__)
 
 
+def text_targets(options, channel):
+    return options.get("deliver", [(channel or "telegram").strip().lower()])
+
+
 class ScheduledText:
     def __init__(self, runner):
         self.runner = runner
@@ -136,7 +140,7 @@ class ScheduledText:
             self.receipts.settle(claimed["id"], claimed["revision"], status)
 
     async def direct(self, job, text, channel, urgent):
-        targets = job.options.get("deliver", [(channel or "telegram").strip().lower()])
+        targets = text_targets(job.options, channel)
         if not targets:
             return "kept in run history (delivery disabled)"
         quiet = self.runner.quiet_hours()

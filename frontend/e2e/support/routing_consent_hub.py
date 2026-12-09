@@ -247,21 +247,32 @@ class InterruptibleModel(FakeOpenAIServer):
         messages = payload["messages"]
         latest = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"), "")
         # A local turn can include earlier prompts in the same user message.
-        proposals = re.findall(r"Propose the trial (reminder|habit_reminder) for month (\d+)", latest)
+        proposals = re.findall(r"Propose the trial (reminder|habit_reminder|edit|pause|pause_again) "
+                               r"for (?:month|job) ([a-f0-9]+)", latest)
         if proposals:
-            blueprint, month = proposals[-1]
-            call_id = "trial_proposal_" + blueprint
+            kind, target = proposals[-1]
+            change = kind in {"edit", "pause", "pause_again"}
+            call_id = "trial_proposal_" + kind
             result = next((m for m in reversed(messages) if m.get("tool_call_id") == call_id), None)
             if result:
                 envelope = self._history_result(result.get("content", ""))
                 data = envelope.get("result", envelope)
+                pending = data.get("applied" if change else "scheduled") is False
+                if change and set(data.get("proposal", {})) != {"id", "operation"}:
+                    pending = False
                 answer = ("Review the pending suggestion in Scheduled jobs."
-                          if data.get("scheduled") is False and data.get("proposal", {}).get("id")
+                          if pending and data.get("proposal", {}).get("id")
                           else "Proposal refused: " + str(data.get("reason", data.get("error", "unexpected result")))[:120])
             elif any(t["function"]["name"] == "propose_job" for t in payload["tools"]):
-                field = "message" if blueprint == "reminder" else "habit"
-                args = {"blueprint": blueprint, "params": {field: "Stretch after lunch",
-                                                           "schedule_text": f"0 12 1 {month} *"}}
+                if kind == "edit":
+                    args = {"operation": "edit", "job": target,
+                            "changes": {"name": "Afternoon walk", "message": "Walk around the block"}}
+                elif change:
+                    args = {"operation": "pause", "job": target}
+                else:
+                    field = "message" if kind == "reminder" else "habit"
+                    args = {"blueprint": kind, "params": {field: "Stretch after lunch",
+                                                          "schedule_text": f"0 12 1 {target} *"}}
                 call = {"id": call_id, "type": "function",
                         "function": {"name": "propose_job", "arguments": json.dumps(args)}}
                 return {"index": 0, "finish_reason": "tool_calls",

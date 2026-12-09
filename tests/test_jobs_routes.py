@@ -166,6 +166,96 @@ def test_every_jobs_route_is_owner_only(hub):
     assert client.post("/api/jobs/proposals/x", json={"decision": "accept"}).status_code == 401
 
 
+def test_approved_prompt_reaches_only_the_named_agent_and_result_stays_local(hub):
+    import asyncio
+
+    client, orch, telegram = hub
+    seen = []
+
+    async def process_detailed(prompt, *, agent, channel):
+        seen.append((prompt, agent, channel))
+        return "Synthetic daily summary", None
+
+    orch.agents = {"friday": object(), "jarvis": object()}
+    orch.process_detailed = process_detailed
+    runner = orch.jobs
+    create = runner.propose("ask_agent", {"agent": "friday", "prompt": "Summarize yesterday"},
+                            agent="jarvis")
+    path = "/api/jobs/proposals/" + create["id"]
+    job = client.post(path, headers=ADMIN, json={"decision": "accept"}).json()["job"]
+    edit = runner.propose_change("edit", job["id"], {"prompt": "Summarize today"}, agent="jarvis")
+    assert edit["before"]["delivery"] == []
+    path = "/api/jobs/proposals/" + edit["id"]
+    assert client.post(path, headers=ADMIN, json={"decision": "edit"}).status_code == 200
+    assert not seen and not telegram.sent
+    run = asyncio.run(runner.fire(job["id"], force=True))
+    assert run.status == "ok" and len(seen) == 1
+    prompt, agent, channel = seen[0]
+    assert (agent, channel) == ("friday", "job")
+    assert "Summarize today" in prompt and "Summarize yesterday" not in prompt
+    assert not telegram.sent and runner.store.outputs.unread_count() == 1
+    assert runner.store.outputs.list_inbox()[0]["content"] == "Synthetic daily summary"
+
+
+def test_review_changes_the_trigger_and_keeps_only_the_existing_delivery(hub):
+    import asyncio
+
+    client, orch, telegram = hub
+    runner = orch.jobs
+    scheduler = _Scheduler()
+    runner._scheduler = lambda: scheduler
+    job, _, _ = runner.arm(name="Break", schedule_text="every day at 9", first_run=False,
+                           action={"type": "remind", "message": "Read"}, options={"deliver": ["telegram"]})
+    key = "job-" + job.id
+    edit = runner.propose_change("edit", job.id, {"message": "Walk", "schedule_text": "every day at 11"},
+                                 agent="friday")
+    assert scheduler.jobs[key]["hour"] == "9"
+    assert not telegram.sent
+    path = "/api/jobs/proposals/" + edit["id"]
+    assert client.post(path, headers=ADMIN, json={"decision": "edit"}).status_code == 200
+    assert scheduler.jobs[key]["hour"] == "11" and not telegram.sent
+    assert asyncio.run(runner.fire(job.id, force=True)).status == "ok"
+    assert telegram.sent == [("Walk", 5)]
+    pause = runner.propose_change("pause", job.id, {}, agent="friday")
+    assert key in scheduler.jobs
+    path = "/api/jobs/proposals/" + pause["id"]
+    assert client.post(path, headers=ADMIN, json={"decision": "pause"}).status_code == 200
+    assert key not in scheduler.jobs
+    assert telegram.sent == [("Walk", 5)]
+
+
+def test_review_change_conflicts_and_retries_never_reapply(hub):
+    client, orch, _ = hub
+    runner = orch.jobs
+    job = runner.store.create(name="Break", schedule_text="every day at 9",
+                              action={"type": "remind", "message": "Read"})
+
+    def accept(p):
+        return client.post("/api/jobs/proposals/" + p["id"], headers=ADMIN, json={"decision": p["operation"]})
+
+    edit = runner.propose_change("edit", job.id, {"message": "Walk"}, agent="friday")
+    pause = runner.propose_change("pause", job.id, {}, agent="friday")
+    pending = client.get("/api/jobs", headers=ADMIN).json()
+    assert pending["proposals"] == [] and len(pending["change_proposals"]) == 2
+    path = "/api/jobs/proposals/" + edit["id"]
+    assert client.post(path, headers=ADMIN, json={"decision": "accept"}).status_code == 404
+    assert client.post(path, headers=ADMIN, json={"decision": "pause"}).status_code == 409
+    assert runner.store.get(job.id).action["message"] == "Read"
+    result = accept(edit).json()
+    assert client.post(path, headers=ADMIN, json={"decision": "pause"}).status_code == 409
+    assert result["operation"] == "edit" and result["job"]["action"]["message"] == "Walk"
+    assert accept(pause).status_code == 409
+    runner.edit(job.id, name="New name")
+    assert accept(edit).json()["replayed"] and runner.store.get(job.id).name == "New name"
+    pause = runner.propose_change("pause", job.id, {}, agent="friday")
+    assert accept(pause).json()["operation"] == "pause"
+    assert not runner.store.get(job.id).runnable
+    runner.delete(job.id)
+    assert accept(pause).status_code == 409
+    assert not runner.store.list()
+    assert not runner.store.proposals.list()
+
+
 def test_review_dismiss_and_accept_exact_proposals_from_two_clients(hub):
     import asyncio
 
