@@ -6,7 +6,7 @@ export function historyProblem(event:unknown) {
 }
 
 export type UnconfirmedExchange = {
-  id:number; session:string; full:boolean; question:string; reply:string;
+  id:number; session:string; full:boolean; incomplete:boolean; question:string; reply:string;
 };
 
 // A focus refresh can replace the transcript. Keep these copies in the tab until dismissed.
@@ -52,6 +52,7 @@ function Exchange({item,ro,dismiss}:{item:UnconfirmedExchange;ro:boolean;dismiss
       <strong>{item.full
         ? (ro ? 'Salvare neconfirmată. Serverul Nerva a rămas fără spațiu.' : 'Save unconfirmed. The Nerva server ran out of space.')
         : (ro ? 'Nerva nu a putut confirma salvarea conversației.' : 'Nerva could not confirm a chat save.')}</strong>
+      {item.incomplete && <p>{ro ? 'Răspunsul poate fi incomplet.' : 'The reply may be incomplete.'}</p>}
       <p>{ro
         ? 'Copiază textul înainte să reîncarci sau să închizi fila. Verifică istoricul și acțiunile executate înainte să retrimiți mesajul.'
         : 'Copy the text before reloading or closing this tab. Check saved history and completed actions before sending again.'}</p>

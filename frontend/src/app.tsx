@@ -901,11 +901,13 @@ function App({ floating = false }: {
       } else if (evt.type === 'outcome_progress') {
         if (id === latestTextTurn.current) setCurrentOutcome(turnOutcome(evt.outcome));
       } else if (evt.type === 'end') {
-        const finalText = interrupted && streamed ? streamed : typeof evt.text === 'string' ? evt.text : streamed;
         const problem = historyProblem(evt);
+        // A refused snapshot can end the stream with a generic error after visible tokens.
+        const incomplete = interrupted || (!!problem && evt.session_id === null);
+        const finalText = incomplete && streamed ? streamed : typeof evt.text === 'string' ? evt.text : streamed;
         if (problem && samePrincipal()) {
           const session = typeof evt.session_id === 'string' ? evt.session_id : requestedSession || '';
-          setUnconfirmed(items => [...items,{id,session,full:problem === 'history_disk_full',question:text,reply:finalText}]);
+          setUnconfirmed(items => [...items,{id,session,full:problem === 'history_disk_full',incomplete,question:text,reply:finalText}]);
         }
         // The stream can finish before the separate Steer request returns.
         guidance.end = evt.steering;
@@ -965,7 +967,7 @@ function App({ floating = false }: {
             toolActivity: activity, ...receipt }]);
         } else {
           updateBubble(message=>({...message,text:finalText,who:evt.agent||activeId,approvals:approvalIds(evt.pending_approvals),
-            toolActivity:activity,_complete:!interrupted,_stopPending:false,...receipt}));
+            toolActivity:activity,_complete:!incomplete,_stopPending:false,...receipt}));
         }
         // H674: what the owner should know beside the reply (e.g. the summary was deferred).
         const notes = noticeMessages(evt, fmtTimeShort(new Date())).filter(note => note.notice !== problem);

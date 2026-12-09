@@ -673,3 +673,20 @@ it('drops recovery text on an account change and ignores ordinary notices', asyn
   fireEvent(window,new Event('storage'));
   await waitFor(()=>expect(document.querySelector('[data-history-save-warning]')).toBeNull());
 });
+
+it('keeps already visible words when a strict history write ends with a generic error', async () => {
+  await mount('/v2/chat');
+  await send('Keep the fragment');
+  const resolve = streams.shift()!;
+  await act(async () => resolve(new Response(
+    event({type:'start',agent:'jarvis'}) + event({type:'token',text:'Words already visible'}) +
+    event({type:'end',agent:'jarvis',session_id:null,outcome:null,text:'Internal error',
+      notices:[{code:'history_disk_full',text:'Storage unavailable'}]}),
+    {headers:{'Content-Type':'text/event-stream'}})));
+  const panel = document.querySelector('[data-history-save-warning]')!;
+  const copy = panel.querySelector('textarea')!;
+  expect(copy.value).toBe('Keep the fragment\n\nWords already visible');
+  expect(panel.textContent).toMatch(/reply may be incomplete/i);
+  expect(document.querySelector('[data-turn="reply"] [data-turn-body]')?.textContent).toContain('Words already visible');
+  expect(streamRequest()).toHaveLength(1);
+});
