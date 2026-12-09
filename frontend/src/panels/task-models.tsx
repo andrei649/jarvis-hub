@@ -160,16 +160,10 @@ export function TaskModels() {
     {busy && <span role="status"> {t('Loading…', 'Se încarcă…')}</span>}
     {error && <p role="alert" style={{ color: 'var(--red)' }}>{error}</p>}
     {view && <>
-      <p>{view.provider ?? t('Local backend unidentified', 'Server local neidentificat')} {view.origin}</p>
-      <p style={{ overflowWrap: 'anywhere' }}><span style={mono}>{view.profile}</span> {t('profile', 'profil')} · {t(view.scope, view.scope === 'default' ? 'implicit' : view.scope === 'custom' ? 'personalizat' : 'denumit')} · {t('active model', 'model activ')}: <span style={mono}>{view.active_model ?? t('none', 'niciunul')}</span></p>
-      <div style={{ display: 'grid', gap: 5 }}>
-        {view.tasks.map(row => <div key={row.task} style={{ display: 'flex', flexWrap: 'wrap', gap: '3px 8px', overflowWrap: 'anywhere' }}>
-          <strong>{t(...LABELS[row.task])}</strong><span style={mono}>({row.task})</span>
-          <span style={mono}>{row.model ?? view.active_model ?? row.fallback}</span>
-          <span>({t(...SOURCE_LABELS[row.source])})</span>
-          {row.source === 'active model' && <span style={{ color: 'var(--ink-2)' }}>{t('if no active model', 'dacă nu există model activ')}: <span style={mono}>{row.fallback}</span></span>}
-        </div>)}
-      </div>
+      <p style={{ overflowWrap: 'anywhere' }}>
+        <strong>{t('Profile', 'Profil')} {view.profile}</strong> · {t(view.scope, view.scope === 'default' ? 'implicit' : view.scope === 'custom' ? 'personalizat' : 'separat')}
+        <br />{view.provider ?? t('Local backend unidentified', 'Server local neidentificat')} {view.origin}
+      </p>
       <div style={{ display: 'grid', gap: 6, marginTop: 10, maxWidth: 480 }}>
         <label>{t('Task', 'Sarcină')}
           <select aria-label={t('Task', 'Sarcină')} value={selected} disabled={busy || conflict}
@@ -178,6 +172,12 @@ export function TaskModels() {
             {view.tasks.map(row => <option key={row.task} value={row.task}>{t(...LABELS[row.task])} ({row.task})</option>)}
           </select>
         </label>
+        {choice && <div style={{ overflowWrap:'anywhere', padding:'8px 0' }}>
+          {t('Current choice', 'Alegerea curentă')} · <strong style={mono}>{choice.model ?? view.active_model ?? choice.fallback}</strong>
+          <br />{t(...SOURCE_LABELS[choice.source])}
+          {choice.source === 'environment' && <span style={mono}> · {choice.env_name}</span>}
+          {choice.source === 'active model' && <div>{t('If no model is active, use', 'Dacă nu există un model activ, se folosește')} <span style={mono}>{choice.fallback}</span></div>}
+        </div>}
         {locked ? <p>{t('Read only: this choice comes from a managed setting or environment.', 'Doar citire: alegerea provine dintr-o setare administrată sau din mediu.')}</p> : <>
           <label>{t('Model ID', 'ID model')}
             <input aria-label={t('Model ID', 'ID model')} value={draft} maxLength={256} autoComplete="off" spellCheck={false}
@@ -203,6 +203,13 @@ export function TaskModels() {
         </>}
       </div>
       {saved && <p role="status">{t('Task model saved.', 'Modelul sarcinii a fost salvat.')}</p>}
+      <details style={{ marginTop: 12, marginBottom: 12 }}>
+        <summary style={{ cursor:'pointer' }}>{t('All task models', 'Toate modelele pe sarcini')}</summary>
+        {view.tasks.map(row => <div key={row.task} style={{ padding:'6px 0', borderBottom:'1px solid var(--panel-line)', overflowWrap:'anywhere' }}>
+          <strong>{t(...LABELS[row.task])}</strong> · {t(...SOURCE_LABELS[row.source])}
+          <br /><span style={mono}>{row.model ?? view.active_model ?? row.fallback}</span>
+        </div>)}
+      </details>
     </>}
   </section>;
 }

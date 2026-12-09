@@ -76,7 +76,8 @@ describe('local task models', () => {
     expect(screen.getByText(/local only/i)).toBeTruthy();
     expect(screen.getByText(/not tested or installed/i)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Network Monitor' }).getAttribute('href')).toBe('/v2/console/network-monitor');
-    expect(screen.getByRole('region', { name: 'Task models' }).textContent).toContain('default profile');
+    expect(screen.getByRole('region', { name: 'Task models' }).textContent).toContain('Profile default');
+    expect(screen.getByText('All task models').closest('details')?.open).toBe(false);
   });
 
   it('shows effective choices and saves one task with admin authentication and revision', async () => {
@@ -144,7 +145,7 @@ describe('local task models', () => {
     render(<TaskModels />);
     await screen.findByRole('combobox', { name: 'Sarcină' });
     release(reply(VIEW));
-    await waitFor(() => expect(screen.getByRole('region', { name: 'Modele pentru sarcini' }).textContent).toContain('nou profil'));
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Modele pentru sarcini' }).textContent).toContain('Profil nou'));
     expect(screen.getByText('Titluri de sesiune')).toBeTruthy();
     document.documentElement.lang = 'en';
   });

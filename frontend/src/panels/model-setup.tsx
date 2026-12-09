@@ -69,6 +69,7 @@ export function ModelSetupPanel() {
   return (
     <Card title="MODEL SETUP" live={asLive(d, present)}
       sub={rec ? `${rec.tier} · ${rec.model}` : null} onReload={reload}>
+      <TaskModelSettings />
       <State e={e} loading={loading} n={d ? 1 : 0} />
 
       {rec && (
@@ -126,7 +127,6 @@ export function ModelSetupPanel() {
       <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
         Loopback Ollama only; every pull crosses the Action Kernel and stays under the size cap. Nothing leaves this machine.
       </div>
-      <TaskModelSettings />
     </Card>
   );
 }

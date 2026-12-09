@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import re
+import socket
 import sys
 import tempfile
 import threading
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -138,8 +141,14 @@ class GeminiLoopback:
         }
 
 
+_bound = weakref.WeakSet()
+
+
 def _loopback_only(event, args):
     # Background plugins can resolve public names even with both model URLs local.
+    if event == "socket.bind":
+        _bound.add(args[0])
+        return
     if event == "socket.getaddrinfo":
         host = args[0]
     elif event == "socket.connect" and isinstance(args[1], tuple):
@@ -148,6 +157,16 @@ def _loopback_only(event, args):
         return
     if host not in (None, "localhost", "127.0.0.1", "::1", b"localhost", b"127.0.0.1", b"::1"):
         raise PermissionError("routing fixture allows loopback only")
+    if event == "socket.connect":
+        # A local installation can be listening on a default model port. Only
+        # connect to this process's listeners, including Windows socketpair().
+        for listener in list(_bound):
+            with contextlib.suppress(OSError):  # another thread may close a listener
+                if (listener.family == args[0].family
+                        and listener.getsockname()[:2] == args[1][:2]
+                        and listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)):
+                    return
+        raise PermissionError("routing fixture requires its own listener")
 
 
 class InterruptibleModel(FakeOpenAIServer):
