@@ -12,6 +12,24 @@ Use **Stop** to interrupt deliberately. An action already in progress may
 still finish. If recovery fails, inspect the conversation, approvals and
 activity before deciding whether to send another message.
 
+### Correct a running local reply
+
+While a text reply is running in Chat, type a short correction and choose
+**Steer** (**Ghidează**). For example, ask for the amounts in euros. This
+queues guidance for the active turn. A request already in flight cannot
+change. The confirmation means the hub accepted the message.
+
+If the model fails before showing text and an [allowed local alternative](DAILY_USE_P0.md#try-another-model-on-the-same-local-server)
+can retry, Nerva includes pending corrections in order. Each request can
+take up to 32. The replacement must have room for the updated request.
+In a tool loop, earlier tool results stay in the conversation. Guidance
+cannot approve an action. A partial streamed answer prevents automatic replay.
+
+If the turn ends without another request, check the answer before continuing.
+Repeat any missed correction explicitly. Do the same after **Stop**, a lost
+connection or a restart. A correction has no guaranteed handoff to a later
+turn or a Workshop task.
+
 ### Read an interrupted answer after reopening
 
 In desktop Chat, open **Options** and enable **Save interrupted text to this hub**.

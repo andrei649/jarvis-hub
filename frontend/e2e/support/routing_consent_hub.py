@@ -226,7 +226,8 @@ class InterruptibleModel(FakeOpenAIServer):
         # This responder always answers directly, even when the reopened chat
         # contains prompts from earlier trials that requested tools.
         if payload.get("model") == "trial-ready":
-            prompt = split_messages(payload.get("messages"))[1]
+            # A tool turn carries the correction in its own user row.
+            prompt = "\n".join(str(m.get("content", "")) for m in payload["messages"] if m.get("role") == "user")
             if "fallback-trial-steer" in prompt:
                 answer = STEER_ANSWER if prompt.count(STEER_CORRECTION) == 1 else "Correction missing or repeated."
                 return {"index": 0, "finish_reason": "stop",

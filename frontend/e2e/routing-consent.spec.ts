@@ -1211,9 +1211,10 @@ test('a mid-turn Steer reaches the next local fallback once after a held 503', a
       acknowledge_context: true,
     }});
     expect(saved.status(), await saved.text()).toBe(200);
-    expect((await page.request.post(trial, {headers: adminHeaders})).ok()).toBe(true);
     await page.goto('/v2/chat');
+    await ask(page, '/new');
     await to(page).selectOption('frigga');
+    expect((await page.request.post(trial, {headers: adminHeaders})).ok()).toBe(true);
     const incoming = page.waitForResponse(r => r.request().method() === 'POST'
       && new URL(r.url()).pathname === '/chat/stream', {timeout: 20000});
     await field(page).fill(original);
@@ -1238,7 +1239,8 @@ test('a mid-turn Steer reaches the next local fallback once after a held 503', a
     const end = frames.find(frame => frame.type === 'end');
     expect(end?.text).toBe('The cobalt ending was used.');
     await expect(page.getByText('The cobalt ending was used.', {exact: true})).toBeVisible();
-    await expect.poll(async () => (await read()).calls.some(call => call.title), {timeout: 5000}).toBe(true);
+    await expect.poll(async () => (await read()).calls.some(call =>
+      call.title && call.users.some(row => row.includes(original))), {timeout: 15000}).toBe(true);
     const proof = await read();
     const main = mainCalls(proof.calls);
     expect(main.map(call => call.model)).toEqual([initial.primary, 'trial-ready']);
