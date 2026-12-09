@@ -8,7 +8,7 @@ The base version can stop a single text reply and [transfer selected short chats
 
 | Try | What to check |
 | --- | --- |
-| [Profiles](profile-lifecycle.md), [credential diagnostics](credential-readiness.md) and [model choice](#model-selection) | Identify the active profile and model. Set [local task models](#choose-the-local-model-for-a-side-task) in Model Setup. Compare the [recorded destination](prompt-attribution.md) with the server you intended. Local fallback needs explicit configuration. |
+| [Profiles](profile-lifecycle.md), [credential diagnostics](credential-readiness.md) and [model choice](#model-selection) | Identify the active profile and model. Set [local task models](#choose-the-local-model-for-a-side-task) in Model Setup. Compare the [recorded destination](prompt-attribution.md) with the server you intended. [Choose local alternatives](#try-another-model-on-the-same-local-server) if you want automatic retries. |
 | [Interrupted chats](chat-reconnect.md) | Stop a reply with two questions waiting. Reopen, inspect any saved fragment and check tool outcomes before repeating an action. Reconnect, holding, encrypted drafts and hub storage have separate controls. |
 | [Sessions](hermes-preview.md) | Review a local transfer report, select chats and optionally [file them in a Workshop project](hermes-preview.md#file-conversations-in-a-workshop-project). [Long conversations](hermes-preview.md#continue-a-long-conversation) become numbered parts. [Page through earlier messages](hermes-preview.md#find-an-older-message) in Chat or Workshop and continue the part you choose. You can also [ask a strictly local model to search](hermes-preview.md#ask-a-local-model-to-search) in an owner desktop turn. If a board disappears, [review and repair the project link](hermes-preview.md#recover-a-missing-workshop-project). Apply, repair and undo run offline. |
 | [Backups](backup-rehearsal.md) | Verify the exact archive, download it and restore a copy into an empty directory. If search misses a saved message, [check or rebuild the index offline](backup-rehearsal.md#repair-chat-search-offline). Check a conversation and its Workshop project before moving more work. |
@@ -20,6 +20,10 @@ The base version can stop a single text reply and [transfer selected short chats
 | [Dashboard](design/HUD_V2_REMAINING.md#automatic-dashboard-weather) | Automatic weather lookup starts off. Enabling it can disclose your IP address to the weather service. |
 
 ### Checks on the combined preview
+
+For [ordered local alternatives](#try-another-model-on-the-same-local-server), a desktop trial saved two models, rejected an edit from an older view and sent a synthetic question. The primary returned 503, the first alternative returned 429 and the second answered. The recorded model order matched the requests received by the simulated server. A separate 401 stopped at the primary. After clearing the list, another 503 also stopped there.
+
+During this change, 323 focused Windows tests and 5,408 frontend tests passed. After refining the catalog filter, 52 affected Windows tests and 16 panel tests passed. Linux passed 324 focused tests. Both TypeScript checks passed. After isolating the simulated responder from earlier chat instructions, all 19 desktop scenarios and 23 fake-server tests passed. The full backend suite and live model performance remain unchecked.
 
 For [local model choice](#compare-installed-local-models), two simulated providers shared a model name in a 27-choice catalog. Their loaded windows were 8,192 and 4,096 tokens. The terminal selected the last entry. In a separate trial, the desktop selected the same provider and model, and a fresh terminal confirmed both. The Romanian view retained the selection after reload at 390 pixels. The inventory tests cover failed refresh, duplicate identities, mismatched revisions, unavailable fields and zero GPU memory.
 
@@ -115,14 +119,14 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 
 ### Evidence after the review
 
-As of December 9 the preview has specific progress notes for **37 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
+As of December 9 the preview has specific progress notes for **40 of the 220 P0 requirements**. A note can cover a single desktop workflow. Keep the original counts above until each complete requirement has been reassessed.
 
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
 | Backlog family | P0 at review | With new evidence | IDs and trials |
 | --- | ---: | ---: | --- |
 | HM-22 · Approvals and network access | 46 | 2 | [H488](memory-write-review.md), [H555](mcp-catalog-change.md) |
-| HM-07 · Model selection | 36 | 6 | [H031, H261](#model-selection), [H381](prompt-attribution.md), [H369, H377, H634](#compare-installed-local-models) |
+| HM-07 · Model selection | 36 | 9 | [H031, H261](#model-selection), [H381](prompt-attribution.md), [H369, H377, H634](#compare-installed-local-models), [H374, H606, H635](#try-another-model-on-the-same-local-server) |
 | HM-04 · Chat continuity | 30 | 8 | [H060, H395, H678, H697](chat-reconnect.md), [H141, H436, H437, H439](hermes-preview.md) |
 | HM-13 · Scheduled work | 23 | 5 | [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
 | HM-10 · Skills | 22 | 6 | [H024, H147, H346, H352, H647](skill-versions.md), [H338](chat-skills.md) |
@@ -130,7 +134,7 @@ The table groups each requirement by its original backlog family. A zero means t
 | HM-06 · Profiles | 16 | 1 | [H269](credential-readiness.md) |
 | HM-09 · Memory | 15 | 4 | [H045](memory-write-review.md#local-search-after-restart), [H424, H605](memory-write-review.md), [H425](memory-removal.md) |
 | HM-25 · Migration and recovery | 11 | 3 | [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
-| **Total** | **220** | **37** | |
+| **Total** | **220** | **40** | |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 
@@ -194,7 +198,15 @@ If confirmation fails, list again before retrying. A successful selection still 
 
 ### Try another model on the same local server
 
-Automatic fallback is off by default. In the profile used by the hub, run `nerva model` to identify a second installed model. Replace `MODEL_ID` and the example origin below with your actual values. Match the hostname exactly, even on loopback. Put `-p NAME` before `config` on every command for a named profile.
+Automatic fallback is off by default. To enable it in the desktop preview, open **Model Setup → Local conversation fallbacks** as the owner.
+
+1. Check the profile, server and primary model. Select **List available local models** and add a trusted alternative. Repeat for up to four entries.
+2. Move the preferred alternative to the top. Review the order and acknowledge that alternatives can see the conversation and earlier tool results. Select **Save fallback order**. Editing the list resets the acknowledgment.
+3. If another window or the terminal changed the settings, reload the list and review it again. Also reload after an uncertain save. To disable retries, clear the list and save.
+
+Managed lists are read-only. Entries for other local servers can remain saved. They are skipped on the current route. When adding is unavailable, you can still remove entries from an editable list.
+
+From the terminal, in the profile used by the hub, run `nerva model` to identify a second installed model. Replace `MODEL_ID` and the example origin below with your actual values. Match the hostname exactly, even on loopback. Put `-p NAME` before `config` on every command for a named profile.
 
 ```sh
 nerva config fallbacks add ollama http://localhost:11434 MODEL_ID
@@ -202,6 +214,8 @@ nerva config fallbacks list
 nerva config fallbacks remove 1
 nerva config fallbacks clear
 ```
+
+With at least two entries, preview a reorder with `nerva config fallbacks move 2 1 --dry-run`. Omit `--dry-run` to move the second entry to the first position. Both positions count from one.
 
 The last two commands remove one entry or disable the list. Use `list --json` for scripts. LM Studio uses the provider name `lm-studio`. Add up to four entries in preference order. The primary stays selected for the next turn. The list applies to eligible text requests and tool conversations in this profile. A second model can consume memory and receives the conversation, including earlier tool arguments and results. Enable this only for models you trust with that material.
 
@@ -213,7 +227,7 @@ If the model fails after a tool finishes, Nerva can ask the next model to contin
 
 If a replacement repeats a tool name and parsed arguments from this turn, Nerva stops the whole proposed batch before it runs. This also covers duplicates inside the batch. Different arguments or tools can still cause the same effect. Check the original result before repeating any consequential action.
 
-Prepared routes, pinned jobs, explicit reasoning choices, active residency management, remote providers and cross-server failover are outside this path. The ordered list is managed from the CLI. Mobile remains frozen.
+Prepared routes, pinned jobs, explicit reasoning choices, active residency management, remote providers and cross-server failover are outside this path. H374, H606 and H635 remain partial. Cross-provider ordering, per-credential cooldowns and separate ordered alternatives for auxiliary tasks still need work. Mobile remains frozen.
 
 ### Choose the local model for a side task
 
