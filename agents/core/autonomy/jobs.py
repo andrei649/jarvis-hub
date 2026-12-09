@@ -622,9 +622,20 @@ def _parse_utc(value: object) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
+def _next_utc(trigger, previous, now):
+    # Compare elapsed time in UTC. Two local slots can have the same wall clock at fall-back.
+    due = trigger.get_next_fire_time(previous, now)
+    return due.astimezone(UTC) if due is not None else None
+
+
+class _SlotAlreadyClaimed(Exception):
+    """Another boot already queued or recorded this slot."""
+
+
 def last_missed_slot(job, now: datetime, timezone, anchor: datetime) -> tuple[datetime | None, float | None]:
     """The newest scheduled slot after *anchor* and at or before *now*, and the cadence
     around it (seconds from that slot to the next; None for a one-shot)."""
+    now, anchor = now.astimezone(UTC), anchor.astimezone(UTC)
     if is_one_shot(job.cron):
         due = run_at(job.cron)
         if due is None:
@@ -632,19 +643,17 @@ def last_missed_slot(job, now: datetime, timezone, anchor: datetime) -> tuple[da
         due = due if due.tzinfo is not None else due.replace(tzinfo=timezone)
         return (due, None) if anchor < due <= now else (None, None)
     trigger = schedule_trigger(job.cron, timezone)
-    start = max(anchor, now - timedelta(seconds=CATCH_UP_LOOKBACK_S)).astimezone(timezone)
-    slot = trigger.get_next_fire_time(None, start)
-    if slot is not None and slot <= start:
-        slot = trigger.get_next_fire_time(slot, start + timedelta(seconds=1))
+    start = max(anchor, now - timedelta(seconds=CATCH_UP_LOOKBACK_S))
+    slot = _next_utc(trigger, None, start + timedelta(microseconds=1))
     last = prior = None
     for _ in range(CATCH_UP_MAX_STEPS):
         if slot is None or slot > now:
             break
         prior, last = last, slot
-        slot = trigger.get_next_fire_time(slot, slot + timedelta(seconds=1))
+        slot = _next_utc(trigger, slot, slot + timedelta(seconds=1))
     if last is None:
         return None, None
-    following = trigger.get_next_fire_time(last, last + timedelta(seconds=1))
+    following = slot
     # The cron's own period around that slot: the shorter gap on either side, so a
     # weekday job's Friday slot is judged by its daily period, not the weekend gap.
     gaps = [(following - last).total_seconds()] if following is not None else []
@@ -1240,21 +1249,14 @@ class JobStore:
                                "slot TEXT NOT NULL, claimed_at TEXT NOT NULL, PRIMARY KEY(job_id, slot))")
             self._conn.commit()
 
-    def claim_catch_up(self, job_id: str, slot: str) -> bool:
-        """Claim one missed slot for catch-up, once across boots and processes (H459)."""
-        with self._lock:
-            cursor = self._conn.execute("INSERT OR IGNORE INTO job_catch_ups(job_id, slot, claimed_at) "
-                                        "VALUES (?, ?, ?)", (job_id, slot, utc_now()))
-            # Bounded: only a job's newest claims can matter (slots are newest-first).
-            self._conn.execute("DELETE FROM job_catch_ups WHERE job_id=? AND slot NOT IN (SELECT slot FROM "
-                               "job_catch_ups WHERE job_id=? ORDER BY slot DESC LIMIT 32)", (job_id, job_id))
-            self._conn.commit()
-            return cursor.rowcount == 1
-
-    def release_catch_up(self, job_id: str, slot: str) -> None:
-        with self._lock:
-            self._conn.execute("DELETE FROM job_catch_ups WHERE job_id=? AND slot=?", (job_id, slot))
-            self._conn.commit()
+    def claim_catch_up_locked(self, job_id: str, slot: str) -> None:
+        """Share the caller's transaction with the queued request or missed-run record."""
+        cursor = self._conn.execute("INSERT OR IGNORE INTO job_catch_ups(job_id, slot, claimed_at) "
+                                    "VALUES (?, ?, ?)", (job_id, slot, utc_now()))
+        if not cursor.rowcount:
+            raise _SlotAlreadyClaimed
+        self._conn.execute("DELETE FROM job_catch_ups WHERE job_id=? AND slot NOT IN (SELECT slot FROM "
+                           "job_catch_ups WHERE job_id=? ORDER BY slot DESC LIMIT 32)", (job_id, job_id))
 
     def claim_tick(self, job_id: str, slot: str) -> bool:
         with self._lock:
@@ -1485,12 +1487,15 @@ class JobStore:
         status: str,
         summary: str = "",
         error: str | None = None,
+        catch_up_slot: str | None = None,
     ) -> JobRun:
         summary = str(summary or "")[:MAX_TEXT]
         error = None if error is None else str(error)[:MAX_TEXT]
         with self._lock:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
+                if catch_up_slot is not None:
+                    self.claim_catch_up_locked(job_id, catch_up_slot)
                 cursor = self._conn.execute(
                     """INSERT INTO job_runs (job_id, started_at, finished_at, status, summary, error)
                        VALUES (?, ?, ?, ?, ?, ?)""",
@@ -1835,7 +1840,7 @@ class JobRunner:
         older (or over :data:`CATCH_UP_MAX_PER_BOOT`), it is recorded as a skipped run.
         Each slot is claimed in ``job_catch_ups`` — not the fallback ticker's
         ``job_ticks`` high-water mark — so a second boot or process never runs it twice;
-        a claim whose enqueue fails is released. A clock ahead of the wall clock catches
+        the claim commits with its request or history row. A clock ahead of the wall clock catches
         nothing up; without a running scheduler a one-shot inside the 300 s misfire
         window is caught up here too. Safe mode catches nothing up.
         """
@@ -1843,7 +1848,7 @@ class JobRunner:
             return []
         timezone = self.scheduler_timezone()
         wall = datetime.now(UTC)
-        now = (now or wall).astimezone(timezone)
+        now = (now or wall).astimezone(UTC)
         if (now - wall).total_seconds() > CATCH_UP_CLOCK_SKEW_S:
             # Never catch up a slot that has not happened on the wall clock.
             logger.warning("missed-slot catch-up skipped: the clock given (%s) is ahead of the wall clock",
@@ -1874,19 +1879,16 @@ class JobRunner:
             if gap is None and late <= ONE_SHOT_MISFIRE_S and live_scheduler:
                 continue   # the running scheduler's own misfire window still runs this one-shot
             slot_key = slot.astimezone(UTC).isoformat()
-            # Claimed in its own table (one row per job and slot), never in job_ticks: a
-            # catch-up must not raise the fallback ticker's high-water mark.
-            if not self.store.claim_catch_up(job.id, slot_key):
-                continue
             outcome = {"job_id": job.id, "slot": slot_key, "late_s": int(late)}
             within = late <= catch_up_grace(gap)
             if within and queued < CATCH_UP_MAX_PER_BOOT:
                 try:
-                    receipt = self.store.dispatch.enqueue(job.id, origin="catch_up")
+                    receipt = self.store.dispatch.enqueue(job.id, origin="catch_up", catch_up_slot=slot_key)
+                except _SlotAlreadyClaimed:
+                    continue
                 except (ValueError, sqlite3.Error) as exc:
                     # Not queued, so not consumed: a later boot may try this slot again.
                     logger.warning("job %s: catch-up not queued: %s", job.id, exc)
-                    self.store.release_catch_up(job.id, slot_key)
                     continue
                 queued += 1
                 outcomes.append({**outcome, "action": "queued", "request": receipt})
@@ -1894,11 +1896,15 @@ class JobRunner:
                 why = (f"is past its {int(catch_up_grace(gap))}s catch-up window" if not within
                        else f"is over this boot's cap of {CATCH_UP_MAX_PER_BOOT} catch-up runs")
                 stamp = utc_now()
-                self.store.record_run(
-                    job.id, started_at=stamp, finished_at=stamp, status=STATUS_SKIPPED,
-                    summary=(f"missed while the hub was down: the {slot_key} slot {why}; "
-                             "the next slot runs as scheduled"),
-                )
+                try:
+                    self.store.record_run(
+                        job.id, started_at=stamp, finished_at=stamp, status=STATUS_SKIPPED,
+                        summary=(f"missed while the hub was down: the {slot_key} slot {why}; "
+                                 "the next slot runs as scheduled"),
+                        catch_up_slot=slot_key,
+                    )
+                except _SlotAlreadyClaimed:
+                    continue
                 outcomes.append({**outcome, "action": "missed"})
         if any(item["action"] == "queued" for item in outcomes):
             self.register_manual()
@@ -1971,10 +1977,10 @@ class JobRunner:
         after its own."""
         try:
             timezone = self.scheduler_timezone()
-            current = (now or datetime.now(UTC)).astimezone(timezone)
+            current = (now or datetime.now(UTC)).astimezone(UTC)
             trigger = schedule_trigger(job.cron, timezone)
-            due = trigger.get_next_fire_time(None, current)
-            after = trigger.get_next_fire_time(due, due) if due is not None else None
+            due = _next_utc(trigger, None, current)
+            after = _next_utc(trigger, due, due + timedelta(seconds=1)) if due is not None else None
         except Exception:
             return None
         if due is None:

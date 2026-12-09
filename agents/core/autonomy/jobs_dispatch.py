@@ -70,7 +70,7 @@ class ManualDispatch:
                 return
             yield True
 
-    def enqueue(self, job_id, *, origin="manual", idempotency_key=None):
+    def enqueue(self, job_id, *, origin="manual", idempotency_key=None, catch_up_slot=None):
         if origin not in ORIGINS:
             raise ValueError(f"unknown request origin {origin!r}")
         from agents.core.idempotency import parse_key
@@ -88,6 +88,8 @@ class ManualDispatch:
         s = self.store
         with s._lock, s._conn:
             s._conn.execute("BEGIN IMMEDIATE")
+            if catch_up_slot is not None:
+                s.claim_catch_up_locked(job_id, catch_up_slot)
             if key_hash is not None:
                 bound = s._conn.execute(
                     "SELECT job_id,request_id,terminal_receipt FROM job_request_keys WHERE profile=? AND key_hash=?",
