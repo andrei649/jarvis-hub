@@ -2,6 +2,8 @@
 
 Open **Memory → Long-Term Memory** on the desktop as the owner. Turn on **write approval** and confirm. You can also use `/memory approval on` in an owner conversation. The switch starts off. If you already enabled it for background learning, the preview extends that choice to direct model changes and remember requests.
 
+**For a preference you want to keep across restarts**, use **Saved facts** in the Memory view. Check the selected store and the source before saving. These curated facts live on disk. When automatic memory is enabled, start a fresh owner conversation to use an updated preference. The Memory Write panel below targets a different store.
+
 ## Try it with disposable facts
 
 1. Open **Memory Write**. Enter a sample fact and its source. Submit it. Follow the link on the pending receipt to **Long-Term Memory**.
