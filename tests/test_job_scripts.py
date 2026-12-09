@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from agents.core.autonomy.jobs import JobRunner, JobStore
-from tests.platform_marks import scheduled_scripts_posix
+from tests.platform_marks import linked_test_file, scheduled_scripts_posix
 
 
 @pytest.fixture
@@ -124,14 +124,15 @@ def test_script_source_refuses_unsafe_or_unsupported_files(tmp_path, scripts, ki
         target = '../outside.py'
         (tmp_path / 'outside.py').write_text('print(1)')
     elif kind == 'symlink':
-        (scripts / 'link.py').symlink_to(scripts / 'watch.py')
-        target = 'link.py'
+        linked = linked_test_file(scripts / 'link.py', scripts / 'watch.py')
+        assert linked.read_bytes() == (scripts / 'watch.py').read_bytes()
+        target = linked.relative_to(scripts).as_posix()
     elif kind == 'oversized':
         (scripts / 'watch.py').write_text('a' * 2001)
     else:
         target = 'watch.sh'
         (scripts / target).write_text('echo no')
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='symlinks are not supported' if kind == 'symlink' else None):
         snapshot_script(target)
 
 

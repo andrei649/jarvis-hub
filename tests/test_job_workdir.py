@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from agents.core.autonomy.jobs import validate_options
-from tests.platform_marks import scheduled_scripts_posix
+from tests.platform_marks import make_reparse_link, scheduled_scripts_posix
 from tests.test_job_scripts import make_runtime, scripts  # noqa: F401
 
 
@@ -62,7 +62,10 @@ def test_unavailable_or_escaping_directory_refused(tmp_path, scripts, monkeypatc
     elif kind == "outside":
         path = scripts
     elif kind == "symlink":
-        path.symlink_to(root, target_is_directory=True)
+        allowed = root / "allowed"
+        allowed.mkdir()
+        make_reparse_link(path, allowed, target_is_directory=True)
+        assert path.resolve() == allowed.resolve()
     with pytest.raises(ValueError, match="workdir"):
         validate_options(options(path))
 
@@ -162,7 +165,7 @@ async def test_pending_approval_keeps_frozen_cwd_and_rechecks_execution(
             work.rmdir()
         elif change == "outside_symlink":
             work.rmdir()
-            work.symlink_to(scripts, target_is_directory=True)
+            make_reparse_link(work, scripts, target_is_directory=True)
         elif change == "edit":
             other = root / "b"
             other.mkdir()

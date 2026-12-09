@@ -104,6 +104,23 @@ def make_reparse_link(
         _winapi.CreateJunction(str(junction_target), str(link))
 
 
+def linked_test_file(link: Path, target: Path) -> Path:
+    """Keep a readable file behind the link even without Windows symlink privileges."""
+    try:
+        link.symlink_to(target)
+        return link
+    except OSError as exc:
+        if os.name != "nt" or getattr(exc, "winerror", None) != 1314:
+            raise
+        import _winapi
+
+        folder = link.parent / (link.name + ".source")
+        folder.mkdir()
+        (folder / target.name).write_bytes(target.read_bytes())
+        _winapi.CreateJunction(str(folder), str(link))
+        return link / target.name
+
+
 def unlink_reparse_link(link: Path) -> None:
     """Remove a symlink or NTFS directory junction created by ``make_reparse_link``."""
     if os.name == "nt" and not link.is_symlink():
