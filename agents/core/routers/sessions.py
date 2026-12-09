@@ -566,6 +566,46 @@ async def get_session_presence(req: Request, session_id: str,
             session_archive.unwatch_removal(session_id, watcher)
 
 
+class SessionProjectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    project_id: str | None = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+
+
+class SessionBranchRequest(SessionProjectRequest):
+    through_turn: StrictInt = Field(ge=0)
+    request_id: str = Field(pattern=r"^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
+
+
+async def _branch_response(session_id, body=None, success=200):
+    from agents.core.foreign_history import ForeignHistoryRefused
+    from agents.core.session_branch import session_branch
+    from agents.core.session_continuation import ContinuationRefused
+
+    try:
+        result = await session_branch(get_orch(), session_id, body)
+        return JSONResponse(result, status_code=success, headers=_NO_STORE)
+    except (ContinuationRefused, ForeignHistoryRefused) as exc:
+        return JSONResponse({"error": exc.reason}, status_code=exc.status, headers=_NO_STORE)
+    except Exception:
+        return JSONResponse({"error": "branch_unavailable"}, status_code=503, headers=_NO_STORE)
+
+
+@router.get("/sessions/{session_id}/branch", dependencies=[Depends(admin_guard)])
+async def review_session_branch(session_id: str):
+    return await _branch_response(session_id)
+
+
+@router.post("/sessions/{session_id}/branch", dependencies=[Depends(admin_guard)], status_code=201)
+async def copy_session_branch(session_id: str, body: SessionBranchRequest):
+    return await _branch_response(session_id, body, 201)
+
+
+@router.put("/sessions/{session_id}/project", dependencies=[Depends(admin_guard)])
+async def move_session_project(session_id: str, body: SessionProjectRequest):
+    return await _branch_response(session_id, body)
+
+
 @router.get("/sessions/{session_id}/transcript", dependencies=[Depends(admin_guard)])
 async def get_session_transcript(session_id: str, download: bool = False, references: bool = False,
                                  transfer: bool = False):

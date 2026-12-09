@@ -1253,3 +1253,85 @@ test('browse saved origins and repeated calls across pages without resuming a ch
   await expect(preview(withCalls)).toHaveCount(0);
   expect(resumes).toBe(0);
 });
+
+test('branch a saved chat, recover a lost receipt and file the original separately', async ({page}) => {
+  const post = async (path: string, data: object) => {
+    const response = await page.request.post(path, {headers: adminHeaders, data});
+    expect(response.status()).toBe(201);
+    return response.json();
+  };
+  const read = async (path: string) => {
+    const response = await page.request.get(path, {headers: adminHeaders});
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const project = (await post('/api/workshop/boards', {title: 'Independent drafts'})).board.id;
+  const id = randomUUID();
+  const lines = ['Pick a cover', 'Use blue paper', 'Later private alternative'];
+  const sid = (await post('/sessions/import', {
+    source: 'hermes', external_id: id, request_id: id,
+    turns: lines.map((content, i) => ({role: i === 1 ? 'assistant' : 'user', content,
+      timestamp: '2026-01-01T00:00:0' + i + 'Z'})),
+  })).session_id;
+  const path = '/sessions/' + sid + '/branch';
+  const button = (name: string) => page.getByRole('button', {name, exact: true});
+  const review = async () => {
+    await button('preview retained conversation ' + sid).click();
+    await button('review branch and project ' + sid).click();
+  };
+  await page.setViewportSize({width: 390, height: 844});
+  await page.goto('/v2/console/sessions');
+  await review();
+  await page.getByLabel('Copy through message 1').check();
+  await page.getByLabel('Project for branch ' + sid).selectOption(project);
+  let child = '';
+  await page.route('**' + path, async route => {
+    if (route.request().method() !== 'POST' || child) return route.continue();
+    const saved = await route.fetch();
+    expect(saved.status()).toBe(201);
+    child = (await saved.json()).session_id;
+    await route.abort('failed');
+  });
+  await button('create independent branch through message 1').click();
+  await expect(page.getByText(/Branch result is uncertain/)).toBeVisible();
+  expect(child).toBeTruthy();
+  // Change the review revision after the write but before recovering its receipt.
+  await post('/api/workshop/boards', {title: 'Another project'});
+  await page.reload();
+  await review();
+  await button('retry same branch request').click();
+  const receipt = page.getByTestId('session-branch-receipt');
+  await expect(receipt).toContainText('Existing independent branch ' + child);
+  const resumed = page.waitForResponse(r => new URL(r.url()).pathname === '/sessions/resume');
+  await button('resume new branch ' + child).click();
+  expect((await (await resumed).json()).session).toBe(child);
+  const copy = await read('/sessions/' + child + '/branch');
+  expect(copy.turns.map((t: {content: string}) => t.content)).toEqual(lines.slice(0, 2));
+  expect(copy.branch_from).toEqual({session_id: sid, through_turn: 1, source: 'hermes'});
+  const filed = async () => (await read('/sessions/page?project_id=' + project)).sessions.map((s: {id: string}) => s.id);
+  expect(await filed()).toEqual([child]);
+  await page.reload();
+  await review();
+  await page.getByLabel('Project for original ' + sid).selectOption(project);
+  await page.getByLabel(/Confirm moving 1 reviewed part/).check();
+  await button('move original and related parts').click();
+  await expect(page.getByText('Moved 1 session to ' + project + '.')).toBeVisible();
+  expect((await filed()).sort()).toEqual([sid, child].sort());
+  await page.reload();
+  await review();
+  await page.getByLabel('Project for original ' + sid).selectOption('');
+  await page.getByLabel(/Confirm moving 1 reviewed part/).check();
+  await button('detach original and related parts').click();
+  await expect(page.getByText('Moved 1 session to unfiled.')).toBeVisible();
+  expect(await filed()).toEqual([child]);
+  await page.goto('/v2/chat');
+  await to(page).selectOption('frigga');
+  const sent = await ask(page, 'Continue this paper design locally');
+  expect(sent.end.session_id).toBe(child);
+  expect(sent.end.text.length).toBeGreaterThan(0);
+  expect((await read(path)).turns.map((t: {content: string}) => t.content)).toEqual(lines);
+  const edited = await read('/sessions/' + child + '/branch');
+  expect(edited.turns.map((t: {content: string}) => t.content)).toEqual([
+    ...lines.slice(0, 2), 'Continue this paper design locally', sent.end.text,
+  ]);
+});

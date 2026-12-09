@@ -483,6 +483,7 @@
   "GET /sessions",
   "GET /sessions/page",
   "GET /sessions/todo",
+  "GET /sessions/{session_id}/branch",
   "GET /sessions/{session_id}/context",
   "GET /sessions/{session_id}/presence",
   "GET /sessions/{session_id}/todo",
@@ -970,6 +971,7 @@
   "POST /sessions/resume",
   "POST /sessions/search",
   "POST /sessions/{session_id}/archive",
+  "POST /sessions/{session_id}/branch",
   "POST /sessions/{session_id}/pin",
   "POST /sessions/{session_id}/unarchive",
   "POST /sessions/{session_id}/unpin",
@@ -1011,5 +1013,6 @@
   "PUT /api/workshop/boards/{board_id}/cards/{card_id}",
   "PUT /api/workshop/boards/{board_id}/tasks/{task_id}/plan",
   "PUT /api/workspace/admin/smtp",
-  "PUT /plugins/{plugin_id}/toggle"
+  "PUT /plugins/{plugin_id}/toggle",
+  "PUT /sessions/{session_id}/project"
 ]

@@ -487,6 +487,7 @@
   "GET /sessions": "user",
   "GET /sessions/page": "admin",
   "GET /sessions/todo": "user",
+  "GET /sessions/{session_id}/branch": "admin",
   "GET /sessions/{session_id}/context": "admin",
   "GET /sessions/{session_id}/presence": "admin",
   "GET /sessions/{session_id}/todo": "user",
@@ -974,6 +975,7 @@
   "POST /sessions/resume": "user",
   "POST /sessions/search": "admin",
   "POST /sessions/{session_id}/archive": "user",
+  "POST /sessions/{session_id}/branch": "admin",
   "POST /sessions/{session_id}/pin": "user",
   "POST /sessions/{session_id}/unarchive": "user",
   "POST /sessions/{session_id}/unpin": "user",
@@ -1015,5 +1017,6 @@
   "PUT /api/workshop/boards/{board_id}/cards/{card_id}": "user",
   "PUT /api/workshop/boards/{board_id}/tasks/{task_id}/plan": "user",
   "PUT /api/workspace/admin/smtp": "ws_admin",
-  "PUT /plugins/{plugin_id}/toggle": "admin"
+  "PUT /plugins/{plugin_id}/toggle": "admin",
+  "PUT /sessions/{session_id}/project": "admin"
 }

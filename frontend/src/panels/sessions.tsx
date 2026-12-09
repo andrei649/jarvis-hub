@@ -26,6 +26,7 @@ import { Card, Row, State, arr, asLive, mono, note as noteS, refusalReason } fro
 import { LABEL, MONO } from '../theme/type';
 import { HermesReview } from './HermesReview';
 import { SessionRestore } from './SessionRestore';
+import { SessionBranch, type BranchReceipt } from './session-branch';
 import { listWorkshopBoards } from '../workshop-studio/api';
 
 export const RESUME_PATH = '/sessions/resume';
@@ -237,6 +238,7 @@ export function SessionsPanel() {
   const [minTools, setMinTools] = useState('');
   const [maxTools, setMaxTools] = useState('');
   const [resumed, setResumed] = useState<any>(null);   // { session, recap }
+  const [branchReceipt, setBranchReceipt] = useState<BranchReceipt | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
@@ -461,7 +463,7 @@ export function SessionsPanel() {
   const resume = (sid: string) => {
     const current = beginMutation();
     setBusy(sid); setError(''); setNote('');
-    apiPost(RESUME_PATH, { session_id: sid })
+    apiPost(RESUME_PATH, { session_id: sid }, { admin: true })
       .then((r: any) => {
         if (!current()) return;
         const sessionId = r?.session || sid;
@@ -548,6 +550,7 @@ export function SessionsPanel() {
     setNote('');
     setError('');
     setResumed(null);
+    setBranchReceipt(null);
     setRenaming(null);
   };
   const loadProjects = async () => {
@@ -757,6 +760,9 @@ export function SessionsPanel() {
             </div>)}
           </div>
         </>}
+        {preview.data && <SessionBranch sid={sid}
+          onBranch={(receipt) => { setBranchReceipt(receipt); reload(); }}
+          onMove={(result) => { setNote(`Moved ${result.moved} session${result.moved === 1 ? '' : 's'} to ${result.project_id ?? 'unfiled'}.`); reload(); }} />}
       </section>}
       </React.Fragment>;
     })}
@@ -777,6 +783,12 @@ export function SessionsPanel() {
       {confirmingMore > 0 ? ` — all ${confirmingMore + 1} sessions of it, earlier parts and other branches included, each with its own backup.` : '.'}</div>}
     {error && <div role="alert" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--red)', marginTop: 4 }}>{error}</div>}
     {note && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>{note}</div>}
+    {branchReceipt && <div role="status" data-testid="session-branch-receipt" style={{ fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere', marginTop: 4 }}>
+      {branchReceipt.existing ? 'Existing' : 'Created'} independent branch {branchReceipt.session_id} from {branchReceipt.source_session_id}
+      {' '}through message {branchReceipt.through_turn} · {branchReceipt.turn_count} text turns · project at creation {branchReceipt.project_id ?? 'unfiled'}.
+      <button className="tool-btn" disabled={!!busy} aria-label={`resume new branch ${branchReceipt.session_id}`}
+        onClick={() => resume(branchReceipt.session_id)}>resume new chat</button>
+    </div>}
     {resumed && (resumed.recap
       ? <RecapView recap={resumed.recap} session={resumed.session} />
       : <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>resumed {resumed.session}</div>)}

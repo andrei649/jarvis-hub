@@ -480,6 +480,7 @@
   "GET /sessions": "get_sessions_sessions_get",
   "GET /sessions/page": "get_sessions_page_sessions_page_get",
   "GET /sessions/todo": "get_recent_plans_sessions_todo_get",
+  "GET /sessions/{session_id}/branch": "review_session_branch_sessions__session_id__branch_get",
   "GET /sessions/{session_id}/context": "get_session_context_sessions__session_id__context_get",
   "GET /sessions/{session_id}/presence": "get_session_presence_sessions__session_id__presence_get",
   "GET /sessions/{session_id}/todo": "get_session_plan_sessions__session_id__todo_get",
@@ -966,6 +967,7 @@
   "POST /sessions/resume": "resume_session_sessions_resume_post",
   "POST /sessions/search": "search_session_messages_sessions_search_post",
   "POST /sessions/{session_id}/archive": "archive_session_sessions__session_id__archive_post",
+  "POST /sessions/{session_id}/branch": "copy_session_branch_sessions__session_id__branch_post",
   "POST /sessions/{session_id}/pin": "pin_session_sessions__session_id__pin_post",
   "POST /sessions/{session_id}/unarchive": "unarchive_session_sessions__session_id__unarchive_post",
   "POST /sessions/{session_id}/unpin": "unpin_session_sessions__session_id__unpin_post",
@@ -1007,5 +1009,6 @@
   "PUT /api/workshop/boards/{board_id}/cards/{card_id}": "workshop_update_card_api_workshop_boards__board_id__cards__card_id__put",
   "PUT /api/workshop/boards/{board_id}/tasks/{task_id}/plan": "update_board_task_plan_api_workshop_boards__board_id__tasks__task_id__plan_put",
   "PUT /api/workspace/admin/smtp": "put_smtp_api_workspace_admin_smtp_put",
-  "PUT /plugins/{plugin_id}/toggle": "toggle_plugin_plugins__plugin_id__toggle_put"
+  "PUT /plugins/{plugin_id}/toggle": "toggle_plugin_plugins__plugin_id__toggle_put",
+  "PUT /sessions/{session_id}/project": "move_session_project_sessions__session_id__project_put"
 }

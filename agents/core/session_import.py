@@ -117,7 +117,7 @@ def undo_untouched_import(checkpoints, session_id: str, source: str, content_sha
 
 
 def _commit(checkpoints, *, source, external_id, request_id, source_sha256, value, count, placement=None,
-            hermes_part=None, hermes_project=None):
+            hermes_part=None, hermes_project=None, reviewed_branch_locked=None):
     """Commit record, identity, clock and immutable seed together. Replay after lost replies."""
     try:
         if (not isinstance(external_id, str) or not 0 < len(external_id) <= 128
@@ -136,6 +136,7 @@ def _commit(checkpoints, *, source, external_id, request_id, source_sha256, valu
     try:
         with checkpoints._lock, conn:
             conn.execute("BEGIN IMMEDIATE")
+            branch = reviewed_branch_locked() if reviewed_branch_locked else None
             existing = conn.execute(
                 "SELECT session_id,source,external_id,content_sha256 FROM session_imports WHERE request_id=?",
                 (request_id,),
@@ -161,6 +162,8 @@ def _commit(checkpoints, *, source, external_id, request_id, source_sha256, valu
                 sid, instance, now = ("session_" + uuid.uuid4().hex,
                                       uuid.uuid4().hex, datetime.now(UTC).isoformat())
                 meta = {MARKER: {"kind": "imported", "source": source, "instance_id": instance}}
+                if branch:
+                    meta["branch_from"] = branch
                 if hermes_project:
                     meta["project_id"] = hermes_project
                 if placement:
@@ -206,7 +209,11 @@ def _commit(checkpoints, *, source, external_id, request_id, source_sha256, valu
                 row = conn.execute("SELECT metadata FROM sessions WHERE id=?", (sid,)).fetchone()
                 if row is None:
                     raise ForeignHistoryRefused()
-                actual = placement_fields(json.loads(row[0]))
+                saved = json.loads(row[0])
+                actual = placement_fields(saved)
+                if branch and (saved.get("branch_from") != branch
+                               or actual.get("project_id") != placement.get("project_id")):
+                    raise ForeignHistoryRefused("branch_changed", 409)
         origin = status(checkpoints, sid)
         if origin.kind != "imported":
             raise ForeignHistoryRefused()

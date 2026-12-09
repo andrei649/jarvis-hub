@@ -1022,6 +1022,8 @@ def build_parser() -> argparse.ArgumentParser:
     sessions.add_argument("--json", action="store_true")
     sessions.add_argument("--archived", action="store_true", help="list archived conversations only")
     session_verbs = sessions.add_subparsers(dest="session_action")
+    from .session_branch import register as register_session_branch
+    register_session_branch(session_verbs)
     history = session_verbs.add_parser(
         "history", help="scan paginated owner history with client-side metadata filters",
         description="Read a bounded scan of owner session metadata, filtered client-side. "
@@ -6428,6 +6430,9 @@ def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_USAGE
     if getattr(ns, "session_action", None) == "history":
         return _session_history(ns, ctx)
+    if getattr(ns, "session_action", None) in {"branch", "move"}:
+        from .session_branch import run as run_session_branch
+        return run_session_branch(ns, ctx)
     if getattr(ns, "session_action", None) in {"rename", "pin", "unpin", "archive", "unarchive"}:
         return _organize_session(ns, ctx)
     if getattr(ns, "session_action", None) == "transcript":

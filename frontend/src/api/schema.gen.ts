@@ -14308,6 +14308,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/branch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Review Session Branch */
+        get: operations["review_session_branch_sessions__session_id__branch_get"];
+        put?: never;
+        /** Copy Session Branch */
+        post: operations["copy_session_branch_sessions__session_id__branch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Move Session Project */
+        put: operations["move_session_project_sessions__session_id__project_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/transcript": {
         parameters: {
             query?: never;
@@ -22018,6 +22053,17 @@ export interface components {
              */
             max_reviews: number;
         };
+        /** SessionBranchRequest */
+        SessionBranchRequest: {
+            /** Revision */
+            revision: string;
+            /** Project Id */
+            project_id: string | null;
+            /** Through Turn */
+            through_turn: number;
+            /** Request Id */
+            request_id: string;
+        };
         /** SessionPresence */
         SessionPresence: {
             /**
@@ -22027,6 +22073,13 @@ export interface components {
             state: "present" | "missing" | "unknown";
             /** Instance */
             instance: string | null;
+        };
+        /** SessionProjectRequest */
+        SessionProjectRequest: {
+            /** Revision */
+            revision: string;
+            /** Project Id */
+            project_id: string | null;
         };
         /** SetupValueBody */
         SetupValueBody: {
@@ -45600,6 +45653,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionPresence"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_session_branch_sessions__session_id__branch_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    copy_session_branch_sessions__session_id__branch_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionBranchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    move_session_project_sessions__session_id__project_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionProjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
