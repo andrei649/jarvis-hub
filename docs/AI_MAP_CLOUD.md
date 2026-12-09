@@ -1892,7 +1892,7 @@
 - memory_proposals.py (1332L) by:9 sym:stage_direct:128,write_approval_required:153 tst:test_background_review_lifecycle+7 — Private review of background facts, model edi
 - review_policy.py (363L) by:3 sym:ReviewScope:92,memory_disposition:122 caps:MAX_REPLAY_CHARS=400000,MIN_REPLAY_CHARS=2000 tst:test_h422_core_memory_status_reset+2 — review_policy.py — H443: what a post-turn rev
 - scheduler.py (73L) by:1 sym:propose_promotions:21 tst:test_h7_11_learning_loop_schedule — scheduler.py — H7.11 Learning-loop activation
-### Domain: llm [agents/core/llm/*] (106 modules, 33,303 LOC)
+### Domain: llm [agents/core/llm/*] (106 modules, 33,308 LOC)
 - __init__.py (6L) by:35 tst:test_action_auth_matrix+127
 - anthropic.py (540L) by:7 sym:ClaudeBackend:137 tst:test_claude_model_truth+28 — anthropic.py — Anthropic Claude API backend w
 - auth_rotation.py (194L) by:7 sym:is_rotatable_status:34,AuthLease:45 tst:test_claude_text_cache+15 — auth_rotation.py — H12.20 Auth-profile rotati
@@ -1922,7 +1922,7 @@
 - hermes_provider_table.py (46L) by:6 tst:test_hermes_model_providers+1 — The reviewed table of model providers Nerva r
 - host_protocol.py (148L) by:10 sym:HostProtocolRefused:74,hostname_of:86 tst:test_h002_turn_usage+1 — host_protocol.py — H368: the host decides the
 - hybrid_router.py (1186L) by:18 sym:is_heavy_request:123,ModelNotApprovedError:197 env:DEEPINFRA_API_KEY,DEEPINFRA_BASE_URL,NERVA_AUTO_DEEP tst:test_admin_knobs_wiring+47 — hybrid_router.py — Multi-factor LLM router wi
-- job_selection.py (308L) by:18 sym:SelectionError:11,Selection:22 env:NERVA_STRICT_LOCAL tst:test_btw_command+23 — Closed-lifetime model selection for one sched
+- job_selection.py (313L) by:18 sym:SelectionError:11,Selection:22 env:NERVA_STRICT_LOCAL tst:test_btw_command+23 — Closed-lifetime model selection for one sched
 - lmstudio_control.py (300L) by:1 sym:LMStudioController:77 tst:test_llm_control_intent+4 — lmstudio_control.py — start the LM Studio ser
 - local_fallback.py (245L) by:3 sym:fallback_models:40,LocalOrder:76 tst:test_local_text_fallback — Ordered retries for text and tool rounds on t
 - local_model_inventory.py (483L) by:6 sym:get_local_model_inventory:324,project_llm_status:435 tst:test_local_models_api+1 — Shared configured, catalog, and resident trut

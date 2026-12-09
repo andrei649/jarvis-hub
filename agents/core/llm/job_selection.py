@@ -59,7 +59,12 @@ def model_problem(router, agent_id, options) -> str | None:
         return 'Remove the provider pin from the MoA job.'
 
     from ..env_config import env_flag
-    from .hybrid_router import CLOUD_ONLY_AGENTS, HOWARD_OLLAMA_MODEL, LOCAL_ONLY_AGENTS, HybridRouter
+    from .hybrid_router import (
+        CLOUD_ONLY_AGENTS,
+        HOWARD_OLLAMA_MODEL,
+        LOCAL_ONLY_AGENTS,
+        HybridRouter,
+    )
 
     if not isinstance(router, HybridRouter) or not hasattr(router, '_backend_name'):
         return None
@@ -80,9 +85,9 @@ def model_problem(router, agent_id, options) -> str | None:
         return 'Choose a local provider for this local-only agent.'
 
     runtime = getattr(router, '_selected_provider_runtime', None)
-    if provider and provider not in local_providers and getattr(router, '_selected_provider_required', False):
-        if runtime is None or not getattr(runtime, 'active', False):
-            return 'Restore the selected provider before running this job.'
+    if (provider and provider not in local_providers and getattr(router, '_selected_provider_required', False)
+            and not getattr(runtime, 'active', False)):
+        return 'Restore the selected provider before running this job.'
     if provider and runtime is not None and getattr(runtime, 'active', False):
         binding = getattr(runtime, 'binding', None)
         if provider not in local_providers and provider != getattr(binding, 'provider_id', None):
@@ -116,10 +121,10 @@ def model_problem(router, agent_id, options) -> str | None:
         return 'Configure the Gemini provider for this job.'
     elif provider == 'anthropic' and getattr(router, '_claude_backend', None) is None:
         return 'Configure the Anthropic provider for this job.'
-    elif provider and provider not in local_providers | {'gemini', 'anthropic'}:
-        if (getattr(router, '_compatible_backend', None) is None
-                or getattr(router, '_compatible_provider_id', None) != provider):
-            return 'Configure the requested compatible provider for this job.'
+    elif (provider and provider not in local_providers | {'gemini', 'anthropic'}
+          and (getattr(router, '_compatible_backend', None) is None
+               or getattr(router, '_compatible_provider_id', None) != provider)):
+        return 'Configure the requested compatible provider for this job.'
 
     if provider in local_providers and model and model not in (baseline_model, getattr(router, '_deep_model', None)):
         from .base import OllamaBackend
