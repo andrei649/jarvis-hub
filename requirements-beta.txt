@@ -12,23 +12,23 @@ apscheduler>=3.11.3
 httpx>=0.29.0
 websockets>=17.4,<18
 pillow>=13.0.0,<14
-cryptography>=50.0.2
+cryptography>=51.0.1
 defusedxml>=0.7.1  # hardened parsing of untrusted RSS/Atom feeds (news + digest)
 python-dotenv>=1.2.4
-ollama>=0.6.3
+ollama>=0.6.5
 # fastapi 0.137 wraps include_router results in an opaque _IncludedRouter instead of
 # flattening them into app.routes. The app is unaffected (routes serve + appear in
 # OpenAPI); the route-parity / auth-matrix guards now flatten the wrappers via
 # tests/_route_introspect.iter_effective_routes. starlette is pinned below the 2.x
 # major (untested with this fastapi). Background:
 # docs/research/2026-06-19-fastapi-0.137-include-router-regression.md
-fastapi>=0.165.0,<0.166
+fastapi>=0.168.0,<0.169
 starlette>=1.10.0,<2.0
-uvicorn>=0.55.0
+uvicorn>=0.56.0
 psutil>=7.2.2
 # Nerva Workspace: PDF text extraction for uploaded documents, and IANA zones for
 # zoneinfo on hosts without a system zone database (report schedules).
-pypdf>=7.2.0,<8
+pypdf>=7.3.1,<8
 # python-docx: Word (.docx) text extraction for file_read (H444); without it a .docx
 # read returns parser_missing.
 python-docx>=1.2.0,<2
@@ -75,7 +75,7 @@ beautifulsoup4>=4.15.0
 pytest>=9.2.0
 pytest-asyncio>=1.5.0
 pytest-timeout>=2.4.0
-pytest-xdist>=3.8.0
+pytest-xdist>=3.9.0
 # AUD-10 (F37): fail fast on a stray real network call in a test instead of
 # hanging to the --timeout backstop. pytest.ini restricts connect() to loopback;
 # a real outbound connect raises SocketConnectBlockedError immediately.
