@@ -53,6 +53,10 @@ In **Memory → Consolidate**, a blank SQLite preview shows recent indexed recor
 
 Direct edits you explicitly make in the saved-fact editor retain their existing confirmation. This switch does not control every storage operation. In particular, conversation history, automatic turn indexing, document ingestion, skill changes and vault visualization have separate controls. Native mobile is unchanged.
 
+## What a background review may do
+
+A background review can do only what the turn it reviews could do. An agent's own `tools:` list in `agents.yaml` also limits reviews of that agent's turns. Without `memory` in the list, the review never writes facts by itself. It holds them for your approval, and its note beside a later reply says the turn was not offered the memory tool. Without `skill_propose`, the review proposes no skill. When several agents answered one turn, the review gets only what every one of them had. A list only narrows what the turn was offered, so it never restores a tool the channel, the signed-in person or a limited job tool set withheld. If reading an agent's list fails, Nerva skips the review of that turn. `/refine` is not tied to one agent, so agent lists do not apply to it.
+
 ## Decisions, failures and privacy
 
 The local proposal ledger retains private text and metadata, including recent decisions. Backups can contain it. The general approval card carries counts and an ID. Open **Long-Term Memory** for the full proposal before deciding. A rejected proposal leaves the original conversation and any independent copies intact.

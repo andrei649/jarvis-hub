@@ -7,7 +7,10 @@ the turn still holds it: who spoke (the principal), on which surface, whether th
 or its conversation read untrusted content, and whether the turn's own posture was
 offered the ``memory`` and ``skill_propose`` tools (asked of the tool-profile resolver
 itself, so a toolset the owner disabled, or a posture the tool is withheld from, is
-withheld from the review too). The review can do nothing the turn could not:
+withheld from the review too). H675: the resolver is asked once per agent that answered
+the turn, with that agent's own ``tools:`` list, and a tool counts as offered only when
+every one of them was offered it, so a leg absent from any parent is absent from the
+review. The review can do nothing the turn could not:
 
 ==========================================  =========================================
 the turn                                    the review's memory writes
@@ -101,7 +104,8 @@ class ReviewScope:
     #: The turn read untrusted content, or its conversation is not on the clean list
     #: (an earlier turn did, or it was not watched from its first turn).
     tainted: bool = True
-    #: The turn's posture was offered the ``memory`` tool / the ``skill_propose`` tool.
+    #: The turn's posture was offered the ``memory`` tool / the ``skill_propose`` tool,
+    #: and so was every agent that answered it (its own ``tools:`` list, H675).
     memory_offered: bool = False
     skills_offered: bool = False
     #: The approval dial as the turn ran (``auto`` | ``ask`` | ``off``).

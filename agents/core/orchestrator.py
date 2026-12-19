@@ -1752,13 +1752,21 @@ class Orchestrator:
             logger.warning("memory proposal %s could not be decided now", proposal_id, exc_info=True)
             return {"ok": False, "reason": "unavailable"}
 
-    def _review_scope(self, channel: Optional[str], session_id: Optional[str] = None):
+    def _review_scope(self, channel: Optional[str], session_id: Optional[str] = None,
+                      agents: tuple = ()):
         """H443 — what a review of the turn in flight inherits from it (``review_policy``):
         its principal and surface, whether it read untrusted content or its conversation
         is not on the clean list, whether its posture was offered the ``memory`` and
         ``skill_propose`` tools (the tool-profile resolver's own answer) and the approval
         dial. Read in the turn's context, before it is reset. Fails closed: a turn that
-        cannot be placed is nobody's, and is not reviewed."""
+        cannot be placed is nobody's, and is not reviewed.
+
+        H675 — *agents* are the agents that answered the turn. Each one's own ``tools:``
+        list narrows what its turn is offered, read as the turn's resolver reads it
+        (``config.agents[id].tools``), so a leg's tool counts as offered only when every
+        one of them was offered it: the review gets the legs it has AND its parents had,
+        and a tool absent from any of them is absent from the review. None named (a
+        ``/refine``): the posture alone."""
         from .learning.review_policy import LEG_TOOLS, ReviewScope
 
         sid = self._review_key(session_id if session_id is not None else self.session_id)
@@ -1777,9 +1785,15 @@ class Orchestrator:
                              and where in OPERATOR_TURN_CHANNELS)
             # Both tools are registered ungated (memory_tool, skills/tools).
             rows = [{"name": name, "gated": False} for name in LEG_TOOLS.values()]
-            offered, _withheld = resolve_tools(rows, posture=posture, settings=self.get_setting,
-                                               shared_session=self.on_shared_session())
-            names = {str(row.get("name")) for row in offered}
+            shared = self.on_shared_session()
+            parents = list(dict.fromkeys(str(agent_id) for agent_id in agents or () if agent_id))
+            table = (getattr(getattr(self, "config", None), "agents", None) or {}) if parents else {}
+            lists = [getattr(table.get(agent_id), "tools", None) for agent_id in parents] or [None]
+            names = set(LEG_TOOLS.values())
+            for patterns in lists:
+                offered, _withheld = resolve_tools(rows, posture=posture, agent_patterns=patterns,
+                                                   settings=self.get_setting, shared_session=shared)
+                names &= {str(row.get("name")) for row in offered}
             store = getattr(self, "memory_proposals", None)
             tainted = _turn_is_untrusted() or store is None or not store.is_clean(sid)
             return ReviewScope(
@@ -5633,8 +5647,10 @@ class Orchestrator:
     _REVIEW_SKIP_CHANNELS = frozenset(
         {"reflection", "autonomy", "learning_review", "subagent"})
 
-    def _spawn_background_review(self, text: str, synthesized: str, channel: str) -> None:
-        """H20: spawn the per-turn learning distiller (fire-and-forget, gated)."""
+    def _spawn_background_review(self, text: str, synthesized: str, channel: str,
+                                 agents: tuple = ()) -> None:
+        """H20: spawn the per-turn learning distiller (fire-and-forget, gated). *agents*:
+        the agents that answered the turn, which bound what its review may do (H675)."""
         try:
             if self.session_id in self.memory.conversation.foreign_origins:
                 return
@@ -5654,7 +5670,7 @@ class Orchestrator:
             # a turn that is not the owner's is not reviewed (no model call, no budget, no
             # cadence count), and with the approval dial on ``off`` the proactive pass is
             # paused like the rest of the machine's own work.
-            scope = self._review_scope(channel)
+            scope = self._review_scope(channel, agents=agents)
             if not scope.admitted:
                 logger.debug("background review skipped (not the owner's turn)")
                 return
@@ -6326,8 +6342,10 @@ class Orchestrator:
         )
         # H20 learning loop: fire-and-forget per-turn review (default-off, gated
         # inside — cognition.review_enabled + cadence/daily budget). Never blocks
-        # the turn; never raises into the seam.
-        self._spawn_background_review(text, synthesized, channel)
+        # the turn; never raises into the seam. H675: bounded by every agent that
+        # answered (the responder, and each agent a synthesized reply was made from).
+        answered = (responder_id, *(responses if isinstance(responses, dict) else ()))
+        self._spawn_background_review(text, synthesized, channel, agents=answered)
 
     async def complete_selected_image_turn(
         self, *, session_id: str, agent_id: str, question: str, answer: str,
