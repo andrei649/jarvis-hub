@@ -12,7 +12,12 @@ so every entry point enforces the same posture. ``serve.py`` re-exports them.
 A third guard (H23.30 / DRA-07 / DRA-14) refuses to start when a *parse-critical*
 posture flag is set to a value no spelling recognizes — the boolean flags below and
 the ``JARVIS_TASK_MEDIATION`` mode enum. It runs first, before anything constructs a
-memory graph or a task queue.
+memory graph or a task queue. ``POSTURE_FLAGS`` (H274) enumerates every boolean switch
+that changes the safety posture, with its declared default and its safe position; each
+one whose default is *not* its safe position is parse-critical, because an unreadable
+value falls back to that default (``env_config.truthy``) and would leave the wider
+posture. ``docs/FLAGS.md`` documents the risk of each, and
+``tests/test_h274_posture_flags.py`` holds the list to the code's read sites.
 
 A fourth guard (Hermes absorption 5b) is the front door: an inbound channel that is
 configured must be *guarded* — the inbound pairing gate on (its default), or a
@@ -79,6 +84,119 @@ def last_refusal():
     return _LAST_REFUSAL[0] if _LAST_REFUSAL else None
 
 
+class PostureFlag(NamedTuple):
+    """One boolean switch that changes the safety posture (H274)."""
+
+    name: str      # the canonical spelling (a hub variable's JARVIS_ name; NERVA_X is the same one)
+    default: bool  # what every read site answers when it is unset or unreadable
+    safe: bool     # the position that keeps the narrower posture
+    risk: str      # what the other position costs, in a few words
+
+
+#: H274 — every boolean environment switch that changes what Nerva may do without asking,
+#: who can reach it, what leaves the machine, or which protection applies. Data only: each
+#: owner module keeps reading its own flag through ``env_config.env_flag``;
+#: ``tests/test_h274_posture_flags.py`` checks that every read site passes the default
+#: declared here, that every boolean flag the runtime reads is either listed here or
+#: classified as not posture-changing, and that ``docs/FLAGS.md`` has a row for each.
+POSTURE_FLAGS: tuple[PostureFlag, ...] = (
+    # Protections you switch on: an unreadable value would leave them off.
+    PostureFlag("JARVIS_HARDENED", False, True,
+                "off runs without the hardened profile: no required audit key, and the strict-egress "
+                "and mutating-MCP overrides lift"),
+    PostureFlag("JARVIS_STRICT_LOCAL", False, True, "off lets requests reach cloud models"),
+    PostureFlag("JARVIS_REQUIRE_SIGNED_SKILLS", False, True,
+                "off accepts skills that carry no valid signature"),
+    PostureFlag("JARVIS_REQUIRE_REVIEWED_SKILLS", False, True,
+                "off installs marketplace skills nobody moderated"),
+    PostureFlag("JARVIS_PLUGIN_LEAST_PRIVILEGE", False, True,
+                "off lets external-write plugins act for every agent they declare, without your grant"),
+    PostureFlag("JARVIS_SAFE_MODE", False, True,
+                "off loads the added skills, MCP servers and extensions that safe mode leaves out"),
+    PostureFlag("JARVIS_PERMISSION_LEDGER", False, True,
+                "off lets a first contact with an app, site, device, file root or terminal target "
+                "pass without asking"),
+    PostureFlag("NERVA_PUBLIC_PROFILE", False, True,
+                "off is the private install, which seeds the owner's personal knowledge graph"),
+    # Protections that ship on.
+    PostureFlag("JARVIS_CHANNEL_PAIRING", True, True, "off answers every sender who finds the chat bot"),
+    PostureFlag("JARVIS_STRICT_EGRESS", True, True,
+                "off relaxes the outbound host checks on plugin and model traffic"),
+    PostureFlag("JARVIS_STRICT_MODELS", True, True,
+                "off only warns when routing picks a model outside an agent's approved list"),
+    PostureFlag("JARVIS_LOG_REDACTION", True, True, "off writes secrets that reach a log line unmasked"),
+    PostureFlag("JARVIS_LSP_REQUIRE_SANDBOX", True, True, "off starts language servers without the sandbox"),
+    PostureFlag("JARVIS_MCP_STDIO_ENV_BASELINE", True, True,
+                "off hands every stdio MCP server the hub's whole environment, keys included"),
+    # Kill switches that ship on: an unreadable value would leave them on.
+    PostureFlag("JARVIS_HOOKS", True, False, "on runs the owner's event hooks, commands included"),
+    PostureFlag("JARVIS_LSP", True, False,
+                "on starts third-party language servers after file writes in trusted workspaces"),
+    PostureFlag("JARVIS_BROWSER_BROKER_ALLOW_LOOPBACK_HTTP", True, False,
+                "on accepts browser artifact transfers over plain HTTP from loopback"),
+    # Capabilities you switch on: an unreadable value leaves them off.
+    PostureFlag("DEV_MODE", False, False, "on serves developer-only routes"),
+    PostureFlag("JARVIS_ALLOW_INSECURE_BIND", False, False, "on accepts a network bind with no token"),
+    PostureFlag("JARVIS_ALLOW_INSECURE_SIGNIN", False, False,
+                "on allows browser sign-in over plain HTTP from the network"),
+    PostureFlag("JARVIS_DISABLE_CSP", False, False, "on serves the HUD without its Content-Security-Policy"),
+    PostureFlag("JARVIS_METRICS_ALLOW_ANY_HOST", False, False, "on answers /metrics under any Host name"),
+    PostureFlag("JARVIS_CHANNEL_OPEN", False, False,
+                "on lets a chat bot with no allowlist and pairing off answer anyone"),
+    PostureFlag("JARVIS_A2A_ENABLED", False, False, "on opens the agent-to-agent endpoint"),
+    PostureFlag("JARVIS_ROOM_PEERS", False, False, "on accepts room members who live on other machines"),
+    PostureFlag("JARVIS_ROOM_PEERS_ALLOW_HTTP", False, False, "on talks to room peers over plain HTTP"),
+    PostureFlag("NERVA_WORKSPACE", False, False, "on serves the Nerva Workspace sign-in and API"),
+    PostureFlag("JARVIS_ACTION_KERNEL", False, False,
+                "on lets granted reversible actions run without waiting in the inbox"),
+    PostureFlag("JARVIS_SMART_APPROVALS", False, False, "on lets a model reviewer approve calls for you"),
+    PostureFlag("JARVIS_UNIFIED_ACTION_API", False, False, "on arms house, media and desktop actions"),
+    PostureFlag("JARVIS_COMPANY_MODE", False, False, "on works an approved goal across turns and restarts"),
+    PostureFlag("JARVIS_FILE_TOOLS", False, False,
+                "on lets the model read your files and, after approval, change them inside the roots"),
+    PostureFlag("JARVIS_TERMINAL_TARGETS", False, False, "on arms the terminal_run tool"),
+    PostureFlag("JARVIS_TERMINAL_LOCAL_HOST", False, False, "on runs approved commands on this machine"),
+    PostureFlag("JARVIS_TERMINAL_SSH_HOST", False, False, "on runs approved commands on SSH hosts"),
+    PostureFlag("JARVIS_DESKTOP_HOST", False, False, "on lets the desktop operator drive this machine's desktop"),
+    PostureFlag("JARVIS_DESKTOP_ISOLATED", False, False,
+                "on declares the desktop isolated, the second key for host desktop control"),
+    PostureFlag("JARVIS_PLAYWRIGHT_HOST", False, False, "on runs the browser operator on this machine"),
+    PostureFlag("JARVIS_BROWSER_ALLOW_PRIVATE_URLS", False, False,
+                "on lets governed browsing reach LAN and loopback addresses"),
+    PostureFlag("JARVIS_VOICE_COMMANDS", False, False, "on runs owner-approved voice command programs"),
+    PostureFlag("JARVIS_MEDIA_DIRECTOR", False, False,
+                "on gives the model gated tools that play media or speak on house devices"),
+    PostureFlag("JARVIS_MCP_AUTOCONNECT", False, False, "on starts every saved MCP server at boot"),
+    PostureFlag("JARVIS_MCP_HTTP_CLIENT", False, False, "on connects to remote MCP endpoints over HTTP"),
+    PostureFlag("JARVIS_MCP_ROUTE_TOOLS", False, False,
+                "on lets MCP clients read hub state through its read-only routes"),
+    PostureFlag("JARVIS_MCP_MUTATING_TOOLS", False, False,
+                "on, with the route tools, lets MCP clients call hub routes that change things"),
+    PostureFlag("JARVIS_HERMES_ENABLED", False, False, "on runs the Hermes agent runtime beside the hub"),
+    PostureFlag("JARVIS_PROVIDER_PLUGINS", False, False, "on lets signed model-provider packages be installed"),
+    PostureFlag("JARVIS_MODEL_PULL", False, False, "on lets onboarding download models"),
+    PostureFlag("JARVIS_OS_ALLOW_HARDLINKS", False, False, "on lets the Jarvis OS vault reader open hard links"),
+    PostureFlag("JARVIS_PASSIVE_CAPTURE", False, False,
+                "on feeds clipboard, browser and file context into memory"),
+    PostureFlag("JARVIS_FAULT_INJECT", False, False,
+                "on lets the test harness patch network, disk and clock calls in the running hub"),
+    PostureFlag("JARVIS_WRITEBACK_LIVE", False, False,
+                "on performs real writes to Notion, GitHub, calendars and the like after approval"),
+    PostureFlag("JARVIS_SOCIAL_LIVE", False, False, "on posts to social accounts after approval"),
+    PostureFlag("JARVIS_CALL_LIVE", False, False, "on places real phone calls after approval"),
+    PostureFlag("JARVIS_E2E_SYNC", False, False,
+                "on syncs encrypted configuration and skills with your other devices"),
+    PostureFlag("JARVIS_ORACLE_WATCH", False, False, "on polls a GitHub repository every 30 seconds"),
+    PostureFlag("JARVIS_ROLE_APPROVAL_JUDGE_ALLOW_REMOTE", False, False,
+                "on sends queued approvals to a remote judge model"),
+    PostureFlag("JARVIS_ROLE_VIDEO_ALLOW_REMOTE", False, False, "on sends video to a remote model"),
+    PostureFlag("NERVA_CODEX_IMAGE_OAUTH_ENABLED", False, False,
+                "on sends image prompts to the Codex image service with your OAuth token"),
+)
+
+#: name -> its entry; the refusal text quotes the entry's risk.
+_POSTURE_BY_NAME = {flag.name: flag for flag in POSTURE_FLAGS}
+
 # Flags whose *unrecognized* spelling resolves to the UNSAFE direction. The AUD-14 rule
 # (``env_config.truthy``) sends junk to the flag's declared default, which is right
 # everywhere the default is the safe position. NERVA_PUBLIC_PROFILE is the inverse: it is a
@@ -91,10 +209,18 @@ def last_refusal():
 # stranger who messages the bot is held or answered. Their defaults are the closed
 # position, but an operator who typed a value meant to change the posture must be told
 # the spelling was not understood rather than have the box guess which way they meant.
+#
+# H274: the same holds for every enumerated flag whose default is not its safe position —
+# the protections you switch on (JARVIS_HARDENED, JARVIS_STRICT_LOCAL, …) and the kill
+# switches that ship on (JARVIS_HOOKS, JARVIS_LSP, …) — so they are added from the table.
 _PARSE_CRITICAL_BOOL_FLAGS = (
     "NERVA_PUBLIC_PROFILE",
     "JARVIS_CHANNEL_PAIRING",
     "JARVIS_CHANNEL_OPEN",
+)
+_PARSE_CRITICAL_BOOL_FLAGS += tuple(
+    flag.name for flag in POSTURE_FLAGS
+    if flag.default != flag.safe and flag.name not in _PARSE_CRITICAL_BOOL_FLAGS
 )
 
 
@@ -199,15 +325,22 @@ def _unparseable_bool_flags(env: Mapping[str, str], names: tuple[str, ...]) -> N
         used = resolve_spellings(env, name)[1] or name
         return used if used != name else supplied_name(name, env)
 
-    bad = [spelled(name) for name in names if _bool_flag_malformed(env, name)]
+    bad = [name for name in names if _bool_flag_malformed(env, name)]
     if bad:
+        # H274: one line per flag, saying what falling back to its default would have meant
+        # (from POSTURE_FLAGS) — still the variable's name only, never the value.
+        costs = []
+        for name in bad:
+            flag = _POSTURE_BY_NAME.get(name)
+            if flag is not None:
+                costs.append(f"  - {spelled(name)} (default {'on' if flag.default else 'off'}): "
+                             f"{flag.risk}.")
         raise _refuse(
-            "Refusing to start: unparseable value for " + ", ".join(bad) + ".\n"
+            "Refusing to start: unparseable value for " + ", ".join(spelled(name) for name in bad) + ".\n"
             "Use one of 1/true/yes/on or 0/false/no/off. An unrecognized spelling silently "
-            "falls back to the flag's default — for NERVA_PUBLIC_PROFILE that is the private "
-            "install, which seeds the owner's personal knowledge graph, and for "
-            "JARVIS_CHANNEL_PAIRING / JARVIS_CHANNEL_OPEN it decides whether a stranger who "
-            "messages the bot is held or answered — so this fails closed instead."
+            "falls back to the flag's default, and for these flags that would decide a safety "
+            "posture nobody chose — so this fails closed instead."
+            + ("\n" + "\n".join(costs) if costs else "")
         )
 
 

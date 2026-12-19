@@ -8,7 +8,9 @@ dangerous setting: `JARVIS_CHANNEL_PAIRING` (an unpaired chat bot answers anyone
 since H502, `JARVIS_MCP_STDIO_ENV_BASELINE` (off hands every spawned MCP server the
 whole keyring). `NERVA_WORKSPACE_SCHEDULER` also ships on, but does nothing until
 `NERVA_WORKSPACE` itself is switched on (off would stop scheduled reports and approval
-expiry). The `Default` column of the decision table is the authority. This is what each one actually buys you — and
+expiry). The `Default` column of the decision table is the authority. Which flags change the safety
+posture, and what a value Nerva cannot read does to each, is the table under "Safety-posture flags"
+below (H274). This is what each one actually buys you — and
 what it costs. The first three are the posture flags everything else composes with;
 verified against code at `75e92811`. The wave-2026-09-06 flags are appended after
 them and verified against `214bc5eb`.
@@ -2157,3 +2159,104 @@ snippets (`scripts/gen_api_sweep.py`, text for a human to paste).
 
 Trust (which keys or commit an update may apply) is not an environment variable: it is pinned by an
 approval card (`nerva update trust`) and kept under `<data root>/update/`.
+
+## Safety-posture flags: what a value Nerva cannot read does (H274)
+
+Every switch below changes what Nerva may do without asking you, who can reach it, what
+leaves the machine, or which protection applies. Each is read through one parser
+(`env_config.env_flag`): `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off` (any case;
+`disable`/`disabled` also mean off), and unset or blank means the default. Each `NERVA_<X>`
+spelling is the same variable as `JARVIS_<X>`.
+
+A value Nerva cannot read — `JARVIS_HARDENED=ture`, `JARVIS_HOOKS=of` — never guesses:
+
+- When the default **is** the safe position, the flag stays there. A typo in
+  `JARVIS_ALLOW_INSECURE_BIND` cannot open the bind, and a typo in `JARVIS_STRICT_EGRESS`
+  cannot relax egress.
+- When the default is **not** the safe position, the hub **refuses to start**. That covers a
+  protection you switch on, such as `JARVIS_HARDENED`, and a kill switch that ships on, such
+  as `JARVIS_HOOKS`. Falling back would quietly leave the wider posture, so the refusal
+  names the variable as you spelled it, never its value, and says what the fallback would
+  have cost. It exits with status 78, so a service manager does not restart it in a loop.
+  Fix the spelling and start again.
+
+The two front-door flags (`JARVIS_CHANNEL_PAIRING`, `JARVIS_CHANNEL_OPEN`) refuse an
+unreadable value whichever way it points.
+
+| Flag | What the other position costs | Default | Safe position | A value Nerva cannot read |
+|---|---|---|---|---|
+| `JARVIS_HARDENED` | Off runs without the hardened profile: no required audit key, and the strict-egress and mutating-MCP overrides lift | off | on | refuses to start |
+| `JARVIS_STRICT_LOCAL` | Off lets requests reach cloud models | off | on | refuses to start |
+| `JARVIS_REQUIRE_SIGNED_SKILLS` | Off accepts skills that carry no valid signature | off | on | refuses to start |
+| `JARVIS_REQUIRE_REVIEWED_SKILLS` | Off installs marketplace skills nobody moderated | off | on | refuses to start |
+| `JARVIS_PLUGIN_LEAST_PRIVILEGE` | Off lets external-write plugins act for every agent they declare, without your grant (`JARVIS_PLUGIN_GRANTS`) | off | on | refuses to start |
+| `JARVIS_SAFE_MODE` | Off loads the added skills, MCP servers and extensions that safe mode leaves out | off | on | refuses to start |
+| `JARVIS_PERMISSION_LEDGER` | Off lets a first contact with an app, site, device, file root or terminal target pass without asking | off | on | refuses to start |
+| `NERVA_PUBLIC_PROFILE` | Off is the private install, which seeds the owner's personal knowledge graph | off | on | refuses to start |
+| `JARVIS_CHANNEL_PAIRING` | Off answers every sender who finds the chat bot | on | on | refuses to start |
+| `JARVIS_STRICT_EGRESS` | Off relaxes the outbound host checks on plugin and model traffic (`JARVIS_HARDENED` forces it on) | on | on | stays on |
+| `JARVIS_STRICT_MODELS` | Off only warns when routing picks a model outside an agent's approved list | on | on | stays on |
+| `JARVIS_LOG_REDACTION` | Off writes secrets that reach a log line unmasked | on | on | stays on |
+| `JARVIS_LSP_REQUIRE_SANDBOX` | Off starts language servers without the sandbox | on | on | stays on |
+| `JARVIS_MCP_STDIO_ENV_BASELINE` | Off hands every stdio MCP server the hub's whole environment, keys included | on | on | stays on |
+| `JARVIS_HOOKS` | On runs the owner's event hooks, commands included | on | off | refuses to start |
+| `JARVIS_LSP` | On starts third-party language servers after file writes in trusted workspaces | on | off | refuses to start |
+| `JARVIS_BROWSER_BROKER_ALLOW_LOOPBACK_HTTP` | On accepts browser artifact transfers over plain HTTP from loopback | on | off | refuses to start |
+| `DEV_MODE` | On serves developer-only routes | off | off | stays off |
+| `JARVIS_ALLOW_INSECURE_BIND` | On accepts a network bind with no token | off | off | stays off |
+| `JARVIS_ALLOW_INSECURE_SIGNIN` | On allows browser sign-in over plain HTTP from the network | off | off | stays off |
+| `JARVIS_DISABLE_CSP` | On serves the HUD without its Content-Security-Policy | off | off | stays off |
+| `JARVIS_METRICS_ALLOW_ANY_HOST` | On answers `/metrics` under any Host name | off | off | stays off |
+| `JARVIS_CHANNEL_OPEN` | On lets a chat bot with no allowlist and pairing off answer anyone | off | off | refuses to start |
+| `JARVIS_A2A_ENABLED` | On opens the agent-to-agent endpoint | off | off | stays off |
+| `JARVIS_ROOM_PEERS` | On accepts room members who live on other machines | off | off | stays off |
+| `JARVIS_ROOM_PEERS_ALLOW_HTTP` | On talks to room peers over plain HTTP | off | off | stays off |
+| `NERVA_WORKSPACE` | On serves the Nerva Workspace sign-in and API | off | off | stays off |
+| `JARVIS_ACTION_KERNEL` | On lets granted reversible actions run without waiting in the inbox | off | off | stays off |
+| `JARVIS_SMART_APPROVALS` | On lets a model reviewer approve calls for you | off | off | stays off |
+| `JARVIS_UNIFIED_ACTION_API` | On arms house, media and desktop actions | off | off | stays off |
+| `JARVIS_COMPANY_MODE` | On works an approved goal across turns and restarts | off | off | stays off |
+| `JARVIS_FILE_TOOLS` | On lets the model read your files and, after approval, change them inside the roots | off | off | stays off |
+| `JARVIS_TERMINAL_TARGETS` | On arms the `terminal_run` tool | off | off | stays off |
+| `JARVIS_TERMINAL_LOCAL_HOST` | On runs approved commands on this machine | off | off | stays off |
+| `JARVIS_TERMINAL_SSH_HOST` | On runs approved commands on SSH hosts | off | off | stays off |
+| `JARVIS_DESKTOP_HOST` | On lets the desktop operator drive this machine's desktop | off | off | stays off |
+| `JARVIS_DESKTOP_ISOLATED` | On declares the desktop isolated, the second key for host desktop control | off | off | stays off |
+| `JARVIS_PLAYWRIGHT_HOST` | On runs the browser operator on this machine | off | off | stays off |
+| `JARVIS_BROWSER_ALLOW_PRIVATE_URLS` | On lets governed browsing reach LAN and loopback addresses | off | off | stays off |
+| `JARVIS_VOICE_COMMANDS` | On runs owner-approved voice command programs | off | off | stays off |
+| `JARVIS_MEDIA_DIRECTOR` | On gives the model gated tools that play media or speak on house devices | off | off | stays off |
+| `JARVIS_MCP_AUTOCONNECT` | On starts every saved MCP server at boot | off | off | stays off |
+| `JARVIS_MCP_HTTP_CLIENT` | On connects to remote MCP endpoints over HTTP | off | off | stays off |
+| `JARVIS_MCP_ROUTE_TOOLS` | On lets MCP clients read hub state through its read-only routes | off | off | stays off |
+| `JARVIS_MCP_MUTATING_TOOLS` | On, with the route tools, lets MCP clients call hub routes that change things (`JARVIS_HARDENED` keeps them off) | off | off | stays off |
+| `JARVIS_HERMES_ENABLED` | On runs the Hermes agent runtime beside the hub | off | off | stays off |
+| `JARVIS_PROVIDER_PLUGINS` | On lets signed model-provider packages be installed | off | off | stays off |
+| `JARVIS_MODEL_PULL` | On lets onboarding download models | off | off | stays off |
+| `JARVIS_OS_ALLOW_HARDLINKS` | On lets the Jarvis OS vault reader open hard links | off | off | stays off |
+| `JARVIS_PASSIVE_CAPTURE` | On feeds clipboard, browser and file context into memory | off | off | stays off |
+| `JARVIS_FAULT_INJECT` | On lets the test harness patch network, disk and clock calls in the running hub | off | off | stays off |
+| `JARVIS_WRITEBACK_LIVE` | On performs real writes to Notion, GitHub, calendars and the like after approval | off | off | stays off |
+| `JARVIS_SOCIAL_LIVE` | On posts to social accounts after approval | off | off | stays off |
+| `JARVIS_CALL_LIVE` | On places real phone calls after approval | off | off | stays off |
+| `JARVIS_E2E_SYNC` | On syncs encrypted configuration and skills with your other devices | off | off | stays off |
+| `JARVIS_ORACLE_WATCH` | On polls a GitHub repository every 30 seconds | off | off | stays off |
+| `JARVIS_ROLE_APPROVAL_JUDGE_ALLOW_REMOTE` | On sends queued approvals to a remote judge model | off | off | stays off |
+| `JARVIS_ROLE_VIDEO_ALLOW_REMOTE` | On sends video to a remote model | off | off | stays off |
+| `NERVA_CODEX_IMAGE_OAUTH_ENABLED` | On sends image prompts to the Codex image service with your OAuth token | off | off | stays off |
+
+The list is in code as `boot_guards.POSTURE_FLAGS`. `tests/test_h274_posture_flags.py` keeps
+it honest. It reads every boolean flag read in `agents/` and `serve.py` and fails when a read
+passes a default other than the one declared here. It also fails when a boolean flag is
+neither in this table nor on its list of switches that change no posture, or when this
+table and the list disagree.
+
+This table is the last section on purpose. Where `.env.example` says nothing about a variable,
+`scripts/gen_env_registry.py` describes it with the first entry in this file that names it, so
+the sections above keep their descriptions, and this table's second column is used only for a
+flag nothing else describes.
+
+Not covered here: the posture knobs that are not on/off switches have their own refusals at
+start. These are `JARVIS_TASK_MEDIATION`, `JARVIS_TRUSTED_PROXIES`, `JARVIS_ALLOWED_HOSTS` and
+the CA variables. Runtime settings such as `security.*` and `llm.*` live in the settings
+store, not the environment.

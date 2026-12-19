@@ -18,7 +18,7 @@
    "section": "Admin / Security",
    "purpose": "Agent-to-Agent (A2A, H16.2). A network surface — OFF unless enabled. Peers are allowlisted with a shared secret and sign every request; inbound tasks land in an approval inbox and never auto-execute.",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_A2A_KEY": {
    "aliases": [
@@ -122,7 +122,7 @@
    "section": "",
    "purpose": "Acknowledge a non-loopback bind the boot guard would refuse (agents/core/boot_guards.py); loopback is always allowed.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_ALLOW_INSECURE_SIGNIN": {
    "aliases": [
@@ -135,7 +135,7 @@
    "section": "",
    "purpose": "Allow owner sign-in cookies over plain HTTP on non-loopback development setups.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_ANALYTICS_MAX_EVENTS": {
    "aliases": [
@@ -395,7 +395,7 @@
    "section": "",
    "purpose": "Permit loopback HTTP URLs for the remote browser broker during local testing.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_BUDGET_MAX_DEPTH": {
    "aliases": [
@@ -694,7 +694,7 @@
    "section": "",
    "purpose": "Enable host desktop automation primitives behind the governed desktop allowlist.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_DESKTOP_ISOLATED": {
    "aliases": [
@@ -707,7 +707,7 @@
    "section": "",
    "purpose": "Run desktop operator actions inside an isolated display/VM session.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_DEVICE_ID": {
    "aliases": [
@@ -746,7 +746,7 @@
    "section": "",
    "purpose": "Disable Content-Security-Policy headers (development debugging only).",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_DRIVE_AI_DEST": {
    "aliases": [
@@ -837,7 +837,7 @@
    "section": "",
    "purpose": "Enable end-to-end encrypted device synchronization.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_E2E_SYNC_DIR": {
    "aliases": [
@@ -1097,7 +1097,7 @@
    "section": "Governance & hardening (all default OFF; ADV-117)",
    "purpose": "1 = design-partner/hardened preset (see below)",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_HERMES_BRIDGE_TOKEN": {
    "aliases": [
@@ -1136,7 +1136,7 @@
    "section": "Governance & hardening (all default OFF; ADV-117)",
    "purpose": "Optional pinned Hermes runtime; provision with python scripts/hermes_runtime.py install. Admin runtime control additionally requires the enabled/bound Action Kernel.",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_HERMES_GENERATION": {
    "aliases": [
@@ -1175,7 +1175,7 @@
    "section": "",
    "purpose": "Enable owner-approved lifecycle event hooks (tool.before, turn.after, etc.).",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_HOOKS_MAX_TIMEOUT_S": {
    "aliases": [
@@ -1461,7 +1461,7 @@
    "section": "",
    "purpose": "Secret and PII redaction mode applied to emitted log lines.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_LSP": {
    "aliases": [
@@ -1474,7 +1474,7 @@
    "section": "",
    "purpose": "Enable Language Server Protocol post-edit diagnostics on governed file writes.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_LSP_DISABLED": {
    "aliases": [
@@ -1526,7 +1526,7 @@
    "section": "",
    "purpose": "Require OS sandbox isolation before spawning any language server.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_LSP_TIMEOUT_SECONDS": {
    "aliases": [
@@ -1630,7 +1630,7 @@
    "section": "",
    "purpose": "Allow governed execution of mutating tools exposed by connected MCP servers.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_MCP_ROUTE_TOOLS": {
    "aliases": [
@@ -1643,7 +1643,7 @@
    "section": "",
    "purpose": "Expose allowlisted Nerva HTTP routes as internal MCP tools.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_MCP_SAMPLING_DAILY_TOKENS": {
    "aliases": [
@@ -1734,7 +1734,7 @@
    "section": "",
    "purpose": "Enable the governed Media Director capability facade.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_MEDIA_DRIVERS": {
    "aliases": [
@@ -1812,7 +1812,7 @@
    "section": "",
    "purpose": "Allow Prometheus /metrics scrapes with an unlisted Host header (off by default).",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_MIC_MUTED": {
    "aliases": [
@@ -1942,7 +1942,7 @@
    "section": "Oracle GitHub watcher (dev/dogfooding — OFF by default)",
    "purpose": "The Oracle bridge can poll a GitHub repo every 30s to auto-pull + test commits from parallel agent sessions. OFF by default — a privacy-first local app should not make unsolicited outbound calls. Set to 1 to enable on a dev box;",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_OS_ALLOW_HARDLINKS": {
    "aliases": [
@@ -1955,7 +1955,7 @@
    "section": "Governance & hardening (all default OFF; ADV-117)",
    "purpose": "Optional local Obsidian integration. Use absolute paths in the ignored .env. Scope lists use semicolon-separated paths relative to the vault.",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_OS_INBOX_SUBDIR": {
    "aliases": [
@@ -2150,7 +2150,7 @@
    "section": "",
    "purpose": "Master switch for opt-in passive clipboard/context capture into the Capture Inbox.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_PERMISSION_LEDGER": {
    "aliases": [
@@ -2241,7 +2241,7 @@
    "section": "",
    "purpose": "Enforce per-agent plugin permission allowlists before plugin gather calls.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_PORT": {
    "aliases": [
@@ -2332,7 +2332,7 @@
    "section": "Admin / Security",
    "purpose": "Skills supply chain (H12.12, anti-ClawHub). Installs are always zip-slip-safe; these add opt-in enforcement on top of the metadata the HUD already surfaces: - NERVA_REQUIRE_REVIEWED_SKILLS=1 → only marketplace skills moderated to 'approved'…",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_REQUIRE_SIGNED_SKILLS": {
    "aliases": [
@@ -2345,7 +2345,7 @@
    "section": "Admin / Security",
    "purpose": "Skills supply chain (H12.12, anti-ClawHub). Installs are always zip-slip-safe; these add opt-in enforcement on top of the metadata the HUD already surfaces: - NERVA_REQUIRE_REVIEWED_SKILLS=1 → only marketplace skills moderated to 'approved'…",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_RESTART_PREDECESSOR_WAIT_SECONDS": {
    "aliases": [
@@ -2423,7 +2423,7 @@
    "section": "",
    "purpose": "Configured LAN peer endpoints participating in shared rooms.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_ROOM_PEERS_ALLOW_HTTP": {
    "aliases": [
@@ -2436,7 +2436,7 @@
    "section": "",
    "purpose": "Allow plain HTTP transport to trusted LAN room peers.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_ROOT_PATH": {
    "aliases": [
@@ -2566,7 +2566,7 @@
    "section": "",
    "purpose": "Safe mode (H275/H490): the hub starts with owner jobs and loosened settings left out.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_SCANNER_EXTRA_PATTERNS": {
    "aliases": [
@@ -2683,7 +2683,7 @@
    "section": "Model roles (H277) ─ separate models for separate jobs",
    "purpose": "Optional smart guardian for terminal_run tasks only (default OFF). Requires the dedicated approval judge above and the existing signed task authority. APPROVE permits one exact operation; DENY/ESCALATE keep the owner decision card.",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_SMART_APPROVAL_DENY": {
    "aliases": [
@@ -2761,7 +2761,7 @@
    "section": "",
    "purpose": "Strict egress (default on): outbound calls are limited to the egress allow-list; NERVA_HARDENED forces it on.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_STRICT_LOCAL": {
    "aliases": [
@@ -2774,7 +2774,7 @@
    "section": "",
    "purpose": "Keep model calls on local backends: a cloud model or judge is refused while it is on.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_STRICT_MODELS": {
    "aliases": [
@@ -2787,7 +2787,7 @@
    "section": "",
    "purpose": "Refuse a model outside an agent's approved_models (default on; 0 only logs the violation).",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_STT_BEAM_SIZE": {
    "aliases": [
