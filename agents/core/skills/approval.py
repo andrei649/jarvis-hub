@@ -212,6 +212,22 @@ class SkillApprovalStore(JsonStore):
                 return None
             return current
 
+    def changed_since_approval(self, path: Path, *, snapshot: SkillSourceSnapshot) -> bool | None:
+        """H343 — whether the owner approved ``path`` and its bytes (``snapshot``) are not the
+        ones approved: a row for the path whose fingerprint differs. A path with no row was
+        never reviewed, so it has not changed since a review (False). ``None`` when the
+        registry cannot be read: it cannot say what was approved or what changed, so the
+        caller treats the bytes as changed and scores them again rather than trusting them.
+        It holds nothing by itself."""
+        canonical = self._canonical_path(path)
+        with self._registry_lock, _process_registry_lock(self.path):
+            if not self._reload_locked():
+                return None
+            record = self._records.get(self._key(canonical))
+            if not isinstance(record, dict) or record.get("canonical_path") != canonical:
+                return False
+            return record.get("source_fingerprint") != snapshot.fingerprint
+
     def tracks_path(self, path: Path) -> bool:
         """Return whether private control state identifies this as external.
 

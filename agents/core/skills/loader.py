@@ -32,7 +32,7 @@ from agents.core.automation_contracts import (
 )
 
 from . import frontmatter as _fm
-from . import signing
+from . import package_scan, signing
 from .approval import SkillApprovalStore
 
 logger = logging.getLogger("jarvis.skills")
@@ -80,6 +80,14 @@ OWNER_APPROVED_MARKER = "OWNER_APPROVED_IN_PROCESS"
 # skills were once seen signed, so a sidecar that disappears reads as a drop rather than as
 # a reset to "unsigned". Until then this is a discovery hint, not an enforcement boundary.
 CATALOG_TOLERATED_UNTRUSTED_REASONS = frozenset({"unsigned", "algo-mismatch"})
+
+#: H343 — how a skill is labelled (``signature_reason``) when the owner approved it, its bytes
+#: changed since, and the package scan run over the changed bytes before the load did not
+#: allow them. Followed by the verdict and the rules that decided it.
+CHANGED_SINCE_APPROVAL = "changed since approval"
+#: H343 — the same label when the approval registry cannot be read: whether the skill was
+#: approved, or changed since, cannot be told, so it was scanned like a changed one.
+APPROVALS_UNREADABLE = "approval record unreadable"
 
 
 def _catalog_text(value: object, chars: int) -> str:
@@ -1352,6 +1360,19 @@ class SkillLoader:
         # through. Deliberately NOT caught here: the operator has to see it.
         require_signed = signing.require_signed()
 
+        # H343: bytes the owner approved that changed since are scored again (the H332
+        # package scan, over this snapshot) before anything below runs or registers them. A
+        # hold keeps the skill registered, so the owner sees it and why, but sandboxed: it is
+        # not offered to the model and its module is never loaded. A signature does not lift it.
+        held = self._rescan_hold(path, snapshot) if external else ""
+        if held:
+            skill.trusted = False
+            skill.sandboxed = True
+            skill.signature_reason = held
+            self._register(name, skill)
+            logger.warning("Skill %r is held before it loads — %s", name, held)
+            return
+
         snapshot_main = snapshot.read_bytes("main.py") if snapshot else None
         py_exists = snapshot_main is not None
         external_import_allowed = not external or _external_skill_may_import(
@@ -1416,6 +1437,36 @@ class SkillLoader:
 
         self._register(name, skill)
         logger.info(f"Loaded skill: {name} v{skill.version}")
+
+    def _rescan_hold(self, path: Path, snapshot: signing.SkillSourceSnapshot) -> str:
+        """H343 — why the skill at ``path`` is held before it loads, or ``""`` when it is not.
+
+        Bytes the owner approved that changed since are scored again by the package scan
+        (H332) over ``snapshot``, the exact bytes the load would admit. The approval record
+        lives outside the tree, so a deleted or recomputed ``SKILL.sig`` does not hide the
+        change. The bytes the owner approved are not scored again (the owner reviewed them),
+        nor is a skill never approved: it has no review to have changed since. A critical or a
+        high finding holds the skill, and so does a scan that fails or is cut short.
+
+        An approval registry that cannot be read holds nothing by itself: it cannot say which
+        skills were approved or what changed, so every external skill counts as changed and
+        is scored here before it loads, held only on such a finding (labelled
+        :data:`APPROVALS_UNREADABLE`, since it may never have been approved). Nothing it
+        vouched for runs in-process meanwhile, since no approval can be read either."""
+        changed = self._approval_store.changed_since_approval(path, snapshot=snapshot)
+        if changed is False:
+            return ""
+        label = CHANGED_SINCE_APPROVAL if changed else APPROVALS_UNREADABLE
+        try:
+            report = package_scan.scan_snapshot(snapshot)
+        except Exception:
+            logger.warning("The package scan of a changed skill failed; the skill is held", exc_info=True)
+            report = package_scan.failed_report()
+        if report.verdict == package_scan.ALLOW:
+            return ""
+        worst = package_scan.CRITICAL if report.verdict == package_scan.BLOCK else package_scan.HIGH
+        rules = sorted({finding["rule"] for finding in report.findings if finding["severity"] == worst})
+        return f"{label}: package scan {report.verdict} ({', '.join(rules[:3])})"
 
     def _parse_manifest(
         self,

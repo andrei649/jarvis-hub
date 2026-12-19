@@ -41,6 +41,17 @@ Nerva reads every file of a package before it reaches your skills folder. This a
 
 Every file is read as text, also one that holds NUL bytes or is saved as UTF-16. An image, a font, a PDF, a sound or a video is skipped only when its name and its first bytes agree. Any other binary file, such as an archive inside the package, waits for your review, because the scan cannot read all it holds. A package that cannot be read in full also waits for your review. The limits are 1 MB of text in one file, 16 MB in the whole package and about five seconds: the scan stops at its next check after that. The scan is a set of patterns. It catches common attacks and careless copies, not every possible one. An installed package still cannot run code inside Nerva without a keyed signature or a separate approval of its code. The [package scan test](../tests/test_h332_package_scan.py) covers each outcome.
 
+## A change after you approve a skill
+
+Your approval covers the exact files you reviewed. Nerva keeps that record outside the skills folder. If a file of an approved skill changes later, Nerva scans all of the skill's files again with the same patterns before it loads the skill. This happens at the next start or `/reload_skills`. It does not matter who made the change: you, another program or a sync tool. Deleting or recomputing `SKILL.sig` does not hide the change.
+
+- **Held.** A finding that would refuse or queue a package holds the skill. A scan that fails or cannot read everything holds it too. The skill stays listed but is not offered to the model, and its code does not run. `GET /api/security/posture` shows it as `sandboxed`, with a reason such as `changed since approval: package scan block (reverse-shell)`. A keyed signature over the changed files does not lift the hold.
+- **Loaded without approval.** Otherwise the changed skill loads as an unapproved skill. Its code stays outside Nerva's process, and the model treats its instructions as data.
+
+If Nerva cannot read that record, it cannot tell which skills you approved or what changed. It then scans every skill from outside the shipped set before it loads, and holds one only on such a finding. The reason then starts with `approval record unreadable`. Nothing you approved runs inside Nerva until the record can be read again.
+
+To get the approved skill back, restore the exact files you approved. A held skill cannot be approved again in place yet. Review the new version by installing or importing it again. Skills you never approved are not scanned again when they change. This includes your own skills and marketplace packages, also one you released from review. Project skill folders tied to a trusted repository are not supported yet. The [rescan test](../tests/test_h343_rescan_after_edit.py) covers each outcome.
+
 ## For clients
 
 The two administrator reads under `/api/skills/marketplace/{name}` are `versions` and `install-preview?expected_revision=…`. Treat revision identifiers as opaque. Use the current and selected archived identifiers for `expected_revision` and `target_revision` on rollback. Supply the current identifier on review, then refresh it. Installation in this flow requires approval, the refreshed identifier and the comparison's `source_revision` as `expected_source`. On conflict, discard the selection and ask for review again.

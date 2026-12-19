@@ -66,11 +66,13 @@ approval.
 from __future__ import annotations
 
 import bisect
+import io
 import re
 import time
 import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -643,17 +645,34 @@ def scan_package(root: Path, *, clock: Callable[[], float] = time.monotonic) -> 
     files, links = archive_safe.collect_regular_files(base)
     if links:
         collector.incomplete(".", "holds links, which were not read")
+    return _score_files(collector, ((path.relative_to(base).as_posix(), partial(open, path, "rb"))
+                                    for path in files), clock)
+
+
+def scan_snapshot(snapshot: Any, *, clock: Callable[[], float] = time.monotonic) -> ScanReport:
+    """H343 — score the exact bytes a loader is about to admit. ``snapshot`` is a
+    ``signing.SkillSourceSnapshot``: every regular file of a skill, read once, with links
+    already refused when it was taken. The checks, budgets and verdict are
+    :func:`scan_package`'s; only where the bytes come from differs."""
+    return _score_files(_Collector(), ((item.relative_path, partial(io.BytesIO, item.content))
+                                       for item in snapshot.files if item.kind == "file"), clock)
+
+
+def _score_files(collector: _Collector, entries: Iterable[tuple[str, Callable[[], Any]]],
+                 clock: Callable[[], float]) -> ScanReport:
+    """Score each ``(relative path, opener)`` entry, where ``opener()`` gives the file's bytes
+    as a binary file object, within :data:`MAX_FILE_BYTES`, :data:`MAX_TOTAL_BYTES` and
+    :data:`SCAN_SECONDS`; what is not read is a ``scan-incomplete`` finding."""
     deadline = clock() + SCAN_SECONDS
     budget = MAX_TOTAL_BYTES
-    for path in files:
-        rel = path.relative_to(base).as_posix()
+    for rel, opener in entries:
         if clock() > deadline:
             collector.incomplete(rel, "not read: the scan ran out of time")
             break
         collector.report.files += 1
         cap = min(MAX_FILE_BYTES, budget)
         try:
-            with open(path, "rb") as handle:
+            with opener() as handle:
                 head = handle.read(_SNIFF_BYTES)
                 if _compiled(rel, head):
                     collector.add(COMPILED_RULE, rel, None)
@@ -689,5 +708,5 @@ __all__ = [
     "ALLOW", "BLOCK", "COMPILED_RULE", "CREDENTIAL_RULE", "CRITICAL", "HIGH", "INCOMPLETE_RULE_ID",
     "INVISIBLE_RULE", "MAX_FILE_BYTES", "MAX_TOTAL_BYTES", "MEDIUM", "PackageScanBlocked", "QUEUE", "RULES",
     "SCAN_ERROR_RULE_ID", "SCAN_SECONDS", "SEVERITIES", "ScanReport", "failed_report", "fold", "scan_package",
-    "verdict_for",
+    "scan_snapshot", "verdict_for",
 ]
