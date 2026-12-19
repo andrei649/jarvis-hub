@@ -96,6 +96,19 @@ Then, depending on what the tool is:
   picks its description or schema from a host setting (as `execute_code` does when session
   kernels are composed) needs its other shape pinned as well: add the settings to `VARIANTS`
   and the file to `HOST_CHOSEN_SURFACES` in that test, or it fails.
+- **What its schema costs.** The advertised tool surface is a token budget (H664).
+  `tests/test_h664_tool_offer_budget.py` measures every registered tool and fails when one
+  tool's spec costs more than 1,638 tokens at characters / 4 (the deferred-tool listing a
+  32K model is allowed), or when the tools a default posture sends a 32K local model,
+  counted the way the tool loop charges them against its context budget, take more than
+  three quarters of that budget (12,288 of 16,384 tokens; the last quarter is the system
+  prompt's and the conversation's). The owner at the HUD already takes most of that room
+  (36 tools and the tool-search bridge, about 10,900 tokens). See what a tool costs with
+  `python -m pytest tests/test_h664_tool_offer_budget.py -rP`: it prints every tool's cost,
+  heaviest first, and what each posture's offer costs against the ceiling, and a failure
+  names the tool or the posture that is over. `nerva prompt-size` does not count tool
+  schemas (it does not boot a registry). Prefer one tool with an `action` argument to a
+  family of one-verb tools.
 - **A per-agent narrowing.** An agent's `tools:` list in `agents.yaml` (names or
   globs) narrows the posture further; it never widens it. So does the list the owner
   gives a channel in `llm.channel_tools` (H301). Both may name `@` toolsets
@@ -173,7 +186,9 @@ with a scripted backend that returns a `ToolTurn` carrying your `ToolCall`, as
 
 - `nerva inspect jarvis --section tools` — is it offered, to whom, gated or not, and
   which names were withheld for that principal (`--as guest`, `--as inbound`, ...).
-- `nerva prompt-size` — what its schema costs every call.
+- `nerva prompt-size` — the fixed floor every call pays before the conversation: one
+  agent's soul plus the identity, host facts and per-turn scaffold every call shares. It
+  does not count tool schemas; the schema-cost check above does.
 - `nerva chat "use the <name> tool to ..."` with `llm.tool_loop_enabled` on, then
   `nerva tools -n 20` for the loop's trail (requested, started, result or failed).
 - `nerva approvals list` for a gated tool's pending card.
