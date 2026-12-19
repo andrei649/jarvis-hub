@@ -291,14 +291,26 @@ class HybridRouter(LLMRouter):
     @staticmethod
     def _admin_setting(key: str, default):
         """Read an `llm` setting from /admin config (settings_db), safely. In safe mode a
-        forced one (llm.cloud_fallback) reads the stricter value, on every re-detect too."""
+        forced one (llm.cloud_fallback) reads the stricter value, on every re-detect too.
+
+        H583 — an ``llm.openrouter_*`` routing row is the exception: it is returned as
+        stored, and a read that fails raises. ``provider_routing_from_settings`` refuses
+        either, so the OpenRouter request is not sent, instead of being sent with the
+        row's default in place of the owner's constraint (as the vision path does)."""
+        from .provider_routing import SETTINGS_KEYS
+
+        routing = key in SETTINGS_KEYS.values()
         try:
             from ..safe_mode import get_value
 
             val = get_value("llm", key, default)
-            return val if val else default
         except Exception:
+            if routing:
+                raise
             return default
+        if routing:
+            return val
+        return val if val else default
 
     def _deep_model_available(self) -> bool:
         """Evidence that the deep slot is real (O26-P0.5 / finding F5).

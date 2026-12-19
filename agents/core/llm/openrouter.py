@@ -46,7 +46,7 @@ from ..log_safe import log_safe
 from .base import LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
 from .egress import llm_async_client
 from .provider_errors import note_provider_failure
-from .provider_routing import SETTINGS_KEYS, build_provider_block
+from .provider_routing import SETTINGS_KEYS, provider_block_from
 from .providers.admitted_profiles import AdmittedProviderProfile
 from .providers.hook_runtime import ProviderHookRuntimeError
 from .repetition_guard import RepetitionStreamGuard
@@ -166,7 +166,8 @@ class OpenRouterBackend(LLMBackend):
 
     @staticmethod
     def _block_from(knobs) -> dict | None:
-        return build_provider_block(**knobs) if knobs else None
+        # A constraint other than the six knobs is refused by name (H583).
+        return provider_block_from(knobs)
 
     def _current_block(self) -> dict | None:
         source = self._provider_routing

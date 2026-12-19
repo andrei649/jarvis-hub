@@ -27,13 +27,18 @@ the settings rows before every request (and once at construction, to refuse a ba
 stored value up front), so an owner's change governs the next request. An invalid
 value raises :class:`ProviderRoutingInvalid` instead of being dropped, because
 dropping an ``only`` or ``ignore`` entry would *widen* the set of providers the
-owner allowed; the backend then sends nothing.
+owner allowed; the backend then sends nothing. The same holds for a constraint this
+module does not implement (OpenRouter's ``zdr``, ``allow_fallbacks``, ``max_price``,
+``quantizations``, a misspelt knob): :func:`provider_block_from` refuses it by name
+rather than send the request without it or pass it on unchecked, and for a settings
+row that cannot be read or holds an empty value: :func:`provider_routing_from_settings`
+refuses it rather than put the row's default in its place.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 SORTS = ("price", "throughput", "latency")
@@ -143,14 +148,50 @@ def build_provider_block(
     return block or None
 
 
+def provider_block_from(knobs: Any) -> dict[str, Any] | None:
+    """:func:`build_provider_block` over a mapping of knobs, ``None`` for none.
+
+    A constraint that is not one of the six knobs raises :class:`ProviderRoutingInvalid`
+    naming it, before anything is sent.
+    """
+    if knobs is None or isinstance(knobs, Mapping) and not knobs:
+        return None
+    if not isinstance(knobs, Mapping):
+        raise ProviderRoutingInvalid(
+            f"expected a mapping of provider-routing constraints, got {type(knobs).__name__}")
+    unsupported = sorted(repr(name)[:40] for name in knobs if name not in SETTINGS_KEYS)
+    if unsupported:
+        raise ProviderRoutingInvalid(
+            f"unsupported provider-routing constraint {', '.join(unsupported)} "
+            f"(supported: {', '.join(SETTINGS_KEYS)})")
+    return build_provider_block(**knobs)
+
+
 def provider_routing_from_settings(read: Callable[[str, Any], Any]) -> dict[str, Any]:
-    """The six knobs from the ``llm`` settings rows, via ``read(key, default)``."""
-    return {
-        "sort": read(SETTINGS_KEYS["sort"], "") or "",
-        "only": read(SETTINGS_KEYS["only"], []) or [],
-        "ignore": read(SETTINGS_KEYS["ignore"], []) or [],
-        "order": read(SETTINGS_KEYS["order"], []) or [],
-        "require_parameters": read(SETTINGS_KEYS["require_parameters"], False) or False,
-        "data_collection": read(SETTINGS_KEYS["data_collection"], DEFAULT_DATA_COLLECTION)
-        or DEFAULT_DATA_COLLECTION,
-    }
+    """The six knobs from the ``llm`` settings rows, via ``read(key, default)``.
+
+    *read* answers *default* for a row that is not stored. A stored value is passed on
+    as stored for :func:`build_provider_block` to judge, never replaced by the row's
+    default: a stored ``false`` in place of an ``only`` list would otherwise drop the
+    owner's allow-list, and an empty ``data_collection`` would leave OpenRouter's own
+    ``allow`` in force. An empty value (``None``, or ``""`` anywhere but ``sort``), a
+    value that does not validate and a read that fails raise
+    :class:`ProviderRoutingInvalid` naming the row, so the request is refused.
+    """
+    defaults = {"sort": "", "only": [], "ignore": [], "order": [],
+                "require_parameters": False, "data_collection": DEFAULT_DATA_COLLECTION}
+    knobs: dict[str, Any] = {}
+    for name, key in SETTINGS_KEYS.items():
+        try:
+            value = read(key, defaults[name])
+        except Exception as exc:
+            raise ProviderRoutingInvalid(
+                f"llm.{key}: the stored value cannot be read ({type(exc).__name__})") from exc
+        if value is None or (value == "" and name != "sort"):
+            raise ProviderRoutingInvalid(f"llm.{key}: the stored value is empty")
+        try:
+            build_provider_block(**{name: value})   # each knob is judged on its own
+        except ProviderRoutingInvalid as exc:
+            raise ProviderRoutingInvalid(f"llm.{key}: {exc}") from None
+        knobs[name] = value
+    return knobs
