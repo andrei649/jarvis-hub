@@ -566,6 +566,20 @@ def _telegram_allowed_user_ids() -> list[int]:
     return ids
 
 
+def _log_known_compromised_releases() -> None:
+    """H500: log each unacknowledged known-compromised release installed in this interpreter,
+    at every start (each restart) until the owner acknowledges it. Offline and read-only. A
+    check that cannot run, its module failing to import included (it needs ``packaging``),
+    says so in the log and never stops the start."""
+    try:
+        from agents.core.security import dep_audit
+
+        dep_audit.log_startup_advisories()
+    except Exception as exc:
+        logging.getLogger("jarvis.security.advisories").warning(
+            "security advisory: the known-compromised release check could not run (%s)", type(exc).__name__)
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     global orch, gateway
@@ -615,6 +629,10 @@ async def lifespan(application: FastAPI):
     # sshd passwords, a container's data root not on a volume). Read-only, never blocks.
     from agents.core import host_posture
     await asyncio.to_thread(host_posture.log_startup)
+    # H500: a known-compromised release installed in this interpreter is logged at every
+    # start (each restart) until the owner acknowledges it. Offline, read-only, never blocks,
+    # even when the check itself cannot load.
+    await asyncio.to_thread(_log_known_compromised_releases)
     from agents.core import safe_mode
     if safe_mode.enabled():
         logger.warning(

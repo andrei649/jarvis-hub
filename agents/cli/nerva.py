@@ -253,6 +253,9 @@ def build_parser() -> argparse.ArgumentParser:
                              help="read-only local model and MCP memory prerequisite check")
     doctor_mode.add_argument("--fix-acl", action="store_true",
                              help="restrict the runtime-data root DACL on Windows (directory only)")
+    doctor_mode.add_argument("--ack", metavar="ADVISORY_ID",
+                             help="stop the start-up warning for a known-compromised release still "
+                                  "installed here (the doctor keeps listing it)")
 
     support = verbs.add_parser("support", help="a pasteable, non-sensitive diagnostic report")
     support_verbs = support.add_subparsers(dest="action", required=True, metavar="action")
@@ -1433,6 +1436,8 @@ def cmd_doctor(ns: argparse.Namespace, ctx: Context) -> int:
         argv.append("--local-pilot")
     if getattr(ns, "fix_acl", False):
         argv.append("--fix-acl")
+    if getattr(ns, "ack", None) is not None:
+        argv += ["--ack", ns.ack]
     return int(doctor.main(argv, env=ctx.environ))
 
 
