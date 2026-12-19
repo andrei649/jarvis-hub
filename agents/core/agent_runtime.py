@@ -38,7 +38,7 @@ import secrets
 import time
 from collections.abc import Callable, Coroutine, Iterable, Mapping
 from contextlib import nullcontext, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from types import MappingProxyType
 from typing import Any
@@ -48,6 +48,7 @@ from .context_compressor import window_for
 from .iteration_budget import IterationBudget
 from .llm.effective_window import EffectiveWindow, resolve_effective_window
 from .llm.tokenizer import IMAGE_TOKEN_COST, estimate_messages, estimate_tokens
+from .llm.tool_dialects import synthetic_call_id
 from .llm.tool_protocol import (
     MAX_PARSED_TOOL_CALLS,
     PROVIDER_REJECTED_FINISH,
@@ -257,6 +258,65 @@ def plan_tool_batch(
     if run:
         groups.append(ToolBatchGroup("concurrent", tuple(run)))
     return tuple(groups)
+
+
+def _step_call_key(call: ToolCall) -> tuple[str, str, bytes]:
+    """What makes two calls of one model response the same call (H411): the id, the tool
+    and the arguments, compared parsed, so a re-serialized copy (key order, spacing) is
+    the same call; arguments that did not parse are compared as raw text with their
+    parse error. Kept as a digest: the key never holds a call's payload."""
+    text = None
+    if isinstance(call.arguments, dict):
+        try:
+            text = "json:" + json.dumps(call.arguments, sort_keys=True, ensure_ascii=False)
+        except (TypeError, ValueError, RecursionError):
+            text = None
+    if text is None:
+        text = f"raw:{call.parse_error}:{call.raw_arguments}"
+    return call.id, call.name, hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
+
+
+def _unique_step_calls(
+    calls: Iterable[ToolCall], used_ids: set[str],
+) -> tuple[tuple[ToolCall, ...], list[tuple[ToolCall, str]], list[tuple[str, ToolCall]]]:
+    """H411 — one model response's calls as the turn records and runs them.
+
+    A call that repeats an earlier call of the same response exactly (same id, tool and
+    arguments: a stream or proxy that sent it twice) is dropped, so it runs once and the
+    transcript lists it once. Two id-less calls compare by their empty id; a parser that
+    synthesizes ids (Ollama, Gemini native) makes them distinct, so they are never repeats
+    of each other. Every call kept gets an id no other call of this turn holds:
+    a missing id, or one the provider already used in this turn (Gemini's
+    OpenAI-compatible layer numbers its calls "0" in every response), is replaced by a
+    fresh runtime id before anything keys on it, so each result answers its own call, two
+    calls never share an image slot or a trail row, and the next request carries no
+    duplicate tool ids. A reused id on a call that is not such a repeat still runs: across
+    responses an id alone cannot tell a replay from a provider that reuses its ids.
+
+    ``used_ids`` is the turn's id set, updated in place. Returns ``(kept, repeats,
+    rewritten)``: each dropped repeat with the final id of the call it repeats, and each
+    replaced provider id with the call as kept.
+    """
+    kept: list[ToolCall] = []
+    repeats: list[tuple[ToolCall, str]] = []
+    rewritten: list[tuple[str, ToolCall]] = []
+    first: dict[tuple[str, str, bytes], str] = {}
+    for call in calls:
+        key = _step_call_key(call)
+        if key in first:
+            repeats.append((call, first[key]))
+            continue
+        if not call.id or call.id in used_ids:
+            fresh = synthetic_call_id()
+            while fresh in used_ids:
+                fresh = synthetic_call_id()
+            provider_id = call.id
+            call = replace(call, id=fresh)
+            rewritten.append((provider_id, call))
+        used_ids.add(call.id)
+        first[key] = call.id
+        kept.append(call)
+    return tuple(kept), repeats, rewritten
 
 
 class _OwnedTimeout(Exception):
@@ -951,6 +1011,7 @@ class AgentToolRuntime:
         images_supported = _tool_result_images_supported(backend)
         schema_tokens = estimate_tokens(json.dumps([tool.as_openai() for tool in tools])) if known_window else 0
         attempted: set[bytes] = set()
+        used_call_ids: set[str] = set()   # H411: every call id this turn's transcript holds
         while budget.consume():
             from .steering import prepare_steering_rows
             steering = prepare_steering_rows(agent_id)
@@ -1204,10 +1265,22 @@ class AgentToolRuntime:
                 from .approval_outcomes import DENIAL_BREAKER_NOTICE
                 return ToolLoopResult(DENIAL_BREAKER_NOTICE, ToolLoopExitReason.GUARDIAN_DENIED)
 
+            # H411 — wire hygiene before anything keys on a call id (caps, image slots,
+            # the trail, the transcript): a call sent twice in this response under one id
+            # runs once, and a missing or already-used id is replaced. A provider-replay
+            # turn is left as sent: its dialect refuses a duplicate id itself, and its
+            # replay must match what the provider returned.
+            step_calls: tuple[ToolCall, ...] = turn.tool_calls
+            repeats: list[tuple[ToolCall, str]] = []
+            rewritten: list[tuple[str, ToolCall]] = []
+            if turn.provider_replay is None:
+                step_calls, repeats, rewritten = _unique_step_calls(turn.tool_calls, used_call_ids)
+            else:
+                used_call_ids.update(call.id for call in turn.tool_calls)
             # A provider response is untrusted input. Keep at most the executable
             # fan-out plus one representative overflow call so both scheduling
             # and the next-turn context stay O(configured cap), not O(provider N).
-            bounded_calls = turn.tool_calls[: self._max_tool_calls_per_turn + 1]
+            bounded_calls = step_calls[: self._max_tool_calls_per_turn + 1]
             from .turn_outcome import record_tool_proposed
 
             # The provider proposed every parsed call, even though execution
@@ -1237,7 +1310,11 @@ class AgentToolRuntime:
                 if switched:
                     local_order.guard()
                 # Provider IDs can change on retry. Compare the resolved tool and parsed arguments.
-                for call in exec_calls:
+                # H411: a repeat dropped above still counts here, so a replacement model that
+                # sends one action twice in a batch still has the whole batch refused.
+                dropped = tuple(repeat for repeat, _ in repeats)
+                for call in exec_calls + (tuple(unwrap_call(repeat, disclosure) for repeat in dropped)
+                                          if disclosure is not None else dropped):
                     encoded = json.dumps([call.name, call.arguments], sort_keys=True).encode()
                     key = hashlib.sha256(encoded).digest()
                     if switched and key in attempted:
@@ -1245,6 +1322,27 @@ class AgentToolRuntime:
                             "I stopped because the replacement model requested a repeated action. "
                             "Check what ran before trying again.", ToolLoopExitReason.REPEATED_CALL)
                     attempted.add(key)
+            # H411 trail rows name the call that runs, as every other row of it does (its id,
+            # and the real tool a bridge call reaches): first the id a call got in place of
+            # the provider's, then each copy dropped as a repeat of it. The provider's own id
+            # goes in ``provider_call_id``, never in ``call_id``: it may be empty, or held by
+            # another call of this turn.
+            ran = {call.id: call for call in exec_calls}
+            for provider_id, call in rewritten:
+                if call.id in ran:
+                    await self._emit(event_sink, {
+                        **self._event(ran[call.id], agent_id, "tool_call_id_rewritten",
+                                      "reused" if provider_id else "missing"),
+                        "provider_call_id": _bounded_identity(provider_id),
+                    })
+            for repeat, same_as in repeats:
+                if same_as in ran:
+                    await self._emit(event_sink, {
+                        **self._event(ran[same_as], agent_id, "tool_call_duplicate_dropped",
+                                      "dropped"),
+                        "same_as": _bounded_identity(same_as),
+                        "provider_call_id": _bounded_identity(repeat.id),
+                    })
             capped = self._note_tool_counts(exec_calls, tool_counts)
             assistant_message = turn.as_assistant_message()
             assistant_message["tool_calls"] = [call.as_openai() for call in bounded_calls]
