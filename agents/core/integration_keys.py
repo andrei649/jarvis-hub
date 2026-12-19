@@ -153,6 +153,16 @@ def _check(name: str, allowed: frozenset[str] | None) -> None:
         raise UnknownName(name)
 
 
+def _refuse_undeclared(name: str, *, choice: bool = False) -> None:
+    """H270 — the writer's own allowlist: raise ``UnknownName`` unless *name* is one the start
+    would apply (:func:`_allowed_names`: the Integrations panel's key names and the Channels
+    panel's secrets, or the panel's two choices). A caller's allowlist only narrows it, so no
+    caller can store, and place in the hub's environment, a name nothing declares."""
+    keys, choices = _allowed_names()
+    if name not in (choices if choice else keys):
+        raise UnknownName(name)
+
+
 # ── keys ─────────────────────────────────────────────────────────────────────────
 
 #
@@ -193,6 +203,7 @@ def set_key(name: str, value: str, *, allowed: frozenset[str] | None = None, own
     the same key (the owner confirmed it is the same key), else they are replaced."""
     _refuse_denied(name)                # H499: first, whatever the caller's allowlist says
     _check(name, allowed)
+    _refuse_undeclared(name)            # H270: and only a declared name, whoever calls
     _refuse_managed(name)
     value = str(value or "").strip()
     if not value or len(value) > MAX_VALUE or any(ch in value for ch in "\r\n\x00"):
@@ -267,10 +278,12 @@ def set_choice(name: str, value: str) -> None:
     """Store a non-secret choice (``JARVIS_WEB_BACKEND``) and put it in effect; an empty
     value removes it (back to the default). H499: only a name the shared denylist lets
     through can be stored (of the hub's own variables, the panel's two choices); taking a
-    stored choice out is never refused by it."""
+    stored choice out is never refused by it. H270: and only one of the panel's two choices
+    (``UnknownName`` otherwise); taking one out is never refused either."""
     value = str(value or "").strip()
     if value:
         _refuse_denied(name)
+        _refuse_undeclared(name, choice=True)
     _refuse_managed(name)
     with _LOCK:
         if env_owned(name):

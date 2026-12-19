@@ -988,7 +988,19 @@ class MCPServer:
         argv = self._command_argv() if self.transport == TRANSPORT_STDIO else None
         env = {**dict.fromkeys(self.secret_env, ""), **self.env}
         headers = {**self.secret_headers, **self.headers}
-        return config_findings(argv, env=env, cwd=self.cwd, headers=headers)
+        found = config_findings(argv, env=env, cwd=self.cwd, headers=headers)
+        # H270 — the names an install stored (a catalog or link server's environment and
+        # secret names) meet the one environment-write policy here too, so an entry an older
+        # build or a hand stored is never spawned with one. The editor's own servers (ACP) and
+        # the owner's command line are not stored configuration: the launch list above. A name
+        # the launch list refuses is already reported as ``loader_injection_env``.
+        from agents.core.mcp.catalog import _write_refused
+        from agents.core.mcp.guard import _env_refused as launch_refused
+
+        stored = [str(name) for name in (*self.secret_env, *(self.env if self.origin else ()))]
+        if any(_write_refused(name) and not launch_refused(name) for name in stored):
+            found.append("env_write_refused")
+        return found
 
     def quarantine_reasons(self, tool: "MCPTool") -> list[str]:
         """H555 — why *tool* is withheld (empty = offered). A flagged definition stays

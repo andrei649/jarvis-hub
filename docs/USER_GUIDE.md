@@ -87,7 +87,10 @@ services (Tavily, Exa, Brave Search, Parallel), the cloud model providers that t
   refusal is in the audit log. A stored value under such a name (an older build, a hand edit)
   is skipped at start. If you really need one, set it in `.env` or the hub's environment: a
   value set there keeps working. The one list is `persistent_write_refusal` in
-  `agents/core/code_env.py`.
+  `agents/core/code_env.py`. The panels also store only names they declare (a provider key the
+  Integrations panel lists, a Channels secret, the search and video choices); any other name is
+  refused before anything is stored (H270). Installing an MCP server from the catalog or a link
+  meets the same list (`docs/MCP_CATALOG.md`).
 - **Shared key names.** A name several providers read (`DASHSCOPE_API_KEY`) is one key: the
   panel asks whether it is the same key for all of them, shows it as "shared key" on the
   others, does not test it there, and removing it from one provider keeps it for the rest.
