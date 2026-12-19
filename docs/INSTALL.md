@@ -213,6 +213,24 @@ autonomy:
   mode: ask                    # side effects always wait for approval
 ```
 
+A few settings are read from an environment variable first, so that a host can point the hub
+somewhere else without a settings change: `llm.ollama_url` (`JARVIS_OLLAMA_URL`),
+`llm.lm_studio_url` (`JARVIS_LM_STUDIO_URL`), `autonomy.owner_chat_id`
+(`AUTONOMY_OWNER_CHAT_ID`), `autonomy.task_max_seconds` (`JARVIS_TASK_MAX_SECONDS`), and each
+Channels panel value under `channels.config`, whose name is its variable
+(`TELEGRAM_ALLOWED_USER_IDS`). Pinning one of these in `config.yaml`
+also pins its variable, as a line in the managed `.env` would. The owner's shell and `.env`
+files cannot take the value back, a write of the variable is refused, and `nerva config
+managed` lists the variable with `config.yaml` as its source. Write the Telegram allowlist as
+a quoted, comma-separated string (`TELEGRAM_ALLOWED_USER_IDS: '111,222'`). If a channel value
+is not one its field accepts, or the managed `.env` pins the same variable to a different
+value, the managed configuration counts as unreadable (see "Fail closed" below). A secret
+under `channels.config` pins nothing and is only warned about: pin the bot token in the
+managed `.env`. The log file settings (`system.log_to_file`, `log_max_mb`, `log_backups`) are
+not covered yet. To hold them, also pin `JARVIS_LOG_FILE`, `JARVIS_LOG_MAX_MB` and
+`JARVIS_LOG_BACKUPS` in the managed `.env` (an empty `JARVIS_LOG_FILE=` leaves the choice to
+`system.log_to_file`).
+
 What the owner sees: the HUD's Settings shows a pinned value with "🔒 managed by your
 administrator" and no edit box; `nerva config list` marks it; `nerva config managed` lists
 what is pinned and from which file (environment names only, never a value); the HUD's API
