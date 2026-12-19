@@ -170,7 +170,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                              if isinstance(self.profile, AdmittedProviderProfile) else ANTHROPIC_API_BASE)
         self.effort_overrides = parse_overrides(effort_overrides)
         # H12.20 — optional multi-key auth pool. When set, the active key is drawn
-        # from the pool and a rotatable error (401/403/429) fails over to the next
+        # from the pool and a rotatable error (401/402/403/429) fails over to the next
         # healthy key. None → single-key behavior, unchanged.
         self.auth_pool = auth_pool
         self.client = (native_admitted_client(self.profile, api_key, model)
@@ -338,7 +338,8 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                 status = _safe_http_status(e)
                 if (status is not None and self.auth_pool is not None
                         and is_rotatable_status(status) and self.auth_pool.size > 1):
-                    self.auth_pool.report_failure(key)
+                    # H596 — the status sets the rest: a billing refusal rests an hour.
+                    self.auth_pool.report_failure(key, status=status)
                     continue   # fail over to the next key
                 note_provider_failure("anthropic", model, e)
                 return None, _error_marker(e), status
@@ -515,7 +516,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                 # Rotatable error → cool this key down so the next call fails over (H12.20).
                 status = _safe_http_status(e)
                 if self.auth_pool is not None and status is not None and is_rotatable_status(status):
-                    self.auth_pool.report_failure(stream_key)
+                    self.auth_pool.report_failure(stream_key, status=status)
                 full = _error_marker(e, stream=True)
                 note_provider_failure("anthropic", model, e)
             except Exception as e:
