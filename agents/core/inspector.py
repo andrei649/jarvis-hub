@@ -28,8 +28,9 @@ this surface, for this principal*. :func:`build_inspector` does, from the code a
 
 **Views** name the five postures of ``tool_profiles``: the owner on the HUD (``owner``), a
 guest on the HUD (``guest``), the owner and a stranger on an external channel
-(``inbound-owner``, ``inbound`` — Telegram stands for every external channel) and no human
-at all (``internal``: a job, a heartbeat).
+(``inbound-owner``, ``inbound`` — Telegram stands for every external channel, except one that
+``llm.channel_tools`` gives a list of its own, H301) and no human at all (``internal``: a job,
+a heartbeat).
 
 **No side effects.** The work runs in a task of its own, so the principal and origin it
 binds — and the turn offer the runtime notes — end with it. The core-memory block is shown

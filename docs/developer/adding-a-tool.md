@@ -97,7 +97,9 @@ Then, depending on what the tool is:
   kernels are composed) needs its other shape pinned as well: add the settings to `VARIANTS`
   and the file to `HOST_CHOSEN_SURFACES` in that test, or it fails.
 - **A per-agent narrowing.** An agent's `tools:` list in `agents.yaml` (names or
-  globs) narrows the posture further; it never widens it.
+  globs) narrows the posture further; it never widens it. So does the list the owner
+  gives a channel in `llm.channel_tools` (H301). Both may name `@` toolsets
+  (`docs/FLAGS.md`).
 
 ## The registration contract
 

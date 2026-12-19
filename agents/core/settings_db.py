@@ -343,6 +343,10 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="guest_tools", value=["echo", "time", "todo"],      label="Tools offered to a guest on an inbound channel (never a gated one)", kind="tags"),
     dict(category="llm",     key="inbound_actuation", value=False,                  label="Offer gated (approval-bound) tools to the owner on inbound channels", kind="toggle"),
     dict(category="llm",     key="internal_actuation", value=False,                 label="Offer gated (approval-bound) tools to unattended turns (heartbeats, jobs)", kind="toggle"),
+    # H301 — the owner's toolsets (includes followed recursively, a cycle refused) and the
+    # tools a turn on each channel may be offered: a channel's list narrows, never widens.
+    dict(category="llm",     key="custom_toolsets", value={},                       label='Custom toolsets: JSON {"name": {"tools": [...], "includes": [...]}}', kind="json"),
+    dict(category="llm",     key="channel_tools", value={},                         label='Tools each channel may be offered: JSON {"telegram": ["web_*", "@toolset"]} (narrows, never widens)', kind="json"),
     dict(category="llm",     key="model_pull_max_gb", value=20,                    label="Local model pull size cap (GB) — a governed Ollama pull whose layers exceed it is refused", kind="number"),
     # agents — per-agent model-call ceilings (Hermes absorption 5c). The flat ceiling
     # was read by the orchestrator but never seeded, so the HUD could not see it; the
@@ -1733,6 +1737,9 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) == ("llm", "local_fallbacks"):
             from .llm.fallback_settings import fallback_problem
             err = fallback_problem(value)
+        if err is None and (cat, key) in (("llm", "custom_toolsets"), ("llm", "channel_tools")):
+            from .tool_profiles import settings_problem as _toolset_problem
+            err = _toolset_problem(key, value)          # H301: shape, bounds, include cycles
         if err is None and (cat, key) in _LIFECYCLE_INT_BOUNDS:
             low, high = _LIFECYCLE_INT_BOUNDS[(cat, key)]
             if type(value) is not int or not low <= value <= high:

@@ -61,13 +61,29 @@ narrows the posture further and never widens it. The resolved sets are snapshot-
 ``tests/_snapshots/tool_profiles.json`` the way ``route_auth.json`` pins route guards, so a
 tool quietly reaching a surface it should not is a failing test, not a surprise.
 
-Fails closed: an unreadable setting, an unknown surface or a resolver error offers nothing.
+**Channels and toolsets (H301).** ``llm.channel_tools`` maps a channel (the one the turn's
+principal was bound with: ``telegram``, ``whatsapp``, ``web``, …) to the tools a turn on it
+may be offered. Like the agent's list, it narrows the posture and never widens it; a
+channel with no list keeps the posture's offer. Both lists take names, glob patterns and
+``@toolset`` references: a built-in group of ``job_toolsets.CATALOG`` or one of the
+owner's ``llm.custom_toolsets`` (``{name: {"tools": [...], "includes": [...]}}``), whose
+``includes`` are followed recursively. A toolset two others include is resolved once; an
+include cycle is refused when the owner writes it, and a stored one is not used at all: a
+reference that cannot be resolved offers nothing. The channel rides on the posture
+(:attr:`ToolPosture.channel`), so the model's offer, the re-check at execution and an
+``execute_code`` script's reach narrow alike. A room member's remote call (``room_peers``
+checks it as a guest, with no channel) and an action that calls a tool directly (a HUD or
+API route, a quick command, a capability action) do not read the table.
+
+Fails closed: an unreadable setting, an unknown surface or a resolver error offers nothing;
+an unreadable or malformed channel table offers nothing on any channel.
 """
 
 from __future__ import annotations
 
 import fnmatch
 import os
+import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -119,6 +135,21 @@ SESSION_SCOPED_TOOLS: frozenset[str] = frozenset({"todo"})
 OWNER_OPERATOR_TOOLS: frozenset[str] = frozenset({"memory", "delegate_task", "propose_job"})
 MAX_AGENT_PATTERNS = 64
 MAX_PATTERN_CHARS = 64
+
+#: H301 — the owner's toolsets and what each channel may be offered (see the docstring).
+CUSTOM_TOOLSETS_SETTING = "llm.custom_toolsets"
+CHANNEL_TOOLS_SETTING = "llm.channel_tools"
+#: An entry of a channel's or an agent's list that names a toolset rather than a tool.
+TOOLSET_REF = "@"
+MAX_TOOLSETS = 32
+MAX_CHANNELS = 32
+#: What one toolset, or one expanded list, may stand for: more is refused, never cut.
+MAX_TOOLSET_PATTERNS = 256
+MAX_TOOLSET_DESCRIPTION_CHARS = 200
+_TOOLSET_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+#: A channel is named as ``skills.channel_disabled`` names one.
+_CHANNEL_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,31}")
+_TOOLSET_KEYS = frozenset({"tools", "includes", "description"})
 
 #: H295 — per-tool backend availability probe TTL and transient-failure grace window.
 CHECK_FN_TTL_SECONDS = 30.0
@@ -236,6 +267,9 @@ DEFAULT_CHECK_FN_CACHE = CheckFnCache()
 class ToolPosture:
     surface: str
     principal: str
+    #: H301 — the channel the turn's principal was bound with ("" for none), which
+    #: ``llm.channel_tools`` narrows by. Not part of :attr:`key`.
+    channel: str = ""
 
     @property
     def key(self) -> str:
@@ -280,7 +314,7 @@ def classify_turn(principal: Any, origin: str | None = None) -> ToolPosture:
         kind = PRINCIPAL_OWNER
     else:
         kind = PRINCIPAL_GUEST
-    return ToolPosture(surface, kind)
+    return ToolPosture(surface, kind, channel if bound else "")
 
 
 def _flag(settings: Callable[[str, Any], Any], key: str) -> bool:
@@ -347,6 +381,178 @@ def _clean_patterns(patterns: Sequence[str] | None) -> tuple[str, ...] | None:
     return tuple(out[:MAX_AGENT_PATTERNS])
 
 
+class ToolsetError(ValueError):
+    """H301 — a toolset or a channel table that cannot be used; the message says why."""
+
+
+def _names(raw: Any, where: str) -> tuple[str, ...]:
+    """A bounded list of exact, non-empty strings, else :class:`ToolsetError`."""
+    if (not isinstance(raw, (list, tuple)) or len(raw) > MAX_AGENT_PATTERNS
+            or not all(isinstance(item, str) and item and item == item.strip()
+                       and len(item) <= MAX_PATTERN_CHARS for item in raw)):
+        raise ToolsetError(f"{where}: expected a list of at most {MAX_AGENT_PATTERNS} names "
+                           f"of at most {MAX_PATTERN_CHARS} characters")
+    return tuple(raw)
+
+
+def resolve_toolset(name: str, custom: Mapping[str, Any] | None = None) -> tuple[str, ...]:
+    """H301 — the tool names and glob patterns toolset *name* stands for, its ``includes``
+    followed recursively: a built-in group of ``job_toolsets.CATALOG`` or one of the
+    owner's toolsets (*custom*, shaped as ``llm.custom_toolsets``). A toolset two others
+    include is resolved once and is not a cycle. An include that names no toolset, an
+    include cycle, a malformed definition or more than :data:`MAX_TOOLSET_PATTERNS` names
+    raise :class:`ToolsetError`; every caller then offers nothing for that reference."""
+    from .job_toolsets import CATALOG
+
+    defined = custom if isinstance(custom, Mapping) else {}
+    done: dict[str, tuple[str, ...]] = {}
+
+    def visit(current: str, path: tuple[str, ...]) -> tuple[str, ...]:
+        if current in path:
+            loop = (*path[path.index(current):], current)
+            raise ToolsetError("include cycle: " + " -> ".join(loop))
+        if current in done:
+            return done[current]
+        if current in CATALOG:
+            members = tuple(CATALOG[current])
+        elif current in defined:
+            spec = defined[current]
+            if not isinstance(spec, Mapping):
+                raise ToolsetError(f'{current}: expected {{"tools": [...], "includes": [...]}}')
+            gathered = list(_names(spec.get("tools", []), f"{current}: tools"))
+            for child in _names(spec.get("includes", []), f"{current}: includes"):
+                gathered.extend(visit(child, (*path, current)))
+            members = tuple(dict.fromkeys(gathered))
+        else:
+            where = f" (included by {path[-1]})" if path else ""
+            raise ToolsetError(f"no toolset named {current!r}{where}")
+        if len(members) > MAX_TOOLSET_PATTERNS:
+            raise ToolsetError(f"{current}: resolves to more than {MAX_TOOLSET_PATTERNS} tools")
+        done[current] = members
+        return members
+
+    return visit(str(name), ())
+
+
+def validate_toolsets(value: Any) -> dict[str, dict[str, Any]]:
+    """H301 — check an ``llm.custom_toolsets`` value, ``{name: {"tools": [...],
+    "includes": [...], "description": "..."}}``, and return it normalized. Raises
+    :class:`ToolsetError` naming the first problem: the shape, a bound, a name that is a
+    built-in group's, an include that names no toolset, or an include cycle. The same
+    check runs when the owner writes the value and before a stored one is used."""
+    from .job_toolsets import CATALOG
+
+    if not isinstance(value, dict):
+        raise ToolsetError('expected an object {name: {"tools": [...], "includes": [...]}}')
+    if len(value) > MAX_TOOLSETS:
+        raise ToolsetError(f"at most {MAX_TOOLSETS} toolsets")
+    out: dict[str, dict[str, Any]] = {}
+    for name, spec in value.items():
+        if not isinstance(name, str) or not _TOOLSET_NAME.fullmatch(name):
+            raise ToolsetError(f"{name!r} is not a toolset name (a lower-case letter, then up "
+                               "to 31 lower-case letters, digits, _ or -)")
+        if name in CATALOG:
+            raise ToolsetError(f"{name}: a built-in toolset of that name exists; choose another")
+        if not isinstance(spec, dict) or not set(spec) <= _TOOLSET_KEYS:
+            raise ToolsetError(f'{name}: expected {{"tools": [...], "includes": [...]}} '
+                               'and an optional "description"')
+        tools = _names(spec.get("tools", []), f"{name}: tools")
+        if any(item.startswith(TOOLSET_REF) for item in tools):
+            raise ToolsetError(f"{name}: name a toolset in includes, without {TOOLSET_REF}")
+        includes = _names(spec.get("includes", []), f"{name}: includes")
+        description = spec.get("description", "")
+        if not isinstance(description, str) or len(description) > MAX_TOOLSET_DESCRIPTION_CHARS:
+            raise ToolsetError(f"{name}: description must be text of at most "
+                               f"{MAX_TOOLSET_DESCRIPTION_CHARS} characters")
+        out[name] = {"tools": tools, "includes": includes, "description": description}
+    for name in out:
+        resolve_toolset(name, out)
+    return out
+
+
+def validate_channel_tools(value: Any) -> dict[str, tuple[str, ...]]:
+    """H301 — check an ``llm.channel_tools`` value, ``{channel: [tool names, glob
+    patterns or @toolset]}``, and return it normalized, or raise :class:`ToolsetError`.
+    Whether a named toolset exists is decided when the list is used: an unknown one
+    offers nothing."""
+    if not isinstance(value, dict):
+        raise ToolsetError("expected an object {channel: [tool names, patterns or @toolset]}")
+    if len(value) > MAX_CHANNELS:
+        raise ToolsetError(f"at most {MAX_CHANNELS} channels")
+    out: dict[str, tuple[str, ...]] = {}
+    for channel, entries in value.items():
+        if not isinstance(channel, str) or not _CHANNEL_NAME.fullmatch(channel):
+            raise ToolsetError(f"{channel!r} is not a channel name "
+                               "(lower-case letters, digits, _ . -)")
+        if channel in _UNBOUND_CHANNELS:
+            # A list here would never apply: such a turn carries no channel.
+            raise ToolsetError(f"{channel!r} is no channel a turn is bound with; turns "
+                               "without one (heartbeats, jobs) keep their posture's offer")
+        names = _names(entries, channel)
+        for item in names:
+            if item.startswith(TOOLSET_REF) and not _TOOLSET_NAME.fullmatch(item[len(TOOLSET_REF):]):
+                raise ToolsetError(f"{channel}: {item!r} does not name a toolset")
+        out[channel] = names
+    return out
+
+
+def settings_problem(key: str, value: Any) -> str | None:
+    """Why a write of ``llm.custom_toolsets`` or ``llm.channel_tools`` is refused, or None."""
+    check = validate_toolsets if key == "custom_toolsets" else validate_channel_tools
+    try:
+        check(value)
+    except ToolsetError as exc:
+        return f"{key}: {exc}"
+    return None
+
+
+def custom_toolsets(settings: Callable[[str, Any], Any]) -> dict[str, dict[str, Any]]:
+    """The owner's ``llm.custom_toolsets``, checked. A value that cannot be read or does
+    not pass :func:`validate_toolsets` is not used at all: a reference to one of its
+    toolsets offers nothing, while the built-in groups still resolve."""
+    try:
+        return validate_toolsets(settings(CUSTOM_TOOLSETS_SETTING, {}))
+    except Exception:
+        return {}
+
+
+def _expand(patterns: tuple[str, ...], custom: Mapping[str, Any]) -> tuple[str, ...]:
+    """Each ``@toolset`` entry replaced by what it resolves to. One that cannot be resolved
+    adds nothing; a list that expands past :data:`MAX_TOOLSET_PATTERNS` offers nothing."""
+    out: list[str] = []
+    for item in patterns:
+        if not item.startswith(TOOLSET_REF):
+            out.append(item)
+            continue
+        try:
+            out.extend(resolve_toolset(item[len(TOOLSET_REF):], custom))
+        except ToolsetError:
+            continue
+    expanded = tuple(dict.fromkeys(out))
+    return expanded if len(expanded) <= MAX_TOOLSET_PATTERNS else ()
+
+
+def channel_tool_patterns(
+    channel: str, settings: Callable[[str, Any], Any],
+) -> tuple[str, ...] | None:
+    """H301 — what ``llm.channel_tools`` lets a turn on *channel* be offered, toolsets
+    expanded; None when the turn is bound to no channel or the owner named no list for
+    it. A table that cannot be read or does not pass :func:`validate_channel_tools`
+    narrows every channel to nothing."""
+    if not channel:
+        return None
+    try:
+        table = validate_channel_tools(settings(CHANNEL_TOOLS_SETTING, {}))
+    except Exception:
+        return ()
+    entries = table.get(channel)
+    if entries is None:
+        return None
+    if not any(item.startswith(TOOLSET_REF) for item in entries):
+        return entries
+    return _expand(entries, custom_toolsets(settings))
+
+
 def resolve_tools(
     tools: Sequence[Mapping[str, Any]],
     *,
@@ -359,14 +565,18 @@ def resolve_tools(
     bypass_check_cache: bool = False,
 ) -> tuple[list[Mapping[str, Any]], list[str]]:
     """Split *tools* (ToolRPC metadata rows) into the ones this posture offers and the
-    names it withholds. The agent's own patterns can only narrow the posture.
-    ``shared_session`` says the turn runs on the shared default session: there the
-    session-scoped tools are the owner's, so a turn that is not the owner's is not offered
-    them. ``check_fns`` (H295) probes per-tool backend availability with ~30 s TTL caching
-    and a ~60 s last-known-good grace window."""
+    names it withholds. The agent's own patterns can only narrow the posture, and so can
+    the list ``llm.channel_tools`` names for the posture's channel (H301); both may name
+    ``@toolset`` references. ``shared_session`` says the turn runs on the shared default
+    session: there the session-scoped tools are the owner's, so a turn that is not the
+    owner's is not offered them. ``check_fns`` (H295) probes per-tool backend availability
+    with ~30 s TTL caching and a ~60 s last-known-good grace window."""
     from .job_toolsets import allows
     guest_names = guest_tool_names(settings)
     patterns = _clean_patterns(agent_patterns)
+    if patterns and any(item.startswith(TOOLSET_REF) for item in patterns):
+        patterns = _expand(patterns, custom_toolsets(settings))
+    channel_patterns = channel_tool_patterns(posture.channel, settings)
     owners_only = shared_session and posture.principal != PRINCIPAL_OWNER
     cache = check_cache if check_cache is not None else DEFAULT_CHECK_FN_CACHE
     offered: list[Mapping[str, Any]] = []
@@ -389,6 +599,8 @@ def resolve_tools(
             allowed = False
         if allowed and patterns is not None:
             allowed = any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+        if allowed and channel_patterns is not None:
+            allowed = any(fnmatch.fnmatchcase(name, pattern) for pattern in channel_patterns)
         if allowed and check_fns is not None and name in check_fns:
             probe_fn = check_fns[name]
             if callable(probe_fn):
@@ -479,11 +691,14 @@ class ToolProfileResolver:
 
 
 __all__ = [
-    "CHECK_FN_TTL_SECONDS", "CheckFnCache", "DEFAULT_CHECK_FN_CACHE",
+    "CHANNEL_TOOLS_SETTING", "CHECK_FN_TTL_SECONDS", "CUSTOM_TOOLSETS_SETTING", "CheckFnCache",
+    "DEFAULT_CHECK_FN_CACHE",
     "DEFAULT_GUEST_TOOLS", "GUEST_TOOLS_SETTING", "INBOUND_ACTUATION_SETTING",
     "INTERNAL_ACTUATION_SETTING", "LAST_KNOWN_GOOD_GRACE_SECONDS",
     "POSTURES", "PRINCIPAL_GUEST", "PRINCIPAL_OWNER",
     "OWNER_OPERATOR_TOOLS", "PRINCIPAL_SYSTEM", "ProfileDecision", "SESSION_SCOPED_TOOLS", "SURFACE_INBOUND",
-    "SURFACE_INTERNAL", "SURFACE_OPERATOR", "ToolPosture", "ToolProfileResolver", "classify_turn",
-    "guest_tool_names", "no_cache_check_fn", "resolve_tools",
+    "SURFACE_INTERNAL", "SURFACE_OPERATOR", "TOOLSET_REF", "ToolPosture", "ToolProfileResolver",
+    "ToolsetError", "channel_tool_patterns", "classify_turn", "custom_toolsets",
+    "guest_tool_names", "no_cache_check_fn", "resolve_tools", "resolve_toolset",
+    "settings_problem", "validate_channel_tools", "validate_toolsets",
 ]

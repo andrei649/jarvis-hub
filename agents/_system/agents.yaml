@@ -23,7 +23,8 @@ jarvis:
 # `tests/test_agents_yaml_dead_config.py` keeps this file free of unread keys.
 # Optional per-agent `tools:` — names or glob patterns the model loop may offer that agent
 # (e.g. `tools: [file_*, session_search]`); it narrows the surface posture and never widens
-# it (`agents/core/tool_profiles.py`). Absent = whatever the posture allows.
+# it (`agents/core/tool_profiles.py`). Absent = whatever the posture allows. H301: an entry
+# may also name a toolset, quoted for YAML (`"@web"`, or one of `llm.custom_toolsets`).
 
 agents:
   jarvis:

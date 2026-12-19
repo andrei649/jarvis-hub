@@ -2039,6 +2039,75 @@ lists more. The behaviour from before this setting is
 `{"*": {"dm": ["btw", "jobs", "recap", "sessions", "status", "voice"], "group": ["btw", "jobs", "recap", "sessions", "status", "voice"]}}`;
 owner commands stay the owner's either way.
 
+## H301 — what each channel is offered
+
+Two **runtime settings** in the settings store (Admin → Settings → `llm`). A running hub picks
+up a change within 30 seconds, through its settings reload, without a restart.
+
+### `llm.channel_tools` · `llm.custom_toolsets`
+
+**Default: `{}` for both, so every channel keeps the offer of its posture**
+(`agents/core/tool_profiles.py`; declared in `agents/core/settings_db.py`).
+
+A turn's offer comes from its posture (operator, inbound or internal; owner, guest or
+system), narrowed by the agent's `tools:` list in `agents.yaml`. `llm.channel_tools` also
+narrows it by the channel the turn came in on:
+
+```json
+{"telegram": ["@lookup", "todo"],
+ "whatsapp": ["@basic"],
+ "web":      ["*"]}
+```
+
+- **Keys** are channel names as the hub binds them (`telegram`, `web`, `voice`, …). A
+  channel without an entry keeps its posture's offer. `[]` offers that channel nothing.
+  The key `unknown` is refused because no turn is bound to it.
+- **Entries** are tool names, glob patterns (`web_*`, `mcp__github__*`) or `@` followed by
+  a toolset name. That can be a built-in group from `job_toolsets.CATALOG` (`@basic`,
+  `@files`, `@web`, …) or one of your own toolsets.
+- **It narrows and never widens.** The posture applies first. A guest still gets only
+  `llm.guest_tools` and never a gated tool. An inbound owner gets gated tools only with
+  `llm.inbound_actuation` on, whatever the channel's list says. When the agent has a list
+  too, a turn is offered what both lists allow.
+- **Where it applies.** The model's offer and the re-check before each of the model's
+  calls read it: a call outside the list is refused as `tool_not_allowed`. The reach of an
+  `execute_code` script reads it too, and there such a call is refused as
+  `tool_not_offered`. A room member's remote call (channel `room_peer`) does not read it:
+  the room's own tool grant and what a guest may be offered decide that call. Actions that
+  call a tool directly, such as HUD and API routes, quick commands and capability actions,
+  do not read it either.
+
+`llm.custom_toolsets` defines your own toolsets. `includes` names other toolsets, built-in
+or yours, and is followed recursively:
+
+```json
+{"readers": {"tools": ["file_read", "file_list"], "includes": ["basic"]},
+ "lookup":  {"description": "Look things up", "tools": ["web_*"], "includes": ["readers"]}}
+```
+
+- **Refused on write.** Admin and `nerva config set` refuse the value and give the reason
+  when there is an include cycle (named in full, such as `include cycle: a -> b -> a`), an
+  include that names no toolset, or a name a built-in group already uses. They also
+  refuse more than 32 toolsets, more than 64 entries in one list and a toolset that
+  resolves to more than 256 names. Two toolsets may include the same third one.
+- An agent's `tools:` list can name toolsets as well, for example
+  `tools: ["@readers", "time"]`.
+
+**Fails closed.** A reference to a toolset that does not exist offers nothing. A stored
+`llm.custom_toolsets` value that would now be refused, from a restored backup or a hand
+edit, is not used at all. References to your toolsets then offer nothing, while the
+built-in groups still work. A stored `llm.channel_tools` value that fails its check gives
+every turn that names a channel no tools: that includes the HUD's own web and voice turns
+and the kanban workers, which run on the channel `internal`. When the settings store itself
+cannot be loaded, the hub keeps the last value it loaded. Turns without a channel, such as
+heartbeats and jobs, are not affected.
+
+**Check it:** Console → Admin → Inspector shows the Telegram offer in its two inbound views.
+The Inspector shows no other external channel. Each turn's `tool_profile` event lists what
+was withheld.
+
+**Revert:** set both back to `{}`.
+
 ## Variable names — `NERVA_<X>` and `JARVIS_<X>` are one variable (RB-2)
 
 The product is Nerva; `jarvis-hub` is the engine's codename. Every hub variable on this
