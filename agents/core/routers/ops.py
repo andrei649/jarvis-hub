@@ -360,6 +360,18 @@ class RestartBody(BaseModel):
     confirm: StrictStr = Field(min_length=1, max_length=16)
 
 
+#: H084 — why a restart asked from the HUD is held while a stop is engaged, in the words the
+#: panel prints after "not restarted ·". A restart made by hand keeps either stop engaged.
+_RESTART_HELD = {
+    "estop_engaged": ("the emergency stop is engaged (/pause), so Nerva does not restart itself; restart it "
+                      "the way it was started (the stop stays engaged), or lift the stop first with /resume "
+                      "in chat or Resume autonomy in Admin"),
+    "kill_switch_engaged": ("the kill switch holds every agent or the owner's actions (Stop all agents), so "
+                            "Nerva does not restart itself; restart it the way it was started (the halt stays "
+                            "engaged), or resume first in Trust › Emergency stop"),
+}
+
+
 @router.post("/api/admin/ops/restart", dependencies=_OPS_WRITE)
 async def ops_restart(body: RestartBody):
     """Restart the hub (``{"confirm": "restart"}``). 202 when this process will restart
@@ -369,11 +381,18 @@ async def ops_restart(body: RestartBody):
     if body.confirm != hub_update.RESTART_CONFIRM:
         return nocache_json({"error": "confirm_required", "detail": 'send {"confirm": "restart"}'},
                             status_code=400)
-    record, refused = hub_update.restart()
+    # H084: no approval card stands behind this restart, so the engine reads the emergency
+    # stop and the live kill switch itself and refuses while either holds it, also when one
+    # cannot be read: 409 ``estop_engaged`` or ``kill_switch_engaged`` with the words of
+    # _RESTART_HELD. (Kept out of the docstring above, which is the published OpenAPI text.)
+    record, refused = hub_update.restart(kill_switch=getattr(get_orch(), "kill_switch", None))
     if record is None:
-        detail = ("this hub was not started by serve.py, so it cannot restart itself; restart it the "
-                  "way it was started (systemd, START.bat, the service manager)"
-                  if refused == "manual" else "another ops action is running")
+        if refused in _RESTART_HELD:
+            await _ops_audit(f"hub restart refused: {refused}", "ops_restart_refused")
+        detail = _RESTART_HELD.get(refused) or (
+            "this hub was not started by serve.py, so it cannot restart itself; restart it the "
+            "way it was started (systemd, START.bat, the service manager)"
+            if refused == "manual" else "another ops action is running")
         return nocache_json({"error": refused, "restart": hub_update.restart_mode(), "detail": detail},
                             status_code=409)
     await _ops_audit("hub restart requested from the HUD", "ops_restart")
