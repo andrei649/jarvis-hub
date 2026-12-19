@@ -142,11 +142,14 @@ contains or lies inside `data_path("business")` — `<data>/business` itself, th
 home folder holding the data root, `business/files` — and logs one WARNING per (setting, root) per
 process on `nerva.workspace.config`, which says what the drop keeps outside company data and no
 more: the file tools, for `JARVIS_FILE_ROOTS`; the terminal's working directory, for
-`JARVIS_TERMINAL_LOCAL_ROOTS`, with the limit below (review REV-POLISH-03); every other entry is kept unchanged and in order (blank,
+`JARVIS_TERMINAL_LOCAL_ROOTS`, with the limit below (review REV-POLISH-03); `file_write`,
+`file_patch` and `file_delete`, for `JARVIS_FILE_WRITE_ROOTS` — whose line says that with no write
+root left nothing is writable, not that a default is used (H505); every other entry is kept unchanged and in order (blank,
 relative or unresolvable ones included). `FileScope.from_env()` (`agents/core/file_tools.py`,
 `JARVIS_FILE_ROOTS`) and `local_transport.default_roots()` / `LocalHostTransport.from_env()`
 (`agents/core/environments/local_transport.py`, `JARVIS_TERMINAL_LOCAL_ROOTS`) apply it and fall
-back to the default `data_path("workspace")` when no root is left; they import the workspace config
+back to the default `data_path("workspace")` when no root is left; the file tools' write roots
+(`_write_scope_from_env`) apply it and never fall back; they import the workspace config
 lazily, only when roots are configured, so the literal `business` still appears only in the
 workspace package. Limits: nothing is dropped while the workspace is off and `<data>/business` does
 not exist (no company data), or when the data root cannot be determined; roots passed in code (the

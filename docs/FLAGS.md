@@ -160,6 +160,52 @@ Nerva Workspace's company data (`<data root>/business`, compared by real path: `
 symlinks resolved) is dropped by `FileScope.from_env()` with one WARNING per root per process, and
 when no root is left the default applies (BACKLOG NWS-17). Nothing is dropped while
 `NERVA_WORKSPACE` is off and `business/` does not exist.
+
+**What the file tools never touch, however broad the roots (H505).** Name your home folder as a
+root and these are still refused:
+
+- **Credential stores and secret-looking names** — `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`,
+  `.azure`, `.config/gh`, `.config/gcloud`, `.password-store`, `.git`; `.env`, `.envrc`, `.env.*`,
+  `.netrc`, `.pgpass`, `.npmrc`, `.pypirc`, `.git-credentials`; key and certificate files
+  (`id_rsa*`, `*.pem`, `*.key`, …); and any name with a word such as `key`, `token`, `secret`,
+  `password`, `credential` or `auth` in it as a whole word (`api_key.txt`, not `keyboard.md`).
+- **System files** — `passwd`, `shadow`, `sudoers`, `sudoers.d` and the `/etc/systemd` tree.
+- **Nerva's own state, in the data root it runs from** — the folders that hold its credentials
+  (`security`, `tokens`, `vault`, `secrets`, `config`, `oauth`, `keys`, `mcp_tokens`), the stores
+  that decide what the agent may do and who may command it (`settings.db`, `autonomy.db`,
+  `permissions.db`, `action_approvals.json`, `kill_switch.json`, `sender_pairing.json`,
+  `webhooks.json`; from another machine `a2a.json` — the A2A peers and the shared secrets they
+  sign with, kept in clear — `room_peers.json` and `openai_api.db`), these tools' own snapshots
+  (`file_tools`), and `sessions`, `checkpoints`, `vector_memory`, `audit`. The exact names are
+  `_HUB_SELF_STATE_DIRS` and `_HUB_SELF_STATE_FILES` in `agents/core/file_tools.py`. The data
+  root's `workspace/` folder stays yours to use.
+
+Any of these, named directly, gets `secret_path` from all six tools (`file_read`, `file_list`,
+`file_search`, `file_write`, `file_patch`, `file_delete`), and a refused write never becomes an
+approval card. Inside a folder you list or search, they are left out and counted under `hidden`.
+
+**Where the file tools may write (H505).** Set `JARVIS_FILE_WRITE_ROOTS` (also read as
+`NERVA_FILE_WRITE_ROOTS`) to a comma list of **absolute** folders, and `file_write`, `file_patch`
+and `file_delete` are refused outside them (`outside_scope`) before any approval card exists — in
+the main chat, in a `/worktree` session, in a delegated child's tree and in a board card's
+workspace (list the board's workspace folder too if cards should write there). A card approved
+earlier that runs after you narrowed the setting and restarted is refused the same way. Reading
+is not narrowed; the refusals above still apply inside a write root; and a write root never
+widens anything — a folder the turn cannot read stays unwritable. A folder the setting names
+that Nerva refuses (company data, as for `JARVIS_FILE_ROOTS` above) is dropped with one WARNING;
+if that leaves none, nothing is writable — no default takes over — and one more WARNING says so.
+Unset or blank, a write may land wherever a read may.
+
+**Limits — defence in depth, not a sandbox.** All of this binds the six file tools only. A
+terminal command you approve runs as the hub's user under the terminal's own approval, not under
+this list or the write roots. Names are matched by convention, so a secret in an ordinarily named
+file is not recognised. Only the running hub's data root is recognised (another profile's, and
+the install root a profile runs beside, are ordinary folders), and state in it that is not listed
+above — `notes.json`, `run_history.json`, `payments.json`, `extensions/consent.json` or `logs/`,
+for example — stays reachable: do not put the data root, or a folder above it, in
+`JARVIS_FILE_ROOTS`. A restore you run yourself (`restore_snapshot`, a checkpoint rollback) is not
+held to the write roots.
+
 **Cost:** the model loop can read and — after your approval — replace or delete files
 inside the roots you named. Snapshots have no retention/GC yet.
 **Revert:** unset + restart; the tools disappear from the allowlist.

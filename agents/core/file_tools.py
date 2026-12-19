@@ -75,6 +75,19 @@ Governance (MOONSHOT §5):
   ``JARVIS_FILE_TOOLS`` is set. Roots come from ``JARVIS_FILE_ROOTS``
   (default ``data_path('workspace')``); the byte cap from
   ``JARVIS_FILE_MAX_BYTES`` (default 2 000 000).
+* H505 — beside the secret-looking names, the scope refuses by location: the
+  ``/etc/systemd`` tree and Nerva's own state in the data root it runs from
+  (:func:`_is_denied_system_or_hub_state` — the credential folders, the stores that
+  decide what the agent may do and who may command it, the listed state folders;
+  ``workspace/`` stays open).
+  ``file_list`` and ``file_search`` meet entries without resolving each one, so they
+  ask the same question (:func:`_state_denier`). ``JARVIS_FILE_WRITE_ROOTS`` confines
+  ``file_write`` / ``file_patch`` / ``file_delete`` to narrower roots; a handler bound
+  to a tree or a board card's workspace keeps it, and a setting that names only
+  refused roots leaves nothing writable (:func:`_write_scope_from_env`). All of it is
+  defence in depth for these six tools, not a sandbox: an approved terminal command is
+  not bound by it, and state in the data root that is not on the list stays reachable
+  under a root that covers the data root.
 * H661 — ``file_read`` pages (``offset`` / ``next_offset``), and the coordinator may
   hand it the tool-result spill directory as a read-only door (``spill_dirs``): an
   exact, absolute spill-file path is readable even when ``JARVIS_FILE_ROOTS`` points
@@ -290,10 +303,23 @@ SECRET_PATH_PARTS = frozenset({
 _HUB_SELF_STATE_DIRS = frozenset({
     "keys", "checkpoints", "file_snapshots", "sessions", "oauth",
     "mcp_tokens", "mcp-tokens", "pairing", "secrets", "audit", "vector_memory",
+    # Where the hub keeps its credentials: the folders it never delivers a file from
+    # (``channels.media_delivery.protected_roots``) — ``security`` holds the secret store
+    # and its key, the token and sign-in databases and the audit log.
+    "security", "tokens", "vault", "config",
+    # These tools' own snapshots and checkpoint history (:class:`SnapshotStore`).
+    "file_tools",
 })
 _HUB_SELF_STATE_FILES = frozenset({
     "settings.db", "memory.db", "autonomy.db", "audit.db", "sessions.db",
     "state.db", "webhooks.json", "pairing.json", "auth_profiles.json",
+    # The stores that decide what the agent may do and who may command it.
+    "permissions.db", "action_approvals.json", "kill_switch.json", "sender_pairing.json",
+    # Who may command it from another machine: the A2A peers with the shared HMAC secrets
+    # they sign with, kept in clear (``a2a.DEFAULT_PATH``), the remote room members
+    # (``room_peers.DEFAULT_STATE_PATH``) and the OpenAI-compatible API's bearer keys
+    # (``openai_api.store.OpenAIApiStore``).
+    "a2a.json", "room_peers.json", "openai_api.db",
 })
 
 SECRET_NAME_TOKENS = frozenset(
@@ -346,16 +372,27 @@ def looks_secret_name(name: str) -> bool:
     return any(token in SECRET_NAME_TOKENS for token in _name_tokens(lowered))
 
 
-def _is_denied_system_or_hub_state(resolved: Path) -> bool:
-    """H505: deny system credential/service trees and Nerva's own runtime state under JARVIS_HOME."""
+def _hub_state_roots() -> tuple[Path, Path] | None:
+    """``(data root, its default workspace)``, resolved — ``None`` when they cannot be."""
+    try:
+        return data_path().resolve(), data_path("workspace").resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+def _is_denied_system_or_hub_state(resolved: Path, roots: tuple[Path, Path] | None = None) -> bool:
+    """H505: deny system credential/service trees and Nerva's own runtime state under JARVIS_HOME.
+
+    *roots* is :func:`_hub_state_roots` when the caller already holds it (a listing or a
+    walk asks about many paths); without it the data root is located here.
+    """
     posix = resolved.as_posix()
     if posix == "/etc/systemd" or posix.startswith("/etc/systemd/"):
         return True
-    try:
-        data_root = data_path().resolve()
-        ws_root = data_path("workspace").resolve()
-    except (OSError, RuntimeError):
+    roots = roots or _hub_state_roots()
+    if roots is None:
         return False
+    data_root, ws_root = roots
     if resolved == ws_root or ws_root in resolved.parents:
         return False
     if data_root not in resolved.parents:
@@ -373,6 +410,33 @@ def _is_denied_system_or_hub_state(resolved: Path) -> bool:
                for ext in ("-wal", "-shm", "-journal")):
             return True
     return False
+
+
+def _state_denier() -> Callable[[Path], bool]:
+    """:func:`_is_denied_system_or_hub_state` for the many entries of one listing or walk.
+
+    ``file_list`` and ``file_search`` meet entries without resolving each through
+    :meth:`FileScope.resolve`, so under a broad root (a home folder that also holds the
+    data root) they would show, and search inside, what ``file_read`` refuses. They ask
+    here instead. The data root is located once, and an entry that cannot be refused —
+    outside ``/etc/systemd`` and the data root, or inside the default workspace — is
+    answered from its spelling, so a large tree pays no path arithmetic per entry. Every
+    other entry gets the scope's own answer. Entries must be real paths (no symlink in
+    them), as a walk that follows no link produces below a resolved directory.
+    """
+    roots = _hub_state_roots()
+    data = work = ""
+    if roots is not None:
+        data, work = (os.path.normcase(str(root)).rstrip(os.sep) + os.sep for root in roots)
+
+    def denied(entry: Path) -> bool:
+        if not entry.as_posix().startswith("/etc/systemd"):
+            spelled = os.path.normcase(str(entry))
+            if not data or not spelled.startswith(data) or spelled.startswith(work):
+                return False
+        return _is_denied_system_or_hub_state(entry, roots)
+
+    return denied
 
 
 def _has_secret_part(relative_parts: Sequence[str]) -> bool:
@@ -571,6 +635,49 @@ class FileScope:
         if _has_secret_part(relative) or _is_denied_system_or_hub_state(resolved):
             raise FileScopeError("secret_path")
         return resolved
+
+
+class _NoWriteScope(FileScope):
+    """The write scope when ``JARVIS_FILE_WRITE_ROOTS`` names roots and none may be used.
+
+    It holds no root, so every target is outside it: the confinement the owner asked for
+    fails closed instead of disappearing (H505).
+    """
+
+    def __init__(self) -> None:
+        self._roots = ()
+
+    def resolve(self, path: object) -> Path:
+        raise FileScopeError("outside_scope")
+
+
+#: The "nothing is writable" warning is logged once per process, not once per turn.
+_warned_no_write_root = False
+
+
+def _write_scope_from_env() -> FileScope | None:
+    """The owner's write roots (``JARVIS_FILE_WRITE_ROOTS``), or ``None`` when unset.
+
+    Unset or blank confines nothing: a write may land wherever a read may. Once the
+    setting names a root it can only narrow. A root the hub refuses (one that reaches
+    Nerva Workspace company data, :func:`_without_workspace_data`) is dropped, and when
+    that leaves none the result is a scope with no root — ``file_write``, ``file_patch``
+    and ``file_delete`` are refused everywhere — never "no confinement".
+    """
+    global _warned_no_write_root
+    named = env_list(WRITE_ROOTS_ENV)
+    if not named:
+        return None
+    kept = _without_workspace_data(WRITE_ROOTS_ENV, named)
+    if kept:
+        return FileScope(kept)
+    if not _warned_no_write_root:
+        _warned_no_write_root = True
+        logger.warning(
+            "%s names no root the file tools may use, so file_write, file_patch and "
+            "file_delete are refused everywhere until it names one (reads are unchanged); "
+            "unset it to let writes follow %s again", WRITE_ROOTS_ENV, ROOTS_ENV)
+    return _NoWriteScope()
 
 
 # ── the write contract (the kernel kind's admissibility) ─────────────────────
@@ -1089,8 +1196,7 @@ class FileTools:
         if write_scope is not None:
             self.write_scope: FileScope | None = write_scope
         elif scope is None:
-            raw_write = _without_workspace_data(WRITE_ROOTS_ENV, env_list(WRITE_ROOTS_ENV))
-            self.write_scope = FileScope(raw_write) if raw_write else None
+            self.write_scope = _write_scope_from_env()
         else:
             self.write_scope = None
         self.snapshots = snapshots if snapshots is not None else SnapshotStore()
@@ -1127,10 +1233,8 @@ class FileTools:
     @classmethod
     def from_env(cls, *, authorizer: Callable[..., Any] | None = None, audit: Any = None,
                  spill_dirs: Sequence[str | Path] = ()) -> FileTools:
-        raw_write = _without_workspace_data(WRITE_ROOTS_ENV, env_list(WRITE_ROOTS_ENV))
-        write_scope = FileScope(raw_write) if raw_write else None
-        return cls(FileScope.from_env(), write_scope=write_scope, authorizer=authorizer,
-                   audit=audit, spill_dirs=spill_dirs)
+        return cls(FileScope.from_env(), write_scope=_write_scope_from_env(),
+                   authorizer=authorizer, audit=audit, spill_dirs=spill_dirs)
 
     # ── what file_read may open ──────────────────────────────────────────────
 
@@ -1306,9 +1410,10 @@ class FileTools:
                 return {"ok": False, "reason": "not_a_dir"}
             entries: list[dict] = []
             hidden = 0
+            denied = _state_denier()    # H505: Nerva's own state is not listed either
             names = sorted(os.listdir(target))
             for name in names:
-                if looks_secret_name(name):
+                if looks_secret_name(name) or denied(target / name):
                     hidden += 1
                     continue
                 if len(entries) >= limit:
@@ -2776,6 +2881,7 @@ def _walk_files(target: Path, root: Path, counts: dict[str, Any], *,
             return True
         return False
 
+    denied = _state_denier()    # H505: what file_read refuses by location is not walked either
     for dirpath, dirnames, filenames in os.walk(target, topdown=True, followlinks=False):
         here = Path(dirpath)
         try:
@@ -2788,7 +2894,7 @@ def _walk_files(target: Path, root: Path, counts: dict[str, Any], *,
                 return
             if os.path.islink(here / name):
                 counts["symlink"] += 1
-            elif _has_secret_part((*relative, name)):
+            elif _has_secret_part((*relative, name)) or denied(here / name):
                 counts["hidden"] += 1
             elif name in skip_dirs or "/".join((*relative, name)) in skip_rooted:
                 counts["ignored"] = counts.get("ignored", 0) + 1
@@ -2798,10 +2904,10 @@ def _walk_files(target: Path, root: Path, counts: dict[str, Any], *,
         for name in sorted(filenames):
             if exhausted():
                 return
-            if looks_secret_name(name):
+            child = here / name
+            if looks_secret_name(name) or denied(child):
                 counts["hidden"] += 1
                 continue
-            child = here / name
             try:
                 info = child.lstat()
             except OSError:
