@@ -256,6 +256,24 @@ with these exceptions:
 - The command checks a `${env:NAME}` reference against its own environment, which can differ
   from the hub's.
 
+An environment value, such as a provider key or `NERVA_HARDENED`, can be set in five places.
+The first place that sets it wins:
+
+1. the administrator's managed `.env`;
+2. the process environment the service starts the hub with;
+3. the repo `.env`;
+4. the data-home `.env`;
+5. a key saved in the HUD's Integrations panel, which the hub stores encrypted.
+
+When a value is deleted, the next place in this order supplies it. A key you remove in the
+Integrations panel stops working at once. A removed pin or `.env` line stays in force until the
+hub restarts. A restart from the HUD, an update, a rollback or a restore keeps the environment
+the service started the hub with and reads the other places again, so it gives the same result
+as a restart by the service manager: if the administrator has removed a pin, the value your
+service exports applies again, ahead of both `.env` files and the panel's stored key. A change
+to the service's own environment (its unit file, for example) applies only at the next restart
+by the service manager.
+
 ## After the install
 
 - Start: `./start.sh` / `START.bat` → `http://127.0.0.1:8080/v2`.
