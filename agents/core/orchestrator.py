@@ -2077,7 +2077,9 @@ class Orchestrator:
         turn on the reflection channel, the living memory while cognition memory is on and,
         H422, the owner's memory switch (``memory.core_enabled``, which no posture sets),
         which keeps the nightly lessons out of the curated core ring when it is off, and the
-        intent log, which records a lesson a full ring refused."""
+        intent log, which records a lesson a full ring refused. H443: the review's ledger and
+        the approval queue, so a conversation that is not proven clean has its lessons held
+        for the owner and nothing of it promoted to the graph."""
         from .memory_tool import switched_on
         from .paths import data_path
 
@@ -2104,6 +2106,11 @@ class Orchestrator:
             living_memory=_reflection_living_memory,
             core_enabled=lambda: switched_on(getattr(self, "get_setting", None)),
             audit=lambda: getattr(self, "intent_log", None),
+            # H443: it writes on its own only from a conversation the review's ledger holds
+            # clean; any other conversation's lessons wait there for the owner.
+            memory_proposals=lambda: getattr(self, "memory_proposals", None),
+            approvals=lambda: getattr(self, "action_approvals", None),
+            require_clean=True,
         )
 
     def load_runtime_settings(self):

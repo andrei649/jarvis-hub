@@ -1229,7 +1229,8 @@ def card_summary(rec: dict) -> str:
     """The card's one line: who proposes how many writes, and why they wait. No fact."""
     count = len(rec.get("operations") or [])
     who = {"refine": "/refine", "memory_tool": "Model memory tool", "remember_api": "Memory API",
-           "remember_mcp": "MCP client"}.get(rec.get("origin"), "Background review")
+           "remember_mcp": "MCP client", "daily_reflection": "Nightly reflection"}.get(rec.get("origin"),
+                                                                                         "Background review")
     line = f"{who} proposes {count} memory write{'s' if count != 1 else ''}"
     if rec.get("tainted"):
         line += " from a conversation that read untrusted content or was not watched from its start"
