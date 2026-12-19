@@ -1031,7 +1031,13 @@ budgets and Qwen3 `/no_think` behavior; review keeps its bounded learning settin
 compression keeps streamed activity, inactivity/hold limits and offline digest
 fallback. Acquisition keeps its two-attempt JSON bound, 2048/1024-token budgets and
 temperature progression from 0.2 to 0; policy, configuration and provider failures
-do not become JSON retries. There is no model-ID editor or auxiliary listing in the HUD/native app
+do not become JSON retries. A local server that answers with an error or cannot be
+reached ends the acquisition step after one request; a model that answers with no
+visible text keeps the one JSON retry. Each auxiliary task and the approval judge is
+checked through an empty answer, HTTP 503 and a refused connection on the real LM Studio
+adapter (`tests/test_h277_role_failures.py`): it reports no result, sends only to its
+own loopback address and model, and leaves the other tasks on their own models.
+There is no model-ID editor or auxiliary listing in the HUD/native app
 for these environment settings. Broader auxiliary discovery/recovery remains open.
 
 The explicitly configured native OpenAI-compatible approval judge may repeat once

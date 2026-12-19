@@ -23,6 +23,11 @@ import re
 from typing import Any
 
 from agents.core.llm.auxiliary_text import prepare_local_auxiliary
+from agents.core.llm.base import (
+    NO_VISIBLE_ANSWER_REPLY,
+    THINKING_EXHAUSTED_REPLY,
+    is_backend_failure_reply,
+)
 
 logger = logging.getLogger("jarvis.acquisition.llm_synth")
 
@@ -32,6 +37,15 @@ _MAX_ATTEMPTS = 2
 
 class SynthesisError(RuntimeError):
     """The strict-local model failed to produce a usable JSON reply."""
+
+
+def _provider_failed(raw: object) -> bool:
+    """H277: the local backend's fixed reply for a failed call (H681), not a model answer.
+
+    A provider failure (the server errored or could not be reached) ends the operation:
+    it never becomes the JSON retry. A model that answered with no visible text — empty,
+    or reasoning that ran out of budget — keeps that one retry."""
+    return is_backend_failure_reply(raw) and raw not in (THINKING_EXHAUSTED_REPLY, NO_VISIBLE_ANSWER_REPLY)
 
 
 def _extract_json(text: str) -> Any:
@@ -79,6 +93,8 @@ async def generate_capability(prompt: dict, *, router) -> dict:
             prompt=user, system=system, max_tokens=2048,
             temperature=0.2 if attempt == 0 else 0.0,
         )
+        if _provider_failed(raw):
+            raise SynthesisError("strict-local capability generation failed: the local model did not answer")
         try:
             parsed = _extract_json(raw)
         except ValueError as exc:
@@ -122,6 +138,8 @@ async def draft_plan(goal: str, references: list[dict], *, router) -> list[dict]
             prompt=user, system=system, max_tokens=1024,
             temperature=0.2 if attempt == 0 else 0.0,
         )
+        if _provider_failed(raw):
+            raise SynthesisError("strict-local research draft failed: the local model did not answer")
         try:
             parsed = _extract_json(raw)
         except ValueError as exc:
