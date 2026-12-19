@@ -229,6 +229,19 @@ authorize on every backend including docker (a hit leaves no audit entry and nev
 spawns); then the target policy, then a **durable approved task**, then the
 `terminal.exec` contract, then an Action-Kernel GRANT. `JARVIS_ACTION_KERNEL` is
 mandatory — without it the backend refuses `kernel_unavailable`.
+A wrapper the denylist knows (`sudo`, `doas`, `env`, `nice`, `nohup`, `xargs`, `time`,
+`command`, `exec`, `busybox`, by name or by path), its options and their values, an
+assignment, `--`, a group opener, `!` or a compound keyword in front of a catastrophic
+command, or of the shell that runs it, does not hide it from that denylist: `sudo -u root
+mkfs.ext4 /dev/sda`, `doas -u root reboot`, `nice -n 10 rm -rf ${HOME}`, `FOO=1 rm -rf /`,
+`{ sh -c 'rm -rf /'; }` and `/usr/bin/sudo bash <<< 'rm -rf /'` are refused like the bare
+command, whoever approved them. These still pass where the bare command is refused: a
+redirection in front of the command word (`2>/dev/null rm -rf /`), `time ! rm -rf /`, a
+quote at a word boundary (`'mkfs.ext4' /dev/sda`), the command line `env -S` carries and a
+wrapper option in front of a piped shell (`curl … | sudo -E bash`), and an `rm` inside a
+command substitution in a statement (`echo $(rm -rf /)`; the same substitution in a heredoc
+is refused). Wrappers it does not know yet (`timeout`, `setsid`, `su -c`) are not read
+through.
 **Cost:** approved commands really run on your machine, as you. Rollback is `none`
 — shell effects are not automatically reversible, and the contract says so.
 **Revert:** unset + restart.
