@@ -179,7 +179,7 @@ def plan(path=None, table: tuple[RetiredModel, ...] | None = None) -> list[Chang
 
 
 #: H258 — the kinds a plan line of the settings ladder carries (``settings_ladder``).
-LADDER_KINDS = ("rename", "reshape", "retire", "refused")
+LADDER_KINDS = ("rename", "reshape", "retire", "entries", "refused")
 
 
 def _ladder_plan(values: dict[tuple[str, str], Any], applied: set[str]) -> list[Change]:
@@ -197,6 +197,21 @@ def _ladder_plan(values: dict[tuple[str, str], Any], applied: set[str]) -> list[
         if step.setting in values:
             to = f" → {'.'.join(step.to)}" if step.to else ""
             out.append(Change(".".join(step.setting), step.kind, None, None, f"{step.why}{to}"))
+    for check in settings_ladder.ENTRY_CHECKS:       # once per store: counts only, never an entry
+        if check.name in applied or check.setting not in values:
+            continue
+        try:
+            judged = check.judge(values[check.setting])
+        except Exception as exc:  # noqa: BLE001 — the run would change nothing either
+            out.append(Change(".".join(check.setting), "entries", None, None,
+                              f"{check.why}: cannot be checked ({type(exc).__name__}), nothing would change"))
+            continue
+        if judged is None:
+            out.append(Change(".".join(check.setting), "entries", None, None,
+                              f"{check.why}: not a list, the whole value to keep aside"))
+        elif judged[1] or judged[2]:
+            out.append(Change(".".join(check.setting), "entries", None, None,
+                              f"{check.why}: {len(judged[2])} to rewrite, {len(judged[1])} to keep aside"))
     return out
 
 

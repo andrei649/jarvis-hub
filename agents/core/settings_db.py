@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from typing import Any
 
 from agents.core import settings_interpolation as _interp
@@ -824,52 +824,61 @@ def _init_db_fenced(force: bool = False):
     _require_readable_store()
     fresh = force or not DB_PATH.exists()
     conn = get_conn()
-    # Replacing the old pair triggers and creating the shared choice epoch is a
-    # single schema migration. A crash must never expose a store without the
-    # invalidation triggers that fence later generic writes.
-    conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nCOMMIT;")
-    if force:
-        conn.execute("DELETE FROM settings")
-    # Once H329 has observed a store, missing switch rows are damage. An
-    # unrelated settings read during boot must not silently re-enable skills
-    # before the strict switch reader can report that damage. Explicit resets
-    # and legacy stores still receive the declared defaults.
-    preserve_skill_switches = not force and conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_switch_revision'"
-    ).fetchone() is not None
+    try:
+        # Replacing the old pair triggers and creating the shared choice epoch is a
+        # single schema migration. A crash must never expose a store without the
+        # invalidation triggers that fence later generic writes.
+        conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nCOMMIT;")
+        if force:
+            conn.execute("DELETE FROM settings")
+        # Once H329 has observed a store, missing switch rows are damage. An
+        # unrelated settings read during boot must not silently re-enable skills
+        # before the strict switch reader can report that damage. Explicit resets
+        # and legacy stores still receive the declared defaults.
+        preserve_skill_switches = not force and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_switch_revision'"
+        ).fetchone() is not None
     
-    # Run INSERT OR IGNORE for all default settings to guarantee new updates are seeded dynamically
-    inserted = 0
-    seeded: list[str] = []
-    for row in DEFAULTS:
-        if (preserve_skill_switches and row["category"] == "skills"
-                and row["key"] in {"disabled", "channel_disabled"}):
-            continue
-        cursor = conn.execute(
-            "INSERT OR IGNORE INTO settings (category, key, value, label, kind, opts) VALUES (?,?,?,?,?,?)",
-            (row["category"], row["key"], json.dumps(row["value"]), row["label"], row["kind"], json.dumps(row.get("opts", []))),
-        )
-        if cursor.rowcount > 0:
-            inserted += 1
-            seeded.append(f"{row['category']}.{row['key']}")
+        # Run INSERT OR IGNORE for all default settings to guarantee new updates are seeded dynamically
+        inserted = 0
+        seeded: list[str] = []
+        for row in DEFAULTS:
+            if (preserve_skill_switches and row["category"] == "skills"
+                    and row["key"] in {"disabled", "channel_disabled"}):
+                continue
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO settings (category, key, value, label, kind, opts) VALUES (?,?,?,?,?,?)",
+                (row["category"], row["key"], json.dumps(row["value"]), row["label"], row["kind"], json.dumps(row.get("opts", []))),
+            )
+            if cursor.rowcount > 0:
+                inserted += 1
+                seeded.append(f"{row['category']}.{row['key']}")
             
-    if inserted > 0:
-        logger.info(f"Seeded {inserted} new default settings (total {len(DEFAULTS)})")
+        if inserted > 0:
+            logger.info(f"Seeded {inserted} new default settings (total {len(DEFAULTS)})")
 
-    # H258 — the version stamp, the rename/reshape/retire ladder and the post-migration
-    # report (new settings, new environment variables), in the same transaction. Review
-    # M5: the verdict comes first — a store the ladder refuses (too old, or stamped by a
-    # newer build) gets no value migration at all, only the declared rows it lacks.
-    from agents.core import settings_ladder
+        # H258 — the version stamp, the rename/reshape/retire ladder and the post-migration
+        # report (new settings, new environment variables), in the same transaction. Review
+        # M5: the verdict comes first — a store the ladder refuses (too old, or stamped by a
+        # newer build) gets no value migration at all, only the declared rows it lacks.
+        from agents.core import settings_ladder
 
-    if settings_ladder.store_verdict(conn)[1] is None:
-        _migrate_retired_claude_default(conn)
-        _migrate_changed_defaults(conn)
+        if settings_ladder.store_verdict(conn)[1] is None:
+            _migrate_retired_claude_default(conn)
+            _migrate_changed_defaults(conn)
 
-    settings_ladder.run(conn, spec=_SPEC, validate=_ladder_validate, seeded=seeded, fresh=fresh)
-    _refresh_labels(conn)
-    conn.commit()
-    conn.close()
+        settings_ladder.run(conn, spec=_SPEC, validate=_ladder_validate, seeded=seeded, fresh=fresh)
+        _refresh_labels(conn)
+        conn.commit()
+    except BaseException:
+        # H258 — a migration that fails before its commit is rolled back and its
+        # connection closed, so the store is left exactly as it was and is not held
+        # write-locked until the failed frame is collected: the next start runs it again.
+        with suppress(sqlite3.Error):
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
     _require_readable_store()
     if force:
         _changed(None, None)

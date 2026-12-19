@@ -390,6 +390,8 @@ def build_parser() -> argparse.ArgumentParser:
     config_retired = config_verbs.add_parser(
         "retired", help="values a settings migration kept aside (masked); --purge deletes them")
     config_retired.add_argument("ids", nargs="*", type=int, help="with --purge: only these ids")
+    config_retired.add_argument("--restore", type=int, metavar="ID",
+                                help="put a kept-aside MCP server entry back into mcp.servers (the copy stays)")
     config_retired.add_argument("--purge", action="store_true", help="delete the kept-aside values")
     config_retired.add_argument("--yes", action="store_true", help="confirm --purge")
     config_retired.add_argument("--json", action="store_true")
@@ -2749,6 +2751,11 @@ def _config_retired(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
     if not store.exists():
         ctx.say("nothing kept aside: there is no settings store yet")
         return EXIT_OK
+    if ns.restore is not None:
+        if ns.purge or ns.ids:
+            ctx.err.write("config retired: --restore takes one id, without --purge or other ids\n")
+            return EXIT_USAGE
+        return _config_retired_restore(ns, ctx, settings, store)
     if ns.purge:
         if not ns.yes:
             ctx.err.write("config retired --purge deletes kept-aside values for good; add --yes to confirm\n")
@@ -2791,6 +2798,66 @@ def _config_retired(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
         ctx.say(f"  #{row['id']} {_plain(row['setting'], 80)} = {_plain(json.dumps(row['value'], ensure_ascii=False), 120)}"
                 f"  ({_plain(row['step'], 60)}: {_plain(row['why'], 160)})")
     return EXIT_OK
+
+
+def _config_retired_restore(ns: argparse.Namespace, ctx: Context, settings: Any, store: Path) -> int:
+    """H258 — ``nerva config retired --restore ID`` puts an MCP server entry the entry check
+    kept aside back at the end of ``mcp.servers``, as it was saved (a kept credential
+    decrypted into the list it came from), through ``config set``'s guarded write: the
+    managed layer, the schema, the settings-write lock held over the read-check-write, and
+    the audit log. Refused with nothing written when the row is not one kept-aside entry,
+    the list already holds a server of its name (it would replace that server at load), or
+    a write of the list refuses it. The kept copy stays until ``--purge ID --yes``."""
+    from agents.core import managed_scope, settings_audit
+    from agents.core.autonomy import mode
+    from agents.core.settings_lock import SettingsLockBusy
+
+    try:
+        managed_scope.check_writable()
+    except managed_scope.ManagedRefused as exc:
+        ctx.err.write(f"config retired: {exc}\n")
+        return EXIT_FAILED
+    try:
+        with mode._write_lock:
+            label, problem = _restore_kept_entry(ns, settings, store)
+    except SettingsLockBusy as exc:
+        label, problem = "", f"not changed — {exc}"
+    except (sqlite3.Error, ValueError, settings.SettingsUnreadable) as exc:
+        label, problem = "", f"{store}: {_busy(exc) if isinstance(exc, sqlite3.Error) else type(exc).__name__}"
+    if problem:
+        ctx.err.write(f"config retired: {problem}\n")
+        return EXIT_FAILED
+    settings_audit.record(_audit_log(), f"settings: kept-aside entry #{ns.restore} put back into mcp.servers (via cli)",
+                          "settings_retired_restore")
+    ctx.say(f"{label} (#{ns.restore}) put back into mcp.servers — restart the hub to load it; the kept copy "
+            f"stays until `nerva config retired --purge {ns.restore} --yes`")
+    return EXIT_OK
+
+
+def _restore_kept_entry(ns: argparse.Namespace, settings: Any, store: Path) -> tuple[str, str]:
+    """``(label, the refusal or "")`` — called with the settings-write lock held."""
+    from agents.core import settings_ladder
+
+    conn = sqlite3.connect(store.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+    try:
+        label, entry = settings_ladder.kept_entry(conn, ns.restore)
+    except LookupError as exc:
+        return "", str(exc)
+    finally:
+        conn.close()
+    found, servers = settings.read_raw_setting("mcp", "servers")
+    if not found or not isinstance(servers, list):
+        return label, "mcp.servers is not a list of servers: fix it first (`nerva config get mcp.servers`)"
+    name = entry.get("name") if isinstance(entry, dict) else None
+    if isinstance(name, str) and any(isinstance(s, dict) and s.get("name") == name for s in servers):
+        return label, (f"{label} is already in mcp.servers under that name; putting it back would replace "
+                       "that server when the list is loaded — not changed")
+    servers = [*servers, entry]
+    errors = settings.validate_category("mcp", {"servers": servers})
+    if errors:
+        return label, f"{label} not put back: " + "; ".join(errors)
+    refused = _write_setting(settings, "mcp.servers", "mcp", "servers", servers, ns)
+    return label, "; ".join(refused)
 
 
 def _audit_migration(done: list[Any]) -> None:
@@ -2855,6 +2922,9 @@ def _migration_report_lines(settings: Any) -> list[str]:
         try:
             if not isinstance(step, dict):
                 raise TypeError
+            if step.get("kind") == "entries":
+                lines.extend(_entry_check_lines(step))
+                continue
             to = step.get("to")
             arrow = f" → {_report_text(to, 80)}" if isinstance(to, str) and to else ""
             carried = ("" if step.get("carried", True) is not False else
@@ -2880,6 +2950,25 @@ def _migration_report_lines(settings: Any) -> list[str]:
         lines.append(f"  ✗ {_report_text(report.get('detail') or report['refused'], 300)}")
     if damaged:
         lines.append(f"  ⚠ {damaged} entr{'y' if damaged == 1 else 'ies'} of the stored report could not be read")
+    return lines
+
+
+def _entry_check_lines(step: dict[str, Any]) -> list[str]:
+    """H258 — an entry check's report line: what it rewrote and what it kept aside (labels
+    and reasons only, never a value), and how to put an entry back."""
+    lines = [f"  entries {_report_text(step.get('setting'), 80)} — {_report_text(step.get('why'), 160)}"
+             + (f" — {_report_text(step.get('problem', ''))}" if step.get("carried") is False else "")]
+    rewritten = step.get("rewritten")
+    for label in (rewritten if isinstance(rewritten, list) else [])[:50]:
+        lines.append(f"    rewritten in this build's spelling: {_report_text(label, 80)}")
+    aside = step.get("kept_aside")
+    aside = [row for row in aside if isinstance(row, dict)][:50] if isinstance(aside, list) else []
+    for row in aside:
+        lines.append(f"    kept aside, not loaded: {_report_text(row.get('entry'), 80)} — "
+                     f"{_report_text(row.get('why'), 160)}")
+    if aside:
+        lines.append("    `nerva config retired` lists them (masked); `nerva config retired --restore ID` "
+                     "puts one back")
     return lines
 
 
@@ -3261,7 +3350,7 @@ def _describe_change(change: Any, settings: Any) -> str:
         return f"seed     {change.setting} = {after}   ({change.why})"
     if change.kind == "kept":
         return f"kept     {change.setting}   ({change.why})"
-    if change.kind in ("rename", "reshape", "retire"):     # H258: names only, never a value
+    if change.kind in ("rename", "reshape", "retire", "entries"):     # H258: names only, never a value
         return f"{change.kind:<8} {change.setting}   ({change.why})"
     if change.kind == "refused":
         return f"refused  {change.why}"
