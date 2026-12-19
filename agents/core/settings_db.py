@@ -2035,6 +2035,64 @@ def masked_leaves(value: Any) -> Any:
     return walk(value, False)
 
 
+def _references_only(value: Any) -> bool:
+    """A text that is nothing but ``${…}`` references (H255): it names variables and holds
+    no credential, so a view shows it as written."""
+    return isinstance(value, str) and _interp.has_refs(value) and not _interp.without_refs(value).strip()
+
+
+def view_value(category: str, key: str, kind: str, value: Any) -> Any:
+    """H253 — *value* as the admin settings views show it: a credential setting (the view
+    rule, :func:`secret_for_view`, that ``nerva config`` masks by) reads :data:`MASK` when
+    it is set, never its value. An unset one reads as unset, and one holding only
+    ``${…}`` references reads as written. Any other setting is unchanged."""
+    if (not secret_for_view(category, key, kind) or value in (None, "", [], {})
+            or _references_only(value)):
+        return value
+    return MASK
+
+
+def view_rows(category: str, rows: list[dict]) -> list[dict]:
+    """``get_category``'s rows as the admin settings views show them (copies): a credential
+    setting's ``value`` and ``in_effect`` through :func:`view_value`. The readers that use a
+    setting (``get_value``, ``get_category``, ``get_all``) still get the value itself."""
+    shown = []
+    for row in rows:
+        row = dict(row)
+        for field in ("value", "in_effect"):
+            if field in row:
+                row[field] = view_value(category, str(row.get("key", "")), str(row.get("kind") or ""), row[field])
+        shown.append(row)
+    return shown
+
+
+def view_groups(groups: dict[str, list[dict]]) -> dict[str, list[dict]]:
+    """``get_all()`` as the admin settings views show it (:func:`view_rows` per category)."""
+    return {category: view_rows(category, rows) for category, rows in groups.items()}
+
+
+def masked_echo(category: str, values: dict[str, Any]) -> list[str]:
+    """H253 — the keys of a settings write that send a credential setting's :data:`MASK`
+    back: the views show a set credential as the mask, so a save that returns it means
+    "unchanged". Those keys are left out of the write; storing the mask would replace the
+    credential with it."""
+    return [key for key, value in values.items()
+            if value == MASK and (category, key) in _SPEC
+            and secret_for_view(category, key, str(_SPEC[(category, key)].get("kind") or ""))]
+
+
+def import_masked_echo(doc: Any) -> list[str]:
+    """H253 review — the ``category.key`` names of an import document that carry a
+    credential setting's :data:`MASK` (:func:`masked_echo`, per category). A document built
+    from what the views show carries the mask, so :func:`plan_import` leaves these out and
+    the stored credential stays as it is, as it does for a single write."""
+    settings = doc.get("settings") if isinstance(doc, dict) else None
+    if not isinstance(settings, dict):
+        return []
+    return sorted(f"{cat}.{key}" for cat, values in settings.items() if isinstance(values, dict)
+                  for key in masked_echo(cat, values))
+
+
 def _stored_values(conn: sqlite3.Connection) -> dict[tuple[str, str], Any]:
     rows = conn.execute("SELECT category, key, value FROM settings").fetchall()
     return {(r["category"], r["key"]): _decrypt_if_secret(json.loads(r["value"])) for r in rows}
@@ -2075,7 +2133,8 @@ def export_settings() -> dict:
 def plan_import(doc: Any) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """``(changes, errors)`` for an import document: every key declared and validated
     exactly as a single write would be, and only the keys whose value differs. Any error
-    means nothing may be written."""
+    means nothing may be written. H253 review: a credential setting sent as :data:`MASK`
+    is left out, never written (:func:`import_masked_echo` names them)."""
     errors: list[str] = []
     if not isinstance(doc, dict):
         return {}, ["the document: expected an object with a 'settings' object"]
@@ -2092,9 +2151,12 @@ def plan_import(doc: Any) -> tuple[dict[str, dict[str, Any]], list[str]]:
         if not isinstance(values, dict):
             errors.append(f"{cat}: expected an object of settings")
             continue
+        echoed = set(masked_echo(cat, values))   # the views' mask: the credential stays as stored
         for key, value in values.items():
             if (cat, key) not in _SPEC:
                 errors.append(f"{cat}.{key}: unknown setting")
+                continue
+            if key in echoed:
                 continue
             try:                                 # NaN, Infinity or a nesting too deep to store
                 json.dumps(value, allow_nan=False)

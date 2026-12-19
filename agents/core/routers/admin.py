@@ -78,7 +78,10 @@ def _web():
 
 @router.get("/api/admin/settings", dependencies=[Depends(admin_guard)])
 async def admin_get_all():
-    return get_all()
+    # H253 — a set credential setting reads as the mask here, never its value.
+    from agents.core import settings_db
+
+    return settings_db.view_groups(get_all())
 
 
 @router.get("/api/admin/settings/export", dependencies=[Depends(admin_guard)])
@@ -105,10 +108,12 @@ async def admin_settings_resets():
 
 @router.get("/api/admin/settings/{category}", dependencies=[Depends(admin_guard)])
 async def admin_get_category(category: str):
+    from agents.core import settings_db
+
     items = get_category(category)
     if not items:
         return JSONResponse({"error": f"unknown category: {safe_reflect(category)}"}, status_code=404)
-    return {category: items}
+    return {category: settings_db.view_rows(category, items)}       # H253: a credential as the mask
 
 
 class AdminPutBody(BaseModel):
@@ -499,6 +504,13 @@ async def _guard_selection(changes: dict, *, confirm_expensive: bool,
 
 @router.put("/api/admin/settings/{category}", dependencies=[Depends(admin_guard)])
 async def admin_put_category(category: str, body: AdminPutBody):
+    # H253 — the views show a set credential setting as the mask; a save that sends the
+    # mask back leaves that credential as stored (named in ``unchanged``), never writes it.
+    from agents.core import settings_db
+
+    unchanged = settings_db.masked_echo(category, body.values)
+    if unchanged:
+        body.values = {k: v for k, v in body.values.items() if k not in unchanged}
     # AUD-8: reject a malformed write (wrong type / off the select allow-list) with
     # 422 before it can corrupt a setting the rest of the system reads back + trusts.
     # review-H329 F1: a row only its own route writes (the skill switches) is refused here.
@@ -562,6 +574,8 @@ async def admin_put_category(category: str, body: AdminPutBody):
         resp["skipped"] = skipped
     if managed:
         resp["managed"] = managed
+    if unchanged:
+        resp["unchanged"] = unchanged
     if guarded:
         resp["guards"] = [f.as_dict() for f in guarded]
     if pending is not None:
@@ -666,6 +680,10 @@ async def admin_import_settings(request: Request):
     dry_run = doc.pop("dry_run", False) is True if isinstance(doc, dict) else False
     confirm_expensive = doc.pop("confirm_expensive", False) is True if isinstance(doc, dict) else False
     acknowledge_training = doc.pop("acknowledge_training", False) is True if isinstance(doc, dict) else False
+    # H253 review — a credential setting sent as the views' mask is left out of the plan
+    # (``plan_import``): the stored credential stays as it is, named in ``unchanged``.
+    unchanged = settings_db.import_masked_echo(doc)
+    kept = {"unchanged": unchanged} if unchanged else {}
     changes, errors = await asyncio.to_thread(settings_db.plan_import, doc)
     if errors:
         return nocache_json({"error": "invalid settings", "details": errors}, status_code=422)
@@ -683,7 +701,7 @@ async def admin_import_settings(request: Request):
         choices = sg.choices_from_changes(changes, settings_db.get_value)
         return nocache_json({"dry_run": True, "count": len(preview), "changes": preview,
                              "guards": [f.as_dict() for f in sg.evaluate(choices)],
-                             "retention_needs_approval": gated, "managed": managed})
+                             "retention_needs_approval": gated, "managed": managed, **kept})
     if gated:
         return _retention_refusal(gated)
     try:
@@ -709,7 +727,7 @@ async def admin_import_settings(request: Request):
         shown = " ".join(filter(None, (_audited_values(cat, changes[cat]) for cat in sorted(changes))))
         await _audit_row(f"settings imported: {written} setting(s): {names}" + (f" · {shown}" if shown else ""),
                          "settings_import", "import")
-    return nocache_json({"ok": True, "updated": written, "changes": preview, "managed": managed})
+    return nocache_json({"ok": True, "updated": written, "changes": preview, "managed": managed, **kept})
 
 
 async def _dry_run_asked(request: Request) -> bool | JSONResponse:

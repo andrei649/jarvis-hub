@@ -322,7 +322,8 @@ LOCAL MODELS · CLOUD AUTH PROFILES · SYSTEM PROFILE`. Seven of the ten routes 
 - **FAIL if:** `updated 0` while the DB did change, or the button vanishes without a status → **MAJOR**.
 - **FAIL if:** the runtime still shows the old value after 60 s → **MAJOR** (the watcher is broken or the setting is not wired).
 - **FAIL if:** a write to a bad value 422s (`admin.py:114-116`) and the panel shows `updated 0` with no explanation of *which* value was rejected → **MINOR** (the `catch { }` at `gap.tsx:1176` discards the 422 details).
-- **Redaction:** `GET /api/admin/settings` returns **decrypted** secret values (`agents/core/settings_db.py:378`) and the panel renders them in a plain visible text input. Screenshot this card only with secrets blurred, or not at all.
+- **Redaction (H253):** a credential setting that is set (`plugins.tuya_secret`, `plugins.twilio_auth_token`, the other plugin secrets) shows as `••••••` in the panel, in `GET /api/admin/settings` and in `GET /api/admin/settings/{category}`. One that is not set shows empty. Plugins still read the real value. To replace a credential, clear the box and type the new value. The panel sends only the settings you edited, so saving another setting leaves an untouched credential out of the request and its stored value stays. If a save does send exactly `••••••` for a credential (you edited the box and left the mask in it, or another client sends back what the view returned), the stored credential stays as it was and the answer lists it under `unchanged`. An import (`POST /api/admin/settings/import`) that carries `••••••` for a credential setting does the same: the dry run leaves it out of the changes, and both answers list it under `unchanged` by its full name (`plugins.twilio_auth_token`). Other text settings still show their values, so blur anything private before taking a screenshot.
+- **FAIL if:** the value of a set credential setting can be read in the panel or in either `GET` → **BLOCKER**. A save or an import that sends `••••••` back changes the stored credential → **MAJOR**.
 - **Evidence to capture:** the two `PUT` requests from the Network tab, the `updated N` line, and the timestamped runtime poll that flipped.
 
 #### PNB-171 — SETTINGS DB: search every key, reset one category (H157)
@@ -690,6 +691,11 @@ owner to triage — several are the reason a case above is written as "expected 
    `SettingsPanel` renders them in a plain visible `<input>` (`gap.tsx:1162`) — e.g. `tuya_secret`,
    `gecko_ing_client_secret` (`settings_db.py:210,214`). Admin-tier, but shoulder-surfable and
    screenshot-leakable; there is no masked/reveal control. *(PNB-081)*
+   **FIXED 2026-12-19 (H253)** — both settings views now show a set credential setting as `••••••`,
+   the same mask `nerva config` uses (`settings_db.view_rows`). Plugins still read the value through
+   `get_value`. A save or a settings import that sends the mask back keeps the stored credential and
+   lists it under `unchanged`. The panel still has no reveal control. `nerva config get NAME --reveal` reads the
+   value on the box itself. Covered by `tests/test_h253_credential_rotation.py`.
 9. **No UI writes `hud.admin_token`.** `client.ts:16` reads it; nothing sets it (grep-verified). Every
    admin panel in the Console is therefore unusable off-localhost without DevTools. `AcquisitionPanel`
    also reads it non-reactively at render (`gap.tsx:2333`), so a reload is mandatory.
