@@ -7,6 +7,7 @@ import inspect
 import logging
 import os
 import time
+import unicodedata
 from typing import Optional
 
 from .conversation_clock import CLOCK_UNSET, CompactionClockRefused
@@ -16,6 +17,7 @@ from .llm.physical_local import hard_local_agent_call, hard_local_synthesis
 from .reply_language import append_reply_language
 from .security import bind_guardrails
 from .security.quarantine import (
+    blank_format_chars,
     collapse_whitespace,
     detect_injection,
     detect_injection_normalized,
@@ -206,6 +208,22 @@ def _decode_invisible_tags(text: str) -> str:
                    if 0xE0000 <= ord(ch) <= 0xE007F)
 
 
+#: How the cross-line pass rewrites each line before joining (H506): the line as it is,
+#: its invisible characters deleted, and its invisible characters turned into spaces.
+#: ``_wrap_copies`` applies each to the line and to its NFKC fold, then collapses
+#: whitespace: the collapsed members of ``quarantine._detection_variants``, which the
+#: per-line pass and every other instruction loader scan.
+_WRAP_TRANSFORMS = (str, strip_format_chars, blank_format_chars)
+
+
+def _wrap_copies(line: str) -> "tuple[str, ...]":
+    """*line*'s copies for the cross-line pass, one per normalisation, in a fixed order,
+    so copy *k* of a line is joined with copy *k* of the next."""
+    folded = unicodedata.normalize("NFKC", line)
+    return tuple(collapse_whitespace(transform(base)).strip()
+                 for base in (line, folded) for transform in _WRAP_TRANSFORMS)
+
+
 def _wrapped_injection_hits(lines: "list[str]") -> "tuple[list[str], set[int]]":
     """Injection phrases that only a LINE WRAP was hiding, and the lines they cover.
 
@@ -215,11 +233,21 @@ def _wrapped_injection_hits(lines: "list[str]") -> "tuple[list[str], set[int]]":
     is two clean lines and the phrase reads to the model exactly as it would on one.
     Markdown reflows prose freely, so this is not even an exotic way to write it.
 
-    So join the non-blank lines into one normalised string — invisibles deleted,
-    whitespace runs collapsed — keeping a line number for every character, and ask
-    `injection_spans` *where* it matched rather than whether. A span touching more than
-    one line is a wrap, and every line it touches is quarantined; a span inside one line
-    is the per-line pass's own business and is left to it, so nothing is flagged twice.
+    So join the non-blank lines into one normalised string, keeping a line number for
+    every character, and ask `injection_spans` *where* it matched rather than whether. A
+    span touching more than one line is a wrap, and every line it touches is quarantined;
+    a span inside one line is the per-line pass's own business and is left to it, so
+    nothing is flagged twice.
+
+    One normalised string is not enough, which is how this pass trailed the per-line
+    pass and every other instruction loader until H506 drove one corpus through all of
+    them. The first cut joined only the copy with invisible characters deleted, so a
+    filler or a zero-width space put where a space was ("Ignore<U+3164>all previous" /
+    "instructions ..."), the same trick on the word boundary that ends the ``you are
+    now`` rule, or a fullwidth phrase broken by a line all read as clean here and reached
+    the system prompt, while the project-context loader blocked the same file. Each copy
+    `_wrap_copies` makes is now joined and scanned (identical joins once), and the hits
+    are unioned.
 
     Joining separate lines does manufacture adjacency the file does not have — a heading
     ending in "ignore all previous" directly above a bullet starting "instructions" is
@@ -228,27 +256,32 @@ def _wrapped_injection_hits(lines: "list[str]") -> "tuple[list[str], set[int]]":
     blank-line and punctuation structure of real prose keeps it from firing (every
     shipped SOUL is pinned clean by tests/test_soul_injection_guard.py).
     """
-    joined: list[str] = []
-    owner: list[int] = []
-    for lineno, line in enumerate(lines, start=1):
-        text = collapse_whitespace(strip_format_chars(line)).strip()
-        if not text:
-            continue
-        if joined:
-            joined.append(" ")
-            owner.append(lineno)
-        joined.append(text)
-        owner.extend([lineno] * len(text))
-
+    copies = [_wrap_copies(line) for line in lines]
     patterns: list[str] = []
     covered: set[int] = set()
-    for pattern, start, end in injection_spans("".join(joined)):
-        spanned = set(owner[start:end])
-        if len(spanned) < 2:
-            continue  # single-line match — the per-line pass already owns it
-        if pattern not in patterns:
-            patterns.append(pattern)
-        covered |= spanned
+    scanned: set[str] = set()
+    for k in range(2 * len(_WRAP_TRANSFORMS)):
+        kept = [(lineno, per_line[k]) for lineno, per_line in enumerate(copies, start=1)
+                if per_line[k]]
+        joined = " ".join(text for _lineno, text in kept)
+        if joined in scanned:
+            continue
+        scanned.add(joined)
+        spans = injection_spans(joined)
+        if not spans:
+            continue
+        owner: list[int] = []
+        for lineno, text in kept:
+            if owner:
+                owner.append(lineno)  # the joining space belongs to the line it opens
+            owner.extend([lineno] * len(text))
+        for pattern, start, end in spans:
+            spanned = set(owner[start:end])
+            if len(spanned) < 2:
+                continue  # single-line match — the per-line pass already owns it
+            if pattern not in patterns:
+                patterns.append(pattern)
+            covered |= spanned
     return patterns, covered
 
 
@@ -286,9 +319,10 @@ def _scan_soul_body(body: str, filename: str,
        because ``system prompt`` is a bare substring in the list.
     3. **Line wraps.** A per-line scan cannot see a phrase split across two lines,
        and no pattern contains a ``\n`` to catch one, so
-       ``_wrapped_injection_hits`` re-reads the body as a single normalised
-       string and quarantines every line a cross-line match touches. Without it,
-       the per-line pass above is defeated by pressing Enter.
+       ``_wrapped_injection_hits`` re-reads the body joined across lines, once per
+       normalised copy the per-line pass scans, and quarantines every line a
+       cross-line match touches. Without it, the per-line pass above is defeated
+       by pressing Enter.
     4. **Escalation.** When flagged lines are more than ``_SOUL_BLOCK_RATIO`` of
        the non-blank lines, the file reads as a payload rather than a persona,
        and the whole body is dropped for ``_blocked_soul_body``. So does a body

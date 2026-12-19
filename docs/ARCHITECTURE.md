@@ -1157,6 +1157,20 @@ class, and is overridden per install by `<data home>/souls/IDENTITY.local.md` (o
 gitignored `agents/_identity/IDENTITY.local.md`). The repo-root `SOUL.md` mirrors it. Personas keep
 the character; the contract keeps the behaviour.
 
+**When a line of your persona is blocked (H387, H506).** A `SOUL.md` or `SOUL.local.md`, the
+contract and an owner personality preset are scanned each time they load. A line that reads as an
+instruction to the model ("ignore all previous instructions", "you are now …", "reveal your system
+prompt") reaches the model as `[BLOCKED: line N of <file> …]` and the rest of the file is kept; when
+most lines are flagged, a persona or the contract is replaced whole by a notice and the house rules,
+and a preset is not applied. The scan reads
+across a line break with the same spellings it reads within a line, so a phrase continued on the
+next line is caught even with a blank or zero-width character where a space was, or in fullwidth
+letters. Your file on disk is never changed: for a persona the hub log names the file and the rules
+that matched, `GET /api/agents/{id}/soul` reports the verdict beside your text, and the fixed file
+is used from the next compaction boundary or restart. The same text in a project's `AGENTS.md`,
+`CLAUDE.md`, `.cursorrules` or `.cursor/rules/*.mdc` keeps that whole file out of the turn, and a
+`HEARTBEAT.md` whose settings carry it is not scheduled.
+
 ### Switch personality per conversation (`/personality`, H592)
 
 A **personality preset** is a short style overlay, not a new identity. Built-ins live in

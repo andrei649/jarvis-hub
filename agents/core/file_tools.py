@@ -68,9 +68,11 @@ Governance (MOONSHOT §5):
      floor (:meth:`PromotionBroker.propose`), which has no caller-supplied flag at
      all — do not read the two as the same guarantee.
 
-  Not shipped here: the *read* half. ``Agent._load_soul`` still splices
-  ``SOUL.md`` into the system prompt with no injection scan — a separate change
-  that needs a product decision about what a blocked SOUL means.
+  The *read* half is not in this module: each loader of the class scans the body
+  before a model is given it (``Agent._read_soul`` and ``read_identity`` through
+  ``_scan_soul_body``, ``project_context`` through ``_detect``, ``heartbeat``
+  through ``scan_heartbeat_config``), and ``tests/test_h506_every_instruction_loader.py``
+  drives one hostile corpus through all of them.
 * Default-off: :func:`register_file_tools` is a no-op unless
   ``JARVIS_FILE_TOOLS`` is set. Roots come from ``JARVIS_FILE_ROOTS``
   (default ``data_path('workspace')``); the byte cap from
