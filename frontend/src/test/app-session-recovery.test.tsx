@@ -144,6 +144,33 @@ it('offers explicit recovery after a refused send, keeps newer typing and never 
   expect(requests.filter(r => r.path === '/chat/stream').map(r => r.body?.session_id)).toEqual(['old','current']);
 });
 
+it('keeps the recovery copy when the chat opened for recovery is retired too', async () => {
+  sessionStorage.setItem('nerva.chat.session_id', 'old');
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: { body?: string }) => {
+    requests.push({ path, body: init?.body ? JSON.parse(init.body) : undefined });
+    if (path === '/sessions/old/view') return json(200, { session: 'old', session_instance:'old-instance', turns: [{role:'assistant', content:'Earlier answer'}] });
+    if (path === '/chat/stream') return json(404, {error:'session_not_found'});
+    if (path === '/memory') return json(200, {session:'current', session_instance:'current-instance', turns:[{role:'assistant', content:'Current answer'}]});
+    if (path.startsWith('/sessions/current/presence?')) return json(200, {state:'missing', instance:null});
+    return json(200, {});
+  }));
+  await mount();
+  await screen.findByText('Earlier answer');
+  const field = document.querySelector<HTMLTextAreaElement>('[data-composer]')!;
+  fireEvent.change(field, {target:{value:'My refused question'}});
+  fireEvent.click(composerSend());
+  fireEvent.click(await screen.findByRole('button', {name:'Open current chat'}));
+  await screen.findByText('Current answer');
+  // The presence watch now reports the recovered chat as retired.
+  await screen.findByText(/This chat is no longer available/);
+  expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('current');
+  expect(screen.getByText('My refused question', {selector:'pre'})).toBeTruthy();
+  expect(field.value).toBe('');
+  fireEvent.click(screen.getByRole('button', {name:'Restore message 1'}));
+  expect(field.value).toBe('My refused question');
+  expect(requests.filter(r => r.path === '/chat/stream').map(r => r.body?.session_id)).toEqual(['old']);
+});
+
 it('requires explicit review after same-ID replacement and binds the restored send to the new instance', async () => {
   sessionStorage.setItem('nerva.chat.session_id', 'same');
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: {body?: string}) => {
