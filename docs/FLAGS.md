@@ -1139,6 +1139,12 @@ The count and the hour survive a restart, guessing during the hour does not leng
 a right code or a new code clears the count. Setting a new code ends the hour at once;
 approving a sender by hand and pairing links are not affected. `nerva pairing list` shows the
 minutes left.
+Only a direct message asks to be paired. In a Telegram group, a message from a sender who is
+neither paired nor allowlisted is ignored and written down nowhere: no pending request and no
+reply, whether it mentioned the bot, was only observed (`TELEGRAM_GROUP_OBSERVE=1`) or came from
+a group that needs no mention (`TELEGRAM_GROUP_REQUIRE_MENTION=0`). A busy group therefore
+cannot fill the pending list, which drops its oldest request when full. A group member who
+wants in writes to the bot directly; once approved, they are answered in the group too.
 
 ### `JARVIS_CHANNEL_OPEN`
 

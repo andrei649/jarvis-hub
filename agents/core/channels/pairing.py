@@ -15,7 +15,9 @@ mirror of the H16.2 A2A peer allowlist:
 * **Unknown senders are held, not run.** First contact from an unknown sender
   creates a *pending* request the owner approves / rejects / blocks out-of-band —
   exactly like the A2A inbox / H6.2 decision queue. Nothing the unknown sender
-  says reaches the orchestrator until approved.
+  says reaches the orchestrator until approved. Only a direct message opens a
+  request: in a group the gateway asks ``is_allowed`` alone, so an unpaired
+  member is held with nothing recorded (``Gateway._room_admission``, H059).
 * **Optional pairing code.** The owner can set a rotating code; a sender that
   presents it is auto-approved (self-service) without an owner tap.
 * **Deeplink pairing (the 60-second path).** The owner mints a single-use,

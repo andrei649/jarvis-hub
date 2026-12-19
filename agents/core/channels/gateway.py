@@ -22,6 +22,15 @@ DEDUP_MAX = 4096
 _DEDUP_KEY_MAX = 256
 
 
+def _written_in_a_room(chat_type: Any) -> bool:
+    """H059 — whether an adapter's ``chat_type`` names a room rather than a direct chat.
+
+    A direct message carries ``private`` or no chat type at all (Telegram threads the
+    type only for a room); any other value, an unexpected one included, is a room.
+    """
+    return chat_type is not None and str(chat_type).strip().lower() != "private"
+
+
 class Gateway:
     """
     Unified message gateway. All channels (web, voice, telegram) route
@@ -144,8 +153,11 @@ class Gateway:
         sender = kwargs.get("sender")
         if self.pairing is not None and sender is not None:
             try:
-                decision = self.pairing.gate_inbound(channel, str(sender),
-                                                      code=kwargs.get("pairing_code"))
+                if observe_only or _written_in_a_room(kwargs.get("chat_type")):
+                    decision = self._room_admission(channel, str(sender))
+                else:
+                    decision = self.pairing.gate_inbound(channel, str(sender),
+                                                          code=kwargs.get("pairing_code"))
             except Exception:
                 # Fails CLOSED. This used to default to {"allowed": True}: a gate whose
                 # store errored admitted the sender it exists to hold. The adversarial
@@ -230,6 +242,22 @@ class Gateway:
             self._channels[channel]["error_count"] += 1
             logger.error("Gateway: handler error on channel '%s': %s", log_safe(channel), e)
             return None
+
+    def _room_admission(self, channel: str, sender: str) -> dict:
+        """H059 — the pairing decision for a message written in a room, not a direct chat.
+
+        Pairing is a direct-message conversation. ``gate_inbound`` files an unpaired
+        sender as a pending request, and from a room that filed every member the bot
+        heard: in an observed room, members who never addressed it, one store write per
+        message. The pending list is bounded by evicting its oldest request, so a busy
+        room could push out a stranger who had written to the bot directly. Here the
+        store is only asked whether the sender is already admitted (an allowlisted owner
+        id, a paired sender, or everyone while pairing is off); anyone else is held with
+        nothing recorded and nothing said, and asks for access in a direct message.
+        """
+        if self.pairing.is_allowed(channel, sender) is True:
+            return {"allowed": True}
+        return {"allowed": False, "status": "unpaired_in_room", "message": None}
 
     async def route_pending(self, text: str, channel: str = "telegram", **kwargs) -> bool:
         """Resolve an already delivered question without spending a new-turn slot.
