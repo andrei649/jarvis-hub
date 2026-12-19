@@ -31,6 +31,12 @@ The task text the inbox shows is defanged and framed with an untrusted-provenanc
 the adopted Hermes filter (``plugins/platforms/a2a/security.wrap_inbound``): injection markers
 become ``[filtered]`` and every message, a ``/command`` included, is labelled as a remote
 peer's. The routes write one line per exchange into the signed, hash-chained audit log.
+A request is bounded before any of that: the route reads at most :data:`MAX_BODY_BYTES`
+(more is 413 before the signature is checked), and a verified body that would break the
+store or the owner's inbox — nested deeper than :data:`MAX_TASK_DEPTH`, a lone surrogate
+escape, a number that is not finite — is refused (400); a task the hub could not save is
+not kept in memory either. A malformed credential gets the answer an unknown peer gets
+(401), so a stranger cannot learn which peer ids exist.
 
 File-backed (JSON under ``memory_logs/a2a.json``), pure-Python, offline-testable.
 """
@@ -42,6 +48,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -78,7 +85,13 @@ MAX_PENDING_PER_PEER = 100
 REPLAY_WINDOW_SECONDS = 300
 #: Signed requests remembered against a replay (oldest dropped past this).
 MAX_SEEN = 2000
+#: The largest inbound request body, in bytes: the route stops reading past it (413).
+MAX_BODY_BYTES = 64_000
+#: How deeply an inbound body's JSON may nest, its envelope included (the store's encoder
+#: fails near 1,000 levels, which would break every later save).
+MAX_TASK_DEPTH = 32
 _CONTEXT_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}\Z")
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
 
 
 class A2ARefused(PermissionError):
@@ -135,7 +148,31 @@ def inbound_view(peer_id: str, task: Any, *, fence: str | None = None) -> str:
     fence = fence or secrets.token_hex(6)
     return (wrap_inbound(_visible(peer_id), _visible(text[:MAX_VIEW_CHARS]))
             + f"\n[end of the message from A2A peer {_visible(peer_id)!r} · {fence}]")
-_MAX_CONTRACT_BODY_BYTES = 64_000
+
+
+def _payload_problem(payload: Any) -> str | None:
+    """Why a parsed task cannot be kept and shown, or None (H563): nested deeper than
+    :data:`MAX_TASK_DEPTH` (the store could not save it), a string or key holding a lone
+    surrogate escape (it cannot be written as UTF-8), or a number that is not finite (the
+    owner's inbox cannot be served as JSON with it). Walked without recursion."""
+    stack: list[tuple[Any, int]] = [(payload, 1)]
+    while stack:
+        value, depth = stack.pop()
+        if isinstance(value, str):
+            if _SURROGATE_RE.search(value):
+                return "invalid_text"
+        elif isinstance(value, float):
+            if not math.isfinite(value):
+                return "non_finite_number"
+        elif isinstance(value, (dict, list)):
+            if depth > MAX_TASK_DEPTH:
+                return "too_deep"
+            items = [*value.keys(), *value.values()] if isinstance(value, dict) else value
+            stack.extend((item, depth + 1) for item in items)
+    return None
+
+
+_MAX_CONTRACT_BODY_BYTES = MAX_BODY_BYTES
 A2A_INBOUND_CONTRACT_KIND = "a2a.inbound"
 
 
@@ -507,14 +544,22 @@ class A2ARegistry(JsonStore):
         """Constant-time HMAC check that *raw_body* came from the allowlisted peer. With a
         *timestamp* and *nonce* (``X-A2A-Timestamp`` / ``X-A2A-Nonce``) the signature covers
         ``"<timestamp>.<nonce>." + body`` and the timestamp must be within
-        :data:`REPLAY_WINDOW_SECONDS` of now (H563 review m4)."""
+        :data:`REPLAY_WINDOW_SECONDS` of now (H563 review m4).
+
+        Fails closed the same way for every malformed credential (H563): a stored record
+        without a usable secret verifies nobody (an empty key is public), and a signature
+        that is not ASCII is a bad signature, never an error a stranger could tell apart
+        from an unknown peer id."""
         rec = self._peers.get(peer_id)
-        if not rec or not signature:
+        if not isinstance(rec, dict) or not isinstance(signature, str) or not signature:
+            return False
+        secret = rec.get("secret")
+        if not isinstance(secret, str) or not secret or not signature.isascii():
             return False
         signed = _signed_bytes(raw_body, timestamp, nonce)
         if signed is None:
             return False
-        expected = _hmac(rec["secret"], signed)
+        expected = _hmac(secret, signed)
         provided = signature.strip()
         if "=" not in provided:                          # accept a bare hexdigest
             provided = f"sha256={provided}"
@@ -541,6 +586,8 @@ class A2ARegistry(JsonStore):
             raise PermissionError("unknown peer")
         if not self.verify_peer(peer_id, raw_body, signature, timestamp=timestamp, nonce=nonce):
             raise PermissionError("invalid signature")
+        if _body_len(raw_body) > MAX_BODY_BYTES:            # before the budget or a parse (H563)
+            raise A2ARefused("too_large", 413)
         replay_key = hashlib.sha256(
             f"{peer_id}\x00{nonce if nonce else signature.strip().removeprefix('sha256=')}".encode()).hexdigest()
         with self._lock:
@@ -550,8 +597,11 @@ class A2ARegistry(JsonStore):
         self._admit(peer_id)
         try:
             payload = json.loads(raw_body if isinstance(raw_body, str) else raw_body.decode("utf-8"))
-        except (ValueError, TypeError, AttributeError) as exc:
+        except (ValueError, TypeError, AttributeError, RecursionError) as exc:
             raise ValueError("invalid JSON body") from exc
+        problem = _payload_problem(payload)        # a body that would break the store or the inbox
+        if problem:
+            raise ValueError(f"invalid task: {problem}")
         denied = _a2a_contract_denial(peer_id, payload, raw_body_len=_body_len(raw_body))
         if denied:
             raise PermissionError(f"contract denied: {denied}")
@@ -584,6 +634,7 @@ class A2ARegistry(JsonStore):
                 raise A2ARefused("turn_cap", 429)
             if sum(1 for r in mine if r.get("status") == INBOUND_PENDING) >= MAX_PENDING_PER_PEER:
                 raise A2ARefused("inbox_full", 429)
+            inbox_before, seen_before = list(self._inbox), list(seen)
             if len(self._inbox) >= _MAX_INBOX:
                 # Room is made from decided rows only: a pending task is never evicted for
                 # another peer's (H563 review m5).
@@ -595,7 +646,14 @@ class A2ARegistry(JsonStore):
             self._inbox.append(record)
             seen.append([replay_key, time.time(), bool(nonce)])
             self._prune_seen(seen)
-            self._save()
+            try:
+                self._save()
+            except BaseException:
+                # A task the hub could not save is not kept (H563): memory never holds a row
+                # the disk does not, and the peer, told it failed, may send it again.
+                self._inbox[:] = inbox_before
+                seen[:] = seen_before
+                raise
         return {"id": task_id, "status": INBOUND_PENDING, "accepted": True}
 
     def _seen_list(self) -> list:
@@ -647,8 +705,9 @@ def _signed_bytes(raw_body: Union[bytes, str], timestamp: Optional[str], nonce: 
     body = raw_body.encode("utf-8") if isinstance(raw_body, str) else raw_body
     if timestamp is None and nonce is None:
         return body
-    if not isinstance(timestamp, str) or not isinstance(nonce, str) or not timestamp.isdigit() \
-            or len(timestamp) > 12 or not re.fullmatch(r"[A-Za-z0-9._-]{8,128}", nonce):
+    if not isinstance(timestamp, str) or not isinstance(nonce, str) or not timestamp.isascii() \
+            or not timestamp.isdigit() or len(timestamp) > 12 \
+            or not re.fullmatch(r"[A-Za-z0-9._-]{8,128}", nonce):
         return None
     if abs(time.time() - int(timestamp)) > REPLAY_WINDOW_SECONDS:
         return None

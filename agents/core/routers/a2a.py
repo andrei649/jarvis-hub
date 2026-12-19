@@ -57,6 +57,23 @@ class A2APeerPolicyBody(BaseModel):
     turn_cap: Optional[int] = Field(None, ge=1, le=20)
 
 
+async def _read_capped(request: Request, cap: int) -> Optional[bytes]:
+    """The request body, or None once it is larger than *cap* bytes (H563): a stated
+    ``Content-Length`` over the cap is refused unread, and a body without one stops being
+    read past the cap, so a stranger cannot make the hub buffer more than *cap*."""
+    declared = request.headers.get("content-length", "").strip()
+    if declared.isascii() and declared.isdigit() and (len(declared) > 15 or int(declared) > cap):
+        return None
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > cap:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _audit(action: str, preview: str) -> None:
     """One line in the signed, hash-chained audit log per A2A exchange (H563). Never the
     task's text: the peer, the task id, the outcome and the size only."""
@@ -103,7 +120,7 @@ async def a2a_agent_card():
 async def a2a_receive_task(request: Request):
     """Inbound peer task. Authenticated by the peer's HMAC signature (not a user
     token); off unless enabled; verified tasks land in the inbox for approval."""
-    from agents.core.a2a import a2a_enabled
+    from agents.core.a2a import MAX_BODY_BYTES, a2a_enabled
     if not a2a_enabled():
         return nocache_json({"error": "a2a disabled"}, status_code=404)
     from agents.core import idempotency
@@ -116,7 +133,9 @@ async def a2a_receive_task(request: Request):
     # H563 review m4: a peer that sends both signs "<timestamp>.<nonce>." + body.
     stamp = request.headers.get("x-a2a-timestamp")
     nonce = request.headers.get("x-a2a-nonce")
-    raw = await request.body()
+    raw = await _read_capped(request, MAX_BODY_BYTES)
+    if raw is None:                       # H563: refused unread, before anyone is identified
+        return nocache_json({"error": "too_large"}, status_code=413)
     registry = _get_a2a_registry()
     # H659: a peer's retry of a task it already sent returns the first receipt, and no
     # second inbox row. The key is reserved only for an authenticated peer, in its scope.
@@ -133,7 +152,7 @@ async def a2a_receive_task(request: Request):
         if started.claim is not None:
             started.claim.release()
         status = getattr(exc, "status", None)
-        if status in (403, 409, 429):
+        if status in (403, 409, 413, 429):
             # An authenticated peer refused by the owner's policy (H563 A2ARefused): it
             # may know why, and the refusal is audited.
             reason = str(getattr(exc, "reason", "refused"))
