@@ -115,7 +115,9 @@ _APPLY_LOCK = "restore.lock"               # held while a restore is checked and
 # archiving one and restoring it planted a stale pid (a reused one reads as a live hub or
 # coordinator) that deferred every later restore (H010 review r2). They are never
 # archived, and a restore keeps what the live root held instead of an archive's copy.
-_PROCESS_MARKS = frozenset({_RUNTIME_PID, "hub.lock", PROFILE_ENDPOINT_FILE})
+# H082: lifecycle.json records the hub's runs (the live one as ``running``): an archived copy
+# would plant a run that seems to have been killed, and lose the record of this root's runs.
+_PROCESS_MARKS = frozenset({_RUNTIME_PID, "hub.lock", PROFILE_ENDPOINT_FILE, "lifecycle.json"})
 # Lease files beside a provider-selection store (``.settings.db.selection.lock``, any
 # depth) carry no data either: they exist only to be flock()ed, and the selection gate
 # refuses one that is not 0600. An archived copy came back from a restore as 0644, so

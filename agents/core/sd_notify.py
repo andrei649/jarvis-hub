@@ -34,6 +34,7 @@ import asyncio
 import errno
 import logging
 import os
+import signal
 import socket
 import threading
 import time
@@ -158,6 +159,23 @@ class Notifier:
 NOTIFIER = Notifier()
 
 
+def ready_then_stopping(status: str) -> bool:
+    """H082: ``READY=1``, then ``STOPPING=1``, each in a datagram of its own, for a start that
+    leaves with status 0 on purpose before it serves (a restart loop stopped by
+    :mod:`agents.core.lifecycle_ledger`). Under ``Type=notify`` a main process that exits
+    before ``READY=1`` failed the start protocol, and ``Restart=on-failure`` restarts that
+    whatever the exit status (``RestartPreventExitStatus=78`` names 78 only). Once
+    ``READY=1`` is in, an exit with status 0 is a success, which ``Restart=on-failure`` does
+    not restart. systemd reads the notify socket before it reaps the process, so both
+    messages are in before the exit. ``STOPPING=1`` in the same datagram would win over
+    ``READY=1``. True when ``READY=1`` was sent; a no-op with ``NOTIFY_SOCKET`` unset."""
+    if not enabled():
+        return False
+    ready = notify(f"READY=1\nSTATUS={status}")
+    notify(f"STOPPING=1\nSTATUS={status}")
+    return ready
+
+
 class NotifyingServer(uvicorn.Server):
     """uvicorn's server, speaking the protocol at the moments only the server knows.
 
@@ -171,17 +189,46 @@ class NotifyingServer(uvicorn.Server):
     def __init__(self, config: uvicorn.Config, readiness: Callable[[], Mapping]) -> None:
         super().__init__(config)
         self._readiness = readiness
+        #: H082: the signals that asked this server to stop, for the lifecycle ledger.
+        self.exit_signals: list[int] = []
+
+    def handle_exit(self, sig: int, frame) -> None:
+        self.exit_signals.append(sig)
+        super().handle_exit(sig, frame)
+
+    def _signal_names(self) -> str:
+        names = []
+        for sig in self.exit_signals:
+            try:
+                name = signal.Signals(sig).name
+            except ValueError:
+                name = f"signal {sig}"
+            if name not in names:
+                names.append(name)
+        return ", ".join(names)
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         await super().startup(sockets=sockets)      # a failed bind exits here, unannounced
         if self.started:
             NOTIFIER.ready(self._readiness())
+        if self.should_exit and self.exit_signals:
+            # H082: stopped before it served; uvicorn returns without calling shutdown().
+            from . import lifecycle_ledger
+
+            lifecycle_ledger.end("stopped", detail=f"{self._signal_names()} while starting", status=0)
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
-        from . import hub_restart
+        from . import hub_restart, lifecycle_ledger
 
-        await NOTIFIER.stopping(restarting=hub_restart.requested())
+        restarting = hub_restart.requested()
+        # H082: a run killed during the drain is then named for what it was (the stop timeout).
+        lifecycle_ledger.stopping(f"restart: {restarting}" if restarting else self._signal_names())
+        await NOTIFIER.stopping(restarting=restarting)
         await super().shutdown(sockets=sockets)
+        if restarting:
+            lifecycle_ledger.end("restarting", detail=restarting)
+        else:
+            lifecycle_ledger.end("stopped", detail=self._signal_names(), status=0)
 
 
 #: The keepalive beat when no watchdog is armed (only the timeout is extended then).

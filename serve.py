@@ -208,10 +208,13 @@ def _leave_refused(refused) -> None:
     so the service units do not restart on it. A refusal that comes from a .env file is
     retried once (the file may have been caught mid-save) and is permanent when the next
     start is refused the same way (``agents.core.boot_refusal``)."""
+    from agents.core import lifecycle_ledger
     from agents.core.boot_refusal import exit_status
 
     print(refused, file=sys.stderr)
-    raise SystemExit(exit_status(refused)) from None
+    status = exit_status(refused)
+    lifecycle_ledger.end("refused", status=status)   # H082: never its text; a no-op before main()
+    raise SystemExit(status) from None
 
 
 def update_boot_guard() -> bool:
@@ -510,6 +513,21 @@ def main():
             install_identity.acquire_hub_lock()
         except install_identity.HubAlreadyRunning as exc:
             raise SystemExit(f"Nerva is already running on this data root: {exc}") from None
+        # H082: the holder of hub.lock says how the previous run ended, and stops a restart
+        # loop here, before the server, the channels or any job start.
+        from agents.core import lifecycle_ledger
+
+        verdict = lifecycle_ledger.begin()
+        if verdict.report():
+            print(verdict.report(), file=sys.stderr if verdict.stop or verdict.abnormal else sys.stdout)
+        if verdict.stop:
+            # Status 0: NSSM (AppExit 0 Exit) and launchd (SuccessfulExit: false) do not restart
+            # it. systemd's Type=notify unit restarts an exit before READY=1 whatever its status
+            # (a failed start), so it is told READY=1 first: then the exit 0 is a success.
+            from agents.core import sd_notify
+
+            sd_notify.ready_then_stopping("stopped a restart loop; the log says why")
+            raise SystemExit(0)
         from agents.core import boot_refusal
 
         boot_refusal.clear()   # H089: the configuration was accepted; an earlier refusal is over
@@ -652,12 +670,19 @@ def run_server(server) -> None:
     ``agents.core.sd_notify`` — so the unit is not stopped under the re-exec); on Windows
     an exit with ``RESTART_EXIT_CODE`` the NSSM service relaunches, or a spawned successor.
     Without a path no stopper is installed and an approved restore answers "manual"."""
-    from agents.core import hub_restart, install_identity
+    from agents.core import hub_restart, install_identity, lifecycle_ledger
 
     path = _restart_path()
     if path is not None:
         hub_restart.install(lambda: setattr(server, "should_exit", True))
-    server.run()
+    try:
+        server.run()
+    except SystemExit as stop:
+        # H082: uvicorn leaves a failed lifespan startup itself, with sys.exit(3) out of
+        # server.run(), so the check below is not reached; the record still says so.
+        if stop.code == STARTUP_FAILED_EXIT and getattr(server, "started", True) is False:
+            lifecycle_ledger.end("startup_failed", status=STARTUP_FAILED_EXIT)
+        raise
     if getattr(server, "started", True) is False:
         # H089: the app refused to start. A boot guard in the lifespan refused the
         # configuration (uvicorn caught it): leave with that refusal's status. Any other
@@ -667,12 +692,15 @@ def run_server(server) -> None:
         refused = last_refusal()
         if refused is not None:
             _leave_refused(refused)
+        lifecycle_ledger.end("startup_failed", status=STARTUP_FAILED_EXIT)   # H082
         raise SystemExit(STARTUP_FAILED_EXIT)
     reason = hub_restart.requested()
     hub_restart.reset()
     if reason is None or path is None:
         return
     print(f"Nerva restarting ({reason})…", flush=True)
+    # H082: before the exec below, which leaves no other way to say how this run ended.
+    lifecycle_ledger.end("restarting", detail=reason)
     install_identity.release_hub_lock()   # the next hub takes it again in main()
     if path == "service":
         raise SystemExit(RESTART_EXIT_CODE)  # NSSM: AppExit Default Restart
@@ -703,12 +731,14 @@ def run_server(server) -> None:
 
 
 if __name__ == "__main__":
+    from agents.core import lifecycle_ledger
     from agents.core.env_alias import ConfigurationRefused
 
-    try:
-        main()
-    except ConfigurationRefused as refused:
-        _leave_refused(refused)
-    except KeyboardInterrupt:
-        print("Nerva interrupted.", file=sys.stderr)
-        raise SystemExit(130) from None
+    with lifecycle_ledger.recording():   # H082: how this run ended, whichever way it leaves
+        try:
+            main()
+        except ConfigurationRefused as refused:
+            _leave_refused(refused)
+        except KeyboardInterrupt:
+            print("Nerva interrupted.", file=sys.stderr)
+            raise SystemExit(130) from None
