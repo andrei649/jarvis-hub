@@ -20,6 +20,9 @@ wins, :class:`EnvOwned`); a name the administrator pinned in the managed layer, 
 write while managed mode is on or the managed files cannot be read, is refused
 (``managed_scope.ManagedRefused`` → 409, the settings write is checked by
 ``settings_db.put_category`` and every name by ``managed_scope.check_env_write``).
+A name on ``code_env``'s denylist for persistent environment writes is never stored or
+placed (H499, ``code_env.EnvWriteRefused`` → 409 ``env_write_refused``); a secret is checked
+by ``integration_keys`` the same way.
 
 Channels are wired once, at start, so a change applies at the next restart (the view
 says ``restart_required``). Only the names listed in :data:`CHANNELS` can be set.
@@ -283,7 +286,11 @@ def set_plain(channel_id: str, values: dict[str, Any]) -> dict:
         if field is None or field.secret:
             raise KeyError(name)
         planned[name] = None if value is None else normalise(field, value)
-    for name in planned:
+    from agents.core.code_env import check_persistent_write
+
+    for name, value in planned.items():
+        if value is not None:
+            check_persistent_write(name)    # H499: the shared denylist; removal is never refused
         _check_managed(name)
         if plain_env_owned(name):
             raise EnvOwned(name)
@@ -354,12 +361,19 @@ def apply_stored() -> list[str]:
     """Place every stored plain value whose name the environment left unset (``.env`` and
     the administrator's pins win). Called at start right after the integration keys, before
     the channels are wired. Returns the names applied."""
+    from agents.core.code_env import persistent_write_refusal
+
     stored = stored_plain()
     applied = []
     with _LOCK:
         for name, value in stored.items():
             field = next((f for c in CHANNELS for f in c.fields if f.name == name), None)
             if field is None or field.secret or plain_env_owned(name) or _managed_pinned(name):
+                continue
+            if persistent_write_refusal(name) is not None:
+                # H499: a value stored all the same (an older build, a hand-edited database)
+                logger.warning("the stored channel setting %s is not applied: the name is on the "
+                               "environment-write denylist", name)
                 continue
             try:
                 value = normalise(field, value)

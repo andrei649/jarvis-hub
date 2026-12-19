@@ -78,6 +78,16 @@ services (Tavily, Exa, Brave Search, Parallel), the cloud model providers that t
 - **`.env` still works and wins.** A key or search choice set in `.env` (or the hub's
   environment) is shown as "set in .env" and cannot be changed or removed from the panel.
   At start, a key stored from the panel is used only when `.env` does not set that name.
+- **Names a settings screen never stores.** A value saved here ends up in the hub's own
+  environment, which every program the hub starts inherits. So the Integrations and Channels
+  panels refuse, with a message naming the variable (never your value), any name that decides
+  what programs load, launch or trust (`PATH`, `LD_PRELOAD`, `PYTHONPATH`, `NODE_OPTIONS`,
+  `EDITOR`, `GIT_*` …), where traffic and packages come from (`HTTPS_PROXY`, `PIP_INDEX_URL`
+  …), or the hub's own configuration (`NERVA_*`, `JARVIS_*`, `HERMES_*`, `DEV_MODE`); the
+  refusal is in the audit log. A stored value under such a name (an older build, a hand edit)
+  is skipped at start. If you really need one, set it in `.env` or the hub's environment: a
+  value set there keeps working. The one list is `persistent_write_refusal` in
+  `agents/core/code_env.py`.
 - **Shared key names.** A name several providers read (`DASHSCOPE_API_KEY`) is one key: the
   panel asks whether it is the same key for all of them, shows it as "shared key" on the
   others, does not test it there, and removing it from one provider keeps it for the rest.
