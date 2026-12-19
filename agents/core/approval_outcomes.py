@@ -17,11 +17,12 @@ MAX_PER_TURN = 64
 MAX_PER_CONSUMER = 256
 TERMINAL_RETENTION_DAYS = 30
 DENIAL_NOTICE = 'The security reviewer denied this operation. Explain the denial and ask the owner for guidance.'
-# H486: the owner's own rejections feed the same tally as the reviewer's denials.
+# H486: the owner's own rejections, and approvals nobody answered before their
+# deadline, feed the same tally as the reviewer's denials.
 DENIAL_BREAKER_NOTICE = (
-    'Repeated operations were denied by the security reviewer or the owner. STOP '
-    'attempting variations of the blocked operation. Explain the denial and request '
-    'explicit owner guidance before trying again.'
+    'Repeated operations were denied by the security reviewer or the owner, or expired '
+    'unanswered. STOP attempting variations of the blocked operation. Explain the denial '
+    'and request explicit owner guidance before trying again.'
 )
 
 

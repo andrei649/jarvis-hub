@@ -1820,14 +1820,35 @@ settings and grants no tool authority.
 ## H486 denial breaker and per-turn ceilings (2026-10-24)
 
 The consecutive-denial breaker (`JARVIS_SMART_DENIAL_BREAKER_THRESHOLD`, default
-3) now counts the owner's own **reject** of a chat-originated `terminal_run`
-approval card as a denial, exactly like a smart-reviewer DENY (same per-session
-tally, reset by any owner approval, one event per task). It therefore trips with
-`JARVIS_SMART_APPROVALS` left off. Every settled owner "no" counts: the single-card
-reject, each member of a grouped reject (a model retrying one command lands as one
-approval group), and each member of a reusable-consent **deny**; a consent
-**session**/**always** grant is an owner approval and resets the tally. An approval
-that merely expires unanswered does not count.
+3) counts the owner's own **reject** of a chat-originated approval card as a
+denial, exactly like a smart-reviewer DENY (one tally per chat session and owner,
+one event per card). It therefore trips with `JARVIS_SMART_APPROVALS` left off.
+Every settled owner "no" counts: the single-card reject, each member of a grouped
+reject (a model retrying one command lands as one approval group), and each member
+of a reusable-consent **deny**.
+
+Since 2026-12-19 two more kinds of "no" count on the same tally:
+
+- the owner's reject of a card for **any gated tool** the chat model asked for (a
+  file write or delete, a browser run, any other gated tool), not only `terminal_run`;
+- a chat card that **expires unanswered** at its deadline. Silence is not consent.
+  A decision that arrives after the deadline counts as that expiry, not as a reject
+  or an approval.
+
+A card is counted once. A card the reviewer already denied is not counted again when
+the owner rejects it or when it expires, and an expired card keeps showing the
+denial it counted. The tally resets only when a terminal action is approved: the
+owner's approval of a `terminal_run` card, a consent **session**/**always** grant,
+or a reviewer approval. Approving a card for another tool does not reset it, so no
+sequence trips the breaker later than it did before. Once it trips, the model's next
+turn starts with "Repeated operations were denied by the security reviewer or the
+owner, or expired unanswered. STOP attempting variations of the blocked operation."
+
+Chat approval cards carry no deadline today, so in daily use a card waits until you
+answer it. The expiry rule applies to cards that do carry a deadline. A few gated
+tools queue their card through their own intake without linking it to the chat
+(image generation, video generation and the speak tool), so rejecting those cards
+does not count yet.
 
 `llm.tool_loop_web_search_cap` is a runtime setting, default **50** (Hermes'
 ceiling), `0` = off, whole numbers up to 10000. It applies in the tool loop beside
