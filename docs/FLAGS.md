@@ -1133,6 +1133,12 @@ seen. The door it counts: the Telegram bot. **Cost of ON:** on upgrade the owner
 themselves once — or set `TELEGRAM_ALLOWED_USER_IDS`, which now passes the gate on its own.
 With pairing on, the unauthenticated `POST /api/channels/pairing/request` door is live too
 (bounded pending list, store-wide code-guess budget, the rate limiter); `0` closes it.
+Five wrong pairing codes in a row, from any sender, close code checks for one hour: no code
+is looked at until then, the right one included, and each gets the reply a wrong one gets.
+The count and the hour survive a restart, guessing during the hour does not lengthen it, and
+a right code or a new code clears the count. Setting a new code ends the hour at once;
+approving a sender by hand and pairing links are not affected. `nerva pairing list` shows the
+minutes left.
 
 ### `JARVIS_CHANNEL_OPEN`
 

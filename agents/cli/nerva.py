@@ -5289,6 +5289,13 @@ def cmd_pairing(ns: argparse.Namespace, ctx: Context) -> int:
             state = "on" if summary.get("enabled") else "off (every sender passes)"
             ctx.say(f"pairing {state} · " + " · ".join(
                 f"{int(summary.get(name) or 0)} {name}" for name in _PAIRING_STATUSES))
+            locked_s = summary.get("code_locked_for_s")
+            if type(locked_s) is int and locked_s > 0:      # whole seconds, from the hub
+                # H497: a locked-out sender is answered like one with a wrong code, on
+                # purpose, so this is where the owner reads that the lock is on.
+                ctx.say(f"pairing code locked for {(locked_s + 59) // 60} more min after too "
+                        "many wrong codes: every code is ignored until then; approve a sender "
+                        "by hand, or set a new code to end the lock")
         if not senders:
             ctx.say("no senders" + (f" with status {ns.status}" if ns.status else ""))
         for sender in senders:
