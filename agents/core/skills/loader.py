@@ -1107,18 +1107,20 @@ class SkillLoader:
         only to date what was learned, never to decide trust."""
         return self._approval_store.approved_times(paths)
 
-    def note_usage(self, name: str, kind: str) -> None:
+    def note_usage(self, name: str, kind: str, *more: str) -> None:
         """H354 — count one ``view`` or ``patch`` of a skill in the attached sidecar.
 
         ``use`` is counted by the skill's own hook when it runs; the reads (``skill_view``)
         and edits (the owner's batch route, an approved batch) that never run it come
-        through here. Best-effort like that hook: no sidecar attached, or a broken one,
-        is a no-op and never fails the call that asked."""
+        through here. H349: ``more`` counts further kinds in the same write — a
+        ``skill_view`` served in full is ``view`` and ``use``. Best-effort like that hook:
+        no sidecar attached, or a broken one, is a no-op and never fails the call that
+        asked."""
         store = self._usage
         if store is None:
             return
         try:
-            store.bump(name, kind)
+            store.bump(name, kind, *more)
         except Exception:
             logger.debug("usage note skipped for %s/%s", name, kind, exc_info=True)
 

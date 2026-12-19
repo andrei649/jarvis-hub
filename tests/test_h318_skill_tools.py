@@ -647,12 +647,14 @@ def test_a_served_skill_view_counts_and_a_refused_one_does_not(installed, tmp_pa
 
     assert _call(server, TOOL_VIEW, {"name": "ref"})["ok"] is True
     rec = store.get("ref")
-    assert rec["view_count"] == 1 and rec["last_viewed_at"] and not rec["use_count"]
+    # H349: a view served in full is also a use (the repeat pointer stays a view only:
+    # tests/test_h349_view_counts_as_use.py).
+    assert rec["view_count"] == 1 and rec["last_viewed_at"] and rec["use_count"] == 1
     first = rec["last_viewed_at"]
     assert _call(server, TOOL_VIEW, {"name": "ref", "file": "references/api.md"})["ok"] is True
     rec = store.get("ref")
     assert rec["view_count"] == 2 and rec["last_viewed_at"] >= first
-    assert rec["use_count"] == 0 and rec["patch_count"] == 0           # a view is only a view
+    assert rec["use_count"] == 2 and rec["patch_count"] == 0           # a served view is never a patch
 
     monkeypatch.setattr(web, "orch", SimpleNamespace(skills=loader, skill_usage=store))
     usage = TestClient(web.app).get("/skills").json()["skills"]["ref"]["usage"]

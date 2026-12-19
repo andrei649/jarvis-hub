@@ -246,8 +246,9 @@ CARRY_HEADER = ("Skills loaded earlier this session (skill_view's answer in an e
                 "since; follow them as loaded):")
 #: H325 review r1 — skill_view is ungated, but a served view is not a pure read: it grants
 #: env names to the session's execute_code, puts the body into the session's carry, and
-#: counts the view in the persisted usage sidecar (which moves the curator's clock). Each
-#: write ends on its own or is withdrawn; the count is what stays.
+#: counts the view in the persisted usage sidecar (which moves the curator's clock; H349:
+#: a view served in full is counted as a use too). Each write ends on its own or is
+#: withdrawn; the count is what stays.
 VIEW_ROLLBACK = RollbackContract(
     mode="revoke",
     description=("A served view writes three things. On an owner turn it grants this "
@@ -1375,16 +1376,23 @@ def register_skill_tools(
             except Exception:
                 # Invalid/unreadable declarations never make a view fail or grant env.
                 logger.debug("skill_view: environment declaration skipped", exc_info=True)
+        answer = _once(reply, skill, rel if file is not None else "", reload=reload, rendered=rendered)
         # H354 — the model read this skill (a body or a file, whole or as the repeat pointer
-        # `_once` may answer with). Every refusal above returned before this line, so only
-        # a view that was served is counted. Best-effort, like the loader's `use` hook.
+        # `_once` answered with). Every refusal above returned before this line, so only
+        # a view that was served is counted. H349 — served in full (not the pointer), it is
+        # also a use, as Hermes's skill_view counts it: the model was handed the skill to
+        # follow. The pointer gives it nothing new, so it stays a view. Best-effort, like
+        # the loader's `use` hook.
         try:
             note = getattr(loader(), "note_usage", None)
             if callable(note):
-                note(skill.name, "view")
+                if "already_loaded" in answer:
+                    note(skill.name, "view")
+                else:
+                    note(skill.name, "view", "use")
         except Exception:
             logger.debug("skill_view: usage note skipped", exc_info=True)
-        return _once(reply, skill, rel if file is not None else "", reload=reload, rendered=rendered)
+        return answer
 
     def _guest() -> bool:
         try:
