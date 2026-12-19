@@ -548,6 +548,9 @@ def build_parser() -> argparse.ArgumentParser:
                          help="whose turn: the owner or a guest on the HUD, the owner or a "
                               "stranger on an external channel, or no human (internal)")
     inspect.add_argument("--section", choices=tuple(INSPECT_SECTIONS), help="only this section")
+    # H030 — any named channel, not only the one a view stands for (Telegram, the HUD).
+    inspect.add_argument("--channel", help="look at this channel (whatsapp, email, voice, ...): "
+                         "its own llm.channel_tools list and why each withheld tool is withheld")
     inspect.add_argument("--json", action="store_true")
 
     logs = verbs.add_parser("logs", help="the newest records of the hub log, read from the end "
@@ -3500,7 +3503,20 @@ def cmd_inspect(ns: argparse.Namespace, ctx: Context) -> int:
     """
     from urllib.parse import urlencode
 
-    query = [("agent", ns.agent), ("view", ns.view)]
+    view = ns.view
+    if ns.channel is not None:
+        # H030 — the look binds the named channel: `<view>@<channel>`, checked here first.
+        from agents.core.inspector import CHANNEL_SEPARATOR, CHANNEL_VIEWS, known_view
+
+        view = f"{ns.view}{CHANNEL_SEPARATOR}{ns.channel}"
+        if ns.view not in CHANNEL_VIEWS:
+            ctx.err.write(f"--channel needs a human in the turn: --as {' | '.join(CHANNEL_VIEWS)}\n")
+            return EXIT_USAGE
+        if not known_view(view):
+            ctx.err.write(f"--channel {_plain(ns.channel, 40)!r}: no turn is bound with that channel "
+                          "name (lower case, at most 32 characters, not 'unknown')\n")
+            return EXIT_USAGE
+    query = [("agent", ns.agent), ("view", view)]
     if ns.section:
         query.append(("section", INSPECT_SECTIONS[ns.section]))
     reply = ctx.client().get(f"/api/admin/inspector?{urlencode(query)}") or {}
@@ -3540,6 +3556,7 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
         elif not tools.get("loop_enabled"):
             head += " — the tool loop is off: none of these reach the model until llm.tool_loop_enabled is on"
         lines.append(head)
+        lines.extend(_inspector_channel_lines(tools))
         for row in offered:
             marks = [m for m, on in (("gated", row.get("gated")),
                                      ("untrusted output", row.get("untrusted_output"))) if on]
@@ -3549,6 +3566,8 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
             lines.append(f"  {row.get('name', '?'):22s} {', '.join(marks):24s} {description}".rstrip())
         if withheld:
             lines.append(f"  withheld ({len(withheld)}): {', '.join(withheld)}")
+            lines.extend(_inspector_reason_lines(tools, withheld))
+        lines.extend(_inspector_setup_lines(tools))
     skills = payload.get("skills")
     if isinstance(skills, Mapping):
         if not skills.get("in_prompt", True):
@@ -3589,6 +3608,54 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
             lines += [size, "--- system ---", str(prompt.get("system") or ""),
                       "--- turn (an empty user message) ---", str(prompt.get("turn") or "")]
     return lines
+
+
+def _inspector_channel_lines(tools: Mapping[str, Any]) -> list[str]:
+    """H030 — the channel the look bound and the list it has of its own, if any."""
+    channel = tools.get("channel")
+    if not isinstance(channel, str) or not channel:
+        return []
+    if tools.get("channel_list_error"):
+        return [f"  channel {channel}: llm.channel_tools cannot be read, so nothing is offered"]
+    entries = tools.get("channel_list")
+    if isinstance(entries, list):
+        listed = ", ".join(str(item) for item in entries) or "(empty: nothing is offered)"
+        lines = [f"  channel {channel}: its own list in llm.channel_tools: {listed}"]
+        unmatched = tools.get("channel_unmatched")
+        if isinstance(unmatched, list) and unmatched:
+            lines.append(f"  channel {channel}: no tool registered on this hub matches "
+                         f"{', '.join(str(item) for item in unmatched)} (a switch or a backend "
+                         "it needs is off, or the toolset does not exist)")
+        return lines
+    return [f"  channel {channel}: no list of its own in llm.channel_tools, so the posture's offer stands"]
+
+
+def _inspector_reason_lines(tools: Mapping[str, Any], withheld: list) -> list[str]:
+    """H030 — one line per reason: what kept the tools out, and which tools."""
+    from agents.core.tool_profiles import withheld_feedback
+
+    reasons = tools.get("reasons")
+    if not isinstance(reasons, Mapping) or not reasons:
+        if tools.get("reasons_error"):
+            return ["    why: the reasons could not be read; the offer above stands"]
+        return []
+    groups: dict[str, list[str]] = {}
+    for name in withheld:
+        code = reasons.get(name)
+        if isinstance(code, str) and code:
+            groups.setdefault(code, []).append(str(name))
+    return [f"    {withheld_feedback(code)}: {', '.join(names)}" for code, names in groups.items()]
+
+
+def _inspector_setup_lines(tools: Mapping[str, Any]) -> list[str]:
+    """H030 — offered tools whose backend still needs setting up, one line per note."""
+    setup = tools.get("setup")
+    if not isinstance(setup, Mapping) or not setup:
+        return []
+    groups: dict[str, list[str]] = {}
+    for name, note in setup.items():
+        groups.setdefault(str(note), []).append(str(name))
+    return [f"  setup: {', '.join(names)} — {note}" for note, names in groups.items()]
 
 
 def _valid_consent_offer(offer: Any) -> bool:

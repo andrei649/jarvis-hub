@@ -284,6 +284,8 @@ class ProfileDecision:
     principal: str
     offered: tuple[str, ...]
     withheld: tuple[str, ...]
+    #: H030 — ``(name, code)`` for each withheld tool: the rule that kept it out.
+    reasons: tuple[tuple[str, str], ...] = ()
 
 
 def classify_turn(principal: Any, origin: str | None = None) -> ToolPosture:
@@ -340,32 +342,47 @@ def guest_tool_names(settings: Callable[[str, Any], Any]) -> tuple[str, ...]:
     return names[:MAX_AGENT_PATTERNS]
 
 
-def _posture_allows(
+def _posture_refusal(
     posture: ToolPosture, tool: Mapping[str, Any], settings: Callable[[str, Any], Any],
     guest_names: tuple[str, ...],
-) -> bool:
+) -> str | None:
+    """None when the posture allows *tool*, else the code of the rule that refuses it
+    (H030: :data:`WITHHELD_REASONS` says each in words)."""
     gated = bool(tool.get("gated"))
     name = str(tool.get("name") or "")
     third_party = name.startswith(MCP_TOOL_PREFIX)
     if name == "session_search" and posture.principal == PRINCIPAL_GUEST:
-        return False
+        return "not_for_guests"
     if posture.surface == SURFACE_OPERATOR:
         if posture.principal == PRINCIPAL_OWNER:
-            return True
-        if third_party:
+            return None
+        if gated:
+            return "gated"
+        if third_party and name not in guest_names:
             # "Ungated" rests on the server's own readOnlyHint: a guest gets it only
             # when the owner names it.
-            return (not gated) and name in guest_names
-        return not gated
+            return "guest_list"
+        return None
     if posture.surface == SURFACE_INBOUND:
         if posture.principal == PRINCIPAL_OWNER:
-            return (not gated) or _flag(settings, INBOUND_ACTUATION_SETTING)
-        return (not gated) and name in guest_names
+            if gated and not _flag(settings, INBOUND_ACTUATION_SETTING):
+                return "needs_inbound_actuation"
+            return None
+        if gated:
+            return "gated"
+        return None if name in guest_names else "guest_list"
     if posture.surface == SURFACE_INTERNAL:
-        if third_party:
-            return _flag(settings, INTERNAL_ACTUATION_SETTING)
-        return (not gated) or _flag(settings, INTERNAL_ACTUATION_SETTING)
-    return False
+        if (third_party or gated) and not _flag(settings, INTERNAL_ACTUATION_SETTING):
+            return "needs_internal_actuation"
+        return None
+    return "unknown_surface"
+
+
+def _posture_allows(
+    posture: ToolPosture, tool: Mapping[str, Any], settings: Callable[[str, Any], Any],
+    guest_names: tuple[str, ...],
+) -> bool:
+    return _posture_refusal(posture, tool, settings, guest_names) is None
 
 
 def _clean_patterns(patterns: Sequence[str] | None) -> tuple[str, ...] | None:
@@ -379,6 +396,13 @@ def _clean_patterns(patterns: Sequence[str] | None) -> tuple[str, ...] | None:
         if isinstance(item, str) and item.strip() and len(item) <= MAX_PATTERN_CHARS
     ]
     return tuple(out[:MAX_AGENT_PATTERNS])
+
+
+def valid_channel(channel: Any) -> bool:
+    """H030 — *channel* is a name a turn can be bound with, spelled as ``llm.channel_tools``
+    names one (lower case, at most 32 characters), and not one of the unbound names."""
+    return (isinstance(channel, str) and channel not in _UNBOUND_CHANNELS
+            and _CHANNEL_NAME.fullmatch(channel) is not None)
 
 
 class ToolsetError(ValueError):
@@ -563,6 +587,7 @@ def resolve_tools(
     check_fns: Mapping[str, Callable[[], bool]] | None = None,
     check_cache: CheckFnCache | None = None,
     bypass_check_cache: bool = False,
+    reasons: dict[str, str] | None = None,
 ) -> tuple[list[Mapping[str, Any]], list[str]]:
     """Split *tools* (ToolRPC metadata rows) into the ones this posture offers and the
     names it withholds. The agent's own patterns can only narrow the posture, and so can
@@ -570,7 +595,9 @@ def resolve_tools(
     ``@toolset`` references. ``shared_session`` says the turn runs on the shared default
     session: there the session-scoped tools are the owner's, so a turn that is not the
     owner's is not offered them. ``check_fns`` (H295) probes per-tool backend availability
-    with ~30 s TTL caching and a ~60 s last-known-good grace window."""
+    with ~30 s TTL caching and a ~60 s last-known-good grace window. ``reasons`` (H030),
+    when given, receives the code of the first rule that withheld each tool, recorded by
+    this same pass so it cannot disagree with the offer; it changes nothing else."""
     from .job_toolsets import allows
     guest_names = guest_tool_names(settings)
     patterns = _clean_patterns(agent_patterns)
@@ -583,35 +610,80 @@ def resolve_tools(
     withheld: list[str] = []
     for tool in tools:
         name = str(tool.get("name") or "")
-        allowed = allows(name) and _posture_allows(posture, tool, settings, guest_names)
-        if allowed and name == DELEGATE_TOOL:
+        # Each rule runs only while every rule before it allowed the tool (a backend is
+        # never probed for a tool the posture already refused); the first refusal stands.
+        refusal = "job_toolset" if not allows(name) else _posture_refusal(
+            posture, tool, settings, guest_names)
+        if refusal is None and name == DELEGATE_TOOL and not _flag(settings, DELEGATE_SETTING):
             # H400 (M1): the owner's switch is read at every offer, not only at boot.
-            allowed = _flag(settings, DELEGATE_SETTING)
-        if allowed and name.startswith("kanban_"):
+            refusal = f"switched_off:{DELEGATE_SETTING}"
+        if refusal is None and name.startswith("kanban_"):
             from .kanban.runtime import offer_allowed
-            allowed = offer_allowed(
+            if not offer_allowed(
                 name, posture.key, _flag(settings, "llm.kanban"),
                 network_enabled=_flag(settings, "llm.kanban_network_attachments"),
-            )
-        if allowed and owners_only and name in SESSION_SCOPED_TOOLS:
-            allowed = False
-        if allowed and name in OWNER_OPERATOR_TOOLS and posture.key != f"{SURFACE_OPERATOR}/{PRINCIPAL_OWNER}":
-            allowed = False
-        if allowed and patterns is not None:
-            allowed = any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
-        if allowed and channel_patterns is not None:
-            allowed = any(fnmatch.fnmatchcase(name, pattern) for pattern in channel_patterns)
-        if allowed and check_fns is not None and name in check_fns:
+            ):
+                refusal = "kanban"
+        if refusal is None and owners_only and name in SESSION_SCOPED_TOOLS:
+            refusal = "shared_session"
+        if (refusal is None and name in OWNER_OPERATOR_TOOLS
+                and posture.key != f"{SURFACE_OPERATOR}/{PRINCIPAL_OWNER}"):
+            refusal = "owner_at_the_hud_only"
+        if refusal is None and patterns is not None and not any(
+                fnmatch.fnmatchcase(name, pattern) for pattern in patterns):
+            refusal = "agent_list"
+        if refusal is None and channel_patterns is not None and not any(
+                fnmatch.fnmatchcase(name, pattern) for pattern in channel_patterns):
+            refusal = "channel_list"
+        if refusal is None and check_fns is not None and name in check_fns:
             probe_fn = check_fns[name]
-            if callable(probe_fn):
-                allowed = cache.check(name, probe_fn, bypass=bypass_check_cache)
-            else:
-                allowed = False
-        if allowed:
+            if not callable(probe_fn) or not cache.check(name, probe_fn, bypass=bypass_check_cache):
+                refusal = "backend_unavailable"
+        if refusal is None:
             offered.append(tool)
         else:
             withheld.append(name)
+            if reasons is not None:
+                reasons[name] = refusal
     return offered, withheld
+
+
+#: H030 — what each withheld-tool code means, and what the owner can set up to change it.
+#: ``switched_off:<setting>`` names the switch itself (see :func:`withheld_feedback`).
+WITHHELD_REASONS: dict[str, str] = {
+    "job_toolset": "this run's job toolset leaves it out",
+    "local_only": "only an agent that runs on a local model is offered it",
+    "capability_registry": "the capability registry does not list it",
+    "not_for_guests": "never offered to a guest",
+    "gated": "approval-bound, so never offered to a guest",
+    "guest_list": "a guest is offered only what llm.guest_tools names",
+    "needs_inbound_actuation": ("approval-bound: on an external channel the owner is offered it "
+                                "only with llm.inbound_actuation on"),
+    "needs_internal_actuation": ("approval-bound or third-party: a turn without a human is "
+                                 "offered it only with llm.internal_actuation on"),
+    "unknown_surface": "no tool is offered on a surface the resolver does not know",
+    "kanban": ("the board's tools reach only the owner at the HUD, with llm.kanban on "
+               "(kanban_attach_url also needs llm.kanban_network_attachments)"),
+    "shared_session": ("it keeps state per session, and on the shared session that state is "
+                       "the owner's"),
+    "owner_at_the_hud_only": "offered only to the owner at the HUD",
+    "agent_list": "the agent's tools: list in agents.yaml leaves it out",
+    "channel_list": "this channel's list in llm.channel_tools leaves it out",
+    "backend_unavailable": ("its backend is not available on this hub right now "
+                            "(execute_code needs a Docker or WASM sandbox)"),
+    "profile": "the turn's tool profile leaves it out",
+    "unavailable": "the offer could not be resolved, so nothing is offered",
+}
+
+
+def withheld_feedback(code: str) -> str:
+    """H030 — one line of plain feedback for a withheld-tool code; a code this build does
+    not know is still shown, never dropped."""
+    code = str(code)
+    if code.startswith("switched_off:"):
+        setting = code.split(":", 1)[1]
+        return f"switched off: turn it on with `nerva config set {setting} true`"
+    return WITHHELD_REASONS.get(code, f"withheld ({code})")
 
 
 class ToolProfileResolver:
@@ -677,16 +749,18 @@ class ToolProfileResolver:
                 bypass = bool(self._bypass_check_cache())
             except Exception:
                 bypass = False
+        reasons: dict[str, str] = {}
         offered, withheld = resolve_tools(
             tools, posture=posture, agent_patterns=patterns, settings=self._settings,
             shared_session=shared, check_fns=self._check_fns,
-            check_cache=self._check_cache, bypass_check_cache=bypass,
+            check_cache=self._check_cache, bypass_check_cache=bypass, reasons=reasons,
         )
         return offered, ProfileDecision(
             surface=posture.surface,
             principal=posture.principal,
             offered=tuple(str(tool.get("name") or "") for tool in offered),
             withheld=tuple(withheld),
+            reasons=tuple(reasons.items()),
         )
 
 
@@ -698,7 +772,8 @@ __all__ = [
     "POSTURES", "PRINCIPAL_GUEST", "PRINCIPAL_OWNER",
     "OWNER_OPERATOR_TOOLS", "PRINCIPAL_SYSTEM", "ProfileDecision", "SESSION_SCOPED_TOOLS", "SURFACE_INBOUND",
     "SURFACE_INTERNAL", "SURFACE_OPERATOR", "TOOLSET_REF", "ToolPosture", "ToolProfileResolver",
-    "ToolsetError", "channel_tool_patterns", "classify_turn", "custom_toolsets",
+    "ToolsetError", "WITHHELD_REASONS", "channel_tool_patterns", "classify_turn", "custom_toolsets",
     "guest_tool_names", "no_cache_check_fn", "resolve_tools", "resolve_toolset",
-    "settings_problem", "validate_channel_tools", "validate_toolsets",
+    "settings_problem", "valid_channel", "validate_channel_tools", "validate_toolsets",
+    "withheld_feedback",
 ]

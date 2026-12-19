@@ -2103,10 +2103,49 @@ cannot be loaded, the hub keeps the last value it loaded. Turns without a channe
 heartbeats and jobs, are not affected.
 
 **Check it:** Console → Admin → Inspector shows the Telegram offer in its two inbound views.
-The Inspector shows no other external channel. Each turn's `tool_profile` event lists what
-was withheld.
+From a terminal, `nerva inspect --channel <name>` shows any channel (H030, below). Each
+turn's `tool_profile` event lists what was withheld.
 
 **Revert:** set both back to `{}`.
+
+### H030 — see what a named channel is offered, and why
+
+`nerva inspect --as inbound-owner --channel whatsapp --section tools` shows what a turn from
+you on WhatsApp is offered right now. Use `--as inbound` for a stranger on that channel.
+Use `--as owner` or `--as guest` with `--channel voice` or `--channel web` for the HUD's own
+channels. The answer comes from the running hub (`GET /api/admin/inspector` with the admin
+token), so it reflects the hub's registered tools, settings and backends.
+
+The tools section shows:
+
+- **The channel's own list** in `llm.channel_tools`, or a note that it has none and keeps
+  its posture's offer. An entry that reaches no tool registered on this hub is named, for
+  example `speak` while the Media Director is off, or a toolset that does not exist.
+- **Every offered tool**, as before.
+- **Why each other tool is withheld**, one line per reason, for example
+  `approval-bound: on an external channel the owner is offered it only with
+  llm.inbound_actuation on: desktop_run, file_write`. The reason is the first rule that
+  refused the tool, recorded by the same resolution that decides the offer, so the two
+  always agree. If that resolution cannot say why, the offer is still shown and the
+  reasons are reported as unavailable. Other reasons include the channel's list, the
+  guest list (`llm.guest_tools`), a switch that is off (with the `nerva config set`
+  command that turns it on) and an unavailable backend, such as `execute_code` without a
+  Docker or WASM sandbox.
+- **Setup needed:** an offered `web_search` with no search backend of yours, or both web
+  tools when the websearch plugin is not loaded. `nerva config env --credentials` lists the
+  search keys.
+
+To change one channel's tools, write that channel's list:
+`nerva config set llm.channel_tools.whatsapp '["time", "@web"]'`. Every other channel keeps
+its list. `nerva config unset llm.channel_tools.whatsapp` gives WhatsApp its posture's offer
+back. Writing the whole `llm.channel_tools` value, with
+`nerva config set llm.channel_tools '{…}'` or in Admin → Settings, replaces every channel's
+list: a channel the new value leaves out goes back to its posture's offer.
+A malformed list is refused and the stored one stays. A running hub picks up a change from
+`nerva config set` within 30 seconds; run `nerva inspect` again to see it. `--channel` needs
+a human view and a channel name a turn can be bound with: lower case, at most 32
+characters, and not `unknown`. Anything else stops the command with exit code 2 before it
+contacts the hub. The HUD's Inspector panel still shows only the five fixed views.
 
 ## Variable names — `NERVA_<X>` and `JARVIS_<X>` are one variable (RB-2)
 

@@ -660,7 +660,9 @@ class AgentToolRuntime:
         return estimate_messages([{"role": "system", "content": self._guided_system(
             "", model="gpt gemini", agent_id=agent_id, metadata=self._server.tools())}])
 
-    def _resolve_offer(self, agent_id: str) -> list[dict[str, Any]]:
+    def _resolve_offer(
+        self, agent_id: str, *, reasons: dict[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
         """Re-resolve the offer from the LIVE registry, for a compaction boundary (H672).
 
         The same three steps the top of ``_run_loop`` takes — ToolRPC → capability
@@ -669,12 +671,60 @@ class AgentToolRuntime:
         belong to the turn's start. Raises whatever the registry raises: the caller is
         ``session_refresh.refresh_tools``, which turns a raise into an empty offer,
         and that is the fail-closed half this row is about.
+
+        H030 — *reasons*, when given (the Inspector gives it), receives from this same
+        pass the code of the step that left out each registered tool it does not offer:
+        ``capability_registry``, ``job_toolset``, ``local_only`` or the profile's own
+        rule (``tool_profiles.WITHHELD_REASONS``). One resolution decides both, so they
+        cannot disagree. It stays empty when the pass cannot say why (the profile failed
+        closed, or the recording failed); the offer is the same either way.
         """
-        metadata = self._server.tools()
+        registered = metadata = self._server.tools()
         if self._registry_mode():
             metadata = self._registry_metadata(metadata)
-        offered, _decision = self._profiled(agent_id, metadata)
+        offered, decision = self._profiled(agent_id, metadata)
+        if reasons is not None:
+            try:
+                reasons.update(self._withheld_codes(agent_id, registered, metadata, offered, decision))
+            except Exception:
+                reasons.clear()
+                logger.warning("why tools are withheld could not be recorded; the offer is unchanged",
+                               exc_info=True)
         return offered
+
+    def _withheld_codes(
+        self, agent_id: str, registered: list[dict[str, Any]], metadata: list[dict[str, Any]],
+        offered: list[dict[str, Any]], decision: Any,
+    ) -> dict[str, str]:
+        """H030 — for :meth:`_resolve_offer`: the code of the step that left out each tool of
+        *registered* that *offered* does not hold, read from that one pass: *metadata* is
+        what the capability registry kept, *decision* what the profile decided (its
+        ``reasons``). The job toolset and the local-only rule are the same predicates
+        :meth:`_profiled` applied, in the same context. Empty when a profile was asked and
+        gave no decision (it failed closed): nothing then says why."""
+        from .job_toolsets import allows
+        from .llm.hybrid_router import LOCAL_ONLY_AGENTS
+        from .memory.second_brain import SECOND_BRAIN_TOOLS
+
+        if decision is None and self._tool_profile is not None and agent_id is not None:
+            return {}
+        rules = dict(getattr(decision, "reasons", ()) or ())
+        kept = {str(tool.get("name") or "") for tool in metadata}
+        given = {str(tool.get("name") or "") for tool in offered}
+        out: dict[str, str] = {}
+        for tool in registered:
+            name = str(tool.get("name") or "")
+            if name in given or name in out:
+                continue
+            if name not in kept:
+                out[name] = "capability_registry"
+            elif not allows(name):
+                out[name] = "job_toolset"
+            elif tool.get("name") in SECOND_BRAIN_TOOLS and agent_id not in LOCAL_ONLY_AGENTS:
+                out[name] = "local_only"
+            else:
+                out[name] = str(rules.get(name) or "profile")
+        return out
 
     async def run(
         self,
