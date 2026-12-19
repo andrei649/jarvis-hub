@@ -2,7 +2,8 @@
 log_redaction.py — H495 (log hop): mask credentials on every log handler we can
 reach, and be explicit about the ones we cannot.
 
-Every other durable sink in this tree already redacts before it writes: the
+Two durable sinks already redacted before they wrote (the sinks that still do not
+are named under **Scope** below): the
 hash-chained security audit masks findings and runs the preview through
 ``SecurityAudit._redact_preview`` *before* hashing (AUD-12 / SEC-071), and
 ``ToolRPC._scrub`` masks every response that crosses to the sandbox. The **log
@@ -24,8 +25,21 @@ cannot cover is a handler created *after* that call: a dependency that runs
 (``scripts/coordinator.py`` and ``scripts/nerva_mcp_stdio.py`` call
 ``logging.basicConfig`` directly and are still uncovered). It also only masks
 *credentials* — ``PIIScanner`` (CNP/IBAN/card/email/phone) is not run here, so a
-CNP still reaches the log. Neither hop is closed by this module; the row's
-transcript, approval-card and export hops are follow-up work.
+CNP still reaches the log. Neither hop is closed by the filter. The two
+hash-chained audit stores have their own scrub, at the end of this module
+(``scrub_credentials``, ``scrub_record``). ``tests/test_h495_secret_canary.py``
+also walks a vendor-shaped key (``sk-ant-…``) through eight other paths that mask
+it with their own scanners: the session transcript export, a saved trajectory and
+its ShareGPT export, the support bundle, the day-report receipt, the terminal
+owner-once card, the decision card as the Telegram adapter posts it, the admin
+preview of a queued terminal call and the error text a tool call returns. That walk
+shows those paths mask a key by its shape; it does not show they mask a key of no
+known format. Known to still keep a credential as written (not a complete list):
+a queued task's own row in ``autonomy.db`` (its title, payload and result) and the
+HUD approval list that shows it; the data export (``POST /api/admin/export`` →
+``data_export.export_data``), which copies ``autonomy.db`` as written; a spilled
+tool result; conversation memory at rest; the in-memory request traces. Follow-up
+work.
 
 Four design points worth keeping:
 
@@ -113,7 +127,8 @@ from __future__ import annotations
 import logging
 import re
 import traceback
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any
 
 from ..env_config import env_flag
 from .scanner import SecretScanner
@@ -123,6 +138,8 @@ __all__ = [
     "install_log_redaction",
     "install_log_redaction_everywhere",
     "uncovered_handler_count",
+    "scrub_credentials",
+    "scrub_record",
     "REDACTION_UNAVAILABLE",
     "LOG_FORMAT_ERROR",
 ]
@@ -552,3 +569,155 @@ def install_log_redaction_everywhere() -> int:
         refused += missed
     _report_refused(refused)
     return added
+
+
+# ── H495, the audit-row hop ──────────────────────────────────────────────────
+#
+# The two tamper-evident stores hash what they store, so a credential written into a row
+# can never be edited out again. Both run this scrub before the hash: ``security/audit.py``
+# on a row's action and preview (the findings were already stored as markers only), the
+# signed intent log in ``security/anchor.py`` on every field of an entry.
+#
+# It is not the log filter's scan. That one includes the scanner's high-entropy rule and
+# pays for it with every UUID, commit hash and long file path. A log line survives that;
+# a stored row does not: an audit row is *about* the path it names, and
+# ``verify/evidence`` finds its anchor by a row hash kept in the row's metadata. So a row
+# gets the precise masks only, each already in service somewhere else:
+#
+# * whatever the hub holds — the credential-named values of its environment (12 characters
+#   or more) and whatever the installed known-secret redactor (the secret broker's, which
+#   the orchestrator installs in ``start_channels``) masks, of any shape;
+# * every vendor key format and literal password assignment the transport gate masks
+#   (``channels/outbound_safety.redact_secrets`` does both of these);
+# * a value a *name* makes a credential. In text: the log catalogue's named query
+#   parameters, body keys, headers and cookies, without its CNP and IBAN rules. In a
+#   metadata object: the value of a mapping key ``_credential_field`` names (below);
+# * a PEM private-key block, whole (the scanner's own rule masks the BEGIN line and
+#   leaves the body to the high-entropy rule).
+#
+# Left readable, unless the hub holds the value or it has a vendor shape: a value behind
+# any other name. In text that includes an env-style ``NAME=value`` whose name is not in
+# the catalogue (``OPENAI_API_KEY=…``, ``GITHUB_TOKEN=…``, ``token=…``, ``secret: …``),
+# ``--password …`` on a command line, the password in a URL outside the database schemes
+# and a PGP private-key block; in a metadata object, a ``[name, value]`` pair such as
+# ``["Authorization", "Bearer …"]``. A name masks some values that are not credentials:
+# an id in a credential-named query parameter (``?session_id=<uuid>``) and a word after a
+# credential name (``api_key: missing``). There is no switch; ``JARVIS_LOG_REDACTION`` is
+# the log filter's alone.
+
+#: What the transport gate answers when it could not check a text (its own sentence,
+#: pinned by ``test_the_gates_own_withheld_notice_is_stored_as_the_marker``).
+_GATE_WITHHELD = "A reply could not be checked before sending, so it was withheld."
+_PEM_BLOCK = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)")
+_FIELD_MASK = "[REDACTED:secret_field]"
+#: Mapping keys whose value is a credential, on top of the log catalogue's
+#: ``SECRET_KEYS`` and ``SECRET_HEADERS``. Compared lower-case, ``-`` read as ``_``.
+_EXTRA_CREDENTIAL_FIELDS = ("password", "passwd", "pwd", "authorization", "proxy_authorization",
+                            "cookie", "set_cookie")
+#: A mapping key that ends in one of these names a credential too, compared the same way:
+#: ``token``, ``bot_token``, ``GITHUB_TOKEN``, ``accessToken``, ``OPENAI_API_KEY``,
+#: ``db_passwd``, ``passphrase``. ``token_count`` and ``secret_names`` do not end in one.
+_CREDENTIAL_FIELD_ENDINGS = ("token", "secret", "api_key", "apikey", "password", "passwd", "passphrase",
+                             "private_key", "privatekey")
+_MAX_DEPTH = 32
+_named_rules: Any = None
+_credential_fields: frozenset[str] | None = None
+
+
+def _withheld(what: str) -> str:
+    logging.getLogger(__name__).warning(
+        "Credential scrub unavailable for a stored %s; it is withheld, not stored unchecked",
+        what, exc_info=True)
+    return REDACTION_UNAVAILABLE
+
+
+def scrub_credentials(text: str) -> str:
+    """*text* as an audit row may store it: credentials masked, identifiers kept.
+
+    Never raises and never returns text it could not check: any failure answers
+    ``[redaction-unavailable]``. Idempotent. A non-string is returned as it is.
+    """
+    global _named_rules
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        from ..channels.outbound_safety import redact_secrets
+
+        if _named_rules is None:
+            from ..log_catalogue import CatalogueScanner  # it imports this module: late on purpose
+
+            _named_rules = CatalogueScanner(identifiers=False)
+        out = redact_secrets(_PEM_BLOCK.sub("[REDACTED:private_key]", text))
+        if out == _GATE_WITHHELD and text != _GATE_WITHHELD:
+            return REDACTION_UNAVAILABLE  # the gate could not check it, and logged why
+        return _named_rules.redact(out)
+    except Exception:
+        return _withheld("text")
+
+
+def _credential_field(name: Any) -> bool:
+    global _credential_fields
+    if not isinstance(name, str):
+        return False
+    if _credential_fields is None:
+        from ..log_catalogue import SECRET_HEADERS, SECRET_KEYS
+
+        _credential_fields = frozenset(
+            field.replace("-", "_") for field in (*SECRET_KEYS, *SECRET_HEADERS, *_EXTRA_CREDENTIAL_FIELDS))
+    name = name.strip().lower().replace("-", "_")
+    return name in _credential_fields or name.endswith(_CREDENTIAL_FIELD_ENDINGS)
+
+
+def _unset(value: Any) -> bool:
+    return (value is None or isinstance(value, bool)
+            or (isinstance(value, (str, list, tuple, dict)) and not value))
+
+
+def _scrub_value(value: Any, depth: int, open_ids: set[int]) -> Any:
+    if isinstance(value, str):
+        return scrub_credentials(value)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if not isinstance(value, (Mapping, list, tuple)):
+        return value  # not JSON: the stores refuse to serialise it, as they did before
+    if depth >= _MAX_DEPTH or id(value) in open_ids:
+        return REDACTION_UNAVAILABLE  # too deep, or it contains itself: not walked, not kept
+    open_ids.add(id(value))
+    try:
+        if isinstance(value, Mapping):
+            out: dict = {}
+            for key, item in value.items():
+                name = scrub_credentials(key) if isinstance(key, str) else key
+                if name == REDACTION_UNAVAILABLE and key != REDACTION_UNAVAILABLE:
+                    return REDACTION_UNAVAILABLE  # a key that could not be checked: the object goes
+                out[name] = (_FIELD_MASK if _credential_field(key) and not _unset(item)
+                             else _scrub_value(item, depth + 1, open_ids))
+            return out
+        items = [_scrub_value(item, depth + 1, open_ids) for item in value]
+        return items if isinstance(value, list) else tuple(items)
+    finally:
+        open_ids.discard(id(value))
+
+
+def scrub_record(value: Any) -> Any:
+    """:func:`scrub_credentials` over what an audit row holds: one string, or the
+    dicts, lists and tuples of a metadata object, to any depth.
+
+    A mapping key that names a credential has its whole value masked, whatever the value
+    looks like, unless it is empty, ``None`` or a boolean. Its name, lower-cased with
+    ``-`` read as ``_``, is one of the log catalogue's ``SECRET_KEYS`` or
+    ``SECRET_HEADERS``, or ``password``, ``passwd``, ``pwd``, ``authorization``,
+    ``proxy_authorization``, ``cookie`` or ``set_cookie``, or it ends in ``token``,
+    ``secret``, ``api_key``, ``apikey``, ``password``, ``passwd``, ``passphrase``,
+    ``private_key`` or ``privatekey`` (so ``bot_token`` and ``env.OPENAI_API_KEY`` are
+    masked, ``token_count`` and ``secret_names`` are not). Any other key's value is only
+    scrubbed as text, and a ``[name, value]`` pair in a list is not read as a name and
+    its value. Numbers, booleans and ``None`` pass through, and so does any other object:
+    the stores refuse to serialise those, as they always did. Never raises: a value that
+    cannot be walked is withheld whole.
+    """
+    try:
+        return _scrub_value(value, 0, set())
+    except Exception:
+        return _withheld("record")
