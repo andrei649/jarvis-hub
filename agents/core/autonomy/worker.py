@@ -1136,6 +1136,8 @@ class AutonomyWorker:
     _LEVEL_RANK = {ACT: 0, NOTIFY: 1, ASK: 2}
 
     def _effective_origin(self, origin: str | None) -> str:
+        from ..kernel.unattended import unattended_door
+
         explicit = str(origin or "generated")
         try:
             active = current_action_origin()
@@ -1145,7 +1147,43 @@ class AutonomyWorker:
             return active
         if taint.is_untrusted_source(explicit):
             return explicit
+        # H676: a proposal made while a scheduler door's origin is bound cannot relabel
+        # itself as the hub's own; an explicit door label is kept as it is.
+        if unattended_door(explicit) is None and unattended_door(active) is not None:
+            return active
         return explicit or "generated"
+
+    def _unattended_intake(self, origin: str, *, claimed: object = None, agent: str, kind: str):
+        """H676 — the door this request comes through (``kernel/unattended.py``), or ``None``.
+
+        Every label the request carries is read: *origin*, the one it is filed under; the
+        label its caller passed (*claimed*); and the origin bound on the context. A bound
+        or passed untrusted origin (``inbound``) can take the filing's place for taint
+        marking, but it never hides a label that names no door: a ``deny`` door in any of
+        them is refused here, before anything is persisted, with an audit row. The caller
+        forces every other door to ``ask``, so the policy alone never approves it.
+        """
+        from ..kernel.unattended import QUEUE, unattended_door
+
+        try:
+            bound = current_action_origin()
+        except Exception:
+            bound = None
+        doors = [(label, door) for label in (origin, claimed, bound)
+                 if (door := unattended_door(label)) is not None]
+        refused = next(((label, door) for label, door in doors if door.disposition != QUEUE), None)
+        if refused is None:
+            return doors[0][1] if doors else None
+        label, door = refused
+        if self.audit:
+            try:
+                self.audit.log("autonomy.unattended.refused", {
+                    "agent": agent, "kind": kind, "origin": label, "effective_origin": origin,
+                    "door": door.name, "detail": door.reason,
+                })
+            except Exception:
+                logger.warning("Autonomy audit log failed for an unattended refusal", exc_info=True)
+        raise TaskQueueError(f"{door.reason}: refused, nothing was queued")
 
     def _mark_payload_for_origin(self, payload: dict | None, origin: str) -> tuple[dict, bool]:
         # This legacy caller-controlled marker has no authority and must never
@@ -1393,7 +1431,8 @@ class AutonomyWorker:
         the decision inbox; the Telegram push is best-effort (scheduled when
         an event loop is running, else the card waits in the inbox).
         """
-        origin = self._effective_origin(origin)
+        claimed, origin = origin, self._effective_origin(origin)
+        unattended = self._unattended_intake(origin, claimed=claimed, agent=agent, kind=kind)
         title, delegated = self._delegated_title(title)
         proposed_payload = payload or {}
         payload, tainted = self._mark_payload_for_origin(proposed_payload, origin)
@@ -1426,7 +1465,7 @@ class AutonomyWorker:
                 raise TaskQueueError("classified task policy is unavailable") from exc
             raise
         effective = self._strictest_level(autonomy_level, decision.outcome)
-        if must_ask:
+        if must_ask or unattended is not None:   # H676: never approved on the policy alone
             effective = ASK
         effective = self._force_ask_for_taint(effective, tainted)
         if mediated:
@@ -1595,7 +1634,8 @@ class AutonomyWorker:
         *, grouping_context=None, approval_deadline_at: str | None = None,
     ) -> Task:
         """Propose a task, gate it through the policy, and route it."""
-        origin = self._effective_origin(origin)
+        claimed, origin = origin, self._effective_origin(origin)
+        unattended = self._unattended_intake(origin, claimed=claimed, agent=agent, kind=kind)
         title, delegated = self._delegated_title(title)
         proposed_payload = payload or {}
         payload, tainted = self._mark_payload_for_origin(proposed_payload, origin)
@@ -1633,7 +1673,7 @@ class AutonomyWorker:
                 raise TaskQueueError("classified task policy is unavailable") from exc
             raise
         effective = self._force_ask_for_taint(decision.outcome, tainted)
-        if must_ask:
+        if must_ask or unattended is not None:   # H676: never approved on the policy alone
             effective = ASK
         if mediated:
             tier, effective = self._apply_kernel_floor(kernel_decision, tier, effective)
