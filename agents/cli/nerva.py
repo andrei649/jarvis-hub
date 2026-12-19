@@ -534,6 +534,9 @@ def build_parser() -> argparse.ArgumentParser:
     explain.add_argument("--title", default="")
     explain.add_argument("--payload", help="JSON object: target, amount, url, …")
     explain.add_argument("--tier", type=int, help="explicit risk tier 0-3 (else classified)")
+    explain.add_argument("--command", metavar="TEXT",
+                         help="terminal.exec: the shell command to screen, as in "
+                              "--payload '{\"command\": TEXT}' (never run)")
     explain.add_argument("--json", action="store_true")
 
     tools = verbs.add_parser("tools", help="what the tool loop just did (admin)")
@@ -4385,6 +4388,45 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
     return EXIT_OK if result.get("status") in ("restored", "deferred") and result.get("ok", True) else EXIT_FAILED
 
 
+def _terminal_floor(payload: Mapping[str, Any]) -> tuple[bool, str | None]:
+    """H483 — what the terminal floor does to the command a ``terminal.exec`` payload names.
+
+    ``(screened, refusal)``: whether the payload names a ``command`` or an ``argv``, and the
+    reason the enforcement path itself returns before any target policy or approval is
+    consulted — from the same calls. A command line is screened as
+    ``GovernedTargetRunner.run`` screens it for every backend (empty, longer than it
+    accepts, then ``hardline_match``); an argv as the ``terminal.exec`` contract and the
+    local transport screen it (its shape, then ``hardline_match``). So every spelling the
+    floor reads through — a path, a wrapper and its options, an assignment, a ``sh -c``
+    payload, intra-word quoting — previews the refusal of the plain command, and a
+    spelling the floor does not read previews no refusal, because none is made. Nothing
+    here runs the command.
+    """
+    from agents.core.environments.execution import _MAX_COMMAND_CHARS
+    from agents.core.environments.local_transport import LocalHostTransport
+    from agents.core.environments.terminal_contract import hardline_match
+
+    screened = "command" in payload or "argv" in payload
+    if "command" in payload:
+        command = payload["command"]
+        if not isinstance(command, str) or not command.strip():
+            return screened, "empty_command"
+        if len(command) > _MAX_COMMAND_CHARS:
+            return screened, "command_too_long"
+        rule = hardline_match(command)
+        if rule is not None:
+            return screened, f"hardline_denied:{rule}"
+    if "argv" in payload:
+        argv = payload["argv"]
+        invalid = LocalHostTransport.validate_argv(argv)
+        if invalid is not None:
+            return screened, invalid
+        rule = hardline_match([str(word) for word in argv])
+        if rule is not None:
+            return screened, f"hardline_denied:{rule}"
+    return screened, None
+
+
 def explain_action(
     kind: str,
     *,
@@ -4399,13 +4441,22 @@ def explain_action(
     classification, the mediation registry, the e-stop sentinel), without executing
     anything. What it cannot see: the running hub's live state — per-agent modes, money
     spent today, capability tokens — so the verdict is the *floor*, never a promise.
+
+    For ``terminal.exec`` the command in the payload (``command`` text or an ``argv``
+    list) crosses the terminal floor first, as it does in the runner, ahead of its target
+    policy and approval (H483), so a command refused whoever approves it previews DENY in
+    every spelling the floor reads. That refusal is reported ahead of an engaged e-stop:
+    both are DENY, and the floor's outlasts the e-stop's.
     """
     from agents.core import estop
     from agents.core.autonomy.dry_run import preview_task
     from agents.core.autonomy.policy import AutonomyPolicy
+    from agents.core.environments.terminal_contract import TERMINAL_EXEC_KIND
     from agents.core.kernel.registry import classify
 
     task: dict[str, Any] = {"kind": kind, "title": title, "payload": dict(payload or {})}
+    terminal = kind == TERMINAL_EXEC_KIND
+    screened, floor_refusal = _terminal_floor(task["payload"]) if terminal else (False, None)
     if tier is not None:
         task["risk_tier"] = tier
     policy = AutonomyPolicy()
@@ -4425,7 +4476,16 @@ def explain_action(
         approval_required = bool(preview["requires_approval"]) or classified >= 1
     else:
         approval_required = bool(preview["requires_approval"])
-    if estop_state is not None:
+    # A floor refusal is reported ahead of an engaged kill-switch. Both are DENY, but the
+    # floor's is the permanent one: no approval, and no release of the e-stop, runs the
+    # command, while the e-stop only pauses dispatch until it is released. (The runner
+    # never reads the e-stop itself; dispatch stops before the runner is reached.)
+    if floor_refusal is not None and floor_refusal.startswith("hardline_denied:"):
+        verdict = (f"DENY — the hardline floor refuses it ({floor_refusal.partition(':')[2]}); "
+                   "no approval can run it")
+    elif floor_refusal is not None:
+        verdict = f"DENY — the terminal refuses it before approval ({floor_refusal}); no approval can run it"
+    elif estop_state is not None:
         verdict = "DENY — emergency stop engaged"
     elif mediation is None:
         verdict = (
@@ -4446,7 +4506,11 @@ def explain_action(
         {"gate": "autonomy mode", "result": str(mode)},
         {"gate": "approval", "result": "required" if approval_required else "not required"},
     ]
-    return {
+    if terminal:
+        path.insert(0, {"gate": "terminal floor", "result": (
+            f"refused: {floor_refusal}" if floor_refusal is not None else "clear" if screened
+            else "not screened: no command or argv in the payload")})
+    result = {
         "kind": kind,
         "title": title,
         "effects": preview["effects"],
@@ -4460,6 +4524,9 @@ def explain_action(
         "path": path,
         "note": "static replay from this data root; the running hub's live policy, spend and tokens may tighten this, never loosen it",
     }
+    if terminal:
+        result["floor_refusal"] = floor_refusal
+    return result
 
 
 def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
@@ -4468,6 +4535,12 @@ def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
     except ValueError as exc:
         ctx.err.write(f"{exc}\n")
         return EXIT_USAGE
+    if ns.command is not None:
+        # One command per preview: two different ones would answer a question nobody asked.
+        if "command" in payload and payload["command"] != ns.command:
+            ctx.err.write("--command and the payload's \"command\" differ; give the command once\n")
+            return EXIT_USAGE
+        payload["command"] = ns.command
     result = explain_action(ns.kind, title=ns.title, payload=payload, tier=ns.tier, environ=ctx.environ)
     if ns.json:
         ctx.dump(result)
@@ -4476,7 +4549,14 @@ def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
     for step in result["path"]:
         ctx.say(f"  {step['gate']:14s} {step['result']}")
     if result["effects"]:
-        ctx.say("  effects:       " + ", ".join(f"{e['field']}={e['value']}" for e in result["effects"]))
+        # A previewed command is often one a model proposed: no control character of it
+        # reaches the terminal, where it could repaint the verdict below, and none of it is
+        # cut off — the tail of a long command is where it would hide what it does.
+        shown = []
+        for effect in result["effects"]:
+            value = str(effect["value"])
+            shown.append(f"{effect['field']}={_plain(value, width=len(value))}")
+        ctx.say("  effects:       " + ", ".join(shown))
     ctx.say(f"  → {result['verdict']}")
     ctx.say(f"  ({result['note']})")
     return EXIT_OK

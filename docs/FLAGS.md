@@ -242,6 +242,14 @@ wrapper option in front of a piped shell (`curl … | sudo -E bash`), and an `rm
 command substitution in a statement (`echo $(rm -rf /)`; the same substitution in a heredoc
 is refused). Wrappers it does not know yet (`timeout`, `setsid`, `su -c`) are not read
 through.
+
+To ask what the floor does to a command without running it:
+`nerva kernel explain terminal.exec --command "sudo -u root rm -rf /"` prints
+`terminal floor refused: hardline_denied:recursive_root_removal` and a DENY verdict, the
+refusal the runner itself gives, in every spelling the floor reads (`sh -c '…'`, `r"m" -rf /`,
+a wrapper and its options). A command the floor lets through previews the approval queue; a
+local or SSH target can still refuse it after approval (shell syntax such as `|`, for one),
+so the preview never promises that a command will run.
 **Cost:** approved commands really run on your machine, as you. Rollback is `none`
 — shell effects are not automatically reversible, and the contract says so.
 **Revert:** unset + restart.

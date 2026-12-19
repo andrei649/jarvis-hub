@@ -174,6 +174,7 @@ python scripts/nerva.py config migrate --dry-run   # what this build would write
 python scripts/nerva.py approvals list         # the approval queue (needs JARVIS_ADMIN_TOKEN)
 python scripts/nerva.py approvals accept 7
 python scripts/nerva.py kernel explain payment --payload '{"amount": 120}'   # replay the gates, execute nothing
+python scripts/nerva.py kernel explain terminal.exec --command "sudo -u root rm -rf /"   # what the terminal floor does to a shell command, in any spelling; never runs it
 python scripts/nerva.py estop engage --reason "guests over"
 python scripts/nerva.py chat "what's on today?"
 python scripts/nerva.py jobs blueprints       # one-tap jobs: brief, reminder, ask an agent, inbox watch
