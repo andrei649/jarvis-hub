@@ -1453,6 +1453,21 @@ unlocked, not on a protected branch and not in use — the same rule as `/worktr
 --apply`. It is skipped while the approval mode is `off`, under the emergency stop, and —
 Action Kernel on — without a `file.write` grant.
 
+**`/worktree prune`** (H053). Without `--apply` it is a preview and changes nothing on disk:
+each tree's line gives its verdict and the reason, and a removable tree with untracked files
+says how many would be archived first. With `--apply` it removes only trees whose commits a
+remote-tracking branch already holds (with no remote: `main`, `master` or `trunk`), so a
+branch merged into the trunk qualifies. Untracked files are copied into
+`<data>/worktrees/archive` before anything is removed, and an archive never replaces an
+earlier one. A tree whose untracked files cannot be archived is kept, and the preview already
+says so on its line: an untracked folder holds its own git repository (`nested_repository`),
+or there are more than 5,000 untracked files (`scratch_too_many_files`) or more than 64 MiB
+of them (`scratch_too_large`). `--apply` also keeps a tree, with the reason on its line, when
+an untracked file changes after it was archived (`scratch_kept`: the changed file stays in
+the tree, the earlier copy stays in the archive), or when the tree gained an edit, a commit,
+or a new untracked or git-ignored file after it was checked (`changed_since_classified`).
+The autonomy tick's reclaim follows the same rules.
+
 **Rollback:** turn the switches off; kept trees stay where they are (`/worktree list`), and
 archives stay under `<data>/worktrees/archive`.
 
