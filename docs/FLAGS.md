@@ -1795,7 +1795,7 @@ failed query to a second configured provider. **Revert:** unset the variable.
 |---|---|---|---|---|
 | `JARVIS_ACTION_KERNEL` | off (`kernel/flags.py:14`) | Broker GRANTs enqueue as `act` (auto-run) instead of inbox-blocked; DENY blocks early | Autonomous execution of reversible actions; money/taint/owner floors remain | Unset + restart: hooks no-op structurally (`http_client.py:48`), tasks return to ask-floor |
 | `JARVIS_UNIFIED_ACTION_API` | off (`capability_actions.py:17`) | Arms house/media/desktop facade; without it those routes refuse forever | Real-world side effects (lights, playback, desktop input) on GRANT | Unset + restart: `perform()` returns `disabled` (`capability_actions.py:129`) |
-| `JARVIS_TERMINAL_TARGETS` | off (checked in the `terminal_run` tool handler) | Arms the gated `terminal_run` ToolRPC tool: post-approval shell commands on named targets through the audit-chained policy plane, docker transport only (`environments/execution.py`) | Approved commands actually execute in the containment sandbox; **ssh** still refuses (`ssh_transport_not_implemented`), and the local host is available only with `JARVIS_TERMINAL_LOCAL_HOST` + `JARVIS_ACTION_KERNEL` + a durable approval (row below) | Unset + restart: the tool refuses `terminal_targets_disabled`; policy plane and audit chain stay inert |
+| `JARVIS_TERMINAL_TARGETS` | off (checked in the `terminal_run` tool handler) | Arms the gated `terminal_run` ToolRPC tool: post-approval shell commands on named targets through the audit-chained policy plane (`environments/execution.py`) | Approved commands actually execute: docker targets in the containment sandbox, the local host only with `JARVIS_TERMINAL_LOCAL_HOST`, and an SSH target only with `JARVIS_TERMINAL_SSH_HOST`; those two also need `JARVIS_ACTION_KERNEL` and a durable approval (rows below), and refuse without them | Unset + restart: the tool refuses `terminal_targets_disabled`; policy plane and audit chain stay inert |
 
 | `JARVIS_PERMISSION_LEDGER` | off (`permission_ledger.py`) | Consent ledger enforces: first contact with an app/site/device/file-root/terminal-target answers `ask`; widening is the `permission.grant` approval task | More approval cards early on; `never` rows and the default-deny list always deny | Unset + restart: `check()` allows legacy callers again, ledger inert |
 | `JARVIS_FILE_TOOLS` (+ `JARVIS_FILE_ROOTS`, `JARVIS_FILE_MAX_BYTES`) | off · `<data root>/workspace` · `2000000` | Registers `file_read`/`file_list`/`file_search` (ungated inside the roots) and gated `file_write`/`file_delete` ask-tier ToolRPC tasks with snapshot-restore; a root reaching `<data root>/business` is dropped with a warning | The model loop can read and search your files and, after approval, replace/delete them inside the named roots; snapshots have no GC yet | Unset + restart: `register_file_tools` is a no-op, no file tool on the allowlist |
@@ -2257,6 +2257,39 @@ in the hub unit): those two can be set under either spelling everywhere.
 Names that stay `JARVIS_`-only because nothing in the hub reads them through the alias: the
 `$JARVIS_ADMIN_TOKEN` / `$JARVIS_USER_TOKEN` shell variables in the generated API sweep
 snippets (`scripts/gen_api_sweep.py`, text for a human to paste).
+
+## What each variable is for — `nerva config env` (H264)
+
+`nerva config env` lists the variables the hub reads by name, set or unset, with their shipped
+default and purpose (`--json` adds the type), and never a value. Names built at run time are
+recognised but not listed one by one, so they have no purpose, type or default there:
+`NERVA_ROLE_*`, `NERVA_VLM_*` and `NERVA_TERMINAL_SSH_*` (the SSH host switch, its host list,
+its known-hosts file and its connect timeout). `nerva config check` and
+`nerva doctor` use the same list to name a variable set in a `.env` file that nothing reads.
+The list is `agents/core/env_registry.json`, which `python scripts/gen_env_registry.py`
+writes from the typed reads in the code, `.env.example` and this page.
+
+A purpose comes from the comment above the name in `.env.example`, else from this page: the
+paragraph under a heading that names the variable (under a heading that names several, only
+the first gets the paragraph) or a table row's purpose column, never its `Default` column.
+A cloud model provider key gets its sentence from `agents/core/llm/hermes_provider_table.py`,
+which lists the providers that read it. A reviewed sentence in `scripts/gen_env_registry.py`
+wins over all of these: `PURPOSES` for hub variables and `OTHER_PURPOSES` for the other names
+`.env.example` asks for.
+
+Extraction cannot tell a sentence about the name under it from a comment written for several
+names, a list of values or a side note. A comment above a run of names goes to each of them;
+a comment followed by a line for each name goes to the first name only (the backup caps were
+like that). `tests/test_h264_env_registry.py` checks four heuristics, not meaning: no two
+variables share one purpose, every purpose has at least four words, no purpose opens with
+another variable's name, and every reviewed sentence belongs to a variable the registry
+lists. It also keeps the reviewed sentences of the purposes a review found wrong. So when you
+add a variable, read its purpose in `nerva config env`; when it is not a sentence about that
+variable, give it one in `PURPOSES` or `OTHER_PURPOSES`.
+
+Still open: the registry does not yet give a default for every variable. 124 hub variables
+are read without a typed getter, so it lists no default for them. It does not yet say where
+each variable applies either.
 
 ## Updating the hub (H624)
 
