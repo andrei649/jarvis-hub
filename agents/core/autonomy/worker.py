@@ -224,8 +224,15 @@ class decision_push_loop:  # noqa: N801 - a context manager used like a function
 #     run's goal id, or ``approval_already_used``.
 #   * permission.grant — ``apply_grant`` runs ``_insert`` then ``_audit``/``commit`` with
 #     no rollback; one of those raising lets the retry insert a SECOND grant.
-#   * channel.reply — ``record_outbound`` raising after the send escapes the broker; the
-#     retry SENDS the reply again.
+#   * channel.reply — narrowed by H081: the broker keys the send and the inbox record to
+#     the task and the approval it runs under (``channel_reply.reply_delivery_key``), so
+#     a retry after ``record_outbound`` raised, or after DONE failed, finds the reply
+#     already sent and records it once, and a reply that may have arrived is withheld.
+#     Still open: the ledger recognises a key only within
+#     ``delivery_ledger.IDEMPOTENCY_WINDOW_S`` (24 h) of the first send, so a later retry
+#     sends the reply again; and a task that went back to the decision inbox (e.g.
+#     ``_recalled_by_off``) and that the owner approves again, edited or not, runs under
+#     a new key, so a reply that already went out is sent and recorded again.
 # Each needs its handler to key the write to the task (or roll back before raising).
 #
 # Known gaps (review round 6; documented, not fixed here):
@@ -237,8 +244,8 @@ class decision_push_loop:  # noqa: N801 - a context manager used like a function
 #     ``promotion_refused`` (``acquisition/runtime.py``), whichever way the reconcile
 #     went.
 #   * A task whose DONE transition failed is retried, so its handler runs again (only
-#     the record is kept right: round 5, item 3); with the three duplicate-effect gaps
-#     above, that retry can repeat the effect.
+#     the record is kept right: round 5, item 3); with a duplicate-effect gap above that
+#     is not closed, that retry can repeat the effect.
 #
 # Collected by reading the executor of every ACTION_CAPABILITY_MANIFESTS kind the
 # worker runs. The kinds with an empty entry (kg.write, media.*, model.pull,
