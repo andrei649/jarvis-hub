@@ -1083,11 +1083,29 @@ class AutonomyCoordinator:
 
         async def _rpc_desktop_run(args):
             """Actuate only after the trusted executor verifies durable approval."""
+            from .capability_actions import PerformContext
             from .kernel import Decision, Verdict
             from .routers.multimodal import desktop_host_enabled, execute_desktop_steps
+            from .tool_rpc import current_tool_actor
 
             if not desktop_host_enabled():
                 return {"ok": False, "reason": "desktop_host_disabled"}
+            # H287 — who asked is what the durable row says: its agent, and the origin
+            # of the turn it was asked in. Each step's kernel decision is made for that
+            # requester, and a run whose in-flight identity is anything else is refused
+            # here, before the desktop is observed or a step reaches the kernel.
+            approved = _APPROVED_TASK.get()
+            queue = getattr(self._orch, "autonomy_queue", None)
+            task_id = getattr(approved, "id", None)
+            persisted = queue.get(task_id) if queue is not None and type(task_id) is int else None
+            asked_by = getattr(persisted, "agent", None)
+            asked_from = getattr(persisted, "origin", None)
+            if (not isinstance(asked_by, str) or not asked_by
+                    or not isinstance(asked_from, str) or not asked_from
+                    or getattr(approved, "agent", None) != asked_by
+                    or getattr(approved, "origin", None) != asked_from
+                    or current_tool_actor() != asked_by):
+                return {"ok": False, "reason": "desktop_identity_mismatch"}
 
             def approved_authorizer(action, capability=None):
                 decision = action_kernel(action, capability=capability)
@@ -1109,6 +1127,7 @@ class AutonomyCoordinator:
                 args["steps"],
                 approver=approved_step,
                 authorizer=approved_authorizer,
+                context=PerformContext(agent=asked_by, origin=asked_from),
             )
 
         def _desktop_preflight(args):

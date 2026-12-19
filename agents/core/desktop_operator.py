@@ -181,12 +181,16 @@ class NullDesktopDriver:
 class DesktopActionExecutor:
     """Kernel-mediated execution boundary for optional real desktop drivers."""
 
-    def __init__(self, driver, *, authorizer) -> None:
+    def __init__(self, driver, *, authorizer, context: PerformContext | None = None) -> None:
         if not callable(getattr(driver, "perform", None)):
             raise TypeError("desktop driver must expose perform")
         self.driver = driver
         self.api = CapabilityActionAPI(authorizer=authorizer)
         self.api.register("action:desktop.step", self._execute)
+        # H287 — who every step of this executor is decided (and audited) for: the agent
+        # that asked and the origin of the turn it asked in. None keeps the default; once
+        # set, a step offered under another agent or origin is refused (see ``perform``).
+        self.context = context
 
     async def _execute(self, step: dict[str, Any], _context: PerformContext) -> Any:
         action = step.get("action")
@@ -202,6 +206,16 @@ class DesktopActionExecutor:
         step: Mapping[str, Any],
         context: PerformContext | None = None,
     ) -> PerformResult:
+        requester = self.context
+        if context is None:
+            context = requester
+        elif requester is not None and (
+                getattr(context, "agent", None), getattr(context, "origin", None),
+        ) != (requester.agent, requester.origin):
+            # H287 — an executor built for one requester never acts as another: the step
+            # is refused before the kernel is asked or the driver is touched.
+            return PerformResult("refused", "action:desktop.step", "desktop.step",
+                                 "desktop_identity_mismatch")
         action = step.get("action") if isinstance(step, Mapping) else None
         args = step.get("args") if isinstance(step, Mapping) else None
         normalized = {
