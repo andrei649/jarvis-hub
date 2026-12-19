@@ -48,7 +48,8 @@ turns by code — no model writes it — so it holds nothing the turns did not.
 **Notifications.** ``display.memory_notifications`` (``off`` | ``on`` | ``verbose``)
 decides only the line the owner reads beside a later reply; the writes are decided by the
 table above. ``on`` names what happened without content; ``verbose`` adds a short preview
-of each fact and what was not kept, and why.
+of each fact and what was not kept, and why. H403: the lines still waiting for that reply
+are kept on disk (:class:`ReviewNoticeStore`), so a restart does not lose them.
 """
 
 from __future__ import annotations
@@ -57,6 +58,8 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+
+from ..persistence import JsonStore, atomic_write_json
 
 logger = logging.getLogger("jarvis.learning.review")
 
@@ -358,10 +361,129 @@ def review_notice(result: Any, label: str = "Background review") -> ReviewNotice
     return notice
 
 
+# ── H403: the notices still waiting for the owner, kept across a restart ─────────────
+
+#: How every line a review leaves begins (:func:`review_notice`'s default label), and the
+#: line that says why a conversation's memory waits (:func:`unclean_explanation`). A stored
+#: line that does not begin so is not one this module wrote, and is not shown.
+NOTICE_PREFIX = "Background review: "
+EXPLAIN_PREFIX = "Memory from "
+#: The most waiting notices the file holds (the orchestrator passes its own bound), and
+#: the longest line or conversation id read back: anything longer was not written here
+#: (a longer line is cut to the bound before it is saved, :func:`_bounded_line`).
+MAX_SAVED_NOTICES = 64
+MAX_SAVED_LINE_CHARS = 4_000
+MAX_SAVED_SESSION_CHARS = 256
+NOTICE_FILE_VERSION = 1
+
+
+def _saved_line(value: Any, prefix: str) -> str | None:
+    """A stored line as it may be shown: "" or bounded text that begins with *prefix*;
+    None for anything else."""
+    if value == "":
+        return ""
+    if isinstance(value, str) and value.startswith(prefix) and len(value) <= MAX_SAVED_LINE_CHARS:
+        return value
+    return None
+
+
+def _bounded_line(text: str) -> str:
+    """*text* as the file keeps it: whole up to :data:`MAX_SAVED_LINE_CHARS`, past that
+    cut to the bound and ended with an ellipsis, as a preview is. A verbose line can pass
+    the bound (``learning.review_max_facts`` allows 20 facts per ring, each previewed).
+    Cut from its end, a line keeps the prefix it began with, so :func:`_saved_line` reads
+    back every line saved here and a restart drops no summary for its length."""
+    return text if len(text) <= MAX_SAVED_LINE_CHARS else text[:MAX_SAVED_LINE_CHARS - 1] + "…"
+
+
+def _notice_record(session_id: Any, notice: Any) -> dict:
+    """One waiting notice as the file keeps it, each line within the bound it is read
+    back with (:func:`_bounded_line`). A counts-only notice keeps its counts line twice:
+    its previews never reach the disk."""
+    on = _bounded_line(str(notice))
+    counts_only = getattr(notice, "counts_only", False) is True
+    return {"session": str(session_id), "on": on,
+            "verbose": on if counts_only else _bounded_line(str(getattr(notice, "verbose", on) or "")),
+            "counts_only": counts_only, "explain": _bounded_line(str(getattr(notice, "explain", "") or ""))}
+
+
+def _saved_notice(record: Any) -> tuple[str, ReviewNotice] | None:
+    """A stored record as the notice it was, or None. Fails closed: a record this module
+    would not have written is dropped, and one that does not say it may show previews
+    (``counts_only`` exactly ``false``) shows counts only."""
+    if not isinstance(record, dict):
+        return None
+    session_id = record.get("session")
+    if (not isinstance(session_id, str) or not session_id or len(session_id) > MAX_SAVED_SESSION_CHARS
+            or not session_id.isprintable()):
+        return None
+    on = _saved_line(record.get("on"), NOTICE_PREFIX)
+    verbose = _saved_line(record.get("verbose", ""), NOTICE_PREFIX)
+    if on is None or verbose is None:
+        return None
+    counts_only = record.get("counts_only") is not False
+    if counts_only:
+        verbose = on
+    if not on and not verbose:
+        return None
+    notice = ReviewNotice(on, verbose)
+    notice.counts_only = counts_only
+    notice.explain = _saved_line(record.get("explain", ""), EXPLAIN_PREFIX) or ""
+    return session_id, notice
+
+
+class ReviewNoticeStore(JsonStore):
+    """H403 — the review notices still waiting for the owner's next reply, on disk
+    (``<data>/learning/review_notices.json``, oldest first), so a restart neither loses
+    one not yet shown nor shows one again. :attr:`notices` is what the file held when it
+    was opened; the orchestrator's dict is the live copy from then on. A change is
+    numbered where it is made (:meth:`snapshot`, on the event loop) and written off it
+    (:meth:`write`): writes may finish out of order, and an older one never replaces a
+    newer one. A damaged or unreadable file reads as no notices (:class:`JsonStore`)."""
+
+    def __init__(self, path: Any, *, limit: int = MAX_SAVED_NOTICES) -> None:
+        self._limit = max(0, int(limit))
+        self._taken = 0          # the newest snapshot numbered
+        self._written = 0        # the newest snapshot on disk
+        self.notices: dict[str, ReviewNotice] = {}
+        super().__init__(path)
+
+    def _deserialize(self, raw: Any) -> None:
+        records = raw.get("notices") if isinstance(raw, dict) else None
+        notices: dict[str, ReviewNotice] = {}
+        for record in records if isinstance(records, list) else []:
+            saved = _saved_notice(record)
+            if saved is not None:
+                session_id, notice = saved
+                notices.pop(session_id, None)        # the later record is the newer
+                notices[session_id] = notice
+        while len(notices) > self._limit:
+            del notices[next(iter(notices))]
+        self.notices = notices
+
+    def snapshot(self, notices: dict) -> tuple[int, dict]:
+        """What :meth:`write` puts on disk for *notices* as they are now, numbered."""
+        self._taken += 1
+        return self._taken, {"version": NOTICE_FILE_VERSION,
+                             "notices": [_notice_record(sid, notice) for sid, notice in notices.items()]}
+
+    def write(self, number: int, data: dict) -> bool:
+        """Put snapshot *number* on disk unless a newer one is there already. Blocking;
+        whether it was written. Raises when the disk refuses it."""
+        if self.path is None:
+            return False
+        with self._lock:
+            if number <= self._written:
+                return False
+            atomic_write_json(self.path, data)
+            self._written = number
+            return True
+
+
 __all__ = [
     "DIGEST_HEADER", "DIGEST_TAIL_TURNS", "FULL_REPLAY_CHARS", "LEG_TOOLS", "MAX_REPLAY_CHARS", "NOTIFY_DEFAULT", "NOTIFY_MODES",
     "NOTIFY_SETTING", "PLATFORM_NOTIFY_SETTING", "STAGE_REASONS", "UNKNOWN_WINDOW_CHARS", "ReviewNotice",
-    "ReviewScope", "build_replay", "unclean_explanation",
+    "ReviewNoticeStore", "ReviewScope", "build_replay", "unclean_explanation",
     "memory_disposition", "replay_budget", "review_notice",
     "notification_lines", "notification_mode", "replay_mode",
 ]

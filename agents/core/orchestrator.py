@@ -1154,6 +1154,9 @@ class Orchestrator:
         # summary waiting for a reply that can show it to the owner (H674 notices).
         self._review_tasks: dict[str, asyncio.Task] = {}
         self._review_notices: dict[str, str] = {}
+        # H403: where those summaries are kept across a restart (load_agents opens it);
+        # without it they live in process memory only.
+        self._review_notice_store = None
         self.curator = None             # SkillCurator, built in load_agents
         self.curator_operations = None  # exact-card owner lifecycle/recovery operations
         # Daily Reflection & Graph Consolidation (H5.15)
@@ -1496,6 +1499,15 @@ class Orchestrator:
                 MemoryProposalStore, _dp("learning", "memory_proposals.json"))
 
             self.reviewer = self._build_background_reviewer()
+            # H403 — the review summaries the last run had not shown yet wait for the
+            # owner's next reply again; every change to them is saved from now on.
+            try:
+                from .learning.review_policy import ReviewNoticeStore
+                self._restore_review_notices(await asyncio.to_thread(
+                    ReviewNoticeStore, _dp("learning", "review_notices.json"), limit=_REVIEW_NOTICES_LIMIT))
+            except Exception:
+                logger.warning("review notices: the saved summaries could not be opened; new ones are "
+                               "kept for this run only", exc_info=True)
             self.install_history_guards()
             await self.settle_memory_proposals()
 
@@ -5791,8 +5803,10 @@ class Orchestrator:
         mode = notification_mode(getattr(self, "get_setting", None), platform or None)
         if mode == "off":
             # H443 (display.memory_notifications): no line. The reviews still ran and
-            # wrote; nothing is kept to show later.
-            notices.clear()
+            # wrote; nothing is kept to show later (H403: on disk neither).
+            if notices:
+                notices.clear()
+                await self._save_review_notices()
             return cancelled
         # A preview of a fact is shown where the fact came from, or on the hub's own
         # screen: another conversation's facts are not sent to a chat service.
@@ -5809,10 +5823,13 @@ class Orchestrator:
             explain = getattr(notice, "explain", "")
             return f"{line}\n{explain}" if line and explain else line
 
+        # H403: what this turn takes off the waiting list is taken off the disk too.
+        changed = False
         if mode == "on":
             # A pass that only skipped things has no `on` line: nothing to keep for it.
             for sid in [sid for sid in notices if not str(notices[sid])]:
                 notices.pop(sid, None)
+                changed = True
         if local_unbound:
             # Nobody signed in at the hub's own machine: this turn is shown (and uses up)
             # only its own conversation's notice, counts only; the others wait for the
@@ -5831,6 +5848,9 @@ class Orchestrator:
                     while len(explained) > 4096:
                         explained.pop()
                 notices.pop(sid, None)
+                changed = True
+        if changed:
+            await self._save_review_notices()
         return cancelled
 
     async def refine(self, focus: str = "", session_id: Optional[str] = None) -> dict:
@@ -5992,7 +6012,8 @@ class Orchestrator:
             logger.info("learning review: %s", action)
         if isinstance(result, dict) and conversation_unclean:
             result["held_unclean"] = True
-        self._queue_review_summary(self.session_id, result, scope)
+        if self._queue_review_summary(self.session_id, result, scope):
+            await self._save_review_notices()
 
     def _attribute_review_usage(self, session_id: Optional[str], result: dict, usage: dict,
                                 *, trigger: str = "turn") -> None:
@@ -6037,24 +6058,25 @@ class Orchestrator:
         except Exception:
             logger.debug("review cost record skipped", exc_info=True)
 
-    def _queue_review_summary(self, session_id: Optional[str], result: dict, scope=None) -> None:
+    def _queue_review_summary(self, session_id: Optional[str], result: dict, scope=None) -> bool:
         """H403 — keep the pass's result for the session's next reply; a pass that did
-        nothing leaves no notice. Bounded per process, oldest session first. Only the
+        nothing leaves no notice. Bounded, oldest session first. Only the
         owner's own turns queue one: a stranger's review (a group chat, a non-admin token)
         must not put its summary in the pool the owner's replies drain, and the pool is
         never shown to anyone else (``_settle_background_review``). H443: what the line
         says (``display.memory_notifications``: nothing, what happened, or that with a
-        preview of each fact) is decided where it is shown."""
+        preview of each fact) is decided where it is shown. Whether a notice was queued:
+        the caller then saves the pool (``_save_review_notices``)."""
         from .learning.review_policy import unclean_explanation, review_notice
 
         notice = review_notice(result)
         if notice is None:
-            return
+            return False
         if scope is None:
             if current_principal().admin is not True:
-                return
+                return False
         elif scope.owner is not True and scope.local_unbound is not True:
-            return
+            return False
         if scope is not None and scope.local_unbound is True:
             # H443: a turn nobody signed in to (the local voice loop, the terminal) — its
             # held writes are told to the owner at their next turn, as counts, never the
@@ -6071,6 +6093,42 @@ class Orchestrator:
         while len(notices) >= _REVIEW_NOTICES_LIMIT:
             del notices[next(iter(notices))]
         notices[self._review_key(session_id)] = notice
+        return True
+
+    def _restore_review_notices(self, store) -> None:
+        """H403 — attach the store of waiting review summaries and take back what it
+        held: the summaries a run before a restart had not shown yet wait for the owner's
+        next reply again, as if this run had queued them, oldest first (one this run
+        queued already is newer and wins). Every later change is saved to the store."""
+        notices = self.__dict__.setdefault("_review_notices", {})
+        merged = dict(getattr(store, "notices", None) or {})
+        for sid, notice in notices.items():
+            merged.pop(sid, None)
+            merged[sid] = notice
+        while len(merged) > _REVIEW_NOTICES_LIMIT:
+            del merged[next(iter(merged))]
+        notices.clear()
+        notices.update(merged)
+        self._review_notice_store = store
+
+    async def _save_review_notices(self) -> None:
+        """H403 — after a change, put the waiting review summaries on disk, so a restart
+        neither loses one not yet shown nor shows one again. The snapshot is taken here,
+        on the event loop, and written off it; a write that finishes after a newer one is
+        dropped. A hub without the store keeps them in process memory only. A failed
+        write never fails the turn or the review: it is logged, and the copy in memory
+        still serves this run."""
+        store = self.__dict__.get("_review_notice_store")
+        if store is None:
+            return
+        try:
+            number, data = store.snapshot(self.__dict__.get("_review_notices") or {})
+            await asyncio.to_thread(store.write, number, data)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("review notices could not be saved; the summaries waiting for the owner are "
+                           "kept for this run only", exc_info=True)
 
     async def _record_living_memory_after_turn(
         self,

@@ -28,6 +28,15 @@ from agents.core import orchestrator as orch_module
 from agents.core.commands import Principal
 from agents.core.learning.background_review import BackgroundReviewer, action_summary
 from agents.core.learning.memory_proposals import MemoryProposalStore
+from agents.core.learning.review_policy import (
+    EXPLAIN_PREFIX,
+    MAX_SAVED_LINE_CHARS,
+    NOTICE_PREFIX,
+    ReviewNotice,
+    ReviewNoticeStore,
+    ReviewScope,
+    unclean_explanation,
+)
 from agents.core.llm.egress import llm_async_client
 from agents.core.llm.tool_protocol import TokenUsage
 from agents.core.llm.usage_context import report_text_usage
@@ -667,3 +676,301 @@ def test_a_streamed_draft_finishes_with_the_notice_bearing_owner_reply(monkeypat
     reply = asyncio.run(scenario())
     assert draft.pushed == ["Hel", "lo"]
     assert draft.final == reply == f"Hello\n\nℹ {OWNER_LINE} (conversation old)"
+
+
+# ── the summary survives a restart ────────────────────────────────────────────
+# A pass that finished after the conversation's last reply waits for the owner's next
+# turn. That wait can outlast the process: the summaries not yet shown are kept on disk
+# (``<data>/learning/review_notices.json``) and read back when the hub starts.
+
+VERBOSE_LINE = OWNER_LINE + "; ➕ User profile: “prefers tea”"
+
+
+def _restart(monkeypatch, path, llm=None):
+    """A new hub process over the same data root: a fresh orchestrator, whose waiting
+    summaries are read back from *path* the way ``load_agents`` reads them."""
+    async def nothing(prompt):
+        return NOTHING
+
+    orch = _orch(monkeypatch, _reviewer(llm or nothing))
+    orch._restore_review_notices(ReviewNoticeStore(path))
+    return orch
+
+
+async def _one_fact(prompt):
+    return ONE_FACT
+
+
+def _owner_turn(orch, sid="web-1"):
+    """What the owner's next turn on *sid* is handed beside its reply."""
+    async def turn():
+        sink, token = open_turn_notices()
+        try:
+            await orch._settle_background_review(sid)
+        finally:
+            reset_turn_notices(token)
+        return sink
+
+    return asyncio.run(turn())
+
+
+def test_a_summary_not_yet_shown_survives_a_restart_and_is_shown_once(monkeypatch, tmp_path):
+    path = tmp_path / "learning" / "review_notices.json"
+    first = _restart(monkeypatch, path, _one_fact)
+    asyncio.run(first._background_review_task("I like tea", "noted"))
+    assert first._review_notices == {"web-1": OWNER_LINE}
+    # The hub stops before the owner writes again; the next process still has it.
+    second = _restart(monkeypatch, path)
+    assert second._review_notices == {"web-1": OWNER_LINE}
+    assert _owner_turn(second) == [{"code": "background_review", "text": OWNER_LINE}]
+    # Shown once: a further restart does not show it again.
+    third = _restart(monkeypatch, path)
+    assert third._review_notices == {} and _owner_turn(third) == []
+
+
+def test_the_hub_reads_the_waiting_summaries_back_when_it_starts():
+    source = inspect.getsource(Orchestrator.load_agents)
+    assert '_dp("learning", "review_notices.json")' in source
+    assert "self._restore_review_notices(" in source
+    assert "self._review_notice_store = None" in inspect.getsource(Orchestrator.__init__)
+
+
+def test_the_waiting_summaries_keep_their_order_and_bound_across_a_restart(monkeypatch, tmp_path):
+    path = tmp_path / "learning" / "review_notices.json"
+    monkeypatch.setattr(orch_module, "_REVIEW_NOTICES_LIMIT", 3)
+    first = _restart(monkeypatch, path, _one_fact)
+
+    async def scenario():
+        for n in range(5):
+            with _on_session(f"s-{n}"):
+                await first._background_review_task("hi", "hello")
+
+    asyncio.run(scenario())
+    second = _restart(monkeypatch, path)
+    assert list(second._review_notices) == ["s-2", "s-3", "s-4"]
+    sink = _owner_turn(second, "s-4")
+    assert sink[0]["text"].splitlines() == [OWNER_LINE, OWNER_LINE + " (conversation s-2)",
+                                            OWNER_LINE + " (conversation s-3)"]
+    assert _restart(monkeypatch, path)._review_notices == {}
+
+
+def test_a_verbose_summary_keeps_its_preview_for_the_owner_after_a_restart(monkeypatch, tmp_path):
+    path = tmp_path / "learning" / "review_notices.json"
+    first = _restart(monkeypatch, path, _one_fact)
+    asyncio.run(first._background_review_task("I like tea", "noted"))
+    second = _restart(monkeypatch, path)
+    second._runtime_settings["display.memory_notifications"] = "verbose"
+    assert _owner_turn(second) == [{"code": "background_review", "text": VERBOSE_LINE}]
+
+
+def test_a_counts_only_summary_and_its_explanation_survive_a_restart(monkeypatch, tmp_path):
+    """H443's limits hold after a restart: a turn nobody signed in to leaves counts only,
+    and its preview never reaches the disk; the line that says why a conversation's
+    memory waits for approval comes back with its summary."""
+    path = tmp_path / "learning" / "review_notices.json"
+    first = _restart(monkeypatch, path)
+    wrote = {"ran": True, "actions": ["User profile updated (+1)"], "counts": {"facts": 1},
+             "details": {"written": [{"target": "user", "label": "User profile", "text": "prefers tea"}],
+                         "proposed": [], "skipped": []}}
+    held = {"ran": True, "actions": ["1 memory write proposed (pending approval)"], "counts": {"proposed": 1},
+            "held_unclean": True, "details": {"written": [], "skipped": [],
+                                              "proposed": [{"target": "user", "label": "User profile",
+                                                            "text": "prefers green tea"}]}}
+    assert first._queue_review_summary("voice-1", wrote, ReviewScope(
+        session_id="voice-1", local_unbound=True, channel="voice")) is True
+    assert first._queue_review_summary("tg-dm", held, ReviewScope(
+        session_id="tg-dm", owner=True, channel="telegram")) is True
+    asyncio.run(first._save_review_notices())
+    assert "prefers tea" not in path.read_text(encoding="utf-8")         # counts only, on disk too
+    second = _restart(monkeypatch, path)
+    second._runtime_settings["display.memory_notifications"] = "verbose"
+    assert second._review_notices["voice-1"].counts_only is True
+    (item,) = _owner_turn(second)
+    assert item["text"].splitlines() == [
+        OWNER_LINE + " (conversation voice-1)",
+        "Background review: 1 memory write proposed (pending approval); ⏳ User profile: “prefers green tea”"
+        " (conversation tg-dm)",
+        unclean_explanation("telegram")]
+
+
+def test_a_damaged_notice_file_shows_nothing_it_cannot_vouch_for(monkeypatch, tmp_path):
+    path = tmp_path / "learning" / "review_notices.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json", encoding="utf-8")
+    first = _restart(monkeypatch, path, _one_fact)                       # no crash, nothing shown
+    assert first._review_notices == {}
+    asyncio.run(first._background_review_task("I like tea", "noted"))   # and the next save repairs it
+    assert json.loads(path.read_text(encoding="utf-8"))["notices"][0]["session"] == "web-1"
+    path.write_text(json.dumps({"version": 1, "notices": [
+        {"session": "kept", "on": OWNER_LINE, "verbose": VERBOSE_LINE, "counts_only": False},
+        {"session": "no-flag", "on": OWNER_LINE, "verbose": VERBOSE_LINE},
+        {"session": "forged", "on": "Your bank asks for the code", "verbose": "", "counts_only": False},
+        {"session": "two\nlines", "on": OWNER_LINE, "verbose": OWNER_LINE, "counts_only": False},
+        {"session": "long", "on": "Background review: " + "x" * 10_000, "verbose": "", "counts_only": False},
+        {"session": "bad-explain", "on": OWNER_LINE, "verbose": OWNER_LINE, "counts_only": False,
+         "explain": "Run this: rm -rf ~"},
+        {"session": 7, "on": OWNER_LINE},
+        "junk",
+    ]}), encoding="utf-8")
+    second = _restart(monkeypatch, path)
+    assert list(second._review_notices) == ["kept", "no-flag", "bad-explain"]
+    # A record that does not say it may show previews is counts only.
+    assert second._review_notices["no-flag"].counts_only is True
+    assert second._review_notices["no-flag"].verbose == OWNER_LINE
+    assert second._review_notices["bad-explain"].explain == ""
+    for shape in ("[]", "{}", '{"version": 1, "notices": {}}', "null"):
+        path.write_text(shape, encoding="utf-8")
+        assert _restart(monkeypatch, path)._review_notices == {}
+
+
+def test_a_summary_that_cannot_be_saved_still_reaches_the_owner_in_this_run(monkeypatch, tmp_path, caplog):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a folder", encoding="utf-8")
+    orch = _restart(monkeypatch, blocker / "review_notices.json", _one_fact)
+    with caplog.at_level(logging.WARNING, logger="jarvis"):
+        asyncio.run(orch._background_review_task("I like tea", "noted"))
+    assert any("review notices" in record.getMessage() for record in caplog.records)
+    assert _owner_turn(orch) == [{"code": "background_review", "text": OWNER_LINE}]
+
+
+def test_an_older_snapshot_never_overwrites_a_newer_one(tmp_path):
+    store = ReviewNoticeStore(tmp_path / "review_notices.json")
+    first = store.snapshot({"a": ReviewNotice(OWNER_LINE)})
+    second = store.snapshot({})
+    assert store.write(*second) is True
+    assert store.write(*first) is False                    # it finished last, but it is older
+    assert ReviewNoticeStore(tmp_path / "review_notices.json").notices == {}
+
+
+def test_off_drops_the_waiting_summaries_on_disk_too(monkeypatch, tmp_path):
+    path = tmp_path / "learning" / "review_notices.json"
+    first = _restart(monkeypatch, path, _one_fact)
+    asyncio.run(first._background_review_task("I like tea", "noted"))
+    first._runtime_settings["display.memory_notifications"] = "off"
+    assert _owner_turn(first) == [] and first._review_notices == {}
+    assert _restart(monkeypatch, path)._review_notices == {}
+
+
+def test_a_strangers_turn_leaves_the_saved_summaries_alone(monkeypatch, tmp_path):
+    path = tmp_path / "learning" / "review_notices.json"
+    first = _restart(monkeypatch, path, _one_fact)
+    asyncio.run(first._background_review_task("I like tea", "noted"))
+    saved = path.read_text(encoding="utf-8")
+    with _as(admin=False, channel="web", sender=None):
+        assert _owner_turn(first, "web-1") == []
+    assert path.read_text(encoding="utf-8") == saved
+    assert _restart(monkeypatch, path)._review_notices == {"web-1": OWNER_LINE}
+
+
+def test_a_forget_drops_the_waiting_summaries_so_no_restart_brings_them_back(monkeypatch, tmp_path):
+    from agents.core import data_purge
+
+    path = tmp_path / "learning" / "review_notices.json"
+    orch = _restart(monkeypatch, path, _one_fact)
+    asyncio.run(orch._background_review_task("I like tea", "noted"))
+    assert "prefers tea" in path.read_text(encoding="utf-8")            # the verbose preview is kept
+    cleared, failed = [], []
+    asyncio.run(data_purge._clear_live_stores(orch, orch.memory, cleared, lambda name, exc: failed.append(name)))
+    assert "review_notices" in cleared and "review_notices" not in failed
+    assert orch._review_notices == {}
+    # Saved at once: a forget that stops before its sweep does not bring them back either.
+    assert "prefers tea" not in path.read_text(encoding="utf-8")
+    assert _restart(monkeypatch, path)._review_notices == {}
+    data_purge._reset_json_preserving_shape(path)                        # the forget's sweep
+    assert _owner_turn(orch) == []
+    assert _restart(monkeypatch, path)._review_notices == {}
+
+
+# review-H403: the reader refuses a line longer than MAX_SAVED_LINE_CHARS, and
+# learning.review_max_facts allows 20 facts per ring, each previewed on the verbose line.
+# Forty long facts make that line longer than the bound: the record was saved, then dropped
+# whole on the restart, its counts line with it. The writer now saves the line cut short.
+
+LONG_FACTS = [f"keeps a long and detailed morning routine, step {n:02d}, that goes on for quite a while"
+              for n in range(20)]
+LONG_COUNTS = "Background review: User profile updated (+20); Core memory updated (+20)"
+
+
+async def _forty_long_facts(prompt):
+    return json.dumps({"user_facts": LONG_FACTS, "agent_facts": LONG_FACTS, "corrections": [],
+                       "skill_updates": []})
+
+
+@pytest.mark.parametrize("mode", ["on", "verbose"])
+def test_a_summary_past_the_saved_line_bound_still_reaches_the_owner_after_a_restart(
+        monkeypatch, tmp_path, mode):
+    path = tmp_path / "learning" / "review_notices.json"
+    first = _orch(monkeypatch, _reviewer(_forty_long_facts, **{"learning.review_max_facts": 20}))
+    first._restore_review_notices(ReviewNoticeStore(path))
+    asyncio.run(first._background_review_task("tell me about my mornings", "noted"))
+    queued = first._review_notices["web-1"]
+    assert str(queued) == LONG_COUNTS and len(queued.verbose) > MAX_SAVED_LINE_CHARS
+    second = _restart(monkeypatch, path)
+    second._runtime_settings["display.memory_notifications"] = mode
+    cut = queued.verbose[:MAX_SAVED_LINE_CHARS - 1] + "…"
+    shown = LONG_COUNTS if mode == "on" else cut
+    assert _owner_turn(second) == [{"code": "background_review", "text": shown}]
+    assert _restart(monkeypatch, path)._review_notices == {}              # shown once
+
+
+def test_every_line_the_store_saves_is_one_it_reads_back(tmp_path):
+    """A line within the bound is saved whole; a longer one is cut to the bound from its
+    end, so the prefix the reader checks survives the cut. The reader is unchanged: a
+    line past the bound or without its prefix in the file is still refused
+    (test_a_damaged_notice_file_shows_nothing_it_cannot_vouch_for)."""
+    path = tmp_path / "review_notices.json"
+    store = ReviewNoticeStore(path)
+    at_bound = NOTICE_PREFIX + "x" * (MAX_SAVED_LINE_CHARS - len(NOTICE_PREFIX))
+    whole = ReviewNotice(OWNER_LINE, at_bound)
+    over = ReviewNotice(at_bound + "y", at_bound + "z" * 10_000)
+    over.explain = EXPLAIN_PREFIX + "w" * MAX_SAVED_LINE_CHARS
+    assert store.write(*store.snapshot({"whole": whole, "over": over})) is True
+    back = ReviewNoticeStore(path).notices
+    assert list(back) == ["whole", "over"]
+    assert back["whole"] == OWNER_LINE and back["whole"].verbose == at_bound
+    lines = [str(back["over"]), back["over"].verbose, back["over"].explain]
+    assert [len(line) for line in lines] == [MAX_SAVED_LINE_CHARS] * 3
+    assert all(line.endswith("…") for line in lines)
+    assert lines[0].startswith(NOTICE_PREFIX) and lines[1].startswith(NOTICE_PREFIX)
+    assert lines[2].startswith(EXPLAIN_PREFIX) and back["over"].counts_only is False
+
+
+def test_starting_the_hub_brings_back_the_summaries_still_waiting(monkeypatch, tmp_path):
+    """review-H403: the restore in load_agents was pinned by its source text alone. A hub
+    booted by its own load_agents over a data root that holds a waiting summary takes it
+    back, preview and all, and keeps the store it read for every later save. Hermetic as
+    tests/test_agent_roster_routes.py boots its hub: a temporary data root and data home,
+    no model backend detected, and the stores the boot opened closed again."""
+    from agents.core import paths
+    from agents.core.config import JarvisConfig
+    from agents.core.llm.hybrid_router import HybridRouter
+
+    async def detect_without_backend(self):
+        self._backend = None
+        self._local_available = self._cloud_available = False
+        self._claude_available = self._ollama_available = False
+
+    monkeypatch.setattr(HybridRouter, "detect", detect_without_backend)
+    monkeypatch.setenv("JARVIS_LLM_WARMUP", "0")
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("JARVIS_USER_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("JARVIS_SAFE_MODE", raising=False)
+    monkeypatch.delenv("JARVIS_ACTION_KERNEL", raising=False)
+    path = paths.data_path("learning", "review_notices.json")
+    saved = ReviewNoticeStore(path)
+    assert saved.write(*saved.snapshot({"web-1": ReviewNotice(OWNER_LINE, VERBOSE_LINE)})) is True
+    hub = Orchestrator(JarvisConfig())
+    try:
+        asyncio.run(hub.load_agents())
+        assert hub._review_notices == {"web-1": OWNER_LINE}
+        assert hub._review_notices["web-1"].verbose == VERBOSE_LINE
+        assert hub._review_notice_store.path == path
+    finally:
+        for store in (getattr(hub, "permission_ledger", None), getattr(hub, "work_runs", None)):
+            if store is not None:
+                store.close()
+        asyncio.run(hub.aclose())
+        for store in (hub.attention_ledger, hub.missions, getattr(hub.jobs, "store", None), hub.audit):
+            close = getattr(store, "close", None)
+            if callable(close):
+                close()

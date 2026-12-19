@@ -705,6 +705,20 @@ async def _clear_live_stores(orch, mem, cleared: list[str], _note_failure) -> No
                 cleared.append("memory_proposals")
         except Exception as exc:
             _note_failure("memory_proposals", exc)
+    # H403: the review summaries waiting for the owner's next reply can preview the facts
+    # a review wrote or held. The live pool is emptied and saved at once, not left to the
+    # sweep: they are derived lines with nothing to recover from the pre-forget archive,
+    # and a forget that stops before its sweep must not show them again after a restart.
+    notices = getattr(orch, "_review_notices", None)
+    if isinstance(notices, dict) and notices:
+        notices.clear()
+        cleared.append("review_notices")
+        save = getattr(orch, "_save_review_notices", None)
+        if callable(save):
+            try:
+                await save()
+            except Exception as exc:
+                _note_failure("review_notices", exc)
     # H315: the agent's checklists are process-wide and carry conversation text
     # ("book the flight for Ana"), so a forget drops every one of them. Named in
     # `cleared` only when there was a plan to drop.
