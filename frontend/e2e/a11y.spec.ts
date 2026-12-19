@@ -60,6 +60,28 @@ test('HUD v2 cockpit has no critical/serious accessibility violations', async ({
   ).toEqual([]);
 });
 
+/* The foot's runtime button shows the active profile, the version and, when the loaded and the
+   served code differ, a warning. The two page scans only see it in the state the e2e hub happens
+   to be in (default profile, no drift), so this one sets the drift and a named profile and checks
+   that the button's accessible name still carries every word it shows (WCAG 2.5.3). */
+test('the runtime button in the foot keeps the words it shows in its name when versions differ', async ({ page }) => {
+  await page.route('**/api/status/runtime', route => route.fulfill({ json: {
+    startup_revision: 'aaaaaaaaaaaa', checkout_revision: 'bbbbbbbbbbbb',
+    hud_entry: 'index-replaced.js', profile: 'studio', scope: 'named',
+  } }));
+  await page.goto('/v2', { waitUntil: 'domcontentloaded' });
+  const button = page.locator('.n-runfoot__runtime-button');
+  await expect(button).toContainText('studio', { timeout: 20_000 });
+  await expect(button).toContainText('Versions differ');
+
+  const results = await new AxeBuilder({ page })
+    .include('.n-runfoot__runtime')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze();
+  expect(results.violations, summarise(results.violations).join('\n')).toEqual([]);
+  expect(results.passes.map(rule => rule.id)).toContain('label-content-name-mismatch');
+});
+
 test('Cinema mode overlay has no critical/serious accessibility violations', async ({ page }) => {
   await page.goto('/v2', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('[data-frame="masthead"]')).toBeVisible({ timeout: 20_000 });
