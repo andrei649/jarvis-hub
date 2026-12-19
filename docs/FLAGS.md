@@ -1283,8 +1283,13 @@ gunicorn worker) passes its value out of the app's sight — use `serve.py`.
 header besides the ones always accepted (loopback names, IP literals, the bind and server
 address): `nerva.<tailnet>.ts.net`, the Caddy site name. Any other name is `400 host not
 allowed` — that is the DNS-rebinding defence. `*` and leading-dot wildcards refuse boot.
-`/healthz`, `/readyz`, `/metrics` are exempt. No WebSocket route exists today; a future one
-must call `host_accepted` itself, since the HTTP middleware would not cover it.
+`/healthz` and `/readyz` still answer an unlisted name, with the bare verdict only
+(`{"status":"ok"}`, `{"ready":true}` or `{"ready":false}`), and a profile run ID sent under
+it never matches; `/metrics` is refused unless `JARVIS_METRICS_ALLOW_ANY_HOST=1`. The HTTP
+middleware does not cover a WebSocket upgrade, so each upgrade route (`/api/kanban/events`,
+`/api/hermes/ws`) calls `connection_host_accepted` itself before it accepts the socket; a new
+one must do the same, and `tests/test_h510_rebound_host_probes_and_upgrades.py` fails until
+it is added there. `docs/PHONE_ACCESS.md` says the same in plain words.
 
 ## Wave 2026-09-10 — the model may write a script (K1)
 

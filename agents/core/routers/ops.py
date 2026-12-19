@@ -40,14 +40,31 @@ _PROCESS_START = time.monotonic()
 
 # ── Operability probes (machine-facing: LB / systemd / Docker HEALTHCHECK) ──
 
+def _host_unverified(request: Request | None) -> bool:
+    """Whether a probe request came under a Host this box does not answer to (H510).
+
+    `/healthz` and `/readyz` stay reachable by any name, so a supervisor that polls by
+    an unlisted one keeps its answer (200, or 503 while `/readyz` is not ready). A page
+    on a rebound DNS name reads that same answer, so under such a Host the body is the
+    bare verdict. `web._host_guard` records its decision on every HTTP request; a
+    request that carries none is read as unverified rather than trusted. A direct call
+    (no request) is not an HTTP caller.
+    """
+    return request is not None and getattr(request.state, "untrusted_host", True)
+
+
 @router.get("/healthz")
-async def healthz():
+async def healthz(request: Request = None):
     """Liveness probe — 200 as long as the ASGI app is serving requests.
 
     Deliberately dependency-free (no orchestrator/LLM/DB touch) so it can never
     flap on a slow backend: it answers the single question a supervisor asks —
     "is this process alive enough to keep, or should it be restarted?".
     """
+    if _host_unverified(request):
+        # H510: alive, and nothing else. Uptime and the safe-mode posture are for
+        # the names this box answers to.
+        return nocache_json({"status": "ok"})
     from agents.core import safe_mode
 
     return nocache_json({
@@ -152,7 +169,7 @@ async def readyz(request: Request = None):
     """Readiness probe — 200 once boot finished, **503** while still starting."""
     body = readiness_snapshot()
     status_code = 200 if body["ready"] else 503
-    if request is not None and getattr(request.state, "untrusted_host", False):
+    if _host_unverified(request):
         # H510: keep liveness/readiness probes operable for unlisted probe Hosts,
         # while stripping backend names and internal agent/channel counts.
         return nocache_json({"ready": bool(body["ready"])}, status_code=status_code)
