@@ -349,6 +349,22 @@ def _small_file(path: Path) -> Optional[bytes]:
         return None
 
 
+def _marketplace_package(path: Path) -> bool:
+    """H332 — whether the folder holds a package the marketplace installed: its
+    ``EXTERNAL_SOURCE`` marker, which only the installer writes (in staging, over any copy a
+    package brings), names the marketplace as the source."""
+    from .usage import SOURCE_MARKETPLACE
+
+    marker = _small_file(Path(path) / EXTERNAL_SOURCE_MARKER)
+    if marker is None:
+        return False
+    for line in marker.decode("utf-8", "replace").splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "source":
+            return value.strip() == SOURCE_MARKETPLACE
+    return False
+
+
 def origin_evidence(skill: "Skill") -> tuple[Optional[str], str]:
     """H349 — where ``skill`` came from, as its own folder shows it: ``(origin, source)``.
 
@@ -1907,6 +1923,12 @@ def register(skill):
         Pending generated skills and quarantined legacy approvals are eligible.
         The legacy in-tree marker can identify a re-approval candidate but never
         authorizes import by itself.
+
+        H332: a marketplace package in review (the package scan queued it) is *released*,
+        not promoted. Its review note goes, but nothing is signed and no approval is
+        recorded, so it loads exactly as a package that passed the scan: its code never runs
+        inside Nerva on the strength of this review. That stays the separate permission it
+        always was (a keyed signature).
         """
         self.last_approval_refusal = ""
         # Resolve to the skill dir: accept the registry name (manifest title, what the
@@ -1940,6 +1962,7 @@ def register(skill):
         )
         if not pending_marker.exists() and not legacy_reapproval:
             return False
+        release_only = pending_marker.exists() and _marketplace_package(skill_dir)
         if not isinstance(expected_fingerprint, str) or not expected_fingerprint.startswith("sha256:"):
             self.last_approval_refusal = "review_fingerprint_required"
             return False
@@ -1978,11 +2001,12 @@ def register(skill):
             if current.fingerprint != expected_fingerprint:
                 self.last_approval_refusal = "reviewed_source_changed"
                 return False
-            signing.sign_skill(skill_dir, snapshot=current)
-            if signing.source_snapshot(skill_dir).fingerprint != expected_fingerprint:
-                self.last_approval_refusal = "reviewed_source_changed"
-                return False
-            self._approval_store.approve(skill_dir, snapshot=current)
+            if not release_only:
+                signing.sign_skill(skill_dir, snapshot=current)
+                if signing.source_snapshot(skill_dir).fingerprint != expected_fingerprint:
+                    self.last_approval_refusal = "reviewed_source_changed"
+                    return False
+                self._approval_store.approve(skill_dir, snapshot=current)
         except OSError:
             self.last_approval_refusal = "reviewed_source_unavailable"
             return False
@@ -1992,6 +2016,9 @@ def register(skill):
         if safe_mode.enabled():
             # H275: _load_skill left it out, since it did not ship; it loads on a normal boot.
             logger.info("Generated skill '%s' approved; it loads on the next normal boot (safe mode)", name)
+        elif release_only:
+            logger.info("Marketplace package '%s' released from review: not signed, its code stays out of "
+                        "process", name)
         else:
             logger.info("Generated skill '%s' approved + activated", name)
         return True

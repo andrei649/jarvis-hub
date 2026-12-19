@@ -29,6 +29,8 @@ from agents.core import app_state
 from agents.core.app_state import get_orch
 from agents.core.skills import hermes_catalog
 from agents.core.skills.marketplace import BrokerOnlyInstall, StaleMarketplaceRevision
+from agents.core.skills.package_scan import QUEUE as SCAN_QUEUE
+from agents.core.skills.package_scan import PackageScanBlocked
 from agents.core.skills.bundles import MAX_MEMBER_PATH_CHARS
 from agents.core.skills.signing import SkillSourceSnapshotError
 from agents.core.skills.validate import SkillDocumentInvalid
@@ -1185,6 +1187,22 @@ def _install_warnings(orch) -> dict:
     return {"code_warnings": list(found)} if isinstance(found, list) and found else {}
 
 
+def _install_scan(orch) -> dict:
+    """H332 — the installed package's scan, when it found anything; ``pending_review`` when
+    the package was placed quarantined and waits for the owner's review."""
+    scan = getattr(getattr(orch, "marketplace", None), "last_scan", None)
+    if not isinstance(scan, dict) or not scan.get("findings"):
+        return {}
+    return {"package_scan": scan, **({"pending_review": True} if scan.get("verdict") == SCAN_QUEUE else {})}
+
+
+def _scan_refusal(exc: PackageScanBlocked, error: str, status_code: int) -> JSONResponse:
+    """H332 — the reply for a package the scan refused: nothing was placed."""
+    logger.warning("Skill install refused by the package scan")
+    return JSONResponse({"error": error, "reason": "package_scan_blocked", "package_scan": exc.report.as_dict()},
+                        status_code=status_code)
+
+
 class PublishSkillBody(BaseModel):
     name: str
 
@@ -1347,7 +1365,7 @@ async def marketplace_install(body: InstallSkillBody):
             await asyncio.to_thread(orch.marketplace.install_skill, body.name))
         if ok:
             orch.skills.discover()
-            return {"ok": True, "installed": body.name, **_install_warnings(orch)}
+            return {"ok": True, "installed": body.name, **_install_warnings(orch), **_install_scan(orch)}
         return JSONResponse({"error": f"Failed to install skill '{body.name}'"}, status_code=500)
     except SkillDocumentInvalid as e:
         # Before the ValueError below: the package was found, its SKILL.md is the problem.
@@ -1370,6 +1388,9 @@ async def marketplace_install(body: InstallSkillBody):
             },
             status_code=403,
         )
+    except PackageScanBlocked as exc:
+        return _scan_refusal(exc, f"skill '{body.name}' was refused by the package scan, and nothing was installed",
+                             403)
     except PermissionError:
         # Blocked by the moderation/signature gate (H12.12). Don't log the
         # caller-supplied name (log-injection); the response echoes it instead.
@@ -1399,10 +1420,12 @@ async def marketplace_install_zip(body: InstallZipBody):
         ok = orch.marketplace.install_from_zip(zip_bytes)
         if ok:
             orch.skills.discover()
-            return {"ok": True, **_install_warnings(orch)}
+            return {"ok": True, **_install_warnings(orch), **_install_scan(orch)}
         return JSONResponse({"error": "Failed to install skill from zip"}, status_code=500)
     except SkillDocumentInvalid as e:
         return _invalid_skill_md(e, "the package's SKILL.md is not valid, and nothing was installed")
+    except PackageScanBlocked as exc:
+        return _scan_refusal(exc, "skill package refused by the package scan, and nothing was installed", 400)
     except (PermissionError, ValueError):
         # Rejected by the zip-slip guard or the signature gate (H12.12).
         logger.warning("Skill zip install rejected (unsafe path or signature policy)")

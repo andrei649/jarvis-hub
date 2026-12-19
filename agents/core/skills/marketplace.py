@@ -31,7 +31,7 @@ from agents.core.automation_contracts import (
 from agents.core.paths import data_path
 from agents.core.persistence.migrations import apply_migrations
 
-from . import signing
+from . import package_scan, signing
 from .loader import (
     EXTERNAL_SOURCE_MARKER,
     OWNER_APPROVED_MARKER,
@@ -181,6 +181,9 @@ class SkillMarketplace:
         self._lock = threading.RLock()
         # H507 — what the last install's code looks like (warn-only; never blocks).
         self.last_install_warnings: list = []
+        # H332 — the last install's package scan (``ScanReport.as_dict``): its verdict and
+        # findings. None when the last install stopped before its package was scored.
+        self.last_scan: Optional[dict] = None
         # H349 — the folder the last install created (None when it replaced its own
         # earlier install): a new skill, for the usage sidecar.
         self.last_created: Optional[Path] = None
@@ -938,7 +941,14 @@ class SkillMarketplace:
         place. So a rejected package leaves nothing behind, and a rejected *update*
         no longer deletes the version that was already installed. An accepted
         reinstall replaces the skill directory with exactly the package.
+
+        H332: the staged package is scored by ``package_scan`` before it is placed. A
+        critical finding refuses it (``PackageScanBlocked``, nothing placed); a high one
+        places it quarantined, its ``PENDING_REVIEW`` note written in staging so the tree
+        never appears in place without it; otherwise it installs as before. The verdict
+        and findings are in ``last_scan``.
         """
+        self.last_scan = None
         # Staging lives INSIDE skills_dir so the final placement is a same-volume
         # rename. Its top level never holds a SKILL.md, so discovery ignores it.
         self.skills_dir.mkdir(parents=True, exist_ok=True)
@@ -1008,6 +1018,14 @@ class SkillMarketplace:
                     f"Skill '{skill_name}' rejected: {reason} (JARVIS_REQUIRE_SIGNED_SKILLS)."
                 )
 
+            # H332: score every file of the staged package before anything is placed. A
+            # moderation approval or a signature does not lift the verdict: neither says
+            # what the package does.
+            scan = self._scan_staged(package)
+            self.last_scan = scan.as_dict()
+            if scan.verdict == package_scan.BLOCK:
+                raise package_scan.PackageScanBlocked(scan)
+
             # Marketplace content remains external after extraction. A package cannot
             # self-grant the separate owner approval used for in-process execution.
             # Written in staging, so the tree never appears in place without them.
@@ -1020,6 +1038,10 @@ class SkillMarketplace:
             for provenance_dir in {package, staged_sig_dir}:
                 (provenance_dir / OWNER_APPROVED_MARKER).unlink(missing_ok=True)
                 (provenance_dir / EXTERNAL_SOURCE_MARKER).write_text(marker, encoding="utf-8")
+                if scan.verdict == package_scan.QUEUE:
+                    # H332: quarantined for the owner's review: the loader registers it
+                    # but runs and offers nothing until the owner approves it.
+                    (provenance_dir / "PENDING_REVIEW").write_text(scan.review_note(), encoding="utf-8")
 
             self.last_created = None
             if expected_source is not None:
@@ -1048,9 +1070,19 @@ class SkillMarketplace:
                            ", ".join(sorted({w["rule"] for w in self.last_install_warnings})))
 
         # Avoid logging the package-derived name/path (log-injection); signature
-        # reason is a fixed label.
-        logger.info("Installed a marketplace skill package (signature: %s)", reason)
+        # reason and scan verdict are fixed labels.
+        logger.info("Installed a marketplace skill package (signature: %s, package scan: %s)",
+                    reason, scan.verdict)
         return True
+
+    @staticmethod
+    def _scan_staged(package: Path) -> "package_scan.ScanReport":
+        """H332 — the staged package's score; a scan that fails refuses the install."""
+        try:
+            return package_scan.scan_package(package)
+        except Exception:
+            logger.warning("skill package scan failed; the install is refused", exc_info=True)
+            return package_scan.failed_report()
 
     def _is_ours(self, folder: Path) -> bool:
         """Whether ``folder`` lies directly in this marketplace's own skills root (where
