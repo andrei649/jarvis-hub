@@ -560,6 +560,21 @@ Chain: `memory_logs/security/audit.db`, table `security_events`, per-row `row_ha
 | SEC-222 | Plain HTTP from the network is refused | open `http://<lan-ip>:<port>/v2/` from another device with `JARVIS_ALLOW_INSECURE_SIGNIN` unset | the screen says sign-in needs HTTPS and offers a token; `POST /api/auth/login` answers 403 `https_required`; over HTTPS (or with the opt-in) it works | **BLOCKER** if a cookie is issued over plain HTTP without the opt-in | ✅`tests/test_g13_browser_signin.py` |
 | SEC-221 | Guests and loopback unchanged | sign in with a user (guest) token; on the hub's own machine with no admin token, open the HUD | guest: 401 `invalid_secret`, and a guest header in the owner's browser stays a guest; loopback: no sign-in screen, `POST /api/auth/login` answers 409 `no_owner_credential` | **BLOCKER** if a guest token becomes the owner | ✅`tests/test_g13_browser_signin.py` |
 
+### 08.14c Who signed in, who failed, and when (H512)
+
+Each authentication decision is written to the audit log (`GET /api/admin/audit`) as an
+`auth_success` or `auth_failure` row. The row records the tier, the reason and the caller's
+address. It never records the token, the cookie or the secret. A request that is let in again and
+again (a valid token header, the browser session, or a browser on the hub's own machine) is
+recorded once a minute for each address, tier, reason and audit log. That row shows when the
+first such request arrived, not how many followed. Every failure gets its own row. Sign-ins,
+sign-outs and token issue, rotate and revoke rows are never merged. After a failure from an
+address, the next success from that address is recorded straight away.
+
+| ID | Check | Do | Expect | Fail | Auto |
+|----|-------|----|--------|------|------|
+| SEC-223 | Repeated admissions are one row a minute, failures every time | from `$B`, call `curl -sS -H "$UA" $B/api/toolrpc/tools` 20 times within a minute; then once with a wrong user token; then once more with `$UA`; then `curl -sS -H "$AA" "$B/api/admin/audit?limit=20"` (ignore the `admin` rows from the audit read itself) | one `auth_success` row with reason `credential` for the 20 calls; one `auth_failure` row with reason `invalid`; a new `auth_success` row right after the failure; one more `auth_success` row for a call a minute later. Five wrong tokens give five `auth_failure` rows. No row contains a token | MAJOR if failures are merged or the success after a failure is missing; **BLOCKER** if a token appears in any row | ✅`tests/test_auth_audit_dedup.py` |
+
 ---
 
 ## 08.15 Privacy: camera consent, personal data, forget & export
