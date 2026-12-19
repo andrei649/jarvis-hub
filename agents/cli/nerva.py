@@ -8819,6 +8819,9 @@ def cmd_profile(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 def cmd_auth(ns: argparse.Namespace, ctx: Context) -> int:
+    if ns.auth_provider == "pools":   # H033
+        from .auth_pools import run as run_pools
+        return run_pools(ns, ctx)
     from .nous_auth import run
     return run(ns, ctx)
 

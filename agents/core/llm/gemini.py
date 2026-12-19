@@ -277,8 +277,8 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
             return None
         if isinstance(exc, ProviderRateLimited):
             # H373 — the shared 429 guard held this key and sent nothing: cool it for the
-            # whole hold and fail over, as on a 429.
-            self.auth_pool.report_failure(binding.lease.profile_id, cooldown=exc.retry_in)
+            # whole hold and fail over, as on a 429 (H033: the pool's status names it so).
+            self.auth_pool.report_failure(binding.lease.profile_id, cooldown=exc.retry_in, status=429)
         elif is_rotatable_status(exc.response.status_code):
             # H596 — the status sets the rest: a billing refusal rests an hour.
             self.auth_pool.report_failure(

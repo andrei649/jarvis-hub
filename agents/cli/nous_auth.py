@@ -28,6 +28,9 @@ def configure_parser(verbs) -> None:
         command.add_argument('--profile', default='default', type=_profile)
         if name != 'login':
             command.add_argument('--json', action='store_true')
+    # H033 — pooled API keys: which rest, why and for how long (agents/cli/auth_pools.py).
+    from .auth_pools import configure_parser as configure_pools
+    configure_pools(providers)
 
 
 def _text(value, limit=2048) -> str:

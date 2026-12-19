@@ -299,7 +299,8 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         key is left to try (H373: the refusal sent nothing, so failing over is safe)."""
         if self.auth_pool is None or self.auth_pool.size < 2:
             return False
-        self.auth_pool.report_failure(key, cooldown=exc.retry_in)
+        # H033 — a hold is a rate limit (429): the pool's status names it so.
+        self.auth_pool.report_failure(key, cooldown=exc.retry_in, status=429)
         return True
 
 
@@ -525,6 +526,10 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                 full = _error_marker(e, stream=True)
                 note_provider_failure("anthropic", model, e)
             break
+        if self.auth_pool is not None and completed and not errored:
+            # H033 — a streamed answer counts like any other: it clears the key's failures
+            # and, under round_robin, the next request starts on the next key.
+            self.auth_pool.report_success(stream_key)
         answer = self._finalize_cloud(full, stop_reason, model)
         # H393: withheld text reaches the bubble iff the answer was kept. Any
         # attempt that ended without an exception counts — a clean EOF without

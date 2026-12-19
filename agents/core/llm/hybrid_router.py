@@ -377,11 +377,17 @@ class HybridRouter(LLMRouter):
         # H12.20 — build auth-profile pools (multi-key + failover). A *_API_KEYS
         # env var (comma/space separated) supplies extra accounts; falls back to
         # the single *_API_KEY, so single-key deployments are unchanged.
-        from .auth_rotation import AuthProfilePool
+        from .auth_rotation import FILL_FIRST, AuthProfilePool
 
-        self._gemini_pool = AuthProfilePool.from_env("GEMINI_API_KEY", "GEMINI_API_KEYS", "gemini")
+        # H033 — one owner setting (llm.auth_pool_strategy) says how the keys of every
+        # pool take turns; read again on every answer, so a change needs no restart.
+        def pool_strategy():
+            return self._admin_setting("auth_pool_strategy", FILL_FIRST)
+
+        self._gemini_pool = AuthProfilePool.from_env(
+            "GEMINI_API_KEY", "GEMINI_API_KEYS", "gemini", strategy=pool_strategy)
         self._anthropic_pool = AuthProfilePool.from_env(
-            "ANTHROPIC_API_KEY", "ANTHROPIC_API_KEYS", "anthropic"
+            "ANTHROPIC_API_KEY", "ANTHROPIC_API_KEYS", "anthropic", strategy=pool_strategy
         )
 
         self._cloud_available = bool(self.gemini_api_key) or self._gemini_pool.size > 0

@@ -19,6 +19,7 @@ from typing import Any
 from agents.core import settings_interpolation as _interp
 from agents.core.config_read_errors import report_unreadable
 from agents.core.llm import provider_routing as _routing
+from agents.core.llm.auth_rotation import STRATEGIES as _POOL_STRATEGIES
 from agents.core.llm.hermes_provider_table import ADOPTED_MODEL_PROVIDER_IDS
 from agents.core.llm.model_config import (
     DEFAULT_CLAUDE_MODEL,
@@ -273,6 +274,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="cloud_fallback",   value="on-demand",           label="Cloud LLM fallback", kind="select",  opts=["never","on-demand","always"]),
     dict(category="llm",     key="gemini_model",     value="gemini-2.5-flash",     label="Gemini model",       kind="select",  opts=["gemini-2.5-flash","gemini-2.5-pro","gemini-3.1-pro"]),
     dict(category="llm",     key="claude_model",     value=DEFAULT_CLAUDE_MODEL,      label="Claude model",   kind="text"),
+    # H033 — how a provider's pooled keys (ANTHROPIC_API_KEYS, GEMINI_API_KEYS) take turns.
+    dict(category="llm", key="auth_pool_strategy", value=_POOL_STRATEGIES[0], label="Pooled API keys: fill_first stays on one key until the provider refuses it; round_robin moves to the next key after each answer", kind="select", opts=list(_POOL_STRATEGIES)),
     # H364 — one ladder rung for cloud reasoning, clamped per model at send time.
     # "" (the default) asks for nothing, which is what every install did before.
     dict(category="llm",     key="reasoning_effort", value="",                    label="Cloud reasoning effort (empty = ask for nothing; clamped to what each model accepts)", kind="select", opts=["", *REASONING_EFFORT_LADDER]),
