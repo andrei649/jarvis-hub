@@ -155,18 +155,20 @@ class CredentialShare(BaseModel):
 @router.post("/api/security/credential-shares", dependencies=[Depends(admin_guard)])
 async def credential_share(body: CredentialShare):
     from agents.core.security import credential_scope
+    # H496: ``integration`` is the grant's text — ``<kind>:<name>`` for every guest, or
+    # ``<kind>:<name>@<channel>:<sender>`` for one guest (what the posture lists back).
     try:
-        kind, name = credential_scope.parse_integration(body.integration)
+        kind, name, guest = credential_scope.parse_grant(body.integration)
     except ValueError as exc:
         return nocache_json({"error": str(exc)}, status_code=422)
     audit = getattr(get_orch(), "audit", None)
     try:
         if body.shared:
-            result = await asyncio.to_thread(credential_scope.share, kind, name, by="owner",
-                                             note=body.note, audit=audit)
+            result = await asyncio.to_thread(credential_scope.share, kind, name, guest=guest,
+                                             by="owner", note=body.note, audit=audit)
         else:
-            result = await asyncio.to_thread(credential_scope.unshare, kind, name, by="owner",
-                                             audit=audit)
+            result = await asyncio.to_thread(credential_scope.unshare, kind, name, guest=guest,
+                                             by="owner", audit=audit)
     except ValueError as exc:
         return nocache_json({"error": str(exc)}, status_code=422)
     except Exception:

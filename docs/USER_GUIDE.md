@@ -90,6 +90,26 @@ services (Tavily, Exa, Brave Search, Parallel), the cloud model providers that t
   shows the facts and "I understand, use it" records your consent in the audit log.
 - Only an admin token opens the panel.
 
+**Guests do not spend your keys.** A guest is a HUD user token, a paired chat sender who is
+not you, a guest API key or a remote room member. A guest's turns use local models and none
+of your keys, MCP servers, search services, skill setup values or secret handles until you
+share that one integration. Use **Console → Trust → Posture → credentials shared with
+guests** to share it.
+
+- **Every guest:** pick the kind (cloud model provider, MCP server, web search backend,
+  skill setup values or secret handle), type its name (`openai`, `github`) and choose
+  **share with guests**.
+- **One guest only:** after the name, type `@`, the guest's channel and its sender ID. The
+  guest can see both with `/whoami`. For example, `openai@telegram:7` shares your OpenAI
+  provider with Telegram user 7 only. A guest API key is named `openai_api:apikey:<key id>`
+  (`python -m agents.core.openai_api keys list` shows the ID). Any other sender on that
+  channel is refused, and the same ID on another channel is refused too.
+- HUD user tokens and the website widget do not give a sender ID. These guests can use only
+  an integration shared with every guest.
+- Each share records who made it and when, and is written to the audit log. "Stop sharing"
+  removes that one share immediately. A share for every guest and a share for one guest are
+  separate, so stopping one leaves the other in place.
+
 ## 6. Daily use
 
 - **Chat** in the HUD (or the CLI). Replies stream; conversation memory + real-embeddings
