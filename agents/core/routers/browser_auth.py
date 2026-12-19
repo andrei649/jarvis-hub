@@ -47,7 +47,9 @@ def _client(request: Request) -> str:
 
 
 def _loopback(request: Request) -> bool:
-    """A browser on the hub's own machine (the localhost gate's origin, HF-7)."""
+    """The real client address is loopback (the localhost gate's origin, HF-7). With the
+    name the browser opened it decides whether this is a browser on the hub's own
+    machine (``bs.on_this_machine``) or one a local forwarder relays."""
     web = _web()
     return web._real_client_host(request) in web._LOCALHOSTS
 
@@ -126,9 +128,13 @@ async def auth_login(request: Request):
     store = bs.get_session_store()
     ip = web._client_ip(request) or client
     attempt, global_wait = None, None
-    if not loopback:
+    if not bs.on_this_machine(request, loopback=loopback):
         try:
-            attempt, global_wait = await asyncio.to_thread(store.reserve_attempt, ip)
+            # Behind a local forwarder every network browser arrives from loopback: that
+            # one address identifies none of them, so their failures count only hub-wide
+            # and none of them can lock the others out (M1).
+            attempt, global_wait = await asyncio.to_thread(
+                store.reserve_attempt, ip, per_address=not loopback)
         except bs.Throttled as exc:
             submit_auth_event("auth_failure", tier="admin", reason="throttled", client=client)
             return _refuse(429, "too_many_attempts", "too many failed sign-ins; try again later",

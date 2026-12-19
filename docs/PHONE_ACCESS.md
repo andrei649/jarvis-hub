@@ -78,6 +78,17 @@ a loopback bind it is simply not required from localhost.
 - **Cleartext.** This is plain HTTP on your LAN. The mobile app allows cleartext to
   local networks on purpose; beyond a trusted LAN put TLS in front (a reverse proxy
   such as Caddy/Tailscale Serve) and keep the tokens.
+- **Browser sign-in needs HTTPS from another device.** The HUD's sign-in screen, which
+  exchanges the admin token for a session cookie, answers `https_required` over plain HTTP
+  unless you set `JARVIS_ALLOW_INSECURE_SIGNIN=1` on a network you trust. A port forward on
+  the hub's own machine does not make a phone local. An SSH or socat forward, or Windows
+  netsh portproxy in front of WSL, makes the phone's requests arrive from loopback, but the
+  hub also checks the address the phone opened: anything other than `localhost` or a
+  loopback address gets these rules. The hub reads that address from the request, where a
+  browser always puts the name it opened. A script sent through the forward can put
+  `localhost` there instead and is then treated like a browser on the hub's machine
+  (sign-in over plain HTTP, wrong secrets not counted), so against it only the admin
+  token's strength protects sign-in. A token typed into the HUD works either way.
 - **Not the public internet.** Nothing here opens a port on your router. If you want
   Nerva off-LAN, use a private overlay (Tailscale/WireGuard) so the bind stays inside
   your network; port-forwarding `:8080` is not a supported topology.

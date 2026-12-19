@@ -27,15 +27,22 @@ Workspace session (``agents/core/workspace/auth.py``) cut down to the single own
 * **Transport.** Over plain HTTP a browser sends a cookie to every port of the host, so
   any other service there could read and replay it. Browser sign-in from another
   device is therefore refused over plain HTTP unless the owner sets
-  ``JARVIS_ALLOW_INSECURE_SIGNIN=1``; a browser on the hub's own machine (loopback) and
-  any HTTPS origin (directly or through a listed proxy) are always allowed.
+  ``JARVIS_ALLOW_INSECURE_SIGNIN=1``; a browser on the hub's own machine and any HTTPS
+  origin (directly or through a listed proxy) are always allowed. A browser on the hub's
+  own machine is a loopback client that opened a loopback name (:func:`on_this_machine`):
+  a local forwarder that adds no forwarding headers (an SSH or ``socat`` port forward,
+  Windows ``netsh interface portproxy``) relays network browsers from loopback too, and
+  only the name they opened — the LAN address, a listed name — tells them apart. The same
+  rule decides whether a cookie counts on each request.
 * **Throttling.** Failed sign-ins are counted per client address: the 6th within 15
   minutes from one address is refused before its secret is checked. Failures from all
   addresses together (30 per 15 minutes) never refuse a *correct* secret — that would
   let anyone lock the owner out — but every further wrong guess is answered only after
-  :data:`GLOBAL_BACKOFF_SECONDS`. Loopback is exempt. The secret's entropy (256-bit
-  managed tokens) is the real defence; the throttle bounds noise. Header tokens and the
-  loopback posture are untouched by any lockout.
+  :data:`GLOBAL_BACKOFF_SECONDS`. A browser on the hub's own machine is exempt. Browsers
+  behind a local forwarder share its loopback address, which identifies none of them, so
+  their failures count only hub-wide. The secret's entropy (256-bit managed tokens) is
+  the real defence; the throttle bounds noise. Header tokens and the loopback posture
+  are untouched by any lockout.
 * **Cost.** Session lookups are cached in memory for :data:`CACHE_SECONDS` (dropped on
   sign-out), malformed cookie values never reach the database, and only user-initiated
   requests (writes, and the HUD's session read) count toward the idle clock — polling
@@ -57,9 +64,11 @@ import secrets
 import sqlite3
 import threading
 import time
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
 
+from agents.core.host_policy import LOOPBACK_NAMES, normalize_host
 from agents.core.paths import data_path
 
 SESSION_COOKIE = "nerva_session"
@@ -228,7 +237,8 @@ class BrowserSessionStore:
 
     # ── sign-in throttle ──────────────────────────────────────────────────────────
 
-    def reserve_attempt(self, ip: str, now: float | None = None) -> tuple[int, int | None]:
+    def reserve_attempt(self, ip: str, now: float | None = None, *,
+                        per_address: bool = True) -> tuple[int, int | None]:
         """Check the per-address throttle and count this attempt as a failure, atomically.
 
         Raises :class:`Throttled` when *this address* is over its limit (a refused
@@ -237,7 +247,9 @@ class BrowserSessionStore:
         drops below :data:`LOGIN_GLOBAL_LIMIT`, or ``None``), and the caller still checks
         the secret, so a correct one always gets through while a wrong one is slowed and
         refused. Returns ``(attempt_id, global_wait)``; :meth:`settle_success` flips the
-        attempt on a correct secret.
+        attempt on a correct secret. With *per_address* false — the address stands for
+        every browser behind a local forwarder, so it identifies none of them — no
+        attempt is refused for it; each failure still counts toward the hub-wide limit.
         """
         stamp = now if now is not None else time.time()
         since = stamp - LOGIN_WINDOW_SECONDS
@@ -252,7 +264,7 @@ class BrowserSessionStore:
             overall = [r[0] for r in self._conn.execute(
                 "SELECT ts FROM login_attempts WHERE ok = 0 AND ts > ? ORDER BY id DESC LIMIT ?",
                 (since, LOGIN_GLOBAL_LIMIT))]
-            per_ip_wait = _retry_after(per_ip, LOGIN_IP_LIMIT, stamp)
+            per_ip_wait = _retry_after(per_ip, LOGIN_IP_LIMIT, stamp) if per_address else None
             if per_ip_wait:
                 self._conn.commit()
                 raise Throttled(per_ip_wait)
@@ -386,9 +398,48 @@ def insecure_signin_allowed() -> bool:
     return env_flag(INSECURE_SIGNIN_ENV, False)
 
 
+def loopback_origin(request) -> bool:
+    """Whether the address the browser opened (its ``Host``) names this machine's loopback.
+
+    A loopback name (``localhost``, ``127.0.0.1``, ``[::1]``, and ``0.0.0.0`` / ``[::]``,
+    which only the same machine can open), any other loopback IP literal, and every
+    ``*.localhost`` name (browsers resolve those to their own loopback, RFC 6761; the
+    per-profile ``nerva-<id>.localhost`` origin is one). An empty or unreadable ``Host``
+    is not."""
+    host = normalize_host(str(_headers(request).get("host") or ""))
+    if not host:
+        return False
+    if host in LOOPBACK_NAMES or host.endswith(".localhost"):
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def on_this_machine(request, *, loopback: bool) -> bool:
+    """A browser on the hub's own machine: its real client address is loopback
+    (*loopback*, as the localhost gate resolves it, HF-7) and it opened a loopback name.
+
+    A loopback client that opened any other name — the hub's LAN address, a listed or
+    public name — is a network browser relayed by a local forwarder that adds no
+    forwarding headers (an SSH or ``socat`` port forward, Windows ``netsh interface
+    portproxy``). It gets the network rules.
+
+    The name is the ``Host`` the client sends, so both halves are needed: a peer
+    elsewhere on the network that sends ``localhost`` keeps the network rules. A browser
+    sends the name it opened; any other client relayed by such a forwarder can send a
+    loopback name and is then treated as on this machine, as every loopback client was
+    before this rule."""
+    return loopback and loopback_origin(request)
+
+
 def transport_ok(request, *, loopback: bool) -> bool:
-    """HTTPS, a loopback browser, or the owner's opt-in (:data:`INSECURE_SIGNIN_ENV`)."""
-    return is_https(request) or loopback or insecure_signin_allowed()
+    """HTTPS, a browser on the hub's own machine (:func:`on_this_machine`; *loopback* is
+    whether the real client address is loopback), or the owner's opt-in
+    (:data:`INSECURE_SIGNIN_ENV`)."""
+    return is_https(request) or on_this_machine(request, loopback=loopback) \
+        or insecure_signin_allowed()
 
 
 def is_json(request) -> bool:
