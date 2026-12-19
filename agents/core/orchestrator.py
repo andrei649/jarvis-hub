@@ -636,7 +636,9 @@ def _precompress_checkpoint(orch, sid: str):
     """H427 — the checkpoint the compressor awaits before it evicts turns: every
     registered provider (the transcript archive by default) sees them first, and with
     ``memory.compression_checkpoint_required`` on, a checkpoint that did not land keeps
-    the transcript uncompressed. Audited in the signed intent log. With ``memory.persist``
+    the transcript uncompressed. Landed means read back: only a provider whose
+    ``verify_pre_compress`` found the evicted turns in its store counts (the archive reads
+    its file again from disk). Audited in the signed intent log. With ``memory.persist``
     off the archive writes nothing to disk, so a required checkpoint fails closed."""
     from .memory import precompress
 
@@ -650,7 +652,7 @@ def _precompress_checkpoint(orch, sid: str):
 
     async def _checkpoint(evicted, transcript):
         await precompress.run_checkpoint(providers, evicted, transcript, required=required,
-                                         session_id=sid, audit=audit)
+                                         session_id=sid, audit=audit, verified_only=True)
 
     return _checkpoint
 

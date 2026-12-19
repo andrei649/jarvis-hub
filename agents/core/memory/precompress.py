@@ -23,6 +23,15 @@ them. Nerva does the same:
   (:class:`CheckpointAborted`): the compressor keeps the uncompressed transcript, and a turn
   whose uncompressed prompt would not fit the model's window is refused instead of sent.
   With it off (the default), a failing provider is logged and compaction proceeds.
+- **Read back.** Returning is not proof of a write. With the requirement on, a checkpoint
+  provider that offers ``verify_pre_compress`` counts only once that hook, awaited after
+  ``on_pre_compress`` with its own copy of the same evicted turns, answers ``True``: it read
+  them back from its store. Any other answer, or an error, aborts like a failed write.
+  :class:`TranscriptArchive` reads its file again from disk for it, never the index it keeps
+  in memory, so a file emptied or replaced under a running hub (or removed after the write)
+  keeps the transcript, and the next checkpoint writes the turns again. The hub asks for
+  ``verified_only``: a provider that offers no read-back still sees the turns and does not
+  count. With the requirement off nothing is read back.
 - **Audited.** A checkpoint that landed turns not landed before (or had a provider fail)
   writes ``memory.precompress_checkpoint``, and every abort ``memory.precompress_abort``, to
   the signed intent log, off the event loop (turn counts, provider names and the reason —
@@ -50,10 +59,15 @@ AUDIT_CHECKPOINT = "memory.precompress_checkpoint"
 AUDIT_ABORT = "memory.precompress_abort"
 _OPTIONAL_KWARGS = ("evidence_messages", "require_checkpoint", "checkpoint_api_version", "session_id")
 _APPEND = os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+_READ_BACK = "verify_pre_compress"
 
 
 class CheckpointAborted(RuntimeError):
     """A required pre-compression checkpoint did not land: keep the transcript uncompressed."""
+
+
+class CheckpointUnverified(RuntimeError):
+    """A checkpoint provider returned, but its read-back did not confirm the evicted turns."""
 
 
 def provider_name(provider: Any) -> str:
@@ -77,14 +91,21 @@ def _accepted_kwargs(fn: Any, offered: dict) -> dict:
     return {k: v for k, v in offered.items() if k in params}
 
 
-async def _call(provider: Any, messages: list, offered: dict) -> Any:
-    hook = getattr(provider, "on_pre_compress", None)
+async def _call(provider: Any, messages: list, offered: dict, hook_name: str = "on_pre_compress") -> Any:
+    hook = getattr(provider, hook_name, None)
     if not callable(hook):
-        raise TypeError(f"{provider_name(provider)} has no on_pre_compress")
+        raise TypeError(f"{provider_name(provider)} has no {hook_name}")
     kwargs = _accepted_kwargs(hook, offered)
     if inspect.iscoroutinefunction(hook):
         return await hook(messages, **kwargs)
     return await asyncio.to_thread(hook, messages, **kwargs)
+
+
+async def _read_back(provider: Any, evicted: list, offered: dict) -> None:
+    """Have ``provider`` read the evicted turns back from its store (on its own copies):
+    only a literal ``True`` proves they landed."""
+    if await _call(provider, [dict(m) for m in evicted], offered, _READ_BACK) is not True:
+        raise CheckpointUnverified(f"{provider_name(provider)} did not read the evicted turns back")
 
 
 def _landed(result: Any, evicted: int) -> int:
@@ -105,12 +126,16 @@ async def _audit(audit: Any, event: str, fields: dict) -> None:
 
 
 async def run_checkpoint(providers, messages: list, evidence_messages: list, *, required: bool,
-                         session_id: str = "", audit: Any = None) -> dict:
+                         session_id: str = "", audit: Any = None, verified_only: bool = False) -> dict:
     """Hand the turns about to be summarised away to every provider; raise
-    :class:`CheckpointAborted` when ``required`` and no checkpoint landed."""
+    :class:`CheckpointAborted` when ``required`` and no checkpoint landed. When ``required``,
+    a checkpoint provider that offers ``verify_pre_compress`` must also read the turns back
+    (``verified`` in the answer names those that did), and with ``verified_only`` one that
+    offers no read-back does not count."""
     messages = [dict(m) for m in (messages or [])]
     if not messages:
         return {"evicted": 0, "providers": [], "failed": []}
+    evicted = [dict(m) for m in messages]       # what a read-back is asked for, whatever a provider did to its copy
     offered = {
         "evidence_messages": [dict(m) for m in (evidence_messages or [])],
         "require_checkpoint": bool(required),
@@ -119,12 +144,17 @@ async def run_checkpoint(providers, messages: list, evidence_messages: list, *, 
     }
     landed: list[str] = []
     failed: list[str] = []
+    verified: list[str] = []
     fresh = 0
     for provider in list(providers or []):
         name = provider_name(provider)
         counts = is_checkpoint_provider(provider)
+        reads_back = bool(required) and counts and getattr(provider, _READ_BACK, None) is not None
         try:
             result = await _call(provider, messages, offered)
+            if reads_back:
+                await _read_back(provider, evicted, offered)
+                verified.append(name)
         except Exception as exc:
             failed.append(name)
             if required and counts:
@@ -135,6 +165,10 @@ async def run_checkpoint(providers, messages: list, evidence_messages: list, *, 
                 raise CheckpointAborted(reason) from exc
             logger.warning("pre-compress checkpoint: %s failed (%s)", name, type(exc).__name__)
             continue
+        if counts and required and verified_only and not reads_back:
+            logger.warning("pre-compress checkpoint: %s offers no read-back of its write, so it does not count "
+                           "while the checkpoint is required", name)
+            continue
         if counts:
             landed.append(name)
             fresh = max(fresh, _landed(result, len(messages)))
@@ -144,10 +178,12 @@ async def run_checkpoint(providers, messages: list, evidence_messages: list, *, 
                                           "provider": "", "reason": reason, "required": True})
         logger.error("pre-compress checkpoint: %s; the transcript stays uncompressed", reason)
         raise CheckpointAborted(reason)
+    proof = {"verified": verified} if required else {}      # whose write was read back
     if fresh or failed:
         await _audit(audit, AUDIT_CHECKPOINT, {"session": session_id, "evicted": len(messages), "archived": fresh,
-                                               "providers": landed, "failed": failed, "required": bool(required)})
-    return {"evicted": len(messages), "providers": landed, "failed": failed}
+                                               "providers": landed, "failed": failed, "required": bool(required),
+                                               **proof})
+    return {"evicted": len(messages), "providers": landed, "failed": failed, **proof}
 
 
 # ── the shipped provider ─────────────────────────────────────────────────────────
@@ -173,7 +209,7 @@ def _archived_content(content: Any) -> str:
 
 class TranscriptArchive:
     """Append each evicted turn once to ``<root>/<session hash>.jsonl`` (0600 in a 0700
-    folder), fsynced before returning."""
+    folder), fsynced before returning; ``verify_pre_compress`` reads the file back."""
 
     name = "transcript_archive"
     checkpoint_api_version = CHECKPOINT_API_VERSION
@@ -237,6 +273,19 @@ class TranscriptArchive:
                 seen.update(r["id"] for r in fresh)
         return {"archived": len(fresh), "known": len(seen)}
 
+    def verify_pre_compress(self, messages: list, *, session_id: str = "", **_kwargs: Any) -> bool:
+        """Whether the session's file, read again from disk, holds every turn of ``messages``.
+
+        The index kept in memory is dropped first, so it never vouches for a file that was
+        emptied or replaced underneath (or removed after the write), and the next
+        ``on_pre_compress`` writes again what the file no longer holds. A file that cannot be
+        read raises."""
+        path = self.path_for(session_id)
+        with self._lock:
+            self._seen.pop(str(path), None)
+            held = self._known(path)
+            return all(turn_id(turn) in held for turn in messages or [])
+
     def read(self, session_id: str) -> list[dict]:
         """The archived turns of a session, oldest first."""
         path = self.path_for(session_id)
@@ -275,7 +324,7 @@ def set_default_providers(providers: list[Any] | None) -> None:
 
 
 __all__ = [
-    "AUDIT_ABORT", "AUDIT_CHECKPOINT", "CHECKPOINT_API_VERSION", "CheckpointAborted", "SETTING_REQUIRED",
-    "TranscriptArchive", "default_providers", "is_checkpoint_provider", "run_checkpoint",
+    "AUDIT_ABORT", "AUDIT_CHECKPOINT", "CHECKPOINT_API_VERSION", "CheckpointAborted", "CheckpointUnverified",
+    "SETTING_REQUIRED", "TranscriptArchive", "default_providers", "is_checkpoint_provider", "run_checkpoint",
     "set_default_providers", "turn_id",
 ]

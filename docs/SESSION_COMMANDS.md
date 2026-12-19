@@ -135,6 +135,32 @@ turn will do: nothing (below 60% of the window), drop older images (above 60%), 
 summarise the older text (above 85%, keeping the first and the latest turns). It changes
 nothing itself.
 
+### Keep what a summary replaces
+
+With `memory.context_compression` on, Nerva first copies the turns a summary is about to
+replace to a private file for that conversation, under `compaction_archive/` in your data
+folder. Nothing is copied while `memory.persist` is off. Recall and search do not read
+this copy.
+
+By default a failed copy does not stop the summary: Nerva logs the failure and uses the
+summary. To make the copy a condition, turn on `memory.compression_checkpoint_required`,
+for example with `nerva config set memory.compression_checkpoint_required on`. Nerva then
+reads the file back from disk before each summary, and uses the summary only when every
+turn it replaces is in the file.
+
+With the setting on, when the copy fails, or the file was emptied or replaced while Nerva
+was running, that request goes out with the full history and no summary (older images can
+still be dropped). When the full history does not fit the model's window, the turn stops
+with "I stopped this turn because its context could not be safely prepared." After an
+emptied or replaced file, send the message again: Nerva writes the turns back, reads them
+back and continues. Turns that have already left the conversation's history are not
+written back. A copy that keeps failing, for example on a full disk, has to be fixed first.
+
+The intent log gets a `memory.precompress_abort` record with the reason each time a failed
+copy kept the summary out, and a `memory.precompress_checkpoint` record for each copy that
+added turns. With the setting on, that record names `transcript_archive` under `verified`
+once the copy was read back. Neither record contains the text of a turn.
+
 ## /verify — check that a project still builds and passes its tests
 
 ```
