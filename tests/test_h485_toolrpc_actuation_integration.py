@@ -166,7 +166,8 @@ async def test_replaced_terminal_registration_during_review_cannot_actuate(sync_
     invocation = asyncio.create_task(propose(orch))
     await started(requests)
     spec = orch.tool_rpc._tools['terminal_run']
-    orch.tool_rpc.register_tool('terminal_run', spec['handler'], gated=True, trusted_execution=True)
+    orch.tool_rpc.register_tool('terminal_run', spec['handler'], gated=True, trusted_execution=True,
+                                replace=True)
     release.set()
     result = await invocation
     assert result['reason'] == 'registration_changed' and result['ok'] is False

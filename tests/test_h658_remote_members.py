@@ -672,7 +672,7 @@ async def test_policy_digest_binds_the_handler_and_visibility(pair):
     async def other_read(args):
         return {"text": "swapped"}
 
-    pair.t.tools.register_tool("room_read", other_read, gated=False)
+    pair.t.tools.register_tool("room_read", other_read, gated=False, replace=True)
     answer = await pair.m.svc.remote_call(link["id"], "room_read", {})
     assert answer["reason"] == "room_reauthorization_required"
     # an approved card whose tool became invisible since does not run

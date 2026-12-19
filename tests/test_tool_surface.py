@@ -770,14 +770,15 @@ async def test_the_declaration_lives_beside_the_spec():
     server.register_tool("w", _noop, consent_revision="t.v1")
     plain_key = trusted_registration_key("w", server._tools["w"])
     plain_rows = server.tools()
-    server.register_tool("w", _noop, consent_revision="t.v1", risk="reversible", rollback=contract)
+    server.register_tool("w", _noop, consent_revision="t.v1", risk="reversible", rollback=contract,
+                         replace=True)
     assert server.declared_effect("w") == ("reversible", contract)
     # Neither the offer rows nor the consent registration's hash move.
     assert server.tools() == plain_rows and "risk" not in server.tools()[0]
     assert trusted_registration_key("w", server._tools["w"]) == plain_key is not None
-    server.register_tool("w", _noop)               # re-registering without it clears it
+    server.register_tool("w", _noop, replace=True)  # re-registering without it clears it
     assert server.declared_effect("w") is None
-    server.register_tool("w", _noop, risk="read_only")
+    server.register_tool("w", _noop, risk="read_only", replace=True)
     assert server.declared_effect("w") == ("read_only", None)
     assert await server.unregister_tool("w")
     assert server.declared_effect("w") is None and server.declared_effect("missing") is None

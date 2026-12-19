@@ -175,7 +175,7 @@ async def test_replacement_registration_discards_stale_success_without_pending_f
         call = asyncio.create_task(server.handle({"tool": "terminal_run", "args": {}}))
         await asyncio.wait_for(entered.wait(), timeout=2)
         server.register_tool("terminal_run", _handler, gated=True, trusted_execution=True,
-                             gated_intake=lambda _actor, _args: 38)
+                             gated_intake=lambda _actor, _args: 38, replace=True)
         release.set()
         assert await call == {"ok": False, "reason": "registration_changed",
                               "tool": "terminal_run", "task_id": 37}

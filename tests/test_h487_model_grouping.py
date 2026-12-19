@@ -63,7 +63,7 @@ async def test_exact_producer_namespace_and_semantics_isolation(stack,change):
     if change in ('session','instance','sender'):
         kw[change]='other'
     elif change=='registration':
-        server.register_tool('send_mail',lambda args:None,gated=True)
+        server.register_tool('send_mail',lambda args:None,gated=True,replace=True)
     elif change=='args':
         args={'to':'bea'}
     else:
@@ -145,7 +145,7 @@ async def test_specialized_intake_never_mints_generic_marker(stack):
     queue,worker,server=stack
     server.register_tool('send_mail',lambda args:None,gated=True,trusted_execution=True,
         gated_intake=lambda actor,args:worker.govern_enqueue(actor,'toolrpc.send_mail','specialized',
-            payload={'tool':'send_mail','args':args,'target':'send_mail'}))
+            payload={'tool':'send_mail','args':args,'target':'send_mail'}),replace=True)
     with turn():
         await ask(server)
         await ask(server)

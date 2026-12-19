@@ -115,8 +115,30 @@ Then, depending on what the tool is:
 | `max_result_bytes` | How much of the context window one result may take before it is spilled to a file the model can page back with `file_read` (`agents/core/tool_result_store.py`). |
 | `parallel_safe` | `False` makes every call a barrier the loop runs alone (a writer two concurrent calls could interleave on). Undeclared stays concurrent for an ungated tool and fails closed (barrier) for a gated one. |
 | `schema_overrides` | A zero-argument hook that narrows the advertised schema to what this install can do now (registered targets, rooms with a speaker). The handler still checks every call. |
-| `visible` | A zero-argument predicate (G11): when given, the tool is left out of the offer and refused at `handle` unless it answers `True`. The model bridge uses it to offer an editor's session-only MCP server to that conversation's turns only. An approved card still runs through `execute`. |
+| `visible` | A zero-argument predicate (G11): when given, the tool is left out of the offer and refused at `handle` unless it answers `True`. The model bridge uses it to offer an editor's session-only MCP server to that conversation's turns only. An approved card still runs through `execute`. It is also how a tool says "not available right now" (a backend that is not configured yet): a check that raises counts as no, and a `visible` that is not callable refuses the whole registration (H294). |
+| `replace` | Whether this registration may take over a name that is already registered (H294). Left out, a registered name is refused with `ValueError` and the standing registration is untouched. `replace=True` swaps the whole registration and is logged. See "One name, one registration" below. |
 | `classifier`, `gated_intake`, `gated_review`, `trusted_execution`, `consent_revision` | Gated-tool refinements: label a class of call on the approval card, or take over intake for a trusted tool. Read the docstring before using them; `register_tool` refuses inconsistent combinations. |
+
+**One name, one registration.** A tool name belongs to whoever registered it first on
+that server. A second `register_tool` call with the same name fails with
+`ValueError: tool name already registered: <name>` and changes nothing: the first
+handler still answers, a gated tool stays gated, and a tool hidden by its `visible`
+check stays hidden. Before H294 the second call won without a word, so one stray
+registration could turn an approval-gated tool into one that runs inline.
+
+If you hit that error:
+
+- you ran the same registrar helper twice on one server: wire it once;
+- two tools want the same name: rename one of them;
+- you do mean to swap a live tool: take the old one off first with
+  `await server.unregister_tool(name)` and register again (the MCP bridge, acquired
+  packages and extensions all work this way), or pass `replace=True`.
+
+`replace=True` must be a real `True`, not a truthy value. It replaces everything about the
+old registration (its gate, its `visible` check and its declared `risk` are not carried
+over, so declare them again), it is still refused with `RuntimeError` while a call to the
+tool is running, and it writes a warning to the log naming the tool. The built-in wiring
+never uses it.
 
 **The handler.** `async def handler(args: dict) -> dict` (a sync function runs on a
 worker thread). Return a JSON-able dict; the server wraps it as
