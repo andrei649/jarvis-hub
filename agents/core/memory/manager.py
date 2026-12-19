@@ -104,6 +104,13 @@ def _configured_vector_backend() -> str:
 
 class MemoryManager:
     vector_backend = "memory"
+    #: H426 — closed by the hub's stop (``drain_embeddings``), reopened when its channels
+    #: start again: while closed, a turn embedding is refused, never written after the drain.
+    _embed_closed = False
+    #: H426 — the last stop's drain: ``status`` (``draining``, ``drained``, ``timed_out``),
+    #: ``queued`` (writes waiting when it began), ``abandoned_writes`` (dropped at the
+    #: deadline) and ``refused_late`` (turn embeddings refused after it began). None before.
+    shutdown_drain_state: dict | None = None
 
     def __init__(self, graph_backend: str = None, vector_backend: str = None):
         from ..paths import data_path
@@ -612,6 +619,15 @@ class MemoryManager:
         cannot stall the conversation, only delay long-term memory. Past the backlog
         cap a turn is not embedded, with a warning, instead of piling up.
         """
+        if self._embed_closed:
+            # H426: the hub's stop has drained this queue. The turn's transcript is saved;
+            # its recall copy is refused and counted, never written after the drain.
+            state = self.shutdown_drain_state
+            if state is not None:
+                state["refused_late"] = state.get("refused_late", 0) + 1
+            logger.warning("turn embedding refused: the hub is stopping; the turn stays in the "
+                           "chat history, but recall will not find it")
+            return
         if len(self._embed_pending) >= self._EMBED_BACKLOG_MAX:
             logger.warning("turn embedding skipped: %d earlier turns still waiting on the embedder",
                            len(self._embed_pending))
@@ -649,6 +665,44 @@ class MemoryManager:
     def discard_pending_embeddings(self) -> None:
         """A purge: every turn embedding queued before now is dropped, not stored."""
         self._embed_generation += 1
+
+    async def drain_embeddings(self, budget: float) -> dict:
+        """H426 — the stop's drain of the turn-embedding queue: bounded, then accounted for.
+
+        The queue closes first, so nothing queued from now on is written after the drain
+        (``_queue_turn_embedding`` refuses and counts it). Every write already queued gets
+        at most *budget* seconds to land in the store, oldest first. Whatever has not
+        landed by then is dropped like a purge's (a write already inside the store may
+        still complete) and counted, with a warning. Returns a copy of
+        ``shutdown_drain_state``; ``reopen_embeddings`` undoes the closing.
+        """
+        previous = self.shutdown_drain_state if self._embed_closed else None
+        self._embed_closed = True
+        loop = asyncio.get_running_loop()
+        pending = {task for task in self._embed_pending if task.get_loop() is loop}
+        state = self.shutdown_drain_state = {
+            "status": "draining", "queued": len(pending), "abandoned_writes": 0,
+            "refused_late": previous.get("refused_late", 0) if previous else 0,
+        }
+        left = set()
+        if pending:
+            _done, left = await asyncio.wait(pending, timeout=max(0.0, float(budget)))
+        if left:
+            self.discard_pending_embeddings()
+            state.update(status="timed_out", abandoned_writes=len(left))
+            logger.warning("shutdown: %d of %d queued turn embedding(s) did not land within %.1fs "
+                           "and are dropped (a write already inside the store may still complete); "
+                           "those turns stay in the chat history, but recall will not find them",
+                           len(left), len(pending), budget)
+        else:
+            state["status"] = "drained"
+            if pending:
+                logger.info("shutdown: all %d queued turn embedding(s) finished", len(pending))
+        return dict(state)
+
+    def reopen_embeddings(self) -> None:
+        """H426 — the hub's channels start again: turns are embedded again."""
+        self._embed_closed = False
 
     def _embedding_stale(self, generation: int | None, metadata: dict | None, epoch: int | None) -> bool:
         """A purge, or a delete of the turn's session, ran since the embedding was queued."""

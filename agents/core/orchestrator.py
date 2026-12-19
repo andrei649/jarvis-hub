@@ -2261,6 +2261,10 @@ class Orchestrator:
 
     async def start_channels(self):
         self._pending_inputs_stopped = False
+        # H426: a stop closed the turn-embedding queue; channels that start again reopen it.
+        reopen = getattr(getattr(self, "memory", None), "reopen_embeddings", None)
+        if reopen is not None:
+            reopen()
         prior_lifecycle = self.__dict__.get("_channel_lifecycle")
         if prior_lifecycle is not None and prior_lifecycle.closed:
             # Reopen the persisted route index; retain transcript/session IDs.
@@ -2357,7 +2361,17 @@ class Orchestrator:
         # bounded chance to land before the backends close, and say what it dropped.
         memory = getattr(self, "memory", None)
         flush = getattr(memory, "flush_embeddings", None)
-        if flush is not None:
+        drain = getattr(memory, "drain_embeddings", None)
+        if drain is not None:
+            # H426 — the memory manager's own drain: it closes the queue first (nothing
+            # queued later is written after it) and counts what it dropped.
+            from agents.core.lifecycle_budget import MEMORY_DRAIN_BUDGET
+
+            try:
+                await drain(MEMORY_DRAIN_BUDGET)
+            except Exception as e:
+                logger.warning(f"Error draining turn embeddings: {e}")
+        elif flush is not None:
             try:
                 await asyncio.wait_for(flush(), timeout=5.0)
             except asyncio.TimeoutError:
