@@ -17,13 +17,27 @@ test('chat creates and edits Word and Excel copies and reopens each download', a
     localStorage.setItem('hud.lang', 'en');
     if (fixtureReply) sessionStorage.setItem('nerva.chat.session_id', 'office-copy-acceptance');
   }, !realModel);
-  // The ordinary lane fixtures only the reply; the opt-in local lane uses the real stream.
+  // The ordinary lane fixtures the chat and its reply; the opt-in local lane uses the real stream.
   const answer = 'Delivery in May.\n\nKeep this paragraph.\n\n| Item | Month |\n| --- | --- |\n| Apples | May |';
-  if (!realModel) await page.route('**/chat/stream', route => route.fulfill({
-    contentType: 'text/event-stream',
-    body: [{ type: 'start', agent: 'jarvis' }, { type: 'token', text: answer },
-      { type: 'end', agent: 'jarvis', text: answer }].map(e => 'data: ' + JSON.stringify(e) + '\n\n').join(''),
-  }));
+  const sent: { session_id?: string; expected_session_instance?: string }[] = [];
+  if (!realModel) {
+    // A selected chat accepts a message only once the hub has confirmed which copy of it this is,
+    // so the fixture chat answers the two reads that confirm it: its saved view and its presence.
+    await page.route('**/sessions/office-copy-acceptance/view*', route => route.fulfill({ json: {
+      session: 'office-copy-acceptance', session_instance: 'office-copy-instance', turns: [],
+    } }));
+    await page.route('**/sessions/office-copy-acceptance/presence*', route => route.fulfill({ json: {
+      state: 'present', instance: 'office-copy-instance',
+    } }));
+    await page.route('**/chat/stream', route => {
+      sent.push(route.request().postDataJSON());
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body: [{ type: 'start', agent: 'jarvis' }, { type: 'token', text: answer },
+          { type: 'end', agent: 'jarvis', text: answer }].map(e => 'data: ' + JSON.stringify(e) + '\n\n').join(''),
+      });
+    });
+  }
   await page.goto('/v2/chat');
   const prompt = realModel
     ? `Reply with exactly the text below. Keep the Markdown table syntax and add nothing else:\n\n${answer}`
@@ -46,6 +60,12 @@ test('chat creates and edits Word and Excel copies and reopens each download', a
     expect(end?.model_calls).toEqual([{ provider: 'ollama', model: selector }]);
   }
   const reply = page.locator('[data-turn="reply"]').filter({ hasText: 'Delivery in May.' }).last();
+  if (!realModel) {
+    // The message went once, to the confirmed copy of the fixture chat.
+    await expect(reply).toBeVisible();
+    expect(sent.map(body => [body.session_id, body.expected_session_instance]))
+      .toEqual([['office-copy-acceptance', 'office-copy-instance']]);
+  }
   const attach = page.getByRole('button', { name: 'Attach', exact: true });
   const preview = page.getByRole('dialog', { name: 'Attach document' });
   async function openFile(path: string) {
