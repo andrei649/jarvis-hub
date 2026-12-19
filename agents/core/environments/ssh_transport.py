@@ -363,6 +363,12 @@ class SshTransport:
         hardline = hardline_match(argv_list)
         if hardline is not None:
             return {"ok": False, "reason": f"hardline_denied:{hardline}"}
+        from agents.core.security.website_policy import command_refusal
+
+        # H645: the owner's refused websites hold for a remote child as for a local one.
+        refused = command_refusal(argv_list)
+        if refused is not None:
+            return {"ok": False, "reason": refused}
         workdir = self.resolve_cwd(host.target, cwd)
         if workdir is None:
             return {"ok": False, "reason": "cwd_outside_roots"}

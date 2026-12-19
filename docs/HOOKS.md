@@ -38,6 +38,10 @@ What a command may be:
   that script is bound by its hash like the program;
 - the hardline denylist applies, and an argument that looks like a key is refused (a
   command line is visible to every process on the host);
+- an argument that names a website you refuse, as a `scheme://host` URL or a `user@host:path`
+  target, refuses every run before the program starts (`website_blocked` in its last run, and
+  a guard fails closed; see
+  [refused websites in terminal commands](WEB_SEARCH.md#refused-websites-in-terminal-commands));
 - the arguments are fixed. **Nothing from an event is ever put on the command line**: there
   is no placeholder syntax and no shell.
 

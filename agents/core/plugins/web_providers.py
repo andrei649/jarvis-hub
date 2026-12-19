@@ -60,7 +60,7 @@ import socket
 import sys
 import unicodedata
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -524,6 +524,23 @@ def blocked_host(url_or_host: object) -> bool:
     if not host:
         return False
     return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def blocked_hosts(hosts: Iterable[object]) -> bool:
+    """True when ``JARVIS_WEB_BLOCKED_DOMAINS`` lists one of ``hosts`` (H645).
+
+    The list half of :func:`blocked_host`, compared the same way (an address in any
+    spelling, subdomains included), with the list read once: a terminal command can name
+    hundreds of hosts. The owner's own list is checked by the caller.
+    """
+    domains = blocked_domains()
+    if not domains:
+        return False
+    for value in hosts:
+        host = _normalize_host(str(value or ""))
+        if host and any(host == d or host.endswith("." + d) for d in domains):
+            return True
+    return False
 
 
 @dataclass(frozen=True)

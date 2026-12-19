@@ -248,6 +248,12 @@ class LocalHostTransport:
         hardline = hardline_match(argv_list)
         if hardline is not None:
             return {"ok": False, "reason": f"hardline_denied:{hardline}"}
+        from agents.core.security.website_policy import command_refusal
+
+        # H645: re-checked here, like the hardline, so a direct caller cannot skip it.
+        refused = command_refusal(argv_list)
+        if refused is not None:
+            return {"ok": False, "reason": refused}
         bounded = self.bound_timeout(timeout)
         if bounded is None:
             return {"ok": False, "reason": "invalid_timeout"}

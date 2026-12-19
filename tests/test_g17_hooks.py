@@ -361,6 +361,30 @@ def test_no_hook_runs_without_an_admin_credential(orch, hook_files, monkeypatch)
     assert _lines(hook_files.out) == []
 
 
+def test_a_hook_naming_a_refused_website_never_starts_and_its_guard_fails_closed(
+        orch, hook_files, monkeypatch, tmp_path):
+    # H645: a hook's fixed argv meets the owner's refused websites like any terminal command.
+    from agents.core import settings_db
+    from agents.core.security import website_policy
+
+    for name in ("JARVIS_WEB_BLOCKED_DOMAINS", "NERVA_WEB_BLOCKED_DOMAINS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
+    monkeypatch.setattr(settings_db, "_initialized", False)
+    monkeypatch.setattr(settings_db, "_initialized_for_path", None)
+    settings_db.put_category("security", {"website_blocklist": {
+        "enabled": True, "domains": ["refused.g17.example"], "shared_files": []}})
+    website_policy.invalidate_cache()
+    try:
+        _active(orch, hook_files, guard=True, extra=("https://refused.g17.example/in",))
+        verdict = _before(orch=orch)
+        assert verdict["blocked"] is True and "website_blocked" in verdict["message"]
+        assert runner.recent_runs(1)[0]["reason"] == "website_blocked"
+        assert _lines(hook_files.out) == []
+    finally:
+        website_policy.invalidate_cache()
+
+
 @pytest.mark.parametrize("guard", [False, True])
 def test_safe_mode_switch_and_kill_switch_stop_every_hook_and_block_nothing(orch, hook_files, monkeypatch,
                                                                             guard):

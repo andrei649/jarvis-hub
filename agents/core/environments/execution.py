@@ -187,6 +187,14 @@ class GovernedTargetRunner:
                 "reason": f"hardline_denied:{hardline}",
                 "target": target_label,
             }
+        # H645: a website the owner refused is refused here too, for every backend and
+        # whoever asked (an owner, a sub-agent, a job, a board child), and an approval
+        # does not reopen it. Like the hardline, nothing is decided, so nothing is audited.
+        from agents.core.security.website_policy import command_refusal
+
+        refused = command_refusal(command)
+        if refused is not None:
+            return {"ok": False, "reason": refused, "target": target_label}
 
         request = {"target": target, "command": command}
         if cwd is not None:

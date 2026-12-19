@@ -1822,7 +1822,15 @@ tasks, the scout or the gatherer); a gate refusal is never rescued. `JARVIS_WEB_
 `host:port`, unicode or punycode, or an IP in any spelling (`167838211`, `0xa010203` and
 `::ffff:10.1.2.3` all match `10.1.2.3`); it is a list of host names and addresses, not patterns. An
 entry naming no host (a typo) blocks nothing: it is logged as a warning and flagged by the
-verification command. **Cost of ON:** a named paid backend sends your queries to that vendor; rescue sends a
+verification command. A terminal command that names a listed site in a `scheme://host` URL or a
+`user@host:path` target, in any of these spellings, starts no process and answers
+`website_blocked`, approved or not. Only those two forms are read: a host without a scheme
+(`curl example.com`), an `ssh`/`nc`/`ping` host argument, a `host:path` target without a user and
+an address the shell or the program assembles are not seen, and a command that only mentions a
+listed URL as text (`grep`, `sed`, `git commit -m`, `echo`) is refused too, on the network-less
+sandbox as well (H645; see
+[refused websites in terminal commands](WEB_SEARCH.md#refused-websites-in-terminal-commands)).
+**Cost of ON:** a named paid backend sends your queries to that vendor; rescue sends a
 failed query to a second configured provider. **Revert:** unset the variable.
 
 ## Decision table

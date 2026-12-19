@@ -146,6 +146,45 @@ time, or hung documents hold it), `too_large`, `site_blocked` (`JARVIS_WEB_BLOCK
 `secret_in_url`, `tainted_turn`. The status is checked before the media type, so a 503 that
 answers in JSON is `fetch_failed`, not an unreadable page.
 
+## Refused websites in terminal commands
+
+A website you refuse (the `security.website_blocklist` setting, or `JARVIS_WEB_BLOCKED_DOMAINS`)
+is refused in terminal commands too (H645). A command that names it in one of the two forms below
+never starts, on the sandbox, this computer or an SSH target, and answers `website_blocked`.
+Subdomains count. Approval does not override this. The rule covers commands from you, a
+sub-agent, a scheduled job, a board task and your owner hooks (`docs/HOOKS.md`). When the list is
+on but cannot be read, any command that names a website in one of these forms answers
+`website_policy_unavailable`. Commands that name no website run as before.
+
+The check reads only these two forms, written on the command line:
+
+- A URL with a scheme, `scheme://host`: any scheme, anywhere in the command, including inside an
+  inline script or after another URL. Every host name in the URL's authority is read, as written
+  and percent-decoded, so shell syntax right after the host (`(curl https://site)`,
+  `$(curl https://site)`), a curl brace glob (`https://{site,other}/`) or an encoded name
+  (`site%2Eexample`) does not hide it. An address on `JARVIS_WEB_BLOCKED_DOMAINS` matches in any
+  spelling, as it does for `web_extract`.
+- A copy target with a user, `user@host:path` (scp, rsync, git); the host may be an IPv6 address
+  in brackets.
+
+It does not see:
+
+- a host written without a scheme (`curl example.com/in`, `wget example.com`);
+- the host argument of `ssh`, `nc`, `ping` and similar tools (`ssh user@example.com`);
+- a `host:path` target without a user (`scp notes.txt example.com:/drop`);
+- an address the shell or the program assembles: split by quotes, held in a variable, expanded
+  from a curl range (`https://site[1-3].example/`) or another expansion, read from a file, or
+  reached through a redirect.
+
+So this check narrows what an approved command can reach; it is not a network boundary. Your
+approval of each command is still the boundary on this computer. Sandbox commands have no network
+at all.
+
+The check reads text, not intent. A command that only mentions a refused URL is refused too, for
+example `grep -rn https://<refused site> src`, a `sed` edit, `echo`, or
+`git commit -m "… https://<refused site> …"`. Approval does not override this, and it applies on
+the sandbox as well, even though the sandbox has no network.
+
 ## Verification command
 
 ```bash

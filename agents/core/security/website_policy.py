@@ -1,5 +1,8 @@
 """H492 owner website refusals for URL-taking tools.
 
+H645: the same refusal for a terminal command that names a refused website
+(:func:`command_refusal`), checked by the terminal runner and its transports.
+
 Matching and bounded shared-file parsing are adapted from pinned Hermes Agent
 ``tools/website_policy.py`` (Nous Research, MIT); see website_policy.LICENSE.
 An enabled policy that cannot be read refuses the request instead of disappearing.
@@ -15,8 +18,9 @@ import re
 import stat
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from agents.core import settings_db
 from agents.core.env_config import env_str
@@ -278,4 +282,107 @@ def website_refusal(value: str | None = None) -> str | None:
     host = _host(value)
     if host and any(_matches(host, rule) for rule in (*owner_rules, *_env_rules())):
         return "website_blocked"
+    return None
+
+
+# H645: a website written on a command line a child process is about to run. Two forms are
+# read and nothing else: a ``scheme://host`` URL (any scheme, anywhere in an argument, an
+# inline script's string literal or another URL included) and a ``user@host:path``
+# scp/rsync/git target (its host may be an IPv6 address in brackets).
+_COMMAND_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}://([^\s'\"<>`|;&/?#]*)")
+_COMMAND_SCP = re.compile(
+    r"(?:^|(?<=[\s'\"=(]))[A-Za-z0-9._-]+@(\[[0-9A-Za-z:.%]+\]|[^\s/:@\\'\"]+):")
+# A host name holds letters, digits, '.', '-', '_' and non-ASCII (IDN) characters. Any other
+# character ends one: the shell syntax around a URL (')', '$(', '!'), a curl glob's braces and
+# comma, '@' and ':'. Each name an authority holds is read on its own.
+_HOST_NAME = re.compile(r"[A-Za-z0-9._\-\u0080-\U0010ffff]+")
+
+
+def _names(authority: str) -> list[str]:
+    """The authority whole, then each host name in it, as written and percent-decoded
+    (curl decodes a percent-encoded host name before it connects)."""
+    readings: list[str] = []
+    for spelling in dict.fromkeys((authority, unquote(authority))):
+        readings.append(spelling)
+        readings.extend(_HOST_NAME.findall(spelling))
+    return readings
+
+
+def _command_hosts(text: str) -> set[str]:
+    readings: list[str] = []
+    position = 0
+    while (match := _COMMAND_URL.search(text, position)) is not None:
+        authority = match.group(1)
+        # Readings of one URL's authority, all checked: the standard parser's (the host after
+        # the last '@'), the authority cut at a backslash, as browsers and some clients read
+        # it, and every host name in it. A parser difference or the shell syntax around a URL
+        # cannot hide a host.
+        readings.append(authority.split("\\", 1)[0])
+        readings.extend(_names(authority))
+        # One argument can hold a URL after another ('https://a.example,https://b.example/'):
+        # the search resumes right after this URL's '://'.
+        position = match.start(1)
+    for match in _COMMAND_SCP.finditer(text):
+        readings.extend(_names(match.group(1)))
+    return {host for host in map(_host, dict.fromkeys(readings)) if host}
+
+
+def _refuses(hosts: set[str], rules: Sequence[str]) -> bool:
+    """True when a rule matches one of ``hosts``, decided as :func:`_matches` decides it.
+
+    A rule without a glob marker is looked up in a set for the host and for each parent
+    name, so a command that names many hosts costs one pass, not hosts times rules.
+    """
+    names = frozenset(rule for rule in rules if not any(marker in rule for marker in "*?["))
+    globs = [rule for rule in rules if rule not in names]
+    for host in hosts:
+        if host in names or any(fnmatch.fnmatchcase(host, rule) for rule in globs):
+            return True
+        dot = host.find(".")
+        while dot >= 0:
+            if host[dot + 1:] in names:
+                return True
+            dot = host.find(".", dot + 1)
+    return False
+
+
+def command_refusal(command: str | Sequence[str]) -> str | None:
+    """H645: the owner's website refusal for a command a child process is about to run.
+
+    ``None`` when the command line names no website, or only websites the owner allows.
+    ``website_blocked`` when it names a refused one; ``website_policy_unavailable`` when
+    it names any website while the enabled policy cannot be read. A command that names no
+    website never reads the policy.
+
+    Only two forms written on the command line are read: a ``scheme://host`` URL and a
+    ``user@host:path`` target. A host written without a scheme (``curl example.com``), the
+    host argument of ssh, nc or ping, a ``host:path`` target without a user, and any
+    address the shell or the program assembles (quotes, variables, globbing, a file, a
+    redirect) are not seen, so this narrows an approved command and is not a network
+    boundary. A command that only mentions a refused URL as text is refused all the same.
+    """
+    parts = [command] if isinstance(command, str) else [str(item) for item in command or ()]
+    hosts: set[str] = set()
+    for part in parts:
+        hosts |= _command_hosts(part)
+    if not hosts:
+        return None
+    try:
+        _enabled, owner_rules = _owner_rules()
+    except Exception as exc:
+        logger.warning("Owner website policy unavailable (%s)", type(exc).__name__)
+        return "website_policy_unavailable"
+    if _refuses(hosts, (*owner_rules, *_env_rules())):
+        return "website_blocked"
+    # The URL tools also ask web_providers.blocked_host, which reads a
+    # JARVIS_WEB_BLOCKED_DOMAINS address in any spelling (167838211, 0xa010203 and
+    # ::ffff:10.1.2.3 are 10.1.2.3); blocked_hosts is its list check for many hosts at once.
+    try:
+        from agents.core.plugins.web_providers import blocked_hosts
+
+        if blocked_hosts(hosts):
+            return "website_blocked"
+    except Exception as exc:
+        logger.warning("Website block list unavailable (%s)", type(exc).__name__)
+        return "website_policy_unavailable"
     return None
