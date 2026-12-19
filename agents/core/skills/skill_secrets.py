@@ -28,6 +28,23 @@ keeps them narrower:
   skill pass.
 * **While missing.** :func:`missing` lists the required (not ``optional``, not reserved)
   names that are set nowhere; a skill's runnable commands refuse with :func:`setup_message`.
+
+A SKILL.md may also declare ``required_credential_files`` (an OAuth token, a client secret;
+Hermes reads each path under its home and reports a missing one as ``setup_needed``). Nerva
+looks for them narrower too (:func:`file_requirements`):
+
+* **Where.** Only in the skill's own folder, ``<data>/security/skill-credentials/<skill>/``
+  (:func:`credential_folder`), inside the hub's credential directory. The owner puts the files
+  there; the hub never writes, moves or deletes one (removing a skill leaves them).
+* **What counts.** A regular, non-empty file, with no link or junction anywhere from
+  ``security`` down. Presence only: a file is never opened, and its content goes nowhere.
+* **Which paths.** A declared path is third-party text. One that could name anything outside
+  the skill's folder (absolute, a drive, ``..``, ``.``, a backslash, ``~``, an empty part, a
+  part outside ``[A-Za-z0-9._-]``, more than four levels) is refused and never looked up.
+* **While missing.** :func:`missing_files` lists the declared files not in place (a refused
+  path counts); a skill's runnable commands refuse, and the message names a refused path only
+  by count. Nothing yet runs a skill's own scripts out of process, so no file is handed to
+  one.
 """
 
 from __future__ import annotations
@@ -35,6 +52,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
+import stat
 import threading
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -47,8 +65,12 @@ logger = logging.getLogger("jarvis.skills.secrets")
 PREFIX = "integration.skill."
 BIND_PREFIX = "integration.skillbind."
 MAX_VALUE = 4096
+#: Where a skill's declared credential files are looked for: ``<data>/<these>/<skill>/``.
+FILES_DIR = ("security", "skill-credentials")
+MAX_FILE_DEPTH = 4
 _SKILL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,127}\Z")
+_FILE_PART = re.compile(r"[A-Za-z0-9._-]{1,128}\Z")
 _LOCK = threading.Lock()
 
 
@@ -186,12 +208,117 @@ def missing(skill: Any) -> list[str]:
         return []
 
 
-def setup_message(skill_name: str, names: Iterable[str]) -> str:
+def _folder_name_ok(skill_name: Any) -> bool:
+    return isinstance(skill_name, str) and bool(_SKILL.fullmatch(skill_name)) and not skill_name.endswith(".")
+
+
+def credential_folder(skill_name: str) -> Path | None:
+    """``<data>/security/skill-credentials/<skill>``: where the owner puts the files the skill
+    declares. None for a name that cannot be a folder there."""
+    if not _folder_name_ok(skill_name):
+        return None
+    from agents.core.paths import data_path
+
+    return Path(data_path(*FILES_DIR, skill_name))
+
+
+def _file_parts(path: Any) -> tuple[str, ...] | None:
+    """A declared credential file as its parts under the skill's folder, or None when the
+    text could name anything outside it."""
+    if not isinstance(path, str):
+        return None
+    parts = tuple(path.split("/"))
+    if len(parts) > MAX_FILE_DEPTH:
+        return None
+    for part in parts:
+        if part in (".", "..") or part.endswith(".") or not _FILE_PART.fullmatch(part):
+            return None
+    return parts
+
+
+def _in_place(skill_name: str, parts: tuple[str, ...]) -> bool:
+    """A regular, non-empty file at ``<data>/security/skill-credentials/<skill>/<parts>``, with
+    no link or junction anywhere from ``security`` down. The file is never opened."""
+    from agents.core.paths import data_root
+
+    from .signing import _is_link_like
+
+    chain = (*FILES_DIR, skill_name, *parts)
+    try:
+        current = Path(data_root())
+        for depth, part in enumerate(chain, 1):
+            current = current / part
+            if _is_link_like(current):          # also what is not there at all
+                return False
+            info = current.lstat()
+            if depth == len(chain):
+                return stat.S_ISREG(info.st_mode) and info.st_size > 0
+            if not stat.S_ISDIR(info.st_mode):
+                return False
+    except Exception:  # noqa: BLE001 — a check that cannot run does not pass
+        logger.warning("a skill credential file could not be checked (skill=%s)", skill_name, exc_info=True)
+    return False
+
+
+def declared_files(skill: Any) -> list[dict]:
+    """The skill's declared credential files (``path``, ``description``); first path wins."""
+    manifest = getattr(skill, "manifest", None)
+    rows = manifest.get("required_credential_files") if isinstance(manifest, Mapping) else None
+    out, seen = [], set()
+    for row in rows if isinstance(rows, (list, tuple)) else ():
+        path = row.get("path") if isinstance(row, Mapping) else None
+        if isinstance(path, str) and path and path not in seen:
+            seen.add(path)
+            out.append(dict(row))
+    return out
+
+
+def file_requirements(skill: Any) -> list[dict]:
+    """Each declared credential file: whether it is in place and, for a path that is never
+    looked up, why (``unsafe_path``; ``invalid_skill`` when the skill's name cannot be a
+    folder). Never a file's content."""
+    skill_name = str(getattr(skill, "name", "") or "")
+    folder_ok = _folder_name_ok(skill_name)
+    out = []
+    for row in declared_files(skill):
+        entry: dict = {"path": row["path"]}
+        if row.get("description"):
+            entry["description"] = str(row["description"])
+        parts = _file_parts(row["path"])
+        if not folder_ok:
+            entry.update({"present": False, "refused": "invalid_skill"})
+        elif parts is None:
+            entry.update({"present": False, "refused": "unsafe_path"})
+        else:
+            entry["present"] = _in_place(skill_name, parts)
+        out.append(entry)
+    return out
+
+
+def missing_files(skill: Any) -> list[str]:
+    """The declared credential files not in place; a refused path counts as missing."""
+    return [row["path"] for row in file_requirements(skill) if not row["present"]]
+
+
+def setup_message(skill_name: str, names: Iterable[str], files: Iterable[str] = ()) -> str:
+    """Why a skill cannot run yet. A credential file is named only when its path is one the
+    check looks up; a refused path is third-party text, so it is only counted."""
     listed = ", ".join(names)
-    return (f"[skill:{skill_name}] needs setup before it can run: missing environment variable(s) "
-            f"{listed}. Set them in Skills → Import → Skill setup (or PUT /api/skills/setup/"
-            f"{skill_name}/<NAME>); the value is stored encrypted and handed only to this skill's "
-            "own commands.")
+    files = list(files)
+    shown = [path for path in files if _file_parts(path) is not None] if _folder_name_ok(skill_name) else []
+    parts = []
+    if listed:
+        parts.append(f"missing environment variable(s) {listed}. Set them in Skills → Import → Skill setup "
+                     f"(or PUT /api/skills/setup/{skill_name}/<NAME>); the value is stored encrypted and "
+                     "handed only to this skill's own commands.")
+    if shown:
+        parts.append(f"missing credential file(s) {', '.join(shown)}: put each one, as a regular file (not a "
+                     f"link), in security/skill-credentials/{skill_name}/ under the hub's data folder.")
+    if len(files) > len(shown):
+        parts.append(f"{len(files) - len(shown)} declared credential file path(s) refused: each must be a "
+                     "plain relative path inside the skill's own credential folder.")
+    said = " ".join(part if not index else part[0].upper() + part[1:] for index, part in enumerate(parts))
+    return f"[skill:{skill_name}] needs setup before it can run: {said}"
 
 
 def _require_declared(skill: Any, name: str) -> None:
@@ -288,5 +415,6 @@ def scrub(text: str, values: Iterable[str]) -> str:
     return out
 
 
-__all__ = ["BIND_PREFIX", "PREFIX", "SetupRefused", "clear_value", "declared", "forget_skill", "identity",
-           "missing", "passable", "requirements", "scrub", "set_value", "setup_message", "skill_env"]
+__all__ = ["BIND_PREFIX", "FILES_DIR", "PREFIX", "SetupRefused", "clear_value", "credential_folder", "declared",
+           "declared_files", "file_requirements", "forget_skill", "identity", "missing", "missing_files",
+           "passable", "requirements", "scrub", "set_value", "setup_message", "skill_env"]

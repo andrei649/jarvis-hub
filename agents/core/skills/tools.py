@@ -1166,16 +1166,19 @@ def read_skill(target: Any, name: Any, *, agent: str = "", session: str = "",
     if warning:
         reply["tainted"] = True
         reply["warning"] = warning
-    if getattr(skill, "required_env", None):
+    if getattr(skill, "required_env", None) or getattr(skill, "required_files", None):
         # H342: the instructions are still served, but the model is told the skill cannot
-        # do its work yet and which names the owner must set (never a value).
-        from .skill_secrets import missing, setup_message
+        # do its work yet: which names the owner must set and which declared credential
+        # files are not in place (never a value, never a file's content).
+        from .skill_secrets import file_requirements, missing, setup_message
 
         unset = missing(skill)
-        if unset:
+        absent = [row for row in file_requirements(skill) if not row["present"]]
+        if unset or absent:
             reply["readiness"] = "setup_needed"
-            reply["setup_needed"] = unset
-            reply["setup_note"] = setup_message(skill.name, unset)
+            # A refused path is third-party text: the note counts it, the list leaves it out.
+            reply["setup_needed"] = unset + [row["path"] for row in absent if "refused" not in row]
+            reply["setup_note"] = setup_message(skill.name, unset, [row["path"] for row in absent])
     return reply, skill, rendered
 
 
