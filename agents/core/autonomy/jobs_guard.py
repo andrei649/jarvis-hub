@@ -13,10 +13,13 @@ records written into the store by anything other than the validating API:
    tagged as quoted data — never fatal, so text a third party planted in a monitored
    source, or a digest that quotes an attack, cannot pause the job. Command shapes are
    not checked there: a triage feed legitimately quotes ``rm -rf /``. The loaded text is
-   then fenced as untrusted data by the caller. This scanner is separate from the
-   kernel's taint model; every job turn already carries the untrusted ``inbound``
-   origin (channel ``job``), so the kernel still sends any effect the model attempts
-   to the approval queue.
+   then fenced as untrusted data by the caller. What a turn read also reaches
+   authorization, through the turn's action origin that the Action Kernel and ToolRPC
+   judge: a script's or a monitor's output is read under the untrusted ``inbound``
+   origin, and output another job published (``context_from``) raises the origin to the
+   tainted-recall label (:func:`loaded_source_taint`). A turn that holds only the
+   owner's prompt and its own continuity starts with the trusted origin; the tool loop
+   raises it once a tool returns untrusted text.
 2. **Credential pair re-validation at use.** Nerva jobs cannot carry an endpoint or a
    key: a pin names a configured adapter, and a non-built-in adapter must be the
    owner's signed selection, whose endpoint and credential generation are bound
@@ -216,6 +219,38 @@ def sanitize_loaded_deep(value, *, source: str, _depth: int = 0):
     if isinstance(value, (list, tuple)):
         return [sanitize_loaded_deep(item, source=source, _depth=_depth + 1) for item in value]
     return value
+
+
+@contextmanager
+def loaded_source_taint(foreign: bool):
+    """Carry a foreign source's taint into authorization for one job turn.
+
+    *foreign* is true when the turn's prompt holds output another job published
+    (``context_from``): content this job does not control, which that job may have
+    copied from a hostile page or a script's raw stdout. The loose tier fences it as
+    data; this also raises the turn's action origin, the value every kernel-mediated
+    broker tags ``Action.origin`` from, to the tainted-recall label for the call, as a
+    turn that recalls untrusted memory is raised. So the Action Kernel escalates a grant
+    to approval, ToolRPC's quarantine holds an ungated irreversible tool for approval,
+    and the web tools follow only search results and send no new query. Escalate-only
+    (an origin that is already untrusted keeps its label) and scoped: the origin in
+    force on entry is restored on exit. The job's own continuity (its previous reply,
+    the owner's notes) is its history, as a chat's is, and does not raise it.
+    """
+    token = None
+    if foreign:
+        from agents.core.action_origin import bind_action_origin, current_action_origin
+        from agents.core.security.taint import TAINTED_RECALL_ORIGIN, is_untrusted_source
+
+        if not is_untrusted_source(current_action_origin()):
+            token = bind_action_origin(TAINTED_RECALL_ORIGIN)
+    try:
+        yield
+    finally:
+        if token is not None:
+            from agents.core.action_origin import reset_action_origin
+
+            reset_action_origin(token)
 
 
 # ── 2. provider/credential pair at use time ──────────────────────────────────
@@ -899,8 +934,9 @@ def job_turn_refusal(tool: str, arguments) -> str | None:
     ``desktop_run`` (every text it would type), ``file_write`` (the hub's control
     files, unit and agent folders, and scripts that would restart it) and, for every
     tool, a string naming the hub's own restart/update route. Only adds a refusal: a
-    call it lets through still goes to approval and the kernel unchanged (a job turn
-    carries the untrusted origin, so that is an approval card).
+    call it lets through goes on unchanged to ToolRPC, the approval queue and the
+    kernel, which judge it with the origin the turn carries (see
+    :func:`loaded_source_taint`).
     """
     job_id = _JOB_TURN.get()
     if job_id is None or not isinstance(arguments, dict):

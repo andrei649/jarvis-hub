@@ -415,6 +415,18 @@ including `self`, while preserving external sources and named notes. Previous
 output carries guidance to continue without repeating it; all source content
 remains fenced untrusted data.
 
+A run whose prompt includes another job's output is also authorized as untrusted,
+like a conversation that read untrusted text, because that output may repeat a page
+or a script's output written by someone else. While its model works, a tool that
+would send or publish something without asking (an email, a message, an HTTP post)
+waits for your approval instead, and with the Action Kernel on, any action the
+kernel would have run at once waits for approval too. Web access is limited: the
+run can open only pages that a web search returned, and it cannot start a new web
+search (a script or monitor job's model turn, already handled like an inbound
+message, keeps that rule's search allowance). The job's own previous output and its
+named notes do not limit it this way. If a chained job has to search the web, let
+the source job search and have the destination analyse what it publishes.
+
 Approval requests, queued-task receipts, suppressed replies, failures and unknown
 attempts do not replace a source's latest useful result. Older legacy summaries
 are not fabricated into cross-job output. Each saved result holds at most 8,000
