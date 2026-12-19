@@ -89,20 +89,26 @@ def registry_problems() -> list[str]:
     return problems
 
 
-def consent_screen(manifest: ExtensionManifest, decision: dict | None = None) -> dict:
+def consent_screen(manifest: ExtensionManifest, decision: dict | None = None, *,
+                   declined=()) -> dict:
     """What an owner reads before agreeing: every capability with its risk sentence,
     the exact declarations, and — when consent exists for another surface — the diff.
 
     ``decision`` is :meth:`ConsentDecision.as_dict`; its state and diff are copied, not
     recomputed, so the screen and the store can never disagree about what changed.
+    ``declined`` (H570) names declared capabilities this grant would leave off; a
+    stored partial grant shows up as ``granted_before``.
     """
     decision = decision or {}
+    declined = set(declined)
     capabilities = []
     for name in manifest.capabilities:
         entry = CAPABILITY_REGISTRY.get(name)
         if entry is None:  # pragma: no cover - registry_problems() is pinned by a test
             raise ValueError(f"capability_without_risk:{name}")
-        capabilities.append({"id": entry.id, "title": entry.title, "risk": entry.risk})
+        capabilities.append({"id": entry.id, "title": entry.title, "risk": entry.risk,
+                             "declined": name in declined})
+    granted_before = decision.get("granted_capabilities")
     return {
         "extension": manifest.id,
         "version": manifest.version,
@@ -116,6 +122,8 @@ def consent_screen(manifest: ExtensionManifest, decision: dict | None = None) ->
                         for name in manifest.events if name in EVENT_RISKS],
         "added_declarations": list(decision.get("added_declarations") or ()),
         "removed_declarations": list(decision.get("removed_declarations") or ()),
+        "declined": [name for name in manifest.capabilities if name in declined],
+        "granted_before": None if granted_before is None else list(granted_before),
     }
 
 
@@ -123,7 +131,8 @@ def render_screen(screen: dict) -> list[str]:
     """The same screen as plain lines (the CLI prints these before asking)."""
     lines = [f"Extension {screen['extension']} {screen['version']} asks to:"]
     for row in screen["capabilities"]:
-        lines.append(f"  * {row['title']} [{row['id']}]")
+        suffix = " (declined: stays off)" if row.get("declined") else ""
+        lines.append(f"  * {row['title']} [{row['id']}]{suffix}")
         lines.append(f"    {row['risk']}")
     for label, key in (("Tools", "tools"), ("Commands", "commands"), ("Events", "events")):
         if screen[key]:
@@ -135,7 +144,12 @@ def render_screen(screen: dict) -> list[str]:
         lines.extend(f"  + {item}" for item in screen["added_declarations"])
         lines.extend(f"  - {item}" for item in screen["removed_declarations"])
     elif screen["state"] == "granted":
-        lines.append("You already agreed to exactly this surface.")
+        before = screen.get("granted_before")
+        off = [row["id"] for row in screen["capabilities"] if before is not None and row["id"] not in before]
+        lines.append(f"You agreed before to all of this except: {', '.join(off)}." if off
+                     else "You already agreed to exactly this surface.")
+    if screen.get("declined"):
+        lines.append(f"Left off: {', '.join(screen['declined'])}. Agreeing grants only the rest.")
     return lines
 
 

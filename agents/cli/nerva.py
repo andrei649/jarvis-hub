@@ -294,6 +294,8 @@ def build_parser() -> argparse.ArgumentParser:
                                    help="show the consent screen (risks and what changed) and record nothing")
     extension_consent.add_argument("--yes", action="store_true",
                                    help="agree after the screen without the interactive question")
+    extension_consent.add_argument("--decline", action="append", default=[], metavar="CAPABILITY",
+                                   help="leave this declared capability off and grant the rest (repeatable)")
     extension_consent.add_argument("--json", action="store_true")
     extension_activate = extension_verbs.add_parser("activate", help="prove a consented descriptor in the sandbox and expose its tools and commands (owner)")
     extension_activate.add_argument("path", metavar="MANIFEST")
@@ -1471,13 +1473,15 @@ def _extension_descriptor(path, ctx):
 _CONSENT_DIFF_ITEM = re.compile(r"(?:capability|tool|command|command_requires_args|event):[a-z][a-z0-9_.]{0,160}")
 
 
-def _extension_consent_screen(ns: argparse.Namespace, ctx: Context, body: dict):
+def _extension_consent_screen(ns: argparse.Namespace, ctx: Context, body: dict, declined=()):
     """H570 — show what the owner is agreeing to before anything is recorded.
 
     The risk sentences come from this checkout's registry and the declarations from
     the descriptor validated here; only the state and the diff come from the hub, and
     each diff item is shape-checked before it is printed. Returns True to go on, or an
     exit code. Without a terminal the owner must say ``--yes``: a pipe never agrees.
+    ``declined`` capabilities are marked as staying off; an earlier partial grant the
+    hub reports is shown too, so agreeing again cannot widen it unseen.
     """
     from agents.core.extensions.capabilities import consent_screen, render_screen
     from agents.core.extensions.manifest import parse_manifest
@@ -1500,7 +1504,18 @@ def _extension_consent_screen(ns: argparse.Namespace, ctx: Context, body: dict):
                           for item in value) for value in diff.values())):
         ctx.err.write("consent preview returned a malformed response\n")
         return EXIT_FAILED
-    screen = consent_screen(parse_manifest(body), {"consent": state, "declared_digest": digest, **diff})
+    manifest = parse_manifest(body)
+    granted = report.get("granted_capabilities")
+    if granted is not None and (
+            state != "granted" or not isinstance(granted, list) or not granted
+            or any(not isinstance(name, str) or name not in manifest.capabilities for name in granted)
+            or len(set(granted)) != len(granted)):
+        ctx.err.write("consent preview returned a malformed response\n")
+        return EXIT_FAILED
+    decision = {"consent": state, "declared_digest": digest, **diff}
+    if granted is not None:
+        decision["granted_capabilities"] = granted
+    screen = consent_screen(manifest, decision, declined=declined)
     if ns.preview:
         if ns.json:
             ctx.dump({"ok": True, "preview": True, "screen": screen})
@@ -1682,13 +1697,29 @@ def cmd_extensions(ns: argparse.Namespace, ctx: Context) -> int:
         body = _extension_descriptor(ns.path, ctx)
         if body is None:
             return EXIT_FAILED
+        declined = list(dict.fromkeys(getattr(ns, "decline", None) or ()))
+        if declined:
+            # H570: review by capability. Checked here, before anything reaches the hub.
+            from agents.core.extensions.manifest import parse_manifest
+
+            declared = parse_manifest(body).capabilities
+            problem = ("--decline cannot be combined with --revoke" if ns.revoke
+                       else "--decline names a capability this descriptor does not declare"
+                       if any(name not in declared for name in declined)
+                       else "--decline leaves nothing to grant; to refuse, do not consent"
+                       if set(declared) <= set(declined) else None)
+            if problem:
+                ctx.err.write(problem + "\n")
+                return EXIT_FAILED
         if ns.action == "consent" and not ns.revoke:
-            agreed = _extension_consent_screen(ns, ctx, body)
+            agreed = _extension_consent_screen(ns, ctx, body, declined)
             if agreed is not True:
                 return agreed
         if ns.action == "consent":
-            report = ctx.client().post("/api/plugins/extensions/consent",
-                                       {"manifest": body, "revoke": bool(ns.revoke)})
+            request = {"manifest": body, "revoke": bool(ns.revoke)}
+            if declined:
+                request["capabilities"] = [name for name in declared if name not in declined]
+            report = ctx.client().post("/api/plugins/extensions/consent", request)
         else:
             report = ctx.client().post("/api/plugins/extensions/activate", {"manifest": body})
         if not isinstance(report, dict):
@@ -1702,8 +1733,9 @@ def cmd_extensions(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.say(f"Refused: {report.get('reason', 'unknown')}")
         elif ns.action == "consent":
             revoked = bool(ns.revoke or report.get("revoked") is True)
+            left_off = f"; left off: {', '.join(declined)}" if declined and not revoked else ""
             ctx.say("Consent withdrawn." if revoked else
-                    f"Consent recorded for {body['id']} ({report.get('declared_digest', '')[:12]}).")
+                    f"Consent recorded for {body['id']} ({report.get('declared_digest', '')[:12]}){left_off}.")
             warning = _restart_restore_warning("revoke" if revoked else "consent",
                                                restore_present, restore_state)
             if warning:

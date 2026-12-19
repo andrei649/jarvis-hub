@@ -189,6 +189,9 @@ class ExtensionConsentBody(BaseModel):
     # H570: read the consent screen (risk sentences and the diff against what was
     # agreed before) without recording anything.
     preview: bool = False
+    # H570: grant only these declared capabilities and leave the rest off. Absent
+    # grants every declared capability. Only a grant may name them.
+    capabilities: list[str] | None = Field(default=None, max_length=8)
 
 
 class ExtensionInstallBody(BaseModel):
@@ -278,6 +281,8 @@ async def extension_consent(body: ExtensionConsentBody):
     manifest, refusal = _extension_manifest(body)
     if refusal is not None:
         return refusal
+    if body.capabilities is not None and (body.preview or body.revoke):
+        return nocache_json({"ok": False, "reason": "capabilities_only_when_granting"}, status_code=422)
     store = ExtensionConsentStore()
     if body.preview:
         if body.revoke:
@@ -317,7 +322,7 @@ async def extension_consent(body: ExtensionConsentBody):
         return nocache_json({"ok": True, "revoked": removed,
                              "restart_restore": status, **store.check(manifest).as_dict()})
     try:
-        decision = store.grant(manifest)
+        decision = store.grant(manifest, capabilities=body.capabilities)
     except ValueError as exc:
         return nocache_json({"ok": False, "reason": str(exc)}, status_code=422)
     return nocache_json({"ok": True, "revoked": False, **decision.as_dict()})

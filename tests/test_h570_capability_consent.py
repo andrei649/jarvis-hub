@@ -30,11 +30,20 @@ from agents.core.extensions.capabilities import (
     registry_problems,
     render_screen,
 )
-from agents.core.extensions.consent import ExtensionConsentStore
+from agents.core.extensions.consent import (
+    CHANGED,
+    GRANTED,
+    NOT_GRANTED,
+    ExtensionConsentStore,
+    declared_digest,
+    granted_surface,
+)
 from agents.core.extensions.distribution import descriptor_member, installed_declarations
 from agents.core.extensions.doctor import doctor_installed
 from agents.core.extensions.manifest import CAPABILITIES, ManifestError, parse_manifest
+from agents.core.extensions.runtime import ExtensionRuntimeError
 from agents.core.routers import plugins
+from tests import test_extension_runtime as rt
 
 BASE = {
     "manifest_version": 1, "api_version": 1, "id": "boats", "version": "1.0.0",
@@ -278,3 +287,279 @@ def test_cli_doctor_needs_paths_or_installed_but_not_both(tmp_path, monkeypatch)
                         lambda: calls.append(1) or {"ok": True, "mode": "inspection_only",
                                                      "extensions": [], "errors": [], "order": []})
     assert main(["extensions", "doctor", "--installed", "--json"], context=context) == 0 and calls == [1]
+
+
+# ── review by capability: agree to part of a surface ─────────────────────────
+#
+# The owner reads the screen capability by capability and may leave some off. What
+# the owner declined is never exposed, dispatched, delivered, restored after a
+# restart or reported as callable; the sandbox still has to register the whole
+# declaration; and any change to the declaration asks again, even one that drops
+# exactly what was declined.
+
+rig = rt.rig
+
+EVERYTHING = '''
+def register():
+    return {"tools": ["boats.summarize"], "commands": ["boat_report"], "events": ["tool.completed"]}
+
+
+def call(tool, payload):
+    return {"tool": tool}
+
+
+def command(name, args):
+    return "Report: " + args
+
+
+def on_event(event, payload):
+    raise SystemExit(3)
+'''
+
+
+def everything():
+    return rt.descriptor(commands=["boat_report"], events=["tool.completed"])
+
+
+def test_a_partial_grant_records_only_the_capabilities_the_owner_chose(tmp_path):
+    store = ExtensionConsentStore(tmp_path / "consent.json")
+    manifest = everything()
+    decision = store.grant(manifest, capabilities=["tools"])
+    assert decision.state == GRANTED and decision.granted_capabilities == ("tools",)
+    checked = store.check(manifest)
+    assert checked.allowed and checked.granted_capabilities == ("tools",)
+    assert checked.grant_revision == decision.grant_revision
+    agreed = granted_surface(manifest, ("tools",))
+    assert (agreed.tools, agreed.commands, agreed.events) == (("summarize",), (), ())
+    assert checked.granted_digest == declared_digest(agreed) != declared_digest(manifest)
+    assert checked.as_dict()["granted_capabilities"] == ["tools"]
+    # Granting everything is the full grant every existing client already reads.
+    full = store.grant(manifest)
+    assert full.granted_capabilities is None and "granted_capabilities" not in full.as_dict()
+    assert full.grant_revision != decision.grant_revision
+    named = store.grant(manifest, capabilities=["commands", "events.observe", "tools"])
+    assert named.grant_revision == full.grant_revision
+
+
+@pytest.mark.parametrize("capabilities", [[], ["nope"], ["tools", "tools"], "tools", [3], ["commands"]])
+def test_a_grant_names_only_capabilities_the_manifest_declares(tmp_path, capabilities):
+    store = ExtensionConsentStore(tmp_path / "consent.json")
+    manifest = parse_manifest(raw())
+    with pytest.raises(ValueError, match="invalid_capability_grant"):
+        store.grant(manifest, capabilities=capabilities)
+    assert store.check(manifest).state == NOT_GRANTED
+
+
+def test_changing_which_capabilities_are_granted_is_a_new_grant(tmp_path):
+    store = ExtensionConsentStore(tmp_path / "consent.json")
+    first = store.grant(everything(), capabilities=["tools"])
+    assert store.grant(everything(), capabilities=["tools"]).grant_revision == first.grant_revision
+    assert store.grant(everything(), capabilities=["commands", "tools"]).grant_revision != first.grant_revision
+
+
+def test_a_manifest_change_after_a_partial_grant_asks_again(tmp_path):
+    store = ExtensionConsentStore(tmp_path / "consent.json")
+    store.grant(everything(), capabilities=["tools"])
+    widened = store.check(rt.descriptor(tools=["summarize", "translate"], commands=["boat_report"],
+                                        events=["tool.completed"]))
+    assert widened.state == CHANGED and widened.added == ("tool:boats.translate",)
+    # Dropping what was declined leaves exactly the granted part, but it is still not
+    # the document the owner reviewed.
+    dropped = store.check(rt.descriptor())
+    assert dropped.state == CHANGED and not dropped.allowed
+    assert dropped.removed == ("capability:commands", "capability:events.observe",
+                               "command:boat_report", "event:tool.completed")
+
+
+@pytest.mark.parametrize("tamper", [
+    lambda row: row.update(granted_capabilities="tools"),
+    lambda row: row.update(granted_capabilities=["root"]),
+    lambda row: row.update(granted_capabilities=[]),
+    lambda row: row.update(granted_capabilities=["tools", "commands"]),
+    lambda row: row.update(granted_capabilities=[["tools"]]),
+    lambda row: row.pop("reviewed_digest"),
+    lambda row: row.update(reviewed_digest="A" * 64),
+    lambda row: row.pop("granted_capabilities"),
+    lambda row: row.pop("grant_revision"),
+], ids=["string", "unknown", "empty", "unsorted", "nested", "no-review", "bad-review", "no-grant", "no-revision"])
+def test_a_malformed_partial_grant_is_not_a_grant(tmp_path, tamper):
+    path = tmp_path / "consent.json"
+    store = ExtensionConsentStore(path)
+    store.grant(everything(), capabilities=["tools"])
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    tamper(stored["grants"]["boats"])
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    assert store.check(everything()).state == NOT_GRANTED
+    assert store.granted_ids() == ()
+
+
+def test_a_hub_that_predates_partial_grants_reads_one_as_changed(tmp_path):
+    """Before this, a row granted a manifest when its declared_digest equalled the
+    manifest's. A partial row stores the digest of the granted part, so an older hub
+    reading it compares unequal and activates nothing rather than everything."""
+    path = tmp_path / "consent.json"
+    ExtensionConsentStore(path).grant(everything(), capabilities=["tools"])
+    row = json.loads(path.read_text(encoding="utf-8"))["grants"]["boats"]
+    assert row["declared_digest"] != declared_digest(everything())
+    assert row["reviewed_digest"] == declared_digest(everything())
+
+
+async def test_a_declined_capability_is_never_exposed_dispatched_or_delivered(rig):
+    from agents.core.commands import build_default_registry
+
+    registry = build_default_registry()
+    rig.runtime.commands = registry
+    rpc = rt._ToolRPC()
+    rig.runtime.rpc = rpc
+    rig.packages.write(EVERYTHING)
+    rig.consent.grant(everything(), capabilities=["tools"])
+    # register() still has to return the whole declaration for activation to succeed.
+    activation = await rig.runtime.activate(everything())
+    shown = activation.as_dict()
+    assert (shown["callable_tools"], shown["callable_commands"], shown["observed_events"]) == (
+        ["boats.summarize"], [], [])
+    assert list(rpc.tools) == ["boats.summarize"] and rig.runtime.callable_tools() == ("boats.summarize",)
+    assert registry.get("boat_report") is None
+    assert rig.runtime.observers("tool.completed") == ()
+    calls = len(rig.runner.calls)
+    with pytest.raises(ExtensionRuntimeError, match="event_not_observed"):
+        await rig.runtime.observe("boats", "tool.completed", {"tool": "file_read"})
+    with pytest.raises(ExtensionRuntimeError, match="command_not_activated"):
+        await rig.runtime.dispatch_command("boat_report", "today")
+    assert len(rig.runner.calls) == calls, "a declined surface builds no container"
+    assert await rig.runtime.dispatch("boats.summarize", {"text": "x"}) == {"tool": "boats.summarize"}
+
+
+async def test_declining_tools_keeps_them_off_the_tool_surface(rig):
+    from agents.core.commands import Principal, build_default_registry
+
+    registry = build_default_registry()
+    rig.runtime.commands = registry
+    rpc = rt._ToolRPC()
+    rig.runtime.rpc = rpc
+    rig.packages.write(EVERYTHING)
+    rig.consent.grant(everything(), capabilities=["commands", "events.observe"])
+    await rig.runtime.activate(everything())
+    assert rpc.tools == {} and rig.runtime.callable_tools() == ()
+    with pytest.raises(ExtensionRuntimeError, match="tool_not_activated"):
+        await rig.runtime.dispatch("boats.summarize", {})
+    reply = await registry.dispatch("/boat_report today", orch=None, principal=Principal(admin=True))
+    assert reply.status == "answered" and reply.reply == "Report: today"
+    assert rig.runtime.observers("tool.completed") == ("boats",)
+
+
+async def test_narrowing_a_grant_fences_the_live_activation_until_it_is_activated_again(rig):
+    from agents.core.commands import build_default_registry
+
+    registry = build_default_registry()
+    rig.runtime.commands = registry
+    rig.packages.write(EVERYTHING)
+    rig.consent.grant(everything())
+    await rig.runtime.activate(everything())
+    assert rig.runtime.observers("tool.completed") == ("boats",) and registry.get("boat_report") is not None
+    rig.consent.grant(everything(), capabilities=["tools"])
+    calls = len(rig.runner.calls)
+    with pytest.raises(ExtensionRuntimeError, match="consent_changed"):
+        await rig.runtime.observe("boats", "tool.completed", {"tool": "x"})
+    with pytest.raises(ExtensionRuntimeError, match="consent_changed"):
+        await rig.runtime.dispatch_command("boat_report", "today")
+    assert len(rig.runner.calls) == calls
+    await rig.runtime.activate(everything())
+    assert rig.runtime.observers("tool.completed") == () and registry.get("boat_report") is None
+
+
+async def test_a_fresh_host_restores_no_command_the_owner_declined(rig, monkeypatch):
+    from agents.core.acquisition.runtime import AcquisitionRuntime
+    from agents.core.commands import build_default_registry
+    from agents.core.extensions.activation_hints import ActivationHintStore
+
+    hints = ActivationHintStore(rig.root / "activation_hints.json")
+    rig.packages.write(EVERYTHING)
+    rig.consent.grant(everything(), capabilities=["tools", "events.observe"])
+    monkeypatch.setattr("agents.core.acquisition.sandbox_profile.DockerSandboxRunner",
+                        lambda **_kw: rig.runner)
+
+    def host():
+        return AcquisitionRuntime(enabled=lambda: True, root=rig.root / "acquisition",
+                                  commands=build_default_registry(),
+                                  extension_consent=rig.consent, activation_hints=hints)
+
+    first = host()
+    first.package_store, first.sandbox_profile = rig.packages, rig.runtime.profile
+    await first.extensions().activate(everything())
+    assert first.commands.get("boat_report") is None
+    # The restart hint keeps the whole declaration; the grant decides what comes back.
+    assert hints.read_all()[0].manifest == everything()
+    second = host()
+    assert second.restore_extension_commands() == ()
+    assert second.commands.get("boat_report") is None
+
+
+async def test_the_inspection_reports_only_granted_handlers_as_callable(rig):
+    from agents.core.commands import build_default_registry
+    from agents.core.extensions.doctor import inspect_acquisition
+
+    rig.runtime.commands = build_default_registry()
+    record = rig.packages.write(EVERYTHING)
+    record.manifest.update(name="boats", version="1.0.0", entrypoint="summarize")
+    rig.consent.grant(everything(), capabilities=["commands"])
+    await rig.runtime.activate(everything())
+    listed = SimpleNamespace(**vars(record), active=True, status="active")
+    rig.packages.list_records = lambda include_retained=True: [listed]
+    runtime = SimpleNamespace(is_enabled=lambda: True, package_store=rig.packages,
+                              extension_runtime=rig.runtime)
+    [row] = inspect_acquisition(runtime)["extensions"]
+    assert row["declared_tools"] == ["boats.summarize"] and row["declared_events"] == ["tool.completed"]
+    assert row["callable_tools"] == [] and row["callable_commands"] == ["boat_report"]
+    assert row["execution_available"] is True and row["reason"] == "activated"
+
+
+async def test_the_route_records_a_partial_grant_and_refuses_capabilities_anywhere_else(tmp_path, monkeypatch):
+    body = raw(commands=["boat_report"])
+    async with _app(tmp_path, monkeypatch) as client:
+        partial = await client.post("/api/plugins/extensions/consent",
+                                    json={"manifest": body, "capabilities": ["tools"]}, headers=HEADERS)
+        assert partial.status_code == 200
+        assert partial.json()["consent"] == "granted" and partial.json()["granted_capabilities"] == ["tools"]
+        preview = await client.post("/api/plugins/extensions/consent",
+                                    json={"manifest": body, "preview": True}, headers=HEADERS)
+        assert preview.json()["screen"]["granted_before"] == ["tools"]
+        assert any("except: commands" in line for line in render_screen(preview.json()["screen"]))
+        for extra in ({"preview": True}, {"revoke": True}):
+            refused = await client.post("/api/plugins/extensions/consent",
+                                        json={"manifest": body, "capabilities": ["tools"], **extra},
+                                        headers=HEADERS)
+            assert refused.status_code == 422 and refused.json()["reason"] == "capabilities_only_when_granting"
+        undeclared = await client.post("/api/plugins/extensions/consent",
+                                       json={"manifest": body, "capabilities": ["events.observe"]},
+                                       headers=HEADERS)
+        assert undeclared.status_code == 422 and undeclared.json()["reason"] == "invalid_capability_grant"
+    assert ExtensionConsentStore().check(parse_manifest(body)).granted_capabilities == ("tools",)
+
+
+def test_decline_marks_what_stays_off_and_grants_only_the_rest(tmp_path):
+    code, out, _err, posted = _cli(tmp_path, PREVIEW, "--decline", "commands", "--yes")
+    assert code == 0 and [body.get("preview", False) for body in posted] == [True, False]
+    assert posted[-1]["capabilities"] == ["tools"]
+    assert "Add owner slash commands [commands] (declined: stays off)" in out
+    assert "Left off: commands" in out
+
+
+@pytest.mark.parametrize("args", [
+    ("--decline", "events.observe"),
+    ("--decline", "commands", "--decline", "tools"),
+    ("--decline", "commands", "--revoke"),
+], ids=["undeclared", "nothing-left", "with-revoke"])
+def test_a_decline_that_names_nothing_declared_or_leaves_nothing_records_nothing(tmp_path, args):
+    code, _out, err, posted = _cli(tmp_path, PREVIEW, *args, "--yes")
+    assert code == 1 and posted == [] and "decline" in err
+
+
+def test_the_screen_says_when_the_earlier_agreement_left_capabilities_off(tmp_path):
+    granted = {**PREVIEW, "consent": "granted", "added_declarations": [], "granted_capabilities": ["tools"]}
+    code, out, _err, posted = _cli(tmp_path, granted, "--preview")
+    assert code == 0 and len(posted) == 1
+    assert "You agreed before to all of this except: commands." in out
+    hostile = {**granted, "granted_capabilities": ["tools", "events.observe"]}
+    code, out, err, posted = _cli(tmp_path, hostile, "--yes")
+    assert code == 1 and len(posted) == 1 and "malformed" in err
