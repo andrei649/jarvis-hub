@@ -8,6 +8,7 @@ posture overlay; the environment's layers; the agent registry — and never prin
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import os
 
@@ -198,3 +199,205 @@ def test_the_cli_and_explain_share_one_secret_rule():
     for (category, key), spec in list(settings_db._SPEC.items())[:200]:
         row = {"category": category, "key": key, "kind": spec.get("kind", "")}
         assert nerva._is_secret(row) == settings_db.secret_for_view(category, key, spec.get("kind", ""))
+
+
+# ── H248 acceptance: a key changed and removed while the hub runs ───────────────────────
+# Every reader of one setting (the store readers, the views, `nerva config get`, the
+# runtime settings the hub reloads every 30 s and the effective-value view) gets the same
+# value after the reload, and the view names the plane that supplied it: the declared
+# default, the owner's store or the administrator's pin.
+
+_EDITS = itertools.count(1)
+
+
+@pytest.fixture
+def managed(store, monkeypatch):
+    directory = store / "etc-nerva"
+    directory.mkdir()
+    monkeypatch.setenv("NERVA_MANAGED_DIR", str(directory))
+    # a test process (a non-root CI runner) owns its temp folder: trusted here only
+    monkeypatch.setattr(managed_scope, "_TRUST_ANY_OWNER_FOR_TESTS", True)
+    monkeypatch.setattr(settings_db, "_LAST_VALID_PIN", {})
+    managed_scope.invalidate()
+    saved = env_config.pinned_environment()
+    yield directory
+    env_config.pin_environment(saved)
+    managed_scope.invalidate()
+    os.environ.pop("JARVIS_MANAGED_DIR", None)
+
+
+def _edit_pins(directory, text: str | None) -> None:
+    """The administrator edits (with None: deletes) the managed config.yaml while the hub
+    runs. Nothing is invalidated: readers notice the edit by the file's stat signature,
+    which a distinct modification time keeps fresh even within one clock tick."""
+    path = directory / "config.yaml"
+    if text is None:
+        path.unlink()
+        return
+    path.write_text(text, encoding="utf-8")
+    stamp = (1_700_000_000 + next(_EDITS)) * 1_000_000_000
+    os.utime(path, ns=(stamp, stamp))
+
+
+def _hub():
+    from agents.core import orchestrator as orch_mod
+
+    hub = orch_mod.Orchestrator.__new__(orch_mod.Orchestrator)
+    hub._runtime_settings = {}
+    hub._env_ref_snapshot = {}
+    return hub
+
+
+def _every_reader(hub, category: str, key: str) -> tuple[dict, dict]:
+    """What each reader of one setting gets once the hub has reloaded its runtime settings
+    (what its settings watcher does every 30 s), and the effective-value view."""
+    hub.load_runtime_settings()
+    name = f"{category}.{key}"
+    view = config_resolve.explain(name)
+    code, out, err = _run(["config", "get", name])
+    assert code == EXIT_OK, err
+    seen = {
+        "settings_db.get_value": settings_db.get_value(category, key),
+        "settings_db.read_setting": settings_db.read_setting(category, key)[1],
+        "settings_db.get_category": next(r["value"] for r in settings_db.get_category(category)
+                                         if r["key"] == key),
+        "settings_db.get_all": next(r["value"] for r in settings_db.get_all()[category] if r["key"] == key),
+        "nerva config get": json.loads(out),
+        "hub runtime settings": hub.get_setting(name),
+        "config_resolve.explain": view["value"],
+    }
+    return seen, view
+
+
+def test_a_key_changed_and_removed_while_running_has_one_winner_for_every_reader(managed):
+    hub = _hub()
+    name = "llm.cloud_fallback"
+    declared = settings_db._SPEC[("llm", "cloud_fallback")]["value"]
+
+    def agree(value, plane: str) -> None:
+        seen, view = _every_reader(hub, "llm", "cloud_fallback")
+        assert seen == dict.fromkeys(seen, value), f"every reader should get {value!r} from {plane}"
+        assert view["supplied_by"] == plane, view
+        code, out, err = _run(["config", "get", name, "--explain"])
+        assert code == EXIT_OK, err
+        assert f"= {json.dumps(value)}  (supplied by: {plane})" in out and f"← {plane}" in out, out
+
+    agree(declared, "default")
+    assert _run(["config", "set", name, "always"])[0] == EXIT_OK             # the owner changes it
+    agree("always", "store")
+    _edit_pins(managed, "llm:\n  cloud_fallback: never\n")                 # the administrator pins it
+    agree("never", "managed")
+    _edit_pins(managed, "llm:\n  cloud_fallback: Never\n")                 # ... then mistypes the pin:
+    agree("never", "managed")                                                # the last valid pin stays
+    _edit_pins(managed, None)                                                # the administrator removes it
+    agree("always", "store")
+    assert _run(["config", "unset", name])[0] == EXIT_OK                     # the owner removes the change
+    agree(declared, "default")
+
+
+def test_a_process_that_never_read_the_valid_pin_says_what_a_running_hub_keeps(managed):
+    """`nerva config get --explain` runs in a process of its own, which cannot see the pin a
+    running hub kept. There it gets the owner's value, as the command's other readers do, and
+    names the owner's store; it marks the pin invalid and not applied and notes what a running
+    hub keeps. Until the pin is fixed, the command and the running hub disagree on the value."""
+    settings_db.put_category("llm", {"cloud_fallback": "always"})
+    _edit_pins(managed, "llm:\n  cloud_fallback: never\n")
+    assert settings_db.get_value("llm", "cloud_fallback") == "never"        # the hub reads the valid pin
+    _edit_pins(managed, "llm:\n  cloud_fallback: Never\n")
+    view = config_resolve.explain("llm.cloud_fallback")
+    pin = next(layer for layer in view["layers"] if layer["plane"] == "managed")
+    assert view["supplied_by"] == "managed" and pin["applies"] and pin["note"] == config_resolve.KEPT_PIN
+    code, out, _ = _run(["config", "get", "llm.cloud_fallback", "--explain"])
+    assert code == EXIT_OK and "the last valid pin applies" in out and config_resolve.KEPT_PIN in out
+    settings_db._LAST_VALID_PIN.clear()                                      # a process of its own
+    view = config_resolve.explain("llm.cloud_fallback")
+    pin = next(layer for layer in view["layers"] if layer["plane"] == "managed")
+    assert view["supplied_by"] == "store" and view["value"] == "always" and not pin["applies"]
+    assert pin["note"] == config_resolve.UNAPPLIED_PIN and "Never" not in pin["note"]
+    code, out, _ = _run(["config", "get", "llm.cloud_fallback", "--explain"])
+    assert code == EXIT_OK and "(invalid, not applied)" in out and config_resolve.UNAPPLIED_PIN in out
+    assert '= "always"  (supplied by: store)' in out and "← store" in out, out
+    code, out, _ = _run(["config", "get", "llm.cloud_fallback"])
+    assert code == EXIT_OK and json.loads(out) == "always"                   # not the hub's "never"
+
+
+def test_with_a_posture_the_runtime_and_the_store_readers_get_what_the_view_names(managed):
+    """The selected posture forces a value into the hub's runtime settings only (the view
+    names it there); the administrator's pin beats it for every reader, and removing the
+    pin while the hub runs hands the setting back to the posture."""
+    from agents.core import product_posture
+
+    hub = _hub()
+    category, key = "memory", "recall_enabled"
+    declared = settings_db._SPEC[(category, key)]["value"]
+    forced = product_posture.WAVE1_FLAGS[f"{category}.{key}"]
+    assert forced != declared
+    settings_db.put_category("product", {"posture": "companion_wave1"})
+
+    def agree(stored, runtime, plane: str) -> None:
+        seen, view = _every_reader(hub, category, key)
+        assert seen.pop("hub runtime settings") == runtime
+        assert seen == dict.fromkeys(seen, stored) and view["supplied_by"] == plane, (seen, view)
+        assert view.get("runtime", {"value": stored})["value"] == runtime
+        # the command shows the stored value and names the runtime value on a line of its own
+        code, out, err = _run(["config", "get", f"{category}.{key}", "--explain"])
+        assert code == EXIT_OK, err
+        assert f"= {json.dumps(stored)}  (supplied by: {plane})" in out, out
+        line = f"in the hub's runtime settings: {json.dumps(runtime)} (the selected posture forces it)"
+        assert runtime == stored or line in out, out
+
+    agree(declared, forced, "default")                     # the posture forces it in the runtime
+    _edit_pins(managed, f"{category}:\n  {key}: {json.dumps(declared)}\n")
+    agree(declared, declared, "managed")                   # the pin beats the posture everywhere
+    _edit_pins(managed, None)                              # the administrator removes the pin
+    agree(declared, forced, "default")
+    settings_db.put_category("product", {"posture": "off"})    # the owner deselects the posture
+    agree(declared, declared, "default")
+
+
+def test_a_dotenv_key_changed_and_removed_while_running_agrees_after_the_restart(tmp_path, monkeypatch):
+    """The .env files are read once per process: an edit reaches the hub's readers at its
+    next start (its successor environment and a fresh load), and from then on the hub's
+    environment, its provenance table, the load's prediction and the effective-value view
+    agree on the value and on the layer that supplies it."""
+    from agents.core import env_alias
+    from agents.core import env_provenance as ep
+
+    repo, home = tmp_path / "repo" / ".env", tmp_path / "home" / ".env"
+    home.parent.mkdir()
+    monkeypatch.setattr(ep, "REPO_ENV_FILE", repo)                 # no repo .env here
+    monkeypatch.setenv("JARVIS_USER_HOME", str(home.parent))
+    for key in ("JARVIS_OLLAMA_URL", "NERVA_OLLAMA_URL", env_alias.MARKER):
+        monkeypatch.delenv(key, raising=False)                     # restored, whatever a load sets
+    for state in ("_TABLE", "_FILES", "_LOADED", "_NOT_SET"):
+        monkeypatch.setattr(ep, state, type(getattr(ep, state))())
+    monkeypatch.setattr(ep, "_PROBLEMS", [])
+
+    def start() -> None:
+        """A hub (re)starts: the environment a self-restart hands it, then its load."""
+        shell = ep.successor_environ(os.environ)
+        for key in ("JARVIS_OLLAMA_URL", "NERVA_OLLAMA_URL"):
+            if key not in shell:
+                os.environ.pop(key, None)
+        monkeypatch.setattr(ep, "_LOADED", {})                     # a new process remembers no load
+        ep.load_layered_env(repo, home)
+
+    def agree(value: str | None, layer: str | None) -> None:
+        shell = ep.successor_environ(os.environ)                   # what `nerva` sees from its shell
+        view = config_resolve.explain("NERVA_OLLAMA_URL", shell)
+        row = ep.provenance().get("JARVIS_OLLAMA_URL")             # the name the hub reads (RB-2)
+        assert os.environ.get("JARVIS_OLLAMA_URL") == value == ep.hub_value("NERVA_OLLAMA_URL", shell)
+        assert (row or {}).get("layer") == layer
+        assert view["supplied_by"] == (ep.LABELS[layer] if layer else "unset") and view["set"] is bool(layer)
+
+    first, second = "http://127.0.0.1:11434", "http://127.0.0.1:11435"
+    home.write_text(f"NERVA_OLLAMA_URL={first}\n", encoding="utf-8")
+    start()
+    agree(first, ep.USER_ENV)
+    home.write_text(f"NERVA_OLLAMA_URL={second}\n", encoding="utf-8")   # the owner edits it while
+    assert os.environ["JARVIS_OLLAMA_URL"] == first                        # the hub runs: it keeps
+    start()                                                                # what it loaded until
+    agree(second, ep.USER_ENV)                                             # its next start
+    home.write_text("# NERVA_OLLAMA_URL removed\n", encoding="utf-8")     # the owner removes it
+    start()
+    agree(None, None)

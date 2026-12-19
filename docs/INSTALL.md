@@ -234,6 +234,28 @@ names the file. Settings pins are read on every settings read (runtime consumers
 up within 30 s, as with any settings change); environment pins at the next start of the hub.
 Safe mode still applies its stricter limits on top of a pin.
 
+To see which value is in effect and where it comes from, run
+`nerva config get llm.cloud_fallback --explain`. It prints the value, which plane supplies it
+(`default`, `store`, `environment reference` or `managed`) and every layer that has a say. When
+the owner or the administrator changes or removes a setting while the hub runs, every reader in
+the hub settles on one value within 30 s, and the command names the plane that supplies it,
+with these exceptions:
+
+- A setting the selected product posture forces has two values. The hub's runtime settings use
+  the posture's value. Readers of the settings store and the command show the stored value (or
+  the default), and the command prints the runtime value on a separate line ("in the hub's
+  runtime settings: … (the selected posture forces it)"). An administrator's pin beats the
+  posture for every reader.
+- The command runs in its own process, so it cannot see a pin a running hub kept. When an edit
+  makes a pin invalid after a running hub read a valid one, that hub keeps the valid pin in
+  force, but the command shows the owner's value and names `store` (`default` when the owner
+  has not changed the setting). It marks the managed layer "invalid, not applied" and adds that
+  a hub that read a valid pin before the edit keeps that pin in force, and that a hub refuses to
+  start on the invalid pin until the administrator fixes it. Until then the command and the
+  running hub disagree on the value.
+- The command checks a `${env:NAME}` reference against its own environment, which can differ
+  from the hub's.
+
 ## After the install
 
 - Start: `./start.sh` / `START.bat` → `http://127.0.0.1:8080/v2`.

@@ -2505,8 +2505,10 @@ def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
         if layer.get("leaves"):
             bits.append("pinned at " + ", ".join(str(leaf) for leaf in layer["leaves"]))
         if layer.get("invalid"):
-            bits.append("(invalid, not applied)")
+            bits.append("(invalid; the last valid pin applies)" if layer.get("applies") else "(invalid, not applied)")
         ctx.say("  ".join(bits))
+        if layer.get("note"):
+            ctx.say(f"      {layer['note']}")
     if view.get("expands"):
         ctx.say("  readers get its environment references expanded (the value is not shown here)")
     if view.get("runtime"):
