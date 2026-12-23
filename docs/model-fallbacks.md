@@ -45,7 +45,8 @@ Each row is checked again when it is needed. A row is skipped, and the reply's
 notice says why, when:
 
 - the agent only uses local models, `JARVIS_STRICT_LOCAL` is on, the turn holds
-  private memory, or `llm.cloud_fallback` is `never` (cloud rows);
+  private memory, `llm.cloud_fallback` is `never`, or the saved model choices of the
+  conversations cannot be read (cloud rows);
 - the model is not approved for the agent, or a managed policy pins another one;
 - the daily spend cap is reached (cloud rows);
 - the provider has no key, refused its key earlier in the turn, or now answers
@@ -92,6 +93,8 @@ The list is not used when:
 - the provider took too long to answer, or dropped the connection without an
   answer. The request may still be running there, so it is not sent twice;
 - a job or a caller pinned the model or chose a reasoning level;
+- the message, the conversation or its channel has a model or a reasoning level of its
+  own, set with `/model`, `/reasoning` or the channel settings;
 - a managed policy pins the model that failed;
 - the agent is Howard, which keeps its own local route;
 - the opt-in `memory.context_compression` prepares the turn;

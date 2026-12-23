@@ -591,3 +591,86 @@ async def test_a_turn_that_is_cancelled_still_bills_the_paid_rounds(hub, ledger,
     with pytest.raises(asyncio.CancelledError):
         await task
     assert ledger()[0] == pytest.approx(CLAUDE_ROUND_USD)
+
+
+# ── the choices and prices set elsewhere ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+async def test_what_the_pages_say_a_turn_cost_is_the_sum_of_its_models(hub, ledger, path):
+    """The paid round of the first model is in the run history and the trace, not only in the ledger."""
+    effect = []
+    hub.tools(effect)
+    order(local_row())
+    hub.answers = {"anthropic": lambda row: httpx.Response(529) if effect else paid_call(),
+                   "lm-studio": lambda row: local_reply(stream=row.stream)}
+    shown, trace = [], hub.orch._update_cognition
+
+    def seen(*args, **kwargs):
+        from agents.core.cognition_trace import _turn_cost
+
+        shown.append(_turn_cost(hub.orch, "steve", "", ""))
+        return trace(*args, **kwargs)
+
+    hub.orch._update_cognition = seen
+    await hub.ask(path=path)
+    assert ledger()[0] == pytest.approx(CLAUDE_ROUND_USD)
+    assert shown[0]["cost"] == pytest.approx(CLAUDE_ROUND_USD) and shown[0]["tokens_in"] > 1_000_000
+    assert (shown[0]["model"], shown[0]["locality"], shown[0]["unpriced_calls"]) == ("backup", "local", 0)
+    run = hub.orch.run_history.timeline("steve")[0]
+    assert run["cost"] == pytest.approx(CLAUDE_ROUND_USD) and run["priced"] is True
+
+
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+async def test_a_paid_round_of_a_named_endpoint_keeps_the_price_the_owner_declared(hub, ledger, path):
+    """The endpoint serves a model name with a vendor price; the declared one counts after the hop too."""
+    effect = []
+    hub.tools(effect)
+    order(local_row())
+    hub.orch.llm_router._claude_backend._custom_endpoint_runtime = SimpleNamespace(
+        endpoint=SimpleNamespace(identity="custom:alpha", price={"input": 1.0, "output": 2.0}))
+    hub.answers = {"anthropic": lambda row: httpx.Response(529) if effect else paid_call(),
+                   "lm-studio": lambda row: local_reply(stream=row.stream)}
+    assert (await hub.ask(path=path))["said"] == "local answer"
+    spent, rows = ledger()
+    assert set(rows) == {f"custom:alpha/{CLAUDE}", "backup"}
+    assert spent == pytest.approx(1.2)
+
+
+@pytest.fixture
+def choices(tmp_path):
+    from agents.core import session_runtime
+
+    path = tmp_path / "runtime_choices.json"
+
+    def use(text=None):
+        if text is not None:
+            path.write_text(text, encoding="utf-8")
+        store = session_runtime.RuntimeChoiceStore(path)
+        session_runtime.use_store(store)
+        return store
+
+    yield use
+    session_runtime.use_store(None)
+
+
+async def test_a_damaged_choice_file_keeps_cloud_rows_out_of_the_list(hub, choices):
+    choices('{"sessions": {')
+    local_only(hub)
+    order(claude_row(), local_row())
+    hub.answers = {"lm-studio": lambda row: httpx.Response(503) if row.model == "first" else local_reply(),
+                   "anthropic": 200}
+    payload = await hub.ask()
+    assert payload["said"] == "local answer"
+    assert hub.wires() == [("lm-studio", "first"), ("lm-studio", "backup")]
+    assert "the saved model choices cannot be read" in notices(payload)
+
+
+async def test_a_model_chosen_for_the_conversation_is_not_replaced_by_the_list(hub, choices):
+    store = choices()
+    local_only(hub)
+    order(gemini_row(), local_row())
+    hub.answers = {"lm-studio": 503, "gemini": 200}
+    store.update("session", hub.sid, model={"provider": "lm-studio", "model": "first"})
+    await hub.ask()
+    assert set(hub.wires()) == {("lm-studio", "first")}

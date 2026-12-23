@@ -11,6 +11,8 @@ from .client import HubError
 from .custom_endpoints import BASE as CUSTOM
 
 SIGNED = "/api/admin/llm/provider-selection"
+BUILTIN = "/api/admin/llm/builtin-models"
+POLICIES = ("local", "no-training", "trains-on-inputs", "unknown")
 RUNTIME = "/api/status/runtime"
 
 
@@ -84,12 +86,7 @@ def _catalog(client):
                     item["details"] = details
             if kind != "local":
                 item.update(host=_label(row["host"]), data_policy=_label(row["data_policy"]))
-                if item["data_policy"] not in (
-                    "local",
-                    "no-training",
-                    "trains-on-inputs",
-                    "unknown",
-                ):
+                if item["data_policy"] not in POLICIES:
                     raise ValueError("unknown policy")
             if kind == "custom":
                 if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", item["provider"]):
@@ -108,7 +105,48 @@ def _catalog(client):
                     package_hash=row["package_hash"], revision=_revision(catalog["revision"])
                 )
             choices.append(item)
-    return choices, unavailable
+    builtin, setup, compatible = _builtin(client, unavailable)
+    return choices + builtin, unavailable, setup, compatible
+
+
+def _builtin(client, unavailable):
+    """Built-in cloud models with a key on the hub, and the providers that need one."""
+    try:
+        catalog = client.get(BUILTIN)
+    except HubError as exc:
+        if exc.status not in (404, 409, 503):
+            raise
+        unavailable.append("builtin")
+        return [], [], None
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("providers"), list):
+        raise ValueError("invalid catalog")
+    if not isinstance(catalog["revision"], str) or not re.fullmatch(r"[0-9a-f]{64}", catalog["revision"]):
+        raise ValueError("invalid revision")
+    choices, setup = [], []
+    for row in catalog["providers"]:
+        provider = _label(row["provider"])
+        if row["configured"] is not True:
+            setup.append(provider)
+            continue
+        if row["managed"] is not False:
+            unavailable.append(provider + " (set by an administrator)")
+            continue
+        active = row.get("active_model")
+        models = [(_label(entry["model"]), entry["data_policy"]) for entry in row["models"]]
+        if row["any_model"] is True:
+            models.append((None, row["data_policy"]))  # the owner types the model ID
+        for model, policy in models:
+            if policy not in POLICIES:
+                raise ValueError("unknown policy")
+            choices.append({
+                "kind": "builtin", "provider": provider, "model": model,
+                "active": model is not None and model == active,
+                "host": _label(row["host"]), "data_policy": policy, "revision": catalog["revision"],
+            })
+    compatible = catalog.get("compatible")
+    if compatible is not None:
+        compatible = _label(compatible["provider"]) + "/" + _label(compatible["model"])
+    return choices, setup, compatible
 
 
 def _details_line(details):
@@ -172,6 +210,28 @@ def _select(client, item):
     )
 
 
+class _Declined(Exception):
+    """The owner did not accept what the hub asked them to confirm."""
+
+
+def _select_builtin(client, item, ctx):
+    """One reviewed write; what the hub's selection checks report is shown and accepted first."""
+    body = {"revision": item["revision"], "provider": item["provider"], "model": item["model"]}
+    try:
+        result = client.request("PUT", BUILTIN, body)
+    except HubError as exc:
+        if exc.status != 409 or not exc.needs:
+            raise
+        ctx.say("".join(char if char.isprintable() else " " for char in exc.reason)[:2000])
+        ctx.say("Type accept to choose this model anyway. Anything else cancels.")
+        if ctx.inp.readline().strip() != "accept":
+            raise _Declined from None
+        body.update(dict.fromkeys(exc.needs, True))
+        result = client.request("PUT", BUILTIN, body)
+    return any(row.get("provider") == item["provider"] and row.get("active_model") == item["model"]
+               for row in result["providers"])
+
+
 def run(ns, ctx):
     from agents.core.paths import profile_error, profile_name
 
@@ -194,7 +254,7 @@ def run(ns, ctx):
         if address.scheme not in ("http", "https") or not address.hostname:
             raise ValueError("invalid hub")
         host = _label(address.scheme + "://" + address.netloc.rpartition("@")[2])
-        choices, unavailable = _catalog(client)
+        choices, unavailable, setup, compatible = _catalog(client)
         if ns.json:
             ctx.dump(
                 {
@@ -203,22 +263,32 @@ def run(ns, ctx):
                     "scope": scope,
                     "choices": choices,
                     "unavailable": unavailable,
+                    "needs_setup": setup,
                 }
             )
             return EXIT_OK
         ctx.say(f"Hub {host}   Profile {profile} ({scope})   * selected within its route")
         if unavailable:
             ctx.say("Unavailable catalogs — " + ", ".join(unavailable))
+        if setup:
+            ctx.say("Built-in providers without a key — " + ", ".join(setup))
         ctx.say(
             "Local choices switch the local model. Custom and signed choices set the compatible route."
         )
+        if any(item["kind"] == "builtin" for item in choices):
+            ctx.say(
+                "Built-in Gemini and Claude choices set that provider's own model. "
+                "Other built-in choices set the compatible route."
+            )
+        if compatible:
+            ctx.say(f"The compatible route now uses {compatible}. It is tried before Gemini.")
         ctx.say(
             "Availability, credentials and actual routing are checked separately. No chat is sent."
         )
         for n, item in enumerate(choices, 1):
             ctx.say(
                 f"{n}. {'*' if item['active'] else ' '} {item['kind']}  {item['provider']}  "
-                f"{item['model']}  {item.get('host', '')}"
+                f"{item['model'] or '(type a model ID)'}  {item.get('host', '')}"
             )
             if item.get("details"):
                 ctx.say("   " + _details_line(item["details"]))
@@ -233,13 +303,22 @@ def run(ns, ctx):
         if answer not in {str(n) for n in range(1, len(choices) + 1)}:
             raise argparse.ArgumentTypeError("choose a listed number")
         item = choices[int(answer) - 1]
+        if item["model"] is None:
+            ctx.say(f"Model ID on {item['provider']}, or press Enter to cancel.")
+            typed = ctx.inp.readline().strip()
+            if not typed:
+                return EXIT_OK
+            item = {**item, "model": _label(typed)}
         ctx.say(json.dumps(item, ensure_ascii=False))
         word = "select"
         if item["kind"] != "local":
             word = "accept"
-            ctx.say(
-                "This replaces the compatible model choice. Future requests may leave this machine."
-            )
+            if item["kind"] == "builtin" and item["provider"] in ("gemini", "anthropic"):
+                ctx.say("This sets the model for this provider. Requests to it leave this machine.")
+            else:
+                ctx.say(
+                    "This replaces the compatible model choice. Future requests may leave this machine."
+                )
             ctx.say(
                 "Accept unknown pricing and the displayed data policy. Other routing and history rules still apply."
             )
@@ -253,9 +332,12 @@ def run(ns, ctx):
             ctx.err.write("Hub changed. Review the choices again.\n")
             return EXIT_FAILED
         writing = True
-        if _select(client, item):
+        if _select_builtin(client, item, ctx) if item["kind"] == "builtin" else _select(client, item):
             ctx.say("Hub confirmed the selection.")
             return EXIT_OK
+    except _Declined:
+        ctx.say("Cancelled.")
+        return EXIT_OK
     except HubError as exc:
         if exc.status in (401, 403) and not writing:
             raise

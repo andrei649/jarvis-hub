@@ -337,7 +337,7 @@ async def _reviewed_model_write(request, schema, apply, read, key, section, inva
         return nocache_json({"error": f"review_{section}"}, status_code=409)
     if refused is not None:
         return refused
-    await _audit_settings_change("llm", [key])
+    await _audit_settings_change("llm", key(edit) if callable(key) else [key])
     return await read(request)
 
 
@@ -532,6 +532,141 @@ async def admin_edit_local_fallbacks(request: Request):
     """Replace the reviewed order under the same settings lock as terminal edits."""
     return await _reviewed_model_write(request, FallbackEdit, _edit_fallbacks, admin_local_fallbacks,
                                        "local_fallbacks", "local_fallbacks", "invalid_local_fallbacks")
+
+
+# ── built-in cloud models (H031) ─────────────────────────────────────────────────
+
+#: Built-in providers with their own model setting; every other one shares the
+#: compatible provider/model pair.
+_OWN_MODEL_SETTING = {"gemini": "gemini_model", "anthropic": "claude_model"}
+
+
+class BuiltinModelEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    provider: str = Field(min_length=1, max_length=64)
+    model: str = Field(min_length=1, max_length=256)
+    confirm_expensive: bool = False
+    acknowledge_training: bool = False
+
+
+def _builtin_values(provider, model):
+    own = _OWN_MODEL_SETTING.get(provider)
+    return {own: model} if own else {"compatible_provider": provider, "compatible_model": model}
+
+
+def _builtin_view(identity):
+    """The built-in cloud providers, their known models and the current choices, offline."""
+    from agents.core import managed_scope, settings_db
+    from agents.core.llm.fallback_settings import (
+        cloud_fallback_providers,
+        fixed_models,
+        provider_host,
+    )
+    from agents.core.llm.providers import get_profile, provider_catalog
+
+    profile, scope = identity
+    if not profile or scope not in {"named", "custom", "default"}:
+        raise ValueError("unknown running profile")
+    policy = managed_scope.scope()
+    pair = settings_db.compatible_pair_state()
+    chosen = {key: get_value("llm", key) for key in _OWN_MODEL_SETTING.values()}
+    rows = []
+    for item in provider_catalog():
+        # The ChatGPT plan is chosen with its own account connection, not here.
+        if item["id"] not in cloud_fallback_providers():
+            continue
+        provider, own = item["id"], _OWN_MODEL_SETTING.get(item["id"])
+        host = provider_host(provider)
+        active = chosen[own] if own else (pair[2] if pair[1] == provider else "")
+        models = [m for m in dict.fromkeys(_known_models(item)) if m]
+        if provider == "gemini":
+            options = next(row["opts"] for row in settings_db.DEFAULTS
+                           if (row["category"], row["key"]) == ("llm", "gemini_model"))
+            models = [m for m in dict.fromkeys([active, *options]) if _displayable_model(m)]
+        declared = get_profile(provider)
+        rows.append({
+            "provider": provider, "name": item["display_name"], "host": host,
+            "configured": item["configured"] is True and bool(host),
+            "active_model": active if _displayable_model(active) else None,
+            # The others take any model ID.
+            "any_model": provider != "gemini" and fixed_models(provider) is None,
+            "managed": any(managed_scope.setting_pin("llm", key, policy) is not None
+                           for key in _builtin_values(provider, "")),
+            "models": [{"model": m, "data_policy": declared.data_policy_for(m)[0]} for m in models],
+            "data_policy": item["data_policy"]["policy"],
+        })
+    # What answers on the compatible route now: it goes before Gemini.
+    router_ = getattr(get_orch(), "llm_router", None)
+    live = (getattr(router_, "_compatible_provider_id", ""), getattr(router_, "_compatible_model", ""))
+    if getattr(router_, "_compatible_backend", None) is None:
+        live = pair[1:]
+    compatible = {"provider": live[0], "model": live[1]} if live[0] and _displayable_model(live[1]) else None
+    view = {"profile": profile, "scope": scope, "providers": rows, "compatible": compatible}
+    payload = json.dumps([str(settings_db.DB_PATH), pair, chosen, view], sort_keys=True).encode()
+    view["revision"] = hmac.digest(_TASK_VIEW_KEY, payload, "sha256").hex()
+    return view
+
+
+def _edit_builtin(identity, edit):
+    from agents.core import settings_db
+    from agents.core.llm.provider_selection import SelectionConflict
+    from agents.core.llm.providers.selection_gates import SelectionBusy, SelectionUnavailable
+
+    stale = nocache_json({"error": "review_builtin_models"}, status_code=409)
+    invalid = nocache_json({"error": "invalid_builtin_model"}, status_code=422)
+    view = _builtin_view(identity)
+    row = next((r for r in view["providers"] if r["provider"] == edit.provider), None)
+    if (row is None or not _displayable_model(edit.model) or edit.model != edit.model.strip()
+            or not row["any_model"] and edit.model not in [m["model"] for m in row["models"]]):
+        return invalid
+    if edit.revision != view["revision"] or row["managed"]:
+        return stale
+    if not row["configured"]:
+        return nocache_json({"error": "provider_not_configured"}, status_code=409)
+    values = _builtin_values(edit.provider, edit.model)
+    if validate_category("llm", values) or route_only_problems("llm", values):
+        return invalid
+    refused = _confirm_choices(values, confirm_expensive=edit.confirm_expensive,
+                               acknowledge_training=edit.acknowledge_training, surface="model picker",
+                               current=lambda key: get_value("llm", key))
+    if refused is not None:
+        return refused
+    try:
+        pair = settings_db.compatible_pair_state() if "compatible_model" in values else None
+        written = put_category("llm", values, expected_pair_revision=pair[0] if pair else None)
+    except (SelectionConflict, SelectionBusy, SelectionUnavailable):
+        return stale
+    return None if written == (len(values), []) else stale
+
+
+@router.get("/api/admin/llm/builtin-models", dependencies=[Depends(admin_guard)])
+async def admin_builtin_models(request: Request):
+    """The built-in cloud providers and models an owner may choose. No provider is contacted."""
+    identity = getattr(request.app.state, "runtime_profile", (None, None))
+    try:
+        view = await asyncio.to_thread(_builtin_view, identity)
+    except (ValueError, RuntimeError, OSError, sqlite3.Error):
+        return nocache_json({"error": "builtin_models_unavailable"}, status_code=503)
+    return nocache_json(view)
+
+
+@router.put("/api/admin/llm/builtin-models", dependencies=[Depends(admin_guard)], openapi_extra={
+    "requestBody": {"required": True, "content": {"application/json": {"schema": BuiltinModelEdit.model_json_schema()}}},
+})
+async def admin_choose_builtin_model(request: Request):
+    """Choose one reviewed built-in provider and model, then use it from the next turn."""
+    answer = await _reviewed_model_write(
+        request, BuiltinModelEdit, _edit_builtin, admin_builtin_models,
+        lambda edit: list(_builtin_values(edit.provider, edit.model)), "builtin_models", "invalid_builtin_model")
+    if answer.status_code == 200:
+        from .integrations_setup import _redetect_router
+
+        try:
+            await _redetect_router()
+        except Exception:  # noqa: BLE001 - the choice is stored; the next detect applies it
+            logger.warning("the model choice is saved but the router did not reload", exc_info=True)
+    return answer
 
 
 async def _pair_snapshot(changes: dict):

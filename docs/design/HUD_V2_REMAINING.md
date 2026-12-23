@@ -69,6 +69,8 @@ Owners can [browse by source and recorded tool calls](../hermes-preview.md#brows
 
 Owners can [order fallback models, local or cloud](../model-fallbacks.md#order-the-fallback-models) in desktop Model Setup or the CLI. GET and PUT `/api/admin/local-fallbacks` review and replace the profile list. Native mobile remains frozen.
 
+The terminal model menu (`nerva model --pick`) [chooses built-in cloud models](../model-fallbacks.md#choose-a-model) through GET and PUT `/api/admin/llm/builtin-models`. The desktop chooses the same models in Settings, Models and in Integrations; no new screen is needed. Native mobile remains frozen.
+
 The [local task model menu](../DAILY_USE_P0.md#choose-the-local-model-for-a-side-task) is available in desktop Model Setup and the CLI. The admin editor changes one reviewed task at a time through GET and PUT `/api/admin/task-models`. Network Monitor identifies recorded attempts by task when available. The chat model stays separate. Native mobile remains frozen.
 
 December 8 · SW-03 · If a text send fails because its conversation disappeared, choose **Open current chat** to read the current history. Review the recipient, then use **Restore message** in an empty composer. Send it yourself when ready. Save a newer draft before clearing the field. The recovery copy covers plain typed text in this tab only. Copy anything you need before reloading, changing accounts, choosing another conversation from history or discarding the copies. Review attachments separately.

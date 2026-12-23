@@ -249,7 +249,7 @@ def build_parser() -> argparse.ArgumentParser:
     configure_secrets(verbs)
     from .custom_endpoints import register_parser as configure_custom_endpoints
     configure_custom_endpoints(verbs)
-    model = verbs.add_parser("model", help="list local, custom and installed signed choices on the running hub")
+    model = verbs.add_parser("model", help="list local, custom, signed and built-in cloud choices on the running hub")
     mode = model.add_mutually_exclusive_group()
     mode.add_argument("--pick", action="store_true", help="review and select one model interactively")
     mode.add_argument("--json", action="store_true", help="list choices as JSON without changing anything")
@@ -384,21 +384,25 @@ def build_parser() -> argparse.ArgumentParser:
     task_mode = task_models.add_mutually_exclusive_group()
     task_mode.add_argument("--json", action="store_true")
     task_mode.add_argument("--edit", action="store_true", help="choose a task and enter or clear its local model ID")
-    fallbacks = config_verbs.add_parser("fallbacks", help="ordered, opt-in local model fallbacks for this profile")
+    fallbacks = config_verbs.add_parser("fallbacks", help="ordered, opt-in fallback models for this profile, local or cloud")
     fallback_verbs = fallbacks.add_subparsers(dest="fallback_action", required=True, metavar="action")
     fallback_list = fallback_verbs.add_parser("list", help="show fallback order and eligibility limits")
     fallback_list.add_argument("--json", action="store_true")
-    fallback_add = fallback_verbs.add_parser("add", help="append one local fallback (maximum 4)")
-    fallback_add.add_argument("provider", choices=["lm-studio", "ollama"])
-    fallback_add.add_argument("origin", help="canonical loopback HTTP(S) origin")
-    fallback_add.add_argument("model", help="local model ID")
+    fallback_add = fallback_verbs.add_parser("add", help="append one fallback (maximum 4)")
+    fallback_add.add_argument("provider", help="lm-studio, ollama or a cloud provider ID such as anthropic")
+    fallback_add.add_argument("target", nargs="+", metavar="[ORIGIN] MODEL",
+                              help="the model ID; a local model takes its loopback HTTP(S) origin first")
+    fallback_add.add_argument("--accept-cloud", action="store_true",
+                              help="accept that this cloud provider can receive the conversation and tool results")
+    _selection_flags(fallback_add)
+    fallback_verbs.add_parser("edit", help="reorder, add and remove fallbacks in one reviewed change")
     fallback_remove = fallback_verbs.add_parser("remove", help="remove a fallback by its 1-based position")
     fallback_remove.add_argument("position", type=int)
     fallback_move = fallback_verbs.add_parser("move", help="move a fallback to a 1-based final position")
     fallback_move.add_argument("from_position", type=int, metavar="FROM")
     fallback_move.add_argument("to_position", type=int, metavar="TO")
     fallback_move.add_argument("--dry-run", action="store_true", help="preview the new order without saving")
-    fallback_verbs.add_parser("clear", help="disable all configured local fallbacks")
+    fallback_verbs.add_parser("clear", help="disable all configured fallbacks")
     # H006 — the rest of `hermes config`: an editor over the declared settings, the files,
     # and a migration an operator can read before a boot applies it.
     config_edit = config_verbs.add_parser(
@@ -2521,14 +2525,65 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_USAGE
 
 
+_FALLBACK_LIMITS = (
+    "After a rate limit, an overload, a refused key or a failed connection, the next model continues "
+    "the same reply and can see earlier tool results. A cloud model is used only when the agent, the "
+    "cloud fallback setting, the approved models and the daily spend cap allow it. Agents that only "
+    "use local models never reach one. Pinned requests keep their original route.")
+_CLOUD_CONSENT = ("{provider} at {host} can then receive this profile's conversations and tool results "
+                  "when an earlier model fails, and may charge for them.")
+
+
+def _fallback_line(number: int, row: dict) -> str:
+    if "host" in row:
+        return f"{number}. {row['provider']} {row['model']} (cloud, {row['host']})"
+    return f"{number}. {row['provider']} {row['origin']} {row['model']}"
+
+
+def _fallback_row(provider: str, target: list[str]) -> dict[str, str] | str:
+    """The row a typed ``PROVIDER [ORIGIN] MODEL`` names, or what is wrong with it."""
+    from agents.core.llm.fallback_settings import cloud_fallback_providers, cloud_row
+
+    if provider in ("lm-studio", "ollama"):
+        if len(target) != 2:
+            return f"{provider} needs a loopback origin and a model ID"
+        return {"provider": provider, "origin": target[0], "model": target[1]}
+    if provider not in cloud_fallback_providers():
+        return "unknown provider; choose lm-studio, ollama or one of " + ", ".join(cloud_fallback_providers())
+    if len(target) != 1:
+        return f"{provider} needs a model ID"
+    return cloud_row(provider, target[0])
+
+
+def _change_fallbacks(ns: argparse.Namespace, ctx: Context, rows: list) -> str | None:
+    """Apply one add, remove or move to *rows* in place; the reason when it is refused."""
+    where = f"choose a position from 1 to {len(rows)}"
+    if ns.fallback_action == "add":
+        row = _fallback_row(ns.provider, ns.target)
+        if isinstance(row, str):
+            return row
+        rows.append(row)
+    elif ns.fallback_action == "remove":
+        if not 1 <= ns.position <= len(rows):
+            return where
+        rows.pop(ns.position - 1)
+    elif ns.fallback_action == "move":
+        if not 1 <= ns.from_position <= len(rows) or not 1 <= ns.to_position <= len(rows):
+            return where
+        rows.insert(ns.to_position - 1, rows.pop(ns.from_position - 1))
+    return None
+
+
 def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
     from agents.core.autonomy import mode
-    from agents.core.llm.fallback_settings import fallback_problem, read_local_fallbacks
+    from agents.core.llm.fallback_settings import (
+        fallback_problem,
+        is_cloud_row,
+        read_local_fallbacks,
+    )
     from agents.core.settings_lock import SettingsLockBusy
 
     name = "llm.local_fallbacks"
-    limits = ("Text and eligible tool rounds on the active local provider and loopback origin. "
-              "Alternatives can see earlier tool results. Pinned requests keep their original route.")
     if ns.fallback_action == "list":
         try:
             rows = read_local_fallbacks()
@@ -2536,13 +2591,19 @@ def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> in
             ctx.err.write(f"{name}: {exc}\n")
             return EXIT_FAILED
         if ns.json:
-            ctx.dump({"enabled": bool(rows), "fallbacks": rows, "max_entries": 4, "eligibility": limits})
+            ctx.dump({"enabled": bool(rows), "fallbacks": rows, "max_entries": 4, "eligibility": _FALLBACK_LIMITS})
         else:
-            ctx.say(f"Local fallback {'enabled' if rows else 'disabled'} ({len(rows)}/4 entries)")
+            ctx.say(f"Model fallback {'enabled' if rows else 'disabled'} ({len(rows)}/4 entries)")
             for number, item in enumerate(rows, 1):
-                ctx.say(f"{number}. {item['provider']} {item['origin']} {item['model']}")
-            ctx.say(limits)
+                ctx.say(_fallback_line(number, item))
+            ctx.say(_FALLBACK_LIMITS)
         return EXIT_OK
+    before = None
+    if ns.fallback_action == "edit":
+        reviewed = _edit_fallback_order(ns, ctx, name)
+        if isinstance(reviewed, int):
+            return reviewed
+        before, edited = reviewed
     try:
         with mode._write_lock:
             refusal = _managed_refusal(name, "llm", "local_fallbacks")
@@ -2550,29 +2611,29 @@ def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> in
                 ctx.err.write(refusal + "\n")
                 return EXIT_FAILED
             rows = [] if ns.fallback_action == "clear" else read_local_fallbacks()
-            if ns.fallback_action == "add":
-                rows.append({"provider": ns.provider, "origin": ns.origin, "model": ns.model})
-            elif ns.fallback_action == "remove":
-                if not 1 <= ns.position <= len(rows):
-                    ctx.err.write(f"{name}: choose a position from 1 to {len(rows)}\n")
+            if before is not None:
+                if rows != before:
+                    ctx.err.write(f"{name}: changed while you were editing; not saved\n")
                     return EXIT_FAILED
-                rows.pop(ns.position - 1)
-            elif ns.fallback_action == "move":
-                if not 1 <= ns.from_position <= len(rows) or not 1 <= ns.to_position <= len(rows):
-                    ctx.err.write(f"{name}: choose a position from 1 to {len(rows)}\n")
-                    return EXIT_FAILED
-                if ns.from_position == ns.to_position:
-                    ctx.say(f"{name}: unchanged")
-                    return EXIT_OK
-                rows.insert(ns.to_position - 1, rows.pop(ns.from_position - 1))
+                rows = edited
+            elif refusal := _change_fallbacks(ns, ctx, rows):
+                ctx.err.write(f"{name}: {refusal}\n")
+                return EXIT_FAILED
+            if ns.fallback_action == "move" and ns.from_position == ns.to_position:
+                ctx.say(f"{name}: unchanged")
+                return EXIT_OK
             problem = fallback_problem(rows)
             if problem:
                 ctx.err.write(problem + "\n")
                 return EXIT_FAILED
+            if ns.fallback_action == "add" and is_cloud_row(rows[-1]) and not ns.accept_cloud:
+                ctx.err.write(f"{name}: not changed — " + _CLOUD_CONSENT.format(**rows[-1])
+                              + " Rerun with --accept-cloud to accept that.\n")
+                return EXIT_FAILED
             if ns.fallback_action == "move" and ns.dry_run:
                 ctx.say(f"{name}: would move {ns.from_position} to {ns.to_position}; no changes saved")
                 for number, item in enumerate(rows, 1):
-                    ctx.say(f"{number}. {item['provider']} {item['origin']} {item['model']}")
+                    ctx.say(_fallback_line(number, item))
                 return EXIT_OK
             refusal = _write_setting(settings, name, "llm", "local_fallbacks", rows, ns)
             if refusal:
@@ -2583,6 +2644,77 @@ def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> in
         return EXIT_FAILED
     ctx.say(f"{name}: {'disabled' if not rows else f'{len(rows)} ordered entries saved'}")
     return EXIT_OK
+
+
+def _edit_fallback_order(ns: argparse.Namespace, ctx: Context, name: str) -> int | tuple[list, list]:
+    """Collect changes to the whole order, then one confirmation (H031): ``(before, after)``,
+    or the exit code when nothing is to be saved."""
+    from agents.core.llm import selection_guards as guards
+    from agents.core.llm.fallback_settings import (
+        fallback_problem,
+        is_cloud_row,
+        read_local_fallbacks,
+    )
+
+    if ctx.inp is None:
+        ctx.err.write(f"{name}: edit requires input\n")
+        return EXIT_FAILED
+    refusal = _managed_refusal(name, "llm", "local_fallbacks")
+    if refusal:
+        ctx.err.write(refusal + "\n")
+        return EXIT_FAILED
+    try:
+        before = read_local_fallbacks()
+    except (OSError, ValueError, RuntimeError) as exc:
+        ctx.err.write(f"{name}: {exc}\n")
+        return EXIT_FAILED
+    rows = [dict(row) for row in before]
+    while True:
+        ctx.say(f"Fallback order ({len(rows)}/4)")
+        for number, row in enumerate(rows, 1):
+            ctx.say(_fallback_line(number, row))
+        ctx.say("add PROVIDER [ORIGIN] MODEL, remove N, move FROM TO, save, or Enter to cancel")
+        words = ctx.inp.readline().split()
+        if not words:
+            ctx.say("Cancelled.")
+            return EXIT_OK
+        if words == ["save"]:
+            break
+        step = argparse.Namespace(fallback_action=words[0])
+        try:
+            if words[0] == "add" and len(words) >= 3:
+                step.provider, step.target = words[1], words[2:]
+            elif words[0] == "remove" and len(words) == 2:
+                step.position = int(words[1])
+            elif words[0] == "move" and len(words) == 3:
+                step.from_position, step.to_position = int(words[1]), int(words[2])
+            else:
+                raise ValueError
+        except ValueError:
+            ctx.say("Not understood.")
+            continue
+        changed = list(rows)
+        problem = _change_fallbacks(step, ctx, changed) or fallback_problem(changed)
+        if problem:
+            ctx.say(problem)
+        else:
+            rows = changed
+    if rows == before:
+        ctx.say(f"{name}: unchanged")
+        return EXIT_OK
+    added = [row for row in rows if is_cloud_row(row) and row not in before]
+    if added:
+        for row in added:
+            ctx.say(_CLOUD_CONSENT.format(**row))
+        for finding in guards.evaluate(guards.choices_from_settings(
+                "llm", {"local_fallbacks": rows}, lambda key: before)):
+            ctx.say(finding.message)
+        ctx.say("Type accept to accept this and save. Anything else cancels.")
+        if ctx.inp.readline().strip() != "accept":
+            ctx.say("Cancelled.")
+            return EXIT_OK
+        ns.confirm_expensive = ns.acknowledge_training = True
+    return before, rows
 
 
 def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:

@@ -238,7 +238,7 @@ class _Forward:
         r = self.hub.client.request(method, path, json=body, headers=HDR)
         if r.status_code >= 400:
             # Read as the real client reads an error reply.
-            reason, _, _, code, message = _error_details(
+            reason, _, _, code, message, _ = _error_details(
                 urllib.error.HTTPError(path, r.status_code, "error", None, io.BytesIO(r.content)))
             raise HubError(r.status_code, reason, code=code, message=message)
         return r.json()
