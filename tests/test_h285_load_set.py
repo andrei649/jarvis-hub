@@ -190,6 +190,7 @@ def _web(monkeypatch):
 
     orch = MagicMock()
     orch.mcp = MCPManager()
+    orch.kill_switch = None        # a mock's answer is no answer: H084 reads it as an engaged stop
     monkeypatch.setattr(web, "orch", orch)
     monkeypatch.setattr(web, "_MCP_HELD", [])
     settings_db.put_category("mcp", {"servers": [dict(row) for row in SAVED]})

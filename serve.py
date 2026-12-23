@@ -237,11 +237,38 @@ def update_boot_guard() -> bool:
     return True
 
 
+def _fallback_stop() -> "str | None":
+    """H084: which stop holds the fallback's rollback, or None. The rule of
+    ``hub_update.restart_halt``, with the standard library and ``agents.core.paths`` only
+    (the modules of the release that does not start are not trusted to load): a stop that
+    cannot be read counts as engaged."""
+    import json
+
+    from agents.core import paths
+
+    try:
+        root = paths.install_root()
+        profiles = paths.profiles_root(root)
+        homes = [root, *(profiles.iterdir() if profiles.is_dir() else ())]
+        if any((home / "ESTOP").exists() for home in homes):
+            return "estop_engaged"
+    except Exception:  # noqa: BLE001 — a stop that cannot be read counts as engaged
+        return "estop_engaged"
+    try:
+        halts = json.loads((paths.data_root() / "kill_switch.json").read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        return None
+    except Exception:  # noqa: BLE001 — as above
+        return "kill_switch_engaged"
+    return "kill_switch_engaged" if not isinstance(halts, dict) or "global" in halts or "owner" in halts else None
+
+
 def _update_guard_fallback(exc: BaseException) -> bool:
     """The update's boot guard could not load: count this boot in the receipt with the
     standard library only, and past JARVIS_UPDATE_MAX_BOOTS (default 3) run ``git reset
     --keep <from>`` (fixed argv, hooks and fsmonitor off). No data restore and no dependency
-    reinstall happen here; the receipt says so and names what to run."""
+    reinstall happen here; the receipt says so and names what to run. While a stop is engaged
+    (:func:`_fallback_stop`) the checkout is not moved; the first start after it is lifted does."""
     import json
     import re
     import subprocess  # nosec B404 - fixed argv, no shell
@@ -268,7 +295,14 @@ def _update_guard_fallback(exc: BaseException) -> bool:
         limit = 3
     moved = False
     src = str(receipt.get("from") or "")
-    if receipt["boots"] > limit and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", src):
+    due = receipt["boots"] > limit and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", src) is not None
+    held = _fallback_stop() if due else None
+    if held:
+        if receipt.get("rollback_held") != held:
+            log.append(f"automatic rollback held ({held})")
+        receipt["rollback_held"] = held
+    elif due:
+        receipt.pop("rollback_held", None)
         done = subprocess.run(  # nosec B603 B607 - fixed argv
             ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "reset", "--keep", src],
             cwd=str(Path(__file__).resolve().parent), capture_output=True, text=True, timeout=120, check=False,
@@ -288,7 +322,8 @@ def _update_guard_fallback(exc: BaseException) -> bool:
     tmp.write_text(json.dumps(receipt, indent=2, sort_keys=True, default=str), encoding="utf-8")
     os.replace(tmp, path)
     print(f"Nerva: the update guard did not load ({exc!r}); boot {receipt['boots']} of an unverified "
-          "update" + (" — moved back to the previous commit" if moved else
+          "update" + (f" — its rollback is held ({held}: the emergency stop or the kill switch)" if held else "")
+          + (" — moved back to the previous commit" if moved else
                       f"; if Nerva keeps failing, stop it and run `git reset --keep {src}` in the checkout"),
           file=sys.stderr)
     return moved

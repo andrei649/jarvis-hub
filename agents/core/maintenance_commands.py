@@ -13,7 +13,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from . import load_set, settings_db
+from . import hub_update, load_set, settings_db
 from .channels.outbound_safety import sanitize_text
 from .skills import loader as skill_loader
 from .skills import signing, switches
@@ -154,12 +154,32 @@ def _report(diff: dict, candidate: skill_loader.SkillLoader) -> str:
     ))
 
 
+def _stop_words(orch: Any, manager: Any = None) -> str | None:
+    """Which stop holds a maintenance command and how to lift it, or None (H084). With the
+    MCP *manager*, a kill-switch halt of MCP alone counts too."""
+    held = hub_update.restart_halt(getattr(orch, "kill_switch", None))
+    if held is None and manager is not None:
+        held = manager._halted()
+    if held is None:
+        return None
+    return ("the emergency stop is engaged; /resume lifts it" if held == "estop_engaged"
+            else "the kill switch stop is engaged; resume in Trust, Emergency stop")
+
+
+def _stop_reply(orch: Any, manager: Any = None) -> str | None:
+    """The refusal of a maintenance command while a stop is engaged, or None (H084)."""
+    which = _stop_words(orch, manager)
+    return None if which is None else f"Nerva is stopped ({which}); nothing changed."
+
+
 async def reload_skills(ctx) -> str:
     """Rescan the installed tree without exposing a partial registry to other turns."""
     if not ctx.principal.admin:
         return "Only the owner can reload skills; nothing changed."
     if ctx.args.strip():
         return "Usage: /reload_skills (no arguments); nothing changed."
+    if stopped := _stop_reply(ctx.orch):
+        return stopped
     live = getattr(ctx.orch, "skills", None)
     if not isinstance(live, skill_loader.SkillLoader):
         return "Skill loader unavailable; nothing changed."
@@ -188,8 +208,10 @@ async def reload_skills(ctx) -> str:
             if before_policy != after_policy or not await _finish_worker_before_cancellation(
                     _candidate_still_admitted, candidate, after_policy):
                 return "Skill policy changed during reload; live registry unchanged. Retry."
-            # The admission walk can take time. Re-read live authority directly
-            # before the no-await registry compare-and-swap.
+            # The admission walk can take time. Re-read the stops and live authority
+            # directly before the no-await registry compare-and-swap.
+            if stopped := _stop_reply(ctx.orch):
+                return stopped
             if before_policy != _policy(live._approval_store):
                 return "Skill policy changed during reload; live registry unchanged. Retry."
             if (live is not ctx.orch.skills or live.skills is not before_registry
@@ -294,12 +316,21 @@ async def reload_mcp(ctx) -> str:
         try:
             return (getattr(ctx.orch, "mcp", None) is manager
                     and not safe_mode.enabled() and not manager._halted()
+                    and hub_update.restart_halt(getattr(ctx.orch, "kill_switch", None)) is None
                     and callable(getattr(manager, "saved_reload_commit_held", None)))
         except Exception:
             return False
 
+    def refusal(otherwise: str) -> str:
+        """A closed gate: the stop that closed it, or *otherwise*."""
+        try:
+            return _stop_reply(ctx.orch, manager) or otherwise
+        except Exception:  # the gate stays closed; only its wording is lost
+            logger.warning("MCP reload: the stop could not be named", exc_info=True)
+            return otherwise
+
     if not local_gate():
-        return "MCP saved reload is unavailable or halted; nothing changed."
+        return refusal("MCP saved reload is unavailable or halted; nothing changed.")
 
     async def read_saved():
         return await _finish_worker_before_cancellation(confirmation._read_saved_config, manager)
@@ -307,7 +338,7 @@ async def reload_mcp(ctx) -> str:
     try:
         saved = await read_saved()
         if not local_gate():
-            return "MCP manager or safety policy changed; nothing changed."
+            return refusal("MCP manager or safety policy changed; nothing changed.")
         plan = manager.prepare_saved_reload(saved.allowed_rows)
         if not isinstance(plan.fingerprint, str) or not plan.fingerprint:
             return "MCP saved reload plan unavailable; nothing changed."
@@ -328,7 +359,7 @@ async def reload_mcp(ctx) -> str:
             return "Too many MCP reload proposals are pending; nothing changed."
         if not local_gate():
             confirmation.cancel(actor)
-            return "MCP manager or safety policy changed; nothing changed."
+            return refusal("MCP manager or safety policy changed; nothing changed.")
         return ("Saved MCP configuration preview (boot load set still applies): " + counts + ". "
                 "New servers stay disconnected. To apply this exact plan, send "
                 f"/reload_mcp confirm {nonce} within 2 minutes; /reload_mcp cancel clears it. "
@@ -337,7 +368,9 @@ async def reload_mcp(ctx) -> str:
     proposal = confirmation.consume(actor, words[1])
     if proposal is None:
         return "MCP reload confirmation is invalid, expired or already used; nothing changed."
-    if not local_gate() or not confirmation.matches(proposal, actor, manager, saved, plan.fingerprint):
+    if not local_gate():
+        return refusal("MCP manager or safety policy changed; request a new preview. Nothing changed.")
+    if not confirmation.matches(proposal, actor, manager, saved, plan.fingerprint):
         return "MCP saved configuration, manager or boot policy changed; request a new preview. Nothing changed."
 
     async def still_current() -> bool:
@@ -363,6 +396,15 @@ async def reload_mcp(ctx) -> str:
     status = result.get("status") if isinstance(result, dict) else None
     if status == "busy":
         return "An MCP reload is already running; nothing changed."
+    cut_short = ""
+    if status in {"halted", "stale", "partial"} and not local_gate():
+        # Pressed after the plan was accepted: earlier servers may already have been changed.
+        with suppress(Exception):
+            if which := _stop_words(ctx.orch, manager):
+                cut_short = (f"MCP reload stopped ({which}); some earlier server changes may have occurred. "
+                             "Inspect MCP status.")
+    if cut_short and status != "partial":
+        return cut_short
     if status == "halted":
         return "MCP reload stopped by safe mode or the emergency stop; inspect MCP status."
     if status == "stale":
@@ -378,7 +420,8 @@ async def reload_mcp(ctx) -> str:
             logger.warning("MCP saved reload held-state commit failed", exc_info=True)
             return "MCP reload finished, but held-state sync failed. Inspect MCP status before another save."
     try:
-        return _mcp_result_report(result)
+        report = _mcp_result_report(result)
+        return f"{cut_short}\n{report}" if cut_short else report
     except Exception:
         logger.warning("MCP saved reload report failed closed", exc_info=True)
         return "MCP reload finished, but its report is unavailable. Inspect MCP status."

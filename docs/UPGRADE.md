@@ -137,6 +137,41 @@ holds it: the hub keeps running, and the action's log
 
 Each refusal is written to the audit log (`ops_restart_refused`).
 
+### Updates, rollbacks and skill reloads while a stop is engaged (H084)
+
+The same two stops, read the same way, hold the rest of the hub's maintenance:
+
+- **A new request** (`/update` or `/restart` in chat, `nerva update apply`, `nerva update
+  rollback`, the buttons in Console → Restart / Update) queues no approval card. The answer
+  names the stop.
+- **An approved card** waits while the stop is on. If the stop is engaged as the card runs,
+  the update or rollback refuses before its first change. An update reads the stops again
+  before each later step; caught there, it returns the checkout to the commit the hub is
+  running and does not restart. A rollback reads them before its first change and before the
+  restart, not in between: once the checkout has moved back it still reinstalls the previous
+  packages and stages the data restore, so old code is never left on new packages, and then
+  it does not restart. The automatic rollback below does the same.
+- **The automatic rollback** after a failed update moves nothing: no checkout, no packages, no
+  data restore, no restart. The update stays in progress, and `nerva update status`,
+  `/update status` and the panel say that its rollback is held. Nerva keeps checking. If it
+  becomes ready, the update is verified. If it still fails once the stop is lifted, it rolls
+  back then. The same holds for the rollback at the start of a hub that does not come up: the
+  first start after the stop is lifted does it. That start reads the stops from their files,
+  without loading the new release, so a release that cannot be imported is still rolled back
+  when no stop is engaged.
+- **`/reload_skills` and `/reload_mcp`** leave the live skills and servers as they are, and
+  the answer names the stop. A stop engaged while `/reload_mcp confirm` is already changing
+  servers ends the reload there; the answer says that some servers may have changed.
+- **An approved backup restore** may be staged, but the hub does not restart itself to apply it.
+
+A stop that cannot be read counts as engaged. If the kill switch's own file is damaged, engage
+the kill switch and resume it once in Trust, Emergency stop: that writes the file again.
+
+`/pause off`, `/resume` and `/update status` always work. If the new code does not start and a
+stop is engaged, no hub is there to lift it: stop the service and run `nerva update rollback
+--offline --yes`. A person at the machine runs that command, so a stop does not hold it. It
+restarts nothing and leaves the stop engaged. Then start Nerva again.
+
 ## Rollback
 
 After an update made by Nerva: `nerva update rollback` (an approval card; `--restore-data yes|no`

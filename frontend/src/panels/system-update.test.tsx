@@ -142,6 +142,15 @@ describe('Restart / Update panel', () => {
     expect(calls.some((c) => c.url.includes('/update/rollback') && c.method === 'POST')).toBe(true);
   });
 
+  it('says that a stop holds the automatic rollback of a failed update (H084)', async () => {
+    const HELD = { ...CHECK, dirty: false, behind: 0, last_receipt: null,
+      in_progress: { id: 'r3', kind: 'update', from: 'a'.repeat(40), to: 'b'.repeat(40), phase: 'verifying',
+        action_needed: 'the automatic rollback is held: the emergency stop is engaged' } };
+    hub(() => ({ status: 200, body: HELD }));
+    render(<SystemUpdatePanel />);
+    expect(await screen.findByText(/action needed: the automatic rollback is held: the emergency stop is engaged/)).toBeTruthy();
+  });
+
   it('formats ages', () => {
     expect(ago(null)).toBe('fetch time unknown');
     expect(ago(30)).toBe('30s ago');

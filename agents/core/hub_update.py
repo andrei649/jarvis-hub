@@ -416,40 +416,88 @@ def restart_halt(kill_switch: Any = None) -> str | None:
 
         if estop.is_engaged() is not False:
             return "estop_engaged"
-    except Exception:  # noqa: BLE001 — a stop that cannot be read counts as engaged
-        logger.warning("emergency stop unreadable; the hub's own restart is refused", exc_info=True)
+        _UNREADABLE.pop("emergency stop", None)
+    except Exception as exc:  # noqa: BLE001 — a stop that cannot be read counts as engaged
+        _log_unreadable("emergency stop", exc)
         return "estop_engaged"
+    source = "kill switch" if kill_switch is not None else "kill switch file"
     try:
         switch = kill_switch if kill_switch is not None else _persisted_kill_switch()
         if switch.is_halted(RESTART_HALT_SCOPE) is not False:
             return "kill_switch_engaged"
-    except Exception:  # noqa: BLE001 — as above
-        logger.warning("kill switch unreadable; the hub's own restart is refused", exc_info=True)
+        _UNREADABLE.pop(source, None)
+    except Exception as exc:  # noqa: BLE001 — as above
+        _log_unreadable(source, exc)
         return "kill_switch_engaged"
     return None
 
 
-def _persisted_kill_switch() -> Any:
-    """The kill switch as its own file holds it, for a hub without a live one (H084).
+#: the stops that could not be read, with the kind of fault last logged for each
+_UNREADABLE: dict[str, type] = {}
 
-    The file is read and parsed here, once: the kill switch's own loader reads a file it
-    cannot read or parse as no halt at all, which would let a damaged file release the
-    restart. Only a missing file is no halt; a file that cannot be read (a folder in its
-    place, no permission, bytes that are not UTF-8) or that does not hold a JSON object
-    raises, and :func:`restart_halt` counts that as engaged. The halts it holds are then
-    read by the kill switch's own rule (``KillSwitch.is_halted``), in memory: nothing is
-    written back."""
-    from agents.core.security import capability
 
+def _log_unreadable(source: str, exc: Exception) -> None:
+    """Log a stop that cannot be read once per fault, until it is read as released again: a
+    held rollback reads the stops every few seconds for as long as it is held."""
+    if _UNREADABLE.get(source) is type(exc):
+        return
+    _UNREADABLE[source] = type(exc)
+    logger.warning("%s unreadable; maintenance of this hub is held", source, exc_info=exc)
+
+
+def _saved_halts(path: Path) -> dict:
+    """The halts the kill switch's file holds, by scope (H084).
+
+    The kill switch's own loader reads a file it cannot read or parse as no halt at all,
+    which would let a damaged file release the restart. Only a missing file is no halt here;
+    a file that cannot be read (a folder in its place, no permission, bytes that are not
+    UTF-8) or that does not hold a JSON object raises, and the caller counts that as engaged."""
     try:
-        halts = json.loads(Path(capability.DEFAULT_KILL_PATH).read_bytes().decode("utf-8"))
+        halts = json.loads(path.read_bytes().decode("utf-8"))
     except FileNotFoundError:
-        halts = {}
+        return {}
     if not isinstance(halts, dict):
         raise ValueError("the kill switch's file does not hold a JSON object")
+    return halts
+
+
+def _persisted_kill_switch() -> Any:
+    """The kill switch as its own file holds it, for a hub without a live one (H084). The
+    halts are read by the kill switch's own rule (``KillSwitch.is_halted``), in memory:
+    nothing is written back."""
+    from agents.core.security import capability
+
+    halts = _saved_halts(Path(capability.DEFAULT_KILL_PATH))
     switch = capability.KillSwitch(None)   # in memory only: the file is never written from here
     switch._deserialize(halts)
     return switch
+
+
+def halt_on_disk() -> str | None:
+    """:func:`restart_halt` for the boot guard, before the hub is imported (H084): both stops
+    from their files, with the standard library and ``agents.core.paths`` only. The release
+    that is starting may be one whose modules do not import, and that is a reason to roll it
+    back, never a stop: loading ``estop`` or the security package here would turn their import
+    error into a halt nobody engaged. A stop that cannot be read still counts as engaged.
+    ``serve.py`` repeats this rule (``_fallback_stop``) for a release whose guard, or this
+    module, does not import."""
+    from agents.core import paths
+
+    try:
+        root = paths.install_root()
+        profiles = paths.profiles_root(root)
+        homes = [root, *(profiles.iterdir() if profiles.is_dir() else ())]
+        if any((home / "ESTOP").exists() for home in homes):
+            return "estop_engaged"
+    except Exception as exc:  # noqa: BLE001 — a stop that cannot be read counts as engaged
+        _log_unreadable("emergency stop", exc)
+        return "estop_engaged"
+    try:
+        halts = _saved_halts(paths.data_path("kill_switch.json"))
+    except Exception as exc:  # noqa: BLE001 — as above
+        _log_unreadable("kill switch file", exc)
+        return "kill_switch_engaged"
+    return "kill_switch_engaged" if "global" in halts or RESTART_HALT_SCOPE in halts else None
 
 
 def restart(reason: str = "owner restart from the HUD", *,
@@ -490,7 +538,8 @@ def reset_for_tests() -> None:
     with _LOCK:
         _ACTIONS.clear()
         _ORDER.clear()
+    _UNREADABLE.clear()
 
 
-__all__ = ["RESTART_CONFIRM", "RESTART_HALT_SCOPE", "action", "check", "clean_line", "repo_root", "restart",
-           "restart_halt", "restart_mode", "start_fetch"]
+__all__ = ["RESTART_CONFIRM", "RESTART_HALT_SCOPE", "action", "check", "clean_line", "halt_on_disk", "repo_root",
+           "restart", "restart_halt", "restart_mode", "start_fetch"]

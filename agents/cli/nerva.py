@@ -5296,6 +5296,8 @@ def cmd_update(ns: argparse.Namespace, ctx: Context) -> int:
         if flight:
             ctx.say(f"in progress: {flight.get('kind')} {str(flight.get('from'))[:12]} → "
                     f"{str(flight.get('to'))[:12]} ({flight.get('phase')})")
+            if flight.get("action_needed"):
+                ctx.say(f"  action needed: {flight['action_needed']}")
         for row in (body.get("receipts") or [])[-10:]:
             ctx.say(f"  {row.get('id')} {row.get('kind'):<8} {str(row.get('from'))[:12]} → "
                     f"{str(row.get('to'))[:12]} {row.get('result') or row.get('phase')}"

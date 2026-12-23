@@ -54,7 +54,9 @@ the update is rolled back: git back to ``from`` (``git reset --keep``, which nev
 uncommitted changes), the old lock reinstalled when it had changed and the packages the new
 lock added removed, the pre-update backup staged for an in-place restore when a migration may
 have run (the restore keeps the live ``update/`` state: trust and receipts), and the hub
-restarted again. A rollback whose reinstall failed or whose backup could not be staged ends
+restarted again. While the emergency stop or a kill-switch halt is engaged the update, the
+rollback and the restart are held; a rollback that already moved the checkout finishes but does
+not restart (H084; :func:`rollback_offline`, run by a person at the machine, is not held). A rollback whose reinstall failed or whose backup could not be staged ends
 ``rollback_incomplete`` with the command to run, never ``rolled_back``. The probe opens
 loopback with no proxy. What the automatic rollback cannot do is :data:`AUTO_ROLLBACK_LIMITS`.
 
@@ -82,6 +84,7 @@ import threading
 import time
 import urllib.request
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -206,13 +209,16 @@ def _save_current(record: dict) -> None:
 
 
 def _close_current(record: dict, result: str, **extra: Any) -> dict:
-    """Write the terminal state: the receipt line, then no update in flight."""
+    """Write the terminal state: the receipt line, then no update in flight. A record that was
+    refused because another one is in flight (or held, H084) leaves that one's state alone."""
     record.update(extra)
     record["result"] = result
     record["ended_at"] = time.time()
     _phase(record, result)
     _append_receipt(record)
-    (state_dir() / "current.json").unlink(missing_ok=True)
+    in_flight = current()
+    if in_flight is None or in_flight.get("id") == record.get("id"):
+        (state_dir() / "current.json").unlink(missing_ok=True)
     return record
 
 
@@ -813,6 +819,7 @@ def request_apply(orch: Any, ref: str | None = None, dirty_policy: str = "refuse
     """Queue a ``hub.update`` card for the plan of ``ref``; raises :class:`UpdateRefused`."""
     from agents.core.autonomy import irreversible
 
+    _refuse_under_stop(orch)
     p = plan(ref, dirty_policy)
     if not p["can_apply"]:
         raise UpdateRefused(p["refused"][0], "; ".join(p["refused"]))
@@ -1077,7 +1084,7 @@ def _restore_stash(receipt: dict, log) -> bool:
 
 
 def _run_pipeline(payload: dict, approved_by: str, task_id: Any, action_record: dict | None,
-                  *, effect_check=None) -> dict:
+                  *, effect_check=None, kill_switch: Any = None) -> dict:
     receipt: dict[str, Any] = {
         "id": uuid.uuid4().hex[:12], "kind": "update", "from": payload["from"], "to": payload["to"],
         "target_ref": payload.get("target_ref"), "tag": payload.get("tag"),
@@ -1088,27 +1095,31 @@ def _run_pipeline(payload: dict, approved_by: str, task_id: Any, action_record: 
         "action_id": (action_record or {}).get("id"), "stash": None, "backup": None}
     log = _Logger(action_record, receipt)
 
-    def authority_current() -> bool:
-        if effect_check is None:  # Legacy/off-mode and direct local pipeline callers.
-            return True
-        try:
-            return effect_check() is True
-        except Exception:  # noqa: BLE001 — an unreadable live authority is a refusal
-            return False
+    def authority_lost() -> str | None:
+        """Why the next effect may not happen, or None. The signed task's own authority
+        first (absent for legacy/off-mode and direct local callers), then the stops (H084)."""
+        if effect_check is not None:
+            try:
+                if effect_check() is not True:
+                    return "authority_changed"
+            except Exception:  # noqa: BLE001 — an unreadable live authority is a refusal
+                return "authority_changed"
+        return hub_update.restart_halt(kill_switch)
 
-    def refuse_after_merge(*, dependencies_attempted: bool) -> dict:
-        log("update authority changed after fast-forward: returning to the previous commit")
+    def refuse_after_merge(lost: str, *, dependencies_attempted: bool) -> dict:
+        # Also under a stop: the checkout must not stay ahead of the code this hub runs.
+        log(f"update no longer allowed after the fast-forward ({lost}): returning to the previous commit")
         back = _return_to(payload["from"], log, reinstall=dependencies_attempted, leaving=payload["to"])
         _record_return(receipt, back)
         _restore_stash(receipt, log)
         if not back["git"] or back["deps"] is False:
-            return _close_current(receipt, "rollback_incomplete", reason="authority_changed",
+            return _close_current(receipt, "rollback_incomplete", reason=lost,
                                   rollback_problem=back["reason"])
-        return _close_current(receipt, "refused", reason="authority_changed")
+        return _close_current(receipt, "refused", reason=lost)
 
     _phase(receipt, "started")
-    if not authority_current():
-        return _close_current(receipt, "refused", reason="authority_changed")
+    if lost := authority_lost():
+        return _close_current(receipt, "refused", reason=lost)
     # 1. re-check what the card showed, just before acting
     if head() != payload["from"]:
         return _close_current(receipt, "refused", reason="head_moved")
@@ -1136,8 +1147,8 @@ def _run_pipeline(payload: dict, approved_by: str, task_id: Any, action_record: 
     _phase(receipt, "backed_up")
     # 3. the receipt, before the checkout moves
     _save_current(receipt)
-    if not authority_current():
-        return _close_current(receipt, "refused", reason="authority_changed")
+    if lost := authority_lost():
+        return _close_current(receipt, "refused", reason=lost)
     if dirty:
         prior_stash = _rev("stash@{0}")
         code, _, err = _git("stash", "push", "--message", f"nerva-update-{receipt['id']}",
@@ -1173,9 +1184,9 @@ def _run_pipeline(payload: dict, approved_by: str, task_id: Any, action_record: 
         log("target no longer trusted after the backup: nothing applied")
         _restore_stash(receipt, log)
         return _close_current(receipt, "refused", reason="untrusted_target")
-    if not authority_current():
+    if lost := authority_lost():
         _restore_stash(receipt, log)
-        return _close_current(receipt, "refused", reason="authority_changed")
+        return _close_current(receipt, "refused", reason=lost)
     # Fast-forward only to that verified sha. Re-read HEAD and the tree after
     # the trust check, so a slow signature verifier cannot stale this fence.
     moved = None
@@ -1196,8 +1207,8 @@ def _run_pipeline(payload: dict, approved_by: str, task_id: Any, action_record: 
     log(f"checkout fast-forwarded {payload['from'][:12]} → {payload['to'][:12]}")
     _save_current(receipt)
     # 5. pinned dependencies
-    if not authority_current():
-        return refuse_after_merge(dependencies_attempted=False)
+    if lost := authority_lost():
+        return refuse_after_merge(lost, dependencies_attempted=False)
     if receipt["dependencies_changed"]:
         if not install_dependencies(log):
             log("dependency install failed: returning to the previous commit")
@@ -1209,8 +1220,8 @@ def _run_pipeline(payload: dict, approved_by: str, task_id: Any, action_record: 
                                       rollback_problem=back["reason"])
             return _close_current(receipt, "failed", reason="dependency_install_failed")
         _phase(receipt, "dependencies_installed")
-    if not authority_current():
-        return refuse_after_merge(dependencies_attempted=receipt["dependencies_changed"])
+    if lost := authority_lost():
+        return refuse_after_merge(lost, dependencies_attempted=receipt["dependencies_changed"])
     if not receipt["dependencies_changed"]:
         _anchor_macos_venv(log)
     log("schema migrations run as each store opens in the restarted hub"
@@ -1221,8 +1232,8 @@ def _run_pipeline(payload: dict, approved_by: str, task_id: Any, action_record: 
     _append_receipt({**receipt, "result": None})
     from agents.core import hub_restart
 
-    if not authority_current():
-        return refuse_after_merge(dependencies_attempted=receipt["dependencies_changed"])
+    if lost := authority_lost():
+        return refuse_after_merge(lost, dependencies_attempted=receipt["dependencies_changed"])
     if not hub_restart.request(f"update to {payload['to'][:12]}"):
         log("this hub cannot restart itself: returning to the previous commit")
         back = _return_to(payload["from"], log, reinstall=receipt["dependencies_changed"], leaving=payload["to"])
@@ -1234,6 +1245,46 @@ def _run_pipeline(payload: dict, approved_by: str, task_id: Any, action_record: 
         return _close_current(receipt, "failed", reason="restart_unavailable")
     log("restart requested; the restarted hub checks /readyz and its version, and rolls back if not")
     return receipt
+
+
+#: H084 — what the owner reads when a stop holds an update, a rollback or its restart.
+STOP_WORDS = {
+    "estop_engaged": "the emergency stop is engaged: lift it (/resume in chat, `nerva estop resume`)",
+    "kill_switch_engaged": ("the kill switch holds every agent or the owner's actions: resume in "
+                            "Trust › Emergency stop"),
+}
+_OFFLINE_WAY = "with no hub running, `nerva update rollback --offline --yes` works under the stop"
+
+
+def _refuse_under_stop(orch: Any) -> None:
+    """H084: a new update or rollback request queues no card while a stop is engaged."""
+    held = hub_update.restart_halt(getattr(orch, "kill_switch", None))
+    if held is not None:
+        raise UpdateRefused(held, f"{STOP_WORDS[held]}, then ask again; {_OFFLINE_WAY}")
+
+
+def _automatic_halt() -> str | None:
+    """The stop that holds the automatic rollback, or None (H084). Nobody approved it, so it
+    waits when either the running hub's kill switch (a halt it could not write to its file is
+    only there) or the file (a damaged one, which the live switch loaded as no halt) says so."""
+    from agents.core.app_state import get_orch
+
+    live = getattr(get_orch(), "kill_switch", None)
+    held = hub_update.restart_halt(live) if live is not None else None
+    return held or hub_update.restart_halt()
+
+
+def _hold_rollback(receipt: dict, held: str, reason: str) -> None:
+    """H084: an automatic rollback that a stop holds. Nothing moves; the receipt stays in
+    flight and says so once per stop, so the check goes on and the next one can act."""
+    if receipt.get("rollback_held") == held:
+        return
+    receipt["rollback_held"] = held
+    receipt["rollback_reason"] = reason
+    receipt.setdefault("log", []).append(f"automatic rollback held ({held}): {reason}")
+    _save_current(receipt)
+    logger.error("update %s: automatic rollback held (%s): %s — %s; %s", receipt["id"], held, reason,
+                 STOP_WORDS[held], _OFFLINE_WAY)
 
 
 def held_here(task: Any = None) -> str | None:
@@ -1360,7 +1411,8 @@ async def apply_approved(task: Any, orch: Any) -> dict:
         effect_check = _update_effect_check(task, orch, payload, bound_worker=bound_worker,
                                             bound_queue=bound_queue)
         receipt = await asyncio.to_thread(_run_pipeline, payload, approved_by, task_id, record,
-                                          effect_check=effect_check)
+                                          effect_check=effect_check,
+                                          kill_switch=getattr(orch, "kill_switch", None))
         result = receipt.get("result")
         hub_update._finish(record, "ok" if result is None else "failed", {"receipt": receipt["id"], "result": result})
         _audit(orch, approved_by, "hub.update.apply", f"update {payload['from'][:12]} → {payload['to'][:12]}: "
@@ -1376,13 +1428,15 @@ async def apply_approved(task: Any, orch: Any) -> dict:
         record = hub_update._new_action("rollback")
         if record is None:
             return {"status": "refused", "reason": "action_running"}
-        receipt = await asyncio.to_thread(_rollback_command, payload, approved_by, task_id, record)
+        receipt = await asyncio.to_thread(_rollback_command, payload, approved_by, task_id, record,
+                                          kill_switch=getattr(orch, "kill_switch", None))
         result = receipt.get("result")
         hub_update._finish(record, "ok" if result is None else "failed", {"receipt": receipt["id"], "result": result})
         _audit(orch, approved_by, "hub.update.rollback", f"rollback to {payload['to'][:12]}: {result or 'restarting'}",
                {"receipt": receipt["id"], "result": result, "task_id": task_id})
         if result is None:
-            return {"status": "ok", "kind": ROLLBACK_KIND, "receipt": receipt["id"], "restart": "requested"}
+            return {"status": "ok", "kind": ROLLBACK_KIND, "receipt": receipt["id"],
+                    "restart": receipt.get("restart") or "manual"}
         return {"status": "refused" if result == "refused" else "failed", "reason": receipt.get("reason"),
                 "receipt": receipt["id"]}
     return {"status": "refused", "reason": "unknown_kind"}
@@ -1430,7 +1484,12 @@ def max_boots() -> int:
 
 def verify_after_restart(probe=None, *, deadline: float | None = None, poll: float = VERIFY_POLL_S,
                          sleep=time.sleep, restart: bool = True) -> dict | None:
-    """In the restarted hub: check it serves the target; roll back when it does not."""
+    """In the restarted hub: check it serves the target; roll back when it does not.
+
+    H084: the rollback moves the checkout, may reinstall packages and restarts the hub, so
+    it waits while a stop is engaged (:func:`_automatic_halt`). The check goes on
+    meanwhile: a hub that becomes ready is verified, one that still fails when the stop is
+    lifted is rolled back then."""
     with _STATE_LOCK:
         receipt = current()
         if not receipt or receipt.get("kind") != "update" or receipt.get("phase") not in ("restarting", "verifying"):
@@ -1456,11 +1515,16 @@ def verify_after_restart(probe=None, *, deadline: float | None = None, poll: flo
             receipt.setdefault("log", []).append(f"verified: ready, version {seen.get('version')}, "
                                                  f"commit {receipt['to'][:12]}")
             logger.warning("update %s verified", receipt["id"])
+            if receipt.pop("rollback_held", None):
+                receipt.pop("rollback_reason", None)
             return _close_current(receipt, "verified", verified_at=time.time())
+        reason = "; ".join(problems)
         if time.monotonic() >= end:
-            break
+            held = _automatic_halt()
+            if held is None:
+                break
+            _hold_rollback(receipt, held, reason)
         sleep(poll)
-    reason = "; ".join(problems)
     logger.error("update %s failed its post-restart check: %s — rolling back", receipt["id"], reason)
     receipt.setdefault("log", []).append(f"post-restart check failed: {reason}")
     return _auto_rollback(receipt, reason, restart=restart)
@@ -1505,9 +1569,38 @@ def _record_data_restore_stage(receipt: dict, log, restart_planned: str) -> None
             "the pre-update restore was staged but its completion cannot be correlated; verify the backup restore")
 
 
-def _auto_rollback(receipt: dict, reason: str, *, restart: bool) -> dict:
+def _can_restart_itself() -> bool:
     from agents.core import hub_restart
 
+    return hub_restart.available()
+
+
+def _finish_moved_back(receipt: dict, log, planned: str, halt: Callable[[], str | None]) -> dict:
+    """The checkout is back on the previous commit: ask for the restart that runs it, or
+    say that the owner has to. A stop engaged meanwhile (*halt* reads it) holds this hub's own
+    restart (H084); the packages and the data stage are finished all the same, because old
+    code on new packages is worse than a finished rollback that waits for its restart."""
+    receipt["restart"] = "manual"
+    if planned == "self":
+        from agents.core import hub_restart
+
+        held = halt()
+        if held is None and hub_restart.request("update rollback"):
+            receipt["restart"] = "requested"
+            log("restart requested to run the previous commit")
+            return receipt
+        if held is not None:
+            log(f"not restarted: {held}")
+    log("restart Nerva to run the previous commit")
+    receipt["action_needed"] = _join_needed(receipt.get("action_needed"), "restart Nerva the way it was started")
+    _save_current(receipt)
+    return receipt
+
+
+def _auto_rollback(receipt: dict, reason: str, *, restart: bool) -> dict:
+    """Move a failed update back. The callers inside Nerva read the stops first (H084); the
+    owner's offline command does not, and never restarts."""
+    receipt.pop("rollback_held", None)
     log = _Logger(None, receipt)
     _phase(receipt, "rolling_back")
     receipt["rollback_reason"] = reason
@@ -1517,7 +1610,7 @@ def _auto_rollback(receipt: dict, reason: str, *, restart: bool) -> dict:
     _record_return(receipt, back)
     if not back["git"]:
         return _close_current(receipt, "rollback_failed", reason="git_reset_failed")
-    planned = "self" if restart and hub_restart.available() else "manual"
+    planned = "self" if restart and _can_restart_itself() else "manual"
     if receipt.get("migrations"):
         # fail safe: when a migration may have run, the pre-update data comes back (the update
         # trust and receipts under update/ are kept as they are: backup.restore_backup)
@@ -1526,13 +1619,7 @@ def _auto_rollback(receipt: dict, reason: str, *, restart: bool) -> dict:
     _phase(receipt, "rolled_back_restarting")
     _save_current(receipt)
     _append_receipt({**receipt, "result": None})
-    if planned == "self" and hub_restart.request("update rollback"):
-        log("restart requested to run the previous commit")
-        return receipt
-    log("restart Nerva to run the previous commit")
-    receipt["action_needed"] = _join_needed(receipt.get("action_needed"), "restart Nerva the way it was started")
-    _save_current(receipt)
-    return receipt
+    return _finish_moved_back(receipt, log, planned, _automatic_halt)
 
 
 def _join_needed(before: str | None, more: str) -> str:
@@ -1621,7 +1708,11 @@ def on_boot() -> dict | None:
 def boot_guard() -> bool:
     """``serve.py``, before the hub is imported: count boots of an unverified update; past
     :func:`max_boots` the new code is not starting, so roll back without it. True when the
-    checkout was moved back (the caller re-executes so only the previous code runs)."""
+    checkout was moved back (the caller re-executes so only the previous code runs).
+
+    H084: while a stop is engaged nothing is moved and this start goes on; the first start
+    after it is lifted rolls back. Until the checkout has moved back nothing more of this
+    release may be imported here: its import error would end the guard without a rollback."""
     try:
         receipt = current()
         if not receipt or receipt.get("kind") != "update" or receipt.get("phase") not in ("restarting", "verifying"):
@@ -1631,6 +1722,10 @@ def boot_guard() -> bool:
         if receipt["boots"] <= max_boots():
             return False
         reason = f"the updated hub did not finish starting in {max_boots()} attempts"
+        held = hub_update.halt_on_disk()
+        if held is not None:
+            _hold_rollback(receipt, held, reason)
+            return False
         receipt.setdefault("log", []).append(reason)
         done = _auto_rollback(receipt, reason, restart=False)
         return done.get("phase") == "rolled_back_restarting"
@@ -1678,6 +1773,7 @@ def rollback_plan(restore_data: bool | None = None) -> dict:
 def request_rollback(orch: Any, restore_data: bool | None = None, *, requested_by: str = "owner") -> dict:
     from agents.core.autonomy import irreversible
 
+    _refuse_under_stop(orch)
     rp = rollback_plan(restore_data)
     if not rp["can_rollback"]:
         raise UpdateRefused(rp["refused"][0], "; ".join(rp["refused"]))
@@ -1702,9 +1798,10 @@ def request_rollback(orch: Any, restore_data: bool | None = None, *, requested_b
 
 
 def _rollback_command(payload: dict, approved_by: str, task_id: Any, action_record: dict | None,
-                      *, restart: bool = True) -> dict:
-    from agents.core import hub_restart
-
+                      *, restart: bool = True, kill_switch: Any = None) -> dict:
+    """Roll back to the commit the card (or the owner's offline command) names. Inside the hub
+    (``restart``) the stops are read before the first change and again before the restart, not
+    in between (H084, :func:`_finish_moved_back`); offline, a person at the machine is the authority and nothing restarts."""
     receipt: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "kind": "rollback", "of": payload.get("receipt"),
                                "from": payload["from"], "to": payload["to"], "backup": payload.get("backup"),
                                "restore_data": bool(payload.get("restore_data")), "approved_by": approved_by,
@@ -1714,6 +1811,8 @@ def _rollback_command(payload: dict, approved_by: str, task_id: Any, action_reco
     _phase(receipt, "started")
     if current():
         return _close_current(receipt, "refused", reason="update_in_progress")
+    if restart and (held := hub_update.restart_halt(kill_switch)):
+        return _close_current(receipt, "refused", reason=held)
     if head() != payload["from"]:
         return _close_current(receipt, "refused", reason="head_moved")
     if _dirty():
@@ -1724,24 +1823,22 @@ def _rollback_command(payload: dict, approved_by: str, task_id: Any, action_reco
     _record_return(receipt, back)
     if not back["git"]:
         return _close_current(receipt, "failed", reason="git_reset_failed")
-    planned = "self" if restart and hub_restart.available() else "manual"
+    planned = "self" if restart and _can_restart_itself() else "manual"
     if receipt["restore_data"]:
         _record_data_restore_stage(receipt, log, planned)
     _phase(receipt, "rolled_back_restarting")
     _save_current(receipt)
     _append_receipt({**receipt, "result": None})
-    if planned == "self" and hub_restart.request("update rollback"):
-        log("restart requested to run the previous commit")
-        return receipt
-    receipt["action_needed"] = _join_needed(receipt.get("action_needed"), "restart Nerva the way it was started")
-    _save_current(receipt)
-    log("restart Nerva to run the previous commit")
-    return receipt
+    return _finish_moved_back(receipt, log, planned, lambda: hub_update.restart_halt(kill_switch))
 
 
 def rollback_offline(restore_data: bool | None = None) -> dict:
     """Roll back with no hub running (``nerva update rollback --offline``): an update stuck
-    unverified is rolled back like a failed check; otherwise the last verified update."""
+    unverified is rolled back like a failed check; otherwise the last verified update.
+
+    A person at the machine runs this, so a stop does not hold it (H084): it is the way out
+    of an update that never starts while its automatic rollback is held. It restarts nothing
+    and leaves the stop engaged."""
     from agents.core import install_identity
 
     if install_identity.hub_lock_held_elsewhere():
@@ -1787,8 +1884,15 @@ def _public(row: dict) -> dict:
             "approved_by", "task_id",
             "started_at", "ended_at", "phase", "result", "reason", "rollback_reason", "action_id", "boots",
             "stash", "stash_restored", "action_needed", "dependencies_restored", "packages_left_installed", "rollback_problem",
-            "booted_from", "log")
-    return {k: row.get(k) for k in keep if k in row}
+            "booted_from", "rollback_held", "log")
+    out = {k: row.get(k) for k in keep if k in row}
+    held = row.get("rollback_held")
+    if held in STOP_WORDS:
+        out["action_needed"] = _join_needed(
+            row.get("action_needed"),
+            f"the automatic rollback is held: {STOP_WORDS[held]}, and Nerva rolls back if the "
+            f"check still fails; {_OFFLINE_WAY}")
+    return out
 
 
 def _audit(orch: Any, actor: str, action: str, why: str, metadata: dict) -> None:

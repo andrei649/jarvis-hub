@@ -2075,7 +2075,7 @@ def last_refused_restore(source_root=None) -> Optional[dict]:
 async def apply_approved(task, orch) -> dict:
     """Stage a ``backup.restore`` task a human accepted (``irreversible.execute`` checked
     who decided) and ask the hub to restart, which applies it before any store opens."""
-    from agents.core import hub_restart
+    from agents.core import hub_restart, hub_update
 
     held = restore_held_here(task)
     if held is not None:
@@ -2119,7 +2119,11 @@ async def apply_approved(task, orch) -> dict:
         if staged.get("reason") == "backup_changed":
             return await _refuse(task, "backup_changed")
         return await _refuse(task, "backup_failed_verify", problem=staged["problem"])
-    restart = "requested" if planned == "self" and hub_restart.request(APPROVAL_KIND) else "manual"
+    # H084: a stop holds the hub's own restart; the staged restore then waits for the owner's.
+    stopped = (await asyncio.to_thread(hub_update.restart_halt, getattr(orch, "kill_switch", None))
+               if planned == "self" else None)
+    restart = ("requested" if planned == "self" and stopped is None and hub_restart.request(APPROVAL_KIND)
+               else "manual")
     result = {"status": "ok", "kind": APPROVAL_KIND, "staged": name, "restart": restart,
               "expires_at": staged.get("expires_at")}
     if restart == "manual":

@@ -146,7 +146,7 @@ async def request_restart(orch, *, principal, source) -> dict:
         worker, queue = _bound(orch)
         if worker is None:
             return {"refused": "signed_queue_required"}
-        conflict = _conflict()
+        conflict = _conflict() or _stopped(orch, worker)
         if conflict:
             return {"refused": conflict}
         requester = {"provider_key": source.provider_id, "bot_id": source.bot_id,
@@ -178,6 +178,15 @@ async def request_restart(orch, *, principal, source) -> dict:
         return {"refused": "restart_intake_unavailable"}
 
 
+def _stopped(orch, worker) -> str | None:
+    """The stop that holds this restart, read as the restart from the HUD reads it (H084).
+
+    The worker's own check covers the kill switch only: the emergency stop pauses the loop
+    that ticks it, so one engaged after the tick began is read here."""
+    switch = getattr(orch, "kill_switch", None)
+    return hub_update.restart_halt(switch if switch is not None else getattr(worker, "_kill_switch", None))
+
+
 def _kernel_current(orch, task, *, worker, queue, policy, check) -> bool:
     from .kernel import Action, Verdict, kernel_enabled
 
@@ -188,6 +197,7 @@ def _kernel_current(orch, task, *, worker, queue, policy, check) -> bool:
                     and queue.mediation_mode == "enforce" and not worker._halted()
                     and not worker._halted("owner")
                     and not (task.mediation_scope and worker._halted(task.mediation_scope))
+                    and _stopped(orch, worker) is None
                     and check() is True)
         except Exception:
             return False
