@@ -62,7 +62,8 @@ _TELEGRAM_NAME = re.compile(r"^[a-z0-9_]{1,32}$")
 _TELEGRAM_USERNAME = re.compile(r"[A-Za-z0-9_]{5,32}\Z")
 TELEGRAM_MENU_MAX = 100
 
-_NERVA_SPECIAL = frozenset({"new", "reset", "undo", "btw", "steer", "checkpoints", "rollback", "bundle"})
+_NERVA_SPECIAL = frozenset({"new", "reset", "undo", "btw", "steer", "checkpoints", "rollback", "bundle",
+                            "topic", "retry", "branch", "open", "compress"})
 
 
 def telegram_menu(commands) -> list[dict]:
@@ -95,6 +96,12 @@ def _raw_command_name(text: str) -> str | None:
         return None
     match = _COMMAND_RE.fullmatch(text.strip())
     return match.group(1).lower() if match else None
+
+
+def command_text(text: str) -> bool:
+    """Whether the owner typed a slash command. Nothing may be put in front of one: a note
+    ahead of ``/undo`` would make it a message for the model."""
+    return _raw_command_name(text) is not None
 
 
 def checkpoint_command_name(text: str) -> str | None:
@@ -376,7 +383,7 @@ class CommandRegistry:
             return self._observed(oversized)
         if name == "resume" and args:
             return self._observed(CommandOutcome(
-                name, "refused", "/resume and /unpause take no arguments. To continue a chat, use desktop /open <title or ID>. Emergency stop unchanged."))
+                name, "refused", "/resume and /unpause take no arguments. To continue a chat, use /open <title or ID>. Emergency stop unchanged."))
         try:
             from .command_source import source_for_dispatch
 
@@ -487,6 +494,21 @@ def _whoami(ctx: CommandContext) -> str:
     return whoami(registry, ctx.principal, orch=ctx.orch)
 
 
+async def _with_state(ctx: CommandContext, reply: str) -> str:
+    """H064: *reply*, then where this conversation stands. The owner's only: a title is the
+    opening words of a conversation (H413)."""
+    session = getattr(ctx.orch, "session_id", None)
+    if not session or ctx.principal.admin is not True:
+        return reply
+    from .session_commands import state_line
+
+    return f"{reply}\n{await state_line(ctx.orch, str(session))}"
+
+
+async def _session_status(ctx: CommandContext) -> str:
+    return await _with_state(ctx, _status(ctx))
+
+
 def _status(ctx: CommandContext) -> str:
     from agents import __version__
     from agents.core import estop
@@ -508,9 +530,14 @@ def _status(ctx: CommandContext) -> str:
         ),
     ]
     session = getattr(orch, "session_id", None)
-    if session:
-        lines.append(f"session: {session}")
+    if session and ctx.principal.admin is not True:
+        lines.append(f"session: {session}")      # the owner's reply ends with its state instead
     return "\n".join(lines)
+
+
+async def _list_sessions(ctx: CommandContext) -> str:
+    """``/sessions``, then where this chat is: its conversation may be older than the five."""
+    return await _with_state(ctx, _sessions(ctx))
 
 
 def _sessions(ctx: CommandContext) -> str:
@@ -538,8 +565,10 @@ def _sessions(ctx: CommandContext) -> str:
         # owner sees it; a widget visitor or a paired guest gets the id and time.
         title = title_fields(row.get("metadata"))["title"] if owner else ""
         note = "  (earlier part, still in use)" if sid in continued else ""
-        lines.append(f"{sid}  {started}  {title}".rstrip() + note)
-    return "Recent sessions:\n" + "\n".join(lines)
+        here = "  (this conversation)" if owner and sid == getattr(ctx.orch, "session_id", None) else ""
+        lines.append(f"{sid}  {started}  {title}".rstrip() + note + here)
+    how = " (/open <title or ID> switches to one)" if owner else ""
+    return f"Recent sessions{how}:\n" + "\n".join(lines)
 
 
 def _title(ctx: CommandContext) -> str:
@@ -570,11 +599,24 @@ def _title(ctx: CommandContext) -> str:
     return f"This conversation is now titled {title}"
 
 
-def _usage(ctx: CommandContext) -> str:
-    """H373 — what each cloud provider says is left, and any shared 429 hold."""
+async def _rename(ctx: CommandContext) -> str:
+    """``/title``, then the conversation it read or named (H064)."""
+    return await _with_state(ctx, _title(ctx))
+
+
+async def _usage(ctx: CommandContext) -> str:
+    """H373 — what each cloud provider says is left, and any shared 429 hold; H064 — what
+    this conversation used, from the hub's own ledger."""
     from agents.core.llm import quota
 
-    return quota.render(quota.usage())
+    from .session_commands import session_usage_line
+
+    session = getattr(ctx.orch, "session_id", None)
+    return await _with_state(ctx, f"{quota.render(quota.usage())}\n{session_usage_line(session)}")
+
+
+async def _resume_hub(ctx: CommandContext) -> str:
+    return await _with_state(ctx, _resume(ctx))
 
 
 def _pause(ctx: CommandContext) -> str:
@@ -919,10 +961,9 @@ async def _recap(ctx: CommandContext) -> str:
 
 
 async def _context_meter(ctx: CommandContext):
-    """H412 — what fills the window (``/context``), and what compaction does (``/compress``).
-    Both read the compaction loop's own policy object (``context_meter``); neither changes
-    the conversation."""
-    from .context_meter import MeterUnavailable, breakdown, compress_report, render
+    """H412 — what fills the window (``/context``), read from the compaction loop's own
+    policy object (``context_meter``); the conversation is not changed."""
+    from .context_meter import MeterUnavailable, breakdown, render
 
     orch = ctx.orch
     session = getattr(orch, "session_id", None)
@@ -934,9 +975,39 @@ async def _context_meter(ctx: CommandContext):
         meter = await breakdown(orch, str(session))
     except MeterUnavailable as exc:
         return f"The context meter could not run: {exc}."
-    if ctx.name == "compress":
-        return compress_report(meter)
-    return render(meter, expand=(ctx.args or "").strip().lower() in {"all", "full", "expand"})
+    return await _with_state(
+        ctx, render(meter, expand=(ctx.args or "").strip().lower() in {"all", "full", "expand"}))
+
+
+async def _compress(ctx: CommandContext) -> str:
+    """H064 — ``/compress`` moves the conversation to a new session that starts with a
+    summary of its older messages; ``--preview`` says what that would do, and what the next
+    request does by itself (H412), and changes nothing."""
+    from .context_meter import MeterUnavailable, breakdown, compress_report
+    from .session_commands import ChangeRefused, compress_options, compress_preview
+
+    try:
+        preview, keep = compress_options(ctx.args or "")
+    except ChangeRefused as exc:
+        return exc.reply
+    if not preview:
+        return await _session_change(ctx)
+    session = getattr(ctx.orch, "session_id", None)
+    if not session or getattr(ctx.orch, "memory", None) is None:
+        return "There is no conversation here to measure yet."
+    if not callable(getattr(ctx.orch, "_compaction_policy", None)):
+        return "The context meter is not available on this hub."
+    try:
+        report = compress_report(await breakdown(ctx.orch, str(session)))
+    except MeterUnavailable as exc:
+        return f"The context meter could not run: {exc}."
+    return await _with_state(ctx, f"{report}\n{await compress_preview(ctx.orch, str(session), keep)}")
+
+
+async def _topic(ctx: CommandContext) -> str:
+    from .session_commands import topic_command
+
+    return await (_session_change(ctx) if ctx.args else topic_command(ctx))
 
 
 async def _kanban(ctx: CommandContext) -> str:
@@ -1326,7 +1397,9 @@ def build_default_registry() -> CommandRegistry:
     from .restart_command import restart_command
     from .review_command import review_command
     from .session_background import command as background_command
+    from .session_commands import insights_command
     from .session_loops import loop_command
+    from .session_save import save_command
     from .update_commands import update_command
     from .verify.command import verify_command
     from .worktree_commands import delegations_command, worktree_command
@@ -1337,25 +1410,39 @@ def build_default_registry() -> CommandRegistry:
                                    usage="[page]"))
     registry.register(SlashCommand("whoami", "your platform, scope, sender id, tier and the commands you can run",
                                    _whoami))
-    registry.register(SlashCommand("status", "backend, agents, autonomy mode, e-stop", _status))
+    registry.register(SlashCommand("status", "backend, agents, autonomy mode, e-stop and this conversation", _session_status))
     registry.register(SlashCommand("approvals", "show or set how much runs without asking (the approval mode)",
                                    _approvals, tier=ADMIN, usage="[auto|ask|off]"))
-    registry.register(SlashCommand("sessions", "the five most recent sessions", _sessions))
-    registry.register(SlashCommand("title", "show or rename this conversation", _title,
+    registry.register(SlashCommand("sessions", "the five most recent sessions, and this one", _list_sessions))
+    registry.register(SlashCommand("title", "show or rename this conversation", _rename,
                                    tier=ADMIN, usage="[new name]"))
-    registry.register(SlashCommand("new", "start a fresh conversation and save this one", _session_change, tier=ADMIN))
-    registry.register(SlashCommand("reset", "same as /new", _session_change, tier=ADMIN))
-    registry.register(SlashCommand("undo", "remove the last exchange while preserving history", _session_change, tier=ADMIN))
+    registry.register(SlashCommand("new", "start a fresh conversation and save this one", _session_change,
+                                   tier=ADMIN, usage="[title]"))
+    registry.register(SlashCommand("reset", "same as /new", _session_change, tier=ADMIN, usage="[title]"))
+    registry.register(SlashCommand("topic", "this chat topic's own conversation; /topic new starts another here",
+                                   _topic, tier=ADMIN, usage="[new [title]]"))
+    registry.register(SlashCommand("undo", "remove the last exchanges while preserving history", _session_change,
+                                   tier=ADMIN, usage="[N]"))
+    registry.register(SlashCommand("retry", "send your last message again for a new reply", _session_change,
+                                   tier=ADMIN))
+    registry.register(SlashCommand("branch", "copy this conversation into a new one and switch to it", _session_change,
+                                   tier=ADMIN, usage="[--through N] [title]"))
+    registry.register(SlashCommand("open", "switch to a saved conversation", _session_change, tier=ADMIN,
+                                   usage="<title or ID>", requires_args=True))
+    registry.register(SlashCommand("save", "save this conversation as a file, attached here when the chat takes files",
+                                   save_command, tier=ADMIN))
+    registry.register(SlashCommand("insights", "recent conversations, messages, tokens and models in total",
+                                   insights_command, tier=ADMIN, usage="[days]"))
     registry.register(SlashCommand("recap", "this conversation's last exchanges, with no model call", _recap, usage="[exchanges]"))
     registry.register(SlashCommand("btw", "ask a side question about this conversation; nothing is added to it",
                                    _btw, usage="<question>"))
     registry.register(SlashCommand("steer", "send mid-turn guidance to a running turn in this conversation",
                                    _steer, tier=ADMIN, usage="<instruction>"))
-    registry.register(SlashCommand("usage", "cloud provider quota left, and any 429 hold", _usage, tier=ADMIN))
+    registry.register(SlashCommand("usage", "cloud provider quota left, any 429 hold, and what this conversation used", _usage, tier=ADMIN))
     registry.register(SlashCommand("pause", "engage the emergency stop", _pause, tier=ADMIN, usage="[reason|off]"))
     registry.register(SlashCommand("stop", "engage the emergency stop; in-flight work still finishes", _pause,
                                    tier=ADMIN, usage="[reason]"))
-    registry.register(SlashCommand("resume", "lift the emergency stop", _resume, tier=ADMIN))
+    registry.register(SlashCommand("resume", "lift the emergency stop", _resume_hub, tier=ADMIN))
     registry.register(SlashCommand("restart", "request a human-approved hub restart", restart_command,
                                    tier=ADMIN))
     registry.register(SlashCommand("jobs", "your scheduled jobs and whether the scheduler is alive", _jobs))
@@ -1426,8 +1513,8 @@ def build_default_registry() -> CommandRegistry:
                                    channels_command, tier=ADMIN, usage="[list] | name <name> | forget <name>"))
     registry.register(SlashCommand("context", "what fills the model's window in this conversation",
                                    _context_meter, tier=ADMIN, usage="[all]"))
-    registry.register(SlashCommand("compress", "what compaction does to this conversation now (it changes nothing)",
-                                   _context_meter, tier=ADMIN))
+    registry.register(SlashCommand("compress", "summarise the older messages and keep the last ones; the full conversation stays saved",
+                                   _compress, tier=ADMIN, usage="[--preview] [--keep N]"))
     registry.register(SlashCommand("verify", "detect, save and run a project's test/build recipe; its evidence",
                                    verify_command, tier=ADMIN,
                                    usage="[status|detect|save|run [phases]|ledger] [path] | on-stop on|off | coding auto|on|off"))
@@ -1580,8 +1667,11 @@ async def _skin_command(ctx: CommandContext) -> str:
 
 
 async def _session_change(ctx: CommandContext) -> str:
+    """A conversation change is made before the turn begins, by the door it came through;
+    this answers where that did not happen."""
     change = getattr(ctx.orch, "_direct_session_command", None)
     if change is None:
         return "Conversation change unavailable; nothing was applied."
-    result = await change(f"/{ctx.name}", ctx.principal.channel, None)
+    result = await change(f"/{ctx.name} {ctx.args}".strip(), ctx.principal.channel,
+                          getattr(ctx.orch, "session_id", None))
     return result or "Conversation change unavailable; nothing was applied."

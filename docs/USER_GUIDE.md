@@ -129,8 +129,9 @@ guests** to share it.
 
 - **Chat** in the HUD (or the CLI). Replies stream; conversation memory + real-embeddings
   recall give continuity across sessions.
-- **Session commands** in any chat: `/plan` (plan without changing anything), `/loop`
-  (repeat a prompt on a cadence), `/btw` (a side question), `/context` and `/compress`
+- **Session commands** in any chat: `/new`, `/undo`, `/retry`, `/branch`, `/open`, `/save` and
+  `/compress` (manage the conversation), `/plan` (plan without changing anything), `/loop`
+  (repeat a prompt on a cadence), `/btw` (a side question), `/context`
   (what fills the model's window), `/verify` (detect and run a project's tests and build,
   with an evidence ledger), `/sethome` and `/channels name <name>` (choose the Telegram chat
   Nerva's own messages go to, and name chats you can send to as `#name`). See

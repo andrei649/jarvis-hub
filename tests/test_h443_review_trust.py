@@ -490,7 +490,7 @@ async def test_undo_copies_carry_the_sources_standing_and_marks(tmp_path, monkey
     queued.clear()
     with _turn_context(OWNER_WEB, "web", "web-1"):
         reply = await o._direct_session_command("/undo", "web", "web-1")
-    copy = reply.rsplit("Session: ", 1)[-1].rstrip(".")
+    copy = reply.rsplit("Session: ", 1)[-1].split(".", 1)[0]
     assert copy.startswith("session_") and o.memory_proposals.revoked_reason(copy) == "web_or_file_or_image"
     assert o.session_trust(copy) == mp.TRUST_UNCLEAN
     assert queued and all(meta.get("tainted") for _content, meta in queued)
@@ -501,7 +501,7 @@ async def test_undo_copies_carry_the_sources_standing_and_marks(tmp_path, monkey
     queued.clear()
     with _turn_context(OWNER_WEB, "web", "web-2"):
         reply = await o._direct_session_command("/undo", "web", "web-2")
-    clean_copy = reply.rsplit("Session: ", 1)[-1].rstrip(".")
+    clean_copy = reply.rsplit("Session: ", 1)[-1].split(".", 1)[0]
     assert o.memory_proposals.revoked_reason(clean_copy) is None
     assert o.session_trust(clean_copy) == mp.TRUST_UNPROVEN and not any(m.get("tainted") for _c, m in queued)
 
@@ -680,7 +680,7 @@ async def test_a_continuation_carries_its_sources_standing(tmp_path, monkeypatch
     o.new_session = new_session
     with _turn_context(OWNER_WEB, "web", clean_child):
         reply = await o._direct_session_command("/undo", "web", clean_child)
-    copy = reply.rsplit("Session: ", 1)[-1].rstrip(".")
+    copy = reply.rsplit("Session: ", 1)[-1].split(".", 1)[0]
     assert o.memory_proposals.revoked_reason(copy) is None and o.session_trust(copy) == mp.TRUST_UNPROVEN
     # A continuation of a conversation that read a web page is unclean, durably, at once.
     await o.memory.new_session("web-B")

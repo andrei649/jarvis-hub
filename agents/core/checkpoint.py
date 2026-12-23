@@ -238,6 +238,8 @@ class CheckpointManager:
         initialize(self._conn)
         from .memory.interrupted import initialize as initialize_fragments
         initialize_fragments(self._conn)
+        from .own_messages import initialize as initialize_own_messages
+        initialize_own_messages(self._conn)
         from .session_titles import initialize_title_index
         initialize_title_index(self._conn)
         # list_sessions() orders by started_at and the table grows one row per
@@ -461,6 +463,8 @@ class CheckpointManager:
                 previous = meta["title"] if isinstance(meta.get("title"), str) else ""
                 if previous and str(meta.get("title_source") or "") not in replace:
                     return False
+                if replace and not previous:
+                    return False        # H064: the message it was named after has been undone
                 if automatic:
                     # Two chats opened with the same words would share a name and neither
                     # could be resumed by it: the later one is "<words> (2)". Never "#2" —

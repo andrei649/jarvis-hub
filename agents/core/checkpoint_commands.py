@@ -16,6 +16,7 @@ from .checkpoint_selection import CheckpointSelection
 from .commands import CommandContext, Principal
 from .env_config import env_flag
 from .file_tools import FileScope, SnapshotStore
+from .session_commands import state_line
 from .turn_notices import record_turn_notice
 
 logger = logging.getLogger("jarvis.checkpoint_commands")
@@ -160,15 +161,18 @@ async def checkpoint_command(ctx: CommandContext) -> str:
                        "or prune [--keep-last 1..5000] [--max-bytes 1..1099511627776] "
                        "[--include-orphans] [--force] --dry-run|--execute, "
                        "clear|clear-legacy [--force] --dry-run|--execute.")
+    # H064: a restore waits for its approval, so this is where the owner still is.
+    session = getattr(ctx.orch, "session_id", None) if ctx.name == "rollback" else None
+    state = {"session": await state_line(ctx.orch, session)} if session else {}
     if query["execute"]:
         from .checkpoint_controller import CheckpointController
         result = await CheckpointController(ctx.orch).request(ctx.principal, query)
         code = "checkpoint.queued" if result.get("status") == "queued" else (
             "checkpoint.unavailable" if result.get("status") == "unavailable" else "checkpoint.refused")
-        return _notice(code, json.dumps(result, ensure_ascii=False, allow_nan=False))
+        return _notice(code, json.dumps({**result, **state}, ensure_ascii=False, allow_nan=False))
     try:
         result = await asyncio.to_thread(_query, ctx.principal, query)
-        text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
+        text = json.dumps({**result, **state}, ensure_ascii=False, indent=2, allow_nan=False)
     except Exception:
         logger.warning("Checkpoint inventory unavailable", exc_info=True)
         return _notice("checkpoint.unavailable", "Checkpoint inventory unavailable; nothing changed.")

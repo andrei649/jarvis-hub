@@ -328,6 +328,12 @@ def attach_editor_content(expansion: Expansion | None, message: str, items) -> E
     return out
 
 
+def has_references(message: str) -> bool:
+    """Whether ``message`` names a file or a diff to attach (nothing is read)."""
+    text = str(message or "")
+    return _REF_RE.search(text) is not None or _DIFF_REF_RE.search(text) is not None
+
+
 def expand(message: str, *, scope=None) -> Expansion:
     """Attach every ``@file:`` and ``@diff`` reference in ``message``; the message is kept as typed."""
     text = str(message or "")

@@ -17,6 +17,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
 
+from agents.core import own_messages
 from agents.core.host_policy import direct_loopback
 
 
@@ -26,7 +27,10 @@ def _web():
 
 
 async def user_guard(request: Request):
-    return await _web()._user_guard(request)
+    admitted = await _web()._user_guard(request)
+    # H064: read only when the route runs a turn that names no speaker of its own.
+    own_messages.request_by_owner.set(lambda: _web()._web_principal(request).admin)
+    return admitted
 
 
 async def admin_guard(request: Request):

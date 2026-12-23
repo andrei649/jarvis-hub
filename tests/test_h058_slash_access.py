@@ -591,7 +591,7 @@ async def test_a_stored_floor_reset_trigger_never_takes_help_or_whoami_away(hub,
     assert [reset_triggered(hub.orch.get_setting, text) for text in ("/new", "/reset", *FLOOR_SPELLINGS)] \
         == [True, True] + [False] * len(FLOOR_SPELLINGS)
     if not pending_inputs:
-        assert await hub.say("/new", user=OWNER_ID) == RESET_ACK
+        assert (await hub.say("/new", user=OWNER_ID)).startswith(f"{RESET_ACK} Session: ")   # H064: and its state
 
 
 async def test_whoami_lists_only_what_the_channel_will_run(hub, web_chat, store):

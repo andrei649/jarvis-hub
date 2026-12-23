@@ -1998,6 +1998,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
     # answering "Internal error." with an empty list would hide them.
     queued_approvals: list[int] = []
     turn_notices: list[dict] = []
+    transition_sink = None
     try:
         if req.session_id is not None:
             from agents.core.session_continuation import ContinuationRefused, prepare_session
@@ -2017,7 +2018,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
         # H579: @file:path references in the owner's own message are attached for this turn:
         # the model reads them after the message, which itself goes on as typed.
         from agents.core import context_refs
-        from agents.core.commands import preappend_command_name
+        from agents.core.commands import command_text, preappend_command_name
 
         # A checkpoint command or a /btw side question (H414) is answered before the
         # turn is appended: it is not a message for the model, so nothing is attached
@@ -2031,7 +2032,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
         # H10.21: inject the active session's notes as persistent context.
         message = req.message
         notes = getattr(orch, "notes", None)
-        if notes is not None and not checkpoint_command:
+        if notes is not None and not checkpoint_command and not command_text(req.message):
             prefix = notes.context_for(req.session_id or getattr(orch, "session_id", "web"))
             if prefix:
                 message = prefix + message
@@ -2157,7 +2158,10 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
         # Constant reply — exception text in the client body is an
         # information-exposure pattern; the log line above keeps the specifics.
         logger.exception("chat error")
+        # H064: a /retry moved the conversation before its turn failed; the client follows it.
         return ChatResponse(reply="Internal error.", pending_approvals=queued_approvals,
+                            session_id=transition_sink and transition_sink.session_id,
+                            session_instance=transition_sink and transition_sink.instance_id,
                             board_sources=_consumed_board_sources(verified_boards, expansion),
                             history_source_used=(expansion is not None and expansion.history_source is None)
                                 if verified_history else None,
@@ -2442,7 +2446,11 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             # queued before it raised is still sitting on the approval queue.
             queued_approvals[:] = sink
             turn_notices[:] = notices
-            await queue.put(("error", (collector.snapshot(), stops.snapshot())))
+            # H064: a /retry moved the conversation before its turn failed; the client
+            # follows it, except a reconnecting reader, which only /new can move.
+            moved = transition_sink if still_bound is None else None
+            await queue.put(("error", (collector.snapshot(), stops.snapshot(),
+                                       moved and moved.session_id, moved and moved.instance_id)))
         finally:
             turn_interrupts.unregister(live)
             reset_session_transition(transition_token)
@@ -2503,12 +2511,12 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                 # Same shape on the error end event — a client that always reads the
                 # field should never have to special-case the failure branch, and a
                 # turn that queued something before failing still has to name it.
-                usage, stops = data
+                usage, stops, moved_to, moved_instance = data
                 turn_notices[:] = safe_notices(turn_notices)
                 extra = {"history_source_used": attached.history_source is None} if sourced else {}
                 if board_sources is not None:
                     extra["board_sources"] = _consumed_board_sources(board_sources, attached)
-                yield f"data: {json.dumps({'type': 'end', 'agent': agent, 'text': 'Eroare internă.', 'session_id': None, 'pending_approvals': queued_approvals, 'warming': warming, 'notices': turn_notices, 'outcome': None, 'usage': usage, 'runtime_stops': stops, **extra})}\n\n"
+                yield f"data: {json.dumps({'type': 'end', 'agent': agent, 'text': 'Eroare internă.', 'session_id': moved_to, 'session_instance': moved_instance, 'pending_approvals': queued_approvals, 'warming': warming, 'notices': turn_notices, 'outcome': None, 'usage': usage, 'runtime_stops': stops, **extra})}\n\n"
                 break
     finally:
         # Runs on normal completion AND on client disconnect (GeneratorExit). Awaiting
@@ -2558,7 +2566,7 @@ async def chat_stream(req: ChatRequest, request: Request):
     agent_override = req.agent if req.preload_skills or req.agent != "jarvis" else None
     # H579: @file:path references are attached for the turn here too, as on /chat.
     from agents.core import context_refs
-    from agents.core.commands import preappend_command_name
+    from agents.core.commands import command_text, preappend_command_name
 
     checkpoint_command = preappend_command_name(req.message) is not None   # see /chat
     expansion = (None if checkpoint_command or refused is not None
@@ -2572,7 +2580,7 @@ async def chat_stream(req: ChatRequest, request: Request):
     # applying the moment the cockpit switched to streaming.
     message = req.message
     notes = getattr(orch, "notes", None)
-    if notes is not None and not checkpoint_command:
+    if notes is not None and not checkpoint_command and not command_text(req.message):
         prefix = notes.context_for(req.session_id or getattr(orch, "session_id", "web"))
         if prefix:
             message = prefix + message

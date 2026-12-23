@@ -650,7 +650,7 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
     ),
     "report.export": _action(
         "report.export",
-        "Write the redacted day report to the owner's reports directory as JSON or HTML.",
+        "Write the redacted day report, or a conversation saved with /save, to the owner's reports directory as JSON or HTML.",
         required=("date", "format", "path"),
         risk="sensitive",
         supports=("json", "html"),

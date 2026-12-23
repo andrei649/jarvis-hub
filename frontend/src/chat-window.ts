@@ -6,6 +6,19 @@ export function windowCommand(text:string) {
   return /^\/(open|branch)(?:\s+([\s\S]*))?$/i.exec(text.trim());
 }
 
+/** What a chat command that moves the conversation to another session leaves to show:
+ * `fresh` starts empty, `copy` holds earlier messages the page has to read again. */
+export function sessionChange(text:string): 'fresh' | 'copy' | null {
+  const [, name = '', args = ''] = /^\/(\w+)(?:\s+([\s\S]*))?$/.exec(text.trim()) || [];
+  switch (name.toLowerCase()) {
+    case 'new': case 'reset': return 'fresh';
+    case 'topic': return /^new(\s|$)/i.test(args) ? 'fresh' : null;
+    case 'undo': case 'retry': return 'copy';
+    case 'compress': return /--preview/i.test(args) ? null : 'copy';
+    default: return null;
+  }
+}
+
 export const CHAT_SESSION_KEY = 'nerva.chat.session_id';
 export const CHAT_RECIPIENT_KEY = 'nerva.chat.recipient';
 const bindingKey = 'nerva.chat.window';

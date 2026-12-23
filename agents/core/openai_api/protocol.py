@@ -173,7 +173,8 @@ def instructions_digest(convo: Conversation) -> str | None:
 
 #: Owner commands that act on the HUD's own conversation, not on an API session: refused,
 #: so an API client is told instead of silently getting nothing done.
-SESSION_COMMANDS = frozenset({"new", "reset", "undo", "retry", "rollback", "resume"})
+SESSION_COMMANDS = frozenset({"new", "reset", "undo", "retry", "rollback", "resume", "branch", "open",
+                              "compress", "topic"})
 
 
 def refused_command(convo: Conversation) -> str | None:

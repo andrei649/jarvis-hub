@@ -1,8 +1,70 @@
-# Session commands: /plan, /loop, /btw, /context, /compress, /sethome, /channels, /verify
+# Session commands: /new, /undo, /retry, /branch, /open, /save, /plan, /loop, /btw, /context, /compress, /sethome, /channels, /verify
 
 These commands work in any chat that reaches Nerva: the HUD, `nerva chat`, Telegram and the
 other channels. `/plan`, `/loop`, `/proactive`, `/context`, `/compress`, `/sethome` and
-`/channels` are owner commands. `/btw` follows the channel's access list (`commands.user_allowed_commands`).
+`/channels` are owner commands, and so is every command in the next section except
+`/sessions` and `/status`.
+Those two and `/btw` follow the channel's access list (`commands.user_allowed_commands`).
+
+## Manage the conversation from chat
+
+Each of these acts on the conversation you type it in. For the owner, the answer ends with
+where that conversation stands: its id, its title, and how many exchanges and messages it
+holds. A command that cannot be done says so and changes nothing.
+
+An exchange is one message of yours and the reply to it. A command that the hub answers
+itself, such as `/status` or `/context`, is not one: it is not counted, `/undo` and `/retry`
+look past it, and it does not use up a place in `/compress --keep N`. A `/plan` or a skill
+that the model answers is an exchange.
+
+| Command | What it does |
+| --- | --- |
+| `/new [title]`, `/reset [title]` | Start a new conversation, with a name if you give one. The old one stays saved. |
+| `/topic`, `/topic new [title]` | In a Telegram forum topic (or any chat): which conversation this topic is on and the earlier ones here; `new` starts another in this topic only. |
+| `/undo [N]` | Take back the last N exchanges (1 to 20). The first prompt taken back is shown so you can edit it and send it again. |
+| `/retry` | Send your last message again and get a new reply. |
+| `/branch [--through N] [title]` | Copy the conversation, or its first N exchanges, into a new one and switch to it. |
+| `/open <title or ID>` | Switch to a saved conversation. `latest` and a unique start of an id work too. |
+| `/compress [--keep N]` | Replace the older messages with a summary; see below. |
+| `/title [name]`, `/sessions`, `/status` | Name this conversation, list the five most recent ones, show the hub. Each ends with this conversation, also when it is not among the five. |
+| `/save` | Write the conversation, with known secrets removed, to a JSON file under `reports/` in the data folder. On Telegram the file is also sent to the chat as a document. With the Action Kernel on, it first asks for your approval; see below. |
+| `/usage`, `/insights [days]` | What this conversation used; totals for the last days (7 unless you say, at most 30). No model is called. |
+| `/rollback`, `/rollback ID` | List checkpoints, preview a restore. `--execute` asks for an approval; nothing is restored before you approve it. |
+| `/resume` | Lifts the emergency stop. It does not switch conversations: use `/open`. |
+
+- **Nothing is edited in place.** `/undo N`, `/retry`, `/branch` and `/compress` write what
+  they keep into a new session and switch to it, so `/open` with the old id takes you back.
+  On Telegram a single `/undo` right after a reply still rewinds the current session itself;
+  after a hub command it goes to a new session like the others.
+- **What `/retry` reports.** Its answer is the new reply. Beside it a notice says that your
+  message was sent again and where the conversation stands with that reply in it. If the new
+  turn fails, the chat is still on the new session: you get the error and the same notice, and
+  `/open` with the old id takes you back.
+- **In the HUD,** `/open` and `/branch` open the desktop dialogs instead ([chat commands](chat-reconnect.md#find-name-or-copy-a-conversation-from-chat)).
+- **What travels with the copy.** The project, the name with the next number, and whether the
+  conversation holds words from someone other than you. This holds also when nothing else is
+  kept, as after `/retry` of the first message or several `/undo`; only a name that Nerva made
+  from the first words is then made anew. A copy is never trusted more than its
+  source. Plan mode is kept; a `/loop` follows the conversation but stays with the original
+  of a `/branch`.
+- **When `/retry` refuses.** It runs only a message that you sent to this conversation: not a
+  guest's, a group member's or an imported one. Messages from before this version are not
+  recorded as yours, so send those again. A message that came with an image or a file has to be
+  sent again with it.
+- **Private chats only.** `/save` and `/open` refuse in a group. `/open` in a chat also
+  refuses a conversation that holds other people's or imported words, also when this chat had
+  it open before they were written; open those in the HUD. Work the hub does itself for you, such
+  as rewriting your notes or a workflow step, does not count as someone else's words.
+- **`/save` with the Action Kernel on.** Writing the file then needs your approval, whatever
+  the approval mode. `/save` puts one request in your approvals and writes nothing. When you
+  approve it, Nerva writes the conversation as it stands at that moment, and sends the file to
+  the Telegram chat you asked from if that chat is still yours. The emergency stop still
+  refuses it. If a reply is running in that conversation when you approve, the save waits for up
+  to three minutes. If it still cannot be done, nothing is written and the approval is used up:
+  the Telegram chat is told why, and you send `/save` again. The HUD chat is not told, so if the
+  file is not in `reports/`, send `/save` again.
+- **After a restart** a chat stays on the conversation you opened, until `/new` or an idle
+  or daily rollover starts another.
 
 ## /plan — plan first, change nothing
 
@@ -127,13 +189,23 @@ against the model's window, and where compaction starts. The same numbers are in
 (Console → **Context Meter**) and at `GET /sessions/{session_id}/context`. All figures are
 estimates; when the model provider measured the last request, that number is shown too.
 
-## /compress — what compaction will do
+## /compress — summarise the older messages now
 
-Nerva compacts a long conversation on each turn, inside the request it sends, and never
-edits the saved conversation. `/compress` tells you which of the three things the next
-turn will do: nothing (below 60% of the window), drop older images (above 60%), or also
-summarise the older text (above 85%, keeping the first and the latest turns). It changes
-nothing itself.
+```
+/compress                 keep the last 4 exchanges word for word, summarise the rest
+/compress --keep 10       keep the last 10 (1 to 40)
+/compress --preview       say what it would do, and change nothing
+```
+
+The conversation goes on in a new session that starts with the summary. The full one stays
+saved. Only a strictly local model writes the summary; when none answers, Nerva uses a fixed
+digest of the older messages and says so. When there is nothing old enough, or the summary
+would be no shorter, nothing changes.
+
+Nerva also compacts a long conversation by itself on each turn, inside the request it sends,
+without touching what is saved. `/compress --preview` tells you which of the three things the
+next turn will do: nothing (below 60% of the window), drop older images (above 60%), or also
+summarise the older text (above 85%, keeping the first and the latest turns).
 
 ### Keep what a summary replaces
 

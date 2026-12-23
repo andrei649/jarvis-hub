@@ -249,7 +249,7 @@ class decision_push_loop:  # noqa: N801 - a context manager used like a function
 #
 # Collected by reading the executor of every ACTION_CAPABILITY_MANIFESTS kind the
 # worker runs. The kinds with an empty entry (kg.write, media.*, model.pull,
-# report.export, terminal.exec, file.write, browser.step, desktop.step, host.control,
+# terminal.exec, file.write, browser.step, desktop.step, host.control,
 # repo.sync, admin.*, payment, mcp.mutating) have no worker executor
 # of their own that returns a refusal as ``failed``; their implementations run at a
 # route or the unified action API.
@@ -370,6 +370,8 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "checkpoint.maintenance": (),
     "file.write": (),
     "model.pull": (),
+    # session_save.apply_approved returns ``refused`` for what declined before a write; a
+    # write that broke is ``failed`` / ``write_failed``, a failure.
     "report.export": (),
     "memory.forget": (
         "human_decision_required", "decision_not_approval", "payload_required",

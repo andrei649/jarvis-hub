@@ -69,6 +69,7 @@ Use these commands in a signed-in owner chat. Finish the current reply and send 
 | `/open Trip notes` | Open by title in this desktop tab. An exact ID, a unique prefix or `latest` also works. Choose from the matches if the name is ambiguous. |
 | `/open` | Enter a name or ID. With an empty composer you can also choose **Options → Open a saved chat**. |
 | `/branch` | Review the redacted messages, select the last one to copy, optionally choose a project and create the copy. **Open copy** switches this tab. The original stays intact. |
+| `/new`, `/undo [N]`, `/retry`, `/compress`, `/save` | Start again, take exchanges back, send the last message again, summarise the older messages, or save a file. See [Session commands](SESSION_COMMANDS.md#manage-the-conversation-from-chat). |
 | `/context` | Inspect the estimated context budget for this conversation. |
 
 **Keep emergency controls separate.** Bare `/resume` and `/unpause` lift the hub emergency stop. Supplying an argument refuses that action. Use `/open` to continue a conversation.

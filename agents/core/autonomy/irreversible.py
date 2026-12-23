@@ -43,6 +43,8 @@ BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     "settings.retention": ("agents.core.retention", "apply_approved"),   # H262
     "settings.voice_command": ("agents.core.voice.command_settings", "apply_approved"),   # H613
     "memory.forget": ("agents.core.memory.removal", "apply_approved"),
+    # H064: a conversation /save'd from chat while the Action Kernel is on.
+    "report.export": ("agents.core.session_save", "apply_approved"),
     "backup.restore": ("agents.core.backup", "apply_approved"),   # H010: staged, then the hub restarts
     "skills.tap_add": ("agents.core.skills.taps", "apply_approved"),   # H025: a skill source is a trust root
     # G21 · H142: the HUD file browser's rename and delete, re-walked before they apply.

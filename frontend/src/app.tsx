@@ -45,7 +45,7 @@ import { notifyDesktopConversation, useDesktopConversation, useDesktopDecisionNo
 import { useListeningIndicator } from './listening';
 import { SessionRecovery } from './session-recovery';
 import { ChatSessionDialog, type ChatCommand } from './chat-session-dialog';
-import { CHAT_RECIPIENT_KEY, CHAT_SESSION_KEY, openChatWindow, readChatView, saveSelection, windowInstance, windowCommand } from './chat-window';
+import { CHAT_RECIPIENT_KEY, CHAT_SESSION_KEY, openChatWindow, readChatView, saveSelection, sessionChange, windowInstance, windowCommand } from './chat-window';
 import { chatIsMissing, watchChat } from './session-presence';
 import { modelCalls, replyUsage } from './model-call-provenance';
 import { selectableChatAgents } from './chat-routing-policy';
@@ -840,7 +840,7 @@ function App({ floating = false }: {
     };
     // Only /new has a replay binding for both sides of a session transition.
     const ordinaryTextTurn = source === 'typed' && !demo &&
-      !/^\/(reset|undo)(?:\s|$)/i.test(text.trimStart()) &&
+      (!sessionChange(text) || /^\/new(?:\s|$)/i.test(text.trimStart())) &&
       !excerpts?.length && !history && !board && !cloudHistory && !cardSource && !onAdmitted;
     const reconnectTurn = reconnectChat && secureRandom && ordinaryTextTurn;
     const savePartial = saveInterruptedText && ordinaryTextTurn && !text.trimStart().startsWith('/');
@@ -954,27 +954,35 @@ function App({ floating = false }: {
               evt.session_instance !== requestedInstance) warnReplacement();
           else selectSession(evt.session_id, undefined, false, evt.session_instance);
         }
-        if(id===latestTextTurn.current) setCurrentOutcome(changed && ['/new', '/reset', '/undo'].includes(text.trim())
+        if(id===latestTextTurn.current) setCurrentOutcome(changed && sessionChange(text)
           ? null : turnOutcome(evt.outcome));
-        if (changed && ['/new', '/reset', '/undo'].includes(text.trim())) {
-          if (text.trim() === '/undo') {
+        // H674: what the owner should know beside the reply (e.g. the summary was deferred).
+        const notes = noticeMessages(evt, fmtTimeShort(new Date())).filter(note => note.notice !== problem);
+        if (changed && sessionChange(text)) {
+          const said = { role: 'agent', who: evt.agent || activeId, role_label: '', ts: fmtTimeShort(new Date()), text: finalText, _complete: true,
+            toolActivity: activity, ...receipt };
+          if (sessionChange(text) === 'copy') {
             const commandEpoch = turnEpoch.current;
             readSelected(evt.session_id)
               .then((r: any) => {
                 if (sessionId.current === evt.session_id && turnEpoch.current === commandEpoch && Array.isArray(r?.turns)) {
-                  if (acceptsSnapshot(r)) selectSession(evt.session_id, r.turns, false, r.session_instance);
+                  if (acceptsSnapshot(r)) {
+                    selectSession(evt.session_id, r.turns, false, r.session_instance);
+                    // The transcript replaces the page, and what the command said (the session's
+                    // state, a prompt to edit) is not in it. A retry's reply is already its last turn,
+                    // unless the turn failed: that end event has no outcome.
+                    const stored = /^\/retry\b/i.test(text.trim()) && evt.outcome !== null;
+                    setMessages(m => [...m, ...(stored ? [] : [said]), ...notes]);
+                  }
                 }
               })
               .catch(() => {});
           }
-          setMessages([{ role: 'agent', who: evt.agent || activeId, role_label: '', ts: fmtTimeShort(new Date()), text: finalText, _complete: true,
-            toolActivity: activity, ...receipt }]);
+          setMessages([said]);
         } else {
           updateBubble(message=>({...message,text:finalText,who:evt.agent||activeId,approvals:approvalIds(evt.pending_approvals),
             toolActivity:activity,_complete:!incomplete,_stopPending:false,...receipt}));
         }
-        // H674: what the owner should know beside the reply (e.g. the summary was deferred).
-        const notes = noticeMessages(evt, fmtTimeShort(new Date())).filter(note => note.notice !== problem);
         if (notes.length) setMessages((m) => [...m, ...notes]);
         settle(finalText);
       }

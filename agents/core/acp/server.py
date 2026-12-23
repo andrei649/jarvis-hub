@@ -96,7 +96,7 @@ DEFAULT_RESULT_WAIT = 120.0
 DEFAULT_LEASE_INTERVAL = 60.0
 #: Hub commands an editor thread does not offer: they move the hub's conversation, and in
 #: an editor a fresh conversation is a fresh thread.
-_SESSION_COMMANDS = frozenset({"new", "reset", "undo"})
+_SESSION_COMMANDS = frozenset({"new", "reset", "undo", "retry", "branch", "open", "topic"})
 _COMMAND_RE = re.compile(r"^/([A-Za-z][A-Za-z0-9_]*)(?:\s|$)")
 _MCP_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,32}\Z")
 _ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")

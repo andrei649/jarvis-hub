@@ -76,6 +76,8 @@ from .llm_control import detect_llm_control  # re-exported: NL LLM-control detec
 
 from . import cognition_trace  # CLN-2: builds + persists the per-turn cognition trace
 from . import plugin_gatherer  # live-plugin data gathering (CLN-2)
+from . import session_commands  # H064: conversation changes from chat
+from . import own_messages  # H064: which stored messages the owner sent
 from . import project_context  # H594: the project's convention files
 from . import power  # H182: keep awake while a turn runs
 from . import mem_trim  # H448: give freed heap pages back after a turn
@@ -2544,15 +2546,18 @@ class Orchestrator:
                 shared = self.get_setting("memory.cross_channel_sessions", False) or not (
                     source.thread_id or source.sender or source.client_id)
                 reset = service.reset_requested(text)
-                undo = text.strip() == "/undo"
+                change, malformed = self._channel_session_change(text, reset=reset)
                 if denied is not None:
                     response = denied.reply
-                elif (reset or undo) and not observe_only and not current_principal().admin:
+                elif (reset or change or malformed) and not observe_only and not current_principal().admin:
                     refused = await self._slash_access_denial(text.strip(), reset_trigger=reset)   # H058
                     response = refused.reply if refused is not None else (
-                        f"{text.strip()} is an owner command — send it from the owner's channel or with an admin token.")
-                elif undo and not observe_only:
-                    response = await service.undo(source, shared=shared)
+                        f"{text.split()[0]} is an owner command — send it from the owner's channel or with an admin token.")
+                elif malformed and not observe_only:
+                    response = malformed
+                elif change is not None and not observe_only:
+                    response = await service.change(source, change, shared=shared, draft=draft,
+                                                    authorize=lambda: current_principal().admin)
                 else:
                     response = await service.run(
                         source, text, shared=shared, observe_only=observe_only, draft=draft,
@@ -2592,6 +2597,18 @@ class Orchestrator:
             _reset_trigger_turn.reset(reset_trigger_token)
             reset_turn_principal(principal_token)
             reset_action_origin(origin_token)
+
+    @staticmethod
+    def _channel_session_change(text: str, *, reset: bool):
+        """``(change, refusal)`` for a channel message (H064). ``/new`` and ``/reset`` stay
+        what the owner's reset triggers make of them: without one they are a message."""
+        try:
+            change = session_commands.parse(text)
+        except session_commands.ChangeRefused as exc:
+            words = text.split()
+            fresh = words[0].split("@", 1)[0].lower() in {"/new", "/reset"}
+            return None, exc.reply if reset or not fresh else ""
+        return (None, "") if change is not None and change.kind in {"new", "reset"} else (change, "")
 
     def _route_busy(self, source: SessionSource) -> bool:
         """H058 — whether a turn holds this channel route's session lease right now: the
@@ -3035,67 +3052,111 @@ class Orchestrator:
 
     async def _direct_session_command(self, text: str, channel: str, session_id: str | None):
         """Switch web/CLI to a concrete new ID before appending a command turn."""
+        if session_commands.is_retry(text):
+            # A /retry is its own turn (_run_retry). From inside another one (a quick
+            # command) it could only move the conversation and drop the message.
+            return "Type /retry itself to send your last message again. Nothing changed."
+        return await Orchestrator._change_direct_session(self, text, channel, session_id)
+
+    async def _change_direct_session(self, text: str, channel: str, session_id: str | None):
+        """One conversation change (H064) for a door that names its own session: the reply,
+        a :class:`session_commands.RetryTurn` still to run, or None when *text* is none."""
         if channel not in {"web", "cli"} or (session_id is None and _session_is_shared.get() is False):
             return None
         from .validation import is_valid_session_id
-        from uuid import uuid4
 
         base = session_id or self._session_id_default
         if not is_valid_session_id(base):
             return None
-        command = text.strip()
-        if command not in {"/new", "/reset", "/undo"}:
+        refused = None
+        try:
+            change = session_commands.parse(text)
+        except session_commands.ChangeRefused as exc:
+            change, refused = None, exc.reply
+        if change is None and refused is None:
             return None
         if not current_principal().admin:
+            command = text.split()[0]
             denied = await self._slash_access_denial(command)
             return denied.reply if denied is not None else (
                 f"{command} is an owner command — send it from the owner's channel or with an admin token.")
+        if refused is not None:
+            return refused
+        from .foreign_history import ForeignHistoryRefused
+        from .memory.manager import RewindRefused
+        from .session_continuation import ContinuationRefused
+
         try:
             async with self.turn_lease(base) as acquired:
                 if not acquired:
                     return TURN_BUSY_REPLY
-                turns = await self.memory.get_history(base) if command == "/undo" else []
-                if command == "/undo":
-                    last_user = next((i for i in range(len(turns) - 1, -1, -1)
-                                      if turns[i].get("role") == "user"), None)
-                    if last_user is None:
-                        return "There is no conversation to undo; nothing changed."
-                    turns = turns[:last_user]
-                sid = await self.new_session(f"session_{uuid4().hex}")
-                from .memory.manager import untrusted_embeddings
-
-                # H443: the copy stands as its source does, before any copied turn is stored.
-                unclean = await self.inherit_conversation_standing(base, sid) if turns else False
-                with untrusted_embeddings(unclean):
-                    for turn in turns:
-                        await self.memory.add_turn(sid, turn["role"], turn["content"],
-                                                   agent_id=turn.get("agent_id"), tools=turn.get("tools"),
-                                                   media=turn.get("media"),
-                                                   **({"model_calls": turn["model_calls"]}
-                                                      if not unclean and turn.get("role") == "assistant"
-                                                      and "model_calls" in turn else {}),
-                                                   **({"reply_usage": turn["reply_usage"]}
-                                                      if not unclean and "model_calls" in turn
-                                                      and "reply_usage" in turn else {}),
-                                                   **({"tool_activity": turn["tool_activity"]}
-                                                      if not unclean and turn.get("role") == "assistant"
-                                                      and "tool_activity" in turn else {}))
-                from .session_loops import migrate_session
-
-                # G2: the conversation's loop and plan mode follow it to the new id.
-                migrate_session(base, sid)
-                if base == self._session_id_default:
-                    self._session_id_default = sid
-                from .session_transition import record_new_session
-
-                record_new_session(base, sid, command=command[1:])
-                if command == "/undo":
-                    return f"Removed the last exchange. Earlier conversation is preserved. Session: {sid}."
-                return f"Started a new conversation. Your previous conversation is still saved. Session: {sid}."
-        except (OSError, ValueError, KeyError, TypeError):
+                if change.kind == "open":
+                    return await Orchestrator._open_direct_session(self, base, change)
+                return await Orchestrator._replace_direct_session(self, base, change)
+        except session_commands.ChangeRefused as exc:
+            self.session_id = base
+            return exc.reply
+        except (OSError, ValueError, KeyError, TypeError, ContinuationRefused, ForeignHistoryRefused, RewindRefused):
             logger.warning("direct session change unavailable", exc_info=True)
             self.session_id = base
             return "Conversation change unavailable; the previous conversation remains selected."
+
+    async def _replace_direct_session(self, base: str, change):
+        """Put what *change* keeps of *base* into a new session and select that one."""
+        from uuid import uuid4
+
+        from .acp.sessions import is_editor_conversation
+        from .session_transition import record_new_session
+
+        if change.kind in {"retry", "branch", "compress"} and is_editor_conversation(base):
+            raise session_commands.ChangeRefused(
+                f"An editor holds this conversation by its id, so /{change.kind} cannot move it. Nothing changed.")
+        prepared = await session_commands.prepare(self, base, change)
+        sid = await self.new_session(f"session_{uuid4().hex}")
+        try:
+            await session_commands.fill(self, base, sid, prepared)
+        except BaseException:
+            await asyncio.shield(session_commands.discard(self, sid))
+            raise
+        session_commands.follow(base, sid, prepared)   # G2: its loop and plan mode
+        if base == self._session_id_default:
+            self._session_id_default = sid
+        record_new_session(base, sid, command="new" if change.kind == "topic" else change.kind)
+        if prepared.retry is not None:
+            return session_commands.RetryTurn(sid, prepared.retry, prepared.lead)
+        return await session_commands.report(self, sid, prepared)
+
+    async def _open_direct_session(self, base: str, change) -> str:
+        """``/open`` for the web and the CLI: select a saved conversation, as Resume does."""
+        from .acp.sessions import is_editor_conversation
+        from .session_transition import record_new_session
+
+        if is_editor_conversation(base):
+            raise session_commands.ChangeRefused(
+                "An editor holds this conversation by its id; open the other one from the hub. Nothing changed.")
+        sid, instance = await session_commands.find(self, change.text)
+        if sid == base:
+            return f"You are already in that conversation. {await session_commands.state_line(self, sid)}"
+        async with self.turn_lease(sid) as acquired:
+            if not acquired:
+                return TURN_BUSY_REPLY
+            await session_commands.load(self, sid, instance)
+            if base == self._session_id_default:
+                self._session_id_default = sid
+            self.session_id = sid
+            self.checkpoints.unarchive(sid)
+            record_new_session(base, sid, instance, command="open")
+            return ("Switched to a saved conversation; the previous one is still saved. "
+                    + await session_commands.state_line(self, sid))
+
+    async def _run_retry(self, retry, turn: Callable) -> str:
+        """Run a ``/retry``'s message as its own turn, in the session it was moved to. What
+        is said about it comes last, also when the turn was stopped: the move stands."""
+        try:
+            async with self.turn_lease(retry.session_id) as acquired:
+                return await turn() if acquired else TURN_BUSY_REPLY
+        finally:
+            await session_commands.note_retry(self, retry.session_id, retry.lead)
 
     async def _second_brain_project_reply(self, text: str, channel: str, agent_override: str | None):
         """A bounded project answer from the validated register, before any cloud route."""
@@ -3121,6 +3182,7 @@ class Orchestrator:
             # (the history write guard does too; this holds without it).
             await Orchestrator._note_turn_taint(self, self.session_id, "observed")
             await self.memory.add_turn(self.session_id, "user", text, channel=channel)
+            own_messages.note_others(self.__dict__.get("checkpoints"), self.session_id)
             return None
         async with self.turn_lease() as acquired:
             if not acquired:
@@ -3162,6 +3224,8 @@ class Orchestrator:
                     reply = await self.handle_input_stream(text, channel, on_token=push)
                 else:
                     reply = await self.handle_input(text, channel)
+                if session_commands.retry_lead.get():
+                    await session_commands.note_retry(self, self.session_id, session_commands.retry_lead.get())
             finally:
                 recall = outcome_sink.recall() if outcome_sink is not None else []
                 if outcome_token is not None:
@@ -3742,6 +3806,14 @@ class Orchestrator:
     @measure_turn_latency
     async def handle_input(self, text: str, channel: str = "voice", agent_override: str = None,
                            session_id: str = None, preload_skills: tuple[str, ...] = ()) -> str:
+        retry = (await Orchestrator._change_direct_session(self, text, channel, session_id)
+                 if session_commands.is_retry(text) else None)
+        if isinstance(retry, session_commands.RetryTurn):
+            return await self._run_retry(retry, lambda: self.handle_input(
+                retry.text, channel, agent_override, retry.session_id, preload_skills))
+        if retry is not None:
+            record_turn_completion("command")
+            return retry
         from .session_continuation import CONTINUATION_REFUSED_REPLY, ContinuationRefused
         from .approval_outcomes import bind_approval_turn, close_approval_turn
 
@@ -3900,6 +3972,7 @@ class Orchestrator:
         await prepare_continuation_turn(self, self.session_id)
         self._last_channel = channel  # captured for H9.2 tracer
         await self.memory.add_turn(self.session_id, "user", text, channel=channel)
+        self._note_own_message(text)
         self._begin_chat_outcomes()
         self._title_session(text, channel)   # H413: a first message names the session
         turn_tools.begin()          # H441: the reply records the tools this turn calls
@@ -4095,6 +4168,18 @@ class Orchestrator:
     async def handle_input_stream(self, text: str, channel: str = "voice", on_token: Callable = None,
                                   agent_override: str = None, session_id: str = None,
                                   preload_skills: tuple[str, ...] = ()) -> str:
+        retry = (await Orchestrator._change_direct_session(self, text, channel, session_id)
+                 if session_commands.is_retry(text) else None)
+        if isinstance(retry, session_commands.RetryTurn):
+            return await self._run_retry(retry, lambda: self.handle_input_stream(
+                retry.text, channel, on_token, agent_override, retry.session_id, preload_skills))
+        if retry is not None:
+            record_turn_completion("command")
+            if on_token:
+                emitted = on_token(retry)
+                if inspect.isawaitable(emitted):
+                    await emitted
+            return retry
         from .session_continuation import CONTINUATION_REFUSED_REPLY, ContinuationRefused
         from .approval_outcomes import bind_approval_turn, close_approval_turn
 
@@ -4253,6 +4338,7 @@ class Orchestrator:
         await prepare_continuation_turn(self, self.session_id)
         self._last_channel = channel  # captured for H9.2 tracer
         await self.memory.add_turn(self.session_id, "user", text, channel=channel)
+        self._note_own_message(text)
         self._begin_chat_outcomes()
         self._title_session(text, channel)   # H413: a first message names the session
         turn_tools.begin()          # H441: the reply records the tools this turn calls
@@ -5515,6 +5601,16 @@ class Orchestrator:
         except Exception:
             logger.debug("personality overlay skipped", exc_info=True)
             return ""
+
+    def _note_own_message(self, text) -> None:
+        """H064: only a message the owner sent may be run again by ``/retry``; one from
+        anyone else is remembered of the conversation (a chat's ``/open`` asks). A turn
+        with no speaker is the hub's own, unless another person's request started it."""
+        checkpoints = self.__dict__.get("checkpoints")
+        if _turn_is_guest() or (_turn_principal.get() is None and own_messages.requested_by_another()):
+            own_messages.note_others(checkpoints, self.session_id)
+        elif current_principal().admin is True and isinstance(text, str):
+            own_messages.note(checkpoints, self.session_id, text)
 
     def _begin_chat_outcomes(self):
         """Freeze authoritative observations only after accepting a real user turn."""

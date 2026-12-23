@@ -524,10 +524,10 @@ async def test_context_and_compress_commands_are_owner_only_and_report_the_tier(
     shown = await orch.commands.dispatch("/context", orch=orch, principal=OWNER)
     assert shown.status == "answered" and "Context:" in shown.reply and "history" in shown.reply
     assert (await orch.commands.dispatch("/context", orch=orch, principal=GUEST)).status == "refused"
-    noop = await orch.commands.dispatch("/compress", orch=orch, principal=OWNER)
+    noop = await orch.commands.dispatch("/compress --preview", orch=orch, principal=OWNER)
     assert noop.reply.splitlines()[1].startswith("No-op")
     big = _meter_orch([{"role": "user", "content": "w " * 60_000}], window=32_000)
-    hard = await big.commands.dispatch("/compress", orch=big, principal=OWNER)
+    hard = await big.commands.dispatch("/compress --preview", orch=big, principal=OWNER)
     assert "Above the hard tier" in hard.reply and "was not changed" in hard.reply
 
 

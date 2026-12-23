@@ -56,8 +56,10 @@ stdin/stdout. Rows: G11 / H542, H543, H544, H545, H056.
   results are not shown on these cards, which is the same rule the HUD's tool trail follows.
   Nerva's `todo` checklist appears in the editor's plan panel. The hub's slash commands
   (`/plan`, `/review`, `/context`, `/compress`, `/goal`, `/verify`, …) are advertised for
-  completion and dispatched by the hub as in the HUD. `/new`, `/reset` and `/undo` are not
-  offered; start a new editor thread instead.
+  completion and dispatched by the hub as in the HUD. `/new`, `/reset`, `/undo`, `/retry`,
+  `/branch`, `/open` and `/topic` are not offered, because an editor holds a conversation by
+  its id; start a new editor thread instead. `/compress --preview` works; `/compress` alone is
+  refused for the same reason.
 - **Cancel** stops the turn: the stream is closed and the hub cancels a turn whose client
   went away.
 

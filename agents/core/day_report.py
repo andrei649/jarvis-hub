@@ -55,6 +55,8 @@ logger = logging.getLogger("jarvis.day_report")
 # ── vocabulary ───────────────────────────────────────────────────────────────
 
 KIND = "report.export"
+#: The kernel asks for a person's approval before the file is written.
+APPROVAL_REQUIRED = "approval_required"
 REPORT_SCHEMA = "nerva.day-report.v1"
 RECEIPT_SCHEMA = "nerva.receipt.v1"
 EXPORT_FORMATS = ("json", "html")
@@ -462,17 +464,29 @@ class DayReportExporter:
         if fingerprint_of(report) != report.get("fingerprint"):
             return {"ok": False, "reason": "fingerprint_mismatch"}
         data = (render_report_html(report) if fmt == "html" else canonical_json(report)).encode("utf-8")
-        target = self.target_for(report, fmt)
+        return self._write(data, self.target_for(report, fmt), fmt, report.get("date"), report.get("fingerprint"))
+
+    def export_transcript(self, data: bytes, *, approved: bool = False) -> dict:
+        """H064 ``/save``: a redacted transcript, already encoded, written beside the day
+        reports under the same contract and kernel check. Same answer as :meth:`export`.
+        *approved*: a person accepted this very save (``session_save.apply_approved``), so
+        the kernel's "ask" is answered; its refusals (the stop, plan mode) still hold."""
+        date, digest = _local_dt(time.time()).strftime("%Y-%m-%d"), hashlib.sha256(data).hexdigest()
+        target = (self.reports_dir / f"conversation-{date}-{digest[:12]}.json").resolve()
+        return self._write(data, target, "json", date, digest, title=f"save conversation {date}", approved=approved)
+
+    def _write(self, data: bytes, target: Path, fmt: str, date, fingerprint, *, title: str = "",
+               approved: bool = False) -> dict:
         payload = {
-            "kind": KIND, "format": fmt, "date": report.get("date"), "path": str(target),
+            "kind": KIND, "format": fmt, "date": date, "path": str(target),
             "root": str(self.reports_dir.resolve()), "bytes": len(data),
-            "max_bytes": self.max_bytes, "fingerprint": report.get("fingerprint"),
+            "max_bytes": self.max_bytes, "fingerprint": fingerprint,
         }
         decision = EXPORT_CONTRACT.evaluate(payload, now=time.time())
         if not decision.admissible:
             return {"ok": False, "reason": decision.reason or "contract_denied"}
-        refused = self._authorize(payload)
-        if refused:
+        refused = self._authorize(payload, title or f"export day report {date}")
+        if refused and not (approved and refused == APPROVAL_REQUIRED):
             return {"ok": False, "reason": refused}
         try:
             self.reports_dir.mkdir(parents=True, exist_ok=True)
@@ -493,7 +507,7 @@ class DayReportExporter:
             "sha256": hashlib.sha256(data).hexdigest(), "format": fmt,
         }
 
-    def _authorize(self, payload: dict) -> str | None:
+    def _authorize(self, payload: dict, title: str) -> str | None:
         if self._authorizer is None:
             return None
         from agents.core.action_origin import current_action_origin
@@ -502,7 +516,7 @@ class DayReportExporter:
         if not kernel_enabled():
             return None
         action = Action(
-            kind=KIND, agent=self.agent, title=f"export day report {payload['date']}",
+            kind=KIND, agent=self.agent, title=title,
             payload={k: payload[k] for k in ("format", "date", "path", "bytes", "fingerprint")},
             origin=current_action_origin(),
         )
@@ -515,7 +529,7 @@ class DayReportExporter:
         if verdict is Verdict.DENY:
             return f"kernel_denied:{getattr(decision, 'reason', '') or 'denied'}"
         if verdict is Verdict.QUEUE:
-            return "approval_required"
+            return APPROVAL_REQUIRED
         if verdict is not Verdict.GRANT:
             return "kernel_error"
         return None
