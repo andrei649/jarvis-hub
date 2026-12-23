@@ -461,6 +461,9 @@ DEFAULTS: list[dict[str, Any]] = [
     # H433 — rewrite the message into one grounded retrieval question with the
     # strict-local model before recall. Off by default: it costs a model call.
     dict(category="memory",  key="recall_query_rewrite", value=False,              label="Rewrite the recall query with the local model", kind="toggle"),
+    # H447 — the strict-local model reads the owner's message for lasting facts; each one
+    # waits for the owner in Memory. Off by default: it costs a model call per message.
+    dict(category="memory",  key="fact_extraction",  value=False,                 label="Look for facts in my messages with the local model (each waits for approval)", kind="toggle"),
     # H422 — the owner's switch for the curated memory (the agent notes and the user profile):
     # off, no prompt carries the core block and the memory tool refuses; the rings stay on
     # disk. Its own row, so no product posture overrides it (the wave-1 postures force

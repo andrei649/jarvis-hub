@@ -249,6 +249,13 @@ describe('fix round 2: times a calendar cannot hold', () => {
     expect(await removeEntity('A')).toEqual({ factsRetracted: 0, graphDeleted: true });
   });
 
+  it('says which facts stay because only the owner may end them, and why a delete was refused', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(json({ ok: true, deleted: 'A', facts_retracted: 0, facts_kept: 2 }));
+    expect(await removeEntity('A')).toEqual({ factsRetracted: 0, graphDeleted: true, factsKept: 2 });
+    vi.mocked(fetch).mockResolvedValueOnce(json({ error: 'Only the owner can delete what the owner said or confirmed.', facts_kept: 2 }, 403));
+    await expect(removeEntity('A')).rejects.toMatchObject({ code: 'denied', detail: 'Only the owner can delete what the owner said or confirmed.' });
+  });
+
   it('says a dot segment cannot be addressed, with its own code', async () => {
     await expect(removeEntity('..')).rejects.toMatchObject({ code: 'unaddressable' });
     await expect(loadEntity('.')).rejects.toMatchObject({ code: 'unaddressable' });

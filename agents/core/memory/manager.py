@@ -104,6 +104,10 @@ def _configured_vector_backend() -> str:
 
 class MemoryManager:
     vector_backend = "memory"
+    #: H447 — the bi-temporal fact store, bound by the orchestrator: fused recall's lexical
+    #: leg. It is on disk, so what was learned is still recalled after a restart, when the
+    #: default in-memory graph is empty.
+    facts = None
     #: H426 — closed by the hub's stop (``drain_embeddings``), reopened when its channels
     #: start again: while closed, a turn embedding is refused, never written after the drain.
     _embed_closed = False
@@ -898,12 +902,12 @@ class MemoryManager:
 
     async def hybrid_search(self, embedding: list[float] = None, keyword: str = None,
                             top_k: int = 10) -> list:
-        """Fuse vector similarity + knowledge-graph hits via Reciprocal Rank
-        Fusion (H5.14). Returns a ranked list of `fusion.FusedHit`."""
+        """Fuse vector similarity + knowledge-graph hits + the facts true now (H447) via
+        Reciprocal Rank Fusion (H5.14). Returns a ranked list of `fusion.FusedHit`."""
         from .fusion import HybridRetriever
         async with self._store_lock:
             retriever = HybridRetriever(
-                self.vectors, self.graph,
+                self.vectors, self.graph, self.facts,
                 k=getattr(self, "fusion_k", 60),
                 vector_weight=getattr(self, "fusion_vector_weight", 1.0),
                 graph_weight=getattr(self, "fusion_graph_weight", 1.0),

@@ -10,7 +10,7 @@ This desktop preview covers decay tracking and matching living memory records in
 
 ## What stays
 
-Original conversations, saved facts, separate indexes, graph entries, summaries, external stores, backups and the read-only vault remain. Information in those sources can appear again. Nerva follows explicit tracking links and matches living records by ID. Similar wording alone has no effect. If no tier store exists, the review says it covers tracking alone. If a persisted tier store cannot be loaded, removal stops.
+Original conversations, saved facts, separate indexes, graph entries, summaries, external stores, backups and the read-only vault remain. Information in those sources can appear again. Nerva follows explicit tracking links and matches living records by ID. Similar wording alone has no effect. To correct or retract one fact Nerva learned about a person or thing, see [facts and trust](memory-facts.md). If no tier store exists, the review says it covers tracking alone. If a persisted tier store cannot be loaded, removal stops.
 
 ## If a request cannot finish
 

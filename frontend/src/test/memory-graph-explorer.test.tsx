@@ -386,6 +386,13 @@ describe('delete memory', () => {
     expect(vi.mocked(api.loadFacts).mock.calls.length).toBeGreaterThan(before);
   });
 
+  it('says that facts of the owner stay when another user deletes', async () => {
+    vi.mocked(api.removeEntity).mockResolvedValue({ factsRetracted: 0, graphDeleted: true, factsKept: 1 });
+    const dialog = await askDelete();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete memory' }));
+    hasText(await screen.findByText(/Deleted BMW/), /1 fact the owner said or confirmed stays\./);
+  });
+
   it('keeps the node and shows the refusal when the kernel denies the delete', async () => {
     vi.mocked(api.removeEntity).mockRejectedValue({ code: 'denied', detail: 'kernel denied: halted' });
     const dialog = await askDelete();

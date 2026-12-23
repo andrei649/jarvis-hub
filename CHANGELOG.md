@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **Memory → What Nerva holds true** lists the facts Nerva learned, with their trust and source. Mark one right or wrong, correct it, or retract it after seeing what that changes. A conversation, a file or another user can no longer replace a fact you approved, corrected or marked right, or bring back one you retracted: the change waits for you. Another user who deletes an entity from the memory graph no longer ends what you said or confirmed about it. Two names for one person can be merged after a review. Search and long-term recall now include these facts. See [facts and trust](docs/memory-facts.md).
 - Chat can review and send images on hubs that require owner access. Local Ollama now accepts the reviewed request. Choose **Attach → Use previous image** for a follow-up while the image is available. The composer explains when to attach it again.
 - In Workshop, select a flowchart node by its label and ID when names repeat. Review a proposed rename before applying it. Connections on the same line stay intact.
 - Move one conversation between local profiles from Console → Sessions or the CLI. Review the placement before importing. Portable copies carry retained text, title, pin and archive state. Older text exports default to the archive. Repeating an import keeps the existing copy.

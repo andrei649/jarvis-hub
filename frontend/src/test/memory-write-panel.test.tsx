@@ -219,6 +219,39 @@ describe('KgPanel — the graph is now writable, and a kernel denial is visible'
     await waitFor(() => expect(calls.filter((c) => c.url.includes('/api/kg/entities')).length).toBeGreaterThan(getsBefore));
   });
 
+  it('says a relation the owner had retracted was not added (H447)', async () => {
+    mockApi([
+      { match: '/api/kg/entities', body: ENTITIES },
+      { match: '/api/kg/relations', method: 'POST', status: 202, body: { ok: true, fact: null, outcome: 'held', proposal: {} } },
+    ]);
+    render(<KgPanel />);
+    await waitFor(() => expect(screen.getByText('Cosmina')).toBeTruthy());
+
+    fireEvent.change(screen.getByPlaceholderText('source'), { target: { value: 'Dana' } });
+    fireEvent.change(screen.getByPlaceholderText('relation'), { target: { value: 'lives_in' } });
+    fireEvent.change(screen.getByPlaceholderText('target'), { target: { value: 'Cluj' } });
+    fireEvent.click(screen.getByText('add relation'));
+
+    await waitFor(() => expect(screen.getByText(/not added · waits for the owner/)).toBeTruthy());
+    expect(screen.queryByText(/relation added/)).toBeNull();
+  });
+
+  it('says when a delete leaves facts of the owner, or was refused for them (H447)', async () => {
+    const refused = { error: 'Only the owner can delete what the owner said or confirmed.', facts_kept: 1 };
+    const routes = [
+      { match: '/api/kg/entities/', method: 'DELETE', status: 200, body: { ok: true, facts_kept: 1 } },
+      { match: '/api/kg/entities', body: ENTITIES },
+    ];
+    mockApi(routes);
+    render(<KgPanel />);
+    fireEvent.click(await screen.findByTitle('delete entity'));
+    await waitFor(() => expect(screen.getByText(/1 fact\(s\) of the owner stay/)).toBeTruthy());
+    routes[0] = { ...routes[0], status: 403, body: refused };
+    mockApi(routes);
+    fireEvent.click(screen.getByTitle('delete entity'));
+    await waitFor(() => expect(screen.getByText(/not deleted · only the owner/)).toBeTruthy());
+  });
+
   it('renders the 403 kernel denial rather than looking like a success', async () => {
     mockApi([
       { match: '/api/kg/entities', body: ENTITIES },

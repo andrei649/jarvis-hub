@@ -63,7 +63,7 @@ function fromHttp(status: number, body: unknown, admin = false): MemoryGraphErro
   const message = bodyError(body);
   if (status === 401) return new MemoryGraphError(admin ? 'admin' : 'auth');
   if (status === 403) {
-    if (/^(kernel|contract) denied/i.test(message)) return new MemoryGraphError('denied', message);
+    if (/^((kernel|contract) denied|Only the owner )/i.test(message)) return new MemoryGraphError('denied', message);
     return new MemoryGraphError(admin ? 'admin' : 'auth', message);
   }
   if (status === 404) return new MemoryGraphError('notfound', message);
@@ -221,12 +221,14 @@ export async function saveEntity(name: string, type: string, properties: Record<
   return { name, type: text(e?.type, 80) ? e.type : type.trim(), properties: e?.properties && typeof e.properties === 'object' ? e.properties : properties };
 }
 
-/* `graphDeleted` false: the live graph never held it (the default graph forgets at restart) and only timeline facts were closed. */
-export async function removeEntity(name: string): Promise<{ factsRetracted: number; graphDeleted: boolean }> {
+/* `graphDeleted` false: the live graph never held it (the default graph forgets at restart) and only timeline facts were closed.
+   `factsKept`: what the owner said or confirmed about it, which stays because somebody else asked (H447). */
+export async function removeEntity(name: string): Promise<{ factsRetracted: number; graphDeleted: boolean; factsKept?: number }> {
   if (!text(name)) return fail('invalid', 'name required');
   if (!isAddressable(name)) return fail('unaddressable');
   const body = await mutate(() => apiDelete<any>('/api/kg/entities/' + encodeURIComponent(name)));
-  return { factsRetracted: num(body?.facts_retracted) ? body.facts_retracted : 0, graphDeleted: body?.graph_deleted !== false };
+  return { factsRetracted: num(body?.facts_retracted) ? body.facts_retracted : 0, graphDeleted: body?.graph_deleted !== false,
+    ...(num(body?.facts_kept) && body.facts_kept > 0 ? { factsKept: body.facts_kept } : {}) };
 }
 
 const names = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string').slice(0, 50) : []);

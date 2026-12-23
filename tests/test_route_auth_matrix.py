@@ -324,6 +324,8 @@ IN_HANDLER_TIER_SITES = {
         "tests/test_h273e_provenance_review.py::"
         "test_the_mcp_identity_check_refuses_a_revoked_credential_as_the_guard_does",),
     # Step-ups inside user-tier routes.
+    "agents/core/routers/memory_kg.py:_is_owner": (
+        "tests/test_h447_fact_memory.py::test_a_user_token_is_not_the_owner_even_on_the_open_write_route",),
     "agents/web.py:chat": (
         "tests/test_chat_cloud_history.py::test_cloud_sees_only_this_send_or_confirmed_same_chat",),
     "agents/web.py:_chat_with_usage": (

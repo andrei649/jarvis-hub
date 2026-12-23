@@ -248,22 +248,30 @@ export function KgPanel() {
   const [triples, setTriples] = useState([]);
   const writeErr = (err) => setMsg(err?.status === 400 ? 'invalid relation type'
     : err?.status === 503 ? 'refused · 503 · graph unavailable'
+    : err?.status === 429 && err?.body?.outcome === 'full' ? 'not kept · too many changes already wait for the owner'
     : `refused · ${err?.status || 'error'}`);
   const addRelation = () => {
     const source = relSrc.trim(); const relation = relRel.trim(); const target = relTgt.trim();
     if (!source || !relation || !target) return;
     act('/api/kg/relations', { source, relation, target },
-      () => { setRelSrc(''); setRelRel(''); setRelTgt(''); setMsg(`relation added · ${source} ${relation} ${target}`); reload(); },
+      (r) => { setRelSrc(''); setRelRel(''); setRelTgt('');
+        // H447: 202 — it says what the owner retracted, so it was not drawn.
+        setMsg(r?.outcome === 'declined' ? 'not added · the owner declined this before'
+          : r?.outcome ? 'not added · waits for the owner in What Nerva holds true' : `relation added · ${source} ${relation} ${target}`); reload(); },
       writeErr);
   };
   const ingest = () => {
     const text = ingestText.trim();
     if (!text) return;
     act('/api/kg/ingest', { text },
-      (r) => { setMsg(`added ${r?.added ?? 0} triple(s)`); setTriples(arr(r, 'triples')); setIngestText(''); reload(); },
+      (r) => { const held = arr(r, 'held'); setMsg(`added ${r?.added ?? 0} triple(s)${held.length ? ` · ${held.length} not filed, see What Nerva holds true` : ''}`); setTriples(arr(r, 'triples')); setIngestText(''); reload(); },
       writeErr);
   };
-  const del = (name) => apiDelete('/api/kg/entities/' + encodeURIComponent(name)).then(reload).catch(() => {});
+  // H447: another user's delete leaves what the owner said or confirmed.
+  const del = (name) => apiDelete('/api/kg/entities/' + encodeURIComponent(name)).then((r: any) => {
+    setMsg(r?.facts_kept > 0 ? `deleted from the graph · ${r.facts_kept} fact(s) of the owner stay` : `deleted · ${name}`); reload();
+  }).catch((err) => setMsg(err?.body?.facts_kept > 0 ? 'not deleted · only the owner can delete what the owner said or confirmed'
+    : `not deleted · ${err?.status || 'error'}`));
   /* PNL-059: the route answers 200 with {entities: [], error} when the store is
      down — reading only `entities` rendered a dead graph as a clean empty one
      under a green LIVE chip. */

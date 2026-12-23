@@ -11,6 +11,7 @@ spaces:
   /api/memory`), reset (`POST /api/memory/reset`, admin) and owner switch (`POST
   /api/memory/switch`, admin) (H422).
 * `/api/kg/*` — the knowledge-graph editor (H12.3), bi-temporal facts (H14.1),
+  the owner's verdicts on them (H447: feedback, retraction, held changes, entity merge)
   and incremental triple ingest (H12.6).
 
 Excludes the data-space surface (`/api/memory/profile`,
@@ -34,7 +35,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Request, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, Field, StrictBool
 
 from agents.core.action_origin import bind_action_origin, current_action_origin, reset_action_origin
 from agents.core.automation_contracts import ContractTemplate, contract_denial, predicate
@@ -64,6 +65,11 @@ _KG_WRITE_OPS = frozenset({
     "delete_relation",
     "add_fact",
     "ingest",
+    # H447: the owner's verdicts on a fact, a held change and an entity's names.
+    "fact_feedback",
+    "retract_fact",
+    "decide_fact",
+    "merge_entity",
     # H046: a learned entry of the timeline created, changed or deleted through
     # routers/dashboard.py.
     "add_learning",
@@ -697,6 +703,7 @@ async def kg_entity(name: str):
 
 _KG_MAP_MAX = 1000
 _KG_TIME_MAX = 8.64e12     # the largest |epoch seconds| a JavaScript Date can show
+_KG_CLOCK_SLACK_S = 60     # another user's clock may be a little ahead of ours
 _KG_FACT_TEXT_MAX = 1000   # subject / predicate / object of a bi-temporal fact
 
 
@@ -786,7 +793,10 @@ def _lookup(g, name: str):
 
 @router.delete("/api/kg/entities/{name:path}", dependencies=[Depends(user_guard)])
 async def kg_delete_entity(name: str, req: Request = None):
-    """Delete an entity and any relations that touch it."""
+    """Delete an entity and any relations that touch it, and end the facts that name it.
+
+    H447: only the owner ends what the owner said or confirmed. From any other user the
+    entity leaves the map, those facts stay (``facts_kept``) and held changes go on waiting."""
     g = _kg()
     if g is None:
         return JSONResponse({"error": "graph not available"}, status_code=503)
@@ -808,6 +818,7 @@ async def kg_delete_entity(name: str, req: Request = None):
         if deleted is not False:
             _recall_forget(get_orch())
     bt = getattr(get_orch(), "bitemporal", None)
+    who = "owner" if req is None or _is_owner(req) else "user"
     if not deleted:
         # Nothing left the graph. Either the graph backend failed on an entity that is
         # still there (404, and the timeline is NOT touched: never half-apply), or the
@@ -821,20 +832,31 @@ async def kg_delete_entity(name: str, req: Request = None):
             return JSONResponse({"error": f"graph backend unavailable: {error}"}, status_code=503)
         if bt is None or present:
             return JSONResponse({"error": "not found"}, status_code=404)
-        retracted = await _kg_call(bt.retract_entity, name)
+        retracted = await _kg_call(bt.retract_entity, name, source=who)
+        kept = 0 if who == "owner" else await _kg_call(bt.kept_from, who, name)
         if not retracted:
-            return JSONResponse({"error": "not found"}, status_code=404)
-        return nocache_json({"ok": True, "deleted": name, "graph_deleted": False, "facts_retracted": retracted})
-    # H206: the timeline must stop asserting what the owner just deleted. The facts
+            return JSONResponse({"error": "Only the owner can delete what the owner said or confirmed.",
+                                 "facts_kept": kept}, status_code=403) if kept \
+                else JSONResponse({"error": "not found"}, status_code=404)
+        # The map may hold it under another spelling, or the name it was merged into.
+        await _redraw(get_orch(), await _kg_call(bt.naming, name))
+        return nocache_json({"ok": True, "deleted": name, "graph_deleted": False, "facts_retracted": retracted,
+                             "facts_kept": kept})
+    # H206: the timeline must stop asserting what was just deleted. The facts
     # naming the entity are closed (history before now is kept) in this same, already
     # authorised handler. Per-turn ingestion may still re-create the entity later.
-    retracted = await _kg_call(bt.retract_entity, name) if bt is not None else 0
-    return nocache_json({"ok": True, "deleted": name, "graph_deleted": True, "facts_retracted": retracted})
+    retracted = await _kg_call(bt.retract_entity, name, source=who) if bt is not None else 0
+    kept = await _kg_call(bt.kept_from, who, name) if bt is not None and who != "owner" else 0
+    return nocache_json({"ok": True, "deleted": name, "graph_deleted": True, "facts_retracted": retracted,
+                         "facts_kept": kept})
 
 
 @router.post("/api/kg/relations", dependencies=[Depends(user_guard)])
 async def kg_add_relation(req: Request):
-    """Create a relation. Body: {source, relation, target, properties}."""
+    """Create a relation. Body: {source, relation, target, properties}.
+
+    H447: a relation that says what the owner retracted is drawn only for the owner. From
+    anyone else it waits for the owner: 202 with ``proposal``."""
     g = _kg()
     if g is None:
         return JSONResponse({"error": "graph not available"}, status_code=503)
@@ -858,6 +880,11 @@ async def kg_add_relation(req: Request):
     denied = _kg_kernel_denial(get_orch(), payload, req.headers.get("x-capability-token", ""))
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
+    facts = getattr(get_orch(), "bitemporal", None)
+    if facts is not None and not _is_owner(req):
+        held = await _kg_call(facts.hold_if_retracted, source, relation, target, "user")
+        if held is not None:
+            return _held_reply(held)
     ok = await _kg_call(g.add_relation, source, relation, target, body.get("properties") or {})
     return nocache_json({"ok": bool(ok)})
 
@@ -893,13 +920,27 @@ async def kg_delete_relation(source: str, relation: str, target: str, req: Reque
     return nocache_json({"ok": True})
 
 
+def _held_reply(held: dict):
+    """The answer to a statement that was not filed: it waits, or it could not even do that."""
+    if held["outcome"] == "full":
+        return JSONResponse({"error": "Too many changes already wait for the owner. This one was not kept.",
+                             "outcome": "full"}, status_code=429)
+    return nocache_json({"ok": True, "fact": None, "outcome": held["outcome"], "proposal": held["proposal"]}, 202)
+
+
 # ── H14.1 Bi-temporal KG (valid-time + ingested-at; as-of recall) ─────────────
 
 @router.post("/api/kg/facts", dependencies=[Depends(user_guard)])
 async def kg_add_fact(req: Request):
     """Add a bi-temporal fact. Body: {subject, predicate, object, valid_from?,
     ingested_at?, multi?}. Single-valued predicates invalidate (not delete) a
-    contradicting prior fact."""
+    contradicting prior fact (``closed`` lists them), and the map draws what is true now.
+
+    H447: from the owner it is an assertion. From any other user it is a statement: it is
+    recalled as untrusted, and one that contradicts what the owner confirmed (or repeats
+    what the owner retracted) is held for the owner: 202 with ``proposal``, 429 when too many
+    wait. Their ``multi`` is ignored: the timeline knows which relations hold several values.
+    They cannot state what has yet to begin (400)."""
     orch, bt, err = require_component("bitemporal", "bi-temporal KG not available")
     if err is not None:
         return err
@@ -924,6 +965,9 @@ async def kg_add_fact(req: Request):
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
                               or not math.isfinite(v) or abs(v) > _KG_TIME_MAX):
             return JSONResponse({"error": f"{k} must be a number of seconds within +-8.64e12"}, status_code=400)
+    owner, now = _is_owner(req), time.time()
+    if not owner and (body.get("valid_from") or 0) > now + _KG_CLOCK_SLACK_S:
+        return JSONResponse({"error": "Only the owner can state a fact that begins in the future."}, status_code=400)
     payload = {"op": "add_fact", "subject": body["subject"], "predicate": body["predicate"]}
     denied = _kg_contract_denial(payload)
     if denied is not None:
@@ -932,13 +976,22 @@ async def kg_add_fact(req: Request):
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
     # add_fact() holds the store lock across an atomic JSON file rewrite — off-loop.
-    fact = await _kg_call(
-        bt.add_fact,
-        body["subject"], body["predicate"], body["object"],
-        valid_from=body.get("valid_from"), ingested_at=body.get("ingested_at"),
-        multi=bool(body.get("multi", False)),
-    )
-    return nocache_json({"ok": True, "fact": fact})
+    if not owner:
+        learned = await _kg_call(bt.learn, body["subject"], body["predicate"], body["object"],
+                                 valid_from=body.get("valid_from"), source="user")
+        if learned["fact"] is None:
+            return _held_reply(learned)
+        stated = {"fact": learned["fact"], "closed": learned["closed"]}
+    else:
+        stated = await _kg_call(
+            bt.state_fact,
+            body["subject"], body["predicate"], body["object"],
+            valid_from=float(now if body.get("valid_from") is None else body["valid_from"]),
+            ingested_at=float(now if body.get("ingested_at") is None else body["ingested_at"]),
+            multi=bool(body.get("multi", False)), source="owner",
+        )
+    await _redraw(orch, [stated["fact"], *stated["closed"]])
+    return nocache_json({"ok": True, **stated})
 
 
 @router.get("/api/kg/facts/as-of", dependencies=[Depends(user_guard)])
@@ -988,6 +1041,256 @@ async def kg_facts_history(subject: str, predicate: str = ""):
     return nocache_json({"subject": subject, "history": history})
 
 
+# ── H447 the owner's verdicts: feedback, retraction, held changes, entity merge ─
+
+_RETRACTION_STAYS = ("Chats, saved facts, notes, other stores and backups keep their text. The timeline "
+                     "keeps the retracted fact, marked, as what was believed until now.")
+
+
+def _is_owner(req) -> bool:
+    """Whether this request carries the owner's authority, by the same rule as the web chat
+    door. Undecidable is not the owner."""
+    try:
+        from agents import web
+
+        return web._web_principal(req).admin is True
+    except Exception:
+        return False
+
+
+def _owner_write(orch, req, op: str, **ids):
+    """The mediation every owner write here passes: contract, then kernel. A refusal
+    response, or ``None`` to go on. Ids only, never what a fact says."""
+    payload = {"op": op, **ids}
+    denied = _kg_contract_denial(payload)
+    if denied is not None:
+        return JSONResponse({"error": f"contract denied: {denied}"}, status_code=403)
+    denied = _kg_kernel_denial(orch, payload, req.headers.get("x-capability-token", ""))
+    if denied is not None:
+        return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
+    return None
+
+
+def _audit_fact(orch, op: str, **ids) -> bool:
+    """Record an owner's change by id. A change that is done is never undone for want of
+    its receipt: the answer says whether there is one."""
+    import json
+
+    from agents.core.security.types import SecurityEvent, SecurityEventType
+
+    try:
+        orch.audit.log(SecurityEvent(
+            event_type=SecurityEventType.AUDIT_LOG, timestamp=time.time(), findings=[],
+            content_preview=json.dumps({"op": op, **ids}), action_taken=f"memory.{op}"))
+        return True
+    except Exception:
+        logger.warning("%s completed without an audit receipt", op)
+        return False
+
+
+async def _fact_change(fn, *args, **kwargs):
+    """Run one owner change off-loop: ``(result, refusal)``."""
+    from agents.core.memory.bitemporal import FactChanged
+
+    try:
+        result = await _kg_call(fn, *args, **kwargs)
+    except FactChanged:
+        return None, JSONResponse({"error": "This changed since you reviewed it. Reload and review it again."},
+                                  status_code=409)
+    except OSError:
+        logger.warning("a fact change could not be saved", exc_info=True)
+        return None, JSONResponse({"error": "The change could not be saved. Nothing was changed."}, status_code=503)
+    if result is None:
+        return None, JSONResponse({"error": "not found"}, status_code=404)
+    return result, None
+
+
+async def _redraw(orch, changed: list[dict]) -> bool:
+    """Bring the live map in line with the timeline where *changed* touched it. The timeline
+    is the record: a map that cannot be reached does not undo the change, the answer says it
+    is behind."""
+    updater = getattr(orch, "kg_updater", None)
+    if updater is None:
+        return False
+    try:
+        await _kg_call(updater.sync, changed)
+        return True
+    except Exception:
+        logger.warning("the live map did not take a fact change", exc_info=True)
+        return False
+
+
+class FactFeedbackBody(BaseModel):
+    helpful: StrictBool
+
+
+class FactRetractBody(BaseModel):
+    review: str = Field(min_length=64, max_length=64)
+    replacement: Optional[str] = Field(default=None, min_length=1, max_length=_KG_FACT_TEXT_MAX)
+
+
+class FactDecisionBody(BaseModel):
+    approve: StrictBool
+
+
+class EntityMergeBody(BaseModel):
+    name: str = Field(max_length=_KG_FACT_TEXT_MAX)
+    into: str = Field(max_length=_KG_FACT_TEXT_MAX)
+    preview: StrictBool = False
+    review: Optional[str] = Field(default=None, min_length=64, max_length=64)
+
+
+@router.get("/api/kg/facts/proposals", dependencies=[Depends(admin_guard)])
+async def kg_fact_proposals(status: Literal["pending", "approved", "declined"] = "pending"):
+    """Statements held for the owner, each with the facts approving it would close. ``full``
+    names the kinds of source whose new statements are dropped until some are answered."""
+    _, bt, err = require_component("bitemporal", "bi-temporal KG not available")
+    if err is not None:
+        return err
+    return nocache_json({"proposals": await _kg_call(bt.proposals, status), "full": await _kg_call(bt.full_kinds)})
+
+
+@router.post("/api/kg/facts/proposals/{proposal_id}/decide", dependencies=[Depends(admin_guard)])
+async def kg_decide_fact(proposal_id: int, body: FactDecisionBody, req: Request):
+    """Approve or decline one held statement. A declined one is not proposed again."""
+    orch, bt, err = require_component("bitemporal", "bi-temporal KG not available")
+    if err is not None:
+        return err
+    refused = _owner_write(orch, req, "decide_fact", proposal_id=proposal_id, approve=body.approve)
+    if refused is not None:
+        return refused
+    try:
+        result, refused = await _fact_change(bt.decide, proposal_id, body.approve)
+    finally:
+        _recall_forget(orch)
+    if refused is not None:
+        return refused
+    drawn = await _redraw(orch, [result["fact"], *result["closed"]]) if result["fact"] else True
+    return nocache_json({"ok": True, **result, "map_updated": drawn, "audited": _audit_fact(
+        orch, "decide_fact", proposal_id=proposal_id, approve=body.approve)})
+
+
+@router.post("/api/kg/facts/{fact_id}/feedback", dependencies=[Depends(admin_guard)])
+async def kg_fact_feedback(fact_id: int, body: FactFeedbackBody, req: Request):
+    """The owner says a fact is right or wrong. Its trust moves, and with it its place in
+    recall; ``recalled`` is false once it fell below the floor. Nothing is deleted."""
+    from agents.core.memory.fact_rules import RECALL_FLOOR, trust_of
+
+    orch, bt, err = require_component("bitemporal", "bi-temporal KG not available")
+    if err is not None:
+        return err
+    refused = _owner_write(orch, req, "fact_feedback", fact_id=fact_id, helpful=body.helpful)
+    if refused is not None:
+        return refused
+    try:
+        fact, refused = await _fact_change(bt.feedback, fact_id, body.helpful)
+    finally:
+        _recall_forget(orch)
+    if refused is not None:
+        return refused
+    return nocache_json({"ok": True, "fact": fact, "recalled": trust_of(fact) >= RECALL_FLOOR})
+
+
+@router.get("/api/kg/facts/{fact_id}/affected", dependencies=[Depends(admin_guard)])
+async def kg_fact_affected(fact_id: int):
+    """What retracting one fact would change, and the ``review`` code that confirms it."""
+    orch, bt, err = require_component("bitemporal", "bi-temporal KG not available")
+    if err is not None:
+        return err
+    result, refused = await _fact_change(bt.review_retraction, fact_id)
+    if refused is not None:
+        return refused
+    fact, on_map, g = result["fact"], None, _kg()
+    if g is not None:
+        with contextlib.suppress(Exception):      # None: the map could not be asked
+            rels = await _kg_call(g.get_relations, fact["subject"], "outgoing")
+            on_map = any(r["relation"] == fact["predicate"] and r["target"] == fact["object"] for r in rels)
+    return nocache_json({"ok": True, **result, "relation_on_map": on_map, "stays": _RETRACTION_STAYS})
+
+
+@router.post("/api/kg/facts/{fact_id}/retract", dependencies=[Depends(admin_guard)])
+async def kg_retract_fact(fact_id: int, body: FactRetractBody, req: Request):
+    """The owner says a fact was never true; ``replacement`` says what is true instead.
+    ``review`` must be the code of ``GET …/affected``: a fact that changed since is refused.
+    The statement goes from every stretch of time it was held for."""
+    orch, bt, err = require_component("bitemporal", "bi-temporal KG not available")
+    if err is not None:
+        return err
+    replacement = body.replacement.strip() if body.replacement is not None else None
+    if replacement == "":
+        return JSONResponse({"error": "replacement must not be blank"}, status_code=400)
+    refused = _owner_write(orch, req, "retract_fact", fact_id=fact_id)
+    if refused is not None:
+        return refused
+    try:
+        result, refused = await _fact_change(bt.retract, fact_id, body.review, replacement)
+    except ValueError:
+        return JSONResponse({"error": "That is the fact itself. Write what is true instead."}, status_code=400)
+    finally:
+        # A cancelled call may still finish in its thread: cached recall goes either way (H428).
+        _recall_forget(orch)
+    if refused is not None:
+        return refused
+    heir = result["restored"] or result["corrected"]
+    drawn = await _redraw(orch, [result["fact"]])
+    return nocache_json({"ok": True, **result, "map_updated": drawn, "stays": _RETRACTION_STAYS,
+                         "audited": _audit_fact(orch, "retract_fact", fact_id=fact_id,
+                                                replaced_by=heir["id"] if heir else None)})
+
+
+@router.post("/api/kg/entities/merge", dependencies=[Depends(admin_guard)])
+async def kg_merge_entities(body: EntityMergeBody, req: Request):
+    """The owner says ``name`` and ``into`` are one entity. Facts, map and entity index move
+    to ``into``, and later mentions of ``name`` land there.
+
+    ``preview: true`` changes nothing and answers with what a merge would do: ``closed`` stops
+    being true, ``held`` waits for the owner, ``restored`` is true again. Its ``review`` code,
+    sent with the merge, refuses it (409) when those facts have changed since."""
+    orch, bt, err = require_component("bitemporal", "bi-temporal KG not available")
+    if err is not None:
+        return err
+    name, into = body.name.strip(), body.into.strip()
+    if not name or not into:
+        return JSONResponse({"error": "name and into required"}, status_code=400)
+    refused = None if body.preview else _owner_write(orch, req, "merge_entity", name=name, into=into)
+    if refused is not None:
+        return refused
+    name = await _kg_call(bt.resolve, name)          # the spelling the map knows it by
+    g, entities = _kg(), getattr(orch, "entities", None)
+    on_map, indexed = False, entities is not None and entities.get(name) is not None
+    if g is not None:
+        with contextlib.suppress(Exception):
+            on_map = await _kg_call(g.get_entity, name) is not None
+    try:
+        if body.preview:
+            result, refused = await _fact_change(bt.review_merge, name, into, known=on_map or indexed)
+        else:
+            result, refused = await _fact_change(bt.merge_entities, name, into, known=on_map or indexed,
+                                                 review=body.review)
+    except ValueError:
+        return JSONResponse({"error": "these are already the same entity"}, status_code=400)
+    finally:
+        if not body.preview:
+            _recall_forget(orch)
+    if refused is not None:
+        return refused
+    true_now = result.pop("true_now")
+    if body.preview:
+        return nocache_json({"ok": True, "preview": True, **result})
+    drawn = True
+    if on_map:
+        try:
+            drawn = await _kg_call(g.merge_entity, name, result["into"])
+        except Exception:
+            logger.warning("the live map did not take an entity merge", exc_info=True)
+            drawn = False
+    drawn = await _redraw(orch, result["closed"] + result["held"] + true_now) and drawn
+    if indexed:
+        await _kg_call(entities.merge, name, result["into"])
+    return nocache_json({"ok": True, **result, "map_updated": bool(drawn),
+                         "audited": _audit_fact(orch, "merge_entity", facts_moved=result["facts_moved"])})
+
+
 @router.post("/api/kg/ingest", dependencies=[Depends(user_guard)])
 async def kg_ingest(req: Request):
     """H12.6 — extract triples from text and write them to the KG immediately."""
@@ -1008,8 +1311,10 @@ async def kg_ingest(req: Request):
     denied = _kg_kernel_denial(orch, payload, req.headers.get("x-capability-token", ""))
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
-    count = await _kg_call(updater.ingest, text)
-    return nocache_json({"ok": True, "added": count, "triples": updater.last_added})
+    # Pasted text can be anybody's words: recalled as untrusted until the owner confirms it.
+    count = await _kg_call(updater.ingest, text, source="pasted")
+    return nocache_json({"ok": True, "added": count, "triples": updater.last_added,
+                         "held": updater.last_held})
 
 
 @router.get("/api/memory/eval/corpus")

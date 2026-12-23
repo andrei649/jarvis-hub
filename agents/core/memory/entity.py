@@ -77,6 +77,9 @@ def extract_entities(text: str) -> list[tuple[str, str]]:
 
 
 class EntityStore(JsonStore):
+    #: H447 — name -> the entity the owner merged it into (``BiTemporalKG.resolve``).
+    resolver = None
+
     def __init__(self, path: str | Path = DEFAULT_PATH) -> None:
         super().__init__(path)
 
@@ -106,6 +109,8 @@ class EntityStore(JsonStore):
         name = (name or "").strip()
         if not name:
             return {}
+        if self.resolver is not None:
+            name = self.resolver(name)
         ts = ts or time.time()
         key = name.lower()
         with self._lock:
@@ -180,6 +185,25 @@ class EntityStore(JsonStore):
             "mentions_total": sum(e["mentions"] for e in items),
             "by_type": by_type,
         }
+
+    def merge(self, name: str, into: str) -> bool:
+        """H447 — *name* is another name of *into*: one record keeps both counts."""
+        with self._lock:
+            old, new = (name or "").strip().lower(), (into or "").strip()
+            if not new or old == new.lower() or old not in self._entities:
+                return False
+            src = self._entities.pop(old)
+            dst = self._entities.setdefault(new.lower(), {**src, "name": new, "mentions": 0,
+                                                          "sources": [], "contexts": []})
+            dst["mentions"] += src["mentions"]
+            dst["first_seen"] = min(dst["first_seen"], src["first_seen"])
+            dst["last_seen"] = max(dst["last_seen"], src["last_seen"])
+            dst["sources"] += [s for s in src["sources"] if s not in dst["sources"]]
+            dst["contexts"] = (src["contexts"] + dst["contexts"])[-5:]
+            if dst["type"] == "unknown":
+                dst["type"] = src["type"]
+            self._save()
+            return True
 
     def delete(self, name: str) -> bool:
         with self._lock:

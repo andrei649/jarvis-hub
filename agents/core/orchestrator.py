@@ -912,6 +912,7 @@ class Orchestrator:
             self.cognition.register_module("learning", LearningModule())
             from .cognition.ensemble import EnsembleModule                                        # H21.5
             self.cognition.register_module("ensemble", EnsembleModule())
+        self._wire_fact_memory()                                                                 # H447
         # ── end optional components ──
         self.plugin_manager = PluginManager()  # CLN-2: owns the live-plugin registry + I/O
         self.skills = SkillLoader()
@@ -5897,6 +5898,73 @@ class Orchestrator:
     _REVIEW_SKIP_CHANNELS = frozenset(
         {"reflection", "autonomy", "learning_review", "subagent"})
 
+    _FACT_EXTRACTION_SETTING = "memory.fact_extraction"
+    _FACT_EXTRACTION_LIMIT = 4           # passes waiting on the local model at once
+    _FACT_EXTRACTION_TIMEOUT_S = 60.0
+
+    def _spawn_fact_extraction(self, text: str, synthesized: str, channel: str) -> None:
+        """H447: have the strict-local model read the owner's own message for lasting facts
+        and hold each one for the owner (fire-and-forget; ``memory.fact_extraction``, off by
+        default). Same admission as the per-turn review: the owner's clean turn, nothing
+        imported, no media, not with the approval dial on ``off``."""
+        try:
+            from . import safe_mode
+
+            facts = getattr(self, "bitemporal", None)
+            generate = self._fact_extractor()
+            if (facts is None or generate is None or safe_mode.enabled()
+                    or self.get_setting(self._FACT_EXTRACTION_SETTING, False) is not True):
+                return
+            if (self.session_id in self.memory.conversation.foreign_origins
+                    or self._session_has_media(self.session_id or "default")
+                    or is_degraded_reply(synthesized) or channel in self._REVIEW_SKIP_CHANNELS
+                    or _turn_is_untrusted() or _turn_is_guest()):
+                return
+            scope = self._review_scope(channel)
+            tasks = self.__dict__.setdefault("_fact_tasks", set())
+            if not scope.admitted or scope.mode == "off" or len(tasks) >= self._FACT_EXTRACTION_LIMIT:
+                return
+            from .turn_usage import detached_turn_usage
+            with detached_turn_usage():
+                task = asyncio.create_task(self._extract_facts(text, facts, generate))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+            task.add_done_callback(_log_task_result)
+        except Exception:
+            logger.debug("fact extraction spawn skipped", exc_info=True)
+
+    async def _extract_facts(self, text: str, facts, generate) -> int:
+        """How many proposals one message added. Nothing is filed here."""
+        from . import estop
+        from .memory.fact_extraction import extract_facts
+
+        if await asyncio.to_thread(estop.check_paused, "fact_extraction", logger):
+            return 0
+        found = await asyncio.wait_for(extract_facts(text, generate), self._FACT_EXTRACTION_TIMEOUT_S)
+        held = 0
+        for fact in found:
+            held += await asyncio.to_thread(functools.partial(
+                facts.propose, fact["subject"], fact["predicate"], fact["object"],
+                multi=fact["multi"], source="conversation")) is not None
+        return held
+
+    def _fact_extractor(self):
+        """Strict-local generate() for the H447 extraction, or ``None`` (as the H433 query
+        rewrite: ``LLMRouter.local_backend`` only, never a cloud backend). On the ``review``
+        task, whose private route binds the exact request and carries no schema."""
+        router = getattr(self, "llm_router", None)
+        if router is None:
+            return None
+
+        async def _generate(*, system: str, prompt: str) -> str:
+            from .llm.auxiliary_text import generate_local_auxiliary
+            from .memory.fact_extraction import MAX_TOKENS, TEMPERATURE
+            return await generate_local_auxiliary(
+                router, "review", system=system, prompt=prompt,
+                max_tokens=MAX_TOKENS, temperature=TEMPERATURE)
+
+        return _generate
+
     def _spawn_background_review(self, text: str, synthesized: str, channel: str,
                                  agents: tuple = ()) -> None:
         """H20: spawn the per-turn learning distiller (fire-and-forget, gated). *agents*:
@@ -6642,6 +6710,7 @@ class Orchestrator:
         # answered (the responder, and each agent a synthesized reply was made from).
         answered = (responder_id, *(responses if isinstance(responses, dict) else ()))
         self._spawn_background_review(text, synthesized, channel, agents=answered)
+        self._spawn_fact_extraction(text, synthesized, channel)
 
     async def complete_selected_image_turn(
         self, *, session_id: str, agent_id: str, question: str, answer: str,
@@ -7747,6 +7816,15 @@ class Orchestrator:
             del wake[agent_id]
         logger.info(f"retire_live_agent: {agent_id} is no longer live")
         return agent
+
+    def _wire_fact_memory(self) -> None:
+        """H447 — recall reads the fact timeline, and the entity index knows a name the owner
+        merged into another."""
+        facts = getattr(self, "bitemporal", None)
+        self.memory.facts = facts
+        entities = getattr(self, "entities", None)
+        if facts is not None and entities is not None:
+            entities.resolver = facts.resolve
 
     def _record_interactions(self, text: str, responses: dict, synthesized: str, route_name: str = "", channel: str = "web"):
         # G12 review: a turn that is not the owner's own word (a guest, an inbound channel,

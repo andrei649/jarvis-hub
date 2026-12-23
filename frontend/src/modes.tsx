@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { V2 } from './ui';
 import { Glyph, statusClass } from './ui';
 import { getAgentSoul, getAgentHistory, memorySearch } from './api/actions';
+import { MemoryFacts } from './panels/memory-facts';
 import { MemoryNeighborhood } from './panels/memory-neighborhood';
 import { SavedFacts } from './panels/saved-facts';
 import { SoulEditor } from './soul-edit';
@@ -285,7 +286,7 @@ function MemoryMode({ t, demo = false }) {
             </div>
             <div style={{fontSize:'var(--n-fs-meta)',color:'var(--ink-2)',marginTop:8,textAlign:'center'}}>bitemporal · drag to travel through what Nerva knew</div>
           </div>);
-          })() : <MemoryNeighborhood />}
+          })() : <><MemoryNeighborhood /><MemoryFacts /></>}
         </div>
       </>
     </PageSection>

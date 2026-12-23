@@ -324,9 +324,10 @@ export function MemoryGraphExplorer() {
     items.push(['copy', 'Copy map code']);
     return items;
   };
-  const deletedNote = (name: string, n: number, graphDeleted: boolean) => graphDeleted
+  const deletedNote = (name: string, n: number, graphDeleted: boolean, kept = 0) => (graphDeleted
     ? `Deleted ${name} · ${n} timeline fact${n === 1 ? '' : 's'} closed. A later mention can create it again.`
-    : `Closed ${n} timeline fact${n === 1 ? '' : 's'} of ${name}. It was not in the live graph (the default graph forgets at restart); facts before now stay readable on the scrubber.`;
+    : `Closed ${n} timeline fact${n === 1 ? '' : 's'} of ${name}. It was not in the live graph (the default graph forgets at restart); facts before now stay readable on the scrubber.`)
+    + (kept > 0 ? ` ${kept} fact${kept === 1 ? '' : 's'} the owner said or confirmed stay${kept === 1 ? 's' : ''}.` : '');
   const afterWrite = (message: string) => { setDialog(null); setNote(message); setReloadKey(k => k + 1); };
 
   /* ── render ───────────────────────────────────────────────────────────── */
@@ -451,8 +452,8 @@ export function MemoryGraphExplorer() {
         </div>}
         {dialog?.kind === 'edit' && <EditEntityDialog name={dialog.name} onClose={() => setDialog(null)} onRefresh={() => setReloadKey(k => k + 1)} onSaved={name => afterWrite(`Saved ${name}.`)} />}
         {dialog?.kind === 'delete' && <DeleteEntityDialog name={dialog.name} onClose={() => setDialog(null)} onRefresh={() => setReloadKey(k => k + 1)}
-          onDeleted={(name, n, graphDeleted) => { setSelectedId(id => (id === 'm:' + name ? null : id)); setFocusId(id => (id === 'm:' + name ? null : id));
-            afterWrite(deletedNote(name, n, graphDeleted)); }} />}
+          onDeleted={(name, n, graphDeleted, kept) => { setSelectedId(id => (id === 'm:' + name ? null : id)); setFocusId(id => (id === 'm:' + name ? null : id));
+            afterWrite(deletedNote(name, n, graphDeleted, kept)); }} />}
       </>}
     </div>
 

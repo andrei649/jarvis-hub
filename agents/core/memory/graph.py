@@ -90,6 +90,28 @@ class KnowledgeGraph(ABC):
     def delete_relation(self, source: str, relation: str, target: str) -> bool:
         ...
 
+    def merge_entity(self, name: str, into: str) -> bool:
+        """H447 — move every relation of *name* to *into*, then remove *name*. ``False``
+        when *name* is not in the graph. *into* keeps its own type and properties."""
+        if self.get_entity(name) is None:
+            return False
+        self.ensure_entity(into)
+
+        def far_end(rel: dict, near: str) -> str:
+            # A backend may report an incoming edge from the asked node's side.
+            return rel["source"] if rel["source"] != near else rel["target"]
+
+        for direction in ("outgoing", "incoming"):
+            there = {(r["relation"], far_end(r, into)) for r in self.get_relations(into, direction)}
+            for rel in self.get_relations(name, direction):
+                other = far_end(rel, name)
+                if other in (name, into) or (rel["relation"], other) in there:
+                    continue
+                ends = (into, other) if direction == "outgoing" else (other, into)
+                if not self.add_relation(ends[0], rel["relation"], ends[1], rel.get("properties")):
+                    return False           # keep *name*: nothing is dropped that was not moved
+        return self.delete_entity(name)
+
     @abstractmethod
     def clear(self) -> None:
         """Remove every entity and relation. Backs ``POST /api/admin/forget`` (AUDIT-2).
