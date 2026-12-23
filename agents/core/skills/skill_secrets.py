@@ -256,7 +256,7 @@ def _in_place(skill_name: str, parts: tuple[str, ...]) -> bool:
             if not stat.S_ISDIR(info.st_mode):
                 return False
     except Exception:  # noqa: BLE001 — a check that cannot run does not pass
-        logger.warning("a skill credential file could not be checked (skill=%s)", skill_name, exc_info=True)
+        logger.warning("a file a skill declares could not be checked (skill=%s)", skill_name, exc_info=True)
     return False
 
 

@@ -627,7 +627,7 @@ _credential_fields: frozenset[str] | None = None
 
 def _withheld(what: str) -> str:
     logging.getLogger(__name__).warning(
-        "Credential scrub unavailable for a stored %s; it is withheld, not stored unchecked",
+        "Could not mask a stored %s; it is withheld, not stored unchecked",
         what, exc_info=True)
     return REDACTION_UNAVAILABLE
 
