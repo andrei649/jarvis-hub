@@ -38,6 +38,11 @@ type Plan = {
 type Request = { name: string; link_config?: string };
 
 const fail = (err: any) => refusalReason(err, String(err?.status || 'error'));
+/* H493 — why a local server that needs a key does not start, and the two ways on. */
+const RAW_KEY = 'raw_credential_refused';
+const connectReason = (reason: any) => (reason === RAW_KEY
+  ? 'it would hold a real key. Bind the key to its service in security.credential_bindings (with base_env=; a key written in the command must first move to a variable), or add the server to security.raw_key_servers, then connect again'
+  : String(reason || 'connect_failed'));
 
 /** The deep link's request, read once from the address: `?install=` or `?link=&config=`. */
 export function deepLinkRequest(search: string): Request | null {
@@ -115,6 +120,9 @@ export function InstallCard({ request, onDone, onCancel }: { request: Request; o
             </div>
           ))}
           {plan.secrets.length > 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>Secrets are stored encrypted by Nerva and given only to this server; they are never shown again.</div>}
+          {plan.secrets.length > 0 && plan.transport === 'stdio' && (
+            <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>A local server that would hold a real key is not started. Before you connect it, bind the key to its service in security.credential_bindings (with base_env=), or add the server to security.raw_key_servers.</div>
+          )}
           {plan.name_taken && (
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 4, fontSize: 'var(--n-fs-meta)' }}>
               <span>A server named {plan.name} exists and is never overwritten.</span>
@@ -298,7 +306,11 @@ export function McpPanel() {
     return ids.map((id: string) => ({ id, server: 'mcp', fields: [], required: [] }));
   }, [servers.d]);
   const reloadAll = () => { servers.reload(); catalog.reload(); };
-  const act = (p: Promise<any>, done: string) => p.then((r) => { setNote(r?.message || done); reloadAll(); })
+  const act = (p: Promise<any>, done: string) => p.then((r) => {
+    // A connect that failed answers 200 with connected: false and the reason.
+    setNote(r?.connected === false && r?.ok === false ? `not connected · ${connectReason(r.reason || r.error)}` : (r?.message || done));
+    reloadAll();
+  })
     .catch((err: any) => {
       if (err?.status === 409 && ['definition_changed', 'unlisted_tool'].includes(err?.body?.error)) {
         setNote('The tool changed. Review the refreshed listing before granting access.');
@@ -339,6 +351,9 @@ export function McpPanel() {
                 <button className="tool-btn" onClick={() => void act(apiDelete(`/api/admin/mcp/${encodeURIComponent(s.name)}`, { admin: true }), 'removed')}>remove</button>
               </span>
             </div>
+            {!(s.connected || s.health?.connected) && s.health?.last_error === RAW_KEY && (
+              <p style={{ color: 'var(--amber)', margin: '4px 0 0' }}>not started · {connectReason(RAW_KEY)}</p>
+            )}
             {Array.isArray(s.tools) && (
               <details style={{ overflowWrap: 'anywhere', marginTop: 6 }}>
                 <summary style={{ cursor: 'pointer' }}>{s.tools.length} {s.tools.length === 1 ? 'tool' : 'tools'}</summary>

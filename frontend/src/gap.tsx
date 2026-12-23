@@ -2978,6 +2978,7 @@ export function SandboxPanel() {
       .then(setOut)
       .catch((err) => setOut(
         err?.status === 403 ? 'sandbox disabled — set DEV_MODE=1 on the server'
+          : err?.status === 400 ? 'refused · ' + refusalReason(err, 'not run')
           : err?.status === 422 ? 'refused · ' + refusalReason(err, 'tool_rpc_pipeline_python_only') + ' — the governed pipeline is python-only'
           : err?.status === 503 ? 'refused · ' + refusalReason(err, 'tool_rpc unavailable') + ' — NOT run ungoverned as a fallback'
           : 'offline · ' + refusalReason(err, err?.message || '')));
@@ -3563,6 +3564,18 @@ export function OAuthPanel() {
     </div>
   </Card>;
 }
+const splitTags = (text: string) => text.split(',').map((s) => s.trim()).filter(Boolean);
+/* A list typed as comma-separated text. The text stays as typed while it is edited: built
+   again from the list on each keystroke it lost every space and comma just typed, so an entry
+   with spaces in it (security.credential_bindings) could not be written at all. */
+function TagsField({ name, val, on, style }: { name: string; val: any; on: (v: string[]) => void; style: any }) {
+  const shown = Array.isArray(val) ? val.join(', ') : (val || '');
+  const [text, setText] = useState(shown);
+  // A value that did not come from this box (a reset, an import, a reload) replaces the text.
+  const current = splitTags(text).join(', ') === splitTags(shown).join(', ') ? text : shown;
+  return <input aria-label={'value of ' + name} value={current} title={current}
+    onChange={(e) => { setText(e.target.value); on(splitTags(e.target.value)); }} style={style} />;
+}
 function settingsField(it, val, on, suggest?: string[]) {
   const ip = { background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: '3px 6px', ...mono, fontSize: 'var(--n-fs-meta)' };
   // H613: a text setting with known choices (voice.tts_voice: the Piper voices, the command
@@ -3578,7 +3591,7 @@ function settingsField(it, val, on, suggest?: string[]) {
     case 'toggle': return <input type="checkbox" checked={!!val} onChange={(e) => on(e.target.checked)} />;
     case 'select': return <select value={val} onChange={(e) => on(e.target.value)} style={ip}>{(it.opts || []).map((o) => <option key={o} value={o}>{o}</option>)}</select>;
     case 'number': case 'slider': return <input type="number" value={val} onChange={(e) => on(e.target.value === '' ? '' : Number(e.target.value))} style={{ ...ip, width: 84 }} />;
-    case 'tags': return <input aria-label={'value of ' + it.key} value={Array.isArray(val) ? val.join(', ') : (val || '')} onChange={(e) => on(e.target.value.split(',').map((s) => s.trim()).filter(Boolean))} style={{ ...ip, width: 150 }} />;
+    case 'tags': return <TagsField name={it.key} val={val} on={on} style={{ ...ip, width: 150 }} />;
     // A JSON setting is edited as JSON and saved parsed (H340 review: skills.template_vars
     // saved from a text box was a string the hub ignored). Text that does not parse is sent
     // as typed, so the hub's refusal names what is wrong.
@@ -4049,6 +4062,9 @@ export function NetworkMonitorPanel() {
   const clean = d ? d.clean : true;
   const model = d && d.model_egress_total != null ? Number(d.model_egress_total) : null;
   const ledger = d && d.ledger ? d.ledger : null;
+  /* H035/H493 — which keys the hub puts in for a script or a local MCP server that holds only
+     a token, and which servers still hold the key itself. An older backend sends no block. */
+  const boundary = d && d.credential_boundary ? d.credential_boundary : null;
   const prompts = ((d && d.recent) || []).filter((r) => String(r.plugin || '').startsWith('llm:')).slice(0, 6);
   const headline = !d ? null
     : !clean ? 'VIOLATION'
@@ -4089,6 +4105,37 @@ export function NetworkMonitorPanel() {
       {ledger && ledger.error && (
         <Row><span style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>ledger store: {String(ledger.error)}</span></Row>
       )}
+      {boundary && (
+        <Row>
+          <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>keys lent to scripts and MCP servers</span>
+          <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+            <Tag c="var(--ink-2)">{`${(boundary.bindings || []).length} bound`}</Tag>
+            {boundary.raw_child_keys === 'refused' && <Tag c="var(--green)">real keys refused</Tag>}
+          </span>
+        </Row>
+      )}
+      {boundary && boundary.problem && (
+        <Row><span style={{ ...noteS, color: 'var(--red)' }}>no key is lent: {String(boundary.problem)}</span></Row>
+      )}
+      {((boundary && boundary.bindings) || []).map((b) => (
+        <Row key={`bound-${b.name}`}>
+          <span style={{ ...mono, fontSize: 'var(--n-fs-meta)' }}>{`${b.name} → ${(b.origins || []).join(', ')}`}</span>
+          <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
+            <Tag c="var(--ink-2)">{(b.methods || []).join(' ')}</Tag>
+            {!b.available && <Tag c="var(--amber)">no value set</Tag>}
+          </span>
+        </Row>
+      ))}
+      {((boundary && boundary.uncovered_servers) || []).map((s) => (
+        <Row key={`uncovered-${s.server}`}>
+          <span style={{ ...noteS, color: 'var(--amber)' }}>{`MCP server ${s.server} holds a real key: ${(s.names || []).join(', ')}`}</span>
+        </Row>
+      ))}
+      {((boundary && boundary.refused_servers) || []).map((s) => (
+        <Row key={`refused-${s.server}`}>
+          <span style={{ ...noteS, color: 'var(--amber)' }}>{`MCP server ${s.server} was not started, it would hold a real key: ${(s.names || []).join(', ')}. ${(s.names || []).some((n) => String(n).endsWith('the command')) ? 'A key in the command cannot be bound there: let the server read it from a variable and bind that' : 'Bind the key'} in security.credential_bindings, or add ${s.allow_as || s.server} to security.raw_key_servers, then press connect`}</span>
+        </Row>
+      ))}
       {prompts.length > 0 && (
         <Row><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>requested model destinations</span></Row>
       )}

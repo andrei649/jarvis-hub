@@ -48,6 +48,18 @@ describe('MCP panel', () => {
     expect(CONSOLE_PANELS).toContainEqual({ id: 'mcp', label: 'MCP Servers', group: 'Interop', component: 'McpPanel' });
   });
 
+  it('says why a server that would hold a real key did not start, and never that it connected (H493)', async () => {
+    const server = { name: 'docs', transport: 'stdio', command: 'docs-server', connected: false,
+      health: { state: 'refused', last_error: 'raw_credential_refused' } };
+    hub((url, method) => url.endsWith('/docs/connect')
+      ? { status: 200, body: { ok: false, connected: false, error: 'connect_failed', reason: 'raw_credential_refused' } }
+      : url.endsWith('/api/admin/mcp') ? { status: 200, body: { servers: [server] } } : base(url, method));
+    render(<McpPanel />);
+    expect((await screen.findByText(/^not started/)).textContent).toMatch(/security\.credential_bindings.*security\.raw_key_servers/);
+    fireEvent.click(screen.getByText('connect'));
+    expect(await screen.findByText(/^not connected · it would hold a real key/)).toBeTruthy();
+  });
+
   it('shows the server policy and unknown price, then drops removed tools on reload', async () => {
     const server = { name: 'demo', connected: true, trust: 'read-only', conversation_only: true, tools: [
       { name: 'lookup', read_only: true, description: 'Read one row' },

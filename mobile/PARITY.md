@@ -881,3 +881,4 @@ Native mobile ⬜ has none of this structure and keeps its own tabs. What it lac
 2026-12-23 H072 background work from chat: `/bg` with its reply in the owner's Telegram DM, `/agents`, and one notice for finished background sub-agents. mobile: frozen, 2026-11-25
 
 2026-12-24 agent run history: `GET /api/agents/history` gives what the runs cost and how many have no known price, and the desktop shows both. mobile: frozen, 2026-11-25
+2026-12-23 local H035/H493 credential boundary: `security.credential_bindings`, `security.refuse_raw_child_keys` and `security.raw_key_servers` in the admin settings, and `credential_boundary` in `GET /api/admin/network/calls` shown by the desktop HUD network monitor (bound keys, their addresses, MCP servers that hold a real key or were not started because they would). Mobile: frozen, 2026-11-25.

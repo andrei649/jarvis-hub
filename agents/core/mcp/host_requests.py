@@ -66,6 +66,7 @@ from agents.core.env_config import env_str
 from agents.core.kernel.budget import BudgetLedger
 from agents.core.mcp.resilience import halted
 from agents.core.mcp.resources import clean_text
+from agents.core.security.boundary_gateway import BoundaryGateway
 
 logger = logging.getLogger("jarvis.mcp.host")
 
@@ -439,6 +440,9 @@ class MCPHost:
     approvals: Callable[[], Any] = lambda: None
     router: Callable[[], Any] = lambda: None
     kill_switch: Callable[[], Any] = lambda: None
+    #: H493 — the credential boundary, and the local address a stdio server reaches it at.
+    credentials: Callable[[], Any] = lambda: None
+    gateway: Any = field(default_factory=BoundaryGateway)
     generator: Generator | None = None
     budget: SamplingBudget = field(default_factory=SamplingBudget)
     limiter: RateLimiter = field(default_factory=RateLimiter)

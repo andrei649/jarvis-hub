@@ -265,6 +265,18 @@ describe('SandboxPanel — code execution is live', () => {
     fireEvent.click(screen.getByText('execute'));
     await waitFor(() => expect(screen.getByText(/sandbox disabled/)).toBeTruthy());
   });
+
+  it('says a script that spells out a real key was refused, not that the hub is offline (H493)', async () => {
+    global.fetch = vi.fn().mockImplementation((url) => Promise.resolve({
+      ok: !String(url).includes('/sandbox/execute'),
+      status: String(url).includes('/sandbox/execute') ? 400 : 200,
+      json: async () => (String(url).includes('/sandbox/execute') ? { error: 'raw_credential_refused' } : {}),
+    }));
+    render(<SandboxPanel />);
+    fireEvent.change(screen.getByPlaceholderText('print("hello from the sandbox")'), { target: { value: 'x' } });
+    fireEvent.click(screen.getByText('execute'));
+    await waitFor(() => expect(screen.getByText('refused · raw_credential_refused')).toBeTruthy());
+  });
 });
 
 describe('LMStudioPanel — configuration stays separate from residency', () => {

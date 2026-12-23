@@ -40,7 +40,7 @@ async def test_registered_model_project_skill_environment_and_imported_rpc(tmp_p
         }.get(key, default)
     registry = CodeEnvRegistry()
     skill = Skill('synthetic', tmp_path, {'description': 'synthetic service',
-        'required_environment_variables': [{'name': 'CUSTOM_SERVICE_KEY'}]})
+        'required_environment_variables': [{'name': 'CUSTOM_SERVICE_KEY'}, {'name': 'CUSTOM_SERVICE_REGION'}]})
     skill.owner_vouched = True
     skill.view_files = {'SKILL.md': b'Read the synthetic service.'}
     loader = SimpleNamespace(skills={skill.name: skill}, catalog_gate=lambda skill, actor: '')
@@ -49,19 +49,21 @@ async def test_registered_model_project_skill_environment_and_imported_rpc(tmp_p
     code_tools.register_code_tools(server, sandbox=host._sandbox, settings=settings,
         principal=lambda: OWNER, session_id=host._session_id, kernels=host._kernels,
         authorizer=authorize, environment_registry=registry,
-        environment_source={'CUSTOM_SERVICE_KEY': 'synthetic-only', 'OPENAI_API_KEY': 'forbidden'})
+        environment_source={'CUSTOM_SERVICE_KEY': 'synthetic-only',
+                            'CUSTOM_SERVICE_REGION': 'synthetic-region', 'OPENAI_API_KEY': 'forbidden'})
     try:
         viewed = await server.handle({'tool': 'skill_view', 'args': {'name': skill.name}}, actor='friday')
         assert viewed['result']['ok']
         reply = await server.handle({'tool': 'execute_code', 'args': {'code':
             "import project_module, pathlib, os\nfrom jarvis_tools import echo\n"
             "print(project_module.VALUE, pathlib.Path('data.txt').read_text(), "
-            "os.environ.get('CUSTOM_SERVICE_KEY'), 'OPENAI_API_KEY' in os.environ, "
+            "os.environ.get('CUSTOM_SERVICE_REGION'), os.environ.get('CUSTOM_SERVICE_KEY'), "
+            "'OPENAI_API_KEY' in os.environ, "
             "echo('rpc')['result']['echo'])"}}, actor='friday')
         assert reply['ok'], reply
         result = reply['result']
         assert result['ok'], result
-        assert result['stdout'].strip() == '42 synthetic project synthetic-only False rpc'
+        assert result['stdout'].strip() == '42 synthetic project synthetic-region None False rpc'  # H035: no key
         assert result['execution_context']['mode'] == 'project'
         assert result['tool_calls'] == 1
         assert len(grants) == 1

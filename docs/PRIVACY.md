@@ -82,6 +82,11 @@ agents make zero outbound calls:
 | OSINT queries | Only in **WorldView** flows | The providers you configure |
 | LAN-only data (family/home) | Stays on your **local network** | Pi / homebridge (`LAN`-scoped, never cloud) |
 
+A key you bind to a service in `security.credential_bindings` lets a sandboxed script or a local
+MCP server send requests to that service through the hub. The key goes to that address only, the
+script holds a token instead of it, and each request is a `credential-boundary` row in the network
+monitor.
+
 Strict-local agents (`frigga`, `ultron`, `howard`) are **never** forced to make a cloud
 hop. Local-first is enforced, not just promised.
 

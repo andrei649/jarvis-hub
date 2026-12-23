@@ -788,6 +788,10 @@ async def sandbox_execute(body: SandboxExecuteBody, request: Request):
         return JSONResponse({"error": "sandbox disabled — set DEV_MODE=1 to enable"}, status_code=403)
     code = body.code
     language = body.language
+    # H493 — as for the model's own scripts: one that spells out a key the hub holds never runs.
+    boundary = getattr(orch, "credential_boundary", None)
+    if boundary is not None and await asyncio.to_thread(boundary.holds_known_value, code):
+        return JSONResponse({"error": "raw_credential_refused"}, status_code=400)
     if body.tools:
         # DRA-08 phase 3 — run the script through ToolRPCSandboxRuntime so
         # `jarvis_tool_call(...)` inside it is serviced on the host by

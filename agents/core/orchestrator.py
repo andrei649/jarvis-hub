@@ -916,6 +916,17 @@ class Orchestrator:
         # JARVIS_SKILL_HISTORY → history=None → marketplace behaviour byte-identical.
         self.marketplace = SkillMarketplace(
             history=SkillHistory() if skill_history_enabled() else None)
+        # H035/H493 — the one place a child's opaque token becomes a key: scripts reach it
+        # through their mailbox, stdio MCP servers through its address on this machine.
+        from .kernel.binding import make_action_kernel
+        from .security.credential_boundary import CredentialBoundary
+        self.credential_boundary = CredentialBoundary(
+            settings=self.get_setting,
+            authorizer=lambda: make_action_kernel(self),
+            secret_broker=lambda: getattr(self, "secret_broker", None),
+            configured=lambda: [pair for server in list(getattr(getattr(self, "mcp", None), "servers", {}).values())
+                                for pair in server.configured_values()],
+        )
         self.mcp = MCPManager()
         # H553 — server-initiated sampling/elicitation answer through the owner's approval
         # queue, the local model rail and the kill switch, each read when a request arrives.
@@ -925,6 +936,7 @@ class Orchestrator:
             approvals=lambda: getattr(self, "action_approvals", None),
             router=lambda: getattr(self, "llm_router", None),
             kill_switch=lambda: getattr(self, "kill_switch", None),
+            credentials=lambda: getattr(self, "credential_boundary", None),
             # The day's sampling usage survives a restart (H553).
             budget=SamplingBudget(persist_path=_data_path("mcp_sampling_budget.json")),
         ))
@@ -979,7 +991,7 @@ class Orchestrator:
         # Kernel (default-off behind JARVIS_ACTION_KERNEL). The kernel is rebuilt lazily
         # per call so it reads live state (kill-switch engaged → egress denied). Decoupled:
         # http_client never imports the kernel; we hand it a plain callable hook.
-        from .kernel.binding import make_action_kernel, make_egress_kernel_hook
+        from .kernel.binding import make_egress_kernel_hook
         _http_client.set_egress_kernel_hook(
             make_egress_kernel_hook(lambda: make_action_kernel(self)))
         # Governed local-model lifecycle control (start / load / unload). Both

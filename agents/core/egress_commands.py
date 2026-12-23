@@ -101,6 +101,22 @@ def _collect(orch) -> str:
     except Exception:
         handle_status = "unavailable"
 
+    # H035/H493 — which keys a script or a local server uses without holding them, and which
+    # a server still holds itself.
+    try:
+        gate = getattr(orch, "credential_boundary", None)
+        servers = list(getattr(getattr(orch, "mcp", None), "servers", {}).values())
+        coverage = gate.status(servers=servers) if gate is not None else None
+        if coverage is None or coverage.get("problem"):
+            raise ValueError("no usable boundary status")
+        exchanged = _listed([row["name"] for row in coverage["bindings"] if _safe(row["name"])])
+        held = _listed([f"{row['server']} ({', '.join(row['names'])})" for row in coverage["uncovered_servers"]])
+        stopped = _listed([f"{row['server']} ({', '.join(row['names'])})" for row in coverage["refused_servers"]])
+        boundary_status = (f"{exchanged}; MCP servers holding a real key: {held}; "
+                           f"not started because they would: {stopped}")
+    except Exception:
+        boundary_status = "unavailable"
+
     if not persistent or ledger_error or not counts_available:
         next_step = ("Check /api/admin/network/calls and the hub log; repair unavailable "
                      "ledger or count data before treating this as complete history.")
@@ -122,6 +138,7 @@ def _collect(orch) -> str:
                        f"Outbound proxy: {proxy_status}",
                        f"Credential sources (environment layer only): {credential_status}",
                        f"Secret handles: {handle_status}",
+                       f"Keys exchanged at the hub's boundary: {boundary_status}",
                        "Coverage: instrumented model and plugin attempts only; zero is not proof of no network egress.",
                        f"Next: {next_step}"))
     try:

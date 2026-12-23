@@ -1162,7 +1162,16 @@ async def admin_network_calls(plugin: str = Query(None), limit: int = Query(100)
     request hook nor this route waits for SQLite on the event loop.
     """
     from agents.core.observability.egress_monitor import EGRESS_MONITOR
-    return nocache_json(await asyncio.to_thread(EGRESS_MONITOR.snapshot, plugin=plugin, limit=limit))
+    snapshot = await asyncio.to_thread(EGRESS_MONITOR.snapshot, plugin=plugin, limit=limit)
+    # H035/H493 — next to what left: which keys are exchanged at the hub's boundary, and
+    # which a local process still holds itself. Names and addresses, never a value.
+    orch = get_orch()
+    boundary = getattr(orch, "credential_boundary", None)
+    if boundary is not None:
+        servers = list(getattr(getattr(orch, "mcp", None), "servers", {}).values())
+        snapshot = {**snapshot, "credential_boundary": await asyncio.to_thread(
+            boundary.status, servers=servers)}
+    return nocache_json(snapshot)
 
 
 # ── H10.22 Prompt Version Control (SOUL.md history / diff / rollback / A/B) ──

@@ -1327,6 +1327,8 @@ class AutonomyCoordinator:
                 consent_kernel_check=getattr(worker, 'kernel_dispatch_current', None),
                 legacy_kernel_check=getattr(worker, 'kernel_dispatch_current', None),
                 checkpoint_origin_lookup=checkpoint_origin_lookup,
+                holds_key=getattr(getattr(self._orch, "credential_boundary", None),
+                                  "holds_known_value", None),
             )
             from .action_origin import bind_action_origin, reset_action_origin
 
@@ -1456,10 +1458,21 @@ class AutonomyCoordinator:
                     consent_prompts.release_invocation(task_id)
                 worker._settle_terminal_denial(task_id)
 
+        def _terminal_without_keys(args):
+            """H493 — refused before a card or a reviewing model could be shown the key."""
+            from .tool_rpc import ToolRPCValidationError
+
+            boundary = getattr(self._orch, "credential_boundary", None)
+            if boundary is not None and boundary.holds_known_value(
+                    f"{args.get('command') or ''}\n{args.get('cwd') or ''}"):
+                raise ToolRPCValidationError("raw_credential_refused")
+            return args
+
         server.register_tool(
             "terminal_run",
             _rpc_terminal_run,
             gated=True,
+            preflight=_terminal_without_keys,
             gated_intake=_terminal_intake,
             gated_review=_terminal_review,
             # H399 — its review runs the command inside the model step, so no other
@@ -1809,6 +1822,7 @@ class AutonomyCoordinator:
             authorizer=action_kernel,
             environment_registry=code_environment,
             project_redactor=_redact_code_project,
+            credential_boundary=getattr(self._orch, "credential_boundary", None),
             # H305/H595 — a run's stdout over the ceiling is spooled to disk as it
             # arrives and the result names the file, instead of the bytes being
             # dropped. Same store and same retention as a spilled tool result.

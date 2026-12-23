@@ -94,6 +94,19 @@ class SandboxInvocation:
     def expired(self, now: float | None = None) -> bool:
         return (time.time() if now is None else now) >= self.expires_at
 
+    def check_live(self, tool: str, *, now: float | None = None,
+                   revoked: Callable[[], bool] | None = None) -> None:
+        """The first half of :meth:`authorize`: the run's authority still stands."""
+        if self.expired(now):
+            raise InvocationRefused(AUTHORITY_EXPIRED, tool)
+        if revoked is not None:
+            try:
+                gone = bool(revoked())
+            except Exception:
+                gone = True  # an unreadable revocation state is a revoked one
+            if gone:
+                raise InvocationRefused(AUTHORITY_REVOKED, tool)
+
     def authorize(self, tool: str, *, registered: Callable[[str], bool] | None = None,
                   now: float | None = None, revoked: Callable[[], bool] | None = None) -> None:
         """Refuse before the call reaches the server, or return quietly.
@@ -106,15 +119,7 @@ class SandboxInvocation:
         so the check costs a dict lookup instead of a copy of every tool schema on
         every call the sandbox makes.
         """
-        if self.expired(now):
-            raise InvocationRefused(AUTHORITY_EXPIRED, tool)
-        if revoked is not None:
-            try:
-                gone = bool(revoked())
-            except Exception:
-                gone = True  # an unreadable revocation state is a revoked one
-            if gone:
-                raise InvocationRefused(AUTHORITY_REVOKED, tool)
+        self.check_live(tool, now=now, revoked=revoked)
         if tool not in self.offered:
             raise InvocationRefused(TOOL_NOT_OFFERED, tool)
         if registered is not None:

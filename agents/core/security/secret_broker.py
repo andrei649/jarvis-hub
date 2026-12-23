@@ -165,9 +165,8 @@ class SecretBroker:
     def has_handles(self, text: str) -> bool:
         return bool(_HANDLE.search(text or ""))
 
-    def redact(self, text: str) -> str:
-        """Mask any known secret value that appears in *text* (defense-in-depth)."""
-        out = text or ""
+    def _known_values(self):
+        """``(name, value)`` for everything the hub holds, its internal entries included."""
         with self._lock:
             names = list(self._store.names())
         for name in names:
@@ -176,10 +175,22 @@ class SecretBroker:
                          else self._safe_get(name))
             except SecretStoreError:
                 value = None
-            if value and value in out:
-                out = out.replace(value, f"[REDACTED:{name}]")
+            if value:
+                yield name, value
         if self._sources is not None:
             for name, value in self._sources.redaction_values():
-                if value and value in out:
-                    out = out.replace(value, f"[REDACTED:{name}]")
+                if value:
+                    yield name, value
+
+    def redact(self, text: str) -> str:
+        """Mask any known secret value that appears in *text* (defense-in-depth)."""
+        out = text or ""
+        for name, value in self._known_values():
+            if value in out:
+                out = out.replace(value, f"[REDACTED:{name}]")
         return out
+
+    def holds(self, text: str, *, min_length: int = 8) -> bool:
+        """*text* contains a stored value. A shorter one (a PIN) is an ordinary word as
+        often as not, so it does not refuse the text it is in (H493)."""
+        return any(len(value) >= min_length and value in text for _name, value in self._known_values())

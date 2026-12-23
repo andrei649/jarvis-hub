@@ -117,6 +117,7 @@ class GovernedTargetRunner:
         consent_kernel_check: Callable[..., Any] | None = None,
         legacy_kernel_check: Callable[..., Any] | None = None,
         checkpoint_origin_lookup: Callable[[int], tuple[str, str | None] | None] | None = None,
+        holds_key: Callable[[str], bool] | None = None,
     ) -> None:
         if not isinstance(registry, TargetRegistry):
             raise ValueError("registry must be a TargetRegistry")
@@ -158,6 +159,7 @@ class GovernedTargetRunner:
         self._consent_kernel_check = consent_kernel_check
         self._legacy_kernel_check = legacy_kernel_check
         self._checkpoint_origin_lookup = checkpoint_origin_lookup
+        self._holds_key = holds_key
 
     async def run(
         self,
@@ -187,6 +189,11 @@ class GovernedTargetRunner:
                 "reason": f"hardline_denied:{hardline}",
                 "target": target_label,
             }
+
+        # H493: a command that spells out a key the hub holds would hand it to the child, on
+        # any target. Refused before policy and approval: an approved card does not change it.
+        if self._holds_key is not None and self._holds_key(f"{command}\n{cwd or ''}"):
+            return {"ok": False, "reason": "raw_credential_refused", "target": target_label}
 
         request = {"target": target, "command": command}
         if cwd is not None:

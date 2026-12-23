@@ -39,6 +39,43 @@ describe('NetworkMonitorPanel (H23.16) — egress ledger is live', () => {
   });
 });
 
+/* H035/H493 — which keys the hub lends as tokens, and which local servers hold a real one. */
+describe('NetworkMonitorPanel (H035/H493) — credential boundary', () => {
+  const base = { plugins: {}, recent: [], external_egress_total: 0, local_only_violations: [], clean: true, events_kept: 0 };
+
+  it('names each bound key with its address, and each server that still holds a key', async () => {
+    mockFetch({ ...base, credential_boundary: {
+      bindings: [
+        { name: 'WEATHER_API_KEY', origins: ['https://api.weather.example:443'], methods: ['GET', 'HEAD'], available: true },
+        { name: 'REPO_TOKEN', origins: ['https://api.repo.example:443'], methods: ['GET'], available: false },
+      ],
+      raw_child_keys: 'allowed', uncovered_servers: [{ server: 'docs', names: ['DOCS_TOKEN'] }],
+      refused_servers: [{ server: 'acp_0a1b2c3d_maps', names: ['MAPS_KEY'], allow_as: 'acp:maps' },
+        { server: 'wiki', names: ['api-key in the command'], allow_as: 'wiki' }], never_exchanged: [],
+    } });
+    render(<NetworkMonitorPanel />);
+    await waitFor(() => expect(screen.getByText('WEATHER_API_KEY → https://api.weather.example:443')).toBeTruthy());
+    expect(screen.getByText('2 bound')).toBeTruthy();
+    expect(screen.getAllByText('no value set')).toHaveLength(1);
+    expect(screen.getByText('MCP server docs holds a real key: DOCS_TOKEN')).toBeTruthy();
+    expect(screen.queryByText('real keys refused')).toBeNull();
+    expect(screen.getByText(/acp_0a1b2c3d_maps was not started, it would hold a real key: MAPS_KEY\. Bind the key in .*add acp:maps to security\.raw_key_servers/)).toBeTruthy();
+    expect(screen.getByText(/wiki was not started, .*: api-key in the command\. A key in the command cannot be bound there/)).toBeTruthy();
+  });
+
+  it('says when nothing is lent because the setting is broken, and claims nothing for an older hub', async () => {
+    mockFetch({ ...base, credential_boundary: { bindings: [], problem: 'A_KEY is bound twice', raw_child_keys: 'refused', uncovered_servers: [] } });
+    const { unmount } = render(<NetworkMonitorPanel />);
+    await waitFor(() => expect(screen.getByText('no key is lent: A_KEY is bound twice')).toBeTruthy());
+    expect(screen.getByText('real keys refused')).toBeTruthy();
+    unmount();
+    mockFetch(base);
+    render(<NetworkMonitorPanel />);
+    await waitFor(() => expect(screen.getByText('0 external')).toBeTruthy());
+    expect(screen.queryByText(/keys lent to scripts/)).toBeNull();
+  });
+});
+
 /* H381 — the ledger survives a restart: the route serves rows recorded before this hub
    started (`origin: restored`) next to live ones, and the panel must show both and say
    since when the proof is kept — or that it is memory-only. */

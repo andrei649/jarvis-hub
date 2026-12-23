@@ -1504,6 +1504,34 @@ The autonomy tick's reclaim follows the same rules.
 **Rollback:** turn the switches off; kept trees stay where they are (`/worktree list`), and
 archives stay under `<data>/worktrees/archive`.
 
+### `security.credential_bindings`, `security.refuse_raw_child_keys`, `security.raw_key_servers` — H035 / H493
+
+**Defaults: empty · on · empty.** Runtime settings, read at each run, each request and each start of
+a local MCP server.
+
+`credential_bindings` names the services a sandboxed script or a local MCP server may use with a
+key it does not hold: `NAME https://host [header=…] [methods=GET+POST] [base_env=…]`, one entry
+per key. The child gets a random token for one run (a script or a session cell) or for one process
+(an MCP server); the hub checks each request, adds the key and sends it to the bound address
+only. Every attempt crosses the Action Kernel (`plugin.egress`) and is in the network monitor under
+`credential-boundary`. An entry that cannot be read binds nothing at all, and the monitor says why.
+Adding an entry lets those requests leave the machine; empty, none do. A listed method runs without
+asking you each time; `DELETE` cannot be listed. Tokens for scripts need the Docker backend: on WASM
+a script runs without them and its result names the keys as withheld. An entry without `base_env=`
+is for scripts only and does nothing for an MCP server.
+
+`refuse_raw_child_keys` on: a local MCP server that would receive a real key, in its environment or
+on its command line, is not started (`raw_credential_refused`); the network monitor, the MCP panel
+and `/egress` say which and why. What is recognised as a key is in `docs/MCP_CATALOG.md`.
+**This stops local servers that worked before with a key in their environment or command**, until you
+bind the key (a key in the command has to move to a variable first), or name the server in `raw_key_servers` (it then gets its keys as configured, and is listed as
+holding them). An editor's server is named `acp:NAME`. Off: every server starts and those holding a
+key are listed. A change applies at the server's next start.
+
+**Rollback:** turn `refuse_raw_child_keys` off and connect the servers again. For a binding, remove
+the entry; its tokens stop working at once, and a script finds the name withheld. A key is never put
+back into a script's environment.
+
 ### `llm.execute_code_sessions` (+ `llm.execute_code_image`, `llm.execute_code_max_kernels`, `llm.execute_code_idle_ttl`)
 
 **Execution context (H595):** `llm.execute_code_mode` accepts `project`
@@ -1517,6 +1545,8 @@ policy rechecked before startup values are sent and after waiting for a cell loc
 One-shot Docker execution and safe resident-startup fallback preserve the same
 context, with a private read-only project mount and startup stdin. Contextual WASM
 and production host fallback refuse with `context_backend_unsupported`.
+Since H035 a variable that holds a credential is withheld from the interpreter even when it is
+declared; `security.credential_bindings` gives the script a token for it instead.
 See `docs/hermes/code-execution-guide.md` for snapshot bounds and backend-local Python.
 An admitted new message in the same conversation interrupts active code; the tool
 returns an explicit interrupted result after backend cleanup. Pending replies and

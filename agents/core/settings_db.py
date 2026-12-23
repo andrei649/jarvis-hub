@@ -395,6 +395,10 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="security",key="command_scanner_fail_open", value=True,         label="Fail open when the pre-command content scanner hits an internal error (off = fail closed with a synthesized HIGH finding)", kind="toggle"),
     dict(category="security",key="sandbox_timeout",  value=30,                    label="Sandbox timeout (s)",kind="number"),
     dict(category="security",key="sandbox_memory",   value=256,                   label="Sandbox max memory (MB)",kind="number"),
+    # H035/H493: which service each key belongs to (agents/core/security/credential_boundary.py).
+    dict(category="security",key="credential_bindings", value=[],                label="Keys a script or a local MCP server may use without holding them: NAME https://host, then optional header=, methods=GET+POST, base_env= (needed for an MCP server) (separate entries with a comma; the child gets a token, the hub puts the key in only for that host; a method listed here runs without asking you each time; empty = none)", kind="tags"),
+    dict(category="security",key="refuse_raw_child_keys", value=True,            label="Refuse to start a local MCP server that would hold a real key in its environment or command (off = start every one and list it in the network monitor)", kind="toggle"),
+    dict(category="security",key="raw_key_servers", value=[],                    label="Local MCP servers that may hold their real keys themselves (server names, acp:NAME for one an editor brings; they are listed in the network monitor; empty = none)", kind="tags"),
     dict(category="security",key="sandbox_temp_dir", value="",                    label="Sandbox work directory root (absolute path; JARVIS_EXEC_TEMP_DIR overrides this field; empty = TMPDIR, TMP, TEMP, then the managed cache under the data root; only the managed cache is pruned after the age below; a directory chosen here or through the environment is yours and never pruned; to keep a pruned cache on a bigger disk, move the data root (JARVIS_HOME) or bind-mount cache/exec, since a linked cache is not pruned; restart to apply)", kind="text"),
     dict(category="security",key="sandbox_temp_max_age_hours", value=72,          label="Prune the managed sandbox cache's idle run directories after (hours, 1-8760)", kind="number"),
     # memory
@@ -1446,6 +1450,12 @@ def _validate_value(key: str, value: Any, kind: str, opts: list) -> str | None:
         return f"{key}: expected an integer between 1 and 8760 hours"
     if key == "task_max_seconds" and (type(value) is not int or not 1 <= value <= 86_400):
         return f"{key}: expected an integer between 1 and 86400 seconds"
+    if key == "credential_bindings":
+        from .security.credential_boundary import setting_problem
+
+        problem = setting_problem(value)
+        if problem:
+            return f"{key}: {problem}"
     if key == "sandbox_temp_dir":
         from .exec_cache import choice_problem
 

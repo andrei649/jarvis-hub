@@ -97,6 +97,7 @@ INVALID_ARGS = "invalid_args"
 SESSION_DENIED = "cell_denied"
 DISABLED = "code_execution_disabled"
 SANDBOX_UNAVAILABLE = "sandbox_unavailable"
+RAW_CREDENTIAL = "raw_credential_refused"
 NOT_ISOLATED = "sandbox_not_isolated"
 AUTHORITY_UNAVAILABLE = "authority_unavailable"
 
@@ -326,6 +327,7 @@ class CodeExecutionTool:
         environment_registry=None,
         environment_source=None,
         project_redactor=None,
+        credential_boundary=None,
     ) -> None:
         self._server = server
         self._sandbox = sandbox
@@ -345,6 +347,9 @@ class CodeExecutionTool:
         self._environment_registry = environment_registry
         self._environment_source = os.environ if environment_source is None else environment_source
         self._project_redactor = project_redactor
+        # H035/H493. Absent, and a credential is withheld from every script: there is no
+        # way to use one, and the value itself is never handed over instead.
+        self._credential_boundary = credential_boundary
         self._context_key = os.urandom(32)
 
     def _execution_context(self, invocation):
@@ -358,28 +363,123 @@ class CodeExecutionTool:
             raise ValueError("invalid_project_root")
         env = {}
         interpreter_env = {}
+        credentials: dict[str, str] = {}
+        withheld: list[str] = []
         if owner and self._environment_registry is not None:
             names = self._environment_registry.resolve_names(
                 agent=invocation.agent, principal=invocation.principal,
                 session_id=invocation.session_id,
                 machine_allowlist=lambda: self._settings("llm.execute_code_env_passthrough", ()))
             env = prepare_code_env(self._environment_source, allowed_names=names)
+            env, credentials, withheld = self._without_credentials(env, invocation)
             for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
                 value = (self._environment_source(name) if callable(self._environment_source)
                          else self._environment_source.get(name))
                 if isinstance(value, str) and "\x00" not in value:
                     interpreter_env[name] = value
-        explicit = mode == "strict" or bool(root) or bool(env) or bool(interpreter_env)
-        if not explicit:
+        needed = mode == "strict" or bool(root) or bool(env) or bool(interpreter_env)
+        if not needed and not credentials and not withheld:
             return None, ""
+        # A binding is no reason to refuse a script that has nothing else to carry: on a
+        # backend without contexts (WASM) it runs as it did, without tokens, and says so.
+        report_only = not needed and not self._carries_context()
+        if report_only:
+            withheld, credentials = sorted({*withheld, *credentials}), {}
         context = {"mode": mode, "project_root": root, "env": env,
                    "interpreter_env": interpreter_env}
         # A public hash of a low-entropy credential would reveal its value. Use a
         # process-private keyed revision instead; only this opaque id enters keys.
-        revision = hmac.new(self._context_key, json.dumps(context, sort_keys=True).encode(),
-                            hashlib.sha256).hexdigest()
+        # The credentials' values count here, so a rotated or revoked one starts a fresh
+        # interpreter, and go no further: the context carries their names only.
+        revision = hmac.new(self._context_key, json.dumps(
+            {**context, "credentials": credentials, "withheld": withheld} if credentials or withheld
+            else context, sort_keys=True).encode(), hashlib.sha256).hexdigest()
         context["redact"] = self._project_redactor
+        context["credential_names"] = sorted(credentials)
+        context["withheld_names"] = withheld
+        context["report_only"] = report_only
         return context, revision
+
+    def _carries_context(self) -> bool:
+        """The backend can take a context. Unknown is yes: it then refuses one itself."""
+        try:
+            check = getattr(self._sandbox(), "carries_context", None)
+            return bool(check()) if callable(check) else True
+        except Exception:
+            return True
+
+    @staticmethod
+    def _passed(context):
+        """The context a one-shot backend receives; one kept for the report is not passed. (A
+        session worker starts on its own, and its startup check needs the context.)"""
+        return None if context is None or context.get("report_only") else context
+
+    def _without_credentials(self, env, invocation):
+        """``(plain variables, credentials with a token, names withheld)`` (H035/H493).
+
+        A script never receives a credential's value. One the owner bound to its service is
+        replaced by an opaque token when the run starts (:meth:`_lease`); any other is left
+        out and named in the result. A bound name needs no second declaration: the binding is
+        the owner's word that this service may be used from a script."""
+        from .security.credential_boundary import carries_credential
+
+        boundary = self._credential_boundary
+        withhold = carries_credential if boundary is None else boundary.carries_credential
+        granted: dict[str, str] = {}
+        if boundary is not None:
+            probe = boundary.lease(agent=invocation.agent, names=boundary.bindings())
+            for name in probe.env:
+                try:
+                    value = boundary.value_of(name)
+                except Exception:
+                    value = None
+                if value:
+                    granted[name] = value
+        plain, withheld = {}, []
+        for name, value in env.items():
+            if name in granted:
+                continue
+            if withhold(name, value):
+                withheld.append(name)
+            else:
+                plain[name] = value
+        return plain, granted, sorted(withheld)
+
+    def _lease(self, invocation, context):
+        """Fresh tokens for this one run, dead when it ends or its authority does."""
+        names = (context or {}).get("credential_names") or ()
+        if self._credential_boundary is None or not names:
+            return None
+        return self._credential_boundary.lease(
+            agent=invocation.agent, names=names, expires_at=invocation.expires_at)
+
+    @staticmethod
+    def _credential_report(context, lease) -> dict:
+        """What the script was given in place of keys, for the model and the owner."""
+        withheld = list((context or {}).get("withheld_names") or ())
+        granted = [binding.as_dict() for binding in lease.bindings()] if lease is not None else []
+        if not withheld and not granted:
+            return {}
+        report: dict = {}
+        if granted:
+            report["tokens"] = granted
+            report["use"] = ("each variable holds a token for this run only; send it in the named header "
+                             "with urllib.request or jarvis_http_request(method, url, headers, body), "
+                             "to the listed address")
+        if withheld:
+            report["withheld"] = withheld
+            report["withheld_why"] = (
+                "a script never receives a key, and this sandbox backend cannot give it a token in its "
+                "place; that needs Docker" if context.get("report_only") else
+                "a script never receives a key; the owner can bind each to its service in "
+                "the setting security.credential_bindings")
+        return {"credentials": report}
+
+    def _holds_key(self, code: str) -> bool:
+        """The script spells out a credential the hub holds: refuse it before it runs."""
+        if self._credential_boundary is None:
+            return False
+        return self._credential_boundary.holds_known_value(code)
 
     def _context_requires_grant(self, invocation):
         from .code_context import normalize_mode
@@ -577,6 +677,8 @@ class CodeExecutionTool:
     async def _execute_bound(self, invocation, args: Mapping[str, object], sandbox) -> dict:
 
         code = str(args.get("code") or "")
+        if self._holds_key(code):
+            return {"ok": False, "reason": RAW_CREDENTIAL}
         max_calls = max(0, _int_setting(
             self._settings, MAX_TOOL_CALLS_SETTING, DEFAULT_MAX_TOOL_CALLS))
         if self.sessions_on():
@@ -593,16 +695,22 @@ class CodeExecutionTool:
             return {"ok": False, "reason": "code_context_invalid"}
         if context is not None:
             context["check_current"] = lambda: self._revalidate_context(invocation, revision)
+        lease = self._lease(invocation, context)
+        report = self._credential_report(context, lease)
         try:
-            return await self._oneshot(invocation, code, sandbox, max_calls=max_calls,
-                execution_context=context,
+            result = await self._oneshot(invocation, code, sandbox, max_calls=max_calls,
+                execution_context=self._passed(context), credentials=lease,
                 before_execute=(lambda: self._revalidate_context(invocation, revision))
                     if requires_grant else None)
+            return {**result, **report}
         except ToolRPCValidationError as refusal:
             return {"ok": False, "reason": refusal.reason}
+        finally:
+            if lease is not None:
+                lease.close()
 
     async def _oneshot(self, invocation, code, sandbox, *, max_calls, before_execute=None,
-                       execution_context=None):
+                       execution_context=None, credentials=None):
         from .tool_rpc_runtime import ToolRPCSandboxRuntime
         # Opened before the run because that is the only moment it can be: the
         # sandbox's reader discards the middle of a long stream as it goes, so a
@@ -613,6 +721,7 @@ class CodeExecutionTool:
         try:
             run = await ToolRPCSandboxRuntime(
                 self._server, sandbox, invocation=invocation, max_tool_calls=max_calls,
+                **({"credentials": credentials} if credentials is not None else {}),
             ).run_python(code, sinks=sinks,
                          **({"on_tool_call": capture.tool_called} if capture is not None else {}),
                          **({"execution_context": execution_context} if execution_context is not None else {}),
@@ -698,7 +807,6 @@ class CodeExecutionTool:
         cell here rather than at whatever it would have done next.
         """
         from .tool_rpc_runtime import ToolCallBroker
-        from .tool_rpc_stubs import tool_import_source
 
         capture = code_interruptions.current_capture()
 
@@ -742,14 +850,34 @@ class CodeExecutionTool:
             except ToolRPCValidationError as refusal:
                 return {"ok": False, "reason": refusal.reason, "session": True}
             await self._kernels.reset(invocation)
+        lease = self._lease(invocation, execution_context)
+        report = self._credential_report(execution_context, lease)
+        try:
+            return {**await self._leased_cell(
+                invocation, code, sandbox, authorize_cell, CountingBroker, lease,
+                execution_context=execution_context, revision=revision,
+                revalidate=lambda: granted), **report}
+        finally:
+            # A new cell gets new tokens: one kept in a variable is as dead as the cell.
+            if lease is not None:
+                lease.close()
+
+    async def _leased_cell(self, invocation, code: str, sandbox, authorize_cell, broker_type, lease, *,
+                           execution_context, revision, revalidate) -> dict:
+        """The cell itself, with the tokens it may have exchanged while it runs."""
+        from .security.credential_boundary import child_source
+        from .tool_rpc_stubs import tool_import_source
+
+        prelude = tool_import_source(self._server.tools(), invocation.offered)
+        tokens = child_source(lease)
         out_spill, err_spill, sinks = self._open_stream_spills()
         try:
             outcome = await self._kernels.run(
                 invocation, code,
                 authorize=authorize_cell,
-                broker=CountingBroker(self._server, invocation),
+                broker=broker_type(self._server, invocation, credentials=lease),
                 sinks=sinks,
-                prelude=tool_import_source(self._server.tools(), invocation.offered),
+                prelude=f"{prelude}\n{tokens}" if tokens else prelude,
                 **({"execution_context": execution_context, "context_id": revision}
                    if execution_context is not None or revision else {}),
             )
@@ -762,8 +890,8 @@ class CodeExecutionTool:
             try:
                 result = await self._oneshot(invocation, code, sandbox, max_calls=max(0,
                     _int_setting(self._settings, MAX_TOOL_CALLS_SETTING, DEFAULT_MAX_TOOL_CALLS)),
-                    execution_context=execution_context,
-                    before_execute=lambda: self._authorize_fallback(invocation, revalidate=granted))
+                    execution_context=self._passed(execution_context), credentials=lease,
+                    before_execute=lambda: self._authorize_fallback(invocation, revalidate=revalidate()))
             except (KernelRefused, ToolRPCValidationError) as refusal:
                 return {"ok": False, "reason": refusal.reason, "session": False,
                         "state_lost": outcome.state_lost, "continuity": outcome.continuity}
@@ -853,6 +981,7 @@ def register_code_tools(
     environment_registry=None,
     environment_source=None,
     project_redactor=None,
+    credential_boundary=None,
 ) -> list[str]:
     """Register ``execute_code`` when the owner has switched it on, else nothing.
 
@@ -872,7 +1001,7 @@ def register_code_tools(
         principal=principal, session_id=session_id, kernels=kernels,
         authorizer=authorizer, result_store=result_store, shared_session=shared_session,
         environment_registry=environment_registry, environment_source=environment_source,
-        project_redactor=project_redactor,
+        project_redactor=project_redactor, credential_boundary=credential_boundary,
     )
     sessions = tool.sessions_on()
     server.register_tool(
@@ -902,5 +1031,5 @@ __all__ = [
     "AUTHORITY_UNAVAILABLE", "CODE_REQUIRED", "CODE_TOO_LONG", "CodeExecutionTool",
     "DISABLED", "INPUT_SCHEMA", "INVALID_ARGS",
     "MAX_CODE_CHARS", "MAX_OUTPUT_BYTES", "NOT_ISOLATED", "ROLLBACK", "SANDBOX_UNAVAILABLE",
-    "SETTING", "TOOL", "register_code_tools",
+    "RAW_CREDENTIAL", "SETTING", "TOOL", "register_code_tools",
 ]

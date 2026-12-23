@@ -114,6 +114,7 @@ from agents.core.mcp.schema_normalize import (
     mcp_provider_name,
     normalize_mcp_input_schema,
 )
+from agents.core.security.credential_boundary import RAW_REFUSED, argument_keys
 
 logger = logging.getLogger("jarvis.mcp")
 SAVED_RELOAD_CLOSE_SECONDS = 12.0
@@ -534,7 +535,7 @@ def _permanent_refusal(reason: str | None) -> bool:
     """A connect refusal no retry can fix: the configuration itself is refused."""
     text = str(reason or "")
     return text in {"unsafe_command", "missing_command", "oauth_required", "secret_missing",
-                    "token_origin_mismatch"} or text.startswith(
+                    "token_origin_mismatch", RAW_REFUSED} or text.startswith(
         ("unsupported_transport", "transport_disabled", "config_refused", "tls_config"))
 
 
@@ -720,6 +721,12 @@ class MCPServer:
         #: What the server declared on ``initialize`` (``resources``, ``prompts`` …).
         self.server_capabilities: dict = {}
         self.protocol_version: str | None = None
+        #: H493 — the tokens this server's process holds in place of keys while it runs, and
+        #: the names of the keys it was handed as they are because no binding covers them.
+        self._lease: Any = None
+        self.raw_credentials: list[str] = []
+        #: The command the keys were last looked for in, and what was found there.
+        self._argument_keys: tuple[str | None, list[tuple[str, str]]] | None = None
         #: H553 — the owner's settings for requests the server sends back to Nerva.
         self.sampling = SamplingConfig.from_config(sampling)
         self.elicitation = ElicitationConfig.from_config(elicitation)
@@ -866,6 +873,11 @@ class MCPServer:
             # from the model as ambiguous (H557).
             self._replace_tools([])
             self.utility_tools = []
+            env, refusal = await self._brokered_env(self._merged_env())
+            if refusal:
+                logger.warning("MCP server %s refused at spawn: %s", self.name, refusal)
+                self.last_error = refusal
+                return False
             group = process_guard.spawn_kwargs()
             self._proc = await asyncio.create_subprocess_exec(
                 *argv,
@@ -873,7 +885,7 @@ class MCPServer:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=self.cwd or None,
-                env=self._merged_env(),
+                env=env,
                 limit=STDIO_IDLE_LINE_LIMIT,
                 **group,
             )
@@ -1086,6 +1098,83 @@ class MCPServer:
         merged = os.environ.copy()
         merged.update({str(k): str(v) for k, v in overrides.items()})
         return merged
+
+    async def _brokered_env(self, env: dict[str, str] | None) -> tuple[dict[str, str] | None, str | None]:
+        """H493 — *env* with every key the owner bound for a local server replaced by a token.
+
+        The process sends its requests to the hub's own local address (in the variable the
+        binding names with ``base_env=``), and the hub puts the key in. A binding without
+        ``base_env`` is for scripts: this process could not be sent to the hub, and a token
+        would be worthless to it. A server that would hold a real key, in its environment or
+        on its command line, is not started, unless
+        ``security.refuse_raw_child_keys`` is off or the owner named it in
+        ``security.raw_key_servers`` (then its keys go in as configured, bound ones too);
+        :attr:`raw_credentials` names the keys either way. As everywhere in this module, this
+        withholds and does not contain: the child is the hub's own user."""
+        self.raw_credentials = []
+        boundary = self.host.credentials() if self.host is not None else None
+        if boundary is None:
+            return env, None
+        given = dict(os.environ) if env is None else dict(env)
+        held = dict(given)  # what the hub keeps: *given* gets the tokens below
+        trusted = boundary.may_hold_keys(self.owner_label)
+        served = [] if trusted else [
+            name for name, binding in boundary.bindings().items()
+            if binding.base_env and str(given.get(name) or "").strip()]
+        lease = boundary.lease(agent=f"mcp:{self.name}", names=served,
+                               resolve=lambda name: self._configured_value(name, held))
+        tokens = lease.env
+        # Not looked at: what the allow-list passed on from the hub (PATH, HOME), and a
+        # variable the hub's own address is about to replace.
+        replaced = {binding.base_env for binding in lease.bindings()}
+        self.raw_credentials = await asyncio.to_thread(boundary.server_keys, {
+            name: value for name, value in given.items()
+            if name not in tokens and name not in replaced
+            and not (name.upper() in STDIO_ENV_ALLOWLIST and os.environ.get(name) == value)
+        }, self._command_argv() or [])
+        if self.raw_credentials and not trusted and boundary.strict():
+            return None, RAW_REFUSED
+        if not tokens:
+            return env, None
+        address = await self.host.gateway.attach(lease)
+        self._lease = lease
+        lease.alive = lambda: self._proc is None or self._proc.returncode is None
+        given.update(tokens)
+        given.update({binding.base_env: address for binding in lease.bindings() if binding.base_env})
+        given["NERVA_CREDENTIAL_GATEWAY"] = address
+        return given, None
+
+    @property
+    def owner_label(self) -> str:
+        """The name the owner's setting knows this server by. An editor's server has a new
+        hub-wide name in each conversation, so there it is ``acp:<the editor's name for it>``."""
+        if self.session_scope is None:
+            return self.name
+        return "acp:" + self.name.split("_", 2)[-1]
+
+    def configured_values(self) -> list[tuple[str, str]]:
+        """``(name, value)`` this server is configured with: its variables and stored secrets,
+        its headers, its address, and the keys in its command. For the hub's own check of
+        what a child's text may not contain."""
+        found = [(str(name), str(value)) for name, value in (
+            *dict(self.env or {}).items(), *dict(self.headers or {}).items(), ("", self.url or ""))]
+        if self.transport == TRANSPORT_STDIO:
+            if self._argument_keys is None or self._argument_keys[0] != self.command:
+                self._argument_keys = (self.command, argument_keys(self._command_argv() or []))
+            found += [("COMMAND_KEY", key) for _name, key in self._argument_keys[1]]
+        if self.secret_env:
+            from agents.core.mcp.catalog import secret_env_values
+
+            found += list(secret_env_values(self.name, self.secret_env).items())
+        return found
+
+    def _configured_value(self, name: str, given: dict[str, str]) -> str | None:
+        """The key as this server is configured with it now (a rotated one is read anew)."""
+        if name in self.secret_env:
+            from agents.core.mcp.catalog import secret_env_values
+
+            return secret_env_values(self.name, [name]).get(name)
+        return given.get(name)
 
     def client_capabilities(self) -> dict:
         """What this client declares on ``initialize`` (H553): sampling only when the owner
@@ -1762,6 +1851,10 @@ class MCPServer:
     async def _teardown(self) -> None:
         """Stop the transport without changing whether the owner wants the server up."""
         self.protocol_version = None
+        if self._lease is not None:
+            lease, self._lease = self._lease, None
+            await self.host.gateway.detach(lease)
+        self.raw_credentials = []
         if self._stderr_task is not None:
             self._stderr_task.cancel()
             self._stderr_task = None

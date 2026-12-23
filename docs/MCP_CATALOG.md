@@ -45,6 +45,37 @@ OAuth (n8n also asks for your instance's URL at install), 10 need no account.
    environment, or a header template such as `Bearer ${MCP_X_API_KEY}`), never written to the
    server config, never shown again, and deleted when you remove the server. The secret broker
    treats these names as internal: no `{{secret:…}}` handle reaches them.
+   **A local server that would hold a real key is not started** (`raw_credential_refused`), so
+   before the first connect choose one of two ways (H493). It can use its key without holding it:
+   bind the key in the setting
+   `security.credential_bindings`, for example
+   `WEATHER_API_KEY https://api.weather.example header=X-API-Key base_env=WEATHER_API_URL`. The
+   server then finds a token in `WEATHER_API_KEY` and an address on this machine in
+   `WEATHER_API_URL`; it sends its requests there and the hub adds the key, for that service
+   only. This needs a server that lets you set its service address; the rules are in
+   `docs/hermes/code-execution-guide.md`. For a server that cannot do that, or whose key signs
+   its requests, add the server's name to `security.raw_key_servers`: it then receives its keys
+   themselves, and the network monitor lists it as holding them. `security.refuse_raw_child_keys`
+   off lets every server start that way. A local server runs as the hub's own user, so this
+   keeps a key out of its environment and command; it does not confine a hostile program.
+
+   **What counts as a real key.** In the server's environment and among the arguments of its
+   command, these stop it: a value the hub already knows as a key; a vendor's key format; a value
+   behind a name that ends in what it is (`…_KEY`, `…_TOKEN`, `…_PASSWORD`, `--api-key …`,
+   `--token=…`, `?api_key=…`, `{"apiKey": "…"}`) from 4 characters; one with letters and digits,
+   from 8, behind a name that only contains such a word (`REPO_AUTH`); a `Bearer`, `Basic` or
+   key header; the password in `scheme://user:password@host`; a long random part of an address
+   (mixed upper and lower case with digits, or any long one in a `…WEBHOOK…` variable). A path, a plain
+   address, `${PLACEHOLDER}`, a count, or a name that says something else (`AUTH_TYPE`,
+   `SESSION_NAME`) does not.
+   **Not recognised**, unless the hub knows the value from elsewhere: a key with no known format that
+   stands alone, behind a one-letter option (`-k …`) or behind a name that does not say so; one
+   made of letters only behind a name like `REPO_AUTH`; a lower-case random part of an address; a
+   key inside an encoded value; and a key in a file the command names.
+
+   A key written in the command cannot be bound, because the program reads it from there. If the
+   program can read it from a variable, take it out of the command, set the variable for the hub,
+   name it in `JARVIS_MCP_STDIO_ALLOWED_ENV`, and bind it as above.
 4. **Nothing starts.** An installed server connects (a local one is spawned) only when you press
    connect. A remote server needs `JARVIS_MCP_HTTP_CLIENT=1` on the hub, as before.
 

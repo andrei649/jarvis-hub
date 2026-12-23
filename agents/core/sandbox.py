@@ -199,6 +199,12 @@ class Sandbox:
             return "subprocess-host"
         return "disabled"
 
+    def carries_context(self) -> bool:
+        """Whether the active backend can take an execution context (H595)."""
+        active = self.active_backend()
+        return active == "docker" or (
+            active == "subprocess-host" and bool(getattr(self, "_allow_host_context_for_tests", False)))
+
     def is_isolated(self) -> bool:
         """True only if the active backend isolates code from the host."""
         return self.active_backend() in ("docker", "wasm")
@@ -411,10 +417,7 @@ if __name__ == "__main__":
             return SandboxResult(stderr="Invalid execution context", refusal_reason=str(exc))
 
         backend = self.active_backend()
-        if backend == "wasm" or backend == "disabled" or (
-            backend == "subprocess-host" and
-            not getattr(self, "_allow_host_context_for_tests", False)
-        ):
+        if not self.carries_context():
             return SandboxResult(stderr="Execution context requires an isolated Docker backend",
                                  refusal_reason="context_backend_unsupported")
 
