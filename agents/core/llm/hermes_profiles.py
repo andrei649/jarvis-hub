@@ -374,8 +374,8 @@ def _resolve(host: str, *, mode: str = "public"):
     return resolve_and_validate(host, mode=mode)
 
 
-def _pin_hook(profile: ProviderProfile):
-    host, port = _origin(profile.default_base_url or "")
+def _pin_hook(profile: ProviderProfile, url: str | None = None):
+    host, port = _origin(url or profile.default_base_url or "")
 
     async def _pin(request: httpx.Request) -> None:
         import asyncio
@@ -401,12 +401,14 @@ def _pin_hook(profile: ProviderProfile):
     return _pin
 
 
-def pin_hooks(profile: ProviderProfile) -> dict:
+def pin_hooks(profile: ProviderProfile, url: str | None = None) -> dict:
     """``event_hooks`` for ``llm_async_client`` that put this profile's destination pin first
-    (``provider_probe`` builds its own client; the ledger hook is appended after it)."""
+    (``provider_probe`` builds its own client; the ledger hook is appended after it). *url*
+    pins to the host of a fixed ``key_checks`` address instead: Hugging Face and NVIDIA say
+    who a key belongs to on another host of theirs than the one that runs models."""
     if not is_adopted_profile(profile):
         raise ValueError("not an adopted provider profile")
-    return {"request": [_pin_hook(profile)]}
+    return {"request": [_pin_hook(profile, url)]}
 
 
 #: Kimi Code keys (``sk-kimi-…``) belong to api.kimi.com/coding, which Hermes picks in core

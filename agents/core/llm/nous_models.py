@@ -176,6 +176,13 @@ async def _get_json(
     return payload
 
 
+async def read_account(credentials: NousCredentials, *, client_factory: Any = None) -> dict[str, Any]:
+    """The portal's account record for a stored sign-in (H008): it answers 401 to one it does
+    not know. Raises ``httpx.HTTPStatusError`` for any answer but 200."""
+    return await _get_json(credentials, "/api/oauth/account", bearer=True, validate=None,
+                           client_factory=client_factory)
+
+
 def _cache_file(cache_dir: str | Path | None) -> Path:
     root = Path(cache_dir) if cache_dir is not None else data_path("cache", "nous")
     return root / "recommended-models.json"

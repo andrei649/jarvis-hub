@@ -323,3 +323,26 @@ def native_video_request_scope(identity: VideoIdentity, client: httpx.AsyncClien
     finally:
         client.event_hooks["request"].remove(last_request_hook)
         client.event_hooks["response"] = response_hooks
+
+
+def role_keys_set() -> list[str]:
+    """The names (never the values) of the video role's own keys that are set, so that a
+    report on keys (H008) reads no video setting itself."""
+    names = ("JARVIS_ROLE_VIDEO_KEY", *(f"JARVIS_ROLE_VIDEO_FALLBACK_{slot}_KEY" for slot in range(1, 5)))
+    return [name for name in names if env_str(name).strip()]
+
+
+def may_reach(route: VideoIdentity) -> bool:
+    """:func:`authorization_check`'s rules on leaving this computer, for a request that
+    carries no video and that the owner asked for."""
+    from agents.core import safe_mode
+
+    return route.local or (
+        env_flag("JARVIS_ROLE_VIDEO_ALLOW_REMOTE") and not env_flag("JARVIS_STRICT_LOCAL")
+        and not safe_mode.enabled() and safe_mode.get_value("llm", "cloud_fallback", "on-demand") != "never")
+
+
+def role_key_name(route: VideoIdentity) -> str:
+    """The variable that holds the own key of one route of :func:`describe_video_route_set`."""
+    slot = route.target_id.partition("role:video_fallback_")[2]
+    return f"JARVIS_ROLE_VIDEO_FALLBACK_{slot}_KEY" if slot else "JARVIS_ROLE_VIDEO_KEY"

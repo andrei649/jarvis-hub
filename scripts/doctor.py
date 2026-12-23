@@ -27,6 +27,15 @@ runtime_resolves    advisory   the route a Jarvis turn takes does not resolve to
                                provider refused — ``cloud_auth_failed``, ``cloud_forbidden``,
                                ``cloud_unreachable`` … (H380)) — read from the running hub; with
                                no ready hub it is ``skip`` (``skipped:hub_down``), never ok
+provider_keys       advisory   ``skip`` unless ``--providers`` asked for it (H008). Then the
+                               running hub asks every configured provider, with one free
+                               request per key and nothing generated, whether it
+                               accepts the key; each key is a line with what happened and what
+                               to do. ``fail`` (exit 1: the owner asked) when a provider refused
+                               a key or did not answer (``failing:<n>``; a key two rows read is
+                               asked about and counted once) or the hub could not be
+                               asked; ``warn`` when some could only be named
+                               (``not_checkable:<n>``, ``unverified:<n>``)
 config_sources      advisory   informational: which layer supplied each configuration key
                                (process environment > repo .env > data-home .env, first
                                wins) and which .env values a higher layer overrides — names
@@ -95,7 +104,8 @@ route, provider and model; a reply it could not read is ``hub_unreachable`` /
 ``malformed_reply`` / ``needs_token`` / ``command_center_status:<code>``, never a pass.
 
 Exit status: 0 when every *required* check is ok, 1 otherwise. Advisory failures are
-reported as ``warn`` and never fail the run — a doctor that reds on "server not started"
+reported as ``warn`` and never fail the run (``provider_keys`` alone can, and only with
+``--providers``) — a doctor that reds on "server not started"
 would be noise, not signal. ``--json`` prints the whole report.
 
 Every failed or warned row links the section of ``docs/TROUBLESHOOTING.md`` that names
@@ -142,6 +152,7 @@ LOCK_SOURCES = ("requirements.txt", "requirements-beta.txt", "requirements-dev.t
 LOCK_HEADER = "# source-sha256: "
 READYZ_PATH = "/readyz"
 COMMAND_CENTER_PATH = "/api/onboarding/command-center"
+PROVIDER_PROBE_PATH = "/api/admin/llm/providers/probe"
 VOICE_CAPABILITIES_PATH = "/api/voice/capabilities"
 # Mirrors ``agents.cli.client.WILDCARD_HOSTS`` (a bind address is dialled over loopback).
 WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})  # nosec B104 — compared against, never bound
@@ -151,11 +162,15 @@ WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})  # nosec B104 — compared
 LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"})
 
 REQUIRED = ("python", "venv", "locks_in_sync", "bind_is_loopback", "data_root_writable")
-ADVISORY = ("runtimes", "readyz", "runtime_resolves", "voice", "config_sources", "model_roles", "smoke",
+ADVISORY = ("runtimes", "readyz", "runtime_resolves", "provider_keys", "voice", "config_sources", "model_roles", "smoke",
             "data_root_private", "ocr", "ai_graph", "no_compromised_pkg",
             "host_not_root", "sshd_no_passwords", "container_storage")
 
 OK, FAIL, WARN, SKIP = "ok", "fail", "warn", "skip"
+
+# Mirrors ``agents.core.llm.provider_report.STATES`` (the doctor stays stdlib-only);
+# ``tests/test_h008_provider_doctor.py`` pins the two equal.
+PROVIDER_STATES = ("working", "failed", "unverified", "not_checkable", "same_key", "not_configured", "no_key_needed")
 
 # H631 — where a red row's fix is written down: the section (its heading anchor) of the
 # user troubleshooting guide. The host rows carry their own fix and are not listed;
@@ -170,6 +185,7 @@ HELP_SECTIONS = {
     "runtimes": "local-model-servers",
     "readyz": "recovery-sequence",
     "runtime_resolves": "local-model-servers",
+    "provider_keys": "provider-keys",
     "voice": "symptom-cause-fix",
     "config_sources": "symptom-cause-fix",
     "model_roles": "my-agent-feels-dumber",
@@ -999,6 +1015,109 @@ def check_runtime_resolves(opener=None, *, readyz: Check | None = None,
     return _result(name, False, reason, detail)
 
 
+def _shown(value) -> str:
+    """One printable line of the hub's text: no control character reaches the terminal."""
+    text = value if isinstance(value, str) else ""
+    return "".join(ch if ch.isprintable() else " " for ch in text)[:500]
+
+
+def _provider_rows(raw) -> list:
+    """The hub's provider rows, or ``[]`` when the reply is not one: every row must name its
+    provider and a state this doctor knows, since an unread row must not look like a pass."""
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    rows = payload.get("providers") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not all(
+            isinstance(r, dict) and _text(r.get("provider")) and r.get("state") in PROVIDER_STATES for r in rows):
+        return []
+    return rows
+
+
+def check_provider_keys(opener=None, *, readyz: Check | None = None, env=None,
+                        enabled: bool = False, timeout: float = 60.0) -> Check:
+    """H008 — does each configured provider accept its key? Only with ``--providers``, and only
+    by the running hub, which holds the keys and the guarded client: this process reads no key
+    and reaches no provider. The admin credential goes to a hub on this machine or nowhere."""
+    name = "provider_keys"
+    if not enabled:
+        return Check(name, SKIP, "not_requested",
+                     "`nerva doctor --providers` asks each configured provider whether its key works")
+    env = os.environ if env is None else env
+    offline = "`nerva config env --credentials` lists which keys are set without the hub"
+    if readyz is not None and readyz.status != OK:
+        cause = {"server_not_running": "hub_down",
+                 "hub_url_invalid": "hub_url_invalid"}.get(readyz.reason, "hub_not_ready")
+        return Check(name, FAIL, cause, f"nothing was asked: the running hub does this. Start it, then re-run; {offline}")
+    url = hub_url(env) + PROVIDER_PROBE_PATH
+    if not is_loopback_url(url):
+        return Check(name, FAIL, "local_hub_required",
+                     "nothing was asked: run this on the hub's own computer, the admin token stays there")
+    headers = {**_hub_headers({"JARVIS_ADMIN_TOKEN": env.get("JARVIS_ADMIN_TOKEN", "")}, url),
+               "Content-Type": "application/json"}
+    body = json.dumps({"report": True, "force": True}).encode()
+    try:
+        response = (opener or hub_open)(
+            urllib.request.Request(url, data=body, headers=headers, method="POST"), timeout=timeout)
+        try:
+            raw = response.read(1_048_577)      # a longer reply is cut, so it does not parse
+        finally:
+            response.close()
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if exc.code in (401, 403):
+            return Check(name, FAIL, "needs_admin_token",
+                         "set JARVIS_ADMIN_TOKEN in this shell to the hub's admin token, then re-run")
+        return Check(name, FAIL, f"provider_check_status:{exc.code}",
+                     "the running hub may be older than this command: restart it, then re-run")
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, http.client.HTTPException) as exc:
+        return Check(name, FAIL, "hub_unreachable", f"{url}: {type(exc).__name__}")
+    rows = _provider_rows(raw)
+    if not rows:
+        return Check(name, FAIL, "malformed_reply", "the hub's reply is not a provider report")
+    return _provider_verdict(rows)
+
+
+def _provider_verdict(rows: list) -> Check:
+    name = "provider_keys"
+    count = {state: sum(r["state"] == state for r in rows) for state in PROVIDER_STATES}
+    summary = (f"{count['working']} working, {count['failed']} failing, {count['unverified']} not verified, "
+               f"{count['not_checkable']} not checkable, {count['not_configured']} without a key")
+    data = {"providers": rows}
+    if count["failed"]:
+        return Check(name, FAIL, f"failing:{count['failed']}", summary, data)
+    if count["unverified"]:
+        return Check(name, WARN, f"unverified:{count['unverified']}", summary, data)
+    if count["not_checkable"]:
+        return Check(name, WARN, f"not_checkable:{count['not_checkable']}", summary, data)
+    if count["working"]:
+        return Check(name, OK, f"working:{count['working']}", summary, data)
+    return Check(name, SKIP, "none_configured", "no cloud provider has a key: nothing to ask", data)
+
+
+def _provider_lines(rows: list) -> list:
+    """The printed rows: every provider with a key; the rest are only counted above. A row whose
+    key another row judged is printed (``same``) and not counted."""
+    lines = []
+    for row in rows:
+        if row["state"] in ("not_configured", "no_key_needed"):
+            continue
+        mark = {"working": "ok  ", "failed": "FAIL", "unverified": "warn", "not_checkable": "skip",
+                "same_key": "same"}[row["state"]]
+        key = _shown(row.get("key_name"))
+        total = row.get("key_count")
+        if key and type(total) is int and total > 1 and type(row.get("key_index")) is int:
+            key += f", key {row['key_index']} of {total}"
+        models = row.get("models")
+        lines.append(f"         [{mark}] {_shown(row.get('display_name')) or _shown(row['provider'])}"
+                     + (f" ({key})" if key else "") + f": {_shown(row.get('message'))}"
+                     + (f"; it lists {models} model(s)" if row["state"] == "working" and type(models) is int else ""))
+        if _text(row.get("action")):
+            lines.append(f"                do: {_shown(row['action'])}")
+    return lines
+
+
 def check_voice(opener=None, *, readyz: Check | None = None, env=None, url: str | None = None,
                 timeout: float = 10.0) -> Check:
     """H613 — which voice engines the running hub has, in one row: ``tts edge, piper(binary,
@@ -1546,7 +1665,7 @@ def _canonical_env(env):
 
 
 def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
-               smoke: bool = False, run=None, version_info=None) -> DoctorReport:
+               smoke: bool = False, providers: bool = False, run=None, version_info=None) -> DoctorReport:
     """``opener`` stands in for every request (tests); left out, the hub is reached only
     through ``hub_open`` and the local runtime probes through urllib's own opener."""
     root = Path(root)
@@ -1562,6 +1681,7 @@ def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
         check_runtimes(opener or urllib.request.urlopen),
         readyz,
         check_runtime_resolves(to_hub, readyz=readyz, env=env),
+        check_provider_keys(to_hub, readyz=readyz, env=env, enabled=providers),
         check_voice(to_hub, readyz=readyz, env=env),
         check_config_sources(root, env, opener=to_hub, readyz=readyz),
         check_model_roles(env),
@@ -1585,6 +1705,7 @@ def format_report(report: DoctorReport) -> str:
         if help_for(c):
             lines.append(f"         see {help_for(c)}")
         lines.extend(f"         - {step}" for step in (c.data or {}).get("steps", []))
+        lines.extend(_provider_lines((c.data or {}).get("providers", [])))
         labels = c.data.get("labels", {}) if c.data else {}
         renamed = c.data.get("deprecated_spellings", {}) if c.data else {}
         for row in (c.data or {}).get("sources", []):
@@ -1610,6 +1731,9 @@ def main(argv=None, *, env=None) -> int:
                       help="also run the install smoke in the venv (~30s)")
     mode.add_argument("--local-pilot", action="store_true",
                       help="read-only local model, fallback and MCP memory prerequisites; no inference")
+    mode.add_argument("--providers", action="store_true",
+                      help="also ask each configured provider, through the running hub, whether its key works "
+                           "(one free request per key; nothing is generated)")
     mode.add_argument("--fix-acl", action="store_true",
                       help="restrict the runtime-data root DACL on Windows (directory only, never /T)")
     mode.add_argument("--ack", metavar="ADVISORY_ID",
@@ -1644,7 +1768,7 @@ def main(argv=None, *, env=None) -> int:
                    "memory_read_tested": False, "agent_routing_tested": False}
         print(json.dumps(payload, indent=2, sort_keys=True) if args.json else format_local_pilot(report))
         return 0 if report.ok else 1
-    report = run_doctor(Path(args.root), env=env, smoke=args.smoke)
+    report = run_doctor(Path(args.root), env=env, smoke=args.smoke, providers=args.providers)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     else:

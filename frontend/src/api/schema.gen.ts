@@ -11637,7 +11637,8 @@ export interface paths {
          * @description H380 — prove each configured cloud provider accepts its key: one authenticated
          *     read of its model list (cached, rate-limited; the key and the body never returned).
          *     ``provider`` probes one; ``force`` re-probes a verdict older than the minimum
-         *     interval.
+         *     interval. ``report`` (H008, ``nerva doctor --providers``) answers one row per key of
+         *     every provider instead, each with what happened and what to do about it.
          */
         post: operations["admin_llm_providers_probe_api_admin_llm_providers_probe_post"];
         delete?: never;
@@ -21991,6 +21992,11 @@ export interface components {
              * @default false
              */
             force: boolean;
+            /**
+             * Report
+             * @default false
+             */
+            report: boolean;
         };
         /**
          * PublishBody

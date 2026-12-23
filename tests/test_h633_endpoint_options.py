@@ -8,6 +8,7 @@ import io
 import json
 import logging
 from contextlib import suppress
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import pytest
@@ -236,8 +237,8 @@ async def _raw_server(answer):
     async def serve(reader, writer):
         with suppress(OSError, asyncio.IncompleteReadError):
             head = await reader.readuntil(b"\r\n\r\n")
-            size = next(int(line.split(b":")[1]) for line in head.split(b"\r\n")
-                        if line.lower().startswith(b"content-length:"))
+            size = next((int(line.split(b":")[1]) for line in head.split(b"\r\n")
+                         if line.lower().startswith(b"content-length:")), 0)
             await reader.readexactly(size)
             writer.write(answer)
             await writer.drain()
@@ -286,6 +287,22 @@ async def test_a_key_repeated_outside_the_answer_text_reaches_no_log_line_reply_
         assert records == [], place
     assert "another client is still logged" in caplog.text
     assert key not in (await hub.app.get("/memory")).text and files_holding(hub.root, key) == []
+
+
+async def test_a_key_repeated_in_the_refusal_of_a_key_check_reaches_no_log_line_or_reply(hub, providers, caplog):
+    """The check reads why it was refused (H008), and that text may be broken and hold the key."""
+    caplog.set_level(logging.DEBUG)
+    key = KEYS["alpha"]
+    server, url = await _raw_server(
+        f"HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\n{key}\r\n".encode())
+    async with server:
+        await add(hub, SimpleNamespace(name="alpha", url=url))
+        await activate(hub, "alpha")
+        checked = await hub.app.post(f"{PATH}/alpha/validate", json={})
+    assert checked.json()["ok"] is False and checked.json()["status_code"] == 403, checked.text
+    assert key not in checked.text
+    assert [record.name for record in caplog.records
+            if key in logging.Formatter().format(record)] == []
 
 
 def test_the_key_is_withheld_wherever_the_answer_is_cut_and_other_text_is_not_delayed():

@@ -251,6 +251,9 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_mode.add_argument("--smoke", action="store_true", help="also run the install smoke (~30 s)")
     doctor_mode.add_argument("--local-pilot", action="store_true",
                              help="read-only local model and MCP memory prerequisite check")
+    doctor_mode.add_argument("--providers", action="store_true",
+                             help="also ask each configured provider, through the running hub, whether its key "
+                                  "works: one free request per key, nothing generated")
     doctor_mode.add_argument("--fix-acl", action="store_true",
                              help="restrict the runtime-data root DACL on Windows (directory only)")
     doctor_mode.add_argument("--ack", metavar="ADVISORY_ID",
@@ -1451,6 +1454,8 @@ def cmd_doctor(ns: argparse.Namespace, ctx: Context) -> int:
         argv.append("--smoke")
     if ns.local_pilot:
         argv.append("--local-pilot")
+    if getattr(ns, "providers", False):
+        argv.append("--providers")
     if getattr(ns, "fix_acl", False):
         argv.append("--fix-acl")
     if getattr(ns, "ack", None) is not None:

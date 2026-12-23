@@ -63,6 +63,19 @@ describe('Channels panel', () => {
     await waitFor(() => expect(container.innerHTML).not.toContain(SECRET));
   });
 
+  it('says why a pasted secret was refused, without the secret (H008)', async () => {
+    hub((url, method) => (method === 'PUT'
+      ? { status: 422, body: { error: 'invalid_value', field: 'TELEGRAM_BOT_TOKEN', detail: 'the key contains a character that no key has' } }
+      : { status: 200, body: LISTING }));
+    const { container } = render(<ChannelsConfigPanel />);
+    await screen.findByText('Telegram');
+    fireEvent.click(screen.getAllByText('configure')[0]);
+    fireEvent.change(screen.getByLabelText('Bot token'), { target: { value: SECRET } });
+    fireEvent.click(screen.getAllByText('save')[0]);
+    expect(await screen.findByText(/TELEGRAM_BOT_TOKEN is not valid: the key contains a character that no key has/)).toBeTruthy();
+    expect(container.innerHTML).not.toContain(SECRET);
+  });
+
   it('writes a plain setting and says why a refused one was refused', async () => {
     const editable = { ...LISTING, channels: [{ ...LISTING.channels[0], fields: [
       LISTING.channels[0].fields[0],

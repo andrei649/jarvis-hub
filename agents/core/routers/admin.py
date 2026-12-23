@@ -1368,16 +1368,21 @@ async def admin_llm_test():
 class ProviderProbeRequest(BaseModel):
     provider: str | None = None
     force: bool = False
+    #: H008: a row for every credential Nerva knows, checked or named with why it was not.
+    report: bool = False
 
 
 @router.post("/api/admin/llm/providers/probe", dependencies=[Depends(admin_guard)])
-async def admin_llm_providers_probe(req: ProviderProbeRequest):
+async def admin_llm_providers_probe(req: ProviderProbeRequest, request: Request):
     """H380 — prove each configured cloud provider accepts its key: one authenticated
     read of its model list (cached, rate-limited; the key and the body never returned).
     ``provider`` probes one; ``force`` re-probes a verdict older than the minimum
-    interval."""
+    interval. ``report`` (H008, ``nerva doctor --providers``) answers one row per key of
+    every provider instead, each with what happened and what to do about it."""
     from agents.core.llm import provider_probe
 
+    if req.report:
+        return await _provider_report(req, request)
     if req.provider:
         try:
             result = await provider_probe.probe(req.provider.strip().lower(), force=req.force)
@@ -1385,6 +1390,23 @@ async def admin_llm_providers_probe(req: ProviderProbeRequest):
             return JSONResponse({"error": f"unknown provider {safe_reflect(req.provider)}"}, status_code=404)
         return nocache_json({"providers": [result]})
     return nocache_json({"providers": await provider_probe.probe_all(force=req.force)})
+
+
+async def _provider_report(req: ProviderProbeRequest, request: Request):
+    from agents.core.env_config import env_flag
+    from agents.core.llm import provider_report
+
+    from .custom_endpoints import _context as custom_context
+    from .models_llm import _provider_install_context as package_context
+
+    name = req.provider.strip().lower() if req.provider else None
+    try:
+        rows = await provider_report.report(
+            name, force=req.force, custom=lambda: custom_context(request),
+            packages=(lambda: package_context(request)) if env_flag("JARVIS_PROVIDER_PLUGINS") else None)
+    except KeyError:
+        return JSONResponse({"error": f"unknown provider {safe_reflect(req.provider)}"}, status_code=404)
+    return nocache_json({"providers": rows})
 
 
 # ── Admin Charts endpoint ──────────────────────────────────────

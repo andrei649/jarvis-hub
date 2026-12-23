@@ -272,6 +272,8 @@ async def integration_key_put(body: KeyBody, entry_id: str = Path(pattern=ENTRY_
         return _env_managed(name)
     except ManagedRefused as exc:                 # G1: the managed layer changed under this write
         return await _managed_refused(exc)
+    except integration_keys.InvalidKey as exc:    # its sentence holds no part of the key
+        return nocache_json({"error": "invalid_key", "detail": str(exc)}, status_code=422)
     except ValueError:
         return nocache_json({"error": "invalid_key"}, status_code=422)
     for e in [entry, *shared]:
@@ -344,6 +346,12 @@ async def integration_key_delete(entry_id: str = Path(pattern=ENTRY_PATTERN)):
 _MODEL_SAYS = {
     "ok": "The provider accepted the key.",
     "no_listing": "The provider answered, but has no model list there, so the key was not checked.",
+    "not_proven": "The provider answered, but nothing in its answer shows that it accepted the key, so the key "
+                  "is not proven. The first message sent through it is the test.",
+    "listing_denied": "The provider knows the key, but the key may not list models, so it is not proven. The first "
+                      "message sent through it is the test.",
+    "malformed_key": "The saved key contains a character that no key has (a pasted ellipsis, a curly quote or a "
+                     "line break), so it was not sent. Copy the key again and save it.",
     "auth_failed": "The provider rejected the key. Check that it was copied whole and is still valid.",
     "forbidden": "The provider refused this key access (403). The account may lack a plan or permission.",
     "rate_limited": "The provider is limiting requests right now. Try again in a minute.",

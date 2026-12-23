@@ -27,3 +27,10 @@ was found in the sources that could be checked.
 Shared key names still require each integration's own consent before use.
 Use the running hub's Integrations panel to check stored keys and test a provider
 when you are ready to do so.
+
+## Check whether the keys work
+
+`nerva doctor --providers` is the other half: the running hub, which holds the stored
+keys too, asks each configured provider with one free request per key whether it accepts it,
+and names every key it could not check with the reason. See
+[Provider keys](TROUBLESHOOTING.md#provider-keys).

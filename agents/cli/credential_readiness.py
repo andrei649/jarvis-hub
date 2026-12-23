@@ -60,8 +60,8 @@ def run(ns, ctx) -> int:
         return 5
 
     profile = profile_name(ctx.environ) or "default"
-    destination = "profile .env" if profile != "default" else "data-home .env"
-    path_command = f"nerva -p {profile} config env-path" if profile != "default" else "nerva config env-path"
+    selected = f"-p {profile} " if profile != "default" else ""
+    destination, path_command = integrations_catalog.env_file_hint(ctx.environ)
     tools = []
     for entry in catalog:
         keys = []
@@ -126,4 +126,6 @@ def run(ns, ctx) -> int:
             ctx.say(f"    {key['name']} ({detail})")
         if row["setup"]:
             ctx.say(f"    {row['setup']}")
+    # The other half (H008): presence is read here, acceptance only by asking the provider.
+    ctx.say(f"To ask each provider whether its key works: nerva {selected}doctor --providers (needs the running hub)")
     return 0

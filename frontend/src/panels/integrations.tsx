@@ -121,7 +121,9 @@ function IntegrationDetail({ item, onChanged }: { item: Integration; onChanged: 
         if (refusal) { setConsent({ refusal, forKey: true }); return; }
         if (err?.status === 409 && err?.body?.error === 'shared_key') { setShared(String(err.body.detail || '')); return; }
         pending.current = '';
-        setMsg(`not saved · ${refusalReason(err, String(err?.status || 'error'))}`);
+        // The hub says why a value cannot be a key; its code alone would not.
+        const why = err?.body?.error === 'invalid_key' && typeof err.body.detail === 'string' ? err.body.detail : '';
+        setMsg(`not saved · ${why || refusalReason(err, String(err?.status || 'error'))}`);
       })
       .finally(() => setBusy(false));
   };

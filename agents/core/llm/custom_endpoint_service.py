@@ -554,7 +554,7 @@ class CustomEndpointService:
         from types import SimpleNamespace
 
         from .provider_selection import _row as signed_row
-        from .providers.custom_runtime import custom_client, validation_scope
+        from .providers.custom_runtime import LISTING_DENIED, custom_client, validation_scope
 
         def authorize_probe():
             self._owner(actor)
@@ -587,7 +587,12 @@ class CustomEndpointService:
             with validation_scope(ticket):
                 async with client, client.stream('GET', '/models', timeout=10.0) as response:
                     if response.status_code != 200:
-                        return {'ok': False, 'models': 0, 'identity': runtime.endpoint.identity}
+                        refusal = {'ok': False, 'models': 0, 'identity': runtime.endpoint.identity,
+                                   'status_code': response.status_code}
+                        if response.extensions.get(LISTING_DENIED):
+                            # H008: a limited key, which may still answer messages.
+                            refusal['listing_denied'] = True
+                        return refusal
                     data = b''
                     async for chunk in response.aiter_bytes():
                         data += chunk

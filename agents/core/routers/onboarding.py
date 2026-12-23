@@ -191,12 +191,14 @@ def _provider_residency_state(inventory: dict, provider: str | None) -> str:
 #: router chose a cloud route — Gemini, Claude or the owner's ``cloud-compatible``
 #: adapter — handed back the very backend that route names, and its provider accepted
 #: the key) · ``cloud_rate_limited`` (the provider answered 429: a turn waits, the key
-#: stands).
+#: stands) · ``cloud_not_proven`` (the provider answered, but its answer does not show that
+#: the key is good: the first turn tests it) · ``cloud_listing_denied`` (the provider knows
+#: the key, which may not list models: the same).
 #: ready=False: ``route_unselected`` · ``provider_unresolved`` (the router handed back
 #: a backend that is not the one its route names, or a route this check does not know —
 #: an indirect fallback) · ``provider_offline`` · ``configured_not_resident`` · a key
-#: the route cannot use: ``cloud_auth_failed`` · ``cloud_forbidden`` · ``cloud_refused``
-#: · ``cloud_not_configured``.
+#: the route cannot use: ``cloud_auth_failed`` · ``cloud_malformed_key`` · ``cloud_forbidden``
+#: · ``cloud_refused`` · ``cloud_not_configured``.
 #: ready=None: ``router_unavailable`` · ``inventory_unavailable`` · ``residency_unknown``
 #: · a provider that said nothing about the key: ``cloud_unreachable`` · ``cloud_error``
 #: · ``cloud_no_listing``.
@@ -204,9 +206,11 @@ def _provider_residency_state(inventory: dict, provider: str | None) -> str:
 CLOUD_PROBE_REASONS = frozenset({
     "cloud_auth_failed", "cloud_forbidden", "cloud_rate_limited", "cloud_error",
     "cloud_unreachable", "cloud_refused", "cloud_not_configured", "cloud_no_listing",
+    "cloud_not_proven", "cloud_listing_denied", "cloud_malformed_key",
 })
 #: The probe verdicts that do not make a selected cloud route unrunnable (see above).
-_CLOUD_READY = {"rate_limited": True, "unreachable": None, "error": None, "no_listing": None}
+_CLOUD_READY = {"rate_limited": True, "not_proven": True, "listing_denied": True, "unreachable": None,
+                "error": None, "no_listing": None}
 MODEL_READINESS_REASONS = frozenset({
     "resident", "cloud_selected", *CLOUD_PROBE_REASONS,
     "route_unselected", "provider_unresolved", "provider_offline", "configured_not_resident",

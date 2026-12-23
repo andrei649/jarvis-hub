@@ -23,7 +23,7 @@ const SOURCE: Record<string, string> = { env: 'set in .env', hub: 'set here', ma
 const why = (err: any) => {
   const body = err?.body;
   if (body && typeof body === 'object') {
-    if (body.error === 'invalid_value') return `${body.field || 'a value'} is not valid`;
+    if (body.error === 'invalid_value') return `${body.field || 'a value'} is not valid${typeof body.detail === 'string' ? `: ${body.detail}` : ''}`;
     if (typeof body.detail === 'string') return body.detail;
   }
   return refusalReason(err, String(err?.status || 'error'));

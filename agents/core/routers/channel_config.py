@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictStr
 from agents.core import channel_config as cc
 from agents.core.app_state import get_orch
 from agents.core.code_env import EnvWriteRefused
+from agents.core.integration_keys import InvalidKey
 from agents.core.managed_scope import ManagedRefused
 from agents.core.routers._deps import admin_guard
 from agents.core.routers.integrations_setup import _QuietRoute, same_origin_write
@@ -143,8 +144,9 @@ async def channel_secret_put(body: SecretBody, channel_id: str = Path(..., patte
         return _not_found()
     except EnvWriteRefused as exc:
         return await _denied(exc, channel_id)
-    except ValueError:
-        return nocache_json({"error": "invalid_value", "field": body.name}, status_code=422)
+    except ValueError as exc:
+        why = {"detail": str(exc)} if isinstance(exc, InvalidKey) else {}     # holds no part of the value
+        return nocache_json({"error": "invalid_value", "field": body.name, **why}, status_code=422)
     except cc.EnvOwned as exc:
         return _env_owned(str(exc))
     except cc.FrontDoorRefused as exc:

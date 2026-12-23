@@ -97,9 +97,10 @@ that fails and fix that one; the later steps would only report its consequences.
 | `readyz` = `readyz_status:503` for minutes | a boot dependency is not ready | `GET /readyz` names it; `nerva logs -n 100` shows why |
 | `runtime_resolves` = `needs_token` | the route read is user-guarded | set `JARVIS_USER_TOKEN` (or `JARVIS_ADMIN_TOKEN` for a hub on this machine) |
 | `runtime_resolves` = `hub_unreachable` / `malformed_reply` / `command_center_status:500` | the hub died mid-reply, or something else listens on its port | `nerva logs -n 100`; restart with `python serve.py` |
-| `runtime_resolves` = `cloud_auth_failed` / `cloud_forbidden` / `cloud_refused` | the cloud provider rejected the key the route uses | replace the key in **Admin → settings**, or route locally: `nerva config set llm.cloud_fallback never` |
+| `runtime_resolves` = `cloud_auth_failed` / `cloud_malformed_key` / `cloud_forbidden` / `cloud_refused` | the cloud provider rejected the key the route uses, or the key holds a character no key has and was not sent | replace the key in **Admin → settings**, or route locally: `nerva config set llm.cloud_fallback never` |
 | `runtime_resolves` = `cloud_not_configured` | a cloud route was chosen but holds no key | add the provider's key, or `nerva config set llm.cloud_fallback never` |
 | `runtime_resolves` = `cloud_rate_limited` (still ok) | the provider answered 429; turns wait, the key stands | wait, or lower cloud use with `llm.daily_cost_cap_usd` |
+| `runtime_resolves` = `cloud_not_proven` / `cloud_listing_denied` (still ok) | the provider answered, but nothing in its answer shows that it accepted the key; or it knows the key, which may not list models | send one message: the first turn is the test. [Provider keys](#provider-keys) says when this happens |
 | With several keys for one provider (`ANTHROPIC_API_KEYS`, `GEMINI_API_KEYS`), one key stops being used, or a Claude reply says `HTTP 402` or `all auth profiles exhausted` | the provider refused that key and Nerva sent the same request with the next key. A key whose account is out of credit (402) is left alone for an hour. A refused (401, 403) or rate-limited (429) key rests 30 seconds, doubling on each new failure up to 15 minutes. An outage or a timeout rests no key and is never sent again with another key. A streamed Claude reply shows the error once, and the next message uses the next key | add credit to the account (402) or replace the key (401, 403). `GET /api/llm/auth-profiles` (admin) lists each key masked, with `healthy` false while it rests. Restarting the hub tries every key again |
 | `runtime_resolves` = `cloud_unreachable` / `cloud_error` / `cloud_no_listing` | the provider said nothing usable about the key (network, outage, no model list) | check the network; `GET /api/security/posture` shows the egress policy |
 | `runtime_resolves` = `hub_url_invalid` | `NERVA_HUB_URL` (or `JARVIS_HOST` / `JARVIS_PORT`) does not make a valid address | fix `NERVA_HUB_URL`, as in step 2 of the [recovery sequence](#recovery-sequence) |
@@ -202,6 +203,57 @@ this order — the first ones are the most common and the cheapest to rule out:
     `memory.recall_top_k` best hits to a turn, and only what was stored is found —
     `MEMORY_EMBED_TURNS=true` stores every turn, `POST /api/memory/remember` one fact;
     `GET /api/memory/search` (with `q`) shows what a recall would find.
+
+## Provider keys
+
+A key that is set is not a key that works. With the hub running, on the hub's own computer
+and with `JARVIS_ADMIN_TOKEN` in the shell when the hub has one:
+
+```
+nerva doctor --providers
+```
+
+runs the usual check-up and also asks each configured provider, once per key, whether it
+accepts the key. What is sent is one request that costs nothing: a model list, a read of
+the account or of its own jobs, or, where the service has neither for this kind of key
+(Alibaba coding plans, Kilo Code, Brave Search), a request that is empty on purpose. Only an
+answer that says it is empty counts as accepting the key. No prompt, search, speech,
+image or video is sent, nothing of yours is in the request, and each request is in the
+egress ledger. An address you set yourself gets the same read a second time with no key: if
+that is not plainly refused, the first answer proves nothing. The key itself and the provider's reply are never printed. Without `--providers` the
+row reads `not_requested` and no provider is asked by it. **Console → Admin → Provider
+Check** shows the same rows in the HUD.
+
+Each key is one line, with what happened and, after `do:`, what to do. A pool
+(`ANTHROPIC_API_KEYS`, `GEMINI_API_KEYS`) has one line per key, named by its place.
+
+| Line | Meaning |
+|---|---|
+| `ok` | the provider accepted this key. Brave accepts a key of any of its plans here, so its line also says to run one search |
+| `FAIL` | the provider refused the key or did not answer, the hub would not send it (another vendor's address, or a pasted character that no key has, such as “…”), or the provider you chose has no key |
+| `warn` | the provider answered without judging the key (rate limited, no model list at that address, a list that opens with no key, a key limited to some products that may not make this read). An OpenAI key without **Models: Read** is one of these: the line says that it may not list models, and it can still answer messages |
+| `same` | another line asked about this very key, at the same address or for the same vendor; it is not counted again |
+| `skip` | the key is set and was **not** sent; the line says why |
+
+A key is named and not sent when:
+
+- several providers read the same variable (`DASHSCOPE_API_KEY`, or `OPENAI_API_KEY` beside
+  an `OPENAI_BASE_URL`): it goes only to the one you chose or saved it for;
+- it belongs to an endpoint you added that is not the one in use, or to a signed provider
+  package;
+- it belongs to a model role (vision, video, approval judge) or to Codex images while that
+  is switched off, not set up, or not allowed to leave this computer. Otherwise a role's
+  key is asked about at that role's own address;
+- the Nous sign-in has to be renewed first, which its next use does.
+
+| Row `provider_keys` | Cause | Fix |
+|---|---|---|
+| `failing:2` | that many keys were refused or got no answer (a key that two lines read counts once); the command exits 1 | follow the `do:` line under each |
+| `unverified:1` / `not_checkable:1` | nothing failed, but that many keys were not judged | read the line; the first real use is the test |
+| `hub_down` / `hub_not_ready` / `hub_url_invalid` / `hub_unreachable` | the running hub asks the providers, and it could not be reached | step 2 of the [recovery sequence](#recovery-sequence). `nerva config env --credentials` lists which keys are set without the hub |
+| `local_hub_required` | `NERVA_HUB_URL` points at another computer | run the command on the hub's computer: the admin token does not leave it |
+| `needs_admin_token` | the hub refused the request | set `JARVIS_ADMIN_TOKEN` in this shell to the hub's admin token |
+| `provider_check_status:500` (any other code) / `malformed_reply` | the hub failed the request, is older than the command, or something else listens on its port | restart with `python serve.py`, then re-run; `nerva logs -n 100` if it stays |
 
 ## Local pilot check
 

@@ -22,9 +22,12 @@ from .. import custom_endpoint_consent as consent
 from .. import custom_endpoint_options as options_shape
 from .. import custom_endpoints as metadata
 from ..egress import _record, is_custom_request, llm_async_client, mark_custom_request
+from ..key_checks import DENIED, may_not_list
 from . import selection_gates
 from .packages import ProviderPackageError
 
+#: H008: set on a refused validation when the endpoint said that it knows the key but not for this read.
+LISTING_DENIED = 'nerva.listing_denied'
 _VALIDATION_SCOPE: ContextVar[object | None] = ContextVar('custom_validation_scope', default=None)
 _ENDPOINT_IO: ContextVar[bool] = ContextVar('custom_endpoint_io', default=False)
 
@@ -47,6 +50,25 @@ def _endpoint_io():
         yield
     finally:
         _ENDPOINT_IO.reset(token)
+
+
+async def _denied_this_read(response) -> bool:
+    """Read here, at most 64 KiB and 4 s, because a refusal's body goes no further than this file."""
+    async def read():
+        said = b''
+        async for chunk in response.aiter_bytes():
+            said += chunk
+            if len(said) > 65_536:
+                return b''
+        return said
+
+    if response.status_code not in DENIED:
+        return False
+    try:
+        with _endpoint_io():  # a broken refusal is logged as it arrived too
+            return may_not_list(response.status_code, await asyncio.wait_for(read(), 4.0))
+    except Exception:  # noqa: BLE001 — an unreadable refusal is a plain refusal
+        return False
 
 
 @contextmanager
@@ -426,13 +448,14 @@ class CustomEndpointTransport(httpx.AsyncBaseTransport):
             price = runtime.endpoint.price
             if response.status_code >= 300:
                 status = response.status_code
+                facts = {LISTING_DENIED: True} if validation and await _denied_this_read(response) else {}
                 await response.aclose()
                 _record(runtime.profile.id, wire, allowed=True,
                         reason='custom endpoint refused status; request possibly sent')
                 record_dispatch(runtime.profile.id, wire, entry=entry, price=price)
                 accounted = True
                 return httpx.Response(status, content=b'{"error":"custom_request_failed"}',
-                                      headers={'content-type': 'application/json'}, request=request)
+                                      headers={'content-type': 'application/json'}, request=request, extensions=facts)
             if response.headers.get('content-encoding', 'identity').strip().lower() != 'identity':
                 raise ProviderPackageError('custom endpoint sent an encoding it was not offered')
             for name in [name for name, value in response.headers.items() if key and key in value]:

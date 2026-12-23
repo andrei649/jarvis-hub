@@ -303,6 +303,8 @@ def _dynamic_reasons() -> dict[tuple[str, str], set[str]]:
         ("python", "reason"): {"python_too_old:"},
         ("locks_in_sync", "bad[0]"): {f"{r}:" for r in lock_reasons} | {"lock_stale:"},
         ("runtime_resolves", "reason"): set(MODEL_READINESS_REASONS) | {"unreported"},
+        # `--providers` (H008): the hub row's failures, renamed by the check itself
+        ("provider_keys", "cause"): {"hub_down", "hub_url_invalid", "hub_not_ready"},
         ("smoke", "exc.reason"): set(re.findall(r"BootstrapError\(\"([a-z_]+)\"", smoke.group(0))),
         ("config_sources", "reason"): {"env_not_utf8:", "withheld_env_names:"},
         # `--local-pilot` (#1254): the hub row passes on check_readyz's failures, and each

@@ -97,6 +97,18 @@ describe('Integrations panel', () => {
     await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url.includes('/search.exa/key'))).toBe(true));
   });
 
+  it('says why a pasted key was not saved, without the key (H008)', async () => {
+    hub((url, method) => (method === 'PUT'
+      ? { status: 422, body: { error: 'invalid_key', detail: 'the key contains a character that no key has; copy it again, whole and without quotes' } }
+      : { status: 200, body: listing([row({})]) }));
+    const { container } = render(<IntegrationsPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'set up Exa' }));
+    fireEvent.change(screen.getByLabelText(/API key for Exa/), { target: { value: SECRET } });
+    fireEvent.click(screen.getByText('save key'));
+    expect(await screen.findByText(/not saved · the key contains a character that no key has/)).toBeTruthy();
+    expect(container.innerHTML).not.toContain(SECRET);
+  });
+
   it('a key set in .env cannot be edited here', async () => {
     hub(() => ({ status: 200, body: listing([ENV]) }));
     render(<IntegrationsPanel />);

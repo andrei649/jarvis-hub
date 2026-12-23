@@ -66,6 +66,10 @@ class EnvManaged(Exception):
     """The environment (process or ``.env``) sets this name: it is edited there."""
 
 
+class InvalidKey(ValueError):
+    """A value that cannot be a key. The text says why and never holds any of the value."""
+
+
 class UnknownName(KeyError):
     """A name the Integrations panel does not manage."""
 
@@ -207,7 +211,10 @@ def set_key(name: str, value: str, *, allowed: frozenset[str] | None = None, own
     _refuse_managed(name)
     value = str(value or "").strip()
     if not value or len(value) > MAX_VALUE or any(ch in value for ch in "\r\n\x00"):
-        raise ValueError("a key is one line of at most 4096 characters")
+        raise InvalidKey("a key is one line of at most 4096 characters")
+    if not all(32 <= ord(ch) <= 126 for ch in value):
+        # A pasted ellipsis or curly quote: no request header can carry it (H008).
+        raise InvalidKey("the key contains a character that no key has; copy it again, whole and without quotes")
     with _LOCK:
         if env_owned(name):
             raise EnvManaged(name)

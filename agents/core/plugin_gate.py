@@ -148,6 +148,17 @@ BUILTIN_PLUGINS = {
         network_access=NetworkAccess.RESTRICTED, data_scope=DataScope.TRANSMITTED,
         allowed_domains=["api.deepinfra.com"], agents_served=["jarvis"], enabled=False,
     ),
+    # H008: the owner's own "do my keys work?" (llm/key_checks.py). A separate identity, so
+    # that a key check never needs a generating plugin switched on, and its failures never
+    # open the breaker of the search a turn depends on.
+    "provider-key-check": PluginManifest(
+        id="provider-key-check", name="Provider key check", version="0.1.0",
+        description="One free request per saved service key, only when the owner asks whether the keys work",
+        network_access=NetworkAccess.RESTRICTED, data_scope=DataScope.PROCESSED,
+        allowed_domains=["api.tavily.com", "api.exa.ai", "api.search.brave.com", "api.parallel.ai",
+                         "api.fal.ai", "api.krea.ai", "api.elevenlabs.io", "api.fish.audio", "chatgpt.com"],
+        agents_served=["jarvis"],
+    ),
     "cloud-llm": PluginManifest(
         id="cloud-llm",
         name="Cloud LLM Fallback",

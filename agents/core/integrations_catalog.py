@@ -186,6 +186,16 @@ def find(eid: str) -> Entry | None:
     return next((e for e in entries() if e.id == eid), None)
 
 
+def env_file_hint(environ=None) -> tuple[str, str]:
+    """(the .env file the owner edits, the command that names its path), for this profile."""
+    from agents.core.paths import profile_name
+
+    profile = profile_name(environ)
+    if profile:
+        return "profile .env", f"nerva -p {profile} config env-path"
+    return "data-home .env", "nerva config env-path"
+
+
 def managed_keys() -> frozenset[str]:
     """Every key name the panel may set (nothing else is accepted)."""
     return frozenset(name for e in entries() for name in e.keys)
@@ -267,7 +277,7 @@ def _status(entry: Entry, key: dict, selected: str, primary: str) -> str:
         return "not_set_up"
     if not key["own"]:
         return "shared"
-    if last is not None and not last.get("ok"):
+    if last is not None and not last.get("ok") and last.get("verdict") not in ("not_proven", "listing_denied"):
         return "error"
     if entry.kind == KIND_SEARCH:
         return "active" if primary == entry.name else "key_set"
@@ -280,7 +290,8 @@ def _status(entry: Entry, key: dict, selected: str, primary: str) -> str:
             seen = provider_probe.last(entry.name)
         except Exception:  # noqa: BLE001
             seen = None
-        if seen is not None and seen.get("verdict") not in ("ok", "no_listing", "rate_limited"):
+        if seen is not None and seen.get("verdict") not in (
+                "ok", "no_listing", "not_proven", "listing_denied", "rate_limited"):
             return "error"
         if not entry.selectable or selected == entry.name:
             return "active"
