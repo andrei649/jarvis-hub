@@ -758,21 +758,34 @@ def _scan_in_body_guard_calls(root=None, rel_to=None):
     def ref_name(node):
         return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
 
-    # Two ways a string constant can equal a watched name without showing it in the source:
-    # an escape, or the name's first part in one literal and the rest in the next.
-    firsts = "|".join(sorted({re.escape(name[:i]) for name in watched for i in range(1, len(name))}, reverse=True))
-    apart = re.compile(r"""\\(?:[0-7NuUx]|\r?\n)|["'](?:""" + firsts
-                       + r""")["']\s*(?:#[^\n]*\n\s*)*[rRbBuUfF]{0,2}["']""")
+    # The ways a string constant can equal a watched name without showing it in the source: an
+    # escape that stands for one of its characters (they are all lower-case letters and "_"), or
+    # the name's first part before a line continuation, or in one literal and the rest in the next.
+    assert all(re.fullmatch(r"[a-z_]+", name) for name in watched)
+    firsts = tuple({name[:i] for name in watched for i in range(1, len(name))})
+    char = "(?:5[fF]|[67][0-9a-fA-F])"
+    escape = re.compile(rf"""\\(?:x{char}|u00{char}|U000000{char}|1[3-7][0-7]|N\{{|(\r?\n))""")
+    two_literals = re.compile(rf"""["'](?:{"|".join(sorted(firsts, reverse=True))})["']"""
+                              r"""\s*(?:#[^\n]*\n\s*)*[rRbBuUfF]{0,2}["']""")
 
-    def may_hold_a_site(text, tree):
-        """False only for a file no site can be in: every call, reference and alias spells a
-        watched name (compared after NFKC, as Python does), and so does a lookup string,
-        unless it is spelled apart; those files are checked constant by constant."""
+    def may_be_spelled_apart(text):
+        return any(not m[1] or text.endswith(firsts, 0, m.start()) for m in escape.finditer(text)) \
+            or bool(two_literals.search(text))
+
+    def tree_with_a_site(text):
+        """The parsed file, or None for one no site can be in: every call, reference and alias
+        spells a watched name (compared after NFKC, as Python does), and so does a lookup
+        string, unless it is spelled apart; those files are checked constant by constant.
+        Most files are neither, and parsing the whole tree is most of what this scan costs."""
         spelled = text if text.isascii() else unicodedata.normalize("NFKC", text)
-        if any(name in spelled for name in watched):
-            return True
-        return bool(apart.search(text)) and any(
-            isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in watched for n in ast.walk(tree))
+        named = any(name in spelled for name in watched)
+        if not named and not may_be_spelled_apart(text):
+            return None
+        tree = ast.parse(text)
+        if named or any(isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in watched
+                        for n in ast.walk(tree)):
+            return tree
+        return None
 
     def bindings(tree):
         """Every import alias and every (target, value) assignment of the file, in one walk."""
@@ -920,11 +933,10 @@ def _scan_in_body_guard_calls(root=None, rel_to=None):
         if rel == "agents/core/routers/_deps.py":   # the lazy wrappers themselves
             continue
         try:
-            text = path.read_text(encoding="utf-8")
-            tree = ast.parse(text)
+            tree = tree_with_a_site(path.read_text(encoding="utf-8"))
         except (SyntaxError, UnicodeDecodeError):
             continue
-        if not may_hold_a_site(text, tree):
+        if tree is None:
             continue
         found = bindings(tree)
         aliases = rebindings(found, watched)
@@ -1002,20 +1014,23 @@ def test_guard_scan_flags_aliases_lookups_and_inert_calls(tmp_path):
 
 def test_guard_scan_reads_a_name_that_the_source_does_not_show(tmp_path):
     """Most files are skipped because they spell no watched name. A lookup string split over
-    two literals, one written with an escape, and an identifier in compatibility characters
-    are the same name to Python, so none of them gets a file skipped."""
+    two literals, one written with any escape or continued on the next line, and an identifier in
+    compatibility characters are the same name to Python, so none of them gets a file skipped."""
     pkg = tmp_path / "agents"
     pkg.mkdir()
     (pkg / "split.py").write_text(
         'def a(web, r):\n    return getattr(web, "_web_"  # the rest follows\n                   "principal")(r)\n',
         encoding="utf-8")
-    (pkg / "escaped.py").write_text(
-        'def b(web, r):\n    return getattr(web, "\\x5fweb_principal")(r)\n', encoding="utf-8")
+    escaped = {"hex": "\\x5fweb_principal", "hex_letter": "_\\x77eb_principal", "octal": "\\137web_principal",
+               "octal_letter": "_we\\142_principal", "short": "_web\\u005Fprincipal", "long": "_web\\U0000005fprincipal",
+               "named": "_web\\N{LOW LINE}principal", "continued": "_web_\\\nprincipal", "windows": "_web_\\\r\nprincipal"}
+    for name, spelled in escaped.items():
+        (pkg / f"{name}.py").write_bytes(f'def b(web, r):\n    return getattr(web, "{spelled}")(r)\n'.encode())
     (pkg / "wide.py").write_text(
         "def c(web, r):\n    return web._web_\uff50rincipal(r)\n", encoding="utf-8")
     (pkg / "plain.py").write_text('def d(web, r):\n    return getattr(web, "_web_" "page")(r)\n', encoding="utf-8")
     _, tiers, _ = _scan_in_body_guard_calls(pkg, tmp_path)
-    assert tiers == {"agents/split.py:a", "agents/escaped.py:b", "agents/wide.py:c"}
+    assert tiers == {"agents/split.py:a", "agents/wide.py:c", *(f"agents/{name}.py:b" for name in escaped)}
 
 
 def test_guard_scan_sees_module_aliases_and_every_swallowing_path(tmp_path):
