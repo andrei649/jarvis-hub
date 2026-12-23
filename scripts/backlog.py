@@ -29,8 +29,9 @@ Rows without an id (owner credential lines, descriptive caveats written as
 checkboxes) are kept and addressed by line number.
 
 The separate ``tables`` commands count only structurally recognized work-item
-tables. Unclassified task-shaped tables and repeated IDs are reported explicitly
-so a checkbox-only count cannot be mistaken for whole-backlog completion.
+tables, and the product themes of the gap roadmap (``T-0.23``). Unclassified
+task-shaped tables and repeated IDs are reported explicitly so a checkbox-only
+count cannot be mistaken for whole-backlog completion.
 """
 
 from __future__ import annotations
@@ -81,6 +82,9 @@ _TABLE_ID_MENTION = re.compile(
     r"(?![A-Za-z0-9_.-])"
 )
 _TABLE_DIVIDER = re.compile(r"^:?-{3,}:?$")
+#: A product theme, ``| 0.23 Hardware Benchmark | 🟡 partial … |``; the file cites it as ``T-0.23``. Its text often runs
+#: over several lines, which ends a Markdown table, so theme rows are found one by one until the next heading.
+_THEME_ROW = re.compile(r"^\|\s*(?P<number>0\.\d+)\b(?P<name>[^|]*)\|(?P<status>[^|]*)\|?")
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 _NON_WORK_SECTION = re.compile(
     r"^(?:(?:project|release|status)\s+)?(?:history|historical|metrics?|evidence|snapshots?|changelog)\b",
@@ -193,6 +197,22 @@ def _table_summary(cells: list[str], header: list[str], id_column: int, match: r
     return " ".join(clean.split())[:SUMMARY_CHARS]
 
 
+def _theme_item(lines: list[str], index: int, section: str, row: re.Match[str]) -> TableWorkItem:
+    parts = [" | ".join(cell.strip() for cell in lines[index].strip().strip("|").split("|"))]
+    for line in lines[index + 1:]:
+        if not line.strip() or _THEME_ROW.match(line) or _TABLE_HEADING.match(line) or sum(map(len, parts)) > SHOW_CHARS:
+            break
+        parts.append(line.strip())
+    text = " ".join(parts)
+    name = " ".join(re.sub(r"[*_`]", "", row.group("name")).split()).strip(" –—:-")
+    return TableWorkItem(
+        ident=f"T-{row.group('number')}", section=section, line=index + 1,
+        status=classify_row([row.group("number"), row.group("status")]),
+        summary=name[:SUMMARY_CHARS],
+        text=text if len(text) <= SHOW_CHARS else text[:SHOW_CHARS - 1] + "…",
+    )
+
+
 def _parse_table_work_items(text: str) -> tuple[list[TableWorkItem], list[TableDiagnostic], list[ExcludedTable]]:
     lines = text.splitlines()
     items: list[TableWorkItem] = []
@@ -203,6 +223,7 @@ def _parse_table_work_items(text: str) -> tuple[list[TableWorkItem], list[TableD
     headings: list[tuple[int, str, str | None]] = []
     fence_char = ""
     fence_length = 0
+    in_themes = False
     index = 0
     while index < len(lines):
         raw = lines[index]
@@ -226,6 +247,12 @@ def _parse_table_work_items(text: str) -> tuple[list[TableWorkItem], list[TableD
                 headings.pop()
             excluded_by = (headings[-1][2] if headings else None) or (section if _non_work_heading(section) else None)
             headings.append((level, section, excluded_by))
+            in_themes = False
+            index += 1
+            continue
+        theme = _THEME_ROW.match(raw) if in_themes else None
+        if theme:
+            items.append(_theme_item(lines, index, section, theme))
             index += 1
             continue
         header = _table_cells(raw)
@@ -233,6 +260,10 @@ def _parse_table_work_items(text: str) -> tuple[list[TableWorkItem], list[TableD
         if not (header and divider and len(header) == len(divider)
                 and all(_TABLE_DIVIDER.fullmatch(cell) for cell in divider)):
             index += 1
+            continue
+        if header[0].casefold() == "theme" and not excluded_by:
+            in_themes = True
+            index += 2
             continue
         table_line = index + 1
         index += 2
