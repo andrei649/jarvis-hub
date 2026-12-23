@@ -31,6 +31,10 @@ Use a disposable local profile with normal skill loading. Safe mode skips person
 - Installation can discard local-only files. It marks the package external and clears its previous in-process execution approval. Review that permission separately if needed. A previously approved catalog entry can still fail signature checks. Acquired packages retain their separate broker path.
 - Keep a separate backup for unpublished edits, interrupted filesystem operations and changes made concurrently by other programs. A final check before replacement cannot lock an external editor. If a request ends without confirmation, reopen the comparison and inspect the folder before retrying.
 
+## Skills from a tap or the import pin
+
+These have a source of their own and no entry in the archive above. `nerva skills check` lists the ones whose source moved to another commit. `nerva skills update NAME` replaces the folder in place, keeps the old one as a copy and asks for your review again. `nerva skills update NAME --commit SHA` does the same with a commit you name, for a skill of a repository or folder that no tap lists. `nerva skills opt-out NAME` holds one at its commit. [How it works](SKILLS_CATALOG.md#see-what-you-changed-move-a-skill-set-add-a-source).
+
 ## For clients
 
 The two administrator reads under `/api/skills/marketplace/{name}` are `versions` and `install-preview?expected_revision=…`. Treat revision identifiers as opaque. Use the current and selected archived identifiers for `expected_revision` and `target_revision` on rollback. Supply the current identifier on review, then refresh it. Installation in this flow requires approval, the refreshed identifier and the comparison's `source_revision` as `expected_source`. On conflict, discard the selection and ask for review again.

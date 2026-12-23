@@ -417,6 +417,9 @@ async def install(importer, slug: str, *, root: Path | None = None) -> tuple[boo
         files = verified_files(catalog, entry)
     except CatalogError as exc:
         return False, InstallRefusal("catalog_unavailable", str(exc))
+    refused = _update_opted_out(Path(importer.skills_dir) / clean, catalog)
+    if refused is not None:
+        return False, refused
     raw = files["SKILL.md"]
     extras = {rel: data for rel, data in files.items() if rel != "SKILL.md"}
     ok = await importer._save_skill(
@@ -424,6 +427,27 @@ async def install(importer, slug: str, *, root: Path | None = None) -> tuple[boo
         provenance=provenance(catalog, entry, files), extra_files=extras,
     )
     return bool(ok), None
+
+
+def _update_opted_out(target: Path, catalog: Catalog) -> InstallRefusal | None:
+    """H024 — why ``target`` may not move to the catalog's commit: the owner opted that skill
+    out of updates (or the list of those choices cannot be read). None when it may, or when
+    it is at that commit already, where a write is a repair and not an update."""
+    from .pinned_update import UpdateRefused, refuse_opted_out
+
+    if not target.is_dir():
+        return None
+    try:
+        data = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None                       # no install record: the importer refuses that folder
+    if isinstance(data, dict) and data.get("source_catalog") and data.get("source_commit") == catalog.commit:
+        return None
+    try:
+        refuse_opted_out(target)
+    except UpdateRefused as exc:
+        return InstallRefusal(exc.reason, exc.message)
+    return None
 
 
 # ── the owner's surface (H336): resolve, browse, install, repair ─────────────
@@ -599,6 +623,9 @@ async def repair(importer, ident: str, *, force: bool = False, backup_dir: Path 
     if record is None:
         return None, InstallRefusal("not_from_catalog",
                                     "this folder was not written by a catalog install of this skill")
+    refused = _update_opted_out(target, catalog)
+    if refused is not None:
+        return None, refused
     state = file_state(target, record)
     update = str(record.get("source_commit") or "") != catalog.commit
     base = {"skill": entry["slug"], "path": entry["path"], "commit": catalog.commit,

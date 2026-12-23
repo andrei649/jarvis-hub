@@ -27,7 +27,7 @@ from agents.core.routers._component import component_unavailable, require_compon
 from agents.core.web_helpers import error_json, logger, nocache_json
 from agents.core import app_state
 from agents.core.app_state import get_orch
-from agents.core.skills import hermes_catalog
+from agents.core.skills import hermes_catalog, pinned_update
 from agents.core.skills.marketplace import BrokerOnlyInstall, StaleMarketplaceRevision
 from agents.core.skills.bundles import MAX_MEMBER_PATH_CHARS
 from agents.core.skills.signing import SkillSourceSnapshotError
@@ -923,10 +923,13 @@ async def skills_import(req: Request):
     return await _import_remote(orch, source, skill_name, body)
 
 
-async def _import_remote(orch, source: str, skill_name: str, body: dict):
+async def _import_remote(orch, source: str, skill_name: str, body: dict, *,
+                         update_from: str | None = None, force: bool = False):
     """The one remote import: an exact pin, ``skill.install`` crossed before and after the
     fetch, governed egress per request, a quarantined copy pending review. ``POST
-    /skills/import`` and a skill tap's install (H025, routers/skill_taps.py) both end here."""
+    /skills/import`` and a skill tap's install (H025, routers/skill_taps.py) both end here.
+    ``update_from`` (H024, the update routes) is the commit the owner saw installed: the skill
+    this source put there is then replaced in place, the old folder kept as a copy."""
     from agents.core.action_origin import current_action_origin
     from agents.core.kernel import Action, Verdict
     from agents.core.kernel.binding import make_action_kernel
@@ -976,6 +979,20 @@ async def _import_remote(orch, source: str, skill_name: str, body: dict):
         "pinned": True, "requested_by": "owner", "approval_mode": "owner",
         "quarantined": True, "risk_tier": 3,
     }
+    plan, replacing = None, {}
+    if update_from is not None:
+        try:
+            plan = await asyncio.to_thread(
+                pinned_update.prepare, orch.skill_importer.skills_dir, slug, repo=expected_pin.repo,
+                commit=expected_pin.commit, expected_commit=update_from, force=force,
+                folder="" if entry is not None else expected_pin.entry_path.rpartition("/")[0])
+        except pinned_update.UpdateRefused as exc:
+            return JSONResponse(exc.as_dict(), status_code=exc.status)
+        if plan.current:
+            return {"ok": True, "source": source, "skill": skill_name, "status": "current", "changed": False,
+                    "commit": plan.commit, "previous_commit": plan.previous_commit}
+        expected_install.update(plan.payload())
+        replacing = {"update": plan}
 
     gate_verdicts: list[str] = []
     egress_grants = 0
@@ -1023,13 +1040,15 @@ async def _import_remote(orch, source: str, skill_name: str, body: dict):
     try:
         if source == "hermes":
             ok = await orch.skill_importer.import_from_hermes(skill_name, pin=pin, entry=entry,
-                                                               authorization=auth)
+                                                               authorization=auth, **replacing)
         elif source == "openclaw":
             ok = await orch.skill_importer.import_from_openclaw(skill_name, pin=remote_pin,
-                                                                 authorization=auth)
+                                                                 authorization=auth, **replacing)
         else:
             ok = await orch.skill_importer.import_from_github(source, skill_name, pin=remote_pin,
-                                                               authorization=auth)
+                                                               authorization=auth, **replacing)
+    except pinned_update.UpdateRefused as exc:
+        return JSONResponse(exc.as_dict(), status_code=exc.status)
     except RemoteImportRefused as exc:
         code = exc.code
         refusal = getattr(orch.skill_importer, "last_refusal", None)
@@ -1048,11 +1067,85 @@ async def _import_remote(orch, source: str, skill_name: str, body: dict):
         if len(gate_verdicts) < 2 or egress_grants < 1:
             return JSONResponse({"ok": False, "error": "remote import authority was not crossed",
                                  "reason": "authorization_unavailable"}, status_code=503)
+        if plan is not None:
+            return _pinned_update_done(orch, source, skill_name, plan, gate_verdicts[-1])
         orch.skills.discover()
         return {"ok": True, "source": source, "skill": skill_name,
                 "kernel": gate_verdicts[-1],
                 "quarantined": True, "status": "installed_review_required"}
     return _import_refused(orch.skill_importer, skill_name, source)
+
+
+def _pinned_update_done(orch, source: str, skill_name: str, plan, verdict: str) -> dict:
+    """After the swap (H024): the approval of the old bytes goes, the loader reads the new
+    ones (quarantined by their ``PENDING_REVIEW``) and the owner's intent log says so."""
+    revoke = getattr(orch.skills, "revoke_approval", None)
+    revoked = bool(revoke(plan.target)) if callable(revoke) else False
+    orch.skills.discover()
+    change = {"previous_commit": plan.previous_commit, "commit": plan.commit,
+              "replaced_edits": list(plan.replaced[:20]), "approval_revoked": revoked}
+    if plan.moved_from:
+        change.update(folder=plan.folder, previous_folder=plan.moved_from)
+    audited = _record_intent(
+        orch, "skill.update", f"the owner updated {plan.target.name} from {plan.repo} "
+                              f"@{plan.previous_commit[:8]} to @{plan.commit[:8]}",
+        {"skill": plan.target.name, "source_repository": plan.repo, **change})
+    return {"ok": True, "source": source, "skill": skill_name, "kernel": verdict, "changed": True,
+            "quarantined": True, "status": "updated_review_required", "backup": str(plan.backup),
+            **change, "audited": audited}
+
+
+def _record_intent(orch, action: str, why: str, metadata: dict) -> bool:
+    record = getattr(getattr(orch, "intent_log", None), "record", None)
+    if not callable(record):
+        return False
+    try:
+        record(actor="owner", action=action, why=why, cause="skills.updates", metadata=metadata)
+        return True
+    except Exception:
+        logger.warning("optional skill update intent projection failed", exc_info=True)
+        return False
+
+
+class SkillUpdatesBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    skill: str = Field(..., pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
+    opted_out: StrictBool
+
+
+@router.post("/api/skills/updates", dependencies=[Depends(admin_guard)])
+async def skill_updates(body: SkillUpdatesBody):
+    """H024 — opt one installed skill out of source updates, or back in (``nerva skills
+    opt-out|opt-in NAME``). While it is out, neither its tap, the import pin, the vendored
+    catalog nor a commit the owner names replaces its bytes, forced or not (a marketplace
+    install is not such an update). The choice is written to disk and belongs to this install:
+    removing the skill and installing it again starts opted in. ``skill`` is the folder slug; one that no pinned source installed answers 409 ``no_source``."""
+    orch = get_orch()
+    if not orch or getattr(orch, "skill_importer", None) is None:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    try:
+        changed = await asyncio.to_thread(pinned_update.choose, orch.skill_importer.skills_dir, body.skill,
+                                          body.opted_out)
+    except pinned_update.UpdateRefused as exc:
+        return JSONResponse(exc.as_dict(), status_code=exc.status)
+    except OSError:
+        logger.warning("a skill update choice could not be saved", exc_info=True)
+        return JSONResponse({"ok": False, "error": "the choice could not be saved; nothing changed",
+                             "reason": "write_failed"}, status_code=503)
+    word = "out of" if body.opted_out else "in to"
+    audited = changed and _record_intent(
+        orch, "skill.updates.opt_out" if body.opted_out else "skill.updates.opt_in",
+        f"the owner opted {body.skill} {word} source updates", {"skill": body.skill, "opted_out": body.opted_out})
+    return {"ok": True, "skill": body.skill, "opted_out": body.opted_out, "changed": changed, "audited": audited}
+
+
+def _opted_out_of_updates(importer) -> list[str] | None:
+    """The skills the owner opted out of updates; None when that list cannot be read."""
+    try:
+        return pinned_update.list_opted_out(importer.skills_dir)
+    except (pinned_update.UpdateRefused, OSError, AttributeError, TypeError):
+        return None
 
 
 @router.get("/skills/imported", dependencies=[Depends(user_guard)])   # manifests carry local source paths
@@ -1063,7 +1156,8 @@ async def skills_imported():
     imported = orch.skill_importer.list_imported()
     # Adopt lane slice 3: the vendored Hermes catalog the import above takes as
     # source "hermes-catalog" (counts, one row a skill, what each needs; no file bytes).
-    return nocache_json({"imported": imported, "hermes_catalog": hermes_catalog.listing(imported)})
+    return nocache_json({"imported": imported, "hermes_catalog": hermes_catalog.listing(imported),
+                         "updates_opted_out": _opted_out_of_updates(orch.skill_importer)})
 
 
 def _catalog_refusal(skill_name, refused) -> JSONResponse:
@@ -1090,6 +1184,9 @@ def _catalog_refusal(skill_name, refused) -> JSONResponse:
         return JSONResponse({"ok": False, "reason": "not_from_catalog",
                              "error": f"the folder of '{skill_name}' was not written by a catalog install of "
                                       "that skill; it was left as it is"}, status_code=409)
+    if refused.reason in ("opted_out", "choices_unavailable"):
+        return JSONResponse({"ok": False, "reason": refused.reason, "error": refused.detail},
+                            status_code=409 if refused.reason == "opted_out" else 503)
     if refused.reason == "local_edits":
         return JSONResponse({"ok": False, "reason": "local_edits", "files": list(refused.files),
                              "error": f"the installed files of '{skill_name}' were edited; nothing was written. "

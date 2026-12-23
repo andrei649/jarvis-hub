@@ -16,6 +16,12 @@ and what the owner changed in a stock skill.
 * ``nerva skills diff NAME`` (offline, same data root) prints a unified diff of a stock skill
   the owner installed — from the vendored Hermes catalog (against its byte-verified copy) or
   one of Nerva's shipped optional skills (against ``optional-skills/<slug>``).
+* ``nerva skills update`` moves installed skills to their source's current commit in place:
+  a catalog skill through the catalog repair, a tap or import-pin skill through the tap
+  install route, which quarantines it for review again and keeps the replaced folder. With
+  ``--commit`` the owner names the commit, for a skill whose folder or repository no tap has.
+  ``nerva skills opt-out NAME`` / ``opt-in NAME`` hold one skill at its commit; the hub
+  enforces the choice.
 
 Everything the hub or a file says is validated before use and passes through ``_plain``
 before it reaches the terminal; local files are opened without following links and only
@@ -48,6 +54,8 @@ SEARCH_MAX = 100
 MAX_INSTALLED_FOLDERS = 1000
 TAP_INSTALL = "/api/skills/taps/install"
 IMPORTED = "/skills/imported"
+IMPORTED_UPDATE = "/api/skills/imported/update"
+UPDATES = "/api/skills/updates"
 CATALOG_INSTALL = "/api/skills/catalog/install"
 OPTIONAL_INSTALL = "/api/skills/optional/install"
 OPTIONAL_CATALOG = "/api/skills/optional/catalog"
@@ -141,14 +149,28 @@ def register(skills_verbs) -> None:
         "check", help="installed pinned skills whose source has moved to another commit since the install")
     check.add_argument("--json", action="store_true")
     update = skills_verbs.add_parser(
-        "update", help="bring catalog skills up to this hub's catalog commit (admin; your edits are kept "
-                       "and refuse the update)")
-    update.add_argument("names", nargs="*", metavar="name", help="catalog skills to update (default: all "
-                                                                  "that `nerva skills check` lists)")
+        "update", help="move installed pinned skills to their source's current commit, in place (admin; "
+                       "your edits are kept and refuse the update; a tap or import-pin skill waits for "
+                       "your review again)")
+    update.add_argument("names", nargs="*", metavar="name", help="the skills to update (default: all that "
+                                                                  "`nerva skills check` lists)")
     update.add_argument("--force", action="store_true",
-                        help="also replace files you edited and restore files you deleted (a copy of each "
-                             "edited file is kept on the hub)")
+                        help="also replace files you edited and restore files you deleted (a copy is kept on "
+                             "the hub)")
+    update.add_argument("--commit", default="", metavar="SHA",
+                        help="move one named tap or pinned import to this exact 40-hex commit of its repository; "
+                             "needs no tap")
+    update.add_argument("--path", default="", metavar="FOLDER",
+                        help="with --commit: the skill's own folder at that commit, when it moved")
     update.add_argument("--json", action="store_true")
+    for verb, text in (("opt-out", "hold installed skills at their commit: no update from their source until "
+                                   "you opt them in again (admin); without a name, list them"),
+                       ("opt-in", "let `nerva skills update` move these skills again (admin); without a "
+                                  "name, list the ones opted out")):
+        choice = skills_verbs.add_parser(verb, help=text)
+        choice.add_argument("names", nargs="*", metavar="name", help="the slug of an installed catalog, tap or "
+                                                                     "import-pin skill")
+        choice.add_argument("--json", action="store_true")
     modified = skills_verbs.add_parser(
         "list-modified", help="stock skills you edited (catalog and optional installs; offline, same data root)")
     modified.add_argument("--json", action="store_true")
@@ -168,7 +190,8 @@ def register(skills_verbs) -> None:
     reset.add_argument("--json", action="store_true")
 
 
-VERBS = ("tap", "snapshot", "diff", "search", "check", "update", "list-modified", "reset", "install", "inspect")
+VERBS = ("tap", "snapshot", "diff", "search", "check", "update", "list-modified", "reset", "install", "inspect",
+         "opt-out", "opt-in")
 
 
 def run(ns: argparse.Namespace, ctx) -> int:
@@ -180,6 +203,8 @@ def run(ns: argparse.Namespace, ctx) -> int:
         return _search(ns, ctx)
     if ns.action in ("check", "update"):
         return _check(ns, ctx)
+    if ns.action in ("opt-out", "opt-in"):
+        return _opt(ns, ctx)
     if ns.action == "list-modified":
         return _list_modified(ns, ctx)
     if ns.action == "reset":
@@ -301,6 +326,16 @@ def _entry_parts(source_path: Any) -> tuple[str, str] | None:
     return pure.parent.as_posix(), pure.name
 
 
+def _tap_of(label: Any, repo: str) -> str:
+    """The id of the source a pinned import follows: the built-in pin or a tap of its repository."""
+    from agents.core.skills import taps
+
+    # Any other import is labelled with its repository's own name, so ``acme/hermes`` says
+    # "hermes" as well; the pin's repository has another name.
+    pin = label == taps.BUILTIN_PIN and repo.rsplit("/", 1)[-1] != taps.BUILTIN_PIN
+    return taps.BUILTIN_PIN if pin else taps.tap_id(repo)
+
+
 def _skill_record(manifest: Mapping) -> tuple[dict | None, str]:
     """One snapshot row for an installed skill's manifest, or ``(None, why)``."""
     from agents.core.skills import hermes_catalog, taps
@@ -320,7 +355,7 @@ def _skill_record(manifest: Mapping) -> tuple[dict | None, str]:
         return None, "no pinned source (a local import or your own skill)"
     parts = _entry_parts(path)
     if parts is None:
-        return None, "its recorded source path is not a skill folder"
+        return None, "no tap can list the folder it came from"
     folder, slug = parts
     clean = _plain(name, 128) if isinstance(name, str) else slug
     if manifest.get("source") == hermes_catalog.INSTALL_SOURCE and manifest.get("source_catalog") == "vendored":
@@ -329,9 +364,8 @@ def _skill_record(manifest: Mapping) -> tuple[dict | None, str]:
     repo = manifest.get("source_repository")
     if not taps.valid_repo(repo):
         return None, "no pinned source repository"
-    tap = taps.BUILTIN_PIN if manifest.get("source") == taps.BUILTIN_PIN else taps.tap_id(repo)
-    return {"name": clean, "kind": "tap", "tap": tap, "repo": repo, "path": folder, "slug": slug,
-            "commit": commit, "content_sha256": sha}, ""
+    return {"name": clean, "kind": "tap", "tap": _tap_of(manifest.get("source"), repo), "repo": repo,
+            "path": folder, "slug": slug, "commit": commit, "content_sha256": sha}, ""
 
 
 def build_snapshot(imported_reply: Any, taps_reply: Any, *, now: float | None = None) -> dict:
@@ -358,13 +392,20 @@ def build_snapshot(imported_reply: Any, taps_reply: Any, *, now: float | None = 
                 and taps.valid_path(path) and row.get("trust") in taps.OWNER_TRUST):
             tap_rows[taps.tap_id(repo)] = {"id": taps.tap_id(repo), "repo": repo, "commit": commit,
                                            "path": path, "trust": row["trust"]}
-    for skill in skills:
-        if skill["kind"] != "tap" or skill["tap"] == taps.BUILTIN_PIN or skill["tap"] in tap_rows:
+    for skill in list(skills):
+        if skill["kind"] != "tap" or skill["tap"] == taps.BUILTIN_PIN:
             continue
-        if taps.valid_path(skill["path"]):
+        if skill["tap"] not in tap_rows and taps.valid_path(skill["path"]):
             # The tap was removed after the install: its pin is still the skill's source.
             tap_rows[skill["tap"]] = {"id": skill["tap"], "repo": skill["repo"], "commit": skill["commit"],
                                       "path": skill["path"], "trust": "community"}
+        # An import refuses the whole file over one skill whose tap is missing or elsewhere.
+        tap = tap_rows.get(skill["tap"])
+        if tap is None or tap["commit"] != skill["commit"]:
+            skills.remove(skill)
+            skipped.append({"name": skill["name"], "why": (
+                "no tap can list the folder it came from" if tap is None else
+                f"it is at @{skill['commit'][:8]} and its tap at @{tap['commit'][:8]}")})
     stamp = time.gmtime(time.time() if now is None else now)
     return {"format": SNAPSHOT_FORMAT, "version": SNAPSHOT_VERSION,
             "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", stamp),
@@ -1083,34 +1124,113 @@ def _search(ns: argparse.Namespace, ctx) -> int:
     return EXIT_OK
 
 
-def stale_skills(imported_reply: Any, taps_reply: Any) -> list[dict]:
-    """Installed pinned skills whose source now names another commit (pure)."""
+def _held(imported_reply: Any) -> list[str] | None:
+    """The skills the hub says the owner opted out of updates; None when it cannot say."""
+    names = imported_reply.get("updates_opted_out") if isinstance(imported_reply, Mapping) else None
+    if not isinstance(names, list):
+        return None
+    return sorted({n for n in names[:5000] if isinstance(n, str) and _SLUG.fullmatch(n)})
+
+
+def compare_with_sources(imported_reply: Any, taps_reply: Any) -> tuple[list[dict], dict[str, str]]:
+    """``(behind, unchecked)`` for the installed pinned skills (pure): the rows whose source
+    now names another commit, and ``{slug: why}`` for those the hub has no commit to compare
+    with. Every pinned skill in neither is at its source's current commit."""
     from agents.core.skills import hermes_catalog, taps
 
     hub_taps = {str(row.get("id")): row for row in _tap_rows(taps_reply)}
-    manifests = imported_reply.get("imported") if isinstance(imported_reply, Mapping) else None
-    out = []
-    for manifest in (manifests if isinstance(manifests, list) else [])[:5000]:
-        if not isinstance(manifest, Mapping):
+    held = set(_held(imported_reply) or [])
+    behind, unchecked = [], {}
+    for manifest in _pinned_manifests(imported_reply):
+        commit, entry = manifest["source_commit"], PurePosixPath(manifest["source_path"])
+        slug, folder = _plain(entry.parent.name, 64), entry.parent.as_posix()
+        repo, identifier = manifest.get("source_repository"), None
+        if manifest.get("source_catalog"):
+            source, kind, identifier = taps.BUILTIN_CATALOG, "catalog", folder
+        elif not taps.valid_repo(repo):
+            unchecked[slug] = "the record of its install names no repository"
             continue
-        row, _why = _skill_record(manifest)
-        if row is None or row["kind"] == "optional":
-            continue
-        if row["kind"] == "catalog":
-            source, how = hub_taps.get(taps.BUILTIN_CATALOG) or {}, "update"
-        elif row["tap"] == taps.BUILTIN_PIN:
-            source, how = hub_taps.get(taps.BUILTIN_PIN) or {}, "reinstall"
         else:
-            source, how = hub_taps.get(row["tap"]) or {}, "reinstall"
-        now = source.get("commit")
-        if source.get("status") != "active" or not isinstance(now, str) or not _SHA40.fullmatch(now):
-            continue
-        if now != row["commit"]:
-            out.append({"skill": row["slug"], "kind": row["kind"],
-                        "source": hermes_catalog.REQUEST_SOURCE if row["kind"] == "catalog" else row["tap"],
-                        "installed_commit": row["commit"], "source_commit": now, "how": how,
-                        "identifier": row.get("identifier")})
-    return sorted(out, key=lambda r: (r["source"], r["skill"]))
+            source, kind = _tap_of(manifest.get("source"), repo), "tap"
+        tap = hub_taps.get(source) or {}
+        now = tap.get("commit")
+        if tap.get("status") == "active" and isinstance(now, str) and _SHA40.fullmatch(now):
+            if now != commit:
+                behind.append({"skill": slug, "kind": kind,
+                               "source": hermes_catalog.REQUEST_SOURCE if kind == "catalog" else source,
+                               "installed_commit": commit, "source_commit": now, "opted_out": slug in held,
+                               "identifier": identifier, "folder": folder})
+        elif source in (taps.BUILTIN_CATALOG, taps.BUILTIN_PIN):
+            unchecked[slug] = f"the hub's built-in source {source} is unavailable"
+        else:
+            why = (f"no active tap of {repo}, so the hub knows no newer commit; name one: nerva skills update "
+                   f"{slug} --commit <sha>")
+            parent = entry.parent.parent.as_posix()
+            if entry.name == "SKILL.md" and taps.valid_path(parent) and not tap:
+                why += f", or follow the repository: nerva skills tap add {repo} --commit <sha> --path {parent}"
+            unchecked[slug] = why
+    return sorted(behind, key=lambda r: (r["source"], r["skill"])), unchecked
+
+
+def _pinned_manifests(imported_reply: Any) -> list[Mapping]:
+    """The install records that name a commit and a path: catalog, tap, import-pin and pinned imports."""
+    manifests = imported_reply.get("imported") if isinstance(imported_reply, Mapping) else None
+    return [m for m in (manifests if isinstance(manifests, list) else [])[:5000]
+            if isinstance(m, Mapping) and m.get("source") != OPTIONAL_SOURCE and isinstance(m.get("source_path"), str)
+            and isinstance(m.get("source_commit"), str) and _SHA40.fullmatch(m["source_commit"])]
+
+
+def _say_unchecked(ctx, unchecked: Mapping) -> None:
+    for slug, why in sorted(unchecked.items()):
+        ctx.say(f"  {slug}: not checked — {why}")
+
+
+def _not_read(tap: Any) -> bool:
+    """Whether an accepted tap's index was never read, so what it lists is not known."""
+    return isinstance(tap, Mapping) and not tap.get("builtin") and "refreshed_at" in tap and not tap["refreshed_at"]
+
+
+def _say_update(ctx, item: Mapping) -> None:
+    reason = f" — {item['reason']}" if item.get("reason") else ""
+    moved = f" @{item['previous_commit'][:8]} -> @{item['commit'][:8]}" if item.get("review_required") else ""
+    ctx.say(f"  {item['skill']}: {item['result']}{moved}{reason}")
+    if item.get("review_required"):
+        ctx.say("    quarantined: read as data until you review and approve it again; values you set "
+                "for it stay with it")
+        if item["folder"]:
+            ctx.say(f"    it now comes from {_plain(item['folder'], 256)} in the source's repository")
+        ctx.say(f"    the replaced folder is kept in {_plain(item['backup'], 400)}")
+
+
+def _update_to_commit(ns: argparse.Namespace, ctx, client, imported_reply: Any, hub_taps: Mapping) -> int:
+    """``update NAME --commit SHA [--path FOLDER]``: one skill, to a commit the owner names."""
+    from .nerva import EXIT_FAILED, EXIT_OK, EXIT_USAGE
+
+    if len(ns.names) != 1 or not _SHA40.fullmatch(ns.commit):
+        ctx.err.write("--commit takes one skill and an exact 40-hex commit (lowercase), and --path goes with it: "
+                      "nerva skills update NAME --commit SHA [--path FOLDER]\n")
+        return EXIT_USAGE
+    name = ns.names[0]
+    found = next((m for m in _pinned_manifests(imported_reply)
+                  if _SLUG.fullmatch(name) and PurePosixPath(m["source_path"]).parent.name == name), None)
+    if found is None:
+        ctx.err.write(f"{_plain(name, 80)}: not an installed pinned skill\n")
+        return EXIT_USAGE
+    body = {"skill": name, "commit": ns.commit, "expected_commit": found["source_commit"], "force": bool(ns.force)}
+    if ns.path:
+        body["folder"] = ns.path.rstrip("/")
+    item = _confirmed_update(client, IMPORTED_UPDATE, body, _update_refusal)
+    ok = item["result"] in ("updated", "current")
+    if ns.json:
+        _dump(ctx, {"results": [item], "failed": 0 if ok else 1})
+        return EXIT_OK if ok else EXIT_FAILED
+    _say_update(ctx, item)
+    # After the move the skill is labelled with its repository, so only a tap of it applies.
+    tap = hub_taps.get(_tap_of(None, str(found.get("source_repository") or ""))) or {}
+    if ok and tap.get("status") == "active" and tap.get("commit") != ns.commit:
+        ctx.say(f"    {_plain(tap.get('id'), 80)} is at @{_plain(str(tap.get('commit'))[:8], 8)}, and `nerva skills "
+                f"update` moves the skill there; to hold it here: nerva skills opt-out {name}")
+    return EXIT_OK if ok else EXIT_FAILED
 
 
 def _check(ns: argparse.Namespace, ctx) -> int:
@@ -1118,34 +1238,49 @@ def _check(ns: argparse.Namespace, ctx) -> int:
     from .nerva import EXIT_FAILED, EXIT_OK, EXIT_USAGE
 
     client = ctx.client()
-    stale = stale_skills(client.get(IMPORTED), client.get(TAPS))
+    imported, tap_reply = client.get(IMPORTED), client.get(TAPS)
+    stale, unknown = compare_with_sources(imported, tap_reply)
+    hub_taps = {str(row.get("id")): row for row in _tap_rows(tap_reply)}
+    if ns.action == "update" and (ns.commit or ns.path):
+        return _update_to_commit(ns, ctx, client, imported, hub_taps)
+    all_current = f"every {'other ' if unknown else ''}installed pinned skill is at its source's current commit"
     if ns.action == "check":
         if ns.json:
-            _dump(ctx, {"stale": stale})
+            _dump(ctx, {"stale": stale, "without_source": sorted(unknown)})
             return EXIT_OK
+        _say_unchecked(ctx, unknown)
         if not stale:
-            ctx.say("every installed pinned skill is at its source's current commit")
+            ctx.say(all_current)
             return EXIT_OK
         for row in stale:
             ctx.say(f"  {row['skill']:<28} {row['source']:<24} @{row['installed_commit'][:8]} -> "
-                    f"@{row['source_commit'][:8]}")
-        if any(r["how"] == "update" for r in stale):
-            ctx.say("update catalog skills: nerva skills update [name ...]")
-        if any(r["how"] == "reinstall" for r in stale):
-            ctx.say("a tap or pin skill updates by removing it and installing it again at the new commit")
+                    f"@{row['source_commit'][:8]}" + ("  (opted out)" if row["opted_out"] else ""))
+        if not all(r["opted_out"] for r in stale):
+            ctx.say("update them in place: nerva skills update [name ...]")
+        unread = {r["source"] for r in stale if not r["opted_out"] and _not_read(hub_taps.get(r["source"]))}
+        for ident in sorted(unread):
+            ctx.say(f"read that tap's index first: nerva skills tap refresh {ident}")
+        if any(r["kind"] == "tap" and not r["opted_out"] for r in stale):
+            ctx.say("a tap or import-pin skill waits for your review again after its update")
         return EXIT_OK
-    catalog_rows = [r for r in stale if r["how"] == "update"]
     if ns.names:
         wanted = set()
         for name in ns.names:
-            match = [r for r in catalog_rows if name in (r["skill"], r["identifier"])]
+            match = [r for r in stale if name in (r["skill"], r["identifier"])]
             if not match:
-                ctx.err.write(f"{_plain(name, 80)}: not a catalog skill behind this hub's catalog "
-                              "(see `nerva skills check`)\n")
+                ctx.err.write(f"{_plain(name, 80)}: " + (unknown.get(name) or (
+                    "not behind its source, or not an installed pinned skill (see `nerva skills check`)")) + "\n")
                 return EXIT_USAGE
             wanted.update(r["skill"] for r in match)
-        catalog_rows = [r for r in catalog_rows if r["skill"] in wanted]
+        stale = [r for r in stale if r["skill"] in wanted]
     results, failed = [], 0
+    for row in [r for r in stale if r["opted_out"]]:
+        # Named, it is a refusal; in a sweep it is what the owner asked for. The hub refuses it too.
+        failed += 1 if ns.names else 0
+        results.append({"skill": row["skill"], "result": "refused" if ns.names else "skipped",
+                        "reason": f"you opted it out of updates; opt it in with `nerva skills opt-in {row['skill']}`"})
+    stale = [r for r in stale if not r["opted_out"]]
+    catalog_rows = [r for r in stale if r["kind"] == "catalog"]
     if not ns.force:
         # The hub's repair restores files the owner deleted without --force; an update must
         # not, so every edit (a deletion included) is checked here first, as `diff` sees it.
@@ -1162,7 +1297,7 @@ def _check(ns: argparse.Namespace, ctx) -> int:
             elif local["modified"]:
                 failed += 1
                 changed = sorted({f["status"] for f in local["files"]})
-                results.append({"skill": row["skill"], "result": "refused",
+                results.append({"skill": row["skill"], "result": "refused", "code": "local_edits",
                                 "reason": f"you changed {len(local['files'])} file(s) ({', '.join(changed)}); "
                                           "see `nerva skills diff`, or pass --force to replace them "
                                           "(a copy of each edited file is kept)"})
@@ -1178,18 +1313,142 @@ def _check(ns: argparse.Namespace, ctx) -> int:
             failed += 0 if ok else 1
         except HubError as exc:
             failed += 1
-            results.append({"skill": row["skill"], "result": "failed", "reason": _plain(exc.reason, 200)})
+            results.append({"skill": row["skill"], "result": "failed", "code": exc.code,
+                            "reason": _plain(exc.reason, 200)})
+    for row in [r for r in stale if r["kind"] == "tap"]:
+        # The hub judges the edits itself here: it compares and swaps the folder in one step.
+        result = _update_in_place(client, row, bool(ns.force), hub_taps.get(row["source"]) or {})
+        failed += 0 if result["result"] in ("updated", "current") else 1
+        results.append(result)
     if ns.json:
-        _dump(ctx, {"results": results, "failed": failed})
-    elif not results:
-        ctx.say("no catalog skill is behind this hub's catalog")
+        # A sweep answers for every pinned skill, so it names the ones it could not compare.
+        _dump(ctx, {"results": results, "failed": failed, **({} if ns.names else {"without_source": sorted(unknown)})})
     else:
+        if not ns.names:
+            _say_unchecked(ctx, unknown)
+        if not results:
+            ctx.say(all_current)
         for item in results:
-            reason = f" — {item['reason']}" if item.get("reason") else ""
-            ctx.say(f"  {item['skill']}: {item['result']}{reason}")
-        if failed:
+            _say_update(ctx, item)
+        catalog = {r["skill"] for r in stale if r["kind"] == "catalog"}
+        if any(item.get("code") == "local_edits" and item["skill"] in catalog for item in results):
+            # A tap skill's refusal names the files and --force itself; `diff` and `reset`
+            # know the stock copy of catalog skills only.
             ctx.say("a skill you edited (or deleted files of) is not updated; see `nerva skills diff <name>`, "
                     "then `nerva skills update <name> --force` or `nerva skills reset <name>`")
+    return EXIT_FAILED if failed else EXIT_OK
+
+
+#: What the hub's bare codes mean for an update; any other refusal comes with its own sentence.
+_UPDATE_REFUSALS = {
+    "refused_entry": "its tap lists it but it cannot be installed ({reason})",
+    "not_found": "its tap is gone",
+    "not_approved": "its tap waits for your approval",
+    "egress_denied": "the hub was not allowed to reach GitHub for it",
+    "fetch_failed": "GitHub did not give the hub its files",
+    "refresh_budget": "its files are larger than the hub reads",
+}
+
+
+def _update_refusal(exc) -> str:
+    reason = _plain(exc.reason, 300)
+    if exc.code in _UPDATE_REFUSALS:
+        return _UPDATE_REFUSALS[exc.code].format(reason=reason) + "; your copy was left as it is"
+    return reason + (f" ({exc.code})" if exc.code and reason == "remote skill import refused" else "")
+
+
+def _tap_refusal(exc, row: Mapping, tap: Mapping) -> str:
+    """Why its tap did not deliver a skill, and the command that can."""
+    if exc.code == "skill_not_in_tap" and _not_read(tap):
+        return f"its tap's index was not read yet; run nerva skills tap refresh {row['source']}, then update again"
+    # A pin of the skill's own folder has no such limits; any other reason would refuse it as well.
+    cannot = exc.code == "refused_entry" and exc.reason in ("no_skill_md", "too_many_references", "unsafe_path")
+    if exc.code != "skill_not_in_tap" and not cannot:
+        return _update_refusal(exc)
+    folder, listed = PurePosixPath(row["folder"]).parent.as_posix(), str(tap.get("path") or "")
+    if cannot:
+        why = f"its tap cannot deliver it ({_plain(exc.reason, 60)})"
+    elif listed != folder:
+        why = (f"its tap lists the folder {_plain(listed, 256)}, and it came from "
+               + (_plain(folder, 256) if folder != "." else "the root of the repository"))
+    elif tap.get("truncated"):
+        why = "its tap's index was cut and does not reach it"
+    else:
+        why = "its tap no longer lists it at the tap's current commit"
+    return (f"{why}; your copy was left as it is. To move it from its own folder, if the repository still has it "
+            f"there: nerva skills update {row['skill']} --commit {row['source_commit']}")
+
+
+def _update_in_place(client, row: Mapping, force: bool, tap: Mapping) -> dict:
+    """One tap or import-pin skill moved to its source's commit by the hub."""
+    return _confirmed_update(client, TAP_INSTALL, {
+        "tap": row["source"], "skill": row["skill"], "update": True, "expected_commit": row["installed_commit"],
+        "force": force}, lambda exc: _tap_refusal(exc, row, tap))
+
+
+def _confirmed_update(client, route: str, body: dict, refusal) -> dict:
+    """Post one in-place update; what the hub confirmed, or ``refusal``'s sentence."""
+    from .client import HubError
+
+    out = {"skill": body["skill"]}
+    try:
+        reply = client.post(route, body)
+    except HubError as exc:
+        return {**out, "result": "failed", "code": exc.code, "reason": refusal(exc)}
+    if isinstance(reply, Mapping) and reply.get("ok") is True and reply.get("status") == "current":
+        return {**out, "result": "current"}
+    commits = [reply.get(k) for k in ("previous_commit", "commit")] if isinstance(reply, Mapping) else []
+    if not (commits and reply.get("ok") is True and reply.get("status") == "updated_review_required"
+            and all(isinstance(c, str) and _SHA40.fullmatch(c) for c in commits)):
+        return {**out, "result": "failed", "reason": "the hub did not confirm the update"}
+    return {**out, "result": "updated", "review_required": True, "previous_commit": commits[0],
+            "commit": commits[1], "backup": str(reply.get("backup") or ""),
+            "folder": str(reply.get("folder") or "")}
+
+
+def _opt(ns: argparse.Namespace, ctx) -> int:
+    from .client import HubError
+    from .nerva import EXIT_FAILED, EXIT_OK, EXIT_USAGE
+
+    client, out = ctx.client(), ns.action == "opt-out"
+    if not ns.names:
+        held = _held(client.get(IMPORTED))
+        if held is None:
+            ctx.err.write("the hub could not say which skills are opted out of updates\n")
+            return EXIT_FAILED
+        if ns.json:
+            _dump(ctx, {"opted_out": held})
+        for name in ([] if ns.json else held):
+            ctx.say(f"  {name}")
+        if not held and not ns.json:
+            ctx.say("no skill is opted out of updates")
+        return EXIT_OK
+    for name in ns.names:
+        if not _SLUG.fullmatch(name):
+            ctx.err.write(f"{_plain(name, 80)}: give the skill's slug (lowercase letters, digits, . _ -)\n")
+            return EXIT_USAGE
+    results, failed = [], 0
+    for name in dict.fromkeys(ns.names):
+        try:
+            reply = client.post(UPDATES, {"skill": name, "opted_out": out})
+            if not (isinstance(reply, Mapping) and reply.get("ok") is True and reply.get("opted_out") is out):
+                raise HubError(0, "the hub did not confirm the choice")
+            results.append({"skill": name, "opted_out": out, "changed": reply.get("changed") is True})
+        except HubError as exc:
+            failed += 1
+            results.append({"skill": name, "reason": _plain(exc.reason, 200)})
+    if ns.json:
+        _dump(ctx, {"results": results, "failed": failed})
+        return EXIT_FAILED if failed else EXIT_OK
+    for item in results:
+        if item.get("reason"):
+            ctx.err.write(f"{item['skill']}: {item['reason']}\n")
+        elif out:
+            ctx.say(f"{item['skill']}: opted out — `nerva skills update` leaves it as it is until "
+                    f"`nerva skills opt-in {item['skill']}`" + ("" if item["changed"] else " (it was already)"))
+        else:
+            ctx.say(f"{item['skill']}: opted in — `nerva skills update` moves it again"
+                    + ("" if item["changed"] else " (it was already)"))
     return EXIT_FAILED if failed else EXIT_OK
 
 

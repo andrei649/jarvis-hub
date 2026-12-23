@@ -122,7 +122,9 @@ nerva skills search mail                          # every trusted source, ranked
 nerva skills inspect agentmail --from hermes-catalog
 nerva skills install lint --from owner--repo      # lands quarantined
 nerva skills check                                # installed skills behind their source
-nerva skills update [--force]                     # catalog skills up to this hub's catalog
+nerva skills update [name ...] [--force]          # move them to that commit, in place
+nerva skills update lint --commit <40-hex sha>    # move one pinned skill to a commit you name
+nerva skills opt-out lint                         # hold a skill at its commit (opt-in undoes it)
 nerva skills list-modified                        # stock skills you edited
 nerva skills reset agentmail                      # = catalog repair --force
 ```
@@ -133,8 +135,53 @@ Hermes's `skills diff`, `skills snapshot export|import` and `skills tap add|list
 same record `repair` uses), never against a newer stock copy: a skill you did not touch is
 never "edited" after an upgrade, and what stock changed since is shown apart as "behind".
 Nothing is written. `update` leaves a skill you edited (or deleted files of) alone unless
-you pass `--force`; `reset` asks first (or `--yes`). A snapshot records each catalog, tap and optional skill with its commit and the
-sha256 of its SKILL.md; your own skills are listed as not exported. Importing one only
+you pass `--force`; `reset` asks first (or `--yes`).
+
+A tap or import-pin skill (H024) is updated through `POST /api/skills/taps/install` with
+`update: true` and the commit you saw installed. It crosses the same two `skill.install`
+checks and the same governed, digest-checked fetch as its first install. The hub then swaps
+the whole folder. The new version is quarantined: its old signature and approval are gone and
+you review it again in **Pending review**. Its install id stays, so your pin, its usage and
+the setup values you stored for it stay with it. Look at what the new version asks for before
+you approve it. The replaced folder is kept byte for byte under
+`<data>/skill-update-backups/<skill>/`, and the command prints where. These copies are not
+pruned. A failed fetch or write leaves the installed folder as it was. If the hub is killed in
+the middle of the swap, the skill can be missing; the next start puts the old folder back.
+
+The repository decides which tap updates a skill, not the name you imported it under. A skill
+imported as `openclaw` or with a pin of your own is updated by a tap of the same repository. A
+folder that came from another repository is refused, also with `--force`. When the tap now has
+that name in another folder of the repository, it can be another author's skill: the update
+names both folders and needs `--force`. To move a tap to a newer commit, remove the tap, add it
+at that commit, accept the card and run `nerva skills tap refresh`. The installed skills stay in
+place meanwhile.
+
+A tap lists one folder of a repository, at most four levels deep and never the root, at most 100
+skills of it, each with a SKILL.md and at most 16 references. A pin you import yourself can name
+a skill outside those limits. `nerva skills update NAME --commit SHA` moves any skill that came
+from a tap or a pinned import, and needs no tap (`POST /api/skills/imported/update`). The
+repository is the one the install recorded. The hub reads the skill's own folder at that commit
+through governed egress, records the digest of each file, and then does the same checked import,
+swap, copy and review as above. An older commit works too. A skill of the
+built-in import pin leaves that pin this way and follows its repository from then on. If the skill
+moved to another folder, name that folder with `--path FOLDER` and `--force`. When a tap of the
+repository is at another commit, the next `nerva skills update` without names moves the skill
+there unless you opt it out, and the command says so. The limits here are those of one pin:
+64 references, 8 MB a file.
+
+Without an active tap the hub knows no newer commit of a repository. `check`, and `update`
+without names, list such a skill as not checked, with a command to use.
+
+`opt-out` takes installed catalog, tap and import-pin skills by name; without a name it lists
+them. The hub keeps the choice on disk and refuses every update from its source, and
+one to a commit you name, with 409 `opted_out`, also with `--force`, until `opt-in`. Restoring a
+deleted file at the same commit is a repair and still works. A marketplace install is not such an
+update: it can still replace a skill you installed or published there. The choice belongs to that
+install: remove the skill, install it again, and it starts opted in.
+
+A snapshot records each catalog, tap and optional skill with its commit and the
+sha256 of its SKILL.md. Your own skills, and pinned skills that are at another commit than their
+tap or in a folder no tap can list, are named as not exported. Importing one only
 *requests* a missing tap (your approval card, never trusted by the file), installs each skill
 through its own owner route one at a time, waits on taps whose card is still open, skips a
 source that is at another commit on this hub, and checks every installed SKILL.md against the

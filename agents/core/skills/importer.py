@@ -35,9 +35,12 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from .remote_pin import RemoteImportAuthorization, RemoteImportRefused, RemoteSkillPin
+
+if TYPE_CHECKING:
+    from .pinned_update import UpdatePlan
 
 logger = logging.getLogger("jarvis.skills.importer")
 
@@ -178,13 +181,18 @@ def _safe_pin_path(path: str, slug: str) -> bool:
     return all(_SLUG_RE.fullmatch(part) for part in parts[1:-1])
 
 
+def _skill_folder(skill_path: str) -> str:
+    """The folder (with its slash) of a skill's entry file, SKILL.md or a legacy manifest."""
+    return skill_path[: skill_path.rfind("/") + 1]
+
+
 def _safe_reference_path(path: str, skill_path: str) -> bool:
     if not isinstance(path, str) or not path or "\\" in path or len(path) > 512:
         return False
     pure = PurePosixPath(path)
     if pure.as_posix() != path or any(part in ("", ".", "..") for part in pure.parts):
         return False
-    prefix = skill_path.removesuffix("SKILL.md") + "references/"
+    prefix = _skill_folder(skill_path) + "references/"
     if not path.startswith(prefix) or path == skill_path:
         return False
     relative = path[len(prefix):]
@@ -320,6 +328,10 @@ class SkillImporter:
             skills_dir = str(_writable_skills_dir())
         self.skills_dir = Path(skills_dir)
         self.skills_dir.mkdir(parents=True, exist_ok=True)
+        # H024 — before the first discovery: a skill whose update was cut short comes back.
+        from .pinned_update import recover_interrupted
+
+        recover_interrupted(self.skills_dir)
         self._remote_resolver = resolver
         self._remote_transport_factory = transport_factory
         # H350 — why the last _save_skill refused its document (empty when it did not).
@@ -347,7 +359,8 @@ class SkillImporter:
 
     @staticmethod
     def _install_payload(source: str, slug: str, remote_pin: RemoteSkillPin,
-                         *, release_tag: str | None = None, tree: str | None = None) -> dict:
+                         *, release_tag: str | None = None, tree: str | None = None,
+                         update: Optional["UpdatePlan"] = None) -> dict:
         payload = {
             "kind": "skill.install", "action": "import", "name": slug,
             "source": source, "pinned": True, "requested_by": "owner",
@@ -363,6 +376,8 @@ class SkillImporter:
             payload["release_tag"] = release_tag
         if tree is not None:
             payload["tree"] = tree
+        if update is not None:
+            payload.update(update.payload())
         return payload
 
     @staticmethod
@@ -410,6 +425,7 @@ class SkillImporter:
         self, skill_name: str, *, pin: _HermesPin | None = None,
         entry: _HermesPinEntry | None = None,
         authorization: RemoteImportAuthorization | None = None,
+        update: Optional["UpdatePlan"] = None,
     ) -> bool:
         self.last_refusal = []
         authorization = self._require_authorization(authorization)
@@ -428,7 +444,7 @@ class SkillImporter:
         remote_pin = RemoteSkillPin(pin.repository, pin.commit, entry.path,
                                     entry.content_sha256, entry.files)
         payload = self._install_payload("hermes", skill_slug, remote_pin,
-                                        release_tag=pin.release_tag, tree=pin.tree)
+                                        release_tag=pin.release_tag, tree=pin.tree, update=update)
         self._check_install(authorization, payload)
         async with self._remote_client(authorization) as client:
             verified = await self._fetch_verified_hermes_skill(client, pin, entry)
@@ -441,6 +457,7 @@ class SkillImporter:
             skill_md_bytes=raw,
             provenance=self._hermes_provenance(pin, entry),
             reference_files=references,
+            update=update,
         )
 
     async def import_repo_optional(
@@ -510,22 +527,24 @@ class SkillImporter:
     async def import_from_openclaw(
         self, skill_name: str, *, pin: RemoteSkillPin | None = None,
         authorization: RemoteImportAuthorization | None = None,
+        update: Optional["UpdatePlan"] = None,
     ) -> bool:
         return await self._import_from_github(
             OPENCLAW_REPO, skill_name, pin=pin, authorization=authorization,
-            source="openclaw",
+            source="openclaw", **({} if update is None else {"update": update}),
         )
 
     async def import_from_github(
         self, repo: str, skill_name: str, path: str = "main/skills", *,
         pin: RemoteSkillPin | None = None,
         authorization: RemoteImportAuthorization | None = None,
+        update: Optional["UpdatePlan"] = None,
     ) -> bool:
         # ``path`` is retained for old Python callers, but cannot select a
         # mutable branch. The explicit pin is the only source path authority.
         return await self._import_from_github(
             repo, skill_name, pin=pin, authorization=authorization,
-            source=repo.rsplit("/", 1)[-1],
+            source=repo.rsplit("/", 1)[-1], **({} if update is None else {"update": update}),
         )
 
     @staticmethod
@@ -568,6 +587,7 @@ class SkillImporter:
     async def _import_from_github(
         self, repo: str, skill_name: str, *, pin: RemoteSkillPin | None,
         authorization: RemoteImportAuthorization | None, source: str,
+        update: Optional["UpdatePlan"] = None,
     ) -> bool:
         self.last_refusal = []
         if pin is None:
@@ -578,7 +598,7 @@ class SkillImporter:
         skill_slug = _safe_slug(skill_name)
         if skill_slug is None or pin.entry_path.rsplit("/", 2)[-2] != skill_slug:
             raise RemoteImportRefused("source_identity_mismatch")
-        payload = self._install_payload(source, skill_slug, pin)
+        payload = self._install_payload(source, skill_slug, pin, update=update)
         self._check_install(authorization, payload)
         budget = [_MAX_REMOTE_SKILL_BYTES]
         async with self._remote_client(authorization) as client:
@@ -617,8 +637,12 @@ class SkillImporter:
             provenance={"source_repository": pin.repo, "source_commit": pin.commit,
                         "source_path": pin.entry_path,
                         "content_sha256": pin.content_sha256,
-                        "source_files": payload["files"], "quarantined": True},
+                        "source_files": payload["files"], "quarantined": True,
+                        # The hub built this text; without its digest an edit could not be told.
+                        **({} if manifest is None else {
+                            "skill_md_sha256": hashlib.sha256(skill_md.encode("utf-8")).hexdigest()})},
             reference_files=references,
+            update=update,
         )
 
     def _parse_manifest(self, content: str, filename: str) -> Optional[dict]:
@@ -648,6 +672,7 @@ class SkillImporter:
         provenance: Optional[dict] = None,
         extra_files: Optional[dict[str, bytes]] = None,
         reference_files: Optional[dict[str, bytes]] = None,
+        update: Optional["UpdatePlan"] = None,
     ) -> bool:
         """Write one imported skill. ``extra_files`` (Adopt lane slice 3, the Hermes
         catalog) are supporting files of plain data (``references/x.md`` …) written beside
@@ -658,7 +683,9 @@ class SkillImporter:
         ``reference_files`` (a pinned remote import's verified ``references/`` bytes) take
         the staged path instead: the complete directory is prepared away from the live
         name, marked ``PENDING_REVIEW`` and published only when the name is still absent
-        — an existing copy, even this source's own, is never replaced there."""
+        — an existing copy, even this source's own, is never replaced there, unless the
+        owner asked for that very replacement (H024): then ``update`` holds the checked plan
+        and ``pinned_update.UpdateRefused`` says why it did not happen."""
         self.last_refusal = []
         self.last_conflict = ""
         self.last_created = None
@@ -706,7 +733,9 @@ class SkillImporter:
         # same slug is left exactly as it is (it used to have its SKILL.md replaced with
         # no backup). Only this source's own earlier import is updated in place. Checked
         # before anything is written, so a refusal leaves no partial write.
-        if (target_dir.exists() or target_dir.is_symlink()) and not self._imported_here(target_dir, source):
+        # H024 — an update has asked that already, by repository, and asks it again at the swap.
+        if update is None and (target_dir.exists() or target_dir.is_symlink()) and not self._imported_here(
+                target_dir, source):
             self.last_conflict = "exists"
             _OUTCOME.set(ImportOutcome(False, "exists"))
             logger.warning("Rejected skill import: the folder %s holds a skill %s did not import", slug, source)
@@ -755,10 +784,12 @@ class SkillImporter:
 
         if reference_files is not None:
             # The complete verified directory is prepared away from the live name.
-            # An existing owner copy (and its approval) is never replaced here.
-            if target_dir.exists() or target_dir.is_symlink():
+            # An existing owner copy (and its approval) is never replaced here without a plan.
+            if update is None and (target_dir.exists() or target_dir.is_symlink()):
                 return False
-            manifest_bytes = json.dumps(_sidecar(uuid.uuid4().hex), indent=2,
+            # An update keeps the install id, so the owner's pin and stored values stay with it.
+            install_id = uuid.uuid4().hex if update is None else self._install_id(target_dir)
+            manifest_bytes = json.dumps(_sidecar(install_id), indent=2,
                                         ensure_ascii=False).encode("utf-8")
             body = skill_md_bytes if skill_md_bytes is not None else skill_md_text.encode("utf-8")
             stage = Path(tempfile.mkdtemp(prefix=".hermes-stage-", dir=self.skills_dir))
@@ -766,7 +797,7 @@ class SkillImporter:
                 (stage / "SKILL.md").write_bytes(body)
                 for relative, content in reference_files.items():
                     if not relative.startswith("references/") or not _safe_reference_path(
-                        (provenance or {}).get("source_path", "").removesuffix("SKILL.md") + relative,
+                        _skill_folder((provenance or {}).get("source_path", "")) + relative,
                         (provenance or {}).get("source_path", ""),
                     ):
                         return False
@@ -775,12 +806,16 @@ class SkillImporter:
                     dest.write_bytes(content)
                 (stage / "manifest.json").write_bytes(manifest_bytes)
                 (stage / "PENDING_REVIEW").write_text(
-                    f"source={source}\nsha256={hashlib.sha256(body).hexdigest()}\n",
+                    f"source={source}\nsha256={hashlib.sha256(body).hexdigest()}\n"
+                    + (update.review_note() if update is not None else ""),
                     encoding="utf-8",
                 )
-                if target_dir.exists() or target_dir.is_symlink():
+                if update is not None:
+                    update.publish(stage, _publish_stage_no_replace)
+                elif target_dir.exists() or target_dir.is_symlink():
                     return False
-                _publish_stage_no_replace(stage, target_dir)
+                else:
+                    _publish_stage_no_replace(stage, target_dir)
             except OSError:
                 logger.warning("Could not atomically save verified Hermes skill '%s'", slug,
                                exc_info=True)
@@ -788,7 +823,8 @@ class SkillImporter:
             finally:
                 if stage.exists():
                     shutil.rmtree(stage)
-            self.last_created = target_dir
+            if update is None:
+                self.last_created = target_dir
             _OUTCOME.set(ImportOutcome(True, ""))
             logger.info(f"Imported skill '{skill_name}' from {source} -> {target_dir}")
             return True
@@ -1083,7 +1119,8 @@ class SkillImporter:
         if not self.skills_dir.exists():
             return imported
         for skill_dir in self.skills_dir.iterdir():
-            if not skill_dir.is_dir():
+            # No slug starts with a dot: that is a staging folder a killed import left.
+            if skill_dir.name.startswith(".") or not skill_dir.is_dir():
                 continue
             manifest_path = skill_dir / "manifest.json"
             if not manifest_path.exists():

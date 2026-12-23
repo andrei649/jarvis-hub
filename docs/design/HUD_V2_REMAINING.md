@@ -1957,3 +1957,7 @@ Turn the setting off to stop future dashboard lookups. A request already
 sent cannot be recalled. The desktop omits the city when the service
 supplies none. The dashboard response keeps the same fields for clients.
 Native mobile has no separate control.
+
+Updating a tap or import-pin skill in place and [opting a skill out of updates](../SKILLS_CATALOG.md#see-what-you-changed-move-a-skill-set-add-a-source)
+(`POST /api/skills/updates`, and `POST /api/skills/imported/update` for a commit you name) are commands of `nerva skills`. The desktop reviews the new version in the
+pending skills panel. A desktop button for the update and for the choice remains open.

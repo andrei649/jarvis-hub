@@ -76,6 +76,8 @@ MAX_FILE_BYTES = 256 * 1024
 MAX_TREE_BYTES = 4 * 1024 * 1024
 MAX_REFRESH_BYTES = 8 * 1024 * 1024
 SEARCH_LIMIT = 100
+#: GitHub cuts a folder's listing at 1000 entries without saying so.
+_LISTING_CUT = 1000
 DESCRIPTION_CHARS = 300
 
 _REPO_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
@@ -96,6 +98,10 @@ class TapRefused(ValueError):
         self.code = code
         self.detail = detail
         super().__init__(code)
+
+
+class SourceMissing(TapRefused):
+    """The source answered that it has no such thing (a commit, folder or file)."""
 
 
 # ── validation ──────────────────────────────────────────────────────────────────
@@ -551,6 +557,65 @@ def install_pin(ident: str, slug: str) -> tuple[dict, dict]:
     return row, pin
 
 
+async def pin_at(fetch: Fetch, repo: str, commit: str, folder: str) -> dict:
+    """H024 — the exact pin of the one skill in ``folder`` of ``repo`` at ``commit``, for
+    ``POST /skills/import``'s import; :class:`TapRefused` otherwise.
+
+    The same trust as a tap's index: digests of what the source serves at an exact commit,
+    read through the caller's governed fetcher. It asks for the skill's own folder only, so
+    neither the size of the repository nor a tap's folder and limits stand in the way; what
+    one pin can hold (``remote_pin``) is the limit."""
+    from .importer import _MAX_REMOTE_FILE_BYTES, _MAX_REMOTE_SKILL_BYTES
+    from .remote_pin import ENTRY_NAMES
+    from .remote_pin import MAX_REFERENCES as MAX_PIN_REFERENCES
+
+    if not all(_PATH_PART.fullmatch(part) for part in folder.split("/")):
+        raise TapRefused("invalid_path")
+    row, budget, where = {"repo": repo, "commit": commit}, [_MAX_REMOTE_SKILL_BYTES], f"{repo} @{commit[:8]}"
+
+    async def listing_of(path: str) -> list[tuple[str, str]]:
+        url = f"https://api.github.com/repos/{repo}/contents/{path}?ref={commit}"
+        try:
+            data = json.loads(await _fetch_checked(fetch, url, MAX_TREE_BYTES, budget))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise TapRefused("bad_index") from exc
+        if (not isinstance(data, list) or not all(isinstance(i, dict) for i in data)
+                or len(data) >= _LISTING_CUT):
+            raise TapRefused("bad_index", f"the list of files in {path} is not complete or not a folder's")
+        return [(str(i.get("name") or ""), str(i.get("type") or "")) for i in data]
+
+    try:
+        top = dict(await listing_of(folder))
+    except SourceMissing as exc:
+        raise TapRefused("not_at_commit", f"{where} has no folder {folder} that the hub can read; if the skill "
+                                          "moved, name its folder there with --path") from exc
+    entry = next((name for name in ENTRY_NAMES if top.get(name) == "file"), None)
+    if entry is None:
+        raise TapRefused("not_at_commit", f"{folder} in {where} holds no SKILL.md")
+    refs, folders = [], [f"{folder}/references"] if "references" in top else []
+    if folders and top["references"] != "dir":
+        raise TapRefused("unsafe_path", f"{folder}/references in {where} is not a folder")
+    visited = 0
+    while folders:
+        path, visited = folders.pop(), visited + 1
+        for name, kind in await listing_of(path):
+            full = f"{path}/{name}"
+            if not _PATH_PART.fullmatch(name) or kind not in ("file", "dir"):
+                raise TapRefused("unsafe_path", f"{_one_line(full)} in {where} is a link or has an unsafe name")
+            (refs if kind == "file" else folders).append(full)
+        if len(refs) > MAX_PIN_REFERENCES or visited + len(folders) > MAX_PIN_REFERENCES:
+            raise TapRefused("too_many_references", f"{folder} in {where} has more than {MAX_PIN_REFERENCES} "
+                                                    "reference files or folders, the most one skill takes")
+
+    async def digest(path: str) -> str:
+        content = await _fetch_checked(fetch, _raw_url(row, path), _MAX_REMOTE_FILE_BYTES, budget)
+        return hashlib.sha256(content).hexdigest()
+
+    return {"repo": repo, "commit": commit, "entry_path": f"{folder}/{entry}",
+            "content_sha256": await digest(f"{folder}/{entry}"),
+            "references": [{"path": path, "content_sha256": await digest(path)} for path in sorted(refs)]}
+
+
 def _score(needle: str, slug: str, description: str, extra: list) -> int | None:
     if not needle:
         return 3
@@ -624,6 +689,6 @@ def search(query: str = "", *, tap: str = "", limit: int = 40, imported: list | 
     return {"query": needle, "matched": len(results), "results": results[:limit]}
 
 
-__all__ = ["APPROVAL_KIND", "BUILTIN_CATALOG", "BUILTIN_PIN", "OWNER_TRUST", "TRUST_LEVELS", "TapRefused",
-           "apply_approved", "builtin_taps", "install_pin", "listing", "pin_alignment", "refresh", "remove",
-           "request_add", "search"]
+__all__ = ["APPROVAL_KIND", "BUILTIN_CATALOG", "BUILTIN_PIN", "OWNER_TRUST", "TRUST_LEVELS", "SourceMissing",
+           "TapRefused", "apply_approved", "builtin_taps", "install_pin", "listing", "pin_alignment", "pin_at",
+           "refresh", "remove", "request_add", "search"]
