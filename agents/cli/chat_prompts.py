@@ -385,6 +385,17 @@ def _payload_summary(payload: dict) -> list[str]:
     return ["payload:", GUTTER + _bounded(card_safe(text), 600)] if payload else []
 
 
+def message_lines(task: dict) -> list[str]:
+    """Where a card that sends a written message sends it, and the whole text (H062)."""
+    from agents.core.autonomy.dry_run import outgoing_message
+
+    message = outgoing_message(task)
+    if message is None:
+        return []
+    to, text = message
+    return ["to:", GUTTER + card_safe(to), "message:", *untrusted_lines(text, width=5000, max_lines=5000)]
+
+
 def render_card(ctx, task: dict) -> None:
     """One approval card. Nerva's own words at column 0; hub and model text card-safe."""
     flag = "reversible" if task.get("reversible") else "IRREVERSIBLE"
@@ -395,7 +406,7 @@ def render_card(ctx, task: dict) -> None:
     _say(ctx, "title:")
     _say(ctx, GUTTER + _bounded(card_safe(task.get("title", "")), 400))
     payload = task.get("payload") if isinstance(task.get("payload"), dict) else {}
-    for line in _payload_summary(payload):
+    for line in message_lines(task) or _payload_summary(payload):
         _say(ctx, line)
     origin = card_safe(task.get("origin", ""))[:40]
     if origin:

@@ -27,6 +27,7 @@ const SENTENCES = {
   'browser.step': ['Takes a step in a browser.', 'Face un pas într-un browser.'],
   'toolrpc.desktop_run': ['Acts on this computer’s desktop.', 'Acționează pe desktopul acestui calculator.'],
   'desktop.step': ['Acts on this computer’s desktop.', 'Acționează pe desktopul acestui calculator.'],
+  'toolrpc.channel_send': ['Sends a message to one of your named channels.', 'Trimite un mesaj într-unul dintre canalele tale cu nume.'],
   'toolrpc.speak': ['Speaks aloud in a room.', 'Vorbește cu voce tare într-o cameră.'],
   'toolrpc.image_generate': ['Generates an image.', 'Generează o imagine.'],
   'plugin.egress': ['Sends a request from a plugin to the internet.', 'Trimite o cerere de la un plugin către internet.'],

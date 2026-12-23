@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 
 from agents.core.paths import data_path
 
 from .autonomy.digest import build_evening_retro, build_morning_brief
+from .channels.outbound import resolve_destination
 from .orchestrator_bindings import bind_external_orchestrator_attribute
 
 logger = logging.getLogger("jarvis.orchestrator")
@@ -740,18 +740,21 @@ class SchedulerService:
         except Exception as e:
             logger.warning(f"Digest build failed ({kind}): {e}")
             return {"_scheduler_status": "failed"}
-        owner = os.environ.get("AUTONOMY_OWNER_CHAT_ID", "") or str(
-            self._orch.get_setting("autonomy.owner_chat_id", "") or ""
-        )
+        from .channels.session_mirror import mirror_delivery
+
+        destination, reason = resolve_destination(self._orch, "telegram")
         tg = self._orch.channels.get("telegram")
-        if tg and owner:
+        if tg and destination is not None:
             try:
-                if not await tg.send(text, chat_id=int(owner)):
+                if not await tg.send(text, **destination):
                     return {"_scheduler_status": "failed"}
+                # Its titles and notes can come from outside, so the copy is quoted (H062).
+                mirror_delivery(self._orch, "telegram", destination, text, source=f"brief:{kind}")
             except Exception as e:
                 logger.warning(f"Digest send failed ({kind}): {e}")
                 return {"_scheduler_status": "failed"}
         else:
+            logger.warning("Digest not sent (%s): %s", kind, reason or "telegram is not connected")
             return {"_scheduler_status": "failed"}
         logger.info(f"Daily digest ready: {kind}")
 

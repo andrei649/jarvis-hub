@@ -225,6 +225,8 @@ def build_decision_card(task, *, group: dict | None = None) -> dict:
     except Exception:
         pass
 
+    lines.extend(_message_lines(t, "\n".join(lines)))
+
     keyboard = [[
         {"text": '✅ Aprob o dată' if grouped_leader and action == 'accept' else label,
          "callback_data": f"{CALLBACK_PREFIX}:{t['id']}:{action}"}
@@ -254,6 +256,34 @@ def parse_callback_data(data: str) -> Optional[Tuple[int, str]]:
 
 
 # ── helpers ───────────────────────────────────────────────────────
+#: Telegram's bound on one message, in UTF-16 units after its Markdown is read.
+_CARD_UNITS = 4096
+
+
+def _units(text: str) -> int:
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _message_lines(t: dict, card: str) -> list[str]:
+    """The message this task sends and where to (H062). It ends the card, so no line of the
+    message can pass for a line of the card, and a message that does not fit says so."""
+    from .dry_run import outgoing_message
+
+    message = outgoing_message(t)
+    if message is None:
+        return []
+    to, text = message
+    head = f"_Către:_ {_md(to)}\n_Mesajul întreg:_"
+    cut = (f"_Către:_ {_md(to)}\n⚠️ _Doar începutul mesajului; are {len(text)} caractere. "
+           "Citește-l întreg în HUD înainte de a aproba:_")
+    room = _CARD_UNITS - _units(card) - 2
+    if _units(text) <= room - _units(head):
+        return [head, _md(text)]
+    room -= _units(cut)
+    shown = text.encode("utf-16-le", "surrogatepass")[:max(room, 0) * 2].decode("utf-16-le", "ignore")
+    return [cut, _md(shown)]
+
+
 def _as_dict(task) -> dict:
     if isinstance(task, dict):
         return task

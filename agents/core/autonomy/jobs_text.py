@@ -4,10 +4,11 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 
 from .. import estop, safe_mode
-from ..channels import delivery_ledger
+from ..channels import delivery_ledger, directory
+from ..channels.outbound import _owner_chat_id
+from ..channels.session_mirror import NERVA_TEXT, OUTSIDE_TEXT, OWNER_TEXT, mirror_delivery
 from . import jobs_monitor
 from .jobs_delivery import DeliveryCapacity
 from .jobs_dispatch import identity
@@ -19,6 +20,23 @@ def text_targets(options, channel):
     return options.get("deliver", [(channel or "telegram").strip().lower()])
 
 
+def is_name(target):
+    """Whether *target* is a declared channel name (``#dev``) rather than a channel id."""
+    return target.startswith("#")
+
+
+def transport(target):
+    """The channel a target is delivered on: names stand for Telegram chats (H062)."""
+    return "telegram" if is_name(target) else target
+
+
+def _author(job):
+    """Who wrote the words a job delivers. A script's or a monitored page's output is not Nerva's."""
+    if any(job.options.get(key) for key in ("script", "monitor_script", "monitor_url")):
+        return OUTSIDE_TEXT
+    return {"remind": OWNER_TEXT, "ask": NERVA_TEXT}.get(job.action.get("type"), OUTSIDE_TEXT)
+
+
 class ScheduledText:
     def __init__(self, runner):
         self.runner = runner
@@ -26,14 +44,21 @@ class ScheduledText:
         self.receipts = self.store.deliveries
 
     def destination(self, target):
+        """``(adapter, address)``: the address is a Telegram chat, with its topic when it has
+        one (``directory.parse_address``), or "" for a channel that addresses itself and for
+        a name or home that does not resolve (:meth:`destination_problem` says why)."""
         orch = self.runner._orch
-        adapter = (getattr(orch, "channels", None) or {}).get(target)
-        owner = ""
-        if target == "telegram":
-            getter = getattr(orch, "get_setting", None)
-            owner = os.environ.get("AUTONOMY_OWNER_CHAT_ID", "") or str(
-                (getter("autonomy.owner_chat_id", "") if callable(getter) else "") or "")
-        return adapter, owner.strip()
+        adapter = (getattr(orch, "channels", None) or {}).get(transport(target))
+        getter = getattr(orch, "get_setting", None)
+        try:
+            if is_name(target):
+                return adapter, directory.resolve(getter, target).address
+            if target != "telegram":
+                return adapter, ""
+            home = directory.home(getter)
+        except directory.DirectoryError as exc:
+            return adapter, f"!{exc}"
+        return adapter, home.address if home is not None else _owner_chat_id(orch)
 
     def _binding(self, job, target, destination):
         adapter, owner = destination
@@ -42,7 +67,7 @@ class ScheduledText:
         # Bind the original job, recipient and configured Telegram account without
         # displaying any of their private settings in the delivery history.
         parts = [job.created_at, identity(job), generation, target, owner]
-        if target == "telegram":
+        if transport(target) == "telegram":
             parts.extend([str(getattr(adapter, "token", "")), str(getattr(adapter, "api_base", ""))])
         return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
@@ -66,10 +91,14 @@ class ScheduledText:
         adapter, owner = destination
         if not callable(getattr(adapter, "send", None)):
             return f"channel {target!r} is not connected"
-        if target == "telegram":
+        if transport(target) == "telegram":
             if not owner:
                 return "no owner chat is configured (autonomy.owner_chat_id)"
-            if not owner.lstrip("-").isdecimal() or owner.count("-") > 1 or len(owner) > 20 or not int(owner):
+            if owner.startswith("!"):
+                return owner[1:]
+            try:
+                directory.parse_address(owner)
+            except ValueError:
                 return "Invalid owner chat configuration"
         return None
 
@@ -93,6 +122,29 @@ class ScheduledText:
             rows.append({"id": name, "label": name.replace("_", " ").capitalize(),
                          "ready": ready, "reason": reason})
         return rows
+
+    def _mirror(self, row, destination):
+        channel, address = transport(row["target"]), destination[1]
+        try:
+            kwargs = directory.parse_address(address) if channel == "telegram" else {}
+        except ValueError:      # it was sent there, so this cannot happen; the receipt stays "sent"
+            return
+        self.mirror(row["job_id"], channel, kwargs, row["text"])
+
+    def mirror(self, job_id, channel, kwargs, text):
+        """H062: add what this job delivered to the conversation of the chat it reached.
+        The message is out by now, so nothing here may change what its receipt says."""
+        from ..llm.hybrid_router import LOCAL_ONLY_AGENTS
+
+        try:
+            job = self.store.get(job_id)
+            if job is None:
+                return
+            mirror_delivery(
+                self.runner._orch, channel, kwargs, text, source=f"job:{job.id}", author=_author(job),
+                private=job.action.get("type") == "ask" and job.action.get("agent") in LOCAL_ONLY_AGENTS)
+        except Exception as exc:  # noqa: BLE001 — see above
+            logger.warning("a job's message was not added to its conversation: %s", type(exc).__name__)
 
     def public(self, row):
         result = {k: row[k] for k in ("id", "job_id", "run_id", "target", "revision",
@@ -153,6 +205,7 @@ class ScheduledText:
             if outcome.partial or outcome.ambiguous:
                 raise RuntimeError("Delivery was incomplete or unconfirmed")
             status = "sent"
+            self._mirror(claimed, destination)
             return fragment
         except TimeoutError:
             raise

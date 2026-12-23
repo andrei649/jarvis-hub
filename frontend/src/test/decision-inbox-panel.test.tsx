@@ -358,6 +358,17 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     expect(screen.getByText('false')).toBeTruthy();
   });
 
+  it.each([
+    ['toolrpc.channel_send', { args: { channel: '#dev', destination: '-1001:topic:7', text: 'build is green\nship it' } }, '#dev (-1001:topic:7)'],
+    ['channel.reply', { channel: 'telegram', text: 'build is green\nship it' }, 'telegram'],
+  ])('shows the whole message of a %s card and where it goes, without a click', async (kind, payload, to) => {
+    mockFetch({ tasks: [{ id: 8, title: 'Send', kind, risk_tier: 2, status: 'blocked', payload }] });
+    render(<DecisionInboxPanel />);
+    const region = await screen.findByRole('region', { name: 'Message to send' });
+    expect(region.textContent).toContain('build is green\nship it');
+    expect(region.textContent).toContain(to);
+  });
+
   it('preview GETs the dry-run and shows the consequences (effects + irreversible + would-execute)', async () => {
     const fn = mockFetch({
       // GET blocked queue AND the dry-run share one mock payload

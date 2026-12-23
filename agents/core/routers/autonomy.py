@@ -116,8 +116,32 @@ async def escalation_send(req: Request):
     return nocache_json(await router_.escalate(message, (body or {}).get("channels")))
 
 
+def _docket_parts(text: str) -> list[str]:
+    """*text* in parts of at most 400 UTF-16 units, the length at which Docket cuts a value."""
+    parts, units = [""], 0
+    for char in text:
+        size = 2 if ord(char) > 0xFFFF else 1
+        if units + size > 400:
+            parts.append("")
+            units = 0
+        parts[-1] += char
+        units += size
+    return parts
+
+
 def _review_tool_args(preview: dict, payload: dict) -> None:
     """Keep argument details on the admin card, out of shared previews and notifications."""
+    from agents.core.autonomy.dry_run import outgoing_message
+
+    message = outgoing_message({"kind": preview["kind"], "payload": payload})
+    if message is not None:
+        to, text = message
+        preview["target"] = to
+        preview["summary"] = "Read the whole message and where it goes before approving."
+        preview["effects"] = [{"field": "to", "value": to}, *(
+            {"field": "message" if index == 1 else f"message ({index})", "value": part}
+            for index, part in enumerate(_docket_parts(text), 1))]
+        return
     tool = payload.get("tool")
     args = payload.get("args")
     if (tool not in ("terminal_run", "file_patch") or preview["kind"] != f"toolrpc.{tool}"

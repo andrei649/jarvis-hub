@@ -278,17 +278,19 @@ async def channels_targets():
     Lists every direct-send channel, whether it is ready and, when it is not, the
     missing piece by name (`no owner chat is configured (autonomy.owner_chat_id)`).
     Unready channels are listed rather than hidden: an empty list would read as "this
-    hub cannot send", which is a different and usually wrong diagnosis."""
-    from agents.core.channels.outbound import configured_targets
+    hub cannot send", which is a different and usually wrong diagnosis. ``names`` lists
+    the names the owner declared (H062); a send takes one in place of a channel."""
+    from agents.core.channels.outbound import configured_names, configured_targets
     orch = get_orch()
     if orch is None:
         return JSONResponse({"error": "no orchestrator on this hub"}, status_code=503)
-    return nocache_json({"targets": configured_targets(orch)})
+    return nocache_json({"targets": configured_targets(orch), "names": configured_names(orch)})
 
 
 @router.post("/api/channels/send", dependencies=[Depends(admin_guard)])
 async def channels_send(body: ChannelSendBody):
-    """H018/H480 — send one message to a configured destination.
+    """H018/H480 — send one message to a configured destination: a channel id, or a name the
+    owner declared (``#dev``, H062).
 
     Admin-guarded and reversible-tier: a bare outbound message to the owner's own
     channel does not queue for approval, so the IntentLog record is its only trace and

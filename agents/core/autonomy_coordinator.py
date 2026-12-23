@@ -976,6 +976,9 @@ class AutonomyCoordinator:
         from .channels.pending_input_runtime import register_clarify_tool
 
         register_clarify_tool(server, self._orch)
+        from .channels.send_tool import register_channel_send_tool
+
+        register_channel_send_tool(server, self._orch)
         server.register_tool(
             "image_generate", image_dispatcher.execute, gated=True,
             description="Propose one image: local ComfyUI by default, or explicit paid OpenAI cloud generation; human approval required.",
@@ -2404,7 +2407,7 @@ class AutonomyCoordinator:
         # Request time only queues a draft; approved tasks send through the
         # already-registered ChannelManager and record the outbound message in
         # the same bounded inbox thread.
-        from .channel_reply import ChannelReplyBroker
+        from .channel_reply import ChannelReplyBroker, reply_mirror
 
         bind_external_orchestrator_attribute(
             self._orch,
@@ -2414,7 +2417,7 @@ class AutonomyCoordinator:
                 enqueue=self._governed_enqueue,
                 channel_manager=getattr(self._orch, "channel_manager", None),
                 audit=getattr(self._orch, "audit", None),
-                kernel=_broker_kernel,
+                kernel=_broker_kernel, mirror=reply_mirror(self._orch),
             ),
         )
         executor.register("channel.reply", self._orch.channel_replies.execute)

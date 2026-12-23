@@ -533,9 +533,9 @@ def validate_options(options: Any, *, check_scripts: bool = True, url_screen=Non
     if "deliver" in options:
         targets = options["deliver"]
         if not isinstance(targets, list) or len(targets) > 8 or any(
-            not isinstance(t, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", t) for t in targets
+            not isinstance(t, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}|#[a-z0-9][a-z0-9_-]{0,30}", t) for t in targets
         ) or len(set(targets)) != len(targets):
-            raise ValueError("deliver must list up to 8 unique configured channel names")
+            raise ValueError("deliver must list up to 8 unique configured channel names, or #names from /channels")
     return json.loads(json.dumps(options))
 
 
@@ -2717,6 +2717,9 @@ class JobRunner:
             raise TimeoutError(f"{name} send timed out after {SEND_TIMEOUT_SECONDS:g}s") from exc
 
     async def _send(self, text: str, channel: str | None, destination=None) -> str:
+        from ..channels.directory import parse_address
+        from .jobs_text import transport
+
         channel = (channel or "telegram").strip().lower()
         adapter, owner = destination or self.text_delivery.destination(channel)
         if adapter is None:
@@ -2729,10 +2732,11 @@ class JobRunner:
             if getattr(adapter.send, "__outbound_safe__", False)
             else {}
         )
-        if channel == "telegram":
-            if not owner.strip():
-                raise RuntimeError("no owner chat is configured (autonomy.owner_chat_id)")
-            ok = await adapter.send(text, chat_id=int(owner), **send_options)
+        if transport(channel) == "telegram":
+            problem = self.text_delivery.destination_problem(channel, (adapter, owner.strip()))
+            if problem:
+                raise RuntimeError(problem)
+            ok = await adapter.send(text, **parse_address(owner), **send_options)
         else:
             ok = await adapter.send(text, **send_options)
         if not ok:

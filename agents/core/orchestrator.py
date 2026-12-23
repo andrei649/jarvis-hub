@@ -6,6 +6,7 @@ skills system, checkpointing, agent handoff, promotion/demotion.
 
 import asyncio
 import contextvars
+import dataclasses
 import functools
 import hashlib
 import inspect
@@ -2442,10 +2443,11 @@ class Orchestrator:
         observe_only = bool(kwargs.pop("observe_only", False))
         # H057 normalization happens once at ingress; observed text stays literal.
         origin_token = bind_action_origin(action_origin)
-        principal_token = bind_turn_principal(
-            self._channel_principal(channel, kwargs.get("sender"), kwargs.get("chat_id"),
-                                    self._principal_chat_type(channel, kwargs))
-        )
+        principal = self._channel_principal(channel, kwargs.get("sender"), kwargs.get("chat_id"),
+                                            self._principal_chat_type(channel, kwargs))
+        if channel == "telegram" and kwargs.get("message_thread_id"):
+            principal = dataclasses.replace(principal, thread=str(kwargs["message_thread_id"]))   # H062: /sethome
+        principal_token = bind_turn_principal(principal)
         reset_trigger_token = _reset_trigger_turn.set(True)     # H058: see reset_triggers_judged
         # DRA-08: one description of *who is talking to us*, built from the
         # identity metadata the adapters already put on the wire (telegram

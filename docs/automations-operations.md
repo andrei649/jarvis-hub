@@ -65,7 +65,9 @@ in Chat alone does not schedule anything.
 Results start with external delivery off. An agent task can still use its
 configured models and tools, including network services. Review those settings
 before accepting. A missing named agent stops that task from running as a
-different agent. Use the job editor to change delivery.
+different agent. Use the job editor to change delivery. A delivery can be a channel
+(`telegram`) or a chat you named (`#dev`); see
+[/sethome and /channels](SESSION_COMMANDS.md#sethome-and-channels--where-nervas-own-messages-go).
 
 The profile keeps up to 32 pending suggestions across restarts. Two windows
 accepting the same suggestion share one creation receipt. If a reply is lost,

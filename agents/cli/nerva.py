@@ -3829,7 +3829,7 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
         if not pending:
             ctx.say("no pending approvals")
             return EXIT_OK
-        from .chat_prompts import card_safe
+        from .chat_prompts import card_safe, message_lines
 
         for task in pending:
             flag = "reversible" if task.get("reversible") else "IRREVERSIBLE"
@@ -3839,6 +3839,8 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
                 f"#{card_safe(task.get('id', '?'))[:20]}  tier {card_safe(task.get('risk_tier', '?'))[:8]}  "
                 f"{flag:12s}  {card_safe(task.get('kind', '?'))[:80]}  — {card_safe(task.get('title', ''))[:400]}"
             )
+            for line in message_lines(task):
+                ctx.say(f"  {line}")
             note = _approval_mode_note(task.get("approval_mode"), task.get("asked_under"))
             if note:
                 ctx.say(f"  {note}")
@@ -8579,6 +8581,26 @@ def _read_body(stream: Any, label: str, *, verb: str = "nerva send",
     return text, ""
 
 
+def _say_send_names(ctx: Context, named: list[dict]) -> None:
+    """H062 — the owner's channel names. Quoted: a shell reads a bare ``#`` as a comment."""
+    for row in named:
+        mark = "ready " if row.get("ready") else "not ok"
+        ctx.say(f"--channel '{_plain(row.get('name', '?'), 32)}' {mark}  {_plain(row.get('reason', ''))}")
+
+
+def _send_list_name(ns: argparse.Namespace, ctx: Context, only: str, named: list[dict]) -> int:
+    found = [row for row in named if row.get("name") == only]
+    if not found:
+        known = ", ".join(sorted(_plain(row.get("name", ""), 32) for row in named))
+        ctx.err.write(f"no channel is named '{only[:32]}'. Named: {known or '(none)'}\n")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump({"names": found})
+    else:
+        _say_send_names(ctx, found)
+    return EXIT_OK
+
+
 def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
     """One message, no model call. Queue acceptance is never delivery confirmation.
 
@@ -8594,8 +8616,8 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
         if only:
             from agents.core.channels.outbound import DIRECT_SEND_CHANNELS
 
-            if only not in DIRECT_SEND_CHANNELS:
-                ctx.err.write(f"--list filters by a direct-send channel: "
+            if only not in DIRECT_SEND_CHANNELS and not only.startswith("#"):
+                ctx.err.write(f"--list filters by a direct-send channel or a #name: "
                               f"{', '.join(DIRECT_SEND_CHANNELS)}; not '{only[:32]}'\n")
                 return EXIT_USAGE
         client = ctx.client()
@@ -8606,6 +8628,10 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
         except HubError:
             targets = None
         rows_t = targets.get("targets") if isinstance(targets, dict) else None
+        named = [row for row in (targets.get("names") or [] if isinstance(targets, dict) else [])
+                 if isinstance(row, dict)]
+        if only.startswith("#"):
+            return _send_list_name(ns, ctx, only, named)
         if only and isinstance(rows_t, list):
             known = sorted(_plain(r.get("channel", ""), 32) for r in rows_t if isinstance(r, dict))
             rows_t = [r for r in rows_t if isinstance(r, dict) and r.get("channel") == only]
@@ -8620,6 +8646,8 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
             for row in rows_t:
                 mark = "ready " if row.get("ready") else "not ok"
                 ctx.say(f"--channel {_plain(row.get('channel', '?'), 32):<9} {mark}  {_plain(row.get('reason', ''))}")
+            if not only:
+                _say_send_names(ctx, named)
             if rows_t and not any(row.get("ready") for row in rows_t):
                 # Spark S-003: the first empty state a stranger meets on the way to their
                 # first automation deserves one honest, human line. Delete freely.
@@ -8638,7 +8666,7 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
                 ctx.err.write(f"no targets found for channel '{only}' on this hub\n")
                 return EXIT_FAILED
         if ns.json:
-            ctx.dump({"targets": rows_t, "threads": rows})
+            ctx.dump({"targets": rows_t, "names": named, "threads": rows})
         elif not rows:
             ctx.say("no inbox targets — receive a message in a configured channel first")
         else:
@@ -8649,8 +8677,8 @@ def cmd_send(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_OK
 
     # The target id is checked before anything is read, so a bad id costs no stdin.
-    if ns.channel and not re.fullmatch(r"[a-z0-9_-]{1,32}", ns.channel):
-        ctx.err.write("--channel takes a channel id from `nerva send --list`\n")
+    if ns.channel is not None and not re.fullmatch(r"[a-z0-9_-]{1,32}|#[A-Za-z0-9][A-Za-z0-9_-]{0,30}", ns.channel):
+        ctx.err.write("--channel takes a channel id or a '#name' from `nerva send --list`\n")
         return EXIT_USAGE
     # An id is a single path segment, never a URL, a display name or a guessed recipient.
     if not ns.channel and not re.fullmatch(r"[A-Za-z0-9_:-]{1,200}", ns.to or ""):

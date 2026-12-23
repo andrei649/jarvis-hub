@@ -25,7 +25,7 @@ import logging
 import re
 import shlex
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 logger = logging.getLogger("jarvis.commands")
@@ -130,6 +130,9 @@ class Principal:
     #: H058: ``dm`` or ``group`` — which list of ``commands.user_allowed_commands`` a
     #: non-owner's commands are judged against (a channel with no chat type is a DM).
     scope: str = "dm"
+    #: H062: the topic of *chat* the turn came from, when that chat has topics. Not part of
+    #: who the principal is, so it takes no part in comparisons.
+    thread: str | None = field(default=None, compare=False)
 
 
 @dataclass
@@ -1291,6 +1294,7 @@ async def _memory(ctx: CommandContext) -> str:
 
 
 def build_default_registry() -> CommandRegistry:
+    from .channel_directory_commands import channels_command, sethome_command
     from .checkpoint_commands import checkpoint_command
     from .diagnostic_commands import debug_command
     from .diff_commands import diff_command
@@ -1396,6 +1400,10 @@ def build_default_registry() -> CommandRegistry:
     registry.register(SlashCommand("heartbeat", "repeat a bounded prompt in this conversation",
                                    heartbeat_command, tier=ADMIN, aliases=("hb",),
                                    usage="every <interval> <prompt> [--times N] | status | pause | resume | clear"))
+    registry.register(SlashCommand("sethome", "make this chat the home for Nerva's own Telegram messages",
+                                   sethome_command, tier=ADMIN, usage="[off]"))
+    registry.register(SlashCommand("channels", "name this chat so sends and jobs can deliver to it, or list the names",
+                                   channels_command, tier=ADMIN, usage="[list] | name <name> | forget <name>"))
     registry.register(SlashCommand("context", "what fills the model's window in this conversation",
                                    _context_meter, tier=ADMIN, usage="[all]"))
     registry.register(SlashCommand("compress", "what compaction does to this conversation now (it changes nothing)",

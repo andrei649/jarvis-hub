@@ -492,6 +492,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="channels",key="web_enabled",      value=True,                  label="Web channel",        kind="toggle"),
     dict(category="channels",key="streaming_replies", value=True,                 label="Write chat replies in place as they are produced (channels that can edit a message)", kind="toggle"),
     dict(category="channels",key="pending_inputs_enabled", value=False, label="Chat clarification preview (restart to apply)", kind="toggle"),
+    dict(category="channels", key="directory", value={}, label="Named channels: the owner's names for Telegram chats and topics, and \"home\" for Nerva's own messages (/sethome, /channels)", kind="json"),
     dict(category="channels", key="config", value={}, label="Channel settings set in the HUD Channels panel (no secrets; .env wins; restart to apply)", kind="json"),
     # G12 (H560/H614) — the OpenAI-compatible API (/v1/chat/completions, /v1/responses,
     # /v1/models). Off by default; an administrator can pin it (managed config.yaml).
@@ -1576,6 +1577,7 @@ LITERAL: dict[tuple[str, str], str] = {
                          "a reference in its command would put a variable the list withholds on the child's argv"),
     ("autonomy", "owner_chat_id"): _OWNER_BINDING,
     ("autonomy", "owner_user_ids"): _OWNER_BINDING,
+    ("channels", "directory"): "where Nerva's own messages go: it moves only by a settings write",
     ("llm", "default_model"): _MODEL_CHOICE,
     ("llm", "auxiliary_models"): _MODEL_CHOICE,
     ("llm", "local_fallbacks"): _MODEL_CHOICE,
@@ -1744,6 +1746,10 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             from .channels.media_limits import configuration_problem
 
             err = configuration_problem(value)
+        if err is None and (cat, key) == ("channels", "directory"):
+            from .channels.directory import configuration_problem
+
+            err = configuration_problem(value)     # H062: name → chat, bounded
         if err is None and (cat, key) == ("autonomy", "agent_modes"):
             from .autonomy.mode import overrides_problem
 

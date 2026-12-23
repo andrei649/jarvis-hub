@@ -10,13 +10,14 @@ import asyncio
 import contextvars
 import logging
 import math
-from contextlib import AsyncExitStack, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from time import time
 
 from ..commands import side_question_command_name
 from ..paths import data_path
 from .session import SessionSource, build_session_key, session_type
+from .session_mirror import Copies
 from .session_reset import (
     SessionResetError,
     SessionResetStore,
@@ -54,6 +55,7 @@ class ChannelSessionLifecycle:
         self.closed = False
         progress_clock = getattr(orch, "_session_progress_clock", None)
         self.stalls = StallWatcher(clock=progress_clock) if progress_clock is not None else StallWatcher()
+        self.copies = Copies()   # H062: delivered messages still to be added to their conversation
 
     def now(self) -> datetime:
         value = self.clock()
@@ -73,7 +75,8 @@ class ChannelSessionLifecycle:
         snapshot = load_memory_snapshot(key)
         return snapshot.get("session_id") == key and snapshot.get("turns") == []
 
-    async def _new_memory_session(self, key: str, *, prior_route: bool) -> str:
+    async def _new_memory_session(self, key: str, *, prior_route: bool, unlisted: bool = False) -> str:
+        """*unlisted* keeps it out of the conversation history until it holds a turn."""
         from ..memory.persistence import memory_dir
 
         conversation = getattr(self.orch.memory, "conversation", None)
@@ -81,12 +84,30 @@ class ChannelSessionLifecycle:
         if (persistent and (prior_route or (memory_dir() / f"{key}.json").exists())
                 and not self._existing_empty_snapshot(key)):
             raise SessionResetError("Existing transcript unavailable")
-        selected = await self.orch.memory.new_session(key)
+        placeholder = {"startup_placeholder": True} if unlisted and conversation is not None else {}
+        selected = await self.orch.memory.new_session(key, **placeholder)
         if persistent:
             conversation._save_snapshot(selected)
             if not self._existing_empty_snapshot(selected):
                 raise SessionResetError("New transcript could not be saved")
         return selected
+
+    def _unanswered(self, session: str) -> bool:
+        """Whether *session* holds nothing a person wrote: it is empty, or has only messages
+        Nerva sent. A reset by time passes it over. There is nothing to forget in it, each
+        sweep would otherwise open one more conversation for a silent chat, and an answer to
+        the last of those messages must still find it."""
+        conversation = self._conversation()
+        turns = (getattr(conversation, "sessions", None) or {}).get(session)
+        if turns is not None:
+            return all(turn.role == "assistant" for turn in turns)
+        if not getattr(conversation, "persist", False):
+            return False
+        from ..memory.persistence import load_memory_snapshot
+
+        snapshot = load_memory_snapshot(session)
+        return (snapshot.get("session_id") == session and isinstance(snapshot.get("turns"), list)
+                and all(isinstance(turn, dict) and turn.get("role") == "assistant" for turn in snapshot["turns"]))
 
     def reset_requested(self, text: str) -> bool:
         return reset_triggered(self.orch.get_setting, text)
@@ -132,69 +153,140 @@ class ChannelSessionLifecycle:
                 return await self._observe(source, text, base=base, kind=kind, draft=draft, shared=shared)
             if side_question_command_name(text) is not None:
                 return await self._side_question(source, text, base=base, shared=shared)
-            async with self.orch.turn_lease(base) as acquired:
-                if not acquired:
+            async with self._current_session(source, base=base, kind=kind, shared=shared, text=text,
+                                             authorize_reset=authorize_reset) as current:
+                if current is None:
                     return TURN_BUSY_REPLY
-                state = self.store.state(base)
-                policy = resolve_policy(self.orch.get_setting, source.channel, kind)
-                explicit = not observe_only and self.reset_requested(text)
-                now = self.now()
-                reset = explicit or (not observe_only and state.last_activity is not None
-                                     and should_reset(state.last_activity, now, policy))
-                current = self.orch._channel_sessions.get(base, generation_key(base, state.generation))
-                async with AsyncExitStack() as leases:
-                    held = await leases.enter_async_context(self.orch.turn_lease(current))
-                    if not held:
-                        return TURN_BUSY_REPLY
-                    key = generation_key(base, state.generation + int(reset))
-                    selected_held = await leases.enter_async_context(self.orch.turn_lease(key))
-                    if not selected_held:
-                        return TURN_BUSY_REPLY
-                    selected = None if reset else self.orch._channel_sessions.get(base)
-                    if selected is None:
-                        if shared and state.generation == 0 and not reset:
-                            selected = self.orch._session_id_default
-                        elif await self.orch.memory.resume_session(key):
-                            selected = key
-                        else:
-                            selected = await self._new_memory_session(
-                                key, prior_route=state.active and not reset)
-                    actual_held = await leases.enter_async_context(self.orch.turn_lease(selected))
-                    if not actual_held:
-                        return TURN_BUSY_REPLY
-                    # Prepare the new memory session before committing the route.
-                    # A refused create/resume must leave the old route intact.
-                    if reset:
-                        # The owner configured idle/daily rollover; only an explicit
-                        # command needs the turn's authority rechecked at commit.
-                        if explicit and authorize_reset is not None and authorize_reset() is not True:
-                            raise SessionResetError("Reset authority changed")
-                        state = self.store.rotate(base, now, source.channel, kind)
-                    self.store.touch(base, now, source.channel, kind)
-                    if not (shared and state.generation == 0):
-                        self.orch._channel_sessions[base] = selected
-                    if (reset and current and selected and current != selected
-                            and current != self.orch._session_id_default):
-                        from ..session_loops import migrate_session
-
-                        # G2: the chat's loop and plan mode follow it to its new session.
-                        migrate_session(str(current), str(selected), channel=source.channel)
-                    if explicit:
-                        return RESET_ACK
-                    try:
-                        if observe_only:
-                            return await self.orch._run_channel_session_turn(
-                                selected, text, source.channel, observe_only=True, draft=draft)
-                        with self.track(base):
-                            return await self.orch._run_channel_session_turn(
-                                selected, text, source.channel, observe_only=False, draft=draft)
-                    finally:
-                        # Completion is route activity; pending eligibility is a
-                        # separate ephemeral record, never persisted inbound text.
-                        self.store.touch(base, self.now(), source.channel, kind)
+                selected, explicit = current
+                if explicit:
+                    return RESET_ACK
+                try:
+                    with self.track(base):
+                        return await self.orch._run_channel_session_turn(
+                            selected, text, source.channel, observe_only=False, draft=draft)
+                finally:
+                    # Completion is route activity; pending eligibility is a
+                    # separate ephemeral record, never persisted inbound text.
+                    self.store.touch(base, self.now(), source.channel, kind)
         except (SessionResetError, RewindRefused, OverflowError, OSError):
             logger.warning("channel session lifecycle unavailable")
             return UNAVAILABLE
+
+    @asynccontextmanager
+    async def _current_session(self, source: SessionSource, *, base: str, kind: str, shared: bool,
+                               text: str | None = None, authorize_reset=None):
+        """The session this route is on, held under its leases, any due reset applied.
+
+        Yields ``(session id, whether *text* asked for the reset)``, or None when another
+        turn kept the route busy past the lease's bound. *text* is the message that opens a
+        turn; a copy of a sent message passes none, so it can never ask for a reset.
+        """
+        async with self.orch.turn_lease(base) as acquired:
+            if not acquired:
+                yield None
+                return
+            state = self.store.state(base)
+            policy = resolve_policy(self.orch.get_setting, source.channel, kind)
+            explicit = text is not None and self.reset_requested(text)
+            now = self.now()
+            current = self.orch._channel_sessions.get(base, generation_key(base, state.generation))
+            reset = explicit or (state.last_activity is not None
+                                 and should_reset(state.last_activity, now, policy)
+                                 and not self._unanswered(current))
+            async with AsyncExitStack() as leases:
+                held = await leases.enter_async_context(self.orch.turn_lease(current))
+                if not held:
+                    yield None
+                    return
+                key = generation_key(base, state.generation + int(reset))
+                selected_held = await leases.enter_async_context(self.orch.turn_lease(key))
+                if not selected_held:
+                    yield None
+                    return
+                selected = None if reset else self.orch._channel_sessions.get(base)
+                if selected is None:
+                    if shared and state.generation == 0 and not reset:
+                        selected = self.orch._session_id_default
+                    else:
+                        with self._selection(keep=text is None):
+                            if await self.orch.memory.resume_session(key):
+                                selected = key
+                            else:
+                                selected = await self._new_memory_session(
+                                    key, prior_route=state.active and not reset)
+                actual_held = await leases.enter_async_context(self.orch.turn_lease(selected))
+                if not actual_held:
+                    yield None
+                    return
+                # Prepare the new memory session before committing the route.
+                # A refused create/resume must leave the old route intact.
+                if reset:
+                    # The owner configured idle/daily rollover; only an explicit
+                    # command needs the turn's authority rechecked at commit.
+                    if explicit and authorize_reset is not None and authorize_reset() is not True:
+                        raise SessionResetError("Reset authority changed")
+                    state = self.store.rotate(base, now, source.channel, kind)
+                self.store.touch(base, now, source.channel, kind)
+                if not (shared and state.generation == 0):
+                    self.orch._channel_sessions[base] = selected
+                if (reset and current and selected and current != selected
+                        and current != self.orch._session_id_default):
+                    from ..session_loops import migrate_session
+
+                    # G2: the chat's loop and plan mode follow it to its new session.
+                    migrate_session(str(current), str(selected), channel=source.channel)
+                yield selected, explicit
+
+    async def append(self, source: SessionSource, text: str, *, shared: bool, channel: str | None) -> bool:
+        """H062: add a message Nerva sent on its own to the session this route is on.
+
+        *channel* is what the turn is recorded under; None for a note that holds none of the
+        message. True once stored; False when the route stayed busy. Raises when it cannot be stored:
+        a transcript that is missing or unreadable is never replaced by a fresh one here.
+        """
+        base = self.orch._session_id_default if shared else build_session_key(source)
+        if base is None:
+            raise SessionResetError("There is no conversation yet")
+        if shared and self._unrouted(source, base):
+            # No channel ever moved the shared conversation: it is the default session,
+            # and opening a route for it here would start resetting the owner's HUD.
+            async with self.orch.turn_lease(base) as held:
+                if not held:
+                    return False
+                if base not in self._conversation().sessions:
+                    with self._selection(keep=True):
+                        if not await self.orch.memory.resume_session(base):
+                            await self._new_memory_session(base, prior_route=False)
+                await self.orch.memory.add_turn(base, "assistant", text, channel=channel)
+                return True
+        async with self._current_session(source, base=base, kind=session_type(source),
+                                         shared=shared) as current:
+            if current is None:
+                return False
+            await self.orch.memory.add_turn(current[0], "assistant", text, channel=channel)
+            return True
+
+    def _conversation(self):
+        return getattr(self.orch.memory, "conversation", self.orch.memory)
+
+    @contextmanager
+    def _selection(self, *, keep: bool):
+        """Opening a session selects it. With *keep* the owner's selection stays: the
+        session was opened to store something in it, not to talk in it."""
+        conversation = self._conversation()
+        before = getattr(conversation, "current_session_id", None)
+        try:
+            yield
+        finally:
+            if keep and hasattr(conversation, "current_session_id"):
+                conversation.current_session_id = before
+
+    def _unrouted(self, source: SessionSource, base: str) -> bool:
+        """Whether the shared conversation has no route of its own (``_session_channel_input``)."""
+        state = self.store.state(base)
+        policy = resolve_policy(self.orch.get_setting, source.channel, session_type(source))
+        return (policy.mode == "none" and base not in self.orch._channel_sessions
+                and not state.active and state.generation == 0)
 
     async def _side_question(self, source: SessionSource, text: str, *, base: str, shared: bool) -> str:
         """H414: a ``/btw`` is a read-only peek at the route's current session.
@@ -335,7 +427,11 @@ class ChannelSessionLifecycle:
                     self.store.retire(state.base)
                     self.orch._channel_sessions.pop(state.base, None)
                     retired += 1
-                elif should_reset(state.last_activity, now, policy):
+                elif should_reset(state.last_activity, now, policy) and not self._unanswered(current):
+                    if not await self._prepare_next(state):
+                        continue
+                    if actual is not None and actual is not lock and actual.locked():
+                        continue    # a turn opened this session directly while we prepared
                     previous = self.orch._channel_sessions.get(
                         state.base, generation_key(state.base, state.generation))
                     self.store.rotate(state.base, now, state.channel, state.kind)
@@ -354,11 +450,32 @@ class ChannelSessionLifecycle:
                     del locks[state.base]
         return {"retired": retired, "rotated": rotated}
 
+    async def _prepare_next(self, state) -> bool:
+        """Save the empty session an idle route moves on to, before it moves. The history
+        does not list it while it is empty.
+
+        A route that is known but has no transcript is a lost one and is refused; without
+        this the chat's next message after a sweep met that refusal. False leaves the route
+        where it is, to be tried by the next sweep.
+        """
+        if not getattr(self._conversation(), "persist", False):
+            return True
+        key = generation_key(state.base, state.generation + 1)
+        try:
+            if not self._existing_empty_snapshot(key):
+                with self._selection(keep=True):
+                    await self._new_memory_session(key, prior_route=False, unlisted=True)
+            return True
+        except (SessionResetError, OSError, ValueError):
+            logger.warning("an idle channel route was not reset: its next session could not be prepared")
+            return False
+
     async def check_stalls(self) -> int:
         return await self.stalls.check(self.orch.get_setting("sessions.stall_seconds", 300), self._notify_stall)
 
     async def close(self) -> int:
         self.closed = True
+        await self.copies.close()
         return await self.stalls.close()
 
     async def _notify_stall(self, base, episode, idle) -> bool:
@@ -372,7 +489,8 @@ class ChannelSessionLifecycle:
             return False
         minutes = max(1, int(idle // 60))
         notice = f"Nerva has made no progress on a pending conversation for {minutes} min."
-        result = await send_to_target(self.orch, target, notice, source="session.stall", plain=True)
+        result = await send_to_target(self.orch, target, notice, source="session.stall", plain=True,
+                                      mirror=False)
         return bool(result.get("ok"))
 
 

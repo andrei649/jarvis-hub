@@ -953,12 +953,25 @@ class TelegramChannel(ChannelAdapter):
             logger.warning("Telegram system notice delivery failed: %s", type(exc).__name__)
             return False
 
-    async def send_scheduled_text(self, text: str, *, chat_id: int) -> bool:
+    @staticmethod
+    def _scheduled_target(chat_id, message_thread_id) -> Optional[dict]:
+        """The Bot API fields of a bound chat and its topic, or None when either is malformed."""
+        if type(chat_id) is not int or not chat_id:
+            return None
+        if message_thread_id is None:
+            return {'chat_id': chat_id}
+        if type(message_thread_id) is not int or message_thread_id <= 0:
+            return None
+        return {'chat_id': chat_id, 'message_thread_id': message_thread_id}
+
+    async def send_scheduled_text(self, text: str, *, chat_id: int,
+                                  message_thread_id: Optional[int] = None) -> bool:
         """One bounded plain-text request, without fallback, retries or exception logging."""
-        if not isinstance(text, str) or not 0 < len(text) <= 2000 or type(chat_id) is not int or not chat_id:
+        target = self._scheduled_target(chat_id, message_thread_id)
+        if not isinstance(text, str) or not 0 < len(text) <= 2000 or target is None:
             return False
         response = await self._post(self.api_base + '/sendMessage',
-                                          json={'chat_id': chat_id, 'text': text})
+                                          json={**target, 'text': text})
         if not response.is_success:
             delivery_ledger.note_send_failure(status=response.status_code)
         return self._scheduled_ack(response)
@@ -972,13 +985,15 @@ class TelegramChannel(ChannelAdapter):
             delivery_ledger.note_unconfirmed_ack()
         return confirmed
 
-    async def send_media(self, data: bytes, *, mime: str, filename: str, chat_id: int) -> bool:
-        """Send captured bounded bytes to an already-bound owner. Never retries."""
+    async def send_media(self, data: bytes, *, mime: str, filename: str, chat_id: int,
+                         message_thread_id: Optional[int] = None) -> bool:
+        """Send captured bounded bytes to an already-bound chat. Never retries."""
         import re
         from ..artifact_store import MAX_UPLOAD, sniff
 
+        target = self._scheduled_target(chat_id, message_thread_id)
         if (not isinstance(data, bytes) or not 0 < len(data) <= MAX_UPLOAD
-                or type(chat_id) is not int or not chat_id
+                or target is None
                 or not isinstance(filename, str)
                 or not re.fullmatch(r'(?:ba-[a-f0-9]{32}|md-[a-f0-9]{12}|[a-f0-9]{32})', filename)):
             return False
@@ -988,7 +1003,8 @@ class TelegramChannel(ChannelAdapter):
         except ValueError:
             return False
         response = await self._post(self.api_base + '/sendDocument',
-            data={'chat_id': str(chat_id)}, files={'document': (filename, data, mime)})
+            data={key: str(value) for key, value in target.items()},
+            files={'document': (filename, data, mime)})
         return self._scheduled_ack(response)
 
     # ── G16 (H070): files a turn produced, attached to its reply ─────────────────

@@ -1995,6 +1995,31 @@ Vault, DNS and TLS tests establish this source behavior. Live provider availabil
 billing, Docker worker, native platform and HUD/mobile controls remain separate
 acceptance requirements; the production flag remains off by default.
 
+## H062 — named channels and the home channel
+
+### `channels.directory`
+
+**Default: `{}` — no names; Nerva's own Telegram messages go to `autonomy.owner_chat_id`**
+(`agents/core/channels/directory.py`; declared in `agents/core/settings_db.py`). A runtime
+setting, read on every send:
+
+```json
+{"home": {"channel": "telegram", "chat_id": -1001234567890},
+ "dev":  {"channel": "telegram", "chat_id": -1001234567890, "thread_id": 7}}
+```
+
+- `home` receives briefs, scheduled jobs, webhook notices and direct sends to `telegram`.
+  A reminder that sends files goes there once it is saved after the home was set. Approval cards and owner prompts stay in the owner chat.
+- Any other name is addressed as `#name` in a send, a job's delivery list or the
+  `channel_send` tool. Up to 64 names of 1 to 31 lower-case letters, digits, `-` or `_`; a
+  channel's own id cannot be a name.
+- Written by `/sethome` and `/channels` (owner only, audited) or in Admin → Settings. An
+  administrator can pin it. Values are taken literally: `${VAR}` is not expanded.
+- **Fails closed:** an entry that cannot be read is refused by name and is never replaced by
+  another chat, not even the owner's.
+
+**Revert:** `/sethome off`, `/channels forget <name>`, or set `{}`.
+
 ## H058 — who may run which slash command
 
 A **runtime setting**, like `llm.execute_code`: it lives in the settings store (Admin →

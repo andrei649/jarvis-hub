@@ -18,6 +18,8 @@ from .automation_contracts import (
 from .autonomy.dry_run import preview_task
 from .channel_inbox import SUPPORTED_INBOX_CHANNELS, ChannelInboxStore
 from .channels.ephemeral import EphemeralReply, ephemeral_ttl
+from .channels.outbound_safety import is_silence
+from .channels.session_mirror import NERVA_TEXT, mirror_delivery
 
 logger = logging.getLogger("jarvis.channel_reply")
 
@@ -107,18 +109,29 @@ def _inbox_message_id(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
+def reply_mirror(orch) -> Callable[[str, dict, str], None]:
+    """H062: the *mirror* a broker takes, over *orch*'s conversations."""
+    def mirror(channel: str, kwargs: dict, text: str) -> None:
+        mirror_delivery(orch, channel, kwargs, text, source="approved-reply", author=NERVA_TEXT)
+
+    return mirror
+
+
 class ChannelReplyBroker:
     """Reply draft -> approval queue -> live channel send."""
 
     def __init__(self, *, inbox: ChannelInboxStore | None = None,
                  enqueue: Callable | None = None, channel_manager=None,
-                 agent: str = "veronica", audit=None, kernel=None) -> None:
+                 agent: str = "veronica", audit=None, kernel=None,
+                 mirror: Callable[[str, dict, str], None] | None = None) -> None:
         self._inbox = inbox or ChannelInboxStore()
         self._enqueue = enqueue
         self._channel_manager = channel_manager
         self.agent = agent
         self._audit = audit
         self._kernel = kernel
+        #: H062: adds a sent reply to the conversation of the chat it went to.
+        self._mirror = mirror
 
     def request(self, thread_id: str, text: str, *, agent: str | None = None,
                 source: str = "") -> dict:
@@ -247,6 +260,9 @@ class ChannelReplyBroker:
             return {"status": "failed", "reason": "send_failed", "channel": channel}
         if not sent:
             return {"status": "failed", "reason": "send_failed", "channel": channel}
+        # The worker may run a task again after its reply went out; the inbox already holds
+        # it then, and so does the conversation.
+        repeated = key is not None and self._inbox.get_message(_inbox_message_id(key)) is not None
         self._inbox.record_outbound(
             channel,
             text,
@@ -256,6 +272,9 @@ class ChannelReplyBroker:
             **({"message_id": _inbox_message_id(key)} if key is not None else {}),
         )
         self._record("channel_reply.execute", channel, thread_id=thread_id)
+        if self._mirror is not None and not repeated and not isinstance(text, EphemeralReply) \
+                and not is_silence(text):
+            self._mirror(channel, reply, text)
         return {"status": "ok", "channel": channel, "thread_id": thread_id}
 
     def _record(self, action: str, why: str, **meta) -> None:

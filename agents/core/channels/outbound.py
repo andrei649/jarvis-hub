@@ -31,7 +31,10 @@ length bound applies to what is actually delivered, subject included.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any
+
+from . import directory
 
 logger = logging.getLogger("jarvis.channels.outbound")
 
@@ -71,6 +74,47 @@ def _owner_chat_id(orch: Any, *, configured_owner: Any = _UNSET_OWNER_CHAT) -> s
     return str(get_setting(OWNER_CHAT_SETTING, "") or "").strip()
 
 
+@dataclass(frozen=True)
+class Target:
+    """A resolved destination: the channel, its send kwargs, and ``#name`` when addressed by one."""
+
+    channel: str
+    kwargs: dict[str, Any]
+    name: str = ""
+
+
+def resolve_target(orch: Any, address: str) -> tuple[Target | None, str]:
+    """H062 — ``(target, "")`` for a channel id or a declared name, ``(None, reason)`` otherwise.
+
+    A channel's own id always means the channel (a name cannot be one), so ``telegram`` keeps
+    its meaning. A name works with or without its ``#``; one nobody declared is refused with
+    the names that exist.
+    """
+    wanted = str(address or "").strip().lower()
+    get_setting = getattr(orch, "get_setting", None)
+    declared = directory.normalize_name(wanted) in directory.names(get_setting)
+    if wanted in DIRECT_SEND_CHANNELS or not (declared or wanted.startswith("#")):
+        kwargs, reason = resolve_destination(orch, wanted)
+        return (None, reason) if kwargs is None else (Target(wanted, kwargs), "")
+    try:
+        found = directory.resolve(get_setting, wanted)
+    except directory.DirectoryError as exc:
+        return None, str(exc)
+    if (getattr(orch, "channels", None) or {}).get(found.channel) is None:
+        return None, f"{found.channel} is not connected on this hub"
+    return Target(found.channel, dict(found.kwargs), f"#{directory.normalize_name(wanted)}"), ""
+
+
+def configured_names(orch: Any) -> list[dict[str, Any]]:
+    """Every name the owner declared, whether it can be sent to, and why not when it cannot."""
+    rows = []
+    for name in directory.names(getattr(orch, "get_setting", None)):
+        target, reason = resolve_target(orch, f"#{name}")
+        rows.append({"name": f"#{name}", "channel": target.channel if target else None,
+                     "ready": target is not None, "reason": reason})
+    return rows
+
+
 def resolve_destination(orch: Any, channel: str) -> tuple[dict[str, Any] | None, str]:
     """``(send kwargs, "")`` when *channel* can be addressed, ``(None, reason)`` when not.
 
@@ -89,6 +133,13 @@ def resolve_destination(orch: Any, channel: str) -> tuple[dict[str, Any] | None,
         return None, "web has no connected client: nothing would receive it"
     if name != "telegram":
         return {}, ""
+    try:
+        # H062: what Nerva sends on its own goes to the home channel when the owner set one.
+        home = directory.home(getattr(orch, "get_setting", None))
+    except directory.DirectoryError as exc:
+        return None, str(exc)
+    if home is not None:
+        return dict(home.kwargs), ""
     owner = _owner_chat_id(orch)
     if not owner:
         return None, f"no owner chat is configured ({OWNER_CHAT_SETTING})"
@@ -160,13 +211,17 @@ def _with_subject(name: str, body: str, subject: str, kwargs: dict[str, Any]) ->
 
 
 async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "",
-                         source: str = "api", plain: bool = False) -> dict:
-    """Send *text* to a configured destination. Never raises; every outcome is a dict.
+                         source: str = "api", plain: bool = False, mirror: bool = True) -> dict:
+    """Send *text* to a channel id or a declared ``#name``. Never raises; every outcome is a dict.
 
     ``{"ok": True, "channel": …, "audited": bool}`` or
     ``{"ok": False, "reason": …}``. ``audited`` is reported rather than assumed: an
     unaudited send is a real (small) governance gap and the caller should be able to see
     it, not discover it later from an empty log. *subject* is optional and one line.
+    A send addressed by name also returns ``"name": "#…"``.
+
+    The message is also added to the conversation of the chat it reached (H062), in the
+    background; *mirror* False is for a notice about the hub that no conversation needs.
 
     *plain* marks a notice whose text came from outside (a webhook's sender, or a turn
     it steered): Telegram shows it as it is, with no markup rendered and nothing
@@ -184,13 +239,14 @@ async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "
     if not body:
         return {"ok": False, "reason": "the message is empty"}
     title = str(subject or "").strip()
-    name = str(channel or "").strip().lower()
-    problem = subject_problem(name, title)
+    problem = subject_problem(str(channel or "").strip().lower(), title)
     if problem:
         return {"ok": False, "reason": problem}
-    kwargs, reason = resolve_destination(orch, name)
-    if kwargs is None:
+    target, reason = resolve_target(orch, channel)
+    if target is None:
         return {"ok": False, "reason": reason}
+    name, kwargs = target.channel, target.kwargs
+    addressed = {"name": target.name} if target.name else {}
     if plain and name == "voice" and len(body) <= MAX_TEXT_CHARS:
         from agents.core.channels.render import to_plain
 
@@ -201,6 +257,7 @@ async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "
     if len(body) > MAX_TEXT_CHARS:
         return {"ok": False, "reason": f"the message is longer than {MAX_TEXT_CHARS} characters"}
 
+    from agents.core.channels.outbound_safety import is_silence
     from agents.core.channels.send_rate_limit import allow_send
     if not allow_send(name):
         return {"ok": False, "reason": f"{name} is over its configured send rate"}
@@ -219,16 +276,23 @@ async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "
     if not delivered:
         # A refusal is still an attempt the owner made; record it or the log implies
         # nothing was tried.
-        _audit(orch, {"channel": name, "chars": len(body), "source": source, "delivered": False})
+        _audit(orch, {"channel": name, "chars": len(body), "source": source, "delivered": False,
+                      **addressed})
         return {"ok": False, "reason": f"{name} refused the message"}
 
     audited = _audit(orch, {
-        "channel": name, "chars": len(body), "source": source, "delivered": True,
+        "channel": name, "chars": len(body), "source": source, "delivered": True, **addressed,
     })
-    return {"ok": True, "channel": name, "audited": audited}
+    if mirror and not is_silence(body):
+        # A silent body reports delivered with nothing sent, so there is nothing to copy.
+        from .session_mirror import mirror_delivery
+
+        mirror_delivery(orch, name, kwargs, body, source=source)
+    return {"ok": True, "channel": name, "audited": audited, **addressed}
 
 
 __all__ = [
     "DIRECT_SEND_CHANNELS", "MAX_SUBJECT_CHARS", "MAX_TEXT_CHARS", "OWNER_CHAT_SETTING",
-    "carried_length", "configured_targets", "resolve_destination", "send_to_target", "subject_problem",
+    "Target", "carried_length", "configured_names", "configured_targets", "resolve_destination", "resolve_target",
+    "send_to_target", "subject_problem",
 ]

@@ -112,7 +112,7 @@ DELEGATE_BLOCKED_CAPABILITIES = frozenset({
 BLOCKED_CAPABILITY_TOOLS: dict[str, tuple[str, ...]] = {
     "delegate": ("delegate_task", "cronjob"),
     "memory_write": ("memory",),
-    "channel_send": ("speak",),
+    "channel_send": ("speak", "channel_send"),
     "skill_manage": ("skill_propose",),
     "clarify": ("clarify", "request_secret"),
 }

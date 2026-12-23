@@ -1,8 +1,8 @@
-# Session commands: /plan, /loop, /btw, /context, /compress, /verify
+# Session commands: /plan, /loop, /btw, /context, /compress, /sethome, /channels, /verify
 
 These commands work in any chat that reaches Nerva: the HUD, `nerva chat`, Telegram and the
-other channels. `/plan`, `/loop`, `/proactive`, `/context` and `/compress` are owner
-commands. `/btw` follows the channel's access list (`commands.user_allowed_commands`).
+other channels. `/plan`, `/loop`, `/proactive`, `/context`, `/compress`, `/sethome` and
+`/channels` are owner commands. `/btw` follows the channel's access list (`commands.user_allowed_commands`).
 
 ## /plan — plan first, change nothing
 
@@ -160,6 +160,68 @@ The intent log gets a `memory.precompress_abort` record with the reason each tim
 copy kept the summary out, and a `memory.precompress_checkpoint` record for each copy that
 added turns. With the setting on, that record names `transcript_archive` under `verified`
 once the copy was read back. Neither record contains the text of a turn.
+
+## /sethome and /channels — where Nerva's own messages go
+
+```
+/sethome                in a Telegram chat or topic: Nerva's own messages come here
+/sethome off            back to the owner chat
+/channels name dev      this chat or topic is now #dev
+/channels               the names you have declared
+/channels forget dev    remove a name
+```
+
+Nerva's own messages to Telegram are the morning and evening brief, scheduled jobs, webhook
+notices and direct sends. With a home channel they go there; without one they go to the
+owner chat (`autonomy.owner_chat_id`), as before. **Approvals and questions for you always
+stay in the owner chat.** In a group, everyone in it reads what is sent there; the reply to
+the command says so.
+
+A reminder that sends files is tied to the chat it was saved for. After you change the home it
+is refused, with the reason in its run, until you save the job again; then it goes to the new
+home. Such a reminder cannot go to a `#name`.
+
+A name can be used wherever a message is addressed:
+
+- `nerva send --channel '#dev' "Backup finished"` (quote it: a shell treats `#` as a
+  comment); `nerva send --list` shows the names;
+- the delivery list of a scheduled job: `nerva jobs edit JOB_ID --options '{"deliver":["#dev"]}'`,
+  or the job editor's delivery field;
+- the model's `channel_send` tool, which it is offered once a channel has a name. Each
+  message is an approval card that shows the chat the name meant and the whole text, in
+  Telegram, the HUD, `nerva approvals list` and `nerva chat`. A text can have up to 3,000
+  characters (an emoji counts as two), so that one card holds it. If the name means another
+  chat by the time you approve, the message is not sent.
+
+A name that is not declared is refused with the list of names that are. A name already in
+use is not moved to another chat: forget it first. Names are the ones you declare; Nerva
+does not read them from chat titles, which members of a group can change. They are kept in the
+`channels.directory` setting and only Telegram chats can be named.
+
+### What Nerva sent is part of the conversation
+
+After a reminder, a brief, a job result, a direct send or an approved reply arrives, Nerva adds
+it to the conversation of the chat that received it. A reply such as "do the second one" is
+then understood. Sending never waits for this: a turn already running or waiting in that chat
+goes first.
+
+- Text Nerva did not write itself (a brief, a webhook, a script's output, a direct send) is
+  added as quoted data, not as an instruction.
+- Messages longer than 2,000 characters are cut in the conversation, not in the message.
+- An answer from an agent that only runs locally is not repeated in the conversation; a note
+  says it is in Jobs.
+- With `memory.cross_channel_sessions` on there is one shared conversation. Outside text is
+  not repeated in it either.
+- If a copy cannot be added, the message still counts as delivered, and the hub log has a
+  "was not added to its conversation" warning with the reason. A copy still waiting when the
+  hub stops is lost.
+- A reminder that sends files is added as its text and the number of files.
+- Approval cards and notices about the hub itself are not added.
+- A message Nerva sent counts as activity in that chat, so your answer still finds it. With
+  `sessions.reset_mode` on `idle`, a chat that gets one more often than
+  `sessions.idle_minutes` does not reset by itself: send `/new`, or use `daily`.
+- A reset by time waits for a person. A conversation that holds only messages Nerva sent, or
+  nothing, is kept until someone writes in that chat.
 
 ## /verify — check that a project still builds and passes its tests
 

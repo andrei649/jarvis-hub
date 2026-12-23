@@ -130,7 +130,9 @@ guests** to share it.
 - **Session commands** in any chat: `/plan` (plan without changing anything), `/loop`
   (repeat a prompt on a cadence), `/btw` (a side question), `/context` and `/compress`
   (what fills the model's window), `/verify` (detect and run a project's tests and build,
-  with an evidence ledger). See [SESSION_COMMANDS.md](SESSION_COMMANDS.md).
+  with an evidence ledger), `/sethome` and `/channels name <name>` (choose the Telegram chat
+  Nerva's own messages go to, and name chats you can send to as `#name`). See
+  [SESSION_COMMANDS.md](SESSION_COMMANDS.md).
 - **Voice** (optional): push-to-talk dictation + spoken replies.
 - **Autonomy:** Jarvis can work proactively (watchers → proposals → an **approval queue**
   for anything reversible/irreversible). Proactive pushes are capped (**≤4/day** interrupt

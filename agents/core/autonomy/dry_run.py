@@ -58,6 +58,32 @@ def _is_irreversible(kind: str, title: str) -> bool:
     return any(tok in blob if "_" in tok else tok in words for tok in _IRREVERSIBLE_TOKENS)
 
 
+def outgoing_message(task: Union[dict, object]) -> tuple[str, str] | None:
+    """``(where it goes, the words the chat will get)`` for a task that sends a written
+    message (H062), else None.
+
+    For the cards an owner decides on. It is not part of :func:`preview_task`, whose summary
+    also goes to shared channels and is spoken aloud. The words are shown as the transport
+    sends them: keys masked, invisible characters gone.
+    """
+    from ..channels.outbound_safety import sanitize_text
+
+    t = _as_dict(task)
+    payload = t.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    if t.get("kind") == "toolrpc.channel_send":
+        args = payload.get("args")
+        if not isinstance(args, dict):
+            return None
+        to, text = f"{args.get('channel')} ({args.get('destination')})", args.get("text")
+    elif t.get("kind") == "channel.reply":
+        to, text = str(payload.get("channel") or ""), payload.get("text")
+    else:
+        return None
+    return (sanitize_text(to), sanitize_text(text)) if isinstance(text, str) and text else None
+
+
 def _tier_of(raw) -> int:
     """The task's declared tier, or the fail-closed default when it declares none.
 
