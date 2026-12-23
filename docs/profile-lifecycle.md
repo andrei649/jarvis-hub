@@ -12,11 +12,15 @@ nerva -p demo profile status
 nerva -p demo config path
 nerva -p demo config set llm.tool_loop_max_iterations 12
 nerva profile start demo --port 8123 --check
+nerva profile describe demo "Trial for a design partner"
+nerva profile rename demo lab
+nerva profile export lab --to ./carry
+nerva profile delete lab
 ```
 
 `profile create` makes an empty directory. It does not copy settings, secrets, `.env`, or data from another profile. Names are 1–32 lowercase letters, digits, `-`, or `_`, beginning with a letter or digit. `default` is reserved. Existing and linked profile paths are refused.
 
-`-p NAME` selects a profile for that command, before its stores are imported. `JARVIS_PROFILE=NAME` (or its `NERVA_PROFILE` alias) selects it for a process launched with that environment. `profile status` identifies the selection and whether its root exists; `profile list` marks the selection for the current command. There is no stored active-profile marker, implicit fallback, or change to the default.
+`-p NAME` selects a profile for that command, before its stores are imported. `JARVIS_PROFILE=NAME` (or its `NERVA_PROFILE` alias) selects it for a process launched with that environment. `profile status` identifies the selection and whether its root exists; `profile list` marks the selection for the current command. It also shows which profiles a hub or headless runtime has open, their descriptions, and any removal or import that did not finish. There is no stored active-profile marker, implicit fallback, or change to the default.
 
 ## Start two profiles
 
@@ -54,4 +58,31 @@ cannot redirect a named profile into another profile's stores. The unprofiled ro
 keeps its existing path behavior. Another process could still replace a directory
 after the path check.
 
-Archive and restore are not exposed yet. They would move private state, so they must refuse an active hub or headless runtime and preserve the original if a move fails. On Windows, renaming a profile directory while its `hub.lock` is held fails with access denied; releasing the lock first leaves a race with hub startup. A future archive needs coordination with startup and an atomic, reversible move. Until then, stop the relevant processes and use the existing backup workflow for a profile's data; do not delete its directory to simulate archive.
+## Rename, move and delete a profile
+
+These commands run in the terminal, on a profile that is not the one selected for the command. All take `--json`. A rename or deletion leaves a row before and a row after it in the default profile's audit log, and an export or import leaves one row. A row holds the names and, except for a rename, the number of files, but no content. One of these commands runs at a time. Another waits up to ten seconds and then says so.
+
+| Command | What it does |
+|---|---|
+| `nerva profile describe NAME ["TEXT"]` | Shows or sets a one-line note of at most 200 characters. `""` clears it. |
+| `nerva profile rename OLD NEW` | Moves the profile's folder to the new name. |
+| `nerva profile export NAME [--to FOLDER]` | Writes one encrypted archive of the whole profile and checks that it unpacks. |
+| `nerva profile import ARCHIVE NAME` | Makes a new profile from an encrypted archive. An existing name is refused. |
+| `nerva profile delete NAME [--dry-run]` | Deletes the profile. The terminal asks for its name. A script passes `--confirm NAME`. |
+
+**A profile in use is refused.** Rename and delete need the profile's hub lock and no headless runtime. A hub counts as running only while it holds that lock, so a process number that a stopped hub left in `hub.lock` does not matter. The headless runtime leaves only its number in `runtime.pid`. After a crash the refusal names that file, and you can delete it if the process is another program. On Linux they also refuse while another program of your account has one of its files open. On Windows the system refuses to move a folder with an open file, and the profile stays as it was. On macOS stop other `nerva` commands on that profile yourself. The name is closed before the folder moves, so a hub that starts at that moment stops with a message.
+
+**Delete cannot be undone.** It removes the settings, chats, keys, `.env`, audit log and the backups kept inside the profile, and the copies a forget kept in `<name>-forget-archives`. Export the profile first if you may need it. `--dry-run` shows what would go. Links inside the profile are removed and what they point at is kept. Forget copies without a profile keep their name closed until you move them or delete that name. If a deletion is interrupted, `profile list` says so and the same command finishes it. These stay, because they are not part of one profile:
+
+- the default profile, every other profile, the install identity, the emergency stop and the signing keys in `JARVIS_KEY_DIR`
+- a forget folder you chose yourself with `JARVIS_FORGET_ARCHIVE_DIR`
+- archives you exported, and folders elsewhere that the profile worked in
+- browser data for the profile's address
+
+**A deleted or renamed name stays closed.** A hub, command or autostart entry that still selects it stops with the reason, and `serve.py` ends with status 78 so a service does not restart it. A small `.retired.<name>.json` file beside the profiles records this. `nerva profile create NAME` opens the name again with an empty profile. Run it without `-p`, `JARVIS_PROFILE` and `NERVA_PROFILE`, since a command that selects a closed name is refused.
+
+**After a rename**, sign in to the profile's HUD again: its browser address follows its folder. Absolute paths stored in settings or projects are not rewritten. The command lists the files up to 32 MiB that still name the old folder. It does not look in `security`, `backups`, `logs` or `cache`.
+
+**An archive is always encrypted**, because it holds the profile's keys and `.env`. It opens with the backup key in use when it was made: `JARVIS_BACKUP_KEY`, or the key file the command names. To import it on another computer, take that key there separately. `nerva backup create --encrypt` makes archives that can be imported too. A plain archive is refused, since hooks and plugins of unknown origin would come with it. Export works while the hub runs. The profile's `backups` folder is not included. If a database is damaged, the export stops, names it and writes no archive.
+
+**An imported profile is a full copy.** Its jobs, channels and keys start with its hub, so two copies of one Telegram bot would compete for its messages. Start it with `--safe-mode` for a first look.

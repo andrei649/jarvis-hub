@@ -90,12 +90,20 @@ continue_restart_keepalive()
 # H689: a refused JARVIS_PROFILE stops the start here, named, before the hub is imported
 # (its stores open under the data root at import, and data_root() refuses the name).
 try:
+    from agents.core.paths import data_root as _data_root  # noqa: E402
     from agents.core.paths import profile_error  # noqa: E402
 except ImportError as exc:
     _report_first_party_import(exc)
     raise
 
-if profile_error():
+_profile_refusal = profile_error()
+if not _profile_refusal:
+    try:
+        _data_root()
+    except RuntimeError as exc:   # a deleted, renamed or linked profile (H250)
+        _profile_refusal = str(exc)
+
+if _profile_refusal:
     # H089: a refused profile name is a permanent configuration failure (78): the service
     # units do not restart on it — no restart can rename the profile.
     try:
@@ -105,8 +113,8 @@ if profile_error():
         _report_first_party_import(exc)
         raise
 
-    print(profile_error(), file=sys.stderr)
-    sys.exit(_refusal_status(ConfigurationRefused(profile_error(), permanent=True)))
+    print(_profile_refusal, file=sys.stderr)
+    sys.exit(_refusal_status(ConfigurationRefused(_profile_refusal, permanent=True)))
 
 
 #: H010 (Windows): the env var a hub sets for the successor it spawns — its own pid. The
@@ -543,6 +551,8 @@ def main():
 
         try:
             install_identity.acquire_hub_lock()
+        except install_identity.ProfileRetired as exc:
+            raise SystemExit(f"Nerva did not start: {exc}") from None
         except install_identity.HubAlreadyRunning as exc:
             raise SystemExit(f"Nerva is already running on this data root: {exc}") from None
         from agents.core import boot_refusal

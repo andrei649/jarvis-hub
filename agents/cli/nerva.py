@@ -184,6 +184,33 @@ def _apply_profile_early(raw: list[str]) -> None:
         os.environ.update({PROFILE_ENV: name})
 
 
+def _unusable_profile() -> str | None:
+    """Why the selected profile has no data root to work on (deleted, renamed or linked).
+    Asked before the parser is built, whose verb modules resolve paths in that root. A
+    malformed name is left for argparse and the verbs to refuse in their own words."""
+    from agents.core.paths import (
+        data_root,
+        install_root,
+        profile_error,
+        profile_name,
+        profile_retired,
+        profiles_root,
+    )
+
+    if profile_error():
+        return None
+    try:
+        data_root()
+    except RuntimeError as exc:
+        name = profile_name()
+        if name and profile_retired(profiles_root(install_root()) / name):
+            # `nerva profile ...` typed as it stands would select the closed name again.
+            return (f"{exc}. This command selects {name!r} with -p, JARVIS_PROFILE or NERVA_PROFILE: "
+                    "run `nerva profile` commands without them")
+        return str(exc)
+    return None
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="nerva",
@@ -201,14 +228,15 @@ def build_parser() -> argparse.ArgumentParser:
                              "(an explicit NERVA_HUB_URL must match)")
     verbs = parser.add_subparsers(dest="verb", required=True, metavar="verb")
 
-    profile_cmd = verbs.add_parser("profile", help="create, inspect, and start isolated local profiles")
+    profile_cmd = verbs.add_parser("profile", help="create, inspect, start, rename, move and delete isolated local profiles")
     profile_verbs = profile_cmd.add_subparsers(dest="action", required=True, metavar="action")
     profile_verbs.add_parser("list", help="list local named profiles").add_argument("--json", action="store_true")
     profile_verbs.add_parser("status", help="show the profile selected for this command").add_argument("--json", action="store_true")
     profile_create = profile_verbs.add_parser("create", help="create an empty named profile")
     profile_create.add_argument("name", type=_profile_arg)
     profile_create.add_argument("--json", action="store_true")
-    from .profiles import valid_port
+    from .profiles import register_management, valid_port
+    register_management(profile_verbs, _profile_arg)
     profile_start = profile_verbs.add_parser("start", help="run an existing named profile on loopback")
     profile_start.add_argument("name", type=_profile_arg)
     profile_start.add_argument("--port", type=valid_port, required=True)
@@ -4322,8 +4350,12 @@ def cmd_backup(ns: argparse.Namespace, ctx: Context) -> int:
     root = data_root(ctx.environ)
     out = bk.default_backup_dir(root)
     if ns.action == "create":
-        made = bk.create_backup(source_root=str(root), out_dir=str(out), label=ns.label,
-                                encrypt=True if ns.encrypt else None, quick=ns.quick)
+        try:
+            made = bk.create_backup(source_root=str(root), out_dir=str(out), label=ns.label,
+                                    encrypt=True if ns.encrypt else None, quick=ns.quick)
+        except sqlite3.Error as exc:
+            ctx.err.write(f"no backup was made: a database could not be copied ({exc})\n")
+            return EXIT_FAILED
         if ns.json:
             ctx.dump(made)
         else:
@@ -8995,6 +9027,8 @@ def cmd_security(ns: argparse.Namespace, ctx: Context) -> int:
 def cmd_profile(ns: argparse.Namespace, ctx: Context) -> int:
     from . import profiles
 
+    if ns.action in profiles.MANAGEMENT:
+        return profiles.manage(ns, ctx)
     try:
         if ns.action == "start":
             if (ns.name == "default" or (ns.profile is not None and ns.profile != ns.name)
@@ -9013,7 +9047,7 @@ def cmd_profile(ns: argparse.Namespace, ctx: Context) -> int:
         if ns.action == "create":
             result = profiles.create(ctx.environ, ns.name)
         elif ns.action == "list":
-            result = profiles.list_profiles(ctx.environ)
+            result = profiles.overview(ctx.environ)
         else:
             result = profiles.status(ctx.environ)
     except (profiles.ProfileError, ValueError) as exc:
@@ -9026,7 +9060,11 @@ def cmd_profile(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.dump(result)
     elif ns.action == "list":
         for row in result["profiles"]:
-            ctx.say(f"{'*' if row['active'] else ' '} {row['name']}  {row['data_root']}")
+            ctx.say(f"{'*' if row['active'] else ' '} {row['name']}  {row['data_root']}"
+                    + ("  running" if row["running"] else "")
+                    + (f"  {row['description']}" if row["description"] else ""))
+        for why in result["unfinished"].values():
+            ctx.say(f"! {why}")
     elif ns.action == "status":
         ctx.say(f"active profile: {result['active']}")
         ctx.say(f"data root: {result['data_root']}")
@@ -9247,6 +9285,10 @@ def main(argv: list[str] | None = None, *, context: Context | None = None) -> in
     ambient_profiles = profile_endpoint.selections(ambient)
     if context is None:
         _apply_profile_early(raw)
+        gone = _unusable_profile()
+        if gone:
+            sys.stderr.write(gone + "\n")
+            return EXIT_USAGE
     parser = build_parser()
     try:
         ns = parser.parse_args(raw)

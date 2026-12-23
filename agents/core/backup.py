@@ -519,13 +519,14 @@ _STALE_AFTER_SECONDS = 2 * 86_400.0
 _RUN_DIR = re.compile(r"nerva-sandbox-[a-z0-9_]{8}")
 
 
-def _owner_sandbox_root(root: Path) -> tuple[str, ...] | None:
+def _owner_sandbox_root(root: Path, setting=None) -> tuple[str, ...] | None:
     """The sandbox root the owner chose, as parts relative to the data root, when it is
-    inside it (else None)."""
+    inside it (else None). *setting* reads the settings of *root* when that is not the
+    data root this process runs on."""
     try:
         from .exec_cache import resolve_root
 
-        chosen, managed = resolve_root()
+        chosen, managed = resolve_root(get_value=setting)
         if managed:
             return None
         return Path(os.path.realpath(chosen)).relative_to(os.path.realpath(root)).parts
@@ -594,7 +595,7 @@ def _discard_session_index(root: Path) -> None:
 def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = None,
                   label: str = "", encrypt: Optional[bool] = None,
                   key: Optional[str] = None, quick: bool = False,
-                  rollback: bool = False) -> dict:
+                  rollback: bool = False, setting=None) -> dict:
     """Snapshot the data root into a single ``.tar.gz``; return a manifest dict.
 
     DBs are copied through the SQLite backup API (consistent); everything else is
@@ -612,6 +613,10 @@ def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = No
     (``jarvis-backup-[quick-]prerestore-*``): only those are ever pruned by a restore,
     never a backup the owner made. Process marks (lock, endpoint and PID) are
     never archived.
+
+    ``setting`` (``(category, key, default) -> value``) reads another profile's settings
+    when *source_root* is not this process's own data root, so that archiving one
+    profile never opens the store of another.
     """
     src = Path(source_root) if source_root else data_root()
     if not src.exists():
@@ -644,7 +649,7 @@ def create_backup(source_root: Optional[str] = None, out_dir: Optional[str] = No
     files, manifest["skipped_links"] = archive_safe.collect_regular_files(src)
     # The sandbox's run directories are a disposable cache, not the owner's data: model-
     # written scripts and tool-call mailboxes stay out of an archive (review-H667 m3).
-    owner_root = _owner_sandbox_root(src)
+    owner_root = _owner_sandbox_root(src, setting)
     files = [f for f in files
              if not _in_exec_cache(f, src, owner_root) and not _is_process_mark(f, src)
              and not _is_session_index_cache(f, src) and not _in_session_index_rebuild(f, src)]
@@ -726,9 +731,14 @@ def _write_tar(fileobj, src: Path, out: Path, files: list[Path], tmp: Path,
     file between the walk and the archive is listed in ``dropped`` instead, so the
     manifest never claims a file the archive does not hold (verify checks the two agree).
     """
+    # Only an output folder inside the root holds backups to leave out. One above it (an
+    # export to a parent folder) contains the whole root, which must not be skipped.
+    out_in_root = _is_within(out, src)
+    # The root's own backups/ stays out wherever this archive goes: no restore writes one.
+    kept_out = [src / name for name in _NEVER_RESTORED]
     with tarfile.open(fileobj=fileobj, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
         for path in files:
-            if _is_within(path, out):
+            if (out_in_root and _is_within(path, out)) or any(top in path.parents for top in kept_out):
                 continue  # never back up the backups dir
             if path.name.endswith(_SQLITE_SIDECARS):
                 continue  # WAL/shm/journal — folded into the DB snapshot
@@ -744,7 +754,10 @@ def _write_tar(fileobj, src: Path, out: Path, files: list[Path], tmp: Path,
                 added = _still_regular(path)
                 if added:
                     snap = tmp / "snap" / rel
-                    _sqlite_consistent_copy(path, snap)
+                    try:
+                        _sqlite_consistent_copy(path, snap)
+                    except sqlite3.Error as exc:       # say which store
+                        raise type(exc)(f"{arcname}: {exc}") from exc
                     added = _add_regular(tar, snap, arcname)
                 if added:
                     manifest["dbs"].append(arcname)
@@ -1152,6 +1165,21 @@ def restore_backup(archive: str, target_root: str, force: bool = False,
     if keep is not None:
         result["kept_live"] = list(_LIVE_STATE_DIRS) + [d for d in untouched if d not in _NEVER_RESTORED]
     return result
+
+
+def unpack_new_root(archive: str, target_root: str, key: Optional[str] = None) -> dict:
+    """Unpack an archive as a data root that does not exist yet (``nerva profile import``).
+
+    Unlike :func:`restore_backup` it cannot overwrite anything: it makes *target_root*
+    itself, private to this account, and refuses one that is already there. There is no
+    force. On any failure the caller removes the directory it asked for.
+    """
+    arc = Path(archive)
+    if not arc.is_file():
+        raise FileNotFoundError(f"backup not found: {arc}")
+    target = Path(target_root)
+    target.mkdir(mode=0o700)          # FileExistsError: never into an existing root
+    return _restore_into(arc, target, key)
 
 
 def _keep_live_state(target: Path) -> tuple[Path, dict[str, bool]]:

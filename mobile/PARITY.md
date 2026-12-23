@@ -893,3 +893,4 @@ Native mobile ⬜ has none of this structure and keeps its own tabs. What it lac
 
 2026-12-24 kernel evidence: `GET /api/metrics/kernel` adds `evidence` (days in a row that count towards making the kernel the default), and the desktop Kernel Metrics panel shows it with both switches, what went around the kernel and whole denial reasons. mobile: frozen, 2026-11-25
 2026-12-23 local H547/H618 MCP negotiation and client tokens: the desktop MCP panel shows the agreed protocol version, and lists and revokes the tokens issued to MCP clients. Mobile: frozen, 2026-11-25.
+2026-12-23 local H036/H250 named profile management: `nerva profile describe`, `rename`, `export`, `import` and `delete` run only in the terminal of the computer that holds the profiles. mobile: frozen, 2026-11-25.
