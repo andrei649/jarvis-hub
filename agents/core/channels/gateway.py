@@ -13,6 +13,7 @@ from ..action_origin import origin_for_channel
 from ..log_safe import log_safe
 from ..security import taint
 from ..security.quarantine import detect_injection_normalized
+from .pairing import HeldReply
 
 logger = logging.getLogger("jarvis.gateway")
 
@@ -143,10 +144,6 @@ class Gateway:
         observe_only = bool(kwargs.get("observe_only"))
         if await self.route_pending(text, channel=channel, **kwargs):
             return ""
-        if not observe_only and not self._check_rate_limit(channel):
-            logger.warning("Gateway: rate limit exceeded for channel '%s'", log_safe(channel))
-            return "Rate limit exceeded. Please wait before sending another message."
-
         # H12.19 — inbound sender pairing. A `sender` identity (set by the channel)
         # that isn't allowed is held for owner approval; the message never reaches
         # the handler. No pairing gate or no sender → routes as before.
@@ -180,7 +177,14 @@ class Gateway:
                 # Count the hold, not the message: message_count stays what reached
                 # the handler, and the sender identity is never stored here.
                 self._channels[channel]["held_senders"] += 1
-                return None if observe_only else (decision.get("message") or None)
+                answer = None if observe_only else (decision.get("message") or None)
+                return HeldReply(answer) if answer and decision.get("tell") is True else answer
+
+        # H059: after the pairing decision, so a stranger cannot use up the replies of the
+        # senders the owner admitted. The store bounds what a held sender costs.
+        if not observe_only and not self._check_rate_limit(channel):
+            logger.warning("Gateway: rate limit exceeded for channel '%s'", log_safe(channel))
+            return "Rate limit exceeded. Please wait before sending another message."
 
         self._channels[channel]["message_count"] += 1
         self._channels[channel]["last_activity"] = time.time()

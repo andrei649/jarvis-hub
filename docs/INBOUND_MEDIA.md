@@ -14,7 +14,8 @@ the file extension selects a parser only after the file's bytes match that type.
 Extracted text is capped at 8,000 characters and fenced as untrusted sender data.
 Unsupported or unreadable documents receive a plain refusal, without pretending
 the file was read. The adapter checks sender pairing before fetching any readable
-photo, voice note, or document. Existing local-provider requirements remain in
+photo, voice note, or document. An unpaired sender's file is held exactly like a text
+message: in a direct chat it opens a pairing request, in a group it gets no reply. Existing local-provider requirements remain in
 force. Email attachment extraction applies the same per-file limit; oversized
 attachments retain descriptive metadata but supply no bytes to the reader. The
 independent limit on downloading an entire email still applies.

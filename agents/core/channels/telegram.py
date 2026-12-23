@@ -33,7 +33,7 @@ from .base import ChannelAdapter
 from .reconnect import FATAL_REPROBE_S, Backoff, PollingCircuit, classify_exception
 from .descriptor import DIALECT_TELEGRAM_HTML, ChannelDescriptor
 from .ephemeral import EphemeralDeletes, EphemeralReply, ephemeral_ttl
-from .group_policy import ANSWER, OBSERVE, GroupPolicy, gate_message
+from .group_policy import ANSWER, OBSERVE, GateDecision, GroupPolicy, gate_message
 from .inbound_media import (
     KIND_DOCUMENT,
     KIND_PHOTO,
@@ -63,6 +63,7 @@ from .inbound_voice import InboundVoiceReader, Transcript, echo_line
 from .inbound_voice import REASON_DOWNLOAD as VOICE_REASON_DOWNLOAD
 from .inbound_voice import note as voice_note
 from .inbound_voice import turn_text as voice_turn_text
+from .pairing import BLOCKED, HeldReply, unknown_dm_ignored
 from .media_reader import (
     REASON_DOWNLOAD,
     Description,
@@ -351,6 +352,19 @@ def _message_id_of(resp) -> int:
 
 
 TELEGRAM_API_HOST = "api.telegram.org"
+
+
+def _link_refusal_silent(pairing, uid) -> bool:
+    """H059 — whether a link that pairs nobody is refused without a word in a direct chat: to
+    a blocked sender, and to an unpaired one while the owner ignores unknown senders."""
+    try:
+        if pairing.status("telegram", str(uid)) == BLOCKED:
+            return True
+        if pairing.is_allowed("telegram", str(uid)) is True:
+            return False
+    except Exception:
+        logger.warning("Pairing store unreadable while refusing a link", exc_info=True)
+    return unknown_dm_ignored()
 
 
 class TelegramHostRefused(RuntimeError):
@@ -1682,6 +1696,41 @@ class TelegramChannel(ChannelAdapter):
         except Exception:
             return False
 
+    def _held_sender(self, uid) -> bool:
+        """H059 — a sender the gateway will hold: the pairing store does not admit them.
+
+        Nothing of theirs is fetched and nothing is said here; the message goes to the
+        gateway, whose one ladder decides between a pairing request, a notice and silence.
+        Without a store this adapter cannot tell, and says no.
+        """
+        if self.allowed_users and uid in self.allowed_users:
+            return False
+        pairing = getattr(self, "_pairing", None)
+        if pairing is None:
+            return False
+        try:
+            return pairing.is_allowed("telegram", str(uid)) is not True
+        except Exception:
+            return True
+
+    def _gate(self, msg: dict, uid, text: str) -> GateDecision:
+        """The owner's room rules for *msg*, judged on *text* (its words or its caption)."""
+        chat = msg.get("chat") or {}
+        return gate_message(
+            self.group_policy,
+            chat_type=chat.get("type", "private"),
+            chat_id=chat.get("id"),
+            thread_id=msg.get("message_thread_id"),
+            sender_id=uid,
+            text=text,
+            entities=msg.get("entities") or msg.get("caption_entities") or (),
+            reply_to_from_id=(
+                ((msg.get("reply_to_message") or {}).get("from") or {}).get("id")
+            ),
+            bot_id=self._bot_id,
+            bot_username=self._bot_username,
+        )
+
     async def _take_late(self, up, page=None) -> bool:
         """H120 — a new message that reaches the running poll long after it was sent (a
         stuck queue on Telegram's side). A command in it is refused, never run, and a
@@ -1704,7 +1753,8 @@ class TelegramChannel(ChannelAdapter):
         if looks_like_command(text):
             sender = (msg.get("from") or {}).get("id")
             chat_id = (msg.get("chat") or {}).get("id")
-            if type(chat_id) is int and self._explicitly_known(sender):
+            if (type(chat_id) is int and self._explicitly_known(sender)
+                    and self._gate(msg, sender, text).action == ANSWER):
                 await self.send(LATE_COMMAND_REFUSED, chat_id=chat_id, voice=False, plain=True)
             return True
         await self._handle_update({**up, "message": {**msg, "_backfilled": True}}, page)
@@ -1754,7 +1804,8 @@ class TelegramChannel(ChannelAdapter):
             self.health.backfill = budget.counts()
             sender = (msg.get("from") or {}).get("id")
             chat_id = (msg.get("chat") or {}).get("id")
-            if type(chat_id) is int and self._answers_sender(sender):
+            if (type(chat_id) is int and self._answers_sender(sender)
+                    and self._gate(msg, sender, text).action == ANSWER):
                 await self.send(COMMAND_REFUSED, chat_id=chat_id, voice=False, plain=True)
             return False
         key = next(k for k in _MESSAGE_KEYS if up.get(k) is msg)
@@ -1905,14 +1956,19 @@ class TelegramChannel(ChannelAdapter):
         # A `/start <token>` deeplink pairs this sender and stops here:
         # the payload is a credential, so it must never be forwarded to
         # the orchestrator, echoed, or logged as message text.
-        if await self._maybe_pair_deeplink(text, uid, chat_id):
+        if await self._maybe_pair_deeplink(
+                text, uid, chat_id, in_room=msg["chat"].get("type", "private") != "private"):
             return
         # A native denial is a direct reply to one delivered card. Dispatch it
         # outside the chat lane: that lane may contain the very tool turn waiting for it.
         # Consume every exact /deny command, including stale or malformed attempts, so
-        # an old card reply cannot become a model turn.
+        # an old card reply cannot become a model turn. H059: a /deny the room rules leave
+        # unanswered, or from a sender the gateway holds, takes the ordinary path, which
+        # ends in that silence or that hold instead of an acknowledgement.
         if (type(text) is str and text.startswith("/deny")
-                and (len(text) == 5 or text[5].isspace())):
+                and (len(text) == 5 or text[5].isspace())
+                and not self._held_sender(uid)
+                and self._gate(msg, uid, text).action == ANSWER):
             reply_id = (msg.get("reply_to_message") or {}).get("message_id")
             message_id = msg.get("message_id")
             generation = self._owner_once_generation
@@ -1974,13 +2030,7 @@ class TelegramChannel(ChannelAdapter):
                 and not any(msg.get(field) for field in (
                     "forward_origin", "forward_from", "forward_from_chat", "forward_sender_name"))):
             chat = msg.get("chat") or {}
-            decision = gate_message(
-                self.group_policy, chat_type=chat.get("type", "private"), chat_id=chat_id,
-                thread_id=msg.get("message_thread_id"), text=text,
-                entities=msg.get("entities") or (),
-                reply_to_from_id=((msg.get("reply_to_message") or {}).get("from") or {}).get("id"),
-                bot_id=self._bot_id, bot_username=self._bot_username,
-            )
+            decision = self._gate(msg, uid, text)
             reply_id = (msg.get("reply_to_message") or {}).get("message_id")
             claimed_reason = (self.on_decision_reason and not is_command(text)
                               and reply_id is not None
@@ -2185,19 +2235,7 @@ class TelegramChannel(ChannelAdapter):
         # carries — with its own entity list, or an @mention in a
         # caption would not count as addressing the bot.
         spoken = turn_text(attachment, text) if attachment else text
-        decision = gate_message(
-            self.group_policy,
-            chat_type=chat.get("type", "private"),
-            chat_id=chat_id,
-            thread_id=msg.get("message_thread_id"),
-            text=spoken,
-            entities=msg.get("entities") or msg.get("caption_entities") or (),
-            reply_to_from_id=(
-                ((msg.get("reply_to_message") or {}).get("from") or {}).get("id")
-            ),
-            bot_id=self._bot_id,
-            bot_username=self._bot_username,
-        )
+        decision = self._gate(msg, uid, spoken)
         if decision.action == OBSERVE:
             if decision.text:
                 observed = decision.text
@@ -2232,8 +2270,12 @@ class TelegramChannel(ChannelAdapter):
                 message_thread_id=topic if type(topic) is int and topic > 0 else None,
                 text=decision.text, chat_type=chat.get("type", "private"))
         turn = decision.text
-        if attachment is not None and not (attachment.kind in {KIND_DOCUMENT, KIND_STICKER}
-                                           and is_command(decision.text)):
+        if attachment is not None and self._held_sender(uid):
+            # H059: the same ladder as text. The kind stands in for a missing caption, so the
+            # gateway has a message to hold.
+            turn = turn or f"[{attachment.kind}]"
+        elif attachment is not None and not (attachment.kind in {KIND_DOCUMENT, KIND_STICKER}
+                                             and is_command(decision.text)):
             logger.info("Telegram inbound media: %s", attachment.to_dict())
             read, why = await self._read_attachment(
                 attachment, decision.text, chat_id, uid)
@@ -2378,11 +2420,15 @@ class TelegramChannel(ChannelAdapter):
                                       sender=uid, chat_id=chat_id):
                     candidate = None
             if candidate is None:
-                await self.receive(turn, chat_id=chat_id, sender=str(uid), **session_meta)
+                answer = await self.receive(turn, chat_id=chat_id, sender=str(uid), **session_meta)
             else:
                 with bind_candidate(candidate):
-                    await self.receive(turn, chat_id=chat_id, sender=str(uid),
-                                       provider_id=candidate.provider_id, **session_meta)
+                    answer = await self.receive(turn, chat_id=chat_id, sender=str(uid),
+                                                provider_id=candidate.provider_id, **session_meta)
+            if isinstance(answer, HeldReply) and "chat_type" not in session_meta:
+                # H059: only a hold has no turn to answer it; every other string returned
+                # here was already delivered by the turn. Direct chats only, text only.
+                await self.send(str(answer), chat_id=chat_id, voice=False, plain=True)
         finally:
             # A turn the router answered with nothing must not leave
             # its voice mark behind for the next, typed, question.
@@ -2506,7 +2552,7 @@ class TelegramChannel(ChannelAdapter):
         await self._consent_denial_ack(chat_id, answer)
 
 
-    async def _maybe_pair_deeplink(self, text: str, uid, chat_id) -> bool:
+    async def _maybe_pair_deeplink(self, text: str, uid, chat_id, *, in_room: bool = False) -> bool:
         """Redeem a ``/start <token>`` deeplink. True when this message was one.
 
         Returning True swallows the message deliberately: the payload is a live
@@ -2518,7 +2564,8 @@ class TelegramChannel(ChannelAdapter):
         valid" — and never says *why* a token failed. Wrong, spent and expired are
         indistinguishable from outside on purpose. Either is a service line
         (``voice=False``): never spoken, and it never takes the voice mark of a
-        voice-note turn still running in the chat.
+        voice-note turn still running in the chat. A refusal in a room says
+        nothing, and neither do those ``_link_refusal_silent`` names.
         """
         stripped = str(text or "").strip()
         if not stripped.startswith("/start"):
@@ -2533,7 +2580,8 @@ class TelegramChannel(ChannelAdapter):
             # exists to prevent — see ``__init__`` — so refuse instead, in the same
             # words as a bad token: the sender learns nothing, and the log says why.
             logger.warning("Telegram deeplink pairing refused: no shared pairing store is wired")
-            await self.send("That pairing link is not valid.", chat_id=chat_id, voice=False)
+            if not in_room:
+                await self.send("That pairing link is not valid.", chat_id=chat_id, voice=False)
             return True
         try:
             result = pairing.redeem_deeplink(token, "telegram", str(uid))
@@ -2544,7 +2592,7 @@ class TelegramChannel(ChannelAdapter):
         if result.get("ok"):
             logger.info("Telegram sender paired by deeplink: %s", log_safe(uid))
             await self.send("Paired. This device can now talk to Nerva.", chat_id=chat_id, voice=False)
-        else:
+        elif not in_room and not _link_refusal_silent(pairing, uid):
             await self.send("That pairing link is not valid.", chat_id=chat_id, voice=False)
         return True
 

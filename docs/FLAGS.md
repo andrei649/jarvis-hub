@@ -1220,6 +1220,15 @@ reply, whether it mentioned the bot, was only observed (`TELEGRAM_GROUP_OBSERVE=
 a group that needs no mention (`TELEGRAM_GROUP_REQUIRE_MENTION=0`). A busy group therefore
 cannot fill the pending list, which drops its oldest request when full. A group member who
 wants in writes to the bot directly; once approved, they are answered in the group too.
+In a direct chat, an unknown sender is told once that the message waits for the owner; more
+messages within ten minutes get no further notice. A photo, a voice note or a file is treated
+like text and is not downloaded until its sender is admitted. Held messages do not count
+against `channels.rate_limit`. To say nothing and file no request at all, set
+`channels.unknown_dm` to `ignore` (**Settings**, or `nerva config set channels.unknown_dm ignore`);
+the owner then pairs people with a pairing link. The default is `pair`.
+`TELEGRAM_GROUP_ALLOWED_USER_IDS` (comma-separated user ids) limits who is heard in groups. It
+admits nobody by itself: a person it names still has to be paired or allowlisted, and direct
+messages ignore the list. Empty means every admitted sender.
 
 ### `JARVIS_CHANNEL_OPEN`
 

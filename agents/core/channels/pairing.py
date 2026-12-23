@@ -17,7 +17,10 @@ mirror of the H16.2 A2A peer allowlist:
   exactly like the A2A inbox / H6.2 decision queue. Nothing the unknown sender
   says reaches the orchestrator until approved. Only a direct message opens a
   request: in a group the gateway asks ``is_allowed`` alone, so an unpaired
-  member is held with nothing recorded (``Gateway._room_admission``, H059).
+  member is held with nothing recorded (``Gateway._room_admission``, H059). The
+  sender is told once per attempt window that the message waits for the owner
+  (:class:`HeldReply`); with ``channels.unknown_dm`` set to ``ignore`` nothing is
+  told and nothing is filed.
 * **Optional pairing code.** The owner can set a rotating code; a sender that
   presents it is auto-approved (self-service) without an owner tap.
 * **Deeplink pairing (the 60-second path).** The owner mints a single-use,
@@ -397,6 +400,27 @@ def sender_allowlisted(
     return str(sender_id) in allowlisted_sender_ids(channel, environ)
 
 
+class HeldReply(str):
+    """The hold notice a direct sender should be sent (H059).
+
+    A route's answer is normally delivered by the turn itself, so an adapter drops the
+    returned string. A held message has no turn: this type marks the one string the adapter
+    has to deliver. ``gate_inbound`` asks for it only on the first contact in an attempt
+    window, so a burst earns one notice.
+    """
+
+
+def unknown_dm_ignored() -> bool:
+    """The owner's ``channels.unknown_dm``: anything but ``pair`` is the silent choice."""
+    try:
+        from ..settings_db import get_value
+
+        return str(get_value("channels", "unknown_dm", "pair")).strip().lower() != "pair"
+    except Exception:
+        logger.warning("Unknown-sender behaviour unreadable; staying silent", exc_info=True)
+        return True
+
+
 def _key(channel: str, sender_id: str) -> str:
     return f"{channel}:{sender_id}"
 
@@ -694,6 +718,10 @@ class SenderPairing(JsonStore):
 
     # ── inbound first-contact ─────────────────────────────────────────────────
 
+    def _recent_attempts(self, key: str) -> int:
+        now = time.time()
+        return sum(now - t < _ATTEMPT_WINDOW for t in self._attempts.get(key, []))
+
     def _record_attempt(self, key: str) -> int:
         now = time.time()
         hits = [t for t in self._attempts.get(key, []) if now - t < _ATTEMPT_WINDOW]
@@ -743,7 +771,10 @@ class SenderPairing(JsonStore):
         if current == ALLOWED:
             return {"status": ALLOWED, "allowed": True}
 
-        # Rate-limit pairing attempts (anti-abuse) — applies to unknown/pending.
+        # Rate-limit pairing attempts (anti-abuse) — applies to unknown/pending. A sender
+        # already over the limit costs nothing more: no longer list, no file write. (H059)
+        if self._recent_attempts(key) > _MAX_ATTEMPTS:
+            return {"status": "rate_limited", "allowed": False}
         attempts = self._record_attempt(key)
         if attempts > _MAX_ATTEMPTS:
             with self._lock:
@@ -1006,12 +1037,17 @@ class SenderPairing(JsonStore):
 
         Disabled, an allowlisted sender (the owner's own id, see
         ``sender_allowlisted``) or a known-allowed sender → ``allowed=True`` (route
-        normally). Otherwise record the attempt and return a friendly hold message.
+        normally). Otherwise record the attempt and return a friendly hold message;
+        ``tell`` says whether the sender should be sent it now (first contact in the
+        attempt window). An owner who chose to ignore unknown senders gets neither.
         """
         if not pairing_enabled() or self.status(channel, sender_id) == ALLOWED:
             return {"allowed": True, "status": ALLOWED if sender_id else UNKNOWN}
         if sender_id and sender_allowlisted(channel, sender_id):
             return {"allowed": True, "status": ALLOWED, "allowlisted": True}
+        if not code and unknown_dm_ignored():
+            return {"allowed": False, "status": "ignored", "message": ""}
+        first = not self._recent_attempts(_key(channel, sender_id))
         result = self.request(channel, sender_id, code=code, name=name)
         if result["allowed"]:
             return result
@@ -1021,4 +1057,5 @@ class SenderPairing(JsonStore):
             "rate_limited": "Too many attempts. Please wait before trying again.",
         }
         result["message"] = msgs.get(result["status"], "")
+        result["tell"] = first and result["status"] == PENDING
         return result

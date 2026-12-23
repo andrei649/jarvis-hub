@@ -432,6 +432,9 @@ OTHER_PURPOSES = {
     "TAVILY_API_KEY": "Tavily API key: web search through Tavily instead of the DuckDuckGo fallback.",
     "TELEGRAM_ALLOWED_CHAT_IDS": "Groups the Telegram bot answers in: comma-separated chat ids, or "
                                  "chat_id:thread_id for one forum topic (empty: any group it is in).",
+    "TELEGRAM_GROUP_ALLOWED_USER_IDS": "People the Telegram bot hears in groups: comma-separated user ids. "
+                                       "Each still has to be paired or allowlisted (empty: every admitted "
+                                       "sender).",
     "TELEGRAM_GROUP_OBSERVE": "Record unaddressed messages in allowed Telegram groups as context without "
                               "answering (1), or drop them (0).",
     "TELEGRAM_GROUP_REQUIRE_MENTION": "In a Telegram group, answer only when @mentioned or replied to (1, the "
