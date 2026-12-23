@@ -2407,10 +2407,12 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
         if ns.action == "unset":
             what = "removed" if path else "back to its declared value"
             ctx.say(f"{ns.name} {what}  ({when})")
+            _say_channel_look(ctx, category, key, path)
             return EXIT_OK
         written = settings_path.get_in(value, path) if path else value
         shown = _shown({"key": key, "kind": spec.get("kind", ""), "value": written}, reveal=False)
         ctx.say(f"{ns.name} = {json.dumps(shown, ensure_ascii=False)}  ({when})")
+        _say_channel_look(ctx, category, key, path)
         return EXIT_OK
     if ns.action == "edit":
         return _config_edit(ns, ctx, settings)
@@ -2605,6 +2607,21 @@ def _stamped(category: str, key: str, value: Any) -> Any:
     if (category, key) == ("appearance", "preferences") and isinstance(value, dict):
         return {**value, "_revision": uuid.uuid4().hex}
     return value
+
+
+def _say_channel_look(ctx: Context, category: str, key: str, path: list[Any]) -> None:
+    """H030 — after a change to one channel's tools: where to see what it is offered now and
+    what its tools still need. The running hub answers that, not this offline write."""
+    if (category, key) != ("llm", "channel_tools") or not path:
+        return
+    from agents.core.action_origin import OPERATOR_TURN_CHANNELS
+    from agents.core.tool_profiles import valid_channel
+
+    channel = path[0].text
+    if valid_channel(channel):
+        view = "owner" if channel in OPERATOR_TURN_CHANNELS else "inbound-owner"
+        ctx.say(f"See its tools and what they still need: nerva inspect --as {view} "
+                f"--channel {channel} --section tools")
 
 
 def _write_setting(settings: Any, name: str, category: str, key: str, value: Any,
@@ -3701,14 +3718,18 @@ def _inspector_reason_lines(tools: Mapping[str, Any], withheld: list) -> list[st
 
 
 def _inspector_setup_lines(tools: Mapping[str, Any]) -> list[str]:
-    """H030 — offered tools whose backend still needs setting up, one line per note."""
+    """H030 — offered tools whose backend still needs setting up, one line per note, then
+    the MCP servers this turn could use and cannot, one line each."""
+    lines = ["  setup: could not be checked; the hub's log has the reason"] if tools.get("setup_error") else []
     setup = tools.get("setup")
-    if not isinstance(setup, Mapping) or not setup:
-        return []
     groups: dict[str, list[str]] = {}
-    for name, note in setup.items():
+    for name, note in (setup.items() if isinstance(setup, Mapping) else ()):
         groups.setdefault(str(note), []).append(str(name))
-    return [f"  setup: {', '.join(names)} — {note}" for note, names in groups.items()]
+    lines += [f"  setup: {', '.join(names)} — {note}" for note, names in groups.items()]
+    servers = tools.get("setup_servers")
+    lines += [f"  setup: MCP server {_plain(name, 64)} — {_plain(note, 400)}"
+              for name, note in (servers.items() if isinstance(servers, Mapping) else ())]
+    return lines
 
 
 def _valid_consent_offer(offer: Any) -> bool:

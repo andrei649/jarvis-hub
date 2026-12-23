@@ -577,6 +577,29 @@ def channel_tool_patterns(
     return _expand(entries, custom_toolsets(settings))
 
 
+def agent_tool_patterns(
+    patterns: Sequence[str] | None, settings: Callable[[str, Any], Any],
+) -> tuple[str, ...] | None:
+    """An agent's ``tools:`` list as :func:`resolve_tools` reads it: cleaned, toolsets
+    expanded; None when the agent is not narrowed."""
+    cleaned = _clean_patterns(patterns)
+    if cleaned and any(item.startswith(TOOLSET_REF) for item in cleaned):
+        return _expand(cleaned, custom_toolsets(settings))
+    return cleaned
+
+
+def third_party_patterns(
+    posture: ToolPosture, settings: Callable[[str, Any], Any],
+) -> tuple[str, ...] | None:
+    """H030 — which MCP tools :func:`_posture_refusal` could let this posture have, before
+    any is known: None for every one, or the names it is held to (a guest's list)."""
+    if posture.surface in (SURFACE_OPERATOR, SURFACE_INBOUND):
+        return None if posture.principal == PRINCIPAL_OWNER else guest_tool_names(settings)
+    if posture.surface == SURFACE_INTERNAL and _flag(settings, INTERNAL_ACTUATION_SETTING):
+        return None
+    return ()
+
+
 def resolve_tools(
     tools: Sequence[Mapping[str, Any]],
     *,
@@ -600,9 +623,7 @@ def resolve_tools(
     this same pass so it cannot disagree with the offer; it changes nothing else."""
     from .job_toolsets import allows
     guest_names = guest_tool_names(settings)
-    patterns = _clean_patterns(agent_patterns)
-    if patterns and any(item.startswith(TOOLSET_REF) for item in patterns):
-        patterns = _expand(patterns, custom_toolsets(settings))
+    patterns = agent_tool_patterns(agent_patterns, settings)
     channel_patterns = channel_tool_patterns(posture.channel, settings)
     owners_only = shared_session and posture.principal != PRINCIPAL_OWNER
     cache = check_cache if check_cache is not None else DEFAULT_CHECK_FN_CACHE
@@ -772,8 +793,10 @@ __all__ = [
     "POSTURES", "PRINCIPAL_GUEST", "PRINCIPAL_OWNER",
     "OWNER_OPERATOR_TOOLS", "PRINCIPAL_SYSTEM", "ProfileDecision", "SESSION_SCOPED_TOOLS", "SURFACE_INBOUND",
     "SURFACE_INTERNAL", "SURFACE_OPERATOR", "TOOLSET_REF", "ToolPosture", "ToolProfileResolver",
-    "ToolsetError", "WITHHELD_REASONS", "channel_tool_patterns", "classify_turn", "custom_toolsets",
+    "ToolsetError", "WITHHELD_REASONS", "agent_tool_patterns", "channel_tool_patterns",
+    "classify_turn", "custom_toolsets",
     "guest_tool_names", "no_cache_check_fn", "resolve_tools", "resolve_toolset",
-    "settings_problem", "valid_channel", "validate_channel_tools", "validate_toolsets",
+    "settings_problem", "third_party_patterns", "valid_channel", "validate_channel_tools",
+    "validate_toolsets",
     "withheld_feedback",
 ]

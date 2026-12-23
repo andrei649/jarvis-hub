@@ -289,6 +289,74 @@ def _announce_device(director: Any, target: str) -> Any:
     return _room_announce_device(registry, target)
 
 
+def _announce_targets(director: Any) -> tuple[list[tuple[str, Any]], list[str]]:
+    """``(what can announce, the names of those that also have a media driver)``: the
+    announce-capable device ids, the rooms with one announce default (a room named like a
+    device is that device) and ``presence:auto`` when a presence room resolves."""
+    registry = director.registry
+    rows = [row for row in registry.list() if isinstance(row, Mapping)]
+    announcing: list[tuple[str, Any]] = [
+        (str(row["id"]), registry.get(str(row["id"]))) for row in rows
+        if ANNOUNCE in (row.get("supports") or ())]
+    for room in sorted({str(row.get("room")) for row in rows if row.get("room")}):
+        if registry.get(room) is not None:
+            continue
+        try:
+            announcing.append((room, _room_announce_device(registry, room)))
+        except ToolRPCValidationError:
+            continue
+    presence = str(getattr(director, "presence_room", "") or "")
+    if presence:
+        with contextlib.suppress(ToolRPCValidationError):
+            announcing.append((PRESENCE_TARGET, _room_announce_device(registry, presence)))
+    return announcing, [name for name, device in announcing if device is not None
+                        and not isinstance(director.driver_for(device), NullMediaDriver)]
+
+
+def _missing_preconditions(director: Any, *, tts_ready: Callable[[], bool] | None = None,
+                           kernel_bound: bool = True) -> list[str]:
+    """Every static precondition of a speak that does not hold, in the order they refuse."""
+    from agents.core.capability_actions import UNIFIED_ACTION_ENV
+    from agents.core.env_config import env_flag
+    from agents.core.kernel import kernel_enabled
+
+    missing = []
+    if not env_flag(UNIFIED_ACTION_ENV):
+        missing.append(REASON_API_OFF)
+    if not kernel_enabled():
+        missing.append(REASON_KERNEL_OFF)
+    elif not kernel_bound:
+        missing.append(REASON_NO_KERNEL)
+    if not tuple(getattr(director, "local_roots", ()) or ()):
+        missing.append(REASON_NO_ROOT)
+    try:
+        ready = (tts_ready or tts_installed)() is True
+    except Exception:
+        ready = False
+    if not ready:
+        missing.append(REASON_TTS_UNAVAILABLE)
+    return missing
+
+
+def missing_setup(director: Callable[[], Any]) -> list[str]:
+    """H030 — everything the owner still has to set up before ``speak`` can be proposed, by
+    the reason each would refuse with; empty when a proposal would pass. Read-only."""
+    if not media_director_enabled():
+        return [REASON_DISABLED]
+    try:
+        live = director()
+    except Exception:  # noqa: BLE001 - the reason says it, and sends the owner to the log
+        logger.warning("speak: media director unavailable", exc_info=True)
+        live = None
+    if live is None:
+        return [REASON_UNAVAILABLE]
+    missing = _missing_preconditions(live)
+    announcing, driven = _announce_targets(live)
+    if not driven:
+        missing.append(REASON_NO_DRIVER if announcing else REASON_UNRESOLVED)
+    return missing
+
+
 class SpeakTool:
     """Preflight (proposal and execution) and the approved handler of ``speak``.
 
@@ -341,27 +409,10 @@ class SpeakTool:
         if director is None:
             return {"description": DESCRIPTION + " The Media Director is not available right now, "
                                                  "so every call is refused."}
-        registry = director.registry
-        rows = [row for row in registry.list() if isinstance(row, Mapping)]
-        announcing: list[tuple[str, Any]] = [
-            (str(row["id"]), registry.get(str(row["id"]))) for row in rows
-            if ANNOUNCE in (row.get("supports") or ())]
-        for room in sorted({str(row.get("room")) for row in rows if row.get("room")}):
-            if registry.get(room) is not None:
-                continue
-            try:
-                announcing.append((room, _room_announce_device(registry, room)))
-            except ToolRPCValidationError:
-                continue
-        presence = str(getattr(director, "presence_room", "") or "")
-        if presence:
-            with contextlib.suppress(ToolRPCValidationError):
-                announcing.append((PRESENCE_TARGET, _room_announce_device(registry, presence)))
+        announcing, targets = _announce_targets(director)
         if not announcing:
             return {"description": DESCRIPTION + " No speaker can announce yet: register one "
                                                  "that supports announce in the Media Director first."}
-        targets = [name for name, device in announcing
-                   if device is not None and not isinstance(director.driver_for(device), NullMediaDriver)]
         if not targets:
             return {"description": DESCRIPTION + " No speaker that can announce has a media driver "
                                                  "(JARVIS_MEDIA_DRIVERS), so every call is refused."}
@@ -420,25 +471,10 @@ class SpeakTool:
         and a speech backend. What only play time can know (is the owner in the
         presence room, does the driver accept the clip) stays with the run.
         """
-        from agents.core.capability_actions import UNIFIED_ACTION_ENV
-        from agents.core.env_config import env_flag
-        from agents.core.kernel import kernel_enabled
-
-        if not env_flag(UNIFIED_ACTION_ENV):
-            raise ToolRPCValidationError(REASON_API_OFF)
-        if not kernel_enabled():
-            raise ToolRPCValidationError(REASON_KERNEL_OFF)
-        if not callable(self._authorizer):
-            raise ToolRPCValidationError(REASON_NO_KERNEL)
-        if not tuple(getattr(director, "local_roots", ()) or ()):
-            raise ToolRPCValidationError(REASON_NO_ROOT)
-        probe = self._tts_ready or tts_installed
-        try:
-            ready = probe() is True
-        except Exception:
-            ready = False
-        if not ready:
-            raise ToolRPCValidationError(REASON_TTS_UNAVAILABLE)
+        missing = _missing_preconditions(
+            director, tts_ready=self._tts_ready, kernel_bound=callable(self._authorizer))
+        if missing:
+            raise ToolRPCValidationError(missing[0])
 
     # ── proposal: the card, raised through the kernel as the row it will be ──
 

@@ -38,11 +38,15 @@ names no channel, and neither may a name no turn is bound with (``unknown``).
 **Why a tool is withheld (H030).** The tools section gives each withheld tool the code of
 the rule that kept it out (``tool_profiles.WITHHELD_REASONS``), recorded by the one
 resolution that decides the offer (``AgentToolRuntime._resolve_offer`` with a ``reasons``
-sink), so the two cannot disagree; ``setup`` says when an offered web tool has no backend to
-answer with. When that pass cannot say why (its profile failed closed, or the recording
-failed), the offer stands as resolved and ``reasons_error`` says so; no reason is made up.
+sink), so the two cannot disagree; ``setup`` says what an offered web, image, video or speech
+tool still needs before it can answer, and ``setup_servers`` the same for the MCP servers the
+turn could use (:mod:`agents.core.tool_setup`: no request, no server text). When that pass
+cannot say why (its profile failed closed, or the recording failed), the offer stands as
+resolved and ``reasons_error`` says so; no reason is made up.
 
-**No side effects.** The work runs in a task of its own, so the principal and origin it
+**No side effects.** The tools section first runs the MCP sync every turn starts with, so a
+server that came up or went down since the last turn is shown as the next turn will find it.
+Nothing else is changed. The work runs in a task of its own, so the principal and origin it
 binds — and the turn offer the runtime notes — end with it. The core-memory block is shown
 without being frozen: it is rendered once per session and day and then kept for the prompt
 cache, and a look must not be what fixes the day's snapshot.
@@ -197,7 +201,8 @@ async def _sections(orch, agent_id, agent, posture, wanted, inventory, frame, ou
             out[name] = await _status(orch, inventory)
             out[name]["runtime"] = effective(orch, frame, session=None, agent=agent_id)
         elif name == "tools":
-            out[name] = _tools(orch, agent_id, posture.channel)
+            await _sync_offer(orch)
+            out[name] = _tools(orch, agent_id, posture)
         elif name == "skills":
             out[name] = _skills(orch, agent)
         elif name == "mcp":
@@ -314,7 +319,35 @@ def _setup_notes(orch, offered: Iterable[str]) -> dict[str, str]:
     return notes
 
 
-def _tools(orch, agent_id: str, channel: str = "") -> dict:
+async def _sync_offer(orch) -> None:
+    """H030 — the registry as the next turn finds it: the MCP sync a turn starts with, which
+    is idempotent, bounded and never raises."""
+    sync = getattr(getattr(orch, "agent_tool_runtime", None), "_sync_tools", None)
+    if callable(sync):
+        await sync()
+
+
+def _setup(orch, agent_id: str, posture, offered: set[str], registry: list[str]) -> dict:
+    """H030 — what the offered tools and the MCP servers this turn could use still need."""
+    from agents.core import tool_profiles as profiles
+    from agents.core import tool_setup
+
+    getter = getattr(orch, "get_setting", None)
+    settings = getter if callable(getter) else (lambda key, default: default)
+    listed = profiles.channel_tool_patterns(posture.channel, settings)
+    agents = getattr(getattr(orch, "config", None), "agents", None) or {}
+    own = profiles.agent_tool_patterns(getattr(agents.get(agent_id), "tools", None), settings)
+    layers = [profiles.third_party_patterns(posture, settings), own, listed]
+    setup = {**_setup_notes(orch, offered),
+             **tool_setup.provider_notes(orch, offered, agent_id=agent_id)}
+    if posture.principal == profiles.PRINCIPAL_OWNER:
+        setup.update(tool_setup.switch_notes(listed, registry))
+    return {"setup": setup,
+            "setup_servers": tool_setup.server_notes(orch, layers, registry, listed=listed)}
+
+
+def _tools(orch, agent_id: str, posture) -> dict:
+    channel = posture.channel
     enabled = _setting(orch, "llm.tool_loop_enabled", False) is True
     server = getattr(orch, "tool_rpc", None)
     runtime = getattr(orch, "agent_tool_runtime", None)
@@ -353,7 +386,11 @@ def _tools(orch, agent_id: str, channel: str = "") -> dict:
         reasons = {}
         out["reasons_error"] = "unavailable"
     out["reasons"] = reasons
-    out["setup"] = _setup_notes(orch, names)
+    try:
+        out.update(_setup(orch, agent_id, posture, names, registry))
+    except Exception:
+        logger.warning("what the offered tools need could not be checked", exc_info=True)
+        out.update(setup={}, setup_servers={}, setup_error="unavailable")
     return out
 
 

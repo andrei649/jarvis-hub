@@ -2217,7 +2217,8 @@ turn's `tool_profile` event lists what was withheld.
 you on WhatsApp is offered right now. Use `--as inbound` for a stranger on that channel.
 Use `--as owner` or `--as guest` with `--channel voice` or `--channel web` for the HUD's own
 channels. The answer comes from the running hub (`GET /api/admin/inspector` with the admin
-token), so it reflects the hub's registered tools, settings and backends.
+token), so it reflects the hub's registered tools, settings and backends. An MCP server that connected
+or dropped since the last turn is shown as the next turn will find it.
 
 The tools section shows:
 
@@ -2234,14 +2235,42 @@ The tools section shows:
   guest list (`llm.guest_tools`), a switch that is off (with the `nerva config set`
   command that turns it on) and an unavailable backend, such as `execute_code` without a
   Docker or WASM sandbox.
-- **Setup needed:** an offered `web_search` with no search backend of yours, or both web
-  tools when the websearch plugin is not loaded. `nerva config env --credentials` lists the
-  search keys.
+- **Setup needed**, one `setup:` line per tool or MCP server, until it is set up:
+  - `web_search` with no search backend of yours, or both web tools when the websearch plugin
+    is not loaded. `nerva config env --credentials` lists the search keys.
+  - `image_generate` with neither a local image backend nor a cloud image provider that is
+    ready ([local image setup](LOCAL_IMAGE_SETUP.md)). With a cloud key already set, the line
+    names only what else is missing: the Action Kernel, signed task approvals, or the provider's
+    plugin (every cloud image plugin but OpenAI's ships switched off).
+  - `video_generate` with no provider chosen, or chosen without its key, or without the Action
+    Kernel and signed task approvals ([video generation](video-generation.md)).
+  - `video_analyze` with no video model, or one that is refused, such as a remote model
+    without `JARVIS_ROLE_VIDEO_ALLOW_REMOTE=1`.
+  - `speak` without a speech engine, a media folder, an announce speaker, its driver or the
+    action API. Everything missing is named at once.
+  - `image_generate` with a local backend, or `speak`, when the hub's approval queue would refuse
+    the request. `JARVIS_TASK_MEDIATION=hold` refuses both. `enforce`, which paid images and
+    videos need, refuses `speak`: a speech request cannot be signed yet.
+  - an MCP server this turn could use that is not on the hub, not loaded, not connected (with
+    the last attempt's code, or the sign-in it waits for) or connected with no tool it can
+    offer here. A channel's list decides which servers count: `mcp__github__*` asks about
+    `github` only. A guest hears only about servers `llm.guest_tools` names. A server you saved
+    while the hub runs is loaded with `/reload-mcp` in the HUD chat, or by a restart; one that
+    `loadset.mcp_disabled` or `loadset.mcp_only` holds back is loaded by changing that list and
+    restarting. The HUD's MCP servers screen lists loaded servers only.
+  - a tool the channel's list names that needs a switch at start: `speak`
+    (`JARVIS_MEDIA_DIRECTOR=1`) and `video_analyze` (`JARVIS_VIDEO_ANALYSIS=1`).
+
+  These are the checks each tool and the approval queue make before a request reaches you. They
+  send nothing, so "set up" means configured, not tested: a ComfyUI that is configured but not running shows
+  no line. A `JARVIS_` variable counts once the hub is restarted with it. A setup line never
+  hides a tool. No key, address or server message is printed.
+  `--json` and the route carry them as `setup` and `setup_servers`.
 
 To change one channel's tools, write that channel's list:
 `nerva config set llm.channel_tools.whatsapp '["time", "@web"]'`. Every other channel keeps
 its list. `nerva config unset llm.channel_tools.whatsapp` gives WhatsApp its posture's offer
-back. Writing the whole `llm.channel_tools` value, with
+back. Both commands print the `nerva inspect` command that shows the result. Writing the whole `llm.channel_tools` value, with
 `nerva config set llm.channel_tools '{…}'` or in Admin → Settings, replaces every channel's
 list: a channel the new value leaves out goes back to its posture's offer.
 A malformed list is refused and the stored one stays. A running hub picks up a change from
