@@ -173,6 +173,11 @@ async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "
     rewritten (no link preview and no voice note, which would also take
     the chat's pending voice turn). Voice speaks the words without the markup, because
     a symbol read aloud is noise; the text is bounded here, so that render is cheap.
+
+    H062: a delivered Telegram message that is not *plain* is also copied into the
+    conversation the chat's next message continues (``mirrored``), so the owner's reply
+    is answered knowing what was sent; ``mirrored: false`` comes with ``mirror_reason``.
+    Neither key is there when this hub keeps no conversation for the destination.
     """
     from agents.core import safe_mode
 
@@ -225,7 +230,38 @@ async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "
     audited = _audit(orch, {
         "channel": name, "chars": len(body), "source": source, "delivered": True,
     })
-    return {"ok": True, "channel": name, "audited": audited}
+    result = {"ok": True, "channel": name, "audited": audited}
+    if not plain:
+        # H062: text from outside (*plain*) reaches the chat as written, but is never
+        # stored as something Nerva said in the owner's conversation.
+        copied = await _mirror(orch, name, kwargs, body)
+        if copied is not None:
+            result["mirrored"] = copied[0]
+            if not copied[0]:
+                result["mirror_reason"] = copied[1]
+    return result
+
+
+async def _mirror(orch: Any, name: str, kwargs: dict[str, Any], body: str) -> tuple[bool, str] | None:
+    """H062 — copy a delivered message into the conversation its chat continues, so the
+    owner's reply is answered knowing what was sent. ``None`` when nothing on this hub
+    keeps that conversation (no conversation memory, or a destination with no chat
+    route); otherwise the lifecycle's ``(copied, reason)``. Reported beside the send,
+    never instead of it."""
+    if getattr(orch, "memory", None) is None:
+        return None
+    from agents.core.channels.session import destination_source
+
+    source = destination_source(name, kwargs)
+    if source is None:
+        return None
+    from agents.core.channels.session_lifecycle import MIRROR_UNAVAILABLE, lifecycle
+
+    try:
+        return await lifecycle(orch).mirror(source, body)
+    except Exception:
+        logger.warning("channel.send copy into the conversation failed on %s", name, exc_info=True)
+        return False, MIRROR_UNAVAILABLE
 
 
 __all__ = [

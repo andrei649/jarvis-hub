@@ -82,6 +82,29 @@ def build_session_key(source: SessionSource) -> str:
     return f"ch_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:32]}"
 
 
+def destination_source(channel: str, destination: object) -> SessionSource | None:
+    """H062 — the conversation a message sent to *channel* at *destination* belongs to.
+
+    A proactive send (``outbound.send_to_target``) has no inbound turn, so nothing names a
+    conversation for it. The chat it was addressed to does: a message from that chat
+    carries this same identity (``Orchestrator.channel_handler`` keys a Telegram chat by
+    its chat id, ahead of the sender), so ``build_session_key`` of the result is the route
+    the chat's next message continues. Only a Telegram chat has such a route here; the HUD
+    and web clients read their sessions directly and voice has no chat. A destination with
+    no usable chat id, or one inside a topic (whose route is not the chat's), names none.
+    """
+    if str(channel or "").strip().lower() != "telegram" or not isinstance(destination, dict):
+        return None
+    if destination.get("message_thread_id") is not None:
+        return None
+    chat = destination.get("chat_id")
+    if type(chat) is int:
+        chat = str(chat)
+    if not isinstance(chat, str) or not re.fullmatch(r"-?[0-9]{1,20}", chat.strip()):
+        return None
+    return SessionSource(channel="telegram", thread_id=chat.strip())
+
+
 def session_type(source: SessionSource) -> str:
     """A transport conversation ID is not itself proof of a threaded chat."""
     kind = str(source.chat_type or "").lower()
@@ -131,5 +154,6 @@ __all__ = [
     "DeliveryTarget",
     "SessionSource",
     "build_session_key",
+    "destination_source",
     "session_type",
 ]
