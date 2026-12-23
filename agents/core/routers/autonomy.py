@@ -27,6 +27,7 @@ from fastapi import APIRouter, Depends, Request, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.routers._deps import user_guard, admin_guard
 from agents.core.routers._component import require_component
 
@@ -495,8 +496,10 @@ async def autonomy_reject_group(group_id: str, body: AutonomyGroupRejectBody):
         return JSONResponse({'error': 'not initialized'}, status_code=503)
     from agents.core.autonomy.queue import TaskQueueError
     try:
-        rejected = await orch.autonomy.reject_group(group_id, snapshot=body.snapshot,
-                                                   member_ids=body.member_ids, decided_by='admin', reason=body.reason)
+        with responder_scope(Responder.owner_web()):
+            rejected = await orch.autonomy.reject_group(group_id, snapshot=body.snapshot,
+                                                        member_ids=body.member_ids, decided_by='admin',
+                                                        reason=body.reason)
     except TaskQueueError as exc:
         return error_json(exc, 409, "approval group changed")
     if rejected is None:
@@ -512,10 +515,11 @@ async def autonomy_decide(task_id: int, body: AutonomyDecisionBody):
         return JSONResponse({"error": "not initialized"}, status_code=503)
     from agents.core.autonomy.queue import TaskQueueError
     try:
-        task = await orch.autonomy.apply_decision(
-            task_id, body.action.strip().lower(), decided_by="admin", payload=body.payload,
-            reason=body.reason,
-        )
+        with responder_scope(Responder.owner_web()):
+            task = await orch.autonomy.apply_decision(
+                task_id, body.action.strip().lower(), decided_by="admin", payload=body.payload,
+                reason=body.reason,
+            )
     except TaskQueueError as e:
         return error_json(e, 409, "decision could not be applied")
     return nocache_json({"ok": True, "task": task.to_dict()})
@@ -555,8 +559,9 @@ async def autonomy_consent(task_id: int, body: AutonomyConsentBody, request: Req
         live=lambda: _consent_admin_current(request, orch),
     )
     try:
-        result = await apply(task_id, body.revision, choice=body.choice,
-                             actor=actor, reason=body.reason)
+        with responder_scope(Responder.owner_web()):
+            result = await apply(task_id, body.revision, choice=body.choice,
+                                 actor=actor, reason=body.reason)
     except TaskQueueError as exc:
         return error_json(exc, 409, 'consent offer changed')
     if result is None:
@@ -770,6 +775,7 @@ async def autonomy_approvals():
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
+    from agents.core.autonomy import approval_contract
     from agents.core.autonomy import mode as approval_mode
 
     pending = orch.autonomy_queue.pending_decisions()
@@ -786,6 +792,9 @@ async def autonomy_approvals():
         **_task_judge_status(orch),
         "reversible": reversible,
         "irreversible": irreversible,
+        # H487: what waits as a tool card (an MCP server's question, a client's request) and
+        # how the last requests of either kind were answered, one shape for both.
+        **await approval_contract.inbox_rows(orch),
         "counts": {
             "total": len(annotated),
             "reversible": len(reversible),

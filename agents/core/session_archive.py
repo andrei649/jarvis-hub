@@ -549,6 +549,13 @@ async def delete_leased(orch: Any, session_id: str, *, live: Iterable[str] | Non
                 raise
             result = {"ok": True, "session": session_id, "backup": None,
                       "removed": {"chat_approval_outcomes": count}, "pruned": []}
+        # H487: a tool card this chat asked for stops naming the deleted conversation.
+        purge_cards = getattr(getattr(orch, "action_approvals", None), "purge_chat_outcomes", None)
+        if callable(purge_cards):
+            try:
+                await asyncio.to_thread(purge_cards, session_id)
+            except Exception as exc:
+                raise SessionDeleteError("approval_outcomes_unavailable") from exc
         forget = getattr(orch, "forget_channel_session", None)
         if callable(forget):
             forget(session_id)

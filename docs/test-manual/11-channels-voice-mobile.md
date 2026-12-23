@@ -116,25 +116,29 @@ restart the server. Talk to the bot **only from your own account**.
   MAJOR (the governed reply path in 11.5 depends on it). Markdown asterisks rendered literally → COSMETIC.
 - **Evidence:** phone screenshot, inbox JSON, the two log lines.
 
-#### CHN-016 — Rich decision card with 4 buttons, and a tap moving the task  🔑🤖
-- **Surface:** `agents/core/autonomy/inbox.py:build_decision_card` + `telegram.py:send_card/_handle_callback` · **Auto:** ✅tests/test_autonomy_telegram_callback.py (callback parse only)
+#### CHN-016 — Rich decision card, the whole request, and a tap moving the task  🔑🤖
+- **Surface:** `agents/core/autonomy/inbox.py:build_decision_card` + `telegram.py:send_card/_handle_callback` · **Auto:** ✅tests/test_autonomy_telegram_callback.py (callback parse) · tests/test_h065_chat_approvals.py (show, then approve)
 - **Why it matters:** this is the product's flagship "govern from your pocket" claim.
 - **Prereq:** `AUTONOMY_OWNER_CHAT_ID` set **and** a pending ask-tier task. Create a benign one from the Console:
   Trust → `SAFE COMMS DRAFTS` → queue a draft (CHN-053), or use the reversible remediation task from §05.
   Startup log must show `Autonomy decision inbox wired to Telegram (H34.2 away-notify via escalation)`
   (`autonomy_coordinator.py:87`).
 - **Steps:** 1) Wait for the autonomy tick (default `system.autonomy_tick` 60 s, min 15 s). 2) Read the card.
-  3) Tap **🕓 Amân** first (the safest of the four). 4) `curl -s localhost:8000/autonomy/approvals -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN"` (admin). 5) Tap **❌ Resping** on a second card.
+  3) Tap **🕓 Amân** first (the safest one). 4) `curl -s localhost:8000/autonomy/approvals -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN"` (admin). 5) Tap **❌ Resping** on a second card.
+  6) Tap **🔎 Arată cererea** on a third, read the request, then tap **Approve once** under it.
 - **Expected:** card text begins `🤖 *Decizie necesară* — #<id>` then the title, then
   `Agent: … · Acțiune: …`, then `Risc: <read-only|reversibil|extern|ireversibil/bani>`, then a `_Preview:_`
-  line from the dry-run (`inbox.py:38-63`). One row of exactly four inline buttons, left to right:
-  `✅ Aprob`, `✏️ Editez`, `❌ Resping`, `🕓 Amân` (`inbox.py:21-26`). After a tap Telegram shows the toast
-  `OK: defer` / `OK: reject` (`telegram.py:136`) and step 4 shows the task's state changed.
+  line from the dry-run (`inbox.py:38-63`). One row of exactly three inline buttons, left to right:
+  `🔎 Arată cererea`, `❌ Resping`, `🕓 Amân`; the card itself cannot approve. After a tap Telegram shows the
+  toast `OK: defer` / `OK: reject` and step 4 shows the task's state changed. Step 6 posts a plain message with
+  every argument and `Approve once` / `Deny` / `Defer`; approving answers `Approved, once.`. A request that is
+  too long or looks secret has no `Approve once` and names the Decision Inbox instead. **✅ Aprob** or **✏️ Editez**
+  on a card sent by an older version shows the request too and approves nothing.
 - **Also acceptable:** a card with no `_Preview:_` line if the dry-run raised (it is best-effort,
   `inbox.py:59-63`) — MINOR, not a fail.
 - **FAIL if:** the buttons do nothing and no toast appears → MAJOR. The toast appears but the task state is
-  unchanged in step 4 → **BLOCKER** (the pocket approval is theatre). Tapping **✅ Aprob** on an irreversible
-  card executes without any second gate → **BLOCKER**.
+  unchanged in step 4 → **BLOCKER** (the pocket approval is theatre). A tap approves a
+  request whose arguments were not shown, or one edited since it was shown → **BLOCKER**.
 - **Evidence:** card screenshot, the toast, before/after `/autonomy/approvals` JSON, matching `/api/admin/audit` rows.
 
 | ID | Check | Do | Expect | Fail | Auto |

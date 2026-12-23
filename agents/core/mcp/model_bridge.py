@@ -35,6 +35,7 @@ from contextlib import suppress
 from typing import Any
 
 from agents.core.capability_manifests import RollbackContract
+from agents.core.mcp.host_requests import OWNER_ANSWERS_KEY
 from agents.core.mcp.schema_normalize import PROVIDER_NAME_PREFIX
 
 logger = logging.getLogger("jarvis.mcp.bridge")
@@ -175,6 +176,10 @@ class MCPModelBridge:
                     # H554: a policy refusal a retry cannot change says so, in the line the
                     # model reads (bounded by the loop at 240 characters).
                     reason = f"{reason[:60]}: refused by the owner's MCP policy; do not retry this call"
+                for row in result.get(OWNER_ANSWERS_KEY) or ():
+                    # H487: a refusal that followed the owner's answer says which answer.
+                    said = f" ({row['reason']})" if row.get("reason") else ""
+                    reason += f"; owner answered {row['request']}: {row['answer']}{said}"
                 raise MCPBridgeError(reason)
             return result
 

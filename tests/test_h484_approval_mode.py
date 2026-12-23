@@ -212,7 +212,7 @@ async def _say(orch, text, principal=OWNER):
 async def test_approvals_is_an_owner_command_in_the_registry():
     command = build_default_registry().get("approvals")
     assert command is not None and command.tier == ADMIN
-    assert command.usage == "[auto|ask|off]"
+    assert command.usage == "[auto|ask|off] | expire [30m|off]"
 
 
 @pytest.mark.asyncio

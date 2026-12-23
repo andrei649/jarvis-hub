@@ -10,6 +10,9 @@ from fastapi.responses import JSONResponse
 from agents.core.routers._deps import user_guard, admin_guard, _web
 from agents.core.routers._component import require_component
 
+from agents.core.autonomy.action_approvals import WITHDRAWN_BY
+from agents.core.autonomy.approval_contract import apply_decided_card, card_response, public_response
+from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.web_helpers import nocache_json
 from agents.core.app_state import get_orch
 
@@ -31,13 +34,19 @@ def _groups_projection(q) -> dict:
     return {'groups': groups} if groups else {}
 
 
+def _shown(items: list[dict]) -> list[dict]:
+    """Cards as a client gets them: the answer without the raw key of who gave it (H487)."""
+    return [{**item, "response": public_response(card_response(item))} if item.get("response") else item
+            for item in items]
+
+
 @router.get("/api/actions", dependencies=[Depends(user_guard)])
 async def actions_list(status: str = Query("", max_length=20)):
     orch = get_orch()
     q = getattr(orch, "action_approvals", None) if orch else None
     if q is None:
         return nocache_json({"actions": [], "stats": {}})
-    return nocache_json({"actions": q.list(status or None), "stats": q.stats(), "judge": _judge_status(q),
+    return nocache_json({"actions": _shown(q.list(status or None)), "stats": q.stats(), "judge": _judge_status(q),
                          **(_groups_projection(q) if not status or status == 'pending' else {})})
 
 
@@ -47,7 +56,7 @@ async def actions_pending():
     q = getattr(orch, "action_approvals", None) if orch else None
     if q is None:
         return nocache_json({"actions": []})
-    return nocache_json({"actions": q.list("pending"), "judge": _judge_status(q), **_groups_projection(q)})
+    return nocache_json({"actions": _shown(q.list("pending")), "judge": _judge_status(q), **_groups_projection(q)})
 
 
 @router.post("/api/actions/request", dependencies=[Depends(user_guard)])
@@ -78,7 +87,7 @@ async def actions_request(req: Request):
         return started.refusal
     if started.replay is not None:
         action_id = str((started.replay.ref or {}).get("action_id") or "")
-        return idempotency.replayed({"ok": True, "action": q.get(action_id) or {"id": action_id}})
+        return idempotency.replayed({"ok": True, "action": _shown([q.get(action_id) or {"id": action_id}])[0]})
     try:
         # This is a registration context, never an execution/session grant.
         # Reuse the existing verified owner check; client context claims opt out
@@ -116,8 +125,9 @@ async def actions_reject_group(group_id: str, req: Request):
             or 'approved' in body):
         return JSONResponse({'error': 'snapshot and exact member_ids required'}, status_code=400)
     try:
-        decided = q.reject_group(group_id, snapshot=body['snapshot'], member_ids=body['member_ids'],
-                                 by='admin', reason=body.get('reason'))
+        with responder_scope(Responder.owner_web()):
+            decided = q.reject_group(group_id, snapshot=body['snapshot'], member_ids=body['member_ids'],
+                                     by='admin', reason=body.get('reason'))
     except ValueError as exc:
         return JSONResponse({'error': str(exc)}, status_code=400)
     if decided is None:
@@ -127,7 +137,7 @@ async def actions_reject_group(group_id: str, req: Request):
         settle = getattr(get_orch(), 'settle_memory_proposals', None)
         if callable(settle):
             await settle()
-    return nocache_json({'ok': True, 'actions': decided})
+    return nocache_json({'ok': True, 'actions': _shown(decided)})
 
 
 @router.post("/api/actions/{action_id}/decide", dependencies=[Depends(admin_guard)])
@@ -143,76 +153,18 @@ async def actions_decide(action_id: str, req: Request):
     if not isinstance(body, dict) or not isinstance(body.get("approved"), bool):
         return JSONResponse({"error": "approved (bool) required"}, status_code=400)
     try:
-        item = q.decide(action_id, body["approved"], by=body.get("by", "user"),
-                        reason=body.get("reason"))
+        # ``by`` is a label the client chose, kept as one; who answered is the owner this
+        # route admitted, and a client cannot answer in the hub's own name.
+        label = body.get("by")
+        with responder_scope(Responder.owner_web()):
+            item = q.decide(action_id, body["approved"],
+                            by=label if isinstance(label, str) and label and label not in WITHDRAWN_BY else "user",
+                            reason=body.get("reason"))
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     if item is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    if item.get("tool") == "memory.write_proposal":
-        # H443 — a held memory write lands, or is dropped, now. What the card itself
-        # says in the queue decides (never this request's body), and only the card the
-        # proposal queued: a card that merely names a proposal changes nothing.
-        orch = get_orch()
-        store = getattr(orch, "memory_proposals", None)
-        proposal_id = str((item.get("args") or {}).get("proposal_id") or "")
-        # The ledger's lock is held across its disk writes: read it off the event loop.
-        rec = await asyncio.to_thread(store.get, proposal_id) if store is not None else None
-        if rec is None or rec.get("card") != action_id:
-            return nocache_json({"ok": True, "action": {
-                **item, "note": "this card is not a held memory write's own approval card: nothing was written"}})
-        outcome = await orch.settle_memory_proposals(proposal_id)
-        if outcome.get("applied") and getattr(orch, "_core_rings_reread", None) is not None:
-            orch._core_rings_reread = None
-        return nocache_json({"ok": True, "action": {**item, "applied": outcome}})
-    if str(item.get("tool", "")).startswith("skill.curator."):
-        operations = getattr(orch, "curator_operations", None) if orch else None
-        if operations is None:
-            return nocache_json({"ok": False, "action": item,
-                                 "applied": {"ok": False, "reason": "curator_unavailable"}}, 503)
-        from agents.core.skills.curator_authority import curator_authorize
-
-        try:
-            outcome = await asyncio.to_thread(
-                operations.apply_decision, action_id, authorize=curator_authorize(orch)
-            )
-            if not isinstance(outcome, dict) or type(outcome.get("ok")) is not bool:
-                raise ValueError("invalid curator outcome")
-        except Exception:
-            logger.warning("Curator application unavailable; exact approval remains recorded")
-            return nocache_json({"ok": False, "action": {**item, "applied": {
-                "ok": False, "reason": "curator_apply_unavailable"}}}, 503)
-        return nocache_json({"ok": bool(outcome.get("ok")), "action": {**item, "applied": outcome}})
-    if item.get("tool") == "skill.batch_proposal":
-        # H665 — a decided batch lands now, whole or not at all; only its own card decides it.
-        store = getattr(get_orch(), "skill_batches", None)
-        loader = getattr(get_orch(), "skills", None)
-        batch_id = str((item.get("args") or {}).get("batch_id") or "")
-        if store is None or loader is None:
-            return nocache_json({"ok": True, "action": {**item, "note": "skill batches are not available"}})
-        from agents.core.paths import data_path
-
-        # review-H665 #2 — the card's own status decides, not the request: an approve
-        # posted after a rejection or an expiry never applies the batch.
-        outcome = await asyncio.to_thread(store.decide, batch_id, action_id, q, loader,
-                                          backup_dir=data_path("skills", "batch-archive"))
-        return nocache_json({"ok": True, "action": {**item, "applied": outcome}})
-    if item.get("tool") == "skill.patch_proposal":
-        # H318 review — a decided skill change lands now, not at the curator's next night
-        # (which never comes while the learning loop is off, the default).
-        store = getattr(get_orch(), "skill_proposals", None)
-        rec = store.get(str((item.get("args") or {}).get("proposal_id") or "")) if store is not None else None
-        if rec is None or rec.get("card") != action_id:
-            # Only the card a proposal queued decides it (review-H318b m-6): say so, rather
-            # than answer as if this decision changed a skill.
-            return nocache_json({"ok": True, "action": {
-                **item, "note": "this card is not a proposal's own approval card: no skill was changed"}})
-        curator = getattr(get_orch(), "curator", None)
-        if curator is not None and hasattr(curator, "apply_decisions"):
-            try:
-                operations = getattr(orch, "curator_operations", None) if orch else None
-                apply = operations.apply_proposals if operations is not None else curator.apply_decisions
-                item = {**item, "applied": await asyncio.to_thread(apply)}
-            except Exception:
-                logger.warning("skill proposal apply after decision failed", exc_info=True)
-    return nocache_json({"ok": True, "action": item})
+    outcome, status = await apply_decided_card(get_orch(), action_id, item)
+    if isinstance(outcome.get("action"), dict):
+        outcome["action"] = _shown([outcome["action"]])[0]
+    return nocache_json(outcome, status)

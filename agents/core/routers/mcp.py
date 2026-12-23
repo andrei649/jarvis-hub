@@ -35,6 +35,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from agents.core.app_state import get_orch
+from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.routers._deps import admin_guard
 from agents.core.security.auth_audit import submit_auth_event
 from agents.core.web_helpers import nocache_json
@@ -579,7 +580,8 @@ async def admin_mcp_elicitation_answer(card_id: str, body: ElicitationAnswer):
     host = getattr(orch.mcp, "host", None)
     if host is None:
         return JSONResponse({"error": "elicitation_unavailable"}, status_code=503)
-    result = host.answer_elicitation(card_id, body.content)
+    with responder_scope(Responder.owner_web()):
+        result = host.answer_elicitation(card_id, body.content)
     if not result.get("ok"):
         # too_late: the call that asked ended before the answer; the card was withdrawn.
         status = {"unknown_elicitation": 404, "too_late": 410,

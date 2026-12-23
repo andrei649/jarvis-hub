@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.websockets import WebSocketDisconnect
 
+from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.host_policy import connection_host_accepted
 
 from ._deps import admin_guard
@@ -119,7 +120,8 @@ async def approvals():
 @router.post("/approvals/{task_id}/decision", dependencies=[Depends(admin_guard)])
 async def approval_decision(task_id: int, body: DecisionBody):
     try:
-        return await _service().approval_decide(task_id, body.approved)
+        with responder_scope(Responder.owner_web()):       # H487: who answered, and where
+            return await _service().approval_decide(task_id, body.approved)
     except Exception as exc:
         raise _http_error(exc) from exc
 

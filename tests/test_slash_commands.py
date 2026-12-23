@@ -301,6 +301,7 @@ def test_the_default_registry_names_the_first_wave(monkeypatch, tmp_path):
         "platform", "update", "restart",  # H083/H084: failure controls and governed owner intake
         "whoami",              # H058: a user command, so in both sets
         "approvals",           # H484: the approval dial, an owner command
+        "approve", "deny",     # H065: answer one waiting request, owner commands
         "memory",              # H443: held memory writes, an owner command (DM only)
         "plan", "loop", "proactive", "heartbeat", "bg", "agents",  # owner session commands
         "context", "compress",         # H412: the context meter, owner commands

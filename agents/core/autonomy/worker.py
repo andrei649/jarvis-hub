@@ -27,7 +27,7 @@ import time
 import uuid
 from collections import Counter
 from contextvars import ContextVar
-from datetime import UTC, date
+from datetime import UTC, date, datetime, timedelta
 from typing import Awaitable, Callable, Optional
 
 from ..action_origin import current_action_origin
@@ -693,6 +693,9 @@ class InterruptBudget:
 
 
 class AutonomyWorker:
+    #: H065 — seconds a new ASK waits for the owner before it expires, or None: no limit.
+    approval_expiry: Optional[Callable[[], float | None]] = None
+
     def __init__(
         self,
         queue: TaskQueue,
@@ -1484,6 +1487,7 @@ class AutonomyWorker:
 
             if kernel_decision.verdict is Verdict.QUEUE:
                 effective = ASK
+        deadline = self._ask_deadline(effective)
         if mediated:
             task_id = self._classified_mediated_enqueue(
                 action=action,
@@ -1492,6 +1496,7 @@ class AutonomyWorker:
                 risk_tier=tier,
                 autonomy_level=effective,
                 attention_mode=attention_mode,
+                approval_deadline_at=deadline,
             )
         else:
             task_id = self.queue.enqueue(
@@ -1503,6 +1508,7 @@ class AutonomyWorker:
                 autonomy_level=effective,
                 origin=origin,
                 attention_mode=attention_mode,
+                **({"approval_deadline_at": deadline} if deadline is not None else {}),
             )
             self._persist_intake_evidence(task_id, action, kernel_decision, payload, tier)
         if effective in (ACT, NOTIFY):
@@ -1631,6 +1637,23 @@ class AutonomyWorker:
                                  return_exceptions=True)
 
     # ── intake ────────────────────────────────────────────────────
+    def _ask_deadline(self, effective: str, explicit: str | None = None) -> str | None:
+        """H065 — when an ASK expires unanswered: what the caller asked for, else the owner's
+        limit on new requests (``approval_expiry``, seconds). A limit that cannot be read is
+        none: the request then waits, and still never runs without an answer."""
+        if effective != ASK:
+            return None
+        if explicit is not None or not callable(self.approval_expiry):
+            return explicit
+        try:
+            seconds = self.approval_expiry()
+        except Exception:
+            logger.warning("the approval time limit could not be read; the request has none", exc_info=True)
+            return None
+        if type(seconds) not in (int, float) or not seconds > 0:
+            return None
+        return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat(timespec="microseconds")
+
     async def submit(
         self,
         agent: str,
@@ -1691,6 +1714,7 @@ class AutonomyWorker:
 
             if kernel_decision.verdict is Verdict.QUEUE:
                 effective = ASK
+        deadline = self._ask_deadline(effective, approval_deadline_at)
         if mediated:
             task_id = self._classified_mediated_enqueue(
                 action=action,
@@ -1699,7 +1723,7 @@ class AutonomyWorker:
                 risk_tier=tier,
                 autonomy_level=effective,
                 attention_mode=attention_mode,
-                approval_deadline_at=approval_deadline_at if effective == ASK else None,
+                approval_deadline_at=deadline,
             )
         else:
             task_id = self.queue.enqueue(
@@ -1711,7 +1735,7 @@ class AutonomyWorker:
                 autonomy_level=effective,
                 origin=origin,
                 attention_mode=attention_mode,
-                approval_deadline_at=approval_deadline_at if effective == ASK else None,
+                approval_deadline_at=deadline,
             )
             self._persist_intake_evidence(task_id, action, kernel_decision, payload, tier)
 

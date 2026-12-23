@@ -43,7 +43,7 @@ def _tap(task_id, sender, callback_id="tap"):
         "id": callback_id,
         "from": {"id": sender},
         "message": {"chat": {"id": -500, "type": "supergroup"}},
-        "data": f"aut:{task_id}:accept",
+        "data": f"aut:{task_id}:defer",
     }
 
 
@@ -66,12 +66,12 @@ async def test_owner_tap_commits_then_acknowledges_success(tmp_path):
     try:
         await channel._handle_callback(_tap(task_id, 42, "owner"))
         task = queue.get(task_id)
-        assert task.status == "approved"
-        assert task.human_decision["action"] == "accept"
+        assert task.status == "deferred"
+        assert task.human_decision["action"] == "defer"
         assert task.human_decision["by"] == "telegram"
         assert len(answers) == 1
         assert answers[0]["callback_query_id"] == "owner"
-        assert answers[0]["text"] == "OK: accept"
+        assert answers[0]["text"] == "OK: defer"
     finally:
         await channel.client.aclose()
         queue.close()

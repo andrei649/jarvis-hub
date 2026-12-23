@@ -18,16 +18,27 @@ At most :data:`JUDGE_MAX_CONCURRENT` judge calls run at once and at most
 annotation; ``judge_status_public()["skipped_busy"]`` counts it). An action queued with a
 taint mark (on itself, its metadata, a nested argument, or an untrusted turn origin) is
 stored with ``tainted: True`` only when a judge is configured; a non-local judge never sees it.
+
+H487 — the answer is durable and has one shape (``item["response"]``: answer, by, principal,
+surface, reason, at; read through ``approval_contract``). Silence is an answer too, and it is
+never a yes: a card carries ``expires_at`` when its producer waits or the owner set a limit,
+and it expires when that passes. A card whose producer was waiting in a hub process that has
+since stopped expires at once — nobody is left to act on the answer. A card asked for by an
+owner's chat turn remembers that conversation privately, so the owner's reason reaches it on
+its next turn (:meth:`ActionApprovalQueue.chat_outcome_snapshot`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import logging
 import time
 import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Optional
 
@@ -42,11 +53,26 @@ from .advisory_judgements import (
     AdvisoryJudgements,
 )
 from .approval_grouping import OwnerRegistrationContext, member_snapshot, registration_fingerprint
-from .decision_reasons import normalize_reason
+from .decision_reasons import normalize_reason, responder_fields
 
 logger = logging.getLogger("jarvis.autonomy.action_approvals")
 
+#: ``decided_by`` labels the hub itself uses to take a card back; a no from one of these is
+#: a withdrawal, not the owner's refusal.
+WITHDRAWN_BY = frozenset({"system", "superseded", "unbound", "expired"})
+#: Cards that hold a proposal for review, not an action waiting to run: the owner's time
+#: limit on requests does not apply to them.
+REVIEW_TOOLS = ("skill.", "memory.")
+#: Private bookkeeping, never in a public item.
+_PRIVATE = ("_grouping", "_asker", "_waiter")
 
+
+def _response(answer: str, by: str, *, reason: str | None = None, why: str | None = None,
+              attribute: bool = True) -> dict:
+    """The one durable shape of an answer to a tool card."""
+    return {"id": uuid.uuid4().hex, "answer": answer, "by": by, "reason": reason,
+            "at": datetime.now(UTC).isoformat(timespec="seconds"),
+            **({"why": why} if why else {}), **(responder_fields() if attribute else {})}
 
 
 class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
@@ -60,6 +86,12 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
     def __init__(self, path: "str | Path | None" = None) -> None:
         self._init_judgements()
         self._judge_import_warned = False
+        #: Names this process's queue: a card another process was waiting on has no asker left.
+        self._waiter_id = uuid.uuid4().hex
+        #: Seconds an unanswered card may wait when its producer names no limit (or None).
+        self.default_expiry: Callable[[], float | None] | None = None
+        #: Told about each stored card so it can be delivered; never decides anything.
+        self.on_request: Callable[[dict], None] | None = None
         super().__init__(path)
 
     def _serialize(self):
@@ -76,8 +108,20 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
 
     # ── request ──────────────────────────────────────────────────────────────
 
+    def _default_expiry_seconds(self) -> float | None:
+        if not callable(self.default_expiry):
+            return None
+        try:
+            seconds = self.default_expiry()
+        except Exception:  # noqa: BLE001 — without a limit the card waits; it never runs unanswered
+            logger.warning("the approval time limit could not be read; the card has none", exc_info=True)
+            return None
+        return float(seconds) if type(seconds) in (int, float) and seconds > 0 else None
+
     def request(self, action: dict, *, grouping_context: OwnerRegistrationContext | None = None) -> dict:
         """Register a pending tool-call approval and return the queue item."""
+        from ..approval_outcomes import current_approval_turn
+
         action = action or {}
         fingerprint = registration_fingerprint(action, grouping_context, self._registration_namespace)
         if fingerprint is not None:
@@ -119,6 +163,13 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
         }
         if tainted:
             item["tainted"] = True      # H277 review F4: a non-local judge never sees it
+        limit = None if str(item["tool"]).startswith(REVIEW_TOOLS) else self._default_expiry_seconds()
+        if limit is not None:
+            item["expires_at"] = item["created_at"] + limit
+        turn = current_approval_turn()
+        if turn is not None:
+            item["_asker"] = {"session_id": turn.session_id, "session_instance": turn.session_instance,
+                              "principal_key": turn.principal_key, "turn_id": turn.turn_id}
         with self._lock:
             backups = []
             if fingerprint is not None:
@@ -142,7 +193,62 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
             self._schedule_judge(item)
         except Exception:  # noqa: BLE001 — the judge is advisory: it never fails a request
             logger.debug("approval judge not scheduled for %s", action_id, exc_info=True)
-        return self._public_item(item)
+        public = self._public_item(item)
+        if callable(self.on_request):
+            try:
+                self.on_request(copy.deepcopy(public))
+            except Exception:  # noqa: BLE001 — an undelivered card still waits in the inbox
+                logger.warning("card %s was stored but could not be announced", action_id, exc_info=True)
+        return public
+
+    # ── silence ──────────────────────────────────────────────────────────────
+
+    def _expiry_reason(self, item: dict, now: float) -> str | None:
+        """Why a pending card can no longer be answered, or None while it can."""
+        waiter = item.get("_waiter")
+        if waiter is not None and waiter != self._waiter_id:
+            return "asker_gone"
+        if "expires_at" not in item:
+            return None
+        deadline = item["expires_at"]
+        if type(deadline) not in (int, float) or not deadline > now:
+            return "deadline"          # an unreadable limit is a passed one
+        return None
+
+    def _expire_locked(self, item: dict, why: str) -> None:
+        backups = self._backup_group_locked(item)
+        item["status"] = "expired"
+        item["expired_at"] = time.time()
+        item["response"] = _response("expired", "system", why=why, attribute=False)
+        self._rotate_group_snapshot_locked(item)
+        self._save_changes_locked(backups)
+
+    def _expire_due_locked(self, only: str | None = None) -> list[str]:
+        """Close every pending card whose time is up; the ids closed. A save that fails
+        raises with that card still pending."""
+        now, closed = time.time(), []
+        for action_id, item in list(self._items.items()):
+            if (only is not None and action_id != only) or not isinstance(item, dict) \
+                    or item.get("status") != "pending":
+                continue
+            why = self._expiry_reason(item, now)
+            if why is not None:
+                self._expire_locked(item, why)
+                closed.append(action_id)
+        return closed
+
+    def expire_due(self) -> list[str]:
+        """Close the cards nobody answered in time (also done before every read, on any
+        thread: a producer waiting on one wakes by its own timer, which reads the same state)."""
+        with self._lock:
+            try:
+                closed = self._expire_due_locked()
+            except Exception:  # noqa: BLE001 — a read still answers; a decision re-checks and raises
+                logger.warning("unanswered cards could not be closed", exc_info=True)
+                closed = []
+        for action_id in closed:
+            self._clear_judge_pending(action_id)
+        return closed
 
     # ── decide ───────────────────────────────────────────────────────────────
 
@@ -154,6 +260,7 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
             item = self._items.get(action_id)
             if item is None:
                 return None
+            self._expire_due_locked(only=action_id)     # a late yes answers an expired card: no
             if item["status"] == "pending":
                 backups = self._backup_group_locked(item)
                 item["status"] = "approved" if approved else "rejected"
@@ -161,6 +268,10 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
                 item["decided_at"] = time.time()
                 if human_reason is not None:
                     item["human_reason"] = human_reason
+                withdrawn = not approved and by in WITHDRAWN_BY
+                item["response"] = _response(
+                    "approved" if approved else "withdrawn" if withdrawn else "rejected",
+                    by, reason=human_reason, attribute=not withdrawn)
                 self._rotate_group_snapshot_locked(item)
                 self._save_changes_locked(backups)
                 changed = True
@@ -184,8 +295,23 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
             item = self._items.get(action_id)
             if item is None:
                 return "unknown"
+            self._expire_due_locked(only=action_id)
             if item["status"] != "pending":
                 return item["status"]
+            now = time.time()
+            if "expires_at" in item:
+                left = max(0.0, item["expires_at"] - now)
+                timeout = left if timeout is None else min(float(timeout), left)
+            if timeout is not None or item.get("_waiter") != self._waiter_id:
+                # Durable before the wait: after a restart this card has nobody to answer.
+                backups = [(item, copy.deepcopy(item))]
+                item["_waiter"] = self._waiter_id
+                if timeout is not None:
+                    item["expires_at"] = min(item.get("expires_at", now + timeout), now + timeout)
+                try:
+                    self._save_changes_locked(backups)
+                except Exception:  # noqa: BLE001 — the wait itself still fails closed
+                    logger.warning("the wait on card %s could not be recorded", action_id, exc_info=True)
             # re-create the event lazily (e.g. for an item reloaded from disk).
             event = self._events.get(action_id)
             if event is None:
@@ -197,11 +323,7 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
             with self._lock:
                 item = self._items.get(action_id)
                 if item is not None and item.get("status") == "pending":
-                    backups = self._backup_group_locked(item)
-                    item["status"] = "expired"
-                    item["expired_at"] = time.time()
-                    self._rotate_group_snapshot_locked(item)
-                    self._save_changes_locked(backups)
+                    self._expire_locked(item, "deadline")
                 status = item.get("status", "unknown") if item is not None else "unknown"
             self._clear_judge_pending(action_id)
             event.set()  # every waiter observes the same durable terminal state
@@ -214,7 +336,10 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
 
     def _public_item(self, item: dict) -> dict:
         out = copy.deepcopy(item) if '_grouping' in item else dict(item)
-        out.pop('_grouping', None)
+        for key in _PRIVATE:
+            out.pop(key, None)
+        if isinstance(out.get('response'), dict):
+            out['response'] = dict(out['response'])
         with self._judge_lock:
             if item["id"] in self._judge_pending and item.get("status") == "pending":
                 out["judge_pending"] = True
@@ -279,6 +404,7 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
 
     def pending_groups(self) -> list[dict]:
         """Optional card projection. Machine lists and per-caller IDs remain complete."""
+        self.expire_due()
         with self._lock:
             identifiers = {metadata['id'] for item in self._items.values()
                            if item.get('status') == 'pending'
@@ -298,6 +424,7 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
                      by: str = 'user', reason: str | None = None) -> list[dict] | None:
         """Reject an exact current group, all or none; never grant any approval."""
         human_reason = normalize_reason(reason)
+        self.expire_due()
         with self._lock:
             members = self._group_members_locked(group_id)
             if (len(members) < 2 or [item['id'] for item in members] != member_ids
@@ -307,7 +434,8 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
             events = [self._events.get(item['id']) for item in members]
             now = time.time()
             for item in members:
-                item.update(status='rejected', decided_by=by, decided_at=now)
+                item.update(status='rejected', decided_by=by, decided_at=now,
+                            response=_response('rejected', by, reason=human_reason))
                 if human_reason is not None:
                     item['human_reason'] = human_reason
             try:
@@ -334,11 +462,13 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
             self._judge_pending.discard(action_id)
 
     def get(self, action_id: str) -> Optional[dict]:
+        self.expire_due()
         with self._lock:
             item = self._items.get(action_id)
             return self._public_item(item) if item else None
 
     def list(self, status: Optional[str] = None) -> list[dict]:
+        self.expire_due()
         with self._lock:
             items = [self._public_item(i) for i in self._items.values()]
         if status:
@@ -347,6 +477,7 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
         return items
 
     def stats(self) -> dict:
+        self.expire_due()
         with self._lock:
             items = list(self._items.values())
         return {
@@ -364,6 +495,76 @@ class ActionApprovalQueue(AdvisoryJudgements, JsonStore):
             self._save()
         with self._judge_lock:
             self._judge_pending.clear()
+
+    # ── the way back to the asker ─────────────────────────────────────────────
+
+    def _chat_observation(self, item: dict) -> dict:
+        response = item.get("response") if isinstance(item.get("response"), dict) else {}
+        status = str(item.get("status") or "")
+        outcome = {"pending": "waiting", "expired": "expired_unanswered"}.get(
+            status, str(response.get("answer") or status))
+        row = {"card": item["id"], "originating_turn_id": item["_asker"].get("turn_id"),
+               "tool": str(item.get("tool") or "")[:128], "state": status, "outcome": outcome}
+        if outcome in ("approved", "rejected"):
+            row["decision"] = {"by": str(item.get("decided_by") or ""),
+                               **({"human_reason": item["human_reason"]} if item.get("human_reason") else {})}
+        row["revision"] = hashlib.sha256(json.dumps(
+            [row, response.get("id")], sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        return row
+
+    def _chat_items_locked(self, context) -> list[dict]:
+        wanted = {"session_id": context.session_id, "session_instance": context.session_instance,
+                  "principal_key": context.principal_key}
+        return [item for item in self._items.values()
+                if isinstance(item, dict) and isinstance(asker := item.get("_asker"), dict)
+                and all(asker.get(key) == value for key, value in wanted.items())]
+
+    def chat_outcome_snapshot(self, context, *, limit: int = 8) -> list[dict]:
+        """What this conversation has not been told yet about the cards its earlier turns
+        asked for: how each was answered, and the owner's reason. Same consumer rule as
+        ``TaskQueue.chat_outcome_snapshot``: the same session, instance and principal."""
+        if context is None or not context.live():
+            return []
+        self.expire_due()
+        with self._lock:
+            rows = [(item, self._chat_observation(item)) for item in self._chat_items_locked(context)
+                    if item["_asker"].get("turn_id") != context.turn_id and item.get("_waiter") is None]
+            fresh = [row for item, row in rows if item["_asker"].get("told") != row["revision"]]
+        return fresh[-max(0, limit):] if limit > 0 else []
+
+    def ack_chat_outcomes(self, context, observations: list[dict]) -> int:
+        """Record that a persisted answer carried these exact observations."""
+        if context is None or not context.live():
+            return 0
+        seen = {row.get("card"): row.get("revision") for row in observations
+                if isinstance(row, dict) and isinstance(row.get("card"), str)}
+        if not seen:
+            return 0
+        with self._lock:
+            told = [(item, row) for item in self._chat_items_locked(context)
+                    if seen.get(item["id"]) == (row := self._chat_observation(item))["revision"]]
+            if not told:
+                return 0
+            backups = [(item, copy.deepcopy(item)) for item, _row in told]
+            for item, row in told:
+                item["_asker"] = {**item["_asker"], "told": row["revision"]}
+            self._save_changes_locked(backups)
+            return len(told)
+
+    def purge_chat_outcomes(self, session_id: str, session_instance: str | None = None) -> int:
+        """Forget which conversation asked, when it is deleted; the cards and answers stay."""
+        with self._lock:
+            named = [item for item in self._items.values()
+                     if isinstance(item, dict) and isinstance(asker := item.get("_asker"), dict)
+                     and asker.get("session_id") == session_id
+                     and session_instance in (None, asker.get("session_instance"))]
+            if not named:
+                return 0
+            backups = [(item, copy.deepcopy(item)) for item in named]
+            for item in named:
+                item.pop("_asker", None)
+            self._save_changes_locked(backups)
+            return len(named)
 
     # ── H277: the advisory approval judge ────────────────────────────────────
 

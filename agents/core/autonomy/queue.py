@@ -69,7 +69,7 @@ from .consent_types import (
     ConsentOffer,
     OwnerConsentActor,
 )
-from .decision_reasons import normalize_reason
+from .decision_reasons import normalize_reason, responder_fields
 from .owner_once import OwnerOnceClaim, OwnerOnceOffer, OwnerOnceOwner
 from .smart_approvals import SmartApprovalResult
 
@@ -352,6 +352,13 @@ class TaskApprovalExpired(TaskQueueError):
         super().__init__('task approval deadline passed')
 
 
+# A task someone (or its deadline) answered, and when. A deferred task that waits again is
+# not among them. Used by an index and by the one query that reads it, so they stay equal.
+_ANSWERED = "(expired_at IS NOT NULL OR human_decision IS NOT NULL) AND status NOT IN ('proposed','blocked')"
+_ANSWERED_AT = ("COALESCE(expired_at, json_extract(CASE WHEN json_valid(human_decision) "
+                "THEN human_decision ELSE '{}' END, '$.at'))")
+
+
 class TaskQueue:
     def __init__(
         self,
@@ -568,6 +575,12 @@ class TaskQueue:
             'PRAGMA table_info(task_owner_once)')}
         if 'denial_metadata_mac' not in owner_columns:
             self._conn.execute('ALTER TABLE task_owner_once ADD COLUMN denial_metadata_mac TEXT')
+        # Who gave an answer whose own record is signed or proven field by field and so
+        # cannot name them (H487). Display only: nothing here authorizes a run.
+        self._conn.execute("""CREATE TABLE IF NOT EXISTS task_answer_responders (
+            task_id INTEGER PRIMARY KEY, decision_id TEXT NOT NULL,
+            principal_key TEXT, surface TEXT
+        )""")
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS task_approval_group_state (
                 key TEXT PRIMARY KEY, value TEXT NOT NULL
@@ -660,6 +673,10 @@ class TaskQueue:
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, id)")
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_tasks_kind_agent_status ON tasks(kind, agent, status)"
+        )
+        self._conn.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_tasks_answered ON tasks({_ANSWERED_AT}, id) "
+            f"WHERE {_ANSWERED}"
         )
         self._conn.execute(
             """CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_mediation_enqueue
@@ -2247,8 +2264,25 @@ class TaskQueue:
                     first_at = candidate
             except (TypeError, ValueError):
                 first_at = None  # A damaged or legacy last-decision record proves no first cutoff.
+        # An owner-once record is bound byte for byte by its own reader; who answered is
+        # kept beside it (``_note_responder_locked``).
         return {"id": uuid.uuid4().hex, "action": action, "reason": reason, "by": by,
-                "at": at, "first_at": first_at}
+                "at": at, "first_at": first_at,
+                **({} if by == "owner_once" else responder_fields())}
+
+    def _note_responder_locked(self, task_id: int, decision_id: str, principal_key: str | None,
+                               surface: str | None) -> None:
+        self._conn.execute("INSERT OR REPLACE INTO task_answer_responders VALUES (?,?,?,?)",
+                           (task_id, decision_id, principal_key, surface))
+
+    def answer_responder(self, task_id: int, decision_id: object) -> dict:
+        """``principal_key`` and ``surface`` of the answer *decision_id*, when they are kept
+        beside its record; {} when they are not."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT principal_key,surface FROM task_answer_responders WHERE task_id=? AND decision_id=?",
+                (task_id, decision_id if isinstance(decision_id, str) else "")).fetchone()
+        return dict(row) if row is not None else {}
 
     def transition(
         self, task_id: int, new_status: TaskStatus, *, decided_by: str = None,
@@ -3692,6 +3726,7 @@ class TaskQueue:
                 decider_principal = (actor.principal_key if actor.authority is not None
                                      else None)
                 normalized = normalize_reason(reason)
+                answering = responder_fields()
                 now = _now()
                 decision_id = uuid.uuid4().hex
                 if choice != 'deny':
@@ -3748,6 +3783,10 @@ class TaskQueue:
                         self._record_chat_owner_denial_locked(_row_to_task(row))
                     else:
                         self._reset_chat_guardian_denials_locked(_row_to_task(row))
+                    self._note_responder_locked(
+                        row['id'], human['id'],
+                        actor.principal_key or answering.get('principal_key'),
+                        'telegram' if actor.decided_by == 'telegram' else answering.get('surface', 'web'))
                     self._withdraw_task_group_locked(row['id'])
                 tasks = tuple(_row_to_task(self._conn.execute(
                     'SELECT * FROM tasks WHERE id=?', (row['id'],)
@@ -5121,6 +5160,7 @@ class TaskQueue:
                     owner_decision_id=?,approval_receipt=?,signature=?
                     WHERE task_id=? AND state='offered' ''',
                     (decision_id, encoded.decode(), signature, task.id))
+                self._note_responder_locked(task.id, decision_id, bound['principal_key'], 'telegram')
                 group_id = self._withdraw_task_group_locked(task.id)
                 self._record_promotion_effect_locked(group_id, task.id)
                 self._conn.commit()
@@ -5184,6 +5224,7 @@ class TaskQueue:
                 if changed.rowcount != 1:
                     self._conn.rollback()
                     return False
+                self._note_responder_locked(task.id, human['id'], bound['principal_key'], 'telegram')
                 self._withdraw_task_group_locked(task.id)
                 self._conn.commit()
                 return True
@@ -5850,6 +5891,15 @@ class TaskQueue:
                 params,
             ).fetchall()
         return [_row_to_task(r) for r in rows]
+
+    #: The newest answers by when they were given, however old the request is (H487).
+    ANSWERED_SQL = (f"SELECT * FROM tasks WHERE {_ANSWERED} "  # nosec B608 - fixed text
+                    f"ORDER BY {_ANSWERED_AT} DESC, id DESC LIMIT ?")
+
+    def recent_answers(self, limit: int = 10) -> list[Task]:
+        with self._lock:
+            rows = self._conn.execute(self.ANSWERED_SQL, (limit,)).fetchall()
+        return [_row_to_task(row) for row in rows]
 
     def pending_decisions(self, only_unpushed: bool = False, limit: int = 100,
                           kind: Optional[str] = None) -> list[Task]:

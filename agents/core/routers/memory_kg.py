@@ -38,6 +38,7 @@ from pydantic import BaseModel, StrictBool
 
 from agents.core.action_origin import bind_action_origin, current_action_origin, reset_action_origin
 from agents.core.automation_contracts import ContractTemplate, contract_denial, predicate
+from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.memory.consolidation import (
     ADD, DELETE, UPDATE, ListStore, existing_from_hits, validate_plan,
 )
@@ -1315,7 +1316,8 @@ async def memory_proposal_decide(proposal_id: str, body: MemoryProposalDecision)
                              "error": "held memory writes are not available on this hub"}, status_code=503)
     if len(proposal_id) > 64:
         return nocache_json({"ok": False, "reason": "unknown_proposal"}, status_code=404)
-    result = await orch.decide_memory_proposal(proposal_id, body.approved, by="admin", reason=body.reason)
+    with responder_scope(Responder.owner_web()):
+        result = await orch.decide_memory_proposal(proposal_id, body.approved, by="admin", reason=body.reason)
     reason = str(result.get("reason") or "")
     if reason == "unknown_proposal":
         return nocache_json(result, status_code=404)

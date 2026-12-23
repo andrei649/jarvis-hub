@@ -69,7 +69,7 @@ For any other conversation the lessons wait as one proposal in **Long-Term Memor
 
 The local proposal ledger retains private text and metadata, including recent decisions. Backups can contain it. The general approval card carries counts and an ID. Open **Long-Term Memory** for the full proposal before deciding. A rejected proposal leaves the original conversation and any independent copies intact.
 
-In an owner conversation use `/memory pending`, `/memory approve <id>` or `/memory reject <id>`. The bulk approve command skips direct requests. Remote command previews omit direct fact text. Turning approval off leaves pending requests waiting. Review or reject them before downgrading.
+In an owner conversation use `/memory pending`, `/memory approve <id>` or `/memory reject <id> [reason]`. The bulk approve command skips direct requests. Remote command previews omit direct fact text. Turning approval off leaves pending requests waiting. Review or reject them before downgrading.
 
 If the result says **stale**, inspect the current facts or destination and submit a fresh request. If it says **uncertain**, check the store first. The hub may have stopped between writing and recording a receipt, or the store may have failed to confirm a write. It will not replay an attempted direct write automatically. A rejected or unavailable write must never be treated as saved.
 

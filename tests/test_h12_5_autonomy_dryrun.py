@@ -87,6 +87,7 @@ def test_preview_high_risk_requires_approval_even_if_reversible():
                       "payload": {}, "risk_tier": 3})
     assert p["irreversible"] is False
     assert p["requires_approval"] is True          # tier 3 (money/irreversible) → approval
+    assert "reversible" not in p["summary"]        # H065: the text never denies the tier beside it
     assert p["would_execute"] is False
 
 

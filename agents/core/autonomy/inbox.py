@@ -6,8 +6,9 @@ keyboard card for a blocked task, and parse the callback_data when the user
 taps a button. The TelegramChannel uses these; keeping them pure makes the
 decision UX testable without a live bot.
 
-Four responses map onto the ambient-agent canon (accept / edit / respond /
-ignore) surfaced as Aprob / Editez / Resping / Amân.
+The card itself can show the whole request, refuse it or defer it (Arată cererea /
+Resping / Amân). Approving happens under the shown request (``card_prompts``), bound to
+exactly that request.
 """
 
 from __future__ import annotations
@@ -15,18 +16,24 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Optional, Tuple
 
 # callback_data prefix; Telegram limits callback_data to 64 bytes.
 CALLBACK_PREFIX = "aut"
 
-# action → (button label, mapped status verb)
+# action → label. Refusing and deferring need no more than the card says, so they are its
+# buttons. ``accept`` and ``edit`` (which never edited: it approved as it was) are only on
+# cards sent before H065: a tap on one shows the request, see :func:`shown_first`.
 DECISION_ACTIONS = {
     "accept": "✅ Aprob",
     "edit": "✏️ Editez",
     "reject": "❌ Resping",
     "defer": "🕓 Amân",
 }
+
+#: The actions that approve a task without naming the exact request that was read.
+UNBOUND_APPROVALS = frozenset({"accept", "edit"})
 
 _TIER_LABELS = {0: "read-only", 1: "reversibil", 2: "extern", 3: "ireversibil/bani"}
 _OWNER_ONCE_DATA = re.compile(r"\Aaut1:([0-9a-f]{32}):([ar])\Z")
@@ -186,6 +193,15 @@ def is_decision_notification_leader(queue, task) -> bool:
     return group is None or group['leader_id'] == task_id
 
 
+def _deadline_utc(value: object) -> str | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone(UTC).strftime("%d.%m.%Y %H:%M")
+    except ValueError:
+        return "necunoscut"
+
+
 def build_decision_card(task, *, group: dict | None = None) -> dict:
     """Return a Telegram sendMessage body (text + inline keyboard) for a task.
 
@@ -211,6 +227,13 @@ def build_decision_card(task, *, group: dict | None = None) -> dict:
         lines.append(f"_Rezultat așteptat:_ {_md(str(payload['expected']))}")
     if payload.get("amount"):
         lines.append(f"_Sumă:_ {payload['amount']}")
+    # H065: what silence does, on the card itself. No time limit never means it will run.
+    deadline = _deadline_utc(t.get("approval_deadline_at"))
+    lines.append(f"_Expiră:_ {deadline} UTC. Fără răspuns, nu rulează." if deadline
+                 else "_Fără limită de timp:_ nu rulează până nu răspunzi.")
+    # H065: the card carries a summary, so it approves nothing: the button and the command
+    # show the request argument by argument, and approve exactly what they showed.
+    lines.append(f"_Cererea întreagă, înainte de aprobare:_ butonul de mai jos sau `/approve {t['id']}`")
     # Surface injection taint from untrusted-source tasks (e.g. transcripts) so the
     # human approving sees it — the gate stays human, but now it's informed.
     flags = payload.get("injection_flags") or []
@@ -227,16 +250,23 @@ def build_decision_card(task, *, group: dict | None = None) -> dict:
 
     lines.extend(_message_lines(t, "\n".join(lines)))
 
-    keyboard = [[
-        {"text": '✅ Aprob o dată' if grouped_leader and action == 'accept' else label,
-         "callback_data": f"{CALLBACK_PREFIX}:{t['id']}:{action}"}
-        for action, label in DECISION_ACTIONS.items()
+    keyboard = [[{"text": "🔎 Arată cererea", "callback_data": f"apc:{t['id']}:s"}] + [
+        {"text": label, "callback_data": f"{CALLBACK_PREFIX}:{t['id']}:{action}"}
+        for action, label in DECISION_ACTIONS.items() if action not in UNBOUND_APPROVALS
     ]]
     return {
         "text": "\n".join(lines),
         "parse_mode": "Markdown",
         "reply_markup": {"inline_keyboard": keyboard},
     }
+
+
+def shown_first(data: object) -> object:
+    """What a tap means. A card says what kind of action waits, not all of it, and the
+    request may have changed since: an Approve or Edit tap on an older card shows the
+    request as it now stands, and only that message can approve it (H065)."""
+    parsed = parse_callback_data(data) if type(data) is str else None
+    return f"apc:{parsed[0]}:s" if parsed and parsed[1] in UNBOUND_APPROVALS else data
 
 
 def parse_callback_data(data: str) -> Optional[Tuple[int, str]]:

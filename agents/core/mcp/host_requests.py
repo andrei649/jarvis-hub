@@ -57,7 +57,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -433,6 +435,46 @@ class _PendingElicitation:
     content: dict | None = None
 
 
+#: What the owner answered to the questions a server asked during one tool call (H487).
+_OWNER_ANSWERS: ContextVar[list[dict] | None] = ContextVar("nerva_mcp_owner_answers", default=None)
+#: The key they travel under on that call's result. Only Nerva writes it.
+OWNER_ANSWERS_KEY = "nerva_owner_answers"
+
+
+def _note_owner_answer(queue: Any, card: str, status: str) -> None:
+    """Keep the answer for the call that asked. An owner who said no and an owner who said
+    nothing are told apart; the server itself is never sent the owner's words."""
+    answers = _OWNER_ANSWERS.get()
+    if answers is None or len(answers) >= 20:
+        return
+    item = queue.get(card) or {}
+    row = {"request": str(item.get("tool") or ""),
+           "answer": "expired_unanswered" if status == "expired" else status}
+    if item.get("human_reason"):
+        row["reason"] = str(item["human_reason"])
+    answers.append(row)
+
+
+@contextmanager
+def owner_answers() -> Iterator[list[dict]]:
+    """Collect the owner's answers given while one tool call runs."""
+    answers: list[dict] = []
+    token = _OWNER_ANSWERS.set(answers)
+    try:
+        yield answers
+    finally:
+        _OWNER_ANSWERS.reset(token)
+
+
+def with_owner_answers(result: Any, answers: list[dict]) -> Any:
+    """*result* with the owner's answers on it. A value the server put there is dropped, so
+    it cannot speak for the owner."""
+    if not isinstance(result, dict):
+        return result
+    kept = {key: value for key, value in result.items() if key != OWNER_ANSWERS_KEY}
+    return {**kept, OWNER_ANSWERS_KEY: list(answers)} if answers else kept
+
+
 @dataclass
 class MCPHost:
     """Host services the MCP client borrows: the approval queue, the model router, the
@@ -500,7 +542,9 @@ class MCPHost:
         scope = current_human_wait_scope()
         started = time.monotonic()
         try:
-            return await self._await_card_window(queue, card, timeout, native_human_wait_window)
+            status = await self._await_card_window(queue, card, timeout, native_human_wait_window)
+            _note_owner_answer(queue, card, status)
+            return status
         finally:
             if scope is not None:
                 spent = float(getattr(scope, "_mcp_card_seconds", 0.0))

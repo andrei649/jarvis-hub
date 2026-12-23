@@ -635,6 +635,13 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="autonomy", key="cap_per_action",  value=50,     label="Money cap per action", kind="number"),
     dict(category="autonomy", key="daily_ceiling",   value=200,    label="Money daily ceiling",  kind="number"),
     dict(category="autonomy", key="interrupt_budget",value=4,      label="Urgent pushes per day", kind="number"),
+    # H065: how long a new request waits for the owner before it expires unanswered (it then
+    # never runs). 0 = it waits until answered; /approvals expire <30m|off> sets it in chat.
+    dict(category="autonomy", key="approval_expiry_minutes", value=0, label="Approval requests expire unanswered after (minutes, 0 = never)", kind="number"),
+    # H487: requests that wait outside the task queue (an MCP server's question, an older
+    # browser step) are also announced in the owner's Telegram chat. Off: it sends the
+    # requester's and the tool's names to Telegram, never the arguments.
+    dict(category="autonomy", key="telegram_tool_cards", value=False, label="Announce tool-card requests in the owner's Telegram chat", kind="toggle"),
     dict(category="autonomy", key="running_ttl_seconds", value=3600, label="Stuck-running reaper TTL (s)", kind="number"),
     # H288: a queued in-process task's wall-clock budget (JARVIS_TASK_MAX_SECONDS overrides).
     dict(category="autonomy", key="task_max_seconds", value=1800, label="Queued task wall-clock budget (1–86400 s, restart to apply)", kind="number"),

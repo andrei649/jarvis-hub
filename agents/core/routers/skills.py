@@ -21,6 +21,7 @@ from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_validator, model_validator
 
+from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.routers._deps import user_guard, admin_guard
 from agents.core.routers._component import component_unavailable, require_component
 
@@ -2071,7 +2072,8 @@ def _decide_card(queue, rec: dict, card_tool: str, approved: bool, reason: str |
     if item.get("status") != "pending":
         return f"not_pending:{item.get('status')}"
     try:
-        decided = queue.decide(card, approved, by="admin", reason=reason)
+        with responder_scope(Responder.owner_web()):
+            decided = queue.decide(card, approved, by="admin", reason=reason)
     except ValueError as exc:
         return str(exc) or "refused"
     wanted = "approved" if approved else "rejected"

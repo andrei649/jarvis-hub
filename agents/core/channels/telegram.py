@@ -77,6 +77,7 @@ from .sticker_reader import turn_text as sticker_turn_text
 from .outbound_safety import may_become_silence, safe_stream_prefix, sanitize_outbound
 from .render import chunk, to_plain, to_telegram_html
 from .spoken_reply import REASON_SEND, Audio, SpokenReply
+from ..approval_commands import names_requests
 from ..commands import MESSAGE_ARRIVED, side_question_command_name
 from ..command_source import plaintext_restart, restart_command_text
 from ..log_safe import log_safe
@@ -488,6 +489,9 @@ class TelegramChannel(ChannelAdapter):
         self.on_owner_once_stop: Optional[Callable] = None
         self.consent_pending: Optional[Callable] = None
         self.on_consent_callback: Optional[Callable] = None
+        #: H487 — a tap that shows a request or answers it (``apc:``), beside the chat's lane.
+        self.on_card_callback: Optional[Callable] = None
+        self._card_fast: dict[str, asyncio.Task] = {}
         self.consent_denial_pending: Optional[Callable] = None
         self.on_consent_denial_reply: Optional[Callable] = None
         self.on_consent_stop: Optional[Callable] = None
@@ -800,6 +804,7 @@ class TelegramChannel(ChannelAdapter):
         fast += tuple(getattr(self, "_consent_fast", {}).values())
         fast += tuple(getattr(self, "_consent_denial_fast", {}).values())
         fast += tuple(getattr(self, "_pending_callback_fast", {}).values())
+        fast += tuple(getattr(self, "_card_fast", {}).values())
         for task in fast:
             task.cancel()
         if fast:
@@ -814,6 +819,8 @@ class TelegramChannel(ChannelAdapter):
             self._consent_denial_fast.clear()
         if hasattr(self, "_pending_callback_fast"):
             self._pending_callback_fast.clear()
+        if hasattr(self, "_card_fast"):
+            self._card_fast.clear()
         if self._poll_task:
             self._poll_task.cancel()
             # H117: the cancel lands at one of the loop's awaits, so the hand-over at its
@@ -1858,7 +1865,10 @@ class TelegramChannel(ChannelAdapter):
         # Decision-inbox button taps arrive as callback_query updates.
         cb = up.get("callback_query")
         if cb:
-            data = cb.get("data")
+            from ..autonomy.inbox import shown_first
+
+            data = shown_first(cb.get("data"))
+            cb = {**cb, "data": data}
             if type(data) is str and data.startswith("h067:"):
                 callback_id = cb.get("id")
                 hook = self.pending_callback_handler
@@ -1874,6 +1884,17 @@ class TelegramChannel(ChannelAdapter):
                         and self._pending_callback_fast.pop(key, None))
                 elif self._running and not self.client.is_closed:
                     await self._answer_callback(callback_id or "", "Not applied.")
+                return
+            if type(data) is str and data.startswith("apc:"):
+                # The turn that asked may hold this chat's lane: never wait behind it.
+                if self._running and data not in self._card_fast and len(self._card_fast) < 32:
+                    task = asyncio.create_task(self._handle_card_callback(cb), name="telegram-tool-card")
+                    self._card_fast[data] = task
+                    task.add_done_callback(
+                        lambda done, key=data: self._card_fast.get(key) is done
+                        and self._card_fast.pop(key, None))
+                else:
+                    await self._answer_callback(cb.get("id") or "", "Not applied.")
                 return
             from ..autonomy.inbox import parse_consent_callback_data
 
@@ -1981,7 +2002,14 @@ class TelegramChannel(ChannelAdapter):
         # an old card reply cannot become a model turn. H059: a /deny the room rules leave
         # unanswered, or from a sender the gateway holds, takes the ordinary path, which
         # ends in that silence or that hold instead of an acknowledgement.
-        if (type(text) is str and text.startswith("/deny")
+        # H065: ``/deny <id> …`` that answers no message names its requests itself; it is the
+        # owner command, judged and answered by the command plane (never a model turn either).
+        named = (type(text) is str and text.startswith("/deny") and text[5:6].isspace()
+                 and up.get("message") is not None and attachment is None
+                 and not backfilled and "reply_to_message" not in msg
+                 and not msg.get("_pending_input_ineligible")
+                 and names_requests(text[5:]))
+        if (type(text) is str and text.startswith("/deny") and not named
                 and (len(text) == 5 or text[5].isspace())
                 and not self._held_sender(uid)
                 and self._gate(msg, uid, text).action == ANSWER):
@@ -2381,7 +2409,9 @@ class TelegramChannel(ChannelAdapter):
             if chat_id is None or self._lanes is None:
                 await run(False)
             else:
-                lane = ("background" if side_question in {"bg", "agents"}
+                # H065: an approval never waits behind a side question's model call.
+                lane = ("approval" if side_question in {"approve", "deny"}
+                        else "background" if side_question in {"bg", "agents"}
                         else "side-question" if side_question else "refused")
                 self._lanes.submit((lane, chat_id), lambda: run(False))
             return
@@ -2620,6 +2650,20 @@ class TelegramChannel(ChannelAdapter):
         elif not in_room and not _link_refusal_silent(pairing, uid):
             await self.send("That pairing link is not valid.", chat_id=chat_id, voice=False)
         return True
+
+    async def _handle_card_callback(self, cb: dict):
+        """One tap that shows or answers a request; the hub decides whether it is the owner's (H487)."""
+        uid = (cb.get("from") or {}).get("id")
+        if self.allowed_users and uid not in self.allowed_users:
+            return
+        hook, notice = self.on_card_callback, "Not applied."
+        try:
+            if callable(hook):
+                chat = ((cb.get("message") or {}).get("chat") or {}).get("id")
+                notice = str(await hook(cb.get("data"), chat_id=chat, user_id=uid) or notice)
+        except Exception:
+            logger.warning("Telegram request tap not applied", exc_info=True)
+        await self._answer_callback(cb.get("id") or "", notice)
 
     async def _handle_callback(self, cb: dict):
         """Parse an inline-button tap and dispatch to on_callback."""

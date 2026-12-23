@@ -25,7 +25,7 @@ from collections.abc import Mapping
 from datetime import datetime
 
 from .autonomy import TaskExecutor
-from .autonomy.inbox import build_decision_card
+from .autonomy.inbox import UNBOUND_APPROVALS, build_decision_card
 from .autonomy.queue import LEARNING_PROPOSAL_KINDS
 from .autonomy.worker import is_night_window
 from .orchestrator_bindings import bind_external_orchestrator_attribute
@@ -264,6 +264,7 @@ class AutonomyCoordinator:
 
             self._orch.autonomy.notifier = self._away_notifier(base, exclude={"telegram"})
             tg.on_callback = self._on_callback
+            self._wire_card_prompts(tg)
             tg.on_decision_reason = self._on_reason_reply
             # H117: the poll loop asks this (it has no side effects) whether a reply is a
             # reason, and runs the hook above in the chat's lane only when it is.
@@ -276,6 +277,15 @@ class AutonomyCoordinator:
             logger.info(
                 "Autonomy decision inbox wired to Telegram (H34.2 away-notify via escalation)"
             )
+
+    def _wire_card_prompts(self, channel):
+        """H487: the owner's taps on a tool card, and (off by default) its announcement."""
+        from .autonomy.card_prompts import ToolCardPrompts
+
+        prompts = getattr(self, "_card_prompts", None)
+        if prompts is None:
+            prompts = self._card_prompts = ToolCardPrompts(self)
+        prompts.install(channel)
 
     def _wire_owner_once_prompts(self):
         """Enroll the current reply transport before native intake can settle DENY."""
@@ -381,8 +391,16 @@ class AutonomyCoordinator:
                 task_id,
             )
             return None
+        if action in UNBOUND_APPROVALS:
+            # H065: this tap names no exact request, only a task id; approving is the shown
+            # request's own button (card_prompts), bound to what the owner read.
+            logger.info("Telegram approval of task #%s without its request shown: not applied", task_id)
+            return None
+        from .autonomy.decision_reasons import Responder, responder_scope
+
         try:
-            task = await self._orch.autonomy.apply_decision(task_id, action, decided_by="telegram")
+            with responder_scope(Responder.telegram(user_id, chat_id)):
+                task = await self._orch.autonomy.apply_decision(task_id, action, decided_by="telegram")
             windows = getattr(self, "_reason_windows", {})
             windows.pop((str(chat_id), str(user_id)), None)
             if action == "reject" and isinstance(getattr(task, "human_decision", None), dict):

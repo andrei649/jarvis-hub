@@ -121,7 +121,8 @@ export function Markdown({ text, className, breaks = false, tableExport, codeExp
       const exportButton = closed && codeExport?.(language, body.map((part, n) => part + (lineBreaks[bodyStart + n] || '')).join(''), key + 1);
       blocks.push(exportButton
         ? <React.Fragment key={key}><pre><code>{body.join('\n')}</code></pre>{exportButton}</React.Fragment>
-        : <pre key={key}><code>{body.join('\n')}</code></pre>);
+        // A ```request fence is something to approve (H065): it wraps, so no part of it waits off screen.
+        : <pre key={key} className={language === 'request' ? 'md-wrap' : undefined}><code>{body.join('\n')}</code></pre>);
       continue;
     }
     const heading = line.match(HEADING);

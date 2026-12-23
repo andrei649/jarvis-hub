@@ -78,6 +78,8 @@ from agents.core.mcp.host_requests import (
     ElicitationConfig,
     MCPHost,
     SamplingConfig,
+    owner_answers,
+    with_owner_answers,
 )
 from agents.core.mcp.http_transport import (
     CLIENT_INFO,
@@ -1756,9 +1758,10 @@ class MCPServer:
         name = listed.name
         try:
             mirrored = self._request_meta is not None and self.transport == TRANSPORT_STREAMABLE_HTTP
-            resp = await self._complete(
-                "tools/call", {"name": name, "arguments": arguments},
-                protocol.argument_headers(listed.raw_input_schema, arguments) if mirrored else None)
+            with owner_answers() as answers:
+                resp = await self._complete(
+                    "tools/call", {"name": name, "arguments": arguments},
+                    protocol.argument_headers(listed.raw_input_schema, arguments) if mirrored else None)
         except _RequestAbandoned as exc:
             if exc.reason == CONNECTION_LOST:
                 return self._not_reached(name)
@@ -1787,9 +1790,10 @@ class MCPServer:
             # instruction the owner never sees (Hermes absorption 4a).
             # H552 — bounded (blocks, total text) and stripped off the event loop; image,
             # audio and embedded binary blocks go to disk and the model gets a path.
-            return await cache_result_blocks(self.name, await bound_tool_result(resp["result"],
-                                                                                server=self.name))
-        return resp
+            return with_owner_answers(
+                await cache_result_blocks(self.name, await bound_tool_result(resp["result"], server=self.name)),
+                answers)
+        return with_owner_answers(resp, answers)
 
     def _not_reached(self, name: str) -> dict:
         self.record_audit_event(name, "connection_lost")

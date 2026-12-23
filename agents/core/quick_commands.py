@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from . import settings_db
 
@@ -76,6 +77,34 @@ def named(name: str) -> bool:
     """Whether the owner's stored quick commands name ``/name`` — a stored value that
     fails validation included: dispatch refuses such a name, and H058 judges it first."""
     return _names(settings_db.get_value("commands", "quick_commands", {}), name)
+
+
+@lru_cache(maxsize=1)
+def _built_in() -> frozenset[str]:
+    from .commands import ALIASES, build_default_registry
+
+    registry = build_default_registry()
+    return frozenset(ALIASES) | {word for command in registry.commands() for word in (command.name, *command.aliases)}
+
+
+def alias_target(name: str) -> str | None:
+    """The built-in command the owner's alias ``/name`` ends at, or None: a built-in's own
+    name is no alias (dispatch takes the built-in first), and a store that cannot be read or
+    is invalid names nothing (dispatch then refuses it)."""
+    from .commands import CommandRegistry
+
+    if name in _built_in():
+        return None
+    try:
+        mapping = configured()
+    except Exception:
+        return None
+    while (spec := mapping.get(name)) is not None and spec["type"] == "alias":      # no cycle: configured()
+        target = spec["target"]
+        name = CommandRegistry.parse(target if target.startswith("/") else f"/{target}")[0]
+        if name in _built_in():
+            return name
+    return None
 
 
 async def dispatch_quick(registry, name, args, *, text, orch, principal, seen):

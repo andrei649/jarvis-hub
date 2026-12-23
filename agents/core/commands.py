@@ -26,6 +26,7 @@ import logging
 import re
 import shlex
 from collections.abc import Awaitable, Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -62,8 +63,8 @@ _TELEGRAM_NAME = re.compile(r"^[a-z0-9_]{1,32}$")
 _TELEGRAM_USERNAME = re.compile(r"[A-Za-z0-9_]{5,32}\Z")
 TELEGRAM_MENU_MAX = 100
 
-_NERVA_SPECIAL = frozenset({"new", "reset", "undo", "btw", "steer", "checkpoints", "rollback", "bundle",
-                            "topic", "retry", "branch", "open", "compress"})
+_NERVA_SPECIAL = frozenset({"new", "reset", "undo", "btw", "steer", "approve", "deny", "checkpoints", "rollback",
+                            "bundle", "topic", "retry", "branch", "open", "compress"})
 
 
 def telegram_menu(commands) -> list[dict]:
@@ -104,6 +105,28 @@ def command_text(text: str) -> bool:
     return _raw_command_name(text) is not None
 
 
+#: H065 — how the reply of the turn being answered has to be sent. The dict is shared with
+#: every task the turn starts, so the command that answers marks the one its channel reads.
+_REPLY_FORM: contextvars.ContextVar[dict | None] = contextvars.ContextVar("reply_form", default=None)
+
+
+@contextmanager
+def reply_form():
+    """Watch one inbound message's reply; ``["literal"]`` once a command that quotes a
+    request or a held fact (``SlashCommand.literal``) answered it, under whatever name it
+    was typed: a chat must show those words as they are, never render them as formatting."""
+    form = {"literal": False}
+    token = _REPLY_FORM.set(form)
+    try:
+        yield form
+    finally:
+        _REPLY_FORM.reset(token)
+
+
+def reply_is_literal() -> bool:
+    return bool((_REPLY_FORM.get() or {}).get("literal"))
+
+
 def checkpoint_command_name(text: str) -> str | None:
     """Identify only raw checkpoint commands; recognition grants no authority."""
     name = _raw_command_name(text)
@@ -122,14 +145,21 @@ MESSAGE_ARRIVED: contextvars.ContextVar[float | None] = contextvars.ContextVar(
 
 
 def side_question_command_name(text: str) -> str | None:
-    """Identify a raw ``/btw`` side question, ``/steer`` mid-turn guidance (H414/H395), or a
-    look at (or a stop of) background work (H072), which would otherwise wait for the very
-    turn it asks about. Recognition grants no authority."""
+    """Identify a command answered beside a running turn: a raw ``/btw`` side question,
+    ``/steer`` mid-turn guidance (H414/H395), a look at (or a stop of) background work (H072),
+    which would otherwise wait for the very turn it asks about, or the owner's ``/approve`` and
+    ``/deny`` (H065), which the running turn may be waiting for. Recognition grants no authority."""
     name = _raw_command_name(text)
     if name == "bg":
         words = (_COMMAND_RE.fullmatch(text.strip()).group(2) or "").strip().lower()
         return name if words in BACKGROUND_CONTROLS else None
-    return name if name in {"btw", "steer", "agents"} else None
+    if name is None or name in {"btw", "steer", "agents", "approve", "deny"}:
+        return name
+    from .quick_commands import alias_target
+
+    # The owner's own name for one of the two (commands.quick_commands) is the same command.
+    target = alias_target(name)
+    return target if target in {"approve", "deny"} else None
 
 
 def preappend_command_name(text: str) -> str | None:
@@ -186,6 +216,9 @@ class SlashCommand:
     aliases: tuple[str, ...] = ()
     # Native pickers send a bare command. Metadata only; typed dispatch remains unchanged.
     requires_args: bool = False
+    #: Its reply quotes what someone else worded and the owner decides by: a channel sends
+    #: it whole and unformatted (:func:`reply_form`).
+    literal: bool = False
 
     @property
     def summary(self) -> str:
@@ -389,6 +422,9 @@ class CommandRegistry:
 
             source = source_for_dispatch(text=text, principal=principal, orch=orch)
             self._started(command)
+            form = _REPLY_FORM.get()
+            if command.literal and form is not None:
+                form["literal"] = True
             result = command.handler(CommandContext(orch=orch, principal=principal, name=name,
                                                     args=args, source=source, raw_text=text))
             if inspect.isawaitable(result):
@@ -1237,6 +1273,10 @@ async def _approvals(ctx: CommandContext) -> str:
         return (f"{tasks} recalled by off {verb} waiting in your inbox"
                 + ("; they do not resume by themselves." if still else "."))
 
+    if words and words[0].lower() == "expire":
+        from .approval_commands import expire_command
+
+        return await expire_command(ctx, words[1:])
     if not words:
         lines = [f"Approval mode: {current} — {approval_mode.meaning(current)}."]
         overrides = approval_mode.agent_modes(ctx.orch)
@@ -1249,6 +1289,12 @@ async def _approvals(ctx: CommandContext) -> str:
             lines.append(looser)
         if recalled(False):
             lines.append(recalled(False))
+        from .autonomy.approval_contract import expiry_minutes, span
+
+        limit = expiry_minutes(ctx.orch)
+        if limit:
+            lines.append(f"New requests expire unanswered after {span(limit * 60)} and then do not run "
+                         "(/approvals expire).")
         lines.append("No position turns approvals off: the kernel's owner-approval floor asks "
                      f"in every mode. {usage}")
         return "\n".join(lines)
@@ -1288,7 +1334,7 @@ async def _approvals(ctx: CommandContext) -> str:
     return "\n".join(lines)
 
 
-_MEMORY_USAGE = "Usage: /memory pending | approve <id|all> | reject <id|all> | approval [on|off]"
+_MEMORY_USAGE = "Usage: /memory pending | approve <id|all> | reject <id|all> [reason] | approval [on|off]"
 
 
 def _memory_age(seconds) -> str:
@@ -1385,10 +1431,20 @@ async def _memory(ctx: CommandContext) -> str:
             lines.append(f"{stats['dropped_at_cap']} held write(s) were not kept because "
                          f"{stats.get('max_pending')} were already waiting.")
         if waiting:
-            lines.append("Decide with /memory approve <id|all> or /memory reject <id|all>.")
-        return "\n".join(lines)
-    if sub in ("approve", "reject") and len(words) == 2:
+            lines.append("Decide with /memory approve <id|all> or /memory reject <id|all> [reason].")
+        from .approval_commands import literal
+
+        return literal(ctx, "\n".join(lines))
+    if (sub == "approve" and len(words) == 2) or (sub == "reject" and len(words) >= 2):
+        from .approval_commands import responder_for
+        from .autonomy.decision_reasons import normalize_reason, responder_scope
+
         approved = sub == "approve"
+        try:
+            # H065: why, kept on the held write's card with who said it.
+            why_not = normalize_reason(" ".join(words[2:]) or None)
+        except ValueError as exc:
+            return f"Nothing changed: {exc}."
         target = words[1]
         chosen = [rec["id"] for rec in waiting if rec.get("status") == mp.STATUS_PENDING] if target == "all" \
             else [target]
@@ -1406,7 +1462,9 @@ async def _memory(ctx: CommandContext) -> str:
                 continue
             if not ctx.principal.admin:          # the owner, re-checked at the write
                 return "Only the owner can decide held memory writes."
-            result = await decide(pid, approved, by=by)
+            with responder_scope(responder_for(ctx.principal)):
+                result = await (decide(pid, approved, by=by, reason=why_not) if why_not
+                                else decide(pid, approved, by=by))
             reason = str(result.get("reason") or "")
             if reason == "unknown_proposal":
                 lines.append(f"- {pid}: no such held write")
@@ -1468,7 +1526,13 @@ def build_default_registry() -> CommandRegistry:
                                    _whoami))
     registry.register(SlashCommand("status", "backend, agents, autonomy mode, e-stop and this conversation", _session_status))
     registry.register(SlashCommand("approvals", "show or set how much runs without asking (the approval mode)",
-                                   _approvals, tier=ADMIN, usage="[auto|ask|off]"))
+                                   _approvals, tier=ADMIN, usage="[auto|ask|off] | expire [30m|off]", literal=True))
+    from .approval_commands import approve_command, deny_command
+
+    registry.register(SlashCommand("approve", "list requests waiting for you, or read and approve one exactly",
+                                   approve_command, tier=ADMIN, usage="[id] [code]", literal=True))
+    registry.register(SlashCommand("deny", "refuse waiting requests; the reason goes back to what asked",
+                                   deny_command, tier=ADMIN, usage="<id|all> [reason]", requires_args=True, literal=True))
     registry.register(SlashCommand("sessions", "the five most recent sessions, and this one", _list_sessions))
     registry.register(SlashCommand("title", "show or rename this conversation", _rename,
                                    tier=ADMIN, usage="[new name]"))
@@ -1512,7 +1576,8 @@ def build_default_registry() -> CommandRegistry:
                                    reasoning_command, tier=ADMIN, usage=REASONING_USAGE))
     registry.register(SlashCommand("refine", "review this conversation now for memories and skill changes", _refine, tier=ADMIN, usage="[focus]"))
     registry.register(SlashCommand("memory", "memory writes waiting for your approval: pending, approve, reject, approval",
-                                   _memory, tier=ADMIN, usage="pending | approve <id|all> | reject <id|all> | approval [on|off]"))
+                                   _memory, tier=ADMIN, usage="pending | approve <id|all> | reject <id|all> [reason] | approval [on|off]",
+                                   literal=True))
     registry.register(SlashCommand("bundles", "your skill bundles, and how to load one into a turn", _bundles,
                                    tier=ADMIN))
     registry.register(SlashCommand("bundle", "load every skill of a bundle into this turn (/<bundle> works too)",

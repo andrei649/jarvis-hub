@@ -1033,6 +1033,7 @@ ul.art-md { margin:4px 0; padding-left:18px; } ul.art-md li { margin:2px 0; }
 .md code { font-family:var(--font-mono); font-size:var(--n-fs-meta); background:var(--void); border:1px solid var(--panel-line); border-radius:var(--n-r-1); padding:0 4px; }
 .md pre { background:var(--void); border:1px solid var(--panel-line); border-radius:var(--radius); padding:8px 10px; overflow:auto; }
 .md pre code { border:0; padding:0; background:none; white-space:pre; }
+.md pre.md-wrap code { white-space:pre-wrap; overflow-wrap:anywhere; }
 .md table { border-collapse:collapse; margin:6px 0; display:block; overflow-x:auto; max-width:100%; }
 .md th, .md td { border:1px solid var(--panel-line); padding:3px 7px; text-align:left; vertical-align:top; }
 .md th { color:var(--ink-2); font-weight:600; }

@@ -70,6 +70,8 @@ from .commands import (
     Principal,
     build_default_registry,
     checkpoint_command_name,
+    reply_form,
+    reply_is_literal,
     side_question_command_name,
 )
 from .llm_control import detect_llm_control  # re-exported: NL LLM-control detection (CLN-2)
@@ -1473,6 +1475,11 @@ class Orchestrator:
         self.skills.discover()
         logger.info(f"Skills loaded: {list(self.skills.skills.keys())}")
 
+        # ── H065 / H487: the owner's time limit on new requests, over both stores ──
+        from .autonomy.approval_contract import wire_time_limit
+
+        wire_time_limit(self)
+
         # ── H277: the advisory approval judge + the approval audit rows ──
         # Off unless JARVIS_ROLE_APPROVAL_JUDGE_MODEL is set; scored off the request path on
         # this loop, it annotates a queued tool call and decides nothing.
@@ -2536,6 +2543,7 @@ class Orchestrator:
             if (not observe_only and denied is None and code_interruptions.is_admitted_channel(channel)
                     and side_question_command_name(text) is None):
                 self._interrupt_for_channel_source(source, cross_channel=cross_channel)
+            form = pending_scope.enter_context(reply_form())    # H065: how the answer must be sent
             draft = (None if observe_only or denied is not None
                      else self._begin_channel_draft(channel, source, kwargs))
             from .channels.outbound_safety import EMPTY_TURN_REPLY, FAILED_TURN_REPLY, is_silence
@@ -2591,7 +2599,9 @@ class Orchestrator:
             # ChannelManager.send's contract gate (_SUPPORTED_SEND_CHANNELS).
             decision = self._delivery_router.resolve(source, text=response or "")
             if decision.send and decision.target:
-                await self.channel_manager.send(decision.target.channel, response, **kwargs)
+                # H065: what the owner approves by is sent exactly as it stands.
+                exact = {"voice": False, "plain": True} if form["literal"] else {}
+                await self.channel_manager.send(decision.target.channel, response, **{**kwargs, **exact})
             return response
         finally:
             pending_scope.close()
@@ -3221,7 +3231,8 @@ class Orchestrator:
                 if draft is not None:
                     async def push(token):
                         note_session_activity()
-                        await draft.push(token)
+                        if not reply_is_literal():      # H065: a draft formats; this is sent whole
+                            await draft.push(token)
                     reply = await self.handle_input_stream(text, channel, on_token=push)
                 else:
                     reply = await self.handle_input(text, channel)
@@ -5681,10 +5692,15 @@ class Orchestrator:
             if context is None:
                 return
             observations = queue.chat_outcome_snapshot(context)
+            # H487: the tool cards earlier turns asked for answer the same way.
+            cards = getattr(self, "action_approvals", None)
+            card_outcomes = getattr(cards, "chat_outcome_snapshot", None)
+            if callable(card_outcomes):
+                observations = [*card_outcomes(context), *observations]
             bind_approval_turn(context)
             from .turn_outcome import bind_approval_origin
             bind_approval_origin(context.turn_id)
-            _TURN_CHAT_OUTCOMES.set({"queue": queue, "context": context, "observations": observations,
+            _TURN_CHAT_OUTCOMES.set({"queue": queue, "cards": cards, "context": context, "observations": observations,
                                      "included": [], "persisted": False})
         except Exception:
             logger.warning("chat approval observation binding unavailable", exc_info=True)
@@ -5711,7 +5727,11 @@ class Orchestrator:
         if not observations:
             return
         try:
-            state["queue"].ack_chat_outcomes(state["context"], observations)
+            tasks = [row for row in observations if "card" not in row]
+            if tasks:
+                state["queue"].ack_chat_outcomes(state["context"], tasks)
+            if len(tasks) != len(observations):
+                state["cards"].ack_chat_outcomes(state["context"], observations)
         except Exception:
             # A persisted answer may safely repeat the observation on a later turn.
             logger.warning("chat approval observation acknowledgment unavailable", exc_info=True)

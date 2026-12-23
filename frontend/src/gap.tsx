@@ -38,6 +38,7 @@ import { ResetAll, ResetCategory, SettingsSearch, SettingsTransfer, UndoReset, s
 import { useSelectionGuard, type GuardFlags } from './selection-guard';
 import { PLANS_PATH, PlansInFlight } from './panels/plans';
 import { SKILL_CHANGES_PATH, SkillChangesInbox } from './panels/skill-changes';
+import { TOOL_CARDS_PATH, ToolCardsInbox, toolCards } from './panels/tool-cards';
 import { BatchReferences, SKILL_BATCHES_PATH, SkillBatchEditor, SkillBatchesInbox, SkillConsolidation } from './panels/skill-batches';
 import { RETENTION_KIND, RetentionBanner, RetentionCard, refusedWhy, saveOrder, sentFor } from './panels/retention';
 import { VOICE_COMMAND_KIND, VoiceCommandCard, VoiceCommands } from './panels/voice-commands';
@@ -4393,6 +4394,7 @@ export function DecisionInboxPanel() {
   const plans = useApi(PLANS_PATH, true, true);   // H315 — the agent's checklists, intent before the card
   const changes = useApi(SKILL_CHANGES_PATH, true, true);   // H318 — skill changes, each with its whole diff
   const batches = useApi(SKILL_BATCHES_PATH, true, true);   // H665 — atomic multi-skill batches
+  const cardFeed = useApi(TOOL_CARDS_PATH, true, true);   // H487 — requests that wait as tool cards
   const [imageReturn,setImageReturn] = useState<number | null>(null);
   const [editing, setEditing] = useState(null);   // task id whose payload is being edited
   const [draft, setDraft] = useState('');
@@ -4726,7 +4728,8 @@ export function DecisionInboxPanel() {
         {shownCards >= cards.length ? `All ${cards.length} decisions shown`
           : `Show more decisions (${cards.length - shownCards} remaining)`}
       </button>}
-      {pending.length === 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--green)', marginTop: 6 }}>all clear · no decisions waiting</div>}
+      {pending.length === 0 && !toolCards(cardFeed.d).length && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--green)', marginTop: 6 }}>all clear · no decisions waiting</div>}
+      <ToolCardsInbox reply={cardFeed.d} error={cardFeed.e} onDecided={cardFeed.reload} demo={demo} />
       <SkillChangesInbox reply={changes.d} error={changes.e} onDecided={changes.reload} demo={demo} />
       <SkillBatchesInbox reply={batches.d} error={batches.e} onDecided={batches.reload} demo={demo} />
       <SkillBatchEditor onApplied={batches.reload} />

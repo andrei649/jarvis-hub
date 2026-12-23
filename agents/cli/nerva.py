@@ -442,7 +442,9 @@ def build_parser() -> argparse.ArgumentParser:
     approvals_list.add_argument("--json", action="store_true")
     for decision in ("accept", "reject", "defer", "edit"):
         decide = approvals_verbs.add_parser(decision, help=f"{decision} one pending task")
-        decide.add_argument("task_id", type=int)
+        # H487: a tool card (an MCP server's question, a client's request) is named by its
+        # twelve-character id; accept and reject answer it, defer and edit are for tasks.
+        decide.add_argument("task_id", type=_approval_ref if decision in ("accept", "reject") else int)
         decide.add_argument("--payload", help="JSON object attached to the decision")
         decide.add_argument("--reason", help="optional human decision reason (at most 280 characters)")
         decide.add_argument("--json", action="store_true")
@@ -3884,6 +3886,52 @@ def _cmd_approvals_mode(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+def _approval_ref(text: str) -> int | str:
+    """A task's number, or a tool card's twelve-character id."""
+    if re.fullmatch(r"[0-9a-fA-F]{12}", text):
+        return text.lower()
+    try:
+        return int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a task number or a tool card id: {text!r}") from None
+
+
+def _say_tool_card(ctx: Context, card: Mapping[str, Any]) -> None:
+    from .chat_prompts import card_safe
+
+    ctx.say(f"{card_safe(card.get('ref', '?'))[:20]}  tier {card_safe(card.get('tier', '?'))[:8]}  "
+            f"{card_safe(card.get('tool', '?'))[:80]}  — {card_safe(card.get('title', ''))[:400]}")
+    for line in card.get("scope") or []:
+        ctx.say(f"    {card_safe(line)}")
+    if card.get("scope_partial"):
+        ctx.say(f"  not all of it is shown: {card_safe(card['scope_partial'])[:200]}; "
+                "the Decision Inbox shows it whole")
+    if card.get("review_elsewhere"):
+        ctx.say(f"  to approve it, {card_safe(card['review_elsewhere'])[:200]}")
+    ctx.say(f"  expires {card_safe(card['expires_at'])[:40]}; unanswered, it does not run"
+            if card.get("expires_at") else "  no time limit; it does not run until you answer")
+
+
+def _decide_tool_card(ns: argparse.Namespace, ctx: Context, reason: str | None, payload: Any) -> int:
+    if payload:
+        ctx.err.write("a tool card takes no --payload: approve or reject it as it is\n")
+        return EXIT_USAGE
+    body: dict[str, Any] = {"approved": ns.action == "accept"}
+    if reason is not None:
+        body["reason"] = reason
+    reply = ctx.client().post(f"/api/actions/{ns.task_id}/decide", body)
+    if ns.json:
+        ctx.dump(reply)
+    status = ((reply or {}).get("action") or {}).get("status") if isinstance(reply, Mapping) else None
+    if status != ("approved" if ns.action == "accept" else "rejected"):
+        # The first answer stands: an expired or already answered card is not decided again.
+        ctx.err.write(f"{ns.task_id} was not {ns.action}ed: it is {status or 'unknown'}\n")
+        return EXIT_FAILED
+    if not ns.json:
+        ctx.say(f"{ns.task_id} {ns.action}ed → {status}")
+    return EXIT_OK
+
+
 def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
     if ns.action == "mode":
         return _cmd_approvals_mode(ns, ctx)
@@ -3893,7 +3941,8 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.dump(reply)
             return EXIT_OK
         pending = (reply or {}).get("pending") or []
-        if not pending:
+        cards = [card for card in (reply or {}).get("tool_cards") or [] if isinstance(card, Mapping)]
+        if not pending and not cards:
             ctx.say("no pending approvals")
             return EXIT_OK
         from .chat_prompts import card_safe, message_lines
@@ -3922,7 +3971,9 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
                     ctx.say(f"    {category['description']}{scope}")
                 ctx.say(f"  nerva approvals consent {task_id} --choice session "
                         f"--revision {offer['revision']}")
-        ctx.say(f"{len(pending)} pending — `nerva approvals accept|reject|defer <id>`")
+        for card in cards:
+            _say_tool_card(ctx, card)
+        ctx.say(f"{len(pending) + len(cards)} pending — `nerva approvals accept|reject|defer <id>`")
         return EXIT_OK
     if ns.action == "consent":
         if ns.task_id <= 0:
@@ -3966,6 +4017,8 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
     except ValueError as exc:
         ctx.err.write(f"{exc}\n")
         return EXIT_USAGE
+    if isinstance(ns.task_id, str):
+        return _decide_tool_card(ns, ctx, reason, payload)
     body: dict[str, Any] = {"action": ns.action}
     if reason is not None:
         body["reason"] = reason

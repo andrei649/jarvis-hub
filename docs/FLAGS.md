@@ -1995,6 +1995,59 @@ already does; this is now on by default for `web_search`.
 HTTP routes run outside any tool-loop turn and are limited by
 `autonomy.max_subagent_spawns_per_boot` and the concurrency/depth caps instead.
 
+## H065/H487 — answering a request, and how long it waits
+<a id="h065-h487-approvals"></a>
+
+A risky action waits for the owner in one of two stores: a queued task (a kernel-gated tool,
+a terminal command, a browser run, a message to send) or a tool card (an MCP server's
+question, an older browser step, a client's request). Both are answered through one contract
+(`agents/core/autonomy/approval_contract.py`), and every answer is kept in one shape: what it
+was (approved, rejected, expired, withdrawn), who gave it, from which surface, the reason and
+when. An answer that never came is `expired`, never `rejected`, and never lets the action run.
+
+In a direct conversation with the hub the owner uses:
+
+- `/approve` — the requests that wait, each with its time limit.
+- `/approve <id>` — one request whole: tool, who asked, effect, every argument, and a
+  six-character code made from exactly that request.
+- `/approve <id> <code>` — approves that request, once. A code from before an edit is refused.
+  Names and values are shown exactly: nothing is rendered as formatting, and a character a
+  screen would hide is written as an escape. A request that is too long for a chat, or whose
+  names or values look secret, gets no code. It is approved in the Decision Inbox: a tool card
+  with **show it whole**, a queued task with **edit**, which shows the whole request (a kind
+  with a card of its own, such as an image, is read on that card).
+  A request with its own form or panel (an MCP server asking for values, a skill change, a
+  held memory write, the Hermes runtime) is approved there, and the reply says where.
+- `/deny <id> [reason]` · `/deny all [reason]` — refuses; the reason (280 characters) goes back
+  to what asked. `/approve all` does not exist.
+- `/approvals expire [30m|2h|1d|off]` — the time limit below.
+
+`/approve` and `/deny` are answered while a turn runs and are not part of the conversation. An
+alias of your own for one of them (`commands.quick_commands`) behaves the same way. A guest or a group
+gets a refusal. `nerva approvals list|accept|reject` and the Decision Inbox show both kinds.
+
+The card pushed to Telegram for a queued task is a summary and cannot approve. **🔎 Arată
+cererea** posts the whole request, and **Approve once** under it approves exactly what it
+shows; an edit made since is refused. An Approve or Edit button on a card sent by an older
+version shows the request and approves nothing.
+
+### `autonomy.approval_expiry_minutes`
+
+Default `0`: a request waits until it is answered. Set, a request made from then on expires
+after that many minutes; it does not run and can no longer be approved. Requests with a
+shorter limit of their own keep it. Held memory writes and skill changes have their own review
+and get no limit from this setting. A value that cannot be read counts as `0`.
+
+A tool card whose asker stopped waiting because the hub restarted expires at once: there is
+nothing left to act on the answer.
+
+### `autonomy.telegram_tool_cards`
+
+Default off. On, a waiting tool card is announced in the owner's Telegram chat, inside the
+same interrupt budget as queued tasks. The announcement names the tool, who asks and the time
+limit; the arguments leave the hub only when the owner taps **Show request**, and **Approve
+once** appears only under the request it approves.
+
 ## `JARVIS_PROVIDER_PLUGINS` — signed model-provider installation
 
 **Default: OFF.** The admin `GET /api/llm/provider-packages/status` reports the

@@ -320,7 +320,8 @@ def test_group_card_is_view_only_and_keeps_single_task_callbacks():
     baseline = build_decision_card(task)
     grouped = build_decision_card(task, group={'leader_id': 7, 'count': 3})
     assert '3 cereri identice' in grouped['text'] and 'doar acestei sarcini' in grouped['text']
-    assert grouped['reply_markup']['inline_keyboard'][0][0]['text'] == '✅ Aprob o dată'
+    assert not [button for button in grouped['reply_markup']['inline_keyboard'][0]
+                if button['callback_data'].endswith((':accept', ':edit'))]
     assert [button['callback_data'] for button in grouped['reply_markup']['inline_keyboard'][0]] == [
         button['callback_data'] for button in baseline['reply_markup']['inline_keyboard'][0]]
     assert task == before

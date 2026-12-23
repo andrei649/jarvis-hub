@@ -137,7 +137,8 @@ def preview_task(task: Union[dict, object], *, autonomy_level: str | None = None
         summary = (
             f"Would run '{kind or 'task'}'"
             + (f" → {target}" if target else "")
-            + f"; {'IRREVERSIBLE' if irreversible else 'reversible'}"
+            # H065: never "reversible" about a task whose own tier says otherwise.
+            + f"; {'IRREVERSIBLE' if irreversible or tier >= 2 else 'reversible'}"
             + f"; {'approval required' if requires_approval else 'auto-approvable'}."
         )
     return {

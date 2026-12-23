@@ -1,7 +1,17 @@
-"""Normalize optional human decision text; it is metadata, never authority."""
+"""Normalize optional human decision text; it is metadata, never authority.
+
+Also names the person and the surface an approval was answered from (:class:`Responder`):
+the route, command or button that established the owner opens :func:`responder_scope`, and
+both approval stores write that identity into the durable answer. It is attribution only;
+nothing here grants or checks authority.
+"""
 from __future__ import annotations
 
+import json
 import unicodedata
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 
 MAX_REASON_CHARS = 280
 
@@ -14,3 +24,40 @@ def normalize_reason(reason: str | None) -> str | None:
         raise ValueError("reason must be a string of at most 280 characters")
     cleaned = "".join(" " if unicodedata.category(ch) in {"Cc", "Cf"} else ch for ch in reason)
     return cleaned.strip() or None
+
+
+@dataclass(frozen=True)
+class Responder:
+    """Who answered (the verified principal, in the ``principal_key`` form the consent and
+    chat-outcome records use) and on which surface (``web``, ``telegram``, ``chat``)."""
+
+    principal_key: str
+    surface: str
+
+    @classmethod
+    def owner_web(cls, surface: str = "web") -> Responder:
+        return cls(json.dumps(["web-owner"], separators=(",", ":")), surface)
+
+    @classmethod
+    def telegram(cls, sender: object, chat: object, surface: str = "telegram") -> Responder:
+        return cls(json.dumps(["telegram", str(sender), str(chat)], separators=(",", ":")), surface)
+
+
+_RESPONDER: ContextVar[Responder | None] = ContextVar("approval_responder", default=None)
+
+
+@contextmanager
+def responder_scope(responder: Responder | None):
+    token = _RESPONDER.set(responder)
+    try:
+        yield responder
+    finally:
+        _RESPONDER.reset(token)
+
+
+def responder_fields() -> dict:
+    """What the current responder adds to a durable decision record ({} when unknown)."""
+    responder = _RESPONDER.get()
+    if not isinstance(responder, Responder):
+        return {}
+    return {"principal_key": responder.principal_key[:512], "surface": responder.surface[:32]}

@@ -377,6 +377,11 @@ class ChannelSessionLifecycle:
         if selected is None:
             selected = self.session_key(base, state, shared=shared)
         sessions = getattr(getattr(self.orch.memory, "conversation", None), "sessions", {})
+        if selected not in sessions and side_question_command_name(text) in {"approve", "deny"}:
+            # H065: what waits for the owner is not about this conversation; the owner may
+            # answer it from a chat that has none, or whose own cannot be loaded. Nothing is
+            # read or appended.
+            return await self.orch._run_side_question(default, text, source.channel)
         if selected not in sessions:
             known = state.active or selected == default or base in self.orch._channel_sessions
             if not known or not await self.orch.memory.resume_session(selected):
