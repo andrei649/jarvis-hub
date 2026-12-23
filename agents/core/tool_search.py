@@ -49,7 +49,10 @@ ranking needs ``snowballstemmer``):
 * ranking is deterministic: BM25 over name, server, description and argument names with
   a light suffix stemmer, gated on the query's rarest known term and (from four answerable
   terms) on matching half of them, as Hermes does; an exact name first, ties broken by
-  name, and a literal substring fallback when no term is known;
+  name, and a literal substring fallback when no term is known. Two guards keep a large,
+  tersely described catalog searchable (H585): function words ("the", "of", "my") still
+  rank but are never the gate and never count toward the half, and the gate yields when
+  a tool without the rarest term matches more of the query than every tool with it;
 * the expensive work (cleaning, tokenizing) is cached per row content, and schemas are
   cleaned only when ``tool_describe`` asks, so a turn over hundreds of tools stays cheap.
 """
@@ -299,6 +302,21 @@ _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _SUFFIXES = ("ations", "ation", "ings", "ing", "ers", "er", "ies", "es", "ed", "s")
 _BM25_K1 = 1.2
 _BM25_B = 0.75
+#: Words that hold a request together without naming what a tool does. In a catalog an
+#: API-derived server describes tersely ("Purge zone."), "the" or "of" can be the rarest
+#: word the catalog knows, so they never pick the answer (H585); they still rank.
+#: Particles (in, on, off, up, down, out) are not here: they name what a tool does
+#: (turn_on / turn_off, sign_in / sign_out, volume_up).
+_FUNCTION_WORDS = frozenset((
+    "a", "an", "the", "i", "me", "my", "mine", "we", "us", "our", "ours", "you", "your",
+    "yours", "it", "its", "they", "them", "their", "theirs", "he", "him", "his", "she",
+    "her", "hers", "this", "that", "these", "those", "am", "is", "are", "was", "were", "be",
+    "been", "being", "do", "does", "did", "can", "could", "would", "should", "will",
+    "shall", "may", "might", "of", "to", "for", "with", "from", "by", "at", "as", "into",
+    "onto", "about", "via", "per", "and", "or", "nor", "but", "so", "if", "then", "than",
+    "what", "which", "who", "whom", "whose", "how", "where", "when", "why", "please",
+    "some", "any", "all",
+))
 
 
 def _stem(token: str) -> str:
@@ -309,9 +327,23 @@ def _stem(token: str) -> str:
     return token
 
 
-def tokenize(text: str) -> list[str]:
+def _words(text: str) -> list[str]:
     spaced = _CAMEL_RE.sub(" ", text or "").replace("_", " ").lower()
-    return [_stem(token) for token in _TOKEN_RE.findall(spaced)]
+    return _TOKEN_RE.findall(spaced)
+
+
+def tokenize(text: str) -> list[str]:
+    return [_stem(token) for token in _words(text)]
+
+
+def _query_terms(text: str) -> tuple[list[str], list[str]]:
+    """``(terms, content)``: every distinct stemmed term of a query, which BM25 ranks with,
+    and the ones that are not function words, which decide what a match must contain. A
+    query of function words only is all content."""
+    words = _words(text)
+    terms = list(dict.fromkeys(_stem(word) for word in words))
+    content = list(dict.fromkeys(_stem(word) for word in words if word not in _FUNCTION_WORDS))
+    return terms, content or terms
 
 
 def source_of(name: str) -> str:
@@ -425,26 +457,40 @@ class ToolCatalog:
         """Top ``limit`` entries for ``query``: an exact name first, then BM25 among the
         entries that carry the query's rarest known term and enough of its known terms,
         ties by name; a literal substring match on name or description when no term is
-        known."""
+        known.
+
+        Function words rank but are not known terms: they never gate and never count
+        toward enough. The rarest-term gate is dropped only when some tool without that
+        term covers strictly more known terms than every tool with it: so "priority",
+        which only an unrelated tool carries, does not hide the DNS tools from "create a
+        DNS record with priority 10". On a tie the gate still filters, so a rare word an
+        unrelated tool shares can still hide the intended tool: in "list the records in my
+        zone", "in" gates on a list_channels tool that covers as many known terms (list,
+        in) as list_zone does (list, zone), and only the tools carrying "in" are returned."""
         text = (query or "")[:MAX_QUERY_CHARS].strip()
         limit = max(1, min(MAX_SEARCH_LIMIT, int(limit)))
         if not text or not self.entries:
             return []
         exact = self._by_name.get(text)
-        terms = list(dict.fromkeys(tokenize(text)))
-        known = [term for term in terms if self._doc_freq.get(term, 0) > 0]
+        terms, content = _query_terms(text)
+        known = [term for term in content if self._doc_freq.get(term, 0) > 0]
         found: list[CatalogEntry] = []
         if known:
             gate = min(known, key=lambda term: (self._doc_freq[term], term))
             required = (1 if len(known) < MIN_ANSWERABLE_TERMS_FOR_COVERAGE
                         else math.ceil(len(known) * MIN_QUERY_TERM_COVERAGE))
-            scored = []
+            matched = []
             for entry in self.entries:
                 if entry is exact:
                     continue
                 tokens = set(entry.tokens)
-                if gate in tokens and sum(term in tokens for term in known) >= required:
-                    scored.append((self._bm25(terms, entry), entry.name, entry))
+                covered = sum(term in tokens for term in known)
+                if covered >= required:
+                    matched.append((covered, gate in tokens, entry))
+            best = max((covered for covered, _gated, _entry in matched), default=0)
+            if any(gated and covered == best for covered, gated, _entry in matched):
+                matched = [item for item in matched if item[1]]
+            scored = [(self._bm25(terms, entry), entry.name, entry) for _covered, _gated, entry in matched]
             scored.sort(key=lambda item: (-round(item[0], 9), item[1]))
             found = [entry for _score, _name, entry in scored]
         else:

@@ -397,7 +397,12 @@ Each needs a real token/account and a live round-trip (send → receive → repl
   so if you have an older build to hand, that 400 is the thing being fixed. Then walk
   the ladder: `low` and `max` should both come back, `xhigh` on `claude-sonnet-4-6`
   should be accepted as `high` (the request body, not the reply, is where the clamp is
-  visible — watch it with `JARVIS_LOG_LEVEL=DEBUG` or a proxy), and `none` on
+  visible — watch it with `JARVIS_LOG_LEVEL=DEBUG` or a proxy). That `claude-sonnet-4-6`
+  request also carries `llm.temperature` (0.7 unless you changed it) next to
+  `thinking: adaptive`, and Anthropic's thinking documentation accepts only a
+  temperature of 1 on a thinking request: if this step comes back as a 400 that names
+  `temperature`, the clamp is fine and the sampling rule is the open defect — write
+  down the model and the error text. And `none` on
   `claude-opus-5` should send `thinking: disabled` alongside `effort: high` and be
   accepted, while the same pair at `xhigh` is the 400 the pairing rule exists to avoid.
   Finally set an override of `{"claude-opus-5": []}` and confirm the effort key stops

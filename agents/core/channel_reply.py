@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -45,6 +47,10 @@ def _contract_template() -> ContractTemplate:
         field_present("thread_id", "text"),
         predicate("supported_channel", supported_channel, reason="unsupported_channel"),
         predicate("reply_target_present", reply_target_present, reason="missing_reply_target"),
+        # H081: the delivery key is the broker's, derived from the queue task. One the
+        # payload chose could mark this reply, or another delivery, as already sent.
+        predicate("reply_target_valid", lambda view, _now: isinstance(view.get("reply"), dict)
+                  and "delivery_key" not in view["reply"], reason="invalid_reply_target"),
         # A task that carries a native prompt was written for a channel that no longer
         # exists; it is refused, never sent as plain text.
         predicate("no_native_prompt", lambda view, _now: "native_prompt" not in view,
@@ -56,6 +62,49 @@ def _contract_template() -> ContractTemplate:
 
 
 CHANNEL_REPLY_CONTRACT = _contract_template()
+
+
+def _text_or_none(value) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def reply_delivery_key(task) -> str | None:
+    """H081 — the delivery-ledger key of the reply an approved queue task carries.
+
+    One key per approved version of one task: its number, when it was queued, and the
+    approval it runs under (who decided, what, and the id of the owner's decision record).
+    Never the payload, so the ledger keeps nothing derived from the reply. The worker runs
+    the same task again after its handler raised or its DONE could not be written, also
+    after a restart; under the same key the ledger answers "already sent", or withholds a
+    reply that may have arrived, instead of sending it twice, while a reply that provably
+    did not leave may go again (at most ``delivery_ledger.MAX_ATTEMPTS`` tries). The
+    ledger matches a key only within ``delivery_ledger.IDEMPOTENCY_WINDOW_S`` (24 h) of
+    its first send. The owner approving again a task that went back to the decision
+    inbox, edited or not, makes a new version (a new decision record), so a new
+    delivery: a reply that already went out is sent again.
+
+    None for an object that is not a queue row (no positive integer id or no creation
+    time): direct callers keep the unkeyed send.
+    """
+    task_id = getattr(task, "id", None)
+    created_at = _text_or_none(getattr(task, "created_at", None))
+    if type(task_id) is not int or task_id <= 0 or not created_at:
+        return None
+    human = getattr(task, "human_decision", None)
+    approval = {
+        "task": task_id,
+        "created_at": created_at,
+        "decided_by": _text_or_none(getattr(task, "decided_by", None)),
+        "decision": _text_or_none(getattr(task, "decision", None)),
+        "human_decision": _text_or_none(human.get("id")) if isinstance(human, dict) else None,
+    }
+    digest = hashlib.sha256(json.dumps(approval, sort_keys=True).encode("utf-8")).hexdigest()
+    return f"{CHANNEL_REPLY_TASK_KIND}:{task_id}:{digest[:32]}"
+
+
+def _inbox_message_id(key: str) -> str:
+    """The inbox id of a keyed reply: the same task records its reply in the thread once."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
 class ChannelReplyBroker:
@@ -186,8 +235,13 @@ class ChannelReplyBroker:
         if not callable(send_reply):
             return {"status": "failed", "reason": "reply_transport_unavailable",
                     "channel": channel}
+        # H081: a queue task's reply is keyed to the task, so the ledger recognises it
+        # when the worker runs the task again. A keyed send is withheld when its
+        # delivery cannot be recorded first.
+        key = reply_delivery_key(task)
+        keyed = {"delivery_key": key} if key is not None else {}
         try:
-            sent = await send_reply(channel, text, **reply)
+            sent = await send_reply(channel, text, **reply, **keyed)
         except Exception:
             logger.warning("channel reply send failed", exc_info=True)
             return {"status": "failed", "reason": "send_failed", "channel": channel}
@@ -199,6 +253,7 @@ class ChannelReplyBroker:
             thread_id=thread_id,
             reply_to=message_id,
             metadata=reply,
+            **({"message_id": _inbox_message_id(key)} if key is not None else {}),
         )
         self._record("channel_reply.execute", channel, thread_id=thread_id)
         return {"status": "ok", "channel": channel, "thread_id": thread_id}

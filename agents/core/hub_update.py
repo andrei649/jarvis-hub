@@ -15,7 +15,10 @@ offered (see "Apply" below).
 * **Restart** (:func:`restart`): the hub's own restart (``hub_restart``, installed by
   ``serve.py``: a same-pid re-exec on POSIX, the service manager's relaunch on Windows). A
   hub started another way cannot restart itself; that is said, never faked. A staged
-  backup restore is applied by that restart, as it is by any start.
+  backup restore is applied by that restart, as it is by any start. No approval card stands
+  behind this restart, so it reads the stops itself (:func:`restart_halt`, H084): it is
+  refused while the emergency stop or a kill-switch halt of every agent or of the owner's
+  actions is engaged, the stops that hold the chat ``/restart`` card.
 
 **Apply** — pulling and running new code is host execution and irreversible in the sense
 that the code that runs next is not the code that approved it. H624 adds it in
@@ -386,19 +389,94 @@ def start_fetch() -> tuple[dict | None, str | None]:
     return action(record["id"]), None
 
 
-def restart(reason: str = "owner restart from the HUD") -> tuple[dict | None, str | None]:
-    """Ask the running hub to restart, shortly after the answer leaves:
-    ``(action, None)`` or ``(None, "manual")`` when this process cannot restart itself."""
+#: H084 — the kill-switch scope the owner's own restart reads. ``KillSwitch.is_halted``
+#: answers True for it under a halt of every agent (``global``) or of the owner's actions
+#: (``owner``): the halts that hold the chat ``/restart`` card, whose agent is ``owner``.
+#: A halt of one other agent does not hold it.
+RESTART_HALT_SCOPE = "owner"
+
+
+def restart_halt(kill_switch: Any = None) -> str | None:
+    """Why the hub's own restart is held right now, or None when no stop is engaged (H084).
+
+    The chat ``/restart`` is an approval card: the autonomy loop does not tick under the
+    emergency stop, and the worker holds the card under a halt of every agent or of the
+    owner. The owner's restart from the HUD has no card, so this reads the same two stops:
+    ``"estop_engaged"`` while the install's emergency stop is on, ``"kill_switch_engaged"``
+    while *kill_switch* (the orchestrator's live one) holds such a halt. Without a live kill
+    switch (the hub is still starting, or its component did not load) the kill switch's own
+    file is read (:func:`_persisted_kill_switch`): only a missing file reads as released, and
+    a file that cannot be read or does not hold a JSON object counts as a halt. Only an
+    explicit ``False`` reads as released: a stop that cannot be read counts as engaged.
+    Blocking but cheap: the emergency stop's own check, and a small file read when there is
+    no live kill switch.
+    """
+    try:
+        from agents.core import estop
+
+        if estop.is_engaged() is not False:
+            return "estop_engaged"
+    except Exception:  # noqa: BLE001 — a stop that cannot be read counts as engaged
+        logger.warning("emergency stop unreadable; the hub's own restart is refused", exc_info=True)
+        return "estop_engaged"
+    try:
+        switch = kill_switch if kill_switch is not None else _persisted_kill_switch()
+        if switch.is_halted(RESTART_HALT_SCOPE) is not False:
+            return "kill_switch_engaged"
+    except Exception:  # noqa: BLE001 — as above
+        logger.warning("kill switch unreadable; the hub's own restart is refused", exc_info=True)
+        return "kill_switch_engaged"
+    return None
+
+
+def _persisted_kill_switch() -> Any:
+    """The kill switch as its own file holds it, for a hub without a live one (H084).
+
+    The file is read and parsed here, once: the kill switch's own loader reads a file it
+    cannot read or parse as no halt at all, which would let a damaged file release the
+    restart. Only a missing file is no halt; a file that cannot be read (a folder in its
+    place, no permission, bytes that are not UTF-8) or that does not hold a JSON object
+    raises, and :func:`restart_halt` counts that as engaged. The halts it holds are then
+    read by the kill switch's own rule (``KillSwitch.is_halted``), in memory: nothing is
+    written back."""
+    from agents.core.security import capability
+
+    try:
+        halts = json.loads(Path(capability.DEFAULT_KILL_PATH).read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        halts = {}
+    if not isinstance(halts, dict):
+        raise ValueError("the kill switch's file does not hold a JSON object")
+    switch = capability.KillSwitch(None)   # in memory only: the file is never written from here
+    switch._deserialize(halts)
+    return switch
+
+
+def restart(reason: str = "owner restart from the HUD", *,
+            kill_switch: Any = None) -> tuple[dict | None, str | None]:
+    """Ask the running hub to restart, shortly after the answer leaves: ``(action, None)``,
+    ``(None, "manual")`` when this process cannot restart itself, or ``(None, reason)`` with
+    :func:`restart_halt`'s reason while a stop is engaged (H084). The delayed step reads the
+    stops again, so a stop engaged after the answer left still holds the restart."""
     from agents.core import hub_restart
 
     if not hub_restart.available():
         return None, "manual"
+    held = restart_halt(kill_switch)
+    if held is not None:
+        return None, held
     record = _new_action("restart")
     if record is None:
         return None, "action_running"
     _log(record, "restart requested; the hub stops serving, then starts again")
 
     def _go() -> None:
+        held = restart_halt(kill_switch)
+        if held is not None:
+            logger.warning("hub restart held after it was accepted: %s", held)
+            _log(record, f"not restarted: {held}")
+            _finish(record, "failed", {"requested": False, "refused": held})
+            return
         requested = hub_restart.request(reason)
         _finish(record, "ok" if requested else "failed", {"requested": requested})
 
@@ -414,5 +492,5 @@ def reset_for_tests() -> None:
         _ORDER.clear()
 
 
-__all__ = ["RESTART_CONFIRM", "action", "check", "clean_line", "repo_root", "restart", "restart_mode",
-           "start_fetch"]
+__all__ = ["RESTART_CONFIRM", "RESTART_HALT_SCOPE", "action", "check", "clean_line", "repo_root", "restart",
+           "restart_halt", "restart_mode", "start_fetch"]

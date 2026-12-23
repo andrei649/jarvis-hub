@@ -10,6 +10,14 @@ H342 (G20 review): the values the owner stores for a skill (``skills/skill_secre
 never enter this environment. An interpreter runs code the model wrote, and a
 ``skill_view`` that declares names can be the model's own call, so only the hub's
 environment (the owner's ``.env``) is read here, as before.
+
+H499: this module also holds the one denylist for PERSISTENT environment writes
+(:func:`persistent_write_refusal`). A settings surface that stores a value and later puts it
+in the hub's own process environment asks it before it stores anything and before a start
+places a stored value: ``integration_keys`` (the Integrations panel's keys and choices, the
+Channels panel's secrets) and ``channel_config`` (the Channels panel's plain settings). Like
+Hermes' ``.env`` writer, the rule applies to a write only: a value the operator sets outside
+the hub keeps working.
 """
 
 from __future__ import annotations
@@ -135,6 +143,106 @@ def _refused_nerva_name(upper: str) -> bool:
         return True
     return (upper in _NERVA_CREDENTIALS or masked(upper)
             or any(part in upper for part in SECRET_ENV_SUBSTRINGS))
+
+
+# ── H499: the denylist for persistent environment writes ─────────────────────────
+#
+# What a settings surface may never store as an environment value. A stored value lands in
+# the hub's own process environment, which every program the hub starts afterwards inherits,
+# so this list is wider than what a child may be handed above (``_passable_name``, where the
+# value is the owner's own): the control names above, every name Nerva's other environment
+# boundaries refuse (``mcp.catalog._REFUSED_ENV``, ``mcp.guard._LOADER_ENV``), the names
+# Hermes' ``.env`` writer refuses (``_ENV_VAR_NAME_DENYLIST``), where traffic and packages
+# come from, and the hub's own configuration. A provider key (``_MANAGED_NAMES``) is not on
+# it: storing those is what the Integrations panel is for, and its own list says which.
+
+#: Programs another tool launches or loads, beyond the control names above.
+_LAUNCH_NAMES = frozenset({
+    "EDITOR", "VISUAL", "PAGER", "MANPAGER", "BROWSER", "LESSOPEN", "LESSCLOSE", "SSH_ASKPASS",
+    "SUDO_ASKPASS", "NODE_PATH", "NODE_EXTRA_CA_CERTS", "RUBYLIB", "PERL5LIB", "PERL5DB",
+    "GCONV_PATH", "CLASSPATH", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "LUA_PATH", "LUA_CPATH",
+    "TCLLIBPATH", "PSMODULEPATH", "ZDOTDIR", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "MALLOC_CONF",
+})
+#: Where the hub's traffic goes and where its tools fetch packages from.
+_ROUTE_NAMES = frozenset({
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY", "WS_PROXY", "WSS_PROXY",
+    "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL",
+    "BUN_INSTALL", "DENO_DIR",
+})
+#: git reads every ``GIT_*`` name (several launch a program), npm every ``npm_config_*``, and
+#: bash imports a function from a ``BASH_FUNC_*`` name.
+_LAUNCH_PREFIXES = ("GIT_", "NPM_CONFIG_", "BASH_FUNC_")
+#: The hub's own configuration (its security policy, credentials and locations) under either
+#: spelling, and the Hermes names the adopted code reads. Refused as a whole (fail closed): a
+#: new hub variable is never writable from a settings surface by accident.
+_HUB_PREFIXES = ("JARVIS_", "NERVA_", "HERMES_", "AUXILIARY_")
+#: A hub policy switch without a hub prefix.
+_HUB_POLICY_NAMES = frozenset({"DEV_MODE"})
+#: The only hub variables a settings surface may persist: the Integrations panel's two
+#: non-secret choices (``integrations_catalog.WEB_BACKEND`` / ``VIDEO_CHOICE``), under the
+#: spelling it writes. A start applies each only with a value the panel offers
+#: (``integration_keys.apply_stored``).
+WRITABLE_HUB_NAMES = frozenset({"JARVIS_WEB_BACKEND", "JARVIS_VIDEO_PROVIDER"})
+
+_WRITE_REFUSALS = {
+    "invalid_name": "an environment variable name is capital letters, digits and underscores, "
+                    "at most 128 characters, not starting with a digit",
+    "process_control": "it decides what programs on this machine load, launch or trust, or where "
+                       "their traffic and packages come from",
+    "hub_configuration": "it is part of the hub's own configuration (its security policy, "
+                         "credentials and locations)",
+}
+
+
+def persistent_write_refusal(name: object) -> str | None:
+    """Why *name* may not be stored as an environment value, or None when it may.
+
+    ``invalid_name`` (not a string, or not ``[A-Z_][A-Z0-9_]{0,127}``), ``process_control``
+    (a loader, interpreter, shell, launched-program, certificate, proxy or package-source
+    variable) or ``hub_configuration`` (the hub's own variables, except
+    :data:`WRITABLE_HUB_NAMES`). The answer depends on the name alone."""
+    if not _valid_name(name):
+        return "invalid_name"
+    if (name in _CONTROL_NAMES or name in _LAUNCH_NAMES or name in _ROUTE_NAMES
+            or name.startswith(_CONTROL_PREFIXES) or name.startswith(_LAUNCH_PREFIXES)):
+        return "process_control"
+    if name in WRITABLE_HUB_NAMES:
+        return None
+    if name in _HUB_POLICY_NAMES or name.startswith(_HUB_PREFIXES):
+        return "hub_configuration"
+    return None
+
+
+class EnvWriteRefused(ValueError):
+    """A persistent environment write named a variable on the denylist (H499).
+
+    ``name`` is the variable (empty for a malformed name, which is never echoed) and
+    ``reason`` is :func:`persistent_write_refusal`'s answer. The message names the variable
+    and never a value. A ``ValueError``, as Hermes' ``.env`` writer raises, so a caller that
+    already refuses a bad value refuses this too."""
+
+    def __init__(self, name: object, reason: str) -> None:
+        self.name = name if reason != "invalid_name" and isinstance(name, str) else ""
+        self.reason = reason
+        why = _WRITE_REFUSALS.get(reason, reason)
+        if self.name:
+            text = (f"{self.name} cannot be set from a settings screen: {why}. If it is really "
+                    "needed, set it outside the hub (the process environment or .env); a value set "
+                    "there keeps working")
+        else:
+            text = f"this name cannot be stored as an environment variable: {why}"
+        super().__init__(text)
+
+    def payload(self) -> dict:
+        """The refusal as an HTTP body: the variable's name and the reason, no value."""
+        return {"error": "env_write_refused", "name": self.name, "reason": self.reason, "detail": str(self)}
+
+
+def check_persistent_write(name: object) -> None:
+    """Raise :class:`EnvWriteRefused` when *name* may not be stored as an environment value."""
+    reason = persistent_write_refusal(name)
+    if reason is not None:
+        raise EnvWriteRefused(name, reason)
 
 
 #: How long a skill view's declaration lasts unless the host sizes it otherwise (the
@@ -357,4 +465,5 @@ def prepare_code_env(
     return result
 
 
-__all__ = ["DECLARATION_TTL_SECONDS", "CodeEnvRegistry", "prepare_code_env"]
+__all__ = ["DECLARATION_TTL_SECONDS", "WRITABLE_HUB_NAMES", "CodeEnvRegistry", "EnvWriteRefused",
+           "check_persistent_write", "persistent_write_refusal", "prepare_code_env"]

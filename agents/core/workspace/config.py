@@ -94,12 +94,22 @@ _warned_hub_roots: set[tuple[str, str]] = set()
 #: its working directory — a path inside an approved command is the approval's to judge.
 _DROPPED_ROOT_EFFECT = {
     "JARVIS_FILE_ROOTS": "the file tools stay outside company data",
+    "JARVIS_FILE_WRITE_ROOTS": "file_write, file_patch and file_delete stay outside company data",
     "JARVIS_TERMINAL_LOCAL_ROOTS": (
         "the terminal's working directory stays outside company data — its roots bound only "
         "the working directory; a path inside an approved command, absolute or ../, is "
         "governed by the terminal's approval"),
 }
 _DROPPED_ROOT_DEFAULT = "the tools of this setting stay outside company data"
+
+#: What becomes of a setting left with no root, per setting (H505). The file tools' and the
+#: terminal's roots fall back to the default one; the file tools' write roots never do —
+#: with none left nothing is writable (``file_tools._write_scope_from_env``), so their line
+#: must not promise a default.
+_NO_ROOT_LEFT = {
+    "JARVIS_FILE_WRITE_ROOTS": "when no other write root is left, nothing is writable",
+}
+_NO_ROOT_LEFT_DEFAULT = "when no other root is left, the default one is used"
 
 
 def _relation(root: Path, data: Path) -> str | None:
@@ -150,9 +160,9 @@ def hub_roots_without_workspace(setting: str, roots: Sequence[str]) -> list[str]
             _warned_hub_roots.add((setting, str(root)))
             logger.warning(
                 "%s lists %s, which %s the Nerva Workspace data directory %s, so this root is "
-                "ignored: %s (when no other root is left, the default one is used; "
-                "PILOT_GUIDE §13)", setting, root, relation, data,
-                _DROPPED_ROOT_EFFECT.get(setting, _DROPPED_ROOT_DEFAULT))
+                "ignored: %s (%s; PILOT_GUIDE §13)", setting, root, relation, data,
+                _DROPPED_ROOT_EFFECT.get(setting, _DROPPED_ROOT_DEFAULT),
+                _NO_ROOT_LEFT.get(setting, _NO_ROOT_LEFT_DEFAULT))
     return kept
 
 

@@ -123,15 +123,23 @@ def _rules() -> tuple[_Rule, ...]:
     )
 
 
+#: The rules that mask an identifier rather than a credential.
+_IDENTIFIER_RULES = frozenset({"ro_cnp", "ro_iban"})
+
+
 class CatalogueScanner:
     """The scanner ``SecretRedactionFilter`` runs: ``redact`` and ``scan``, plus the
     ``_compiled`` rows its prefilter is built from (so a line that names nothing in
-    the catalogue skips the per-rule work)."""
+    the catalogue skips the per-rule work).
+
+    ``identifiers=False`` keeps the credential rules only. A stored record, unlike a log
+    line, is often about the CNP or the IBAN it names, so the audit rows' scrub
+    (``security/log_redaction.scrub_credentials``) leaves those two out."""
 
     scanner_id = "log_catalogue"
 
-    def __init__(self) -> None:
-        self._rules = _rules()
+    def __init__(self, *, identifiers: bool = True) -> None:
+        self._rules = tuple(rule for rule in _rules() if identifiers or rule.name not in _IDENTIFIER_RULES)
         self._compiled = [(r.name, r.pattern, ThreatLevel.HIGH, f"log catalogue: {r.name}") for r in self._rules]
 
     @staticmethod

@@ -253,6 +253,9 @@ def build_parser() -> argparse.ArgumentParser:
                              help="read-only local model and MCP memory prerequisite check")
     doctor_mode.add_argument("--fix-acl", action="store_true",
                              help="restrict the runtime-data root DACL on Windows (directory only)")
+    doctor_mode.add_argument("--ack", metavar="ADVISORY_ID",
+                             help="stop the start-up warning for a known-compromised release still "
+                                  "installed here (the doctor keeps listing it)")
 
     support = verbs.add_parser("support", help="a pasteable, non-sensitive diagnostic report")
     support_verbs = support.add_subparsers(dest="action", required=True, metavar="action")
@@ -291,6 +294,8 @@ def build_parser() -> argparse.ArgumentParser:
                                    help="show the consent screen (risks and what changed) and record nothing")
     extension_consent.add_argument("--yes", action="store_true",
                                    help="agree after the screen without the interactive question")
+    extension_consent.add_argument("--decline", action="append", default=[], metavar="CAPABILITY",
+                                   help="leave this declared capability off and grant the rest (repeatable)")
     extension_consent.add_argument("--json", action="store_true")
     extension_activate = extension_verbs.add_parser("activate", help="prove a consented descriptor in the sandbox and expose its tools and commands (owner)")
     extension_activate.add_argument("path", metavar="MANIFEST")
@@ -390,6 +395,8 @@ def build_parser() -> argparse.ArgumentParser:
     config_retired = config_verbs.add_parser(
         "retired", help="values a settings migration kept aside (masked); --purge deletes them")
     config_retired.add_argument("ids", nargs="*", type=int, help="with --purge: only these ids")
+    config_retired.add_argument("--restore", type=int, metavar="ID",
+                                help="put a kept-aside MCP server entry back into mcp.servers (the copy stays)")
     config_retired.add_argument("--purge", action="store_true", help="delete the kept-aside values")
     config_retired.add_argument("--yes", action="store_true", help="confirm --purge")
     config_retired.add_argument("--json", action="store_true")
@@ -529,6 +536,9 @@ def build_parser() -> argparse.ArgumentParser:
     explain.add_argument("--title", default="")
     explain.add_argument("--payload", help="JSON object: target, amount, url, …")
     explain.add_argument("--tier", type=int, help="explicit risk tier 0-3 (else classified)")
+    explain.add_argument("--command", metavar="TEXT",
+                         help="terminal.exec: the shell command to screen, as in "
+                              "--payload '{\"command\": TEXT}' (never run)")
     explain.add_argument("--json", action="store_true")
 
     tools = verbs.add_parser("tools", help="what the tool loop just did (admin)")
@@ -546,6 +556,9 @@ def build_parser() -> argparse.ArgumentParser:
                          help="whose turn: the owner or a guest on the HUD, the owner or a "
                               "stranger on an external channel, or no human (internal)")
     inspect.add_argument("--section", choices=tuple(INSPECT_SECTIONS), help="only this section")
+    # H030 — any named channel, not only the one a view stands for (Telegram, the HUD).
+    inspect.add_argument("--channel", help="look at this channel (whatsapp, email, voice, ...): "
+                         "its own llm.channel_tools list and why each withheld tool is withheld")
     inspect.add_argument("--json", action="store_true")
 
     logs = verbs.add_parser("logs", help="the newest records of the hub log, read from the end "
@@ -1428,6 +1441,8 @@ def cmd_doctor(ns: argparse.Namespace, ctx: Context) -> int:
         argv.append("--local-pilot")
     if getattr(ns, "fix_acl", False):
         argv.append("--fix-acl")
+    if getattr(ns, "ack", None) is not None:
+        argv += ["--ack", ns.ack]
     return int(doctor.main(argv, env=ctx.environ))
 
 
@@ -1458,13 +1473,15 @@ def _extension_descriptor(path, ctx):
 _CONSENT_DIFF_ITEM = re.compile(r"(?:capability|tool|command|command_requires_args|event):[a-z][a-z0-9_.]{0,160}")
 
 
-def _extension_consent_screen(ns: argparse.Namespace, ctx: Context, body: dict):
+def _extension_consent_screen(ns: argparse.Namespace, ctx: Context, body: dict, declined=()):
     """H570 — show what the owner is agreeing to before anything is recorded.
 
     The risk sentences come from this checkout's registry and the declarations from
     the descriptor validated here; only the state and the diff come from the hub, and
     each diff item is shape-checked before it is printed. Returns True to go on, or an
     exit code. Without a terminal the owner must say ``--yes``: a pipe never agrees.
+    ``declined`` capabilities are marked as staying off; an earlier partial grant the
+    hub reports is shown too, so agreeing again cannot widen it unseen.
     """
     from agents.core.extensions.capabilities import consent_screen, render_screen
     from agents.core.extensions.manifest import parse_manifest
@@ -1487,7 +1504,18 @@ def _extension_consent_screen(ns: argparse.Namespace, ctx: Context, body: dict):
                           for item in value) for value in diff.values())):
         ctx.err.write("consent preview returned a malformed response\n")
         return EXIT_FAILED
-    screen = consent_screen(parse_manifest(body), {"consent": state, "declared_digest": digest, **diff})
+    manifest = parse_manifest(body)
+    granted = report.get("granted_capabilities")
+    if granted is not None and (
+            state != "granted" or not isinstance(granted, list) or not granted
+            or any(not isinstance(name, str) or name not in manifest.capabilities for name in granted)
+            or len(set(granted)) != len(granted)):
+        ctx.err.write("consent preview returned a malformed response\n")
+        return EXIT_FAILED
+    decision = {"consent": state, "declared_digest": digest, **diff}
+    if granted is not None:
+        decision["granted_capabilities"] = granted
+    screen = consent_screen(manifest, decision, declined=declined)
     if ns.preview:
         if ns.json:
             ctx.dump({"ok": True, "preview": True, "screen": screen})
@@ -1669,13 +1697,29 @@ def cmd_extensions(ns: argparse.Namespace, ctx: Context) -> int:
         body = _extension_descriptor(ns.path, ctx)
         if body is None:
             return EXIT_FAILED
+        declined = list(dict.fromkeys(getattr(ns, "decline", None) or ()))
+        if declined:
+            # H570: review by capability. Checked here, before anything reaches the hub.
+            from agents.core.extensions.manifest import parse_manifest
+
+            declared = parse_manifest(body).capabilities
+            problem = ("--decline cannot be combined with --revoke" if ns.revoke
+                       else "--decline names a capability this descriptor does not declare"
+                       if any(name not in declared for name in declined)
+                       else "--decline leaves nothing to grant; to refuse, do not consent"
+                       if set(declared) <= set(declined) else None)
+            if problem:
+                ctx.err.write(problem + "\n")
+                return EXIT_FAILED
         if ns.action == "consent" and not ns.revoke:
-            agreed = _extension_consent_screen(ns, ctx, body)
+            agreed = _extension_consent_screen(ns, ctx, body, declined)
             if agreed is not True:
                 return agreed
         if ns.action == "consent":
-            report = ctx.client().post("/api/plugins/extensions/consent",
-                                       {"manifest": body, "revoke": bool(ns.revoke)})
+            request = {"manifest": body, "revoke": bool(ns.revoke)}
+            if declined:
+                request["capabilities"] = [name for name in declared if name not in declined]
+            report = ctx.client().post("/api/plugins/extensions/consent", request)
         else:
             report = ctx.client().post("/api/plugins/extensions/activate", {"manifest": body})
         if not isinstance(report, dict):
@@ -1689,8 +1733,9 @@ def cmd_extensions(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.say(f"Refused: {report.get('reason', 'unknown')}")
         elif ns.action == "consent":
             revoked = bool(ns.revoke or report.get("revoked") is True)
+            left_off = f"; left off: {', '.join(declined)}" if declined and not revoked else ""
             ctx.say("Consent withdrawn." if revoked else
-                    f"Consent recorded for {body['id']} ({report.get('declared_digest', '')[:12]}).")
+                    f"Consent recorded for {body['id']} ({report.get('declared_digest', '')[:12]}){left_off}.")
             warning = _restart_restore_warning("revoke" if revoked else "consent",
                                                restore_present, restore_state)
             if warning:
@@ -2503,8 +2548,10 @@ def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
         if layer.get("leaves"):
             bits.append("pinned at " + ", ".join(str(leaf) for leaf in layer["leaves"]))
         if layer.get("invalid"):
-            bits.append("(invalid, not applied)")
+            bits.append("(invalid; the last valid pin applies)" if layer.get("applies") else "(invalid, not applied)")
         ctx.say("  ".join(bits))
+        if layer.get("note"):
+            ctx.say(f"      {layer['note']}")
     if view.get("expands"):
         ctx.say("  readers get its environment references expanded (the value is not shown here)")
     if view.get("runtime"):
@@ -2749,6 +2796,11 @@ def _config_retired(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
     if not store.exists():
         ctx.say("nothing kept aside: there is no settings store yet")
         return EXIT_OK
+    if ns.restore is not None:
+        if ns.purge or ns.ids:
+            ctx.err.write("config retired: --restore takes one id, without --purge or other ids\n")
+            return EXIT_USAGE
+        return _config_retired_restore(ns, ctx, settings, store)
     if ns.purge:
         if not ns.yes:
             ctx.err.write("config retired --purge deletes kept-aside values for good; add --yes to confirm\n")
@@ -2791,6 +2843,66 @@ def _config_retired(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
         ctx.say(f"  #{row['id']} {_plain(row['setting'], 80)} = {_plain(json.dumps(row['value'], ensure_ascii=False), 120)}"
                 f"  ({_plain(row['step'], 60)}: {_plain(row['why'], 160)})")
     return EXIT_OK
+
+
+def _config_retired_restore(ns: argparse.Namespace, ctx: Context, settings: Any, store: Path) -> int:
+    """H258 — ``nerva config retired --restore ID`` puts an MCP server entry the entry check
+    kept aside back at the end of ``mcp.servers``, as it was saved (a kept credential
+    decrypted into the list it came from), through ``config set``'s guarded write: the
+    managed layer, the schema, the settings-write lock held over the read-check-write, and
+    the audit log. Refused with nothing written when the row is not one kept-aside entry,
+    the list already holds a server of its name (it would replace that server at load), or
+    a write of the list refuses it. The kept copy stays until ``--purge ID --yes``."""
+    from agents.core import managed_scope, settings_audit
+    from agents.core.autonomy import mode
+    from agents.core.settings_lock import SettingsLockBusy
+
+    try:
+        managed_scope.check_writable()
+    except managed_scope.ManagedRefused as exc:
+        ctx.err.write(f"config retired: {exc}\n")
+        return EXIT_FAILED
+    try:
+        with mode._write_lock:
+            label, problem = _restore_kept_entry(ns, settings, store)
+    except SettingsLockBusy as exc:
+        label, problem = "", f"not changed — {exc}"
+    except (sqlite3.Error, ValueError, settings.SettingsUnreadable) as exc:
+        label, problem = "", f"{store}: {_busy(exc) if isinstance(exc, sqlite3.Error) else type(exc).__name__}"
+    if problem:
+        ctx.err.write(f"config retired: {problem}\n")
+        return EXIT_FAILED
+    settings_audit.record(_audit_log(), f"settings: kept-aside entry #{ns.restore} put back into mcp.servers (via cli)",
+                          "settings_retired_restore")
+    ctx.say(f"{label} (#{ns.restore}) put back into mcp.servers — restart the hub to load it; the kept copy "
+            f"stays until `nerva config retired --purge {ns.restore} --yes`")
+    return EXIT_OK
+
+
+def _restore_kept_entry(ns: argparse.Namespace, settings: Any, store: Path) -> tuple[str, str]:
+    """``(label, the refusal or "")`` — called with the settings-write lock held."""
+    from agents.core import settings_ladder
+
+    conn = sqlite3.connect(store.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+    try:
+        label, entry = settings_ladder.kept_entry(conn, ns.restore)
+    except LookupError as exc:
+        return "", str(exc)
+    finally:
+        conn.close()
+    found, servers = settings.read_raw_setting("mcp", "servers")
+    if not found or not isinstance(servers, list):
+        return label, "mcp.servers is not a list of servers: fix it first (`nerva config get mcp.servers`)"
+    name = entry.get("name") if isinstance(entry, dict) else None
+    if isinstance(name, str) and any(isinstance(s, dict) and s.get("name") == name for s in servers):
+        return label, (f"{label} is already in mcp.servers under that name; putting it back would replace "
+                       "that server when the list is loaded — not changed")
+    servers = [*servers, entry]
+    errors = settings.validate_category("mcp", {"servers": servers})
+    if errors:
+        return label, f"{label} not put back: " + "; ".join(errors)
+    refused = _write_setting(settings, "mcp.servers", "mcp", "servers", servers, ns)
+    return label, "; ".join(refused)
 
 
 def _audit_migration(done: list[Any]) -> None:
@@ -2855,6 +2967,9 @@ def _migration_report_lines(settings: Any) -> list[str]:
         try:
             if not isinstance(step, dict):
                 raise TypeError
+            if step.get("kind") == "entries":
+                lines.extend(_entry_check_lines(step))
+                continue
             to = step.get("to")
             arrow = f" → {_report_text(to, 80)}" if isinstance(to, str) and to else ""
             carried = ("" if step.get("carried", True) is not False else
@@ -2880,6 +2995,25 @@ def _migration_report_lines(settings: Any) -> list[str]:
         lines.append(f"  ✗ {_report_text(report.get('detail') or report['refused'], 300)}")
     if damaged:
         lines.append(f"  ⚠ {damaged} entr{'y' if damaged == 1 else 'ies'} of the stored report could not be read")
+    return lines
+
+
+def _entry_check_lines(step: dict[str, Any]) -> list[str]:
+    """H258 — an entry check's report line: what it rewrote and what it kept aside (labels
+    and reasons only, never a value), and how to put an entry back."""
+    lines = [f"  entries {_report_text(step.get('setting'), 80)} — {_report_text(step.get('why'), 160)}"
+             + (f" — {_report_text(step.get('problem', ''))}" if step.get("carried") is False else "")]
+    rewritten = step.get("rewritten")
+    for label in (rewritten if isinstance(rewritten, list) else [])[:50]:
+        lines.append(f"    rewritten in this build's spelling: {_report_text(label, 80)}")
+    aside = step.get("kept_aside")
+    aside = [row for row in aside if isinstance(row, dict)][:50] if isinstance(aside, list) else []
+    for row in aside:
+        lines.append(f"    kept aside, not loaded: {_report_text(row.get('entry'), 80)} — "
+                     f"{_report_text(row.get('why'), 160)}")
+    if aside:
+        lines.append("    `nerva config retired` lists them (masked); `nerva config retired --restore ID` "
+                     "puts one back")
     return lines
 
 
@@ -3261,7 +3395,7 @@ def _describe_change(change: Any, settings: Any) -> str:
         return f"seed     {change.setting} = {after}   ({change.why})"
     if change.kind == "kept":
         return f"kept     {change.setting}   ({change.why})"
-    if change.kind in ("rename", "reshape", "retire"):     # H258: names only, never a value
+    if change.kind in ("rename", "reshape", "retire", "entries"):     # H258: names only, never a value
         return f"{change.kind:<8} {change.setting}   ({change.why})"
     if change.kind == "refused":
         return f"refused  {change.why}"
@@ -3409,7 +3543,20 @@ def cmd_inspect(ns: argparse.Namespace, ctx: Context) -> int:
     """
     from urllib.parse import urlencode
 
-    query = [("agent", ns.agent), ("view", ns.view)]
+    view = ns.view
+    if ns.channel is not None:
+        # H030 — the look binds the named channel: `<view>@<channel>`, checked here first.
+        from agents.core.inspector import CHANNEL_SEPARATOR, CHANNEL_VIEWS, known_view
+
+        view = f"{ns.view}{CHANNEL_SEPARATOR}{ns.channel}"
+        if ns.view not in CHANNEL_VIEWS:
+            ctx.err.write(f"--channel needs a human in the turn: --as {' | '.join(CHANNEL_VIEWS)}\n")
+            return EXIT_USAGE
+        if not known_view(view):
+            ctx.err.write(f"--channel {_plain(ns.channel, 40)!r}: no turn is bound with that channel "
+                          "name (lower case, at most 32 characters, not 'unknown')\n")
+            return EXIT_USAGE
+    query = [("agent", ns.agent), ("view", view)]
     if ns.section:
         query.append(("section", INSPECT_SECTIONS[ns.section]))
     reply = ctx.client().get(f"/api/admin/inspector?{urlencode(query)}") or {}
@@ -3449,6 +3596,7 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
         elif not tools.get("loop_enabled"):
             head += " — the tool loop is off: none of these reach the model until llm.tool_loop_enabled is on"
         lines.append(head)
+        lines.extend(_inspector_channel_lines(tools))
         for row in offered:
             marks = [m for m, on in (("gated", row.get("gated")),
                                      ("untrusted output", row.get("untrusted_output"))) if on]
@@ -3458,6 +3606,8 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
             lines.append(f"  {row.get('name', '?'):22s} {', '.join(marks):24s} {description}".rstrip())
         if withheld:
             lines.append(f"  withheld ({len(withheld)}): {', '.join(withheld)}")
+            lines.extend(_inspector_reason_lines(tools, withheld))
+        lines.extend(_inspector_setup_lines(tools))
     skills = payload.get("skills")
     if isinstance(skills, Mapping):
         if not skills.get("in_prompt", True):
@@ -3498,6 +3648,54 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
             lines += [size, "--- system ---", str(prompt.get("system") or ""),
                       "--- turn (an empty user message) ---", str(prompt.get("turn") or "")]
     return lines
+
+
+def _inspector_channel_lines(tools: Mapping[str, Any]) -> list[str]:
+    """H030 — the channel the look bound and the list it has of its own, if any."""
+    channel = tools.get("channel")
+    if not isinstance(channel, str) or not channel:
+        return []
+    if tools.get("channel_list_error"):
+        return [f"  channel {channel}: llm.channel_tools cannot be read, so nothing is offered"]
+    entries = tools.get("channel_list")
+    if isinstance(entries, list):
+        listed = ", ".join(str(item) for item in entries) or "(empty: nothing is offered)"
+        lines = [f"  channel {channel}: its own list in llm.channel_tools: {listed}"]
+        unmatched = tools.get("channel_unmatched")
+        if isinstance(unmatched, list) and unmatched:
+            lines.append(f"  channel {channel}: no tool registered on this hub matches "
+                         f"{', '.join(str(item) for item in unmatched)} (a switch or a backend "
+                         "it needs is off, or the toolset does not exist)")
+        return lines
+    return [f"  channel {channel}: no list of its own in llm.channel_tools, so the posture's offer stands"]
+
+
+def _inspector_reason_lines(tools: Mapping[str, Any], withheld: list) -> list[str]:
+    """H030 — one line per reason: what kept the tools out, and which tools."""
+    from agents.core.tool_profiles import withheld_feedback
+
+    reasons = tools.get("reasons")
+    if not isinstance(reasons, Mapping) or not reasons:
+        if tools.get("reasons_error"):
+            return ["    why: the reasons could not be read; the offer above stands"]
+        return []
+    groups: dict[str, list[str]] = {}
+    for name in withheld:
+        code = reasons.get(name)
+        if isinstance(code, str) and code:
+            groups.setdefault(code, []).append(str(name))
+    return [f"    {withheld_feedback(code)}: {', '.join(names)}" for code, names in groups.items()]
+
+
+def _inspector_setup_lines(tools: Mapping[str, Any]) -> list[str]:
+    """H030 — offered tools whose backend still needs setting up, one line per note."""
+    setup = tools.get("setup")
+    if not isinstance(setup, Mapping) or not setup:
+        return []
+    groups: dict[str, list[str]] = {}
+    for name, note in setup.items():
+        groups.setdefault(str(note), []).append(str(name))
+    return [f"  setup: {', '.join(names)} — {note}" for note, names in groups.items()]
 
 
 def _valid_consent_offer(offer: Any) -> bool:
@@ -4222,6 +4420,45 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
     return EXIT_OK if result.get("status") in ("restored", "deferred") and result.get("ok", True) else EXIT_FAILED
 
 
+def _terminal_floor(payload: Mapping[str, Any]) -> tuple[bool, str | None]:
+    """H483 — what the terminal floor does to the command a ``terminal.exec`` payload names.
+
+    ``(screened, refusal)``: whether the payload names a ``command`` or an ``argv``, and the
+    reason the enforcement path itself returns before any target policy or approval is
+    consulted — from the same calls. A command line is screened as
+    ``GovernedTargetRunner.run`` screens it for every backend (empty, longer than it
+    accepts, then ``hardline_match``); an argv as the ``terminal.exec`` contract and the
+    local transport screen it (its shape, then ``hardline_match``). So every spelling the
+    floor reads through — a path, a wrapper and its options, an assignment, a ``sh -c``
+    payload, intra-word quoting — previews the refusal of the plain command, and a
+    spelling the floor does not read previews no refusal, because none is made. Nothing
+    here runs the command.
+    """
+    from agents.core.environments.execution import _MAX_COMMAND_CHARS
+    from agents.core.environments.local_transport import LocalHostTransport
+    from agents.core.environments.terminal_contract import hardline_match
+
+    screened = "command" in payload or "argv" in payload
+    if "command" in payload:
+        command = payload["command"]
+        if not isinstance(command, str) or not command.strip():
+            return screened, "empty_command"
+        if len(command) > _MAX_COMMAND_CHARS:
+            return screened, "command_too_long"
+        rule = hardline_match(command)
+        if rule is not None:
+            return screened, f"hardline_denied:{rule}"
+    if "argv" in payload:
+        argv = payload["argv"]
+        invalid = LocalHostTransport.validate_argv(argv)
+        if invalid is not None:
+            return screened, invalid
+        rule = hardline_match([str(word) for word in argv])
+        if rule is not None:
+            return screened, f"hardline_denied:{rule}"
+    return screened, None
+
+
 def explain_action(
     kind: str,
     *,
@@ -4236,13 +4473,22 @@ def explain_action(
     classification, the mediation registry, the e-stop sentinel), without executing
     anything. What it cannot see: the running hub's live state — per-agent modes, money
     spent today, capability tokens — so the verdict is the *floor*, never a promise.
+
+    For ``terminal.exec`` the command in the payload (``command`` text or an ``argv``
+    list) crosses the terminal floor first, as it does in the runner, ahead of its target
+    policy and approval (H483), so a command refused whoever approves it previews DENY in
+    every spelling the floor reads. That refusal is reported ahead of an engaged e-stop:
+    both are DENY, and the floor's outlasts the e-stop's.
     """
     from agents.core import estop
     from agents.core.autonomy.dry_run import preview_task
     from agents.core.autonomy.policy import AutonomyPolicy
+    from agents.core.environments.terminal_contract import TERMINAL_EXEC_KIND
     from agents.core.kernel.registry import classify
 
     task: dict[str, Any] = {"kind": kind, "title": title, "payload": dict(payload or {})}
+    terminal = kind == TERMINAL_EXEC_KIND
+    screened, floor_refusal = _terminal_floor(task["payload"]) if terminal else (False, None)
     if tier is not None:
         task["risk_tier"] = tier
     policy = AutonomyPolicy()
@@ -4262,7 +4508,16 @@ def explain_action(
         approval_required = bool(preview["requires_approval"]) or classified >= 1
     else:
         approval_required = bool(preview["requires_approval"])
-    if estop_state is not None:
+    # A floor refusal is reported ahead of an engaged kill-switch. Both are DENY, but the
+    # floor's is the permanent one: no approval, and no release of the e-stop, runs the
+    # command, while the e-stop only pauses dispatch until it is released. (The runner
+    # never reads the e-stop itself; dispatch stops before the runner is reached.)
+    if floor_refusal is not None and floor_refusal.startswith("hardline_denied:"):
+        verdict = (f"DENY — the hardline floor refuses it ({floor_refusal.partition(':')[2]}); "
+                   "no approval can run it")
+    elif floor_refusal is not None:
+        verdict = f"DENY — the terminal refuses it before approval ({floor_refusal}); no approval can run it"
+    elif estop_state is not None:
         verdict = "DENY — emergency stop engaged"
     elif mediation is None:
         verdict = (
@@ -4283,7 +4538,11 @@ def explain_action(
         {"gate": "autonomy mode", "result": str(mode)},
         {"gate": "approval", "result": "required" if approval_required else "not required"},
     ]
-    return {
+    if terminal:
+        path.insert(0, {"gate": "terminal floor", "result": (
+            f"refused: {floor_refusal}" if floor_refusal is not None else "clear" if screened
+            else "not screened: no command or argv in the payload")})
+    result = {
         "kind": kind,
         "title": title,
         "effects": preview["effects"],
@@ -4297,6 +4556,9 @@ def explain_action(
         "path": path,
         "note": "static replay from this data root; the running hub's live policy, spend and tokens may tighten this, never loosen it",
     }
+    if terminal:
+        result["floor_refusal"] = floor_refusal
+    return result
 
 
 def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
@@ -4305,6 +4567,12 @@ def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
     except ValueError as exc:
         ctx.err.write(f"{exc}\n")
         return EXIT_USAGE
+    if ns.command is not None:
+        # One command per preview: two different ones would answer a question nobody asked.
+        if "command" in payload and payload["command"] != ns.command:
+            ctx.err.write("--command and the payload's \"command\" differ; give the command once\n")
+            return EXIT_USAGE
+        payload["command"] = ns.command
     result = explain_action(ns.kind, title=ns.title, payload=payload, tier=ns.tier, environ=ctx.environ)
     if ns.json:
         ctx.dump(result)
@@ -4313,7 +4581,14 @@ def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
     for step in result["path"]:
         ctx.say(f"  {step['gate']:14s} {step['result']}")
     if result["effects"]:
-        ctx.say("  effects:       " + ", ".join(f"{e['field']}={e['value']}" for e in result["effects"]))
+        # A previewed command is often one a model proposed: no control character of it
+        # reaches the terminal, where it could repaint the verdict below, and none of it is
+        # cut off — the tail of a long command is where it would hide what it does.
+        shown = []
+        for effect in result["effects"]:
+            value = str(effect["value"])
+            shown.append(f"{effect['field']}={_plain(value, width=len(value))}")
+        ctx.say("  effects:       " + ", ".join(shown))
     ctx.say(f"  → {result['verdict']}")
     ctx.say(f"  ({result['note']})")
     return EXIT_OK
@@ -5289,6 +5564,13 @@ def cmd_pairing(ns: argparse.Namespace, ctx: Context) -> int:
             state = "on" if summary.get("enabled") else "off (every sender passes)"
             ctx.say(f"pairing {state} · " + " · ".join(
                 f"{int(summary.get(name) or 0)} {name}" for name in _PAIRING_STATUSES))
+            locked_s = summary.get("code_locked_for_s")
+            if type(locked_s) is int and locked_s > 0:      # whole seconds, from the hub
+                # H497: a locked-out sender is answered like one with a wrong code, on
+                # purpose, so this is where the owner reads that the lock is on.
+                ctx.say(f"pairing code locked for {(locked_s + 59) // 60} more min after too "
+                        "many wrong codes: every code is ignored until then; approve a sender "
+                        "by hand, or set a new code to end the lock")
         if not senders:
             ctx.say("no senders" + (f" with status {ns.status}" if ns.status else ""))
         for sender in senders:

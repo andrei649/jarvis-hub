@@ -15,7 +15,9 @@ mirror of the H16.2 A2A peer allowlist:
 * **Unknown senders are held, not run.** First contact from an unknown sender
   creates a *pending* request the owner approves / rejects / blocks out-of-band —
   exactly like the A2A inbox / H6.2 decision queue. Nothing the unknown sender
-  says reaches the orchestrator until approved.
+  says reaches the orchestrator until approved. Only a direct message opens a
+  request: in a group the gateway asks ``is_allowed`` alone, so an unpaired
+  member is held with nothing recorded (``Gateway._room_admission``, H059).
 * **Optional pairing code.** The owner can set a rotating code; a sender that
   presents it is auto-approved (self-service) without an owner tap.
 * **Deeplink pairing (the 60-second path).** The owner mints a single-use,
@@ -34,6 +36,13 @@ mirror of the H16.2 A2A peer allowlist:
   pending list is bounded, and wrong pairing-code guesses are throttled *globally*
   — sender ids on a webhook or an HTTP request are attacker-chosen, so a
   per-sender bucket alone never binds on a code brute-force. (Hermes absorption 5b)
+* **Five wrong codes close code checks for an hour.** Those limits are rates, and
+  a rate refills; this is a lockout, and waiting does not refill it. It is
+  consulted *before* a code is compared, so while it holds the right code is
+  refused exactly like a wrong one, and it is written to the store, so a restart
+  resets neither the count nor the hour. The owner is never behind it: approving
+  by hand and pairing links keep working, and setting a new code ends it. See
+  ``_MAX_CODE_FAILURES``. (H497)
 * **Neither credential is written down.** The pairing code and every outstanding
   deeplink token are kept as a *salted digest only* — the code under its own salt,
   each link keyed by an opaque id with the token's digest inside the entry.
@@ -79,6 +88,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
+import math
 import os
 import secrets
 import time
@@ -89,6 +100,8 @@ from typing import Optional
 from agents.core.paths import data_path
 
 from ..persistence import JsonStore
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_PATH = data_path("sender_pairing.json")
 
@@ -105,6 +118,18 @@ _MAX_ATTEMPTS = 5           # attempts allowed per (channel, sender) per window
 # never binds; this one does. A code is meant for one or two devices in the next few
 # minutes, so the bound can be small. (Hermes absorption 5b)
 _MAX_CODE_GUESSES_PER_WINDOW = 10
+# Five wrong codes close code checks for an hour (H497). The two limits above are
+# RATES, and a rate refills: ten guesses every ten minutes is 1,440 a day, a
+# four-digit code is gone inside a week, and the budget lives in memory, so a
+# restart hands out a fresh window. This is a different shape. Every fifth wrong
+# code, however slowly the five arrive, closes code checks for a full hour, and the
+# count and the deadline are written to the store, so neither patience nor a
+# restart resets them. Store-wide for the reason the budget is: the sender id and
+# the channel are whatever the caller writes. It does not replace the budget: that
+# one counts every presented code, right or wrong, and still bounds how often a
+# stranger can make the KDF run.
+_MAX_CODE_FAILURES = 5
+_CODE_LOCKOUT_SECONDS = 3600.0
 
 # Deeplink tokens. Short by design: the link is meant to be tapped in the next
 # minute, on a phone the owner is holding. A longer window buys nothing and keeps
@@ -225,6 +250,28 @@ def _code_needs_upgrade(entry: object) -> bool:
         return True
     rounds = entry.get("rounds")
     return not isinstance(rounds, int) or rounds < _CODE_ROUNDS
+
+
+def _read_code_lockout(stored: object) -> tuple[int, float]:
+    """``(wrong codes on record, locked-until)`` from a store file (H497).
+
+    Anything unreadable is read as "none". The file is the owner's, a bad one never
+    stops the hub from starting, and whoever can edit it can add themselves to
+    ``senders`` outright. The count is capped one short of the limit rather than
+    trusted: a count at or past it with no deadline would refuse every check and
+    leave nothing that could fail a fifth time and start the hour.
+    """
+    if not isinstance(stored, Mapping):
+        return 0, 0.0
+    failures, until = stored.get("failures"), stored.get("until")
+    count = failures if type(failures) is int and failures > 0 else 0
+    try:
+        deadline = float(until) if type(until) in (int, float) else 0.0
+    except OverflowError:       # JSON carries integers no float can hold
+        deadline = 0.0
+    if not math.isfinite(deadline) or deadline < 0:
+        deadline = 0.0
+    return min(count, _MAX_CODE_FAILURES - 1), deadline
 
 
 def _hash_secret(value: str, *, salt: Optional[str] = None) -> dict:
@@ -395,6 +442,10 @@ class SenderPairing(JsonStore):
         return {
             "senders": dict(self._senders), "code": self._code_hash,
             "attempts": dict(self._attempts), "deeplinks": dict(self._deeplinks),
+            # A count and a deadline, never a guess: a wrong code is very often most
+            # of the right one. (H497)
+            "code_lockout": {"failures": self._code_failures,
+                             "until": self._code_locked_until},
         }
 
     def _deserialize(self, raw) -> None:
@@ -409,6 +460,14 @@ class SenderPairing(JsonStore):
         # restart is not something a guesser can cause. Persisting would add a write
         # per guess — exactly the load a flood is trying to create.
         self._code_guesses: list[float] = []
+        # The lockout is the part that does survive a restart (H497), and it can
+        # afford to: it writes once per COMPARED wrong code, and it is what stops the
+        # comparing — five writes, then none for the hour, however hard the flood.
+        self._code_failures, self._code_locked_until = _read_code_lockout(
+            raw.get("code_lockout"))
+        # Code checks admitted and not yet settled. In memory only: a check cannot
+        # outlive the process that started it.
+        self._code_checks_in_flight = 0
 
     def _load_code(self, stored: object) -> Optional[dict]:
         """The code's digest from disk, migrating a pre-H497 plaintext code.
@@ -485,6 +544,10 @@ class SenderPairing(JsonStore):
         cleaned = (code or "").strip() or None
         self._code_hash = _hash_code(cleaned) if cleaned else None
         with self._lock:
+            # A new code is a new secret: wrong guesses at the old one say nothing
+            # about it. This is also the owner's way out of a lockout, and reaching
+            # it takes the admin route. (H497)
+            self._code_failures, self._code_locked_until = 0, 0.0
             self._save()
 
     def has_code(self) -> bool:
@@ -509,6 +572,107 @@ class SenderPairing(JsonStore):
             with self._lock:
                 self._save()
         return True
+
+    # ── five wrong codes close code checks for an hour (H497) ─────────────────
+
+    def _check_code(self, code: Optional[str]) -> bool:
+        """The code check, behind the lockout: True only for the right code, checked
+        while code checks are open.
+
+        The lockout is consulted BEFORE the compare, never after it. While it holds,
+        a presented code is not looked at, so the right code is refused exactly like
+        a wrong one: a code that is already out there cannot be guessed past the
+        lockout, and guessing through the hour teaches nothing and costs no KDF. The
+        refusal is the reply a wrong code has always had — the sender is held for the
+        owner, who can still approve by hand — because a reply that said "locked"
+        would tell a guesser when guessing is worth resuming. Pairing links are a
+        different credential (192 random bits) and are not behind this.
+
+        A check takes one of the ``_MAX_CODE_FAILURES`` places before it compares and
+        gives it back when it settles, so attempts in flight at the same moment share
+        the five instead of each finding the door open (check-then-act). Every caller
+        runs on the event loop today, where checks cannot overlap; the compare is
+        tens of milliseconds of KDF, the first thing anyone would move to a worker
+        thread, and the lockout has to bind on the day someone does.
+        """
+        if not self._code_hash or not code:
+            return False
+        if not self._admit_code_check():
+            return False
+        matched = False
+        try:
+            matched = self._code_matches(code)
+        finally:
+            # In a ``finally`` so a compare that raises still gives its place back,
+            # counted as wrong: nothing leaves here uncounted but the right code.
+            self._settle_code_check(matched)
+        return matched
+
+    def _admit_code_check(self) -> bool:
+        """Take a place for one code check. False while locked, and while every place
+        left before the lockout is held by a check that is still being compared."""
+        with self._lock:
+            if self._code_lock_left(time.time()) > 0:
+                return False
+            if self._code_failures + self._code_checks_in_flight >= _MAX_CODE_FAILURES:
+                return False
+            self._code_checks_in_flight += 1
+            return True
+
+    def _settle_code_check(self, matched: bool) -> None:
+        """Give the place back and count the outcome. The fifth wrong code locks.
+
+        The count does not decay: five wrong codes a day apart lock exactly like five
+        in a second, which is what makes this a lockout and not one more rate. The
+        right code clears it — whoever presented it holds the code, and slips made
+        on the way there must not wait in the count to lock the next person out.
+        Written to the store here, at the moment it is decided, not left to whatever
+        the caller saves next.
+        """
+        locked = False
+        with self._lock:
+            self._code_checks_in_flight -= 1
+            if matched:
+                changed = self._code_failures != 0
+                self._code_failures = 0
+            else:
+                changed = True
+                self._code_failures += 1
+                if self._code_failures >= _MAX_CODE_FAILURES:
+                    self._code_locked_until = time.time() + _CODE_LOCKOUT_SECONDS
+                    self._code_failures = 0     # the hour is the penalty; then a clean count
+                    locked = True
+            if changed:
+                self._save()
+        if locked:
+            # Counts only: the code is never logged, and a sender id is attacker-chosen.
+            logger.warning(
+                "Pairing code checks are locked for %d minutes after %d wrong codes. "
+                "Every presented code is ignored until then; approve senders by hand "
+                "or set a new code.", int(_CODE_LOCKOUT_SECONDS // 60), _MAX_CODE_FAILURES)
+
+    def _code_lock_left(self, now: float) -> float:
+        """Seconds of lockout left at *now*, 0.0 when code checks are open. Caller
+        holds the lock.
+
+        The deadline is wall-clock time, kept in a file. One further away than a
+        whole lockout was not set by the clock being read now — the clock was
+        stepped back, or the file edited — and is cut back to one lockout from now:
+        never less than an honest deadline would leave, and never a door stranded
+        for as long as a clock was wrong.
+        """
+        left = self._code_locked_until - now
+        if left <= 0:
+            return 0.0
+        if left > _CODE_LOCKOUT_SECONDS:
+            self._code_locked_until = now + _CODE_LOCKOUT_SECONDS
+            return _CODE_LOCKOUT_SECONDS
+        return left
+
+    def code_lockout_remaining(self) -> float:
+        """Seconds until a presented code is looked at again; 0.0 while checks are open."""
+        with self._lock:
+            return self._code_lock_left(time.time())
 
     # ── state queries ─────────────────────────────────────────────────────────
 
@@ -595,8 +759,10 @@ class SenderPairing(JsonStore):
             with self._lock:
                 self._save()
             return {"status": "rate_limited", "allowed": False}
-        # A correct code is self-service approval (no owner tap needed).
-        if self._code_matches(code):
+        # A correct code is self-service approval (no owner tap needed) — unless five
+        # wrong ones have closed code checks for the hour, in which case the code is
+        # not looked at and the sender is held like anyone else. (H497)
+        if self._check_code(code):
             self._set(channel, sender_id, ALLOWED, name)
             with self._lock:
                 self._save()
@@ -718,7 +884,12 @@ class SenderPairing(JsonStore):
         for r in self._senders.values():
             counts[r.get("status")] = counts.get(r.get("status"), 0) + 1
         return {"enabled": pairing_enabled(), "has_code": self.has_code(),
-                "deeplinks_outstanding": self.outstanding_deeplinks(), **counts}
+                "deeplinks_outstanding": self.outstanding_deeplinks(), **counts,
+                # Whole seconds until a presented code is looked at again; 0 = open.
+                # Owner-only (the list route is admin-guarded): a locked-out reply
+                # itself never says so. After the counts, so that no status found in
+                # a store file can stand in for it. (H497)
+                "code_locked_for_s": math.ceil(self.code_lockout_remaining())}
 
     # ── deeplink pairing (the 60-second path) ─────────────────────────────────
 

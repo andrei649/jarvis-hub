@@ -384,3 +384,341 @@ def test_config_check_survives_a_corrupt_report(store, report):
     _sql("INSERT OR REPLACE INTO settings_meta (key, value) VALUES ('last_report', ?)", (json.dumps(report),))
     code, out, _ = _cli(["config", "check"])          # must not raise
     assert code in (EXIT_OK, EXIT_FAILED) and "since the previous version" in out
+
+
+# ── saved MCP server definitions: upgraded, kept aside, rolled back ──────────────────────
+#
+# The audit's closing check for H258: "Upgrade an obsolete MCP definition. Quarantine
+# invalid entries and demonstrate rollback." A hand edit, an import or `config set` can save
+# a transport or trust tier in any alias the loader accepts, or a transport the client never
+# speaks (the deprecated HTTP+SSE, refused at connect: DRA-25); the loader skips an entry it
+# cannot read and keeps the last of a repeated name, and the next save writes back only what
+# it loaded, so the rest is erased. The entry check runs once per store: a definition spelled
+# the old way is rewritten, an entry the loader cannot use is kept aside (never dropped), a
+# failed run changes nothing, and the owner can put a kept-aside entry back.
+
+_CANARY = "h258-synthetic-canary-0123456789abcdef"      # never a real credential
+_OBSOLETE = {"name": "files", "transport": "  STDIO  ", "command": "mcp-files --root data",
+             "trust": "readonly", "tools_deny": ["delete_*"], "timeout": 20}
+_UPGRADED = {**_OBSOLETE, "transport": "stdio", "trust": "read-only"}
+_HEALTHY = {"name": "notes", "transport": "stdio", "command": "mcp-notes", "trust": "read-only"}
+_SSE = {"name": "legacy", "transport": "sse", "url": "https://legacy.example.test/sse",
+        "headers": {"Authorization": "Bearer " + _CANARY}}
+_SHADOWED = {"name": "notes", "transport": "stdio", "command": "mcp-notes-old", "trust": "full"}
+_UNNAMED = {"transport": "stdio", "command": "mcp-anon"}
+_LOOSE = "mcp-loose --flag"
+
+
+def _servers():
+    return json.loads(_raw("mcp", "servers")[0])
+
+
+def _kept_aside():
+    return _sql("SELECT id, category, key, kind, why, value FROM settings_retired ORDER BY id")
+
+
+def _earlier_store(monkeypatch, servers):
+    """A store as an earlier build left it: *servers* saved, the entry check never run."""
+    settings_db.ensure_initialized()
+    _put_raw("mcp", "servers", servers, "json")
+    _sql("DELETE FROM settings_migrations WHERE name=?", (settings_ladder.MCP_SERVERS.name,))
+    _reinit(monkeypatch)
+
+
+def _snapshot():
+    return {table: _sql(f"SELECT * FROM {table} ORDER BY 1, 2")      # noqa: S608 — fixed table names
+            for table in ("settings", "settings_meta", "settings_migrations", "settings_retired")}
+
+
+def test_an_obsolete_mcp_definition_is_upgraded_and_unusable_entries_are_kept_aside(store, monkeypatch):
+    from agents.core.mcp import saved_reload
+    from agents.core.mcp.client import MCPManager
+
+    saved = [_OBSOLETE, _SSE, _SHADOWED, _UNNAMED, _LOOSE, _HEALTHY]
+    with pytest.raises(saved_reload.SavedReloadRefused):
+        saved_reload.candidates(saved)                    # before: one bad entry refuses the whole list
+    _earlier_store(monkeypatch, saved)
+
+    # the obsolete definition is rewritten in this build's spelling, every other key as it was
+    assert _servers() == [_UPGRADED, _HEALTHY]
+    # the entries the loader cannot use are out of the list and kept, one row each
+    kept = _kept_aside()
+    assert [(row[1], row[2], row[3]) for row in kept] == [("mcp", "servers", "entry")] * 4
+    whys = [row[4] for row in kept]
+    assert "entry 2 'legacy'" in whys[0] and "'sse'" in whys[0]
+    assert "entry 3 'notes'" in whys[1] and "same name" in whys[1]
+    assert whys[2].startswith("entry 4:") and "no name" in whys[2]
+    assert whys[3].startswith("entry 5:") and "not a server object" in whys[3]
+    assert json.loads(kept[2][5]) == _UNNAMED            # no credential in it: kept as it was stored
+    # the report names them (labels only) and never carries a value
+    line = _report()["steps"][0]
+    assert (line["kind"], line["setting"], line["kept_in"]) == ("entries", "mcp.servers", "settings_retired")
+    assert line["rewritten"] == ["entry 1 'files'"]
+    assert [row["entry"] for row in line["kept_aside"]] == ["entry 2 'legacy'", "entry 3 'notes'", "entry 4", "entry 5"]
+    everything = json.dumps(_report()) + json.dumps([list(row) for row in kept])
+    assert _CANARY not in everything                      # a kept credential is encrypted, the report has none
+    assert "mcp-loose" not in json.dumps(_report()) and "mcp-anon" not in json.dumps(_report())
+    # what is left is what the loader registers and what a saved reload accepts
+    manager = MCPManager()
+    manager.load_from_config(_servers())
+    assert sorted(manager.servers) == ["files", "notes"]
+    assert manager.servers["notes"].command == "mcp-notes" and manager.servers["files"].trust == "read-only"
+    assert sorted(saved_reload.candidates(_servers())[0]) == ["files", "notes"]
+
+
+def test_config_check_and_retired_show_the_kept_aside_entries_without_a_credential(store, monkeypatch):
+    _earlier_store(monkeypatch, [_OBSOLETE, _SSE, _UNNAMED])
+    code, out, err = _cli(["config", "check"])
+    assert code == EXIT_OK, err
+    assert "entries mcp.servers" in out
+    assert "rewritten in this build's spelling: entry 1 'files'" in out
+    assert "kept aside, not loaded: entry 2 'legacy'" in out and "kept aside, not loaded: entry 3" in out
+    assert "nerva config retired --restore" in out
+    code, listed, err = _cli(["config", "retired"])
+    assert code == EXIT_OK, err
+    assert "mcp.servers" in listed and "entry 2 'legacy'" in listed and "mcp-anon" in listed
+    assert _CANARY not in out + listed
+
+
+def test_the_entry_check_runs_once_so_the_owners_later_list_stands(store, monkeypatch):
+    _earlier_store(monkeypatch, [_SSE, _HEALTHY])
+    assert _servers() == [_HEALTHY] and len(_kept_aside()) == 1
+    _put_raw("mcp", "servers", [_HEALTHY, _SSE], "json")  # the owner's own write, afterwards
+    _reinit(monkeypatch)
+    assert _servers() == [_HEALTHY, _SSE] and len(_kept_aside()) == 1
+
+
+def test_a_broken_later_duplicate_never_brings_back_the_entry_it_shadowed(store, monkeypatch):
+    # The loader keeps the last entry of a name: here a server that never connects. The
+    # earlier definition was not live before the upgrade and is not made live by it.
+    _earlier_store(monkeypatch, [_HEALTHY, {**_SSE, "name": "notes"}])
+    assert _servers() == []
+    whys = [row[4] for row in _kept_aside()]
+    assert whys[0].startswith("entry 1 'notes':") and "same name as entry 2" in whys[0]
+    assert whys[1].startswith("entry 2 'notes':") and "'sse'" in whys[1]
+
+
+def test_a_new_store_records_the_entry_check_and_a_current_list_is_not_rewritten(store, monkeypatch):
+    settings_db.ensure_initialized()
+    name = settings_ladder.MCP_SERVERS.name
+    assert _sql("SELECT COUNT(*) FROM settings_migrations WHERE name=?", (name,)) == [(1,)]
+    _earlier_store(monkeypatch, [_HEALTHY, _UPGRADED])    # nothing obsolete, nothing unusable
+    assert _servers() == [_HEALTHY, _UPGRADED] and _kept_aside() == [] and _report() is None
+    assert _sql("SELECT COUNT(*) FROM settings_migrations WHERE name=?", (name,)) == [(1,)]
+
+
+def test_a_saved_value_that_is_not_a_list_is_kept_aside_whole(store, monkeypatch):
+    _earlier_store(monkeypatch, {"files": {"command": "mcp-files"}})
+    assert _servers() == []
+    kept = _kept_aside()
+    assert [(row[1], row[2], row[3]) for row in kept] == [("mcp", "servers", "json")]
+    assert json.loads(kept[0][5]) == {"files": {"command": "mcp-files"}}
+    code, out, err = _cli(["config", "retired", "--restore", str(kept[0][0])])
+    assert code == EXIT_FAILED and "whole setting" in err and _servers() == []
+
+
+def test_a_store_the_ladder_refuses_gets_no_entry_check(store, monkeypatch):
+    settings_db.ensure_initialized()
+    _put_raw("mcp", "servers", [_SSE], "json")
+    _sql("DELETE FROM settings_migrations")
+    _sql("UPDATE settings_meta SET value='9' WHERE key='schema_version'")
+    _reinit(monkeypatch)
+    assert _servers() == [_SSE] and _kept_aside() == []
+    assert _sql("SELECT COUNT(*) FROM settings_migrations WHERE name=?", (settings_ladder.MCP_SERVERS.name,)) == [(0,)]
+
+
+def test_an_entry_check_that_cannot_judge_changes_nothing_and_says_so(store, monkeypatch):
+    def broken(value):
+        raise TypeError("a judge that cannot read the list")
+
+    check = settings_ladder.EntryCheck("mcp.servers:broken", ("mcp", "servers"), "a test check", broken)
+    monkeypatch.setattr(settings_ladder, "ENTRY_CHECKS", (check,))
+    settings_db.ensure_initialized()
+    _put_raw("mcp", "servers", [_SSE], "json")
+    _sql("DELETE FROM settings_migrations WHERE name=?", (check.name,))
+    _reinit(monkeypatch)                                  # the store still opens
+    assert _servers() == [_SSE] and _kept_aside() == []
+    line = _report()["steps"][0]
+    assert line["kind"] == "entries" and line["carried"] is False and "TypeError" in line["problem"]
+    assert _sql("SELECT COUNT(*) FROM settings_migrations WHERE name=?", (check.name,)) == [(0,)]   # tried again
+
+
+def test_a_migration_that_fails_before_it_commits_leaves_the_store_as_it_was(store, monkeypatch):
+    settings_db.ensure_initialized()
+    _put_raw("mcp", "servers", [_OBSOLETE, _SSE], "json")
+    _put_raw("legacy", "gone", 7, "number")
+    _sql("DELETE FROM settings_migrations WHERE name=?", (settings_ladder.MCP_SERVERS.name,))
+    before = _snapshot()
+    _ladder(monkeypatch, Step(2, "retire", ("legacy", "gone"), "removed"))
+    refresh_labels = settings_db._refresh_labels
+
+    def interrupted(conn):                                # after the ladder wrote, before the commit
+        assert json.loads(conn.execute("SELECT value FROM settings WHERE category='mcp' AND key='servers'")
+                          .fetchone()[0]) == [_UPGRADED]
+        raise RuntimeError("the upgrade was interrupted")
+
+    monkeypatch.setattr(settings_db, "_refresh_labels", interrupted)
+    monkeypatch.setattr(settings_db, "_initialized", False)
+    with pytest.raises(RuntimeError, match="interrupted") as failed:
+        settings_db.ensure_initialized()
+    # rolled back: values, stamp, markers and the kept-aside table are exactly as they were
+    assert _snapshot() == before
+    # and the failed run holds nothing open — the same store migrates on the next start
+    # (the exception, with the frame that owned the connection, is still alive here)
+    monkeypatch.setattr(settings_db, "_refresh_labels", refresh_labels)
+    settings_db.ensure_initialized()
+    assert failed.value is not None
+    assert _servers() == [_UPGRADED] and _raw("legacy", "gone") is None and _meta("schema_version") == "2"
+    assert sorted(row[3] for row in _kept_aside()) == ["entry", "number"]
+
+
+def test_config_migrate_dry_run_names_the_entry_check_and_writes_nothing(store, monkeypatch):
+    settings_db.ensure_initialized()
+    _put_raw("mcp", "servers", [_OBSOLETE, _SSE, _UNNAMED], "json")
+    _sql("DELETE FROM settings_migrations WHERE name=?", (settings_ladder.MCP_SERVERS.name,))
+    code, out, err = _cli(["config", "migrate", "--dry-run"])
+    assert code == EXIT_OK, err
+    assert "entries  mcp.servers" in out and "1 to rewrite, 2 to keep aside" in out
+    assert _servers() == [_OBSOLETE, _SSE, _UNNAMED] and _kept_aside() == []
+    code, out, err = _cli(["config", "migrate"])
+    assert code == EXIT_OK, err
+    assert "entries  mcp.servers" in out and "1 rewritten, 2 kept aside" in out
+    assert _servers() == [_UPGRADED] and len(_kept_aside()) == 2
+    code, out, err = _cli(["config", "migrate", "--dry-run"])
+    assert code == EXIT_OK and "entries" not in out       # once per store
+
+
+class _AuditRows:
+    def __init__(self):
+        self.rows: list[tuple[str, str]] = []
+
+    def log(self, event):
+        self.rows.append((event.action_taken, event.content_preview))
+
+
+def test_the_owner_puts_a_kept_aside_entry_back_and_the_copy_stays(store, monkeypatch):
+    from agents.cli import nerva
+
+    audit = _AuditRows()
+    monkeypatch.setattr(nerva, "_audit_log", lambda: audit)
+    _earlier_store(monkeypatch, [_HEALTHY, _SSE, _UNNAMED, _SHADOWED, _HEALTHY])
+    assert _servers() == [_HEALTHY]
+    ids = {row[4].split(":")[0]: row[0] for row in _kept_aside()}
+    # every earlier entry of a name a later entry repeats is kept aside, an identical copy too
+    assert sorted(ids) == ["entry 1 'notes'", "entry 2 'legacy'", "entry 3", "entry 4 'notes'"]
+    legacy, unnamed, shadowed = ids["entry 2 'legacy'"], ids["entry 3"], ids["entry 4 'notes'"]
+
+    code, out, err = _cli(["config", "retired", "--restore", str(legacy)])
+    assert code == EXIT_OK, err
+    assert _servers() == [_HEALTHY, _SSE]                 # as it was saved, its credential included
+    assert "mcp.servers" in out and "restart" in out and f"--purge {legacy}" in out
+    assert _CANARY not in out + err + json.dumps(audit.rows)
+    assert ("settings_retired_restore", f"settings: kept-aside entry #{legacy} put back into mcp.servers (via cli)") \
+        in audit.rows
+    assert len(_kept_aside()) == 4                        # the kept copy stays until it is purged
+    # a second time it is already there: refused, nothing written
+    code, out, err = _cli(["config", "retired", "--restore", str(legacy)])
+    assert code == EXIT_FAILED and "already" in err and _servers() == [_HEALTHY, _SSE]
+    # an entry of a name the list holds would replace that server at load: refused
+    code, out, err = _cli(["config", "retired", "--restore", str(shadowed)])
+    assert code == EXIT_FAILED and "already" in err and _servers() == [_HEALTHY, _SSE]
+    # an entry a write of the list refuses stays kept aside
+    code, out, err = _cli(["config", "retired", "--restore", str(unnamed)])
+    assert code == EXIT_FAILED and "non-empty name" in err and _servers() == [_HEALTHY, _SSE]
+    # an id that is not kept aside, and --restore with --purge
+    code, out, err = _cli(["config", "retired", "--restore", "9999"])
+    assert code == EXIT_FAILED and "9999" in err
+    code, out, err = _cli(["config", "retired", "--restore", str(legacy), "--purge", "--yes"])
+    assert code != EXIT_OK and len(_kept_aside()) == 4
+    # the next start does not take the owner's choice away again
+    _reinit(monkeypatch)
+    assert _servers() == [_HEALTHY, _SSE]
+
+
+def test_a_managed_list_refuses_a_restore(store, monkeypatch):
+    from agents.core import managed_scope
+
+    _earlier_store(monkeypatch, [_HEALTHY, _SSE])
+    kept_id = _kept_aside()[0][0]
+
+    def pinned(category, key, value=None):
+        raise managed_scope.ManagedRefused("mcp.servers is managed by your administrator")
+
+    monkeypatch.setattr(managed_scope, "check_setting_write", pinned)
+    code, out, err = _cli(["config", "retired", "--restore", str(kept_id)])
+    assert code == EXIT_FAILED and "managed" in err and _servers() == [_HEALTHY]
+
+
+def test_a_credential_shaped_name_is_never_echoed(store, monkeypatch):
+    token = "sk-live-" + "a1b2c3d4" * 5
+    _earlier_store(monkeypatch, [{"name": token, "transport": "sse"}, {"name": "x" * 300, "transport": "sse"}])
+    shown = json.dumps(_report()) + json.dumps([row[4] for row in _kept_aside()])
+    assert token not in shown and "x" * 65 not in shown
+    assert [row["entry"] for row in _report()["steps"][0]["kept_aside"]] == ["entry 1", "entry 2"]
+
+
+_RUN = {"name": "a", "command": "run-a"}
+_URL = {"name": "a", "url": "https://a.example.test/mcp"}
+_PROBES = [
+    _RUN, {**_RUN, "transport": None}, {**_RUN, "transport": ""}, {**_RUN, "transport": "STDIO"},
+    {**_URL, "transport": " Http "}, {**_URL, "transport": "streamable_http"}, {**_URL, "transport": "streamablehttp"},
+    {**_RUN, "transport": "sse"}, {**_URL, "transport": "websocket"}, {**_RUN, "transport": 5},
+    {**_RUN, "transport": True}, {**_RUN, "transport": {}}, {**_RUN, "transport": []},
+    {**_RUN, "trust": "RO"}, {**_RUN, "trust": "read_only"}, {**_RUN, "trust": " rw "},
+    {**_RUN, "trust": "Read-Write"}, {**_RUN, "trust": "admin"}, {**_RUN, "trust": 5},
+    {**_RUN, "trust": None}, {**_RUN, "trust": {}}, {**_RUN, "note": {"kept": ["as", "is"]}},
+    {"name": "a"}, {"name": "a", "command": ""}, {"name": "a", "command": None}, {**_URL, "transport": "http", "url": " "},
+    {"name": "a", "transport": "http"}, {**_RUN, "transport": "http"},
+    {"name": " "}, {"name": 5}, {"transport": "stdio"}, {}, [], "text", 5, None, True,
+]
+
+
+@pytest.mark.parametrize("entry", _PROBES, ids=[json.dumps(p)[:48] for p in _PROBES])
+def test_the_entry_check_reads_a_definition_as_the_loader_does(entry):
+    from agents.core.mcp import client, http_transport
+
+    def loaded(rows):
+        manager = client.MCPManager()
+        manager.load_from_config(rows)
+        # what the loader registers and its connect could ever start (client._connect_impl):
+        # stdio with a command, streamable-http with a URL
+        return [client._saved_row(server) for server in manager.servers.values()
+                if server.transport in http_transport.SUPPORTED_TRANSPORTS
+                and (server.command if server.transport == "stdio" else str(server.url or "").strip())]
+
+    kept, aside, rewritten = settings_ladder.MCP_SERVERS.judge([entry])
+    usable = loaded([entry])
+    # kept exactly when the loader registers a server it can connect …
+    assert bool(kept) == bool(usable) and len(kept) + len(aside) == 1
+    # … and a rewritten definition is the same server to the loader: same transport, same trust tier
+    assert loaded(kept) == usable
+    if kept and not rewritten:
+        assert kept == [entry]
+    if kept:
+        assert {k: v for k, v in kept[0].items() if k not in ("transport", "trust")} == \
+            {k: v for k, v in entry.items() if k not in ("transport", "trust")}
+
+
+@pytest.mark.parametrize("raw", [None, "", "stdio", " STDIO ", "HTTP", "Streamable_HTTP", "sse", "rw", " RO ",
+                                 "Read-Write", "admin", 0, 5, True, False, {}, [], {"a": 1}, 1.5])
+def test_the_entry_check_reads_one_spelling_as_the_loader_does(raw):
+    from agents.core.mcp import client, http_transport
+
+    assert settings_ladder._mcp_transport(raw) == http_transport.normalize_transport(raw)
+    assert settings_ladder._mcp_trust(raw) == client.normalize_trust(raw)
+
+
+def test_the_entry_check_spells_transports_and_trust_tiers_as_the_loader_does():
+    from agents.core.mcp import client, http_transport
+
+    assert settings_ladder._MCP_TRANSPORTS == http_transport._TRANSPORT_ALIASES
+    assert set(settings_ladder._MCP_TRANSPORTS.values()) == set(http_transport.SUPPORTED_TRANSPORTS)
+    assert settings_ladder._MCP_TRUST == client._TRUST_ALIASES
+    for check in settings_ladder.ENTRY_CHECKS:
+        assert check.setting in settings_db._SPEC and isinstance(settings_db._SPEC[check.setting]["value"], list)
+    assert len({check.name for check in settings_ladder.ENTRY_CHECKS}) == len(settings_ladder.ENTRY_CHECKS)
+
+
+@pytest.mark.parametrize("value", [None, 5, "text", {}, {"a": 1}, True, 1.5])
+def test_the_entry_check_refuses_a_value_that_is_not_a_list(value):
+    assert settings_ladder.MCP_SERVERS.judge(value) is None

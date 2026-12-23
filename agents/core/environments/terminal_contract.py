@@ -15,8 +15,10 @@ here spawns anything; the transport (``local_transport.py``) and the runner
    approval", the scan runs over *more* spellings than the one submitted: the
    payload of a shell wrapper (``sh -cx``, ``bash -lc``, ``cmd /c``,
    ``powershell -Command``) is screened as its own command, a command word is
-   read by its basename so ``/sbin/mkfs.ext4`` is ``mkfs``, and intra-word
-   quoting/escapes (``mk""fs``) are collapsed. Every extra spelling can only
+   read by its basename so ``/sbin/mkfs.ext4`` is ``mkfs``, intra-word
+   quoting/escapes (``mk""fs``) are collapsed, and each segment is read again
+   from the word it runs, past a wrapper's options and their values (``sudo -u
+   root mkfs…``, ``nice -n 10 rm -rf /``). Every extra spelling can only
    *add* a refusal — none can clear one — and every payload that is found is
    both screened *and* unwrapped again, because a budget the caller can fill
    with decoy segments is not a floor and a re-expansion budget spent in
@@ -25,7 +27,7 @@ here spawns anything; the transport (``local_transport.py``) and the runner
    level above, so the whole expansion is linear in the input. The set is
    deliberately **not** exhaustive. ``_detection_variants`` lists the gaps this
    module knows about — a list of known gaps, not a proof that there are no
-   others, and the five reviews that produced the current list found twenty-five
+   others, and the seven reviews that produced the current list found twenty-nine
    it did not have.
 2. **TERMINAL_EXEC_CONTRACT** — the ``ContractTemplate`` for the kernel kind
    ``terminal.exec``: target/backend present, argv fingerprinted, cwd inside
@@ -465,7 +467,9 @@ def _stage_words(stage: str) -> list[str]:
     return words[index:end]
 
 
-def _interpreter_call(words: Sequence[str]) -> tuple[str, str | None] | None:
+def _interpreter_call(
+    words: Sequence[str], *, by_basename: bool = True,
+) -> tuple[str, str | None] | None:
     """How the command in *words* (one stage's words) executes a script, if at all.
 
     * ``("stdin", None)`` — a shell that reads its STANDARD INPUT as the script:
@@ -487,8 +491,11 @@ def _interpreter_call(words: Sequence[str]) -> tuple[str, str | None] | None:
     * ``None`` — not an interpreter call, or one reached through ``xargs``:
       ``xargs sh -c 'rm -f {}'`` hands the lines it reads to the shell as
       ARGUMENTS (``{}``, ``$@``), never as its script.
+
+    *by_basename* is ``_shell_head``'s: False reads a wrapper written with a path
+    as an ordinary word, for the one caller that must keep that reading.
     """
-    head = _shell_head(words, _RUN_BUILTINS)
+    head = _shell_head(words, _RUN_BUILTINS, by_basename=by_basename)
     if head is None:
         return None
     if any(_command_name(word) == "xargs" for word in words[:head]):
@@ -620,6 +627,12 @@ def _script_runs(text: str, depth: int = 0) -> set[str]:
     for _, piece in _statement_pieces(text):
         staged = [_stage_words(stage) for _, stage in _pipe_stages(piece)]
         calls = [_interpreter_call(words) for words in staged]
+        # An upstream stage hands a stdin-reading shell what it READS, so its words
+        # are named — unless it runs a script itself. That test keeps the reading it
+        # had before wrappers were read by basename: a stage behind `/usr/bin/sudo`
+        # (`/usr/bin/sudo bash x.sh | sh`) still names its words, so the basename
+        # reading only ADDS names here. Once per stage, not per pair of stages.
+        readers = [_interpreter_call(words, by_basename=False) is None for words in staged]
         for index, call in enumerate(calls):
             if call is None:
                 continue
@@ -630,7 +643,7 @@ def _script_runs(text: str, depth: int = 0) -> set[str]:
                 names |= _script_runs(value, depth + 1)
             elif kind == "stdin":
                 for earlier in range(index):
-                    if calls[earlier] is None:
+                    if readers[earlier]:
                         names.update(word for word in staged[earlier][1:] if not word.startswith("-"))
     return names | {_basename(name) for name in names}
 
@@ -752,8 +765,9 @@ def _heredoc_feeds_a_shell(line: str, offset: int, later: Callable[[], set[str]]
     return bool(names & later())
 
 
-def _heredoc_body(lines: list[str]) -> list[bool]:
-    """Per line: is it the BODY of a heredoc rather than a statement?
+def _heredoc_body(lines: list[str]) -> tuple[list[bool], list[bool]]:
+    """Per line, ``(data, script)``: is it the BODY of a heredoc rather than a
+    statement, and is it a body line a shell runs (so read as a statement)?
 
     A heredoc body is text the shell feeds to a command's stdin — it never parses
     those lines as commands, so joining them with `;` invented command positions
@@ -806,6 +820,7 @@ def _heredoc_body(lines: list[str]) -> list[bool]:
         extents.append((index, offset, end))
         index = end + 1
     body = [False] * len(lines)
+    script = [False] * len(lines)
     for opener, _, end in extents:
         for position in range(opener + 1, end + 1):
             body[position] = True        # the terminator line is data either way
@@ -826,7 +841,8 @@ def _heredoc_body(lines: list[str]) -> list[bool]:
         if _heredoc_feeds_a_shell(lines[opener], offset, later):
             for position in range(opener + 1, end):
                 body[position] = False
-    return body
+                script[position] = True
+    return body, script
 
 
 # A `case` LABEL sits exactly where a command does but is a PATTERN, not a command
@@ -977,7 +993,7 @@ def _normalize(command: str | Sequence[str]) -> tuple[str, tuple[tuple[str, ...]
         lines = _unquoted_lines(command)
         # A heredoc body is stdin, not statements — join those with a space so they
         # carry no command-position anchor, and the rest with `; ` as before.
-        is_body = _heredoc_body(lines)
+        is_body, is_script = _heredoc_body(lines)
         text = ""
         for position, line in enumerate(lines):
             if not text:
@@ -1008,25 +1024,32 @@ def _normalize(command: str | Sequence[str]) -> tuple[str, tuple[tuple[str, ...]
             # sitting in front of the `rm`. The strip fires solely inside a real
             # `case … esac` region and can only ADD a separator, never hide a
             # command, so it moves nothing in the dangerous direction.
-            source = _substituted(line) if is_body[position] else _strip_case_labels(line)
-            if not source.strip():
-                continue
-            try:
-                lexer = shlex.shlex(source, posix=True, punctuation_chars=True)
-                lexer.whitespace_split = True
-                tokens = tuple(lexer)
-            except ValueError:
-                tokens = tuple(source.split())
-            current: list[str] = []
-            for token in tokens:
-                if token and all(char in ";&|" for char in token):
-                    if current:
-                        segments.append(tuple(current))
-                    current = []
-                else:
-                    current.append(token)
-            if current:
-                segments.append(tuple(current))
+            sources = [_substituted(line) if is_body[position] else _strip_case_labels(line)]
+            # A body line a shell runs is a statement, but as a statement `$(rm -rf /)`
+            # is one word with `rm` behind the `$(`, which the token check does not
+            # read. Its substitutions are segmented as well, as they are for a body
+            # that is data, so finding the shell that runs a body only adds segments.
+            if is_script[position]:
+                sources.append(_substituted(line))
+            for source in sources:
+                if not source.strip():
+                    continue
+                try:
+                    lexer = shlex.shlex(source, posix=True, punctuation_chars=True)
+                    lexer.whitespace_split = True
+                    tokens = tuple(lexer)
+                except ValueError:
+                    tokens = tuple(source.split())
+                current: list[str] = []
+                for token in tokens:
+                    if token and all(char in ";&|" for char in token):
+                        if current:
+                            segments.append(tuple(current))
+                        current = []
+                    else:
+                        current.append(token)
+                if current:
+                    segments.append(tuple(current))
     else:
         segments = [tuple(str(item) for item in command)]
         text = " ".join(segments[0])
@@ -1089,11 +1112,16 @@ def _command_name(token: str) -> str:
 _ASSIGNMENT_RE = re.compile(r"[a-z_][a-z0-9_]*=.*", re.IGNORECASE)
 
 
-def _shell_head(lowered: Sequence[str], extra: frozenset[str] = frozenset()) -> int | None:
+def _shell_head(
+    lowered: Sequence[str], extra: frozenset[str] = frozenset(), *, by_basename: bool = True,
+) -> int | None:
     """Index of the shell a segment invokes, or None if it does not invoke one.
 
     *extra* names further command words that end the walk the way a shell does
     (the ``.``/``source`` builtins, ``tee``) for callers reading a pipeline stage.
+    *by_basename* False compares a wrapper word literally, so `/usr/bin/sudo` ends
+    the walk: the reading before wrappers were read by basename, which
+    ``_script_runs`` keeps for one test so that this reading only ever adds.
 
     The walk used to step over head tokens that were literally in ``_WRAPPERS`` and
     then demand the very next word be a shell. Anything else in the prefix ended
@@ -1103,17 +1131,27 @@ def _shell_head(lowered: Sequence[str], extra: frozenset[str] = frozenset()) -> 
     ``FOO=1 `` turned the same string into `hardline_denied:mkfs`. `_CMD` had been
     widened for exactly that assignment prefix; this had not.
 
-    Three prefix shapes are stepped over, all of them things a shell consumes
-    before deciding what to run: an assignment (`FOO=1`), a wrapper from
-    ``_WRAPPERS``, and a wrapper's own options — including an option that takes a
-    separate argument (`sudo -u root`, `nice -n 10`), which is why one bare word is
-    allowed directly after an option. `--` ends option parsing.
+    Four prefix shapes are stepped over, all of them things a shell consumes
+    before deciding what to run: a leading group opener, negation or compound
+    keyword (``_COMMAND_PREFIXES``), an assignment (`FOO=1`), a wrapper from
+    ``_WRAPPERS`` read by its basename, and a wrapper's own options — including an
+    option that takes a separate argument (`sudo -u root`, `nice -n 10`), which is
+    why one bare word is allowed directly after an option. `--` ends option
+    parsing. The opener and the basename were missing, so `{ sh -c 'rm -rf /'; }`,
+    `( sudo sh -c … )`, `then sh -c …`, `! sh -c …`, `/usr/bin/sudo -u root sh -c
+    …` and `/usr/bin/env sh -c …` were never unwrapped, nor was the here-string or
+    heredoc a path-prefixed wrapper's shell reads (`/usr/bin/sudo bash <<< 'rm -rf
+    /'`, `/usr/bin/sudo bash <<EOF`, `cat <<EOF | /usr/bin/sudo sh`), while each
+    bare spelling was refused. (``_stage_words`` strips the leading prefixes
+    itself, so for its callers only the basename is new.)
 
     Conservative by construction: anything it does not recognise ends the walk and
     the segment is skipped, which is the same answer as before rather than a new
     refusal.
     """
     index = 0
+    while index < len(lowered) and lowered[index] in _COMMAND_PREFIXES:
+        index += 1
     after_option = False
     while index < len(lowered):
         word = lowered[index]
@@ -1128,7 +1166,7 @@ def _shell_head(lowered: Sequence[str], extra: frozenset[str] = frozenset()) -> 
             index += 1
             after_option = True
             continue
-        if _ASSIGNMENT_RE.fullmatch(word) or word in _WRAPPERS:
+        if _ASSIGNMENT_RE.fullmatch(word) or (name if by_basename else word) in _WRAPPERS:
             index += 1
             after_option = False
             continue
@@ -1138,6 +1176,145 @@ def _shell_head(lowered: Sequence[str], extra: frozenset[str] = frozenset()) -> 
             continue
         return None
     return None
+
+
+# Options of the ``_WRAPPERS`` that take their value as the NEXT word, so `sudo -u
+# root mkfs.ext4 /dev/sda` runs `mkfs.ext4`, not `root`. Spelled case-sensitively,
+# the way the wrappers parse them (`sudo -u` and `sudo -U` are different options).
+# `env`, `nice`, `time` and `exec` follow the table the pinned classifier ships
+# (``hermes_command_detection._COMMAND_WRAPPER_OPTIONS_WITH_ARG``); `sudo` adds the
+# other value options of sudo(8) and reads `-h` as help; `doas` and `xargs` are
+# not in that table at all.
+_WRAPPER_VALUE_OPTIONS: Mapping[str, frozenset[str]] = {
+    "sudo": frozenset({
+        "-a", "-C", "-c", "-D", "-g", "-p", "-R", "-r", "-T", "-t", "-U", "-u",
+        "--auth-type", "--chdir", "--chroot", "--close-from", "--command-timeout",
+        "--group", "--login-class", "--other-user", "--prompt", "--role", "--type", "--user",
+    }),
+    "doas": frozenset({"-a", "-C", "-u"}),
+    "env": frozenset({"-a", "-C", "-S", "-u", "--argv0", "--chdir", "--split-string", "--unset"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "xargs": frozenset({
+        "-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter",
+        "--max-args", "--max-chars", "--max-procs", "--process-slot-var",
+    }),
+    "time": frozenset({"-f", "-o", "--format", "--output"}),
+    "exec": frozenset({"-a"}),
+}
+# Options with which a wrapper NAMES a program without running it: `command -v rm`
+# prints where `rm` is, `sudo -l rm` lists whether it is allowed, `sudo -e` edits
+# files and `doas -C` checks a config. A segment that uses one gains no spelling.
+_WRAPPER_NON_EXECUTING_OPTIONS: Mapping[str, frozenset[str]] = {
+    "command": frozenset({"-v", "-V"}),
+    "sudo": frozenset({
+        "-e", "-h", "-K", "-l", "-V", "-v",
+        "--edit", "--help", "--list", "--remove-timestamp", "--validate", "--version",
+    }),
+    "doas": frozenset({"-C"}),
+}
+# What `_CMD` reads as a command position inside a word of an unwrapped segment:
+# each of ; & | ( and the backtick, and a `{` only where `_CMD`'s `\{\s+` reads one
+# — followed by whitespace, or ending the word (the argv join puts a space after
+# it). Each such CHARACTER is replaced by `_`: if the shell quoted it, the unquoted
+# word would hand `_CMD` a position the shell never had (`sudo -u root echo
+# x';'reboot`), and if it is real (a backtick substitution, a `(`), the command as
+# given is already screened with it in place. The rest of the word stays. Blanking
+# whole words, and every `{`, dropped exactly what the floor refuses on: the root
+# operand `${HOME}` (`sudo -u root rm -rf ${HOME}`), a brace-expanded device (`…
+# of=/dev/sd{a,b}`) and a device behind a backtick substitution in the same word.
+_COMMAND_POSITION_RE = re.compile(r"[;&|(`]|\{(?=\s|$)")
+
+
+def _wrapper_option(wrapper: str, option: str) -> int | None:
+    """How many FOLLOWING words *option* of *wrapper* consumes, or None if it
+    names a program without running it. A single-dash cluster is read the way
+    getopt reads it: the first letter that takes a value takes the rest of the
+    cluster, or the next word when it is the last letter (`-Eu root`, `-uroot`).
+    """
+    values = _WRAPPER_VALUE_OPTIONS.get(wrapper, frozenset())
+    silent = _WRAPPER_NON_EXECUTING_OPTIONS.get(wrapper, frozenset())
+    if option.startswith("--"):
+        name = option.split("=", 1)[0]
+        if name in silent:
+            return None
+        return 1 if name in values and "=" not in option else 0
+    for position, letter in enumerate(option[1:], start=1):
+        if "-" + letter in silent:
+            return None
+        if "-" + letter in values:
+            return 1 if position == len(option) - 1 else 0
+    return 0
+
+
+def _command_start(words: Sequence[str]) -> int | None:
+    """Index of the word a segment RUNS, past what is stepped over on the way.
+
+    ``_CMD`` reads a wrapper's flags (`sudo -E mkfs…`) but takes the first word
+    after them for the command, and ``_recursive_root_removal`` steps over wrapper
+    NAMES only. So an option that takes a separate value hid the command from both
+    — `sudo -u root mkfs.ext4 /dev/sda`, `doas -u root reboot`, `nice -n 10 rm -rf
+    /` — and so did any option, `--` or assignment in front of `rm` (`sudo -E rm
+    -rf /`, `FOO=1 rm -rf /`). Stepped over here: a leading group opener or
+    compound keyword (``_COMMAND_PREFIXES``), assignments, ``_WRAPPERS`` (by
+    basename), their options with the separate value of one listed in
+    ``_WRAPPER_VALUE_OPTIONS``, and `--`.
+
+    0 when nothing was stepped over; None when no command follows or an option in
+    ``_WRAPPER_NON_EXECUTING_OPTIONS`` means none is run. Only ever ADDS a
+    spelling: anything it does not recognise is taken for the command, which is
+    the reading ``_CMD`` already applies.
+    """
+    index = 0
+    while index < len(words) and words[index] in _COMMAND_PREFIXES:
+        index += 1
+    wrapper: str | None = None
+    while index < len(words):
+        word = words[index]
+        if wrapper is not None and len(word) > 1 and word.startswith("-"):
+            index += 1
+            if word == "--":             # the end of the wrapper's options
+                wrapper = None
+                continue
+            consumed = _wrapper_option(wrapper, word)
+            if consumed is None:
+                return None
+            index += consumed
+            continue
+        if _ASSIGNMENT_RE.fullmatch(word):
+            index += 1
+            continue
+        name = _command_name(word.lower())
+        if name in _WRAPPERS:
+            wrapper = name
+            index += 1
+            continue
+        return index
+    return None
+
+
+def _unwrapped_commands(command: str | Sequence[str]) -> list[list[str]]:
+    """Each segment's words from the one it runs on, for every segment a prefix hid.
+
+    Screened as an argv, so a segment is never re-read by a shell, and a character
+    a word carries that ``_CMD`` would read as a command position is replaced
+    (``_COMMAND_POSITION_RE``). Segments are ``_normalize``'s, so they inherit its
+    reading of a separator that is the WHOLE of a quoted word (``echo "|" sudo
+    reboot``) as the end of a segment, exactly as it already made ``echo '|' rm -rf
+    /`` a refusal.
+    """
+    try:
+        if isinstance(command, str):
+            _, segments = _normalize(command)
+        else:                            # an argv is one segment; skip the flat text
+            segments = (tuple(str(word) for word in command),)
+    except Exception:
+        return []
+    found: list[list[str]] = []
+    for segment in segments:
+        start = _command_start(segment)
+        if start:
+            found.append([_COMMAND_POSITION_RE.sub("_", word) for word in segment[start:]])
+    return found
 
 
 def _shell_c_payloads(command: str | Sequence[str]) -> tuple[str, ...]:
@@ -1232,7 +1409,8 @@ def _detection_variants(command: str | Sequence[str]) -> Iterator[str | Sequence
 
     Variant 0 is the command as given, so an existing match keeps its existing
     name. Then the payloads of shell wrappers (recursive, depth-capped), then a
-    de-obfuscated copy of each, in that order.
+    de-obfuscated copy of each, then here-string scripts, and last every segment
+    of all of those read from the word it runs (``_command_start``), in that order.
 
     **Every payload found is yielded, and every payload found is re-expanded.**
     The only cap is ``_MAX_SHELL_DEPTH``, because the caller chooses the order and
@@ -1277,6 +1455,29 @@ def _detection_variants(command: str | Sequence[str]) -> Iterator[str | Sequence
     ``cat <<< reboot | sh``) is screened separately by ``_herestring_scripts``,
     which dequotes the WORD and hands it to the scan in command position.
 
+    A wrapper prefix is read through by ``_command_start``: ``sudo -u root
+    mkfs…``, ``doas -u root reboot``, ``nice -n 10 rm -rf /``, ``sudo -E rm -rf
+    /`` and ``FOO=1 rm -rf /`` all passed the floor before it, as did the argv
+    ``['sudo', '-u', 'root', 'rm', '-rf', '/']`` at the transport. A SHELL behind
+    such a prefix is found by ``_shell_head``, which steps over the same openers
+    and reads a wrapper by its basename, so ``{ sh -c 'rm -rf /'; }``, ``! sh -c
+    …``, ``/usr/bin/sudo -u root sh -c …`` and ``/usr/bin/sudo bash <<< …`` are
+    unwrapped as ``sh -c …`` is. Neither reaches a wrapper that is not in
+    ``_WRAPPERS`` (``timeout 5 reboot``, ``setsid``, ``ionice``, ``runuser``,
+    ``su -c 'reboot'``), an option with a separate value that
+    ``_WRAPPER_VALUE_OPTIONS`` does not list (its value is read as the command,
+    the reading ``_CMD`` applies), the command line ``env -S`` carries, a
+    redirection in front of the command word (``2>/dev/null rm -rf /``, ``sudo -u
+    root >/dev/null mkfs…``, ``exec 2>/dev/null rm -rf /`` — the walk takes the
+    redirection for the command), a ``!`` after ``time`` (``time ! rm -rf /``; a
+    ``!`` is stepped over only at the front of a segment), or a wrapper OPTION in
+    front of a piped shell (``curl … | sudo -E bash``), because
+    ``network_to_shell`` allows a bare ``sudo`` only.
+
+    The ``rm`` token check does not read a command substitution inside a statement
+    (``echo $(rm -rf /)``); it reads one in a heredoc body, whether the body is data
+    or a script a shell runs.
+
     Nor is a ``case`` label with a leading ``(`` (``(shutdown) echo bye ;;``) or a
     ``case`` nested inside another one read as a label — both are refusals that
     are not commands, which is the direction that costs nothing but a false no.
@@ -1310,11 +1511,25 @@ def _detection_variants(command: str | Sequence[str]) -> Iterator[str | Sequence
     (``source <(cat <<EOF …)`` — process substitution was neither modelled nor
     listed next to the ``$()`` entry). Closed entries are closed rather than
     listed; the point of recording it here is that the next entries are found the
-    same way, by somebody trying.
+    same way, by somebody trying. The sixth review, of the wrapper-prefix walk
+    itself, found three more — a shell behind a group opener, keyword, ``!`` or
+    path-prefixed wrapper (closed, with its here-string and heredoc forms), a
+    redirection in front of the command word and ``time !`` (both listed above) —
+    and two defects of the walk, both fixed: blanking a whole word dropped the
+    operand the floor refuses on (``sudo -u root rm -rf ${HOME}``, ``sudo -u root
+    dd … of=/dev/sd{a,b}``), and a payload holding NUL bytes shared a dedup key
+    with the real segment after it (``sh -c 'rm\\x00-rf\\x00/'; sudo -u root rm -rf
+    /``). The seventh found one more the walk caused, now fixed: once a shell behind
+    ``/usr/bin/sudo`` was recognised, the heredoc it runs became statements and lost
+    the refusal its ``$(rm -rf /)`` had as data.
     """
     yield command
     produced: list[str | Sequence[str]] = [command]
-    seen: set[str] = set()
+    # A string spelling is keyed by itself and a word-list spelling by its tuple, so
+    # the two never share a key: a word list and a string with the same characters
+    # are screened differently, and joining words with a separator let a payload
+    # that carries it (`sh -c 'rm\x00-rf\x00/'`) stand in for the real segment.
+    seen: set[str | tuple[str, ...]] = set()
     layer: list[str | Sequence[str]] = [command]
     for _ in range(_MAX_SHELL_DEPTH):
         following: list[str] = []
@@ -1334,15 +1549,17 @@ def _detection_variants(command: str | Sequence[str]) -> Iterator[str | Sequence
         if not following:
             break
         layer = following
+    spellings: list[str | Sequence[str]] = list(produced)
     for item in produced:
         plain = _deobfuscated(item)
         if plain is None:
             continue
-        key = plain if isinstance(plain, str) else "\x00".join(plain)
+        key = plain if isinstance(plain, str) else tuple(plain)
         if key in seen:
             continue
         seen.add(key)
         yield plain
+        spellings.append(plain)
     # A ``<<<`` here-string fed to a stdin-reading shell is a script: its WORD is
     # screened in command position, the same way a heredoc body is. Only string
     # commands can carry a here-string; an argv never meets a shell.
@@ -1352,6 +1569,18 @@ def _detection_variants(command: str | Sequence[str]) -> Iterator[str | Sequence
                 continue
             seen.add(script)
             yield script
+            spellings.append(script)
+    # Last, so a command refused before keeps the name it was refused under: each
+    # segment of every spelling above, from the word it runs on, wherever a
+    # wrapper option, `--`, assignment or group opener stood in front of it
+    # (``_command_start``). Linear: a segment's words are a slice of the spelling.
+    for item in spellings:
+        for words in _unwrapped_commands(item):
+            key = tuple(words)
+            if key in seen:
+                continue
+            seen.add(key)
+            yield words
 
 
 def _scan_one(command: str | Sequence[str]) -> str | None:

@@ -59,6 +59,13 @@ ocr                 advisory   Workspace scanned-document OCR prerequisites (``t
                                ``pdftoppm`` on Linux/macOS, or Windows PowerShell for WinRT)
 ai_graph            advisory   checkout ``docs/ai_graph.json`` structural snapshot drift vs
                                ``scripts/ai_graph.py verify-fast`` (skipped when absent)
+no_compromised_pkg  advisory   a release on the known-compromised list (``dep_audit.ADVISORIES``)
+                               is installed in the hub's interpreter (H500): ``<root>/.venv``,
+                               read as files when another interpreter runs the doctor. The row
+                               names it, the steps and ``--ack <id>``, which stops the hub's
+                               start-up warning; acknowledged, it stays ``warn`` while installed;
+                               ``skip`` when it cannot tell (no hub venv, packages it cannot
+                               read), never ok
 host_not_root       advisory   the hub runs as root, or elevated on Windows (H501)
 sshd_no_passwords   advisory   sshd accepts passwords, by its own reading of sshd_config and
                                its Include files (absent is the sshd default, yes) (H501)
@@ -145,7 +152,8 @@ LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "::1", "localhost", "::ffff:127.0.0
 
 REQUIRED = ("python", "venv", "locks_in_sync", "bind_is_loopback", "data_root_writable")
 ADVISORY = ("runtimes", "readyz", "runtime_resolves", "voice", "config_sources", "model_roles", "smoke",
-            "data_root_private", "ocr", "ai_graph", "host_not_root", "sshd_no_passwords", "container_storage")
+            "data_root_private", "ocr", "ai_graph", "no_compromised_pkg",
+            "host_not_root", "sshd_no_passwords", "container_storage")
 
 OK, FAIL, WARN, SKIP = "ok", "fail", "warn", "skip"
 
@@ -169,6 +177,7 @@ HELP_SECTIONS = {
     "data_root_private": "symptom-cause-fix",
     "ocr": "symptom-cause-fix",
     "ai_graph": "symptom-cause-fix",
+    "no_compromised_pkg": "symptom-cause-fix",
     # `--local-pilot` rows (#1254)
     "hub": "local-pilot-check",
     "local_model": "local-pilot-check",
@@ -502,6 +511,133 @@ def check_host_posture(root: Path, env=None, *, run=None) -> list:
         else:
             out.append(Check(name, SKIP, finding.get("reason", "unknown"), detail))
     return out
+
+
+def _venv_sees_base_packages(venv: Path) -> bool | None:
+    """A venv's ``include-system-site-packages``, read as ``site`` reads it (absent: true);
+    None when its ``pyvenv.cfg`` cannot be read."""
+    try:
+        text = (venv / "pyvenv.cfg").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip().lower() == "include-system-site-packages":
+            return value.strip().lower() == "true"
+    return True
+
+
+def _hub_packages(root: Path) -> dict:
+    """H500 — where the hub's own interpreter, ``<root>/.venv``, keeps its packages, as far as
+    the doctor can read them. ``python scripts/doctor.py`` may run under another interpreter,
+    whose packages say nothing about the hub's:
+
+    * ``hub_interpreter`` — the doctor runs in that venv: this interpreter is read;
+    * ``hub_venv`` — another interpreter runs the doctor: the venv's site-packages folders are
+      read as files (nothing in the venv runs). ``gap`` says what that read cannot cover: no
+      site-packages folder, or packages the venv also takes from its base interpreter;
+    * ``not_hub_interpreter`` — there is no ``<root>/.venv``: only the interpreter running the
+      doctor can be read, which says nothing about the hub's.
+    """
+    venv = Path(root) / bootstrap.VENV_DIR
+    try:
+        if os.path.samefile(sys.prefix, venv):
+            return {"scope": "hub_interpreter", "where": str(venv), "gap": ""}
+    except OSError:
+        pass
+    if not bootstrap.venv_python(root).exists():
+        return {"scope": "not_hub_interpreter", "where": sys.executable,
+                "gap": f"there is no hub venv at {venv}"}
+    # the folder ``site`` adds for that venv, found by its layout instead of by running it
+    found = ([venv / "Lib" / "site-packages"] if os.name == "nt"
+             else sorted(venv.glob("lib*/python*/site-packages")))
+    path: list[str] = []
+    seen: set = set()
+    for folder in found:
+        try:
+            same = folder.resolve()
+        except OSError:
+            continue
+        if same not in seen and folder.is_dir():          # lib64 is often a link to lib
+            seen.add(same)
+            path.append(str(folder))
+    base = _venv_sees_base_packages(venv)
+    gap = ("" if path and base is False else
+           f"no site-packages folder in {venv}" if not path else
+           f"the pyvenv.cfg of {venv} cannot be read" if base is None else
+           "the venv also takes packages from its base interpreter (include-system-site-packages)")
+    return {"scope": "hub_venv", "where": str(venv), "path": path, "gap": gap}
+
+
+def _hub_search(where: dict) -> dict:
+    """The keyword that points ``dep_audit`` at the hub's venv, when the doctor reads it as files."""
+    return {"path": where["path"]} if where["scope"] == "hub_venv" else {}
+
+
+def check_installed_advisories(root: Path, env=None, *, posture=None) -> Check:
+    """H500 — is a release on the known-compromised list installed in the hub's interpreter?
+    That is ``<root>/.venv``, read as files when another interpreter runs the doctor
+    (``_hub_packages``). Advisory: a warning names each release, where it was found, its steps
+    and the ``--ack`` that stops the hub's start-up warning; an acknowledged release stays a
+    warning while it is installed. A check that could not tell, the hub's packages it could
+    not read included, is skipped with its reason, never shown as ok."""
+    try:
+        if posture is None:
+            from agents.core.security.dep_audit import advisory_posture as posture
+        where = _hub_packages(root)
+        report = posture(data_root=resolve_data_root(root, env), **_hub_search(where))
+    except Exception as exc:  # noqa: BLE001  (a broken install must still get its report)
+        return Check("no_compromised_pkg", SKIP, "advisories_unavailable", type(exc).__name__)
+    hits = report.get("hits") or []
+    waiting = [hit for hit in hits if not hit.get("acknowledged")]
+    if waiting:
+        steps = [step for hit in waiting for step in hit.get("remediation", [])]
+        steps += [f"then: {hit['ack']} (the hub stops warning at start)" for hit in waiting]
+        return Check("no_compromised_pkg", WARN, "compromised_version_installed",
+                     f"in {where['where']}: "
+                     + "; ".join(f"{hit['package']}=={hit['version']} ({hit['id']}, {hit['severity']}): "
+                                 f"remove it and rotate this machine's credentials, see {hit['url']}; "
+                                 f"then {hit['ack']}" for hit in waiting),
+                     {"hits": hits, "steps": steps, "read": where["where"]})
+    if hits:
+        return Check("no_compromised_pkg", WARN, "acknowledged_still_installed",
+                     f"in {where['where']}: "
+                     + "; ".join(f"{hit['package']}=={hit['version']} ({hit['id']}) is still installed"
+                                 for hit in hits), {"hits": hits, "read": where["where"]})
+    if report.get("status") != "ok":
+        return Check("no_compromised_pkg", SKIP, "inventory_incomplete",
+                     f"{len(report.get('errors') or [])} distribution(s) of a listed package unreadable")
+    checked = f"{len(report.get('checked') or [])} advisories checked"
+    if where["scope"] == "not_hub_interpreter":
+        return Check("no_compromised_pkg", SKIP, "not_hub_interpreter",
+                     f"{where['gap']}: only {where['where']} was read ({checked}, no hit), "
+                     "and that says nothing about the hub's packages")
+    if where["gap"]:
+        return Check("no_compromised_pkg", SKIP, "hub_packages_partly_read",
+                     f"{checked} in {where['where']}, no hit, but {where['gap']}: run "
+                     f"{bootstrap.venv_python(root)} scripts/doctor.py to read them all")
+    return Check("no_compromised_pkg", OK, "no_compromised_release", f"{checked} in {where['where']}")
+
+
+#: ``--ack`` outcome → exit status: 0 recorded, 2 not a known advisory id, else 1.
+ACK_EXIT = {"acknowledged": 0, "unknown_advisory": 2}
+
+
+def ack_advisory(root: Path, advisory_id: str, env=None, *, acknowledge=None) -> dict:
+    """``--ack <id>``: record that the owner dealt with a known-compromised release still
+    installed in the hub's interpreter (read as the ``no_compromised_pkg`` row reads it), so
+    the hub stops warning about it at start (H500). Writes one file under the data root;
+    refuses an unknown id, an incident with nothing installed and an acknowledgement file it
+    cannot read."""
+    where = {"where": ""}
+    try:
+        if acknowledge is None:
+            from agents.core.security.dep_audit import acknowledge
+        where = _hub_packages(root)
+        outcome = acknowledge(advisory_id, data_root=resolve_data_root(root, env), **_hub_search(where))
+    except Exception as exc:  # noqa: BLE001
+        outcome = {"status": "ack_not_saved", "detail": type(exc).__name__}
+    return {**outcome, "read": where["where"], "ok": outcome.get("status") == "acknowledged"}
 
 
 def check_runtimes(opener=urllib.request.urlopen) -> Check:
@@ -1433,6 +1569,7 @@ def run_doctor(root: Path = REPO_ROOT, *, env=None, opener=None,
         check_data_root_private(root, env),
         check_ocr(env),
         check_ai_graph(root),
+        check_installed_advisories(root, env),   # H500: advisory, never a FAIL
         *check_host_posture(root, env),   # H501: advisory, never a FAIL
     ]
     ok = all(c.status != FAIL for c in checks)
@@ -1447,6 +1584,7 @@ def format_report(report: DoctorReport) -> str:
         lines.append(f"[{mark}] {c.name:<19} {c.reason}{tail}")
         if help_for(c):
             lines.append(f"         see {help_for(c)}")
+        lines.extend(f"         - {step}" for step in (c.data or {}).get("steps", []))
         labels = c.data.get("labels", {}) if c.data else {}
         renamed = c.data.get("deprecated_spellings", {}) if c.data else {}
         for row in (c.data or {}).get("sources", []):
@@ -1474,9 +1612,24 @@ def main(argv=None, *, env=None) -> int:
                       help="read-only local model, fallback and MCP memory prerequisites; no inference")
     mode.add_argument("--fix-acl", action="store_true",
                       help="restrict the runtime-data root DACL on Windows (directory only, never /T)")
+    mode.add_argument("--ack", metavar="ADVISORY_ID",
+                      help="acknowledge a known-compromised release still installed here: the hub stops "
+                           "warning about it at start; the no_compromised_pkg row keeps listing it")
     parser.add_argument("--json", action="store_true", help="machine-readable report")
     args = parser.parse_args(argv)
 
+    if args.ack is not None:
+        outcome = ack_advisory(Path(args.root), args.ack, env)
+        if args.json:
+            print(json.dumps(outcome, indent=2, sort_keys=True))
+        else:
+            mark = "ok" if outcome["ok"] else "FAIL"
+            said = (", ".join(outcome["releases"]) if outcome.get("releases")
+                    else "known: " + ", ".join(outcome["known"]) if outcome.get("known")
+                    else outcome.get("detail") or (f"read {outcome['read']}" if outcome.get("read") else ""))
+            print(f"[{mark}] no_compromised_pkg: {outcome['status']} {outcome.get('id', '')}"
+                  + (f" ({said})" if said else ""))
+        return ACK_EXIT.get(outcome["status"], 1)
     if args.fix_acl:
         outcome = fix_data_root_acl(Path(args.root), env)
         if args.json:

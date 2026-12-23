@@ -204,10 +204,13 @@ class RestoredExtensionCommands:
             decision = self.consent.check(hint.manifest)
         except Exception:
             return False
+        # H570: a placeholder is a command, so the grant must cover commands.
+        granted = getattr(decision, "granted_capabilities", None)
         return (getattr(decision, "allowed", False) is True
                 and getattr(decision, "declared_digest", getattr(decision, "digest", None))
                 == hint.declared_digest
-                and getattr(decision, "grant_revision", None) == hint.grant_revision)
+                and getattr(decision, "grant_revision", None) == hint.grant_revision
+                and (granted is None or "commands" in granted))
 
     def _provider_runtime(self, state: _Row):
         try:

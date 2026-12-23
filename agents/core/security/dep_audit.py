@@ -14,16 +14,26 @@ Unknown advisory severity fails every threshold. The admin hub runs OSV lookups
 through the shared PluginHTTPClient with live plugin.egress kernel authorization
 and durable egress accounting. Only package name/version pairs leave the machine.
 Database text is sanitized for terminal output; tests inject offline clients.
+
+H500 adds an offline half at the end of the module: ``ADVISORIES`` records the exact
+releases of known supply-chain incidents, append-only (the shape of Hermes'
+``hermes_cli/security_advisories.py`` catalog, written here from its description).
+The hub logs an installed one at every start until the owner acknowledges it with
+``nerva doctor --ack <id>``; the acknowledgement is a file under the data root.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import re
 import shlex
 import sqlite3
+import threading
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from importlib import metadata as _metadata
 from pathlib import Path, PurePath
 from typing import Any, Protocol
@@ -734,3 +744,241 @@ class OSVHttpClient:
 def default_client(base_url: str = DEFAULT_OSV_URL, *, authorize_egress=None) -> OSVClient:
     """The client the CLI uses; tests replace this attribute."""
     return OSVHttpClient(base_url, authorize_egress=authorize_egress)
+
+
+# ── known-compromised releases (H500) ──────────────────────────────────────────
+#
+# The OSV audit above answers only when the owner runs it and the network is up. A
+# supply-chain worm needs an answer that works offline and does not wait to be asked:
+# the exact releases of known incidents are recorded here, and the hub's interpreter is
+# checked for them with one local metadata lookup per recorded package. An installed
+# one is logged at every hub start until the owner acknowledges it. The acknowledgement
+# is a file under the data root, so it survives a restart, and it covers only the
+# release it saw. It never hides the package: the doctor row and the posture read keep
+# listing it while it is installed.
+
+logger = logging.getLogger("jarvis.security.advisories")
+
+
+@dataclass(frozen=True)
+class Advisory:
+    """One supply-chain incident: the exact releases known to carry malicious code."""
+
+    id: str
+    title: str
+    compromised: tuple[tuple[str, tuple[str, ...]], ...]   # (canonical PyPI name, exact versions)
+    severity: str
+    published: str
+    url: str
+    summary: str
+    remediation: tuple[str, ...]
+
+
+_ROTATE = ("Rotate every credential this machine holds: the keys in your .env files and in the "
+           "HUD's Integrations panel, cloud and SSH keys, GitHub and package-registry tokens.")
+_ACCOUNTS = "Check those accounts for access you did not make: new SSH or deploy keys, tokens, webhooks."
+
+#: Append-only. An entry is never removed and an id is never reused: a box that still
+#: carries an old compromised release must be warned by every later Nerva as well.
+ADVISORIES: tuple[Advisory, ...] = (
+    Advisory(
+        id="litellm-2026-03",
+        title="litellm 1.82.7 and 1.82.8 on PyPI carried a credential stealer",
+        compromised=(("litellm", ("1.82.7", "1.82.8")),),
+        severity="critical",
+        published="2026-03-24",
+        url="https://docs.litellm.ai/blog/security-update-march-2026",
+        summary=("Both releases were uploaded from a compromised maintainer account and were on PyPI "
+                 "for about 40 minutes on 2026-03-24. 1.82.8 runs its payload from a .pth file at "
+                 "every interpreter start, without an import."),
+        remediation=("Stop the hub and uninstall litellm from its interpreter (pip uninstall litellm, "
+                     "with the hub's .venv active).", _ROTATE, _ACCOUNTS),
+    ),
+    Advisory(
+        id="mistralai-2026-05",
+        title="mistralai 2.4.6 on PyPI carried a malicious dropper (Mini Shai-Hulud)",
+        compromised=(("mistralai", ("2.4.6",)),),
+        severity="critical",
+        published="2026-05-12",
+        url="https://github.com/mistralai/client-python/security/advisories/GHSA-wx9m-wx4f-4cmg",
+        summary=("The release ran a malicious script on import (on Linux) and was on PyPI from 00:05 "
+                 "to 03:05 UTC on 2026-05-12, part of the credential-stealing Mini Shai-Hulud campaign."),
+        remediation=("Stop the hub and uninstall mistralai from its interpreter (pip uninstall "
+                     "mistralai, with the hub's .venv active); install a later release if you need it.",
+                     _ROTATE, _ACCOUNTS),
+    ),
+)
+
+#: Where the owner's acknowledgements live, under the runtime-data root.
+ADVISORY_ACK_FILE = ("security", "advisory_acks.json")
+_ACK_MAX_BYTES = 64 * 1024
+
+
+@dataclass(frozen=True)
+class AdvisoryHit:
+    advisory: Advisory
+    package: str
+    version: str
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.advisory.id, self.package, self.version)
+
+
+def _same_release(installed: str, recorded: str) -> bool:
+    a, b = _version(installed), _version(recorded)
+    return a == b if a is not None and b is not None else installed == recorded
+
+
+def _catalog_distributions(catalog: Sequence[Advisory],
+                           path: Sequence[str | Path] | None = None) -> Iterable[Any]:
+    """Only the installed distributions the catalog names: one metadata lookup per package, in
+    this interpreter's ``sys.path`` or, given *path*, in those folders only (another
+    interpreter's site-packages, read as files: nothing in them runs)."""
+    where = {} if path is None else {"path": [str(folder) for folder in path]}
+    for name in sorted({package for advisory in catalog for package, _ in advisory.compromised}):
+        yield from _metadata.distributions(name=name, **where)
+
+
+def detect_compromised(
+    distributions: Iterable[Any] | None = None, *, catalog: Sequence[Advisory] = ADVISORIES,
+    path: Sequence[str | Path] | None = None,
+) -> tuple[list[AdvisoryHit], list[dict[str, Any]]]:
+    """The installed releases the catalog records, and the distributions that could not be
+    read — an unreadable one is an error row, never a pass: it may be the compromised one.
+    Read from this interpreter, or from the folders in *path* (the hub's venv when the doctor
+    runs under another interpreter)."""
+    components, errors = enumerate_installed(
+        distributions if distributions is not None else _catalog_distributions(catalog, path))
+    hits = [AdvisoryHit(advisory, component.name, component.version)
+            for component in components for advisory in catalog
+            for package, versions in advisory.compromised
+            if component.name == canonicalize_name(package)
+            and any(_same_release(component.version, version) for version in versions)]
+    return hits, errors
+
+
+def _ack_path(data_root: str | Path | None) -> Path:
+    if data_root is None:
+        from agents.core.paths import data_root as _data_root
+
+        data_root = _data_root()
+    return Path(data_root).joinpath(*ADVISORY_ACK_FILE)
+
+
+def _ack_rows(path: Path) -> list[dict[str, Any]] | None:
+    """The recorded acknowledgements: ``[]`` when none was made, None when the file cannot be
+    read as written (linked, oversized, not JSON, or not the expected shape)."""
+    try:
+        if not path.exists() and not path.is_symlink():
+            return []
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > _ACK_MAX_BYTES:
+            return None
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    rows = raw.get("acknowledged") if isinstance(raw, dict) else None
+    if not isinstance(rows, list) or not all(
+            isinstance(row, dict) and all(isinstance(row.get(k), str) for k in ("id", "package", "version"))
+            for row in rows):
+        return None
+    return rows
+
+
+def acknowledged(data_root: str | Path | None = None) -> set[tuple[str, str, str]]:
+    """``(advisory id, package, version)`` the owner acknowledged. A file that cannot be read,
+    or a data root that cannot be resolved, acknowledges nothing: every warning stays on."""
+    try:
+        rows = _ack_rows(_ack_path(data_root))
+    except RuntimeError:
+        return set()
+    return {(row["id"], row["package"], row["version"]) for row in rows or []}
+
+
+def acknowledge(advisory_id: str, *, data_root: str | Path | None = None,
+                distributions: Iterable[Any] | None = None,
+                path: Sequence[str | Path] | None = None,
+                now: datetime | None = None) -> dict[str, Any]:
+    """Record that the owner has dealt with *advisory_id*: the hub stops warning about it at start.
+
+    Only a release installed right now is recorded (in this interpreter, or in the folders in
+    *path*), and only that release: another compromised release of the same incident warns
+    again. An unknown id, an incident with nothing installed and an acknowledgement file that
+    cannot be read are refused, and nothing is written. A failed write raises.
+    """
+    advisory = next((a for a in ADVISORIES if a.id == advisory_id), None)
+    if advisory is None:
+        return {"status": "unknown_advisory", "id": _clean(advisory_id, 80),
+                "known": [a.id for a in ADVISORIES]}
+    hits, _errors = detect_compromised(distributions, catalog=(advisory,), path=path)
+    if not hits:
+        return {"status": "not_installed", "id": advisory.id}
+    path = _ack_path(data_root)
+    rows = _ack_rows(path)
+    if rows is None:
+        return {"status": "ack_store_unreadable", "id": advisory.id, "path": str(path)}
+    have = {(row["id"], row["package"], row["version"]) for row in rows}
+    stamp = (now or datetime.now(UTC)).isoformat(timespec="seconds")
+    new = [{"id": hit.advisory.id, "package": hit.package, "version": hit.version, "at": stamp}
+           for hit in hits if hit.key not in have]
+    if new:
+        from agents.core.persistence.json_store import atomic_write_json
+
+        atomic_write_json(path, {"acknowledged": [*rows, *new]})
+    return {"status": "acknowledged", "id": advisory.id,
+            "releases": [f"{hit.package}=={hit.version}" for hit in hits]}
+
+
+def advisory_posture(*, data_root: str | Path | None = None,
+                     distributions: Iterable[Any] | None = None,
+                     path: Sequence[str | Path] | None = None) -> dict[str, Any]:
+    """What the hub's start, ``nerva doctor`` and ``GET /api/security/posture`` show.
+
+    ``status`` is ``warn`` while a recorded release is installed, acknowledged or not;
+    ``unknown`` when a distribution of a recorded package could not be read; else ``ok``.
+    *path* reads the hub's venv as files instead of this interpreter (the doctor's case).
+    """
+    hits, errors = detect_compromised(distributions, path=path)
+    acks = acknowledged(data_root) if hits else set()
+    rows = [{
+        "id": hit.advisory.id, "title": hit.advisory.title, "package": hit.package,
+        "version": hit.version, "severity": hit.advisory.severity,
+        "published": hit.advisory.published, "url": hit.advisory.url,
+        "summary": hit.advisory.summary, "remediation": list(hit.advisory.remediation),
+        "acknowledged": hit.key in acks, "ack": f"nerva doctor --ack {hit.advisory.id}",
+    } for hit in hits]
+    return {"status": "warn" if rows else "unknown" if errors else "ok",
+            "checked": [advisory.id for advisory in ADVISORIES], "hits": rows,
+            "unacknowledged": sum(not row["acknowledged"] for row in rows), "errors": errors}
+
+
+def startup_warnings(posture: dict[str, Any] | None = None, **kwargs: Any) -> list[str]:
+    """One line per unacknowledged recorded release, and per distribution that could not be read."""
+    posture = advisory_posture(**kwargs) if posture is None else posture
+    lines = [f"{_clean(row['package'])}=={_clean(row['version'])} is installed and is a known-compromised "
+             f"release ({row['id']}, {row['severity']}): {row['title']}. Remove it and rotate this "
+             f"machine's credentials (see {row['url']}); 'nerva doctor' lists the steps and "
+             f"'{row['ack']}' stops this warning"
+             for row in posture["hits"] if not row["acknowledged"]]
+    lines += [f"could not read installed distribution {_safe_token(error.get('location'))}: "
+              f"whether it is a known-compromised release is unknown"
+              for error in posture["errors"]]
+    return lines
+
+
+_STARTUP_LOGGED = threading.Event()
+
+
+def log_startup_advisories(*, force: bool = False, **kwargs: Any) -> list[str]:
+    """Log each unacknowledged known-compromised release once per process: at every hub
+    start, so a restart warns again until the owner acknowledges it. Never raises."""
+    if _STARTUP_LOGGED.is_set() and not force:
+        return []
+    _STARTUP_LOGGED.set()
+    try:
+        lines = startup_warnings(**kwargs)
+    except Exception as exc:  # the check must never stop the start, nor go quiet
+        lines = [f"the known-compromised release check could not run ({type(exc).__name__})"]
+    for line in lines:
+        logger.warning("security advisory: %s", line)
+    return lines

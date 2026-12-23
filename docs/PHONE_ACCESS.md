@@ -25,7 +25,8 @@ Two consequences worth knowing before you start:
 - The `Host` header is checked on every request (DNS-rebinding defence): loopback names, IP
   literals such as `192.168.1.20:8000`, the bind address and `JARVIS_ALLOWED_HOSTS` entries
   pass; a Tailscale or Caddy name must be listed there (`JARVIS_ALLOWED_HOSTS=nerva.<tailnet>.ts.net`),
-  anything else is `400`.
+  anything else is `400`. The two health addresses still answer such a name, with a bare
+  verdict only ([what an unlisted name can still read](#what-a-name-the-hub-does-not-answer-to-can-still-read)).
 - Unauthenticated network clients are rate-limited (`JARVIS_RATE_LIMIT`, 120/min per
   IP); a wrong-token attempt counts, so token guessing is throttled.
 
@@ -77,11 +78,49 @@ a loopback bind it is simply not required from localhost.
 - **Cleartext.** This is plain HTTP on your LAN. The mobile app allows cleartext to
   local networks on purpose; beyond a trusted LAN put TLS in front (a reverse proxy
   such as Caddy/Tailscale Serve) and keep the tokens.
+- **Browser sign-in needs HTTPS from another device.** The HUD's sign-in screen, which
+  exchanges the admin token for a session cookie, answers `https_required` over plain HTTP
+  unless you set `JARVIS_ALLOW_INSECURE_SIGNIN=1` on a network you trust. A port forward on
+  the hub's own machine does not make a phone local. An SSH or socat forward, or Windows
+  netsh portproxy in front of WSL, makes the phone's requests arrive from loopback, but the
+  hub also checks the address the phone opened: anything other than `localhost` or a
+  loopback address gets these rules. The hub reads that address from the request, where a
+  browser always puts the name it opened. A script sent through the forward can put
+  `localhost` there instead and is then treated like a browser on the hub's machine
+  (sign-in over plain HTTP, wrong secrets not counted), so against it only the admin
+  token's strength protects sign-in. A token typed into the HUD works either way.
 - **Not the public internet.** Nothing here opens a port on your router. If you want
   Nerva off-LAN, use a private overlay (Tailscale/WireGuard) so the bind stays inside
   your network; port-forwarding `:8080` is not a supported topology.
 - **No cloud hop is implied.** A phone talking to your box does not change which
   agents may use a cloud model; those stay per-agent opt-ins in Admin → settings.
+
+## What a name the hub does not answer to can still read
+
+A web page can point its own name at your box and then talk to the hub from your own
+browser (DNS rebinding). The `Host` check above refuses such a name with `400` on every
+route except two health addresses. They stay open so that a monitor polling the box by
+another name still gets an answer, and under such a name they say only this:
+
+- `GET /healthz` answers `200 {"status":"ok"}`.
+- `GET /readyz` answers `200 {"ready":true}`, or `503 {"ready":false}` while the hub is
+  not ready yet.
+
+The uptime, the safe-mode state, the model backend, the agent and channel counts, the
+warm-up state and the reason the hub is not ready are shown only under a name the hub
+accepts. The command line's profile check (the `X-Nerva-Profile-Run` header) never matches
+under such a name, so these two addresses do not reveal which profile is running either.
+`GET /metrics` is refused like any other route. Setting `JARVIS_METRICS_ALLOW_ANY_HOST=1`
+lets a monitor scrape it by an unlisted name, but then any such name, a rebound page
+included, reads the full counters, so leave it unset unless you need it.
+
+The live connections (the Kanban board's events and the Hermes runtime) are not ordinary
+requests, so each one checks the name itself. Under a name the hub does not accept, or from
+a page on another site, the connection is closed before it opens. No reason is given, and
+the answer is the same whatever credential was offered.
+
+If a monitor needs the full health details, point it at the hub's IP address or list its
+name in `JARVIS_ALLOWED_HOSTS`.
 
 ## Rotation and recovery
 

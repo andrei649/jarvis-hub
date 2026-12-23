@@ -2537,12 +2537,14 @@ class JobRunner:
         sources = job._frozen_context
         if sources is None:
             sources = self.store.outputs.snapshot(job.id, job.options)
+        foreign = False
         for source in sources:
             if not self.store.outputs.still_live(source["job_id"], source["source_created_at"]):
                 continue
             prompt += render_context_block(source["job_id"],
                                            sanitize_loaded(source["content"], source="context_from output"),
                                            source["bounded"])
+            foreign = True
         process = getattr(self._orch, "process", None)
         detailed = getattr(self._orch, "process_detailed", None)
         if not callable(detailed) and not callable(process):
@@ -2550,11 +2552,13 @@ class JobRunner:
         from ..job_toolsets import toolset_scope
         from ..llm.job_selection import SelectionError, selection_scope
         from ..llm.request_context import job_reasoning_scope
-        from .jobs_guard import job_turn_scope
+        from .jobs_guard import job_turn_scope, loaded_source_taint
 
         policy = self._job_tool_policy(job.options)
+        # H457: a turn that reads another job's output is authorized as tainted.
         with (toolset_scope(policy.allowed_names), selection_scope(job.options) as selection,
-              job_reasoning_scope(job.options.get('reasoning_effort')), job_turn_scope(job.id)):
+              job_reasoning_scope(job.options.get('reasoning_effort')), job_turn_scope(job.id),
+              loaded_source_taint(foreign)):
             if selection is not None:
                 router = getattr(self._orch, "llm_router", None)
                 if not callable(getattr(router, "select_backend", None)):

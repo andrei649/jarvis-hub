@@ -117,7 +117,7 @@ async def test_real_intake_identity_boundaries_never_merge(rig, difference):
     elif difference == "instance":
         kwargs["instance"] = "recreated-instance"
     elif difference == "registration":
-        rig.server.register_tool("send_mail", rig.send, gated=True)
+        rig.server.register_tool("send_mail", rig.send, gated=True, replace=True)
     elif difference == "policy":
         rig.worker.policy = AutonomyPolicy(cap_per_action=7, daily_ceiling=19)
     elif difference == "args":
@@ -173,7 +173,8 @@ async def test_specialized_intake_opts_out_even_with_live_turn(rig):
         )
 
     rig.server.register_tool(
-        "send_mail", rig.send, gated=True, trusted_execution=True, gated_intake=intake
+        "send_mail", rig.send, gated=True, trusted_execution=True, gated_intake=intake,
+        replace=True,
     )
     await ask(rig)
     await settle(rig)

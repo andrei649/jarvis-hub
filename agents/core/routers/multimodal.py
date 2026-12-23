@@ -224,7 +224,7 @@ def desktop_host_enabled() -> bool:
     return env_flag("JARVIS_DESKTOP_HOST") and env_flag("JARVIS_DESKTOP_ISOLATED")
 
 
-def build_desktop_runtime(orch, *, authorizer=None):
+def build_desktop_runtime(orch, *, authorizer=None, context=None):
     """Bind the driver THIS host can actually run to the live Action Kernel.
 
     The driver comes from ``desktop_drivers.driver_for_host``, which reads the
@@ -232,6 +232,10 @@ def build_desktop_runtime(orch, *, authorizer=None):
     driving a platform the panel says is unavailable, in either direction. On a
     host with no usable driver it binds an ``UnavailableDriver`` that refuses each
     step with the probe's own reason and hint.
+
+    ``context`` (H287) is a ``PerformContext`` naming who the steps are for — the
+    agent that asked and the origin of the turn it asked in; each step's kernel
+    decision is then made for that requester. None keeps the default identity.
     """
     from agents.core.desktop_drivers import UnavailableDriver
     from agents.core.desktop_operator import DesktopActionExecutor, GovernedDesktop
@@ -249,11 +253,12 @@ def build_desktop_runtime(orch, *, authorizer=None):
     executor = DesktopActionExecutor(
         driver,
         authorizer=authorizer if authorizer is not None else make_action_kernel(orch),
+        context=context,
     )
     return GovernedDesktop(driver=driver, action_executor=executor)
 
 
-async def execute_desktop_steps(orch, steps, *, approver=None, authorizer=None):
+async def execute_desktop_steps(orch, steps, *, approver=None, authorizer=None, context=None):
     """Run a validated plan against a fresh live runtime and always release it."""
     from agents.core.desktop_operator import (
         DesktopProposalError,
@@ -264,7 +269,10 @@ async def execute_desktop_steps(orch, steps, *, approver=None, authorizer=None):
         proposal = validate_desktop_run_args({"steps": steps})
     except DesktopProposalError as exc:
         return {"ok": False, "reason": exc.reason}
-    runtime = build_desktop_runtime(orch, authorizer=authorizer)
+    # H287 — only a caller that knows who asked names the requester (the approved
+    # rail); the read-only route below names none, and its call is unchanged.
+    requester = {} if context is None else {"context": context}
+    runtime = build_desktop_runtime(orch, authorizer=authorizer, **requester)
     try:
         return await runtime.run_live(proposal["steps"], approver=approver)
     finally:

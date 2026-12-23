@@ -199,9 +199,41 @@ until the owner agrees to the new document. The extension's *version* is deliber
 not in the digest: a bugfix that declares the same surface is the same agreement, and
 re-asking on every patch is how an owner learns to click through a consent screen.
 
+### Leave a capability off
+
+You can agree to part of what an extension declares. Name each capability to leave
+off; everything else it declares is granted:
+
+```console
+nerva extensions consent boats.json --decline events.observe
+nerva extensions activate boats.json
+```
+
+The screen marks each declined capability `(declined: stays off)` and ends with
+`Left off: ...` before it asks. The CLI refuses a `--decline` that names a capability
+the descriptor does not declare, one that leaves nothing to grant, or one combined
+with `--revoke`, and sends nothing. The route takes the same choice as
+`"capabilities": [...]`, the ones to grant, and only on a grant: with `preview` or
+`revoke` it answers `capabilities_only_when_granting`.
+
+The extension's `register()` must still return its whole declaration, so a partial
+grant proves the same code as a full one. Activation then exposes only the granted
+part. A declined tool is not on the tool surface. A declined command is not
+registered, and a restart does not restore it. A declined event is never delivered.
+`nerva extensions list` reports only granted handlers as callable.
+
+A partial grant records the whole document you reviewed and the part you agreed
+to. Any later change to the declaration asks again, even one that drops what you
+declined. Changing which capabilities you grant is a new grant: a running activation
+refuses its next call until you activate again. Running `consent` again without
+`--decline` shows `You agreed before to all of this except: ...`, so agreeing cannot
+widen the grant unnoticed. A hub that predates partial grants reads one as
+`changed` and activates nothing.
+
 Consent defaults to off and **fails closed**: a missing, unreadable, oversized,
 symlinked or wrong-version consent store reports `not_granted`. There is no "unknown"
-state, because a runtime cannot act on one.
+state, because a runtime cannot act on one. A partial grant whose fields are missing
+or malformed grants nothing.
 
 `--revoke` withdraws consent *and* takes the extension's tools off the surface in the
 same call, with in-flight calls cancelled. The activation is dropped even if

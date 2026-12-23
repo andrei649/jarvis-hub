@@ -25,6 +25,13 @@ from typing import Any
 
 MASK = "••••••"
 AGENT_FIELDS = ("model", "status", "tier", "llm_policy", "channel", "approved_models", "plugins", "name")
+#: G1 — what a pin its declaration refuses means for the value readers get (the managed
+#: layer's ``note``): in a process that read a valid pin before the change, that pin stays
+#: in force (``settings_db._pinned_value``); a process that never read one cannot know
+#: what a running hub holds, and a hub's load refuses to start on it.
+KEPT_PIN = "the pinned value is invalid: the last valid pin, read before it changed, stays in force"
+UNAPPLIED_PIN = ("the pinned value is invalid and not applied here; a hub that read a valid pin before it "
+                 "changed keeps that pin in force, and a hub refuses to start on it until it is fixed")
 
 
 def _masked(value: Any, secret: bool) -> Any:
@@ -82,17 +89,22 @@ def explain_setting(category: str, key: str) -> dict[str, Any] | None:
                        "names": [{"name": r.get("name"), "set": bool(r.get("set")),
                                   **({"refused": r["refused"]} if r.get("refused") else {})} for r in refs]})
     managed = (row or {}).get("managed")
+    # an invalid pin is never applied, but the last valid pin this process read stays in
+    # force: then the managed plane still supplies what every reader here gets
+    kept = (isinstance(managed, Mapping) and bool(managed.get("invalid"))
+            and settings_db._LAST_VALID_PIN.get((category, key)) is not None)
     if isinstance(managed, Mapping):
         layers.append({"plane": "managed", "source": managed.get("source"),
-                       "leaves": managed.get("leaves") or [], "applies": not managed.get("invalid"),
-                       **({"invalid": managed["invalid"]} if managed.get("invalid") else {})})
+                       "leaves": managed.get("leaves") or [], "applies": not managed.get("invalid") or kept,
+                       **({"invalid": managed["invalid"], "note": KEPT_PIN if kept else UNAPPLIED_PIN}
+                          if managed.get("invalid") else {})})
     overlay = (row or {}).get("overlay")
     if overlay:
         layers.append({"plane": "posture", "source": overlay, "value": _masked(row.get("in_effect"), secret),
                        "scope": "the hub's runtime settings (the orchestrator applies it over what readers "
                                 "of the store see)"})
     # which plane supplied what a reader gets
-    if isinstance(managed, Mapping) and not managed.get("invalid"):
+    if isinstance(managed, Mapping) and (not managed.get("invalid") or kept):
         supplied = "managed"
     elif expands:
         supplied = "environment reference"
@@ -228,5 +240,5 @@ def explain(name: str, environ: Mapping[str, str] | None = None) -> dict[str, An
     return explain_setting(category, key) if key else None
 
 
-__all__ = ["AGENT_FIELDS", "MASK", "env_surface", "explain", "explain_agent", "explain_env",
-           "explain_setting"]
+__all__ = ["AGENT_FIELDS", "KEPT_PIN", "MASK", "UNAPPLIED_PIN", "env_surface", "explain", "explain_agent",
+           "explain_env", "explain_setting"]

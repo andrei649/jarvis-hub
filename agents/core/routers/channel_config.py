@@ -15,7 +15,9 @@ in ``agents/core/channel_config.py``:
 * ``DELETE /api/admin/channels/{channel_id}/secret/{name}`` — remove a stored secret.
 
 ``.env`` wins (409 ``env_managed``); an administrator's pin or managed mode refuses (409
-``managed``, audited); an unknown channel or name is 404.
+``managed``, audited); a name on the shared denylist for persistent environment writes
+refuses (H499, 409 ``env_write_refused`` naming the variable, audited); an unknown channel or
+name is 404.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictStr
 
 from agents.core import channel_config as cc
 from agents.core.app_state import get_orch
+from agents.core.code_env import EnvWriteRefused
 from agents.core.managed_scope import ManagedRefused
 from agents.core.routers._deps import admin_guard
 from agents.core.routers.integrations_setup import _QuietRoute, same_origin_write
@@ -94,6 +97,13 @@ async def _managed(exc: ManagedRefused, channel_id: str) -> Any:
     return nocache_json(exc.payload(), status_code=409)
 
 
+async def _denied(exc: EnvWriteRefused, channel_id: str) -> Any:
+    """H499 — a name on the shared denylist for persistent environment writes: 409 naming
+    the variable (never the value), audited."""
+    await _audit(f"channels: {channel_id} write refused: {exc}", "settings_env_write_refused")
+    return nocache_json(exc.payload(), status_code=409)
+
+
 def _row(channel_id: str) -> dict | None:
     body = cc.listing(_running())
     return next((c for c in body["channels"] if c["id"] == channel_id), None)
@@ -111,6 +121,8 @@ async def channel_config_put(body: PlainBody, channel_id: str = Path(..., patter
         result = await asyncio.to_thread(cc.set_plain, channel_id, dict(body.values))
     except KeyError:
         return _not_found()
+    except EnvWriteRefused as exc:
+        return await _denied(exc, channel_id)
     except cc.InvalidValue as exc:
         return nocache_json({"error": "invalid_value", "field": str(exc)}, status_code=422)
     except cc.EnvOwned as exc:
@@ -129,6 +141,8 @@ async def channel_secret_put(body: SecretBody, channel_id: str = Path(..., patte
         state = await asyncio.to_thread(cc.set_secret, channel_id, body.name, body.value.get_secret_value())
     except KeyError:
         return _not_found()
+    except EnvWriteRefused as exc:
+        return await _denied(exc, channel_id)
     except ValueError:
         return nocache_json({"error": "invalid_value", "field": body.name}, status_code=422)
     except cc.EnvOwned as exc:

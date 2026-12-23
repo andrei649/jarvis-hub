@@ -78,6 +78,19 @@ services (Tavily, Exa, Brave Search, Parallel), the cloud model providers that t
 - **`.env` still works and wins.** A key or search choice set in `.env` (or the hub's
   environment) is shown as "set in .env" and cannot be changed or removed from the panel.
   At start, a key stored from the panel is used only when `.env` does not set that name.
+- **Names a settings screen never stores.** A value saved here ends up in the hub's own
+  environment, which every program the hub starts inherits. So the Integrations and Channels
+  panels refuse, with a message naming the variable (never your value), any name that decides
+  what programs load, launch or trust (`PATH`, `LD_PRELOAD`, `PYTHONPATH`, `NODE_OPTIONS`,
+  `EDITOR`, `GIT_*` …), where traffic and packages come from (`HTTPS_PROXY`, `PIP_INDEX_URL`
+  …), or the hub's own configuration (`NERVA_*`, `JARVIS_*`, `HERMES_*`, `DEV_MODE`); the
+  refusal is in the audit log. A stored value under such a name (an older build, a hand edit)
+  is skipped at start. If you really need one, set it in `.env` or the hub's environment: a
+  value set there keeps working. The one list is `persistent_write_refusal` in
+  `agents/core/code_env.py`. The panels also store only names they declare (a provider key the
+  Integrations panel lists, a Channels secret, the search and video choices); any other name is
+  refused before anything is stored (H270). Installing an MCP server from the catalog or a link
+  meets the same list (`docs/MCP_CATALOG.md`).
 - **Shared key names.** A name several providers read (`DASHSCOPE_API_KEY`) is one key: the
   panel asks whether it is the same key for all of them, shows it as "shared key" on the
   others, does not test it there, and removing it from one provider keeps it for the rest.
@@ -89,6 +102,26 @@ services (Tavily, Exa, Brave Search, Parallel), the cloud model providers that t
   choice needs your acknowledgement (data handling not verified, no known price), one card
   shows the facts and "I understand, use it" records your consent in the audit log.
 - Only an admin token opens the panel.
+
+**Guests do not spend your keys.** A guest is a HUD user token, a paired chat sender who is
+not you, a guest API key or a remote room member. A guest's turns use local models and none
+of your keys, MCP servers, search services, skill setup values or secret handles until you
+share that one integration. Use **Console → Trust → Posture → credentials shared with
+guests** to share it.
+
+- **Every guest:** pick the kind (cloud model provider, MCP server, web search backend,
+  skill setup values or secret handle), type its name (`openai`, `github`) and choose
+  **share with guests**.
+- **One guest only:** after the name, type `@`, the guest's channel and its sender ID. The
+  guest can see both with `/whoami`. For example, `openai@telegram:7` shares your OpenAI
+  provider with Telegram user 7 only. A guest API key is named `openai_api:apikey:<key id>`
+  (`python -m agents.core.openai_api keys list` shows the ID). Any other sender on that
+  channel is refused, and the same ID on another channel is refused too.
+- HUD user tokens and the website widget do not give a sender ID. These guests can use only
+  an integration shared with every guest.
+- Each share records who made it and when, and is written to the audit log. "Stop sharing"
+  removes that one share immediately. A share for every guest and a share for one guest are
+  separate, so stopping one leaves the other in place.
 
 ## 6. Daily use
 

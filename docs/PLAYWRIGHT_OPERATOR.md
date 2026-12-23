@@ -153,3 +153,20 @@ Accessibility output, typed text, local grounding output, and screenshot bytes a
 Screenshots are byte-checked before base64 encoding. Optional imports and backend startup are
 lazy, so standard CI and default Jarvis startup require neither `pywinauto` nor Pillow. Raw
 Windows, dependency, path, and window-title exceptions are reduced to bounded reason codes.
+
+## Who a desktop run is for (H287)
+
+An agent asks for a desktop run, and the run happens later, after you accept its card. The
+accepted card records who asked: the agent, and whether the request came from a turn that read
+untrusted content, such as a message from an outside channel. When the run starts, the Action
+Kernel decides every step for that agent and that origin, the first look at the screen
+included, and its audit entries name that agent rather than the default assistant. Because you
+accepted these exact steps, a step the kernel would otherwise hold for approval still runs; a
+step it refuses does not. A sub-agent asks as the agent it works for, and its card says so.
+
+If the task that reaches the desktop names another agent or origin than the accepted card,
+nothing is touched. The result is a failure with the reason `desktop_identity_mismatch`, given
+before the screen is observed. A single step offered under another agent or origin is refused
+with the same reason. You should not normally see it. It means the task changed between your
+approval and the run, so do not retry it; ask again so that a fresh card is raised. An approved
+terminal command is held to the same rule and fails with `terminal_request_changed`.

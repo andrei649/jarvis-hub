@@ -34,6 +34,13 @@ own turns (any surface) and turns with no human in them (heartbeats, jobs, workf
 the ``system`` principal) use the owner's credentials as before. Anything the
 classifier cannot place is a guest; an unreadable share ledger shares nothing.
 
+A share is made either for every guest (``mcp:github``) or for **one guest**
+(``mcp:github@telegram:7``): the guest is named ``<channel>:<sender>``, as ``/whoami``
+shows it, and the grant is resolved per principal — another sender on the same channel,
+the same sender id on another channel, and a guest its channel names no sender for (the
+HUD's user tokens, the widget) are refused. Only a share for every guest reaches a guest
+without a key of its own (:attr:`TurnIdentity.guest`).
+
 What was already in place and is not repeated here: guest turns get no plugin data, no
 core memory and no long-term recall (G12); gated tools are never offered to a guest
 (``tool_profiles``); an ``execute_code`` interpreter receives declared environment
@@ -69,6 +76,14 @@ KINDS: tuple[str, ...] = (KIND_PROVIDER, KIND_MCP, KIND_WEB_SEARCH, KIND_SKILL, 
 REASON = "credential_not_shared"
 MAX_SHARES = 256
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}\Z")
+#: ``<kind>:<name>@<channel>:<sender>`` — a share for one guest. A name never holds an
+#: ``@``, so the first one separates the integration from the guest.
+GUEST_SEPARATOR = "@"
+#: One guest: the channel and the sender id the channel established. A sender this cannot
+#: spell exactly is not grantable on its own (only a share for every guest reaches it).
+_GUEST = re.compile(r"[a-z0-9_]{1,32}:[A-Za-z0-9._:@+=/-]{1,160}\Z")
+#: A turn whose channel was never established names no one (``tool_profiles``).
+_UNNAMED_CHANNEL = "unknown"
 _LOCK = threading.Lock()
 _WRITE_LOCK = threading.Lock()
 _override_path: Path | None = None
@@ -94,6 +109,18 @@ class TurnIdentity:
     def is_guest(self) -> bool:
         return self.kind == IDENTITY_GUEST
 
+    @property
+    def guest(self) -> str | None:
+        """This guest's own key (``<channel>:<sender>``), how a share names one guest. None
+        for the owner, the system principal and a guest its channel names no sender for."""
+        if not self.is_guest or not self.sender:
+            return None
+        key = f"{self.channel.strip().lower()}:{self.sender}"
+        try:
+            return guest_key(key)
+        except ValueError:
+            return None
+
 
 def integration_key(kind: str, name: str) -> str:
     """``kind:name`` after validation (``ValueError`` on an unknown kind or bad name)."""
@@ -110,6 +137,29 @@ def parse_integration(text: str) -> tuple[str, str]:
         raise ValueError("integration must be '<kind>:<name>'")
     integration_key(kind, name)
     return kind, name
+
+
+def guest_key(text: str) -> str:
+    """One guest's key after validation (``ValueError`` when it does not name one guest)."""
+    if (not isinstance(text, str) or not _GUEST.fullmatch(text)
+            or text.partition(":")[0] == _UNNAMED_CHANNEL):
+        raise ValueError("a guest is '<channel>:<sender>', the channel and sender id /whoami shows")
+    return text
+
+
+def grant_key(kind: str, name: str, guest: str | None = None) -> str:
+    """``kind:name`` (every guest) or ``kind:name@channel:sender`` (one guest), validated."""
+    integration = integration_key(kind, name)
+    if guest is None:
+        return integration
+    return f"{integration}{GUEST_SEPARATOR}{guest_key(guest)}"
+
+
+def parse_grant(text: str) -> tuple[str, str, str | None]:
+    """``(kind, name, guest)`` from a grant's text; *guest* is None for every guest."""
+    integration, sep, guest = str(text or "").partition(GUEST_SEPARATOR)
+    kind, name = parse_integration(integration)
+    return kind, name, (guest_key(guest) if sep else None)
 
 
 #: The hub machine's own voice pipeline (wake word -> STT on the host microphone,
@@ -205,10 +255,10 @@ def _read() -> dict[str, dict]:
         if not isinstance(mac, str) or not hmac.compare_digest(mac, _mac(rows)):
             raise ValueError("share ledger integrity check failed")
         shares: dict[str, dict] = {}
-        for integration, row in list(rows.items())[:MAX_SHARES]:
-            parse_integration(integration)
+        for grant, row in list(rows.items())[:MAX_SHARES]:
+            parse_grant(grant)
             if isinstance(row, dict):
-                shares[integration] = {k: row[k] for k in ("at", "by", "note") if k in row}
+                shares[grant] = {k: row[k] for k in ("at", "by", "note") if k in row}
     except Exception:
         logger.warning("credential share ledger malformed or not written by this hub; nothing is shared")
         return {}
@@ -218,12 +268,18 @@ def _read() -> dict[str, dict]:
 
 
 def list_shares() -> list[dict]:
-    return [{"integration": k, **v} for k, v in sorted(_read().items())]
+    """Each grant under its text (``integration``); a share for one guest also names it."""
+    rows = []
+    for grant, row in sorted(_read().items()):
+        guest = parse_grant(grant)[2]
+        rows.append({"integration": grant, **({"guest": guest} if guest else {}), **row})
+    return rows
 
 
-def is_shared(kind: str, name: str) -> bool:
+def is_shared(kind: str, name: str, guest: str | None = None) -> bool:
+    """Whether this integration is shared with every guest (*guest* None) or with that one."""
     try:
-        return integration_key(kind, name) in _read()
+        return grant_key(kind, name, guest) in _read()
     except ValueError:
         return False
 
@@ -272,42 +328,59 @@ def _write(shares: dict[str, dict]) -> None:
         _cache.update(key=None, shares={})
 
 
-def share(kind: str, name: str, *, by: str = "owner", note: str = "", audit: Any = None) -> dict:
-    """Record that guests may use the owner's credential for this one integration."""
-    integration = integration_key(kind, name)
+def share(kind: str, name: str, *, guest: str | None = None, by: str = "owner", note: str = "",
+          audit: Any = None) -> dict:
+    """Record that guests may use the owner's credential for this one integration: every
+    guest, or only the one *guest* (``<channel>:<sender>``)."""
+    grant = grant_key(kind, name, guest)
     note = str(note or "")[:200]
     with _WRITE_LOCK:
         shares = _read()
-        if integration not in shares and len(shares) >= MAX_SHARES:
+        if grant not in shares and len(shares) >= MAX_SHARES:
             raise ValueError("too many shared integrations")
         # Audit first: a share the audit could not record is not granted.
-        _audit(audit, "credential_shared_with_guests", integration, by)
-        shares[integration] = {"at": time.time(), "by": str(by)[:64], "note": note}
+        _audit(audit, "credential_shared_with_guests", grant, by)
+        shares[grant] = {"at": time.time(), "by": str(by)[:64], "note": note}
         _write(shares)
-    # FP: logs the integration key ("kind:name") and the actor, never credential material.
+    # FP: logs the grant ("kind:name", or "kind:name@channel:sender" for one guest) and the
+    # actor, never credential material.
     # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
-    logger.info("credential %s shared with guests by %s", integration, by)
-    return {"integration": integration, "shared": True, **shares[integration]}
+    logger.info("credential %s shared with guests by %s", grant, by)
+    return {"integration": grant, "shared": True, **({"guest": guest} if guest else {}),
+            **shares[grant]}
 
 
-def unshare(kind: str, name: str, *, by: str = "owner", audit: Any = None) -> dict:
-    integration = integration_key(kind, name)
+def unshare(kind: str, name: str, *, guest: str | None = None, by: str = "owner",
+            audit: Any = None) -> dict:
+    """Withdraw one grant: the share for every guest, or the one for *guest*. The other
+    grants of the same integration are separate and stay."""
+    grant = grant_key(kind, name, guest)
     with _WRITE_LOCK:
         shares = _read()
-        existed = shares.pop(integration, None) is not None
+        existed = shares.pop(grant, None) is not None
         # Audit first, as for a share: an unshare the audit could not record changes nothing.
-        _audit(audit, "credential_unshared", integration, by)
+        _audit(audit, "credential_unshared", grant, by)
         _write(shares)
-    return {"integration": integration, "shared": False, "changed": existed}
+    return {"integration": grant, "shared": False, "changed": existed}
 
 
 # ── the check every credential seam asks ─────────────────────────────────────
 
 def allowed(kind: str, name: str, *, principal: Any = None, origin: str | None = None) -> bool:
+    """Resolved per principal: the owner's and the system's turns always; a guest's only
+    when the integration is shared with every guest or with this guest by its own key."""
     identity = turn_identity(principal, origin)
     if not identity.is_guest:
         return True
-    return is_shared(kind, name)
+    try:
+        integration = integration_key(kind, name)
+    except ValueError:
+        return False
+    shares = _read()
+    if integration in shares:
+        return True
+    guest = identity.guest
+    return guest is not None and f"{integration}{GUEST_SEPARATOR}{guest}" in shares
 
 
 def check(kind: str, name: str, *, principal: Any = None, origin: str | None = None) -> None:
@@ -329,12 +402,14 @@ def check(kind: str, name: str, *, principal: Any = None, origin: str | None = N
 def describe() -> dict:
     """The posture the security page and support bundles show."""
     return {"kinds": list(KINDS), "shares": list_shares(),
-            "rule": "guest turns use no owner credential unless the owner shares that integration"}
+            "rule": "guest turns use no owner credential unless the owner shares that integration "
+                    "with every guest or with that one guest"}
 
 
 __all__ = [
-    "CredentialNotShared", "IDENTITY_GUEST", "IDENTITY_OWNER", "IDENTITY_SYSTEM", "KINDS",
-    "KIND_MCP", "KIND_PROVIDER", "KIND_SECRET", "KIND_SKILL", "KIND_WEB_SEARCH", "REASON",
-    "TurnIdentity", "allowed", "check", "describe", "integration_key", "is_shared",
-    "list_shares", "parse_integration", "share", "turn_identity", "unshare",
+    "CredentialNotShared", "GUEST_SEPARATOR", "IDENTITY_GUEST", "IDENTITY_OWNER",
+    "IDENTITY_SYSTEM", "KINDS", "KIND_MCP", "KIND_PROVIDER", "KIND_SECRET", "KIND_SKILL",
+    "KIND_WEB_SEARCH", "REASON", "TurnIdentity", "allowed", "check", "describe", "grant_key",
+    "guest_key", "integration_key", "is_shared", "list_shares", "parse_grant",
+    "parse_integration", "share", "turn_identity", "unshare",
 ]

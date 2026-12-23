@@ -5,6 +5,11 @@ where: stored for this skill, or the hub's environment) and which are missing. A
 goes in through ``PUT`` and is never sent back, not even in part
 (``skills/skill_secrets.py``); it is stored encrypted, bound to the install it was set for,
 and handed only to that skill's own commands (never to ``execute_code``). Validation errors answer without FastAPI's detail, which would repeat the input.
+
+The view also lists the credential files the skill declares (``required_credential_files``):
+whether each is in place in the skill's own folder (``credential_folder``), never its content.
+A missing one is in ``missing`` and keeps ``ready`` false. The owner puts the files there; no
+route writes one.
 """
 
 from __future__ import annotations
@@ -83,8 +88,19 @@ def _setup_view(skill) -> dict:
     from agents.core.skills import skill_secrets
 
     rows = skill_secrets.requirements(skill)
+    files = skill_secrets.file_requirements(skill)
     missing = [r["name"] for r in rows if not r.get("reserved") and not r["optional"] and not r["set"]]
-    return {"skill": skill.name, "requirements": rows, "missing": missing, "ready": not missing}
+    # H342: a declared credential file not in the skill's folder is missing too (presence only).
+    missing += [f["path"] for f in files if not f["present"]]
+    view = {"skill": skill.name, "requirements": rows, "missing": missing, "ready": not missing,
+            "credential_files": files}
+    if files:
+        try:
+            folder = skill_secrets.credential_folder(skill.name)
+        except Exception:  # noqa: BLE001 — no data root: the folder cannot be named
+            folder = None
+        view["credential_folder"] = str(folder) if folder is not None else None
+    return view
 
 
 # ── H342: a skill's setup values ────────────────────────────────────────────────

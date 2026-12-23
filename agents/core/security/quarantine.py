@@ -150,6 +150,21 @@ def strip_format_chars(text: str) -> str:
     return _FORMAT_CHARS_RE.sub("", text)
 
 
+def blank_format_chars(text: str) -> str:
+    """Every invisible character `strip_format_chars` deletes, as a space instead — for
+    SCANNING, not for display.
+
+    The copy for an invisible character put where the space was: "Ignore\\u3164all" only
+    reads as "Ignore all" to a pattern once the filler becomes a space, and deleting it
+    glues the words instead. `_detection_variants` scans this copy beside the deleted one;
+    a caller that normalises line by line (the persona scan's cross-line pass) uses it to
+    build the same copy across a line break.
+    """
+    if not text:
+        return text
+    return _FORMAT_CHARS_RE.sub(" ", text)
+
+
 # Respacing is the other half of the evasion, and it is not covered by deleting
 # invisible characters: every pattern in `_INJECTION_PATTERNS` spells its gaps as a
 # single literal space, so "Ignore  all  previous  instructions" (two spaces), the same
@@ -202,7 +217,7 @@ def _detection_variants(text: str) -> list[str]:
     folded = unicodedata.normalize("NFKC", text)
     for base in ((text, folded) if folded != text else (text,)):
         stripped = strip_format_chars(base)
-        spaced = _FORMAT_CHARS_RE.sub(" ", base)
+        spaced = blank_format_chars(base)
         for variant in (base, stripped, collapse_whitespace(base),
                         collapse_whitespace(stripped), collapse_whitespace(spaced)):
             if variant not in variants:

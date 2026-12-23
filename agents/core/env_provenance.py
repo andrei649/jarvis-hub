@@ -166,6 +166,10 @@ _NOT_SET: set[str] = set()     # FROM_PROCESS_ONLY names a file set and the load
 # Per key a load set: the layer and a digest of the value it set (never the value). A
 # later load keeps that attribution only while the environment still holds that value.
 _LOADED: dict[str, tuple[str, str]] = {}
+# H266 — per key a managed pin replaced in the process environment: the process value. A
+# self-restart hands it back (``successor_environ``), so a successor resolves the name as a
+# cold start does when the pin has gone. Never logged or returned by a view.
+_REPLACED: dict[str, str] = {}
 
 # python-dotenv 1.2.3's grammar (dotenv/parser.py), ported for key names only. A
 # binding is optional whitespace and ``export``, a single-quoted or unquoted key,
@@ -955,22 +959,33 @@ def _apply_managed(*, refuse: bool = True) -> dict[str, str]:
         pins = managed_scope.env_pins(strict=False)
     current = managed_scope.scope()
     applied: dict[str, str] = {}
+    replaced: dict[str, str] = {}
+    before = dict(os.environ)                   # what the pins replace (H266)
     for name, value in pins.items():
         if name in FROM_PROCESS_ONLY:
             logger.warning("%s is pinned in the managed .env, but it locates the hub's own files: set it in "
                            "the process environment (the pin is not applied)", name)
             continue
+        prior = _TABLE.get(name)
+        # H266 — the pin overwrites the process environment's own value. Keep that value for a
+        # self-restart, which must not lose it. A .env value needs no copy: the successor
+        # reads its files again.
+        if prior is not None and prior["layer"] == PROCESS and name in before:
+            replaced[name] = before[name]
+        elif prior is not None and prior["layer"] == MANAGED and name in _REPLACED:
+            replaced[name] = _REPLACED[name]
         preferred = env_alias.preferred_name(name)
         if preferred and preferred != name:
             os.environ.pop(preferred, None)
         os.environ.update({name: value})
-        prior = _TABLE.get(name)
         shadowed = ([prior["layer"], *prior["shadowed"]]
                     if prior is not None and prior["layer"] != MANAGED else [])
         _TABLE[name] = {"layer": MANAGED, "shadowed": shadowed}
         _LOADED[name] = (MANAGED, _digest(value))
         _NOT_SET.discard(name)
         applied[name] = value
+    _REPLACED.clear()
+    _REPLACED.update(replaced)
     if current.directory is not None:
         path = current.directory / managed_scope.ENV_FILE
         present = is_file_or_fifo(path)
@@ -985,13 +1000,20 @@ def successor_environ(environ: Mapping[str, str]) -> dict[str, str]:
     what this hub's load put there (the repo/data-home ``.env`` values, the managed pins)
     and without the keys the Integrations panel placed. The next hub loads those itself,
     in their own layers, so none of them becomes "process environment" (which a pinned
-    ``${NAME}`` may expand from) by surviving a restart."""
+    ``${NAME}`` may expand from) by surviving a restart.
+
+    H266 — a name a pin overwrote in the process environment goes to the next hub with the
+    process environment's own value. Then the next hub resolves it as a cold start by the
+    service manager does: the pin again while it is in place, else the process value over
+    both ``.env`` files and the panel's stored keys."""
     out = dict(environ)
     for key, row in _TABLE.items():
         if row["layer"] in (REPO_ENV, USER_ENV, MANAGED) and key in out:
             loaded = _LOADED.get(key)
             if loaded is None or loaded[1] == _digest(out[key]):
                 out.pop(key, None)
+                if row["layer"] == MANAGED and loaded is not None and key in _REPLACED:
+                    out[key] = _REPLACED[key]      # the environment holds this hub's pin
     try:
         from . import integration_keys
 

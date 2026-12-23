@@ -1410,6 +1410,8 @@ class TaskQueue:
         group_id = self._withdraw_task_group_locked(row['id'])
         self._conn.execute('INSERT INTO task_approval_expiry_effects(task_id,expired_at,group_id) VALUES(?,?,?)',
                            (row['id'], at, group_id))
+        # H486: nobody answered in time; that is a "no" on the chat denial tally.
+        self._record_chat_expiry_denial_locked(_row_to_task(row))
         return ApprovalExpiryEffect(row['id'], at, group_id)
 
     def _raise_due_approval_locked(self, row, now, *, reopening=False):
@@ -2996,19 +2998,29 @@ class TaskQueue:
         except (sqlite3.Error, ValueError, TypeError, KeyError):
             return None
 
-    def _chat_denial_consumer_locked(self, task: Task) -> sqlite3.Row | None:
-        """Return only the server-created, ready association for this task birth."""
+    def _chat_denial_consumer_locked(self, task: Task, *,
+                                     any_tool: bool = False) -> sqlite3.Row | None:
+        """Return only the server-created, ready association for this task birth.
+
+        A terminal call by default. ``any_tool`` (H486) also accepts the ready card
+        of any other gated tool the chat model asked for: only to count, and to
+        show, a settled "no" on the shared denial tally, never a reset or a grant.
+        """
         row = self._conn.execute('''SELECT t.*, o.session_id, o.session_instance, o.principal_key
             FROM chat_approval_tasks t JOIN chat_approval_origins o ON o.origin_id=t.origin_id
             WHERE t.task_id=? AND t.ready=1 AND t.task_birth=?''',
             (task.id, task.created_at)).fetchone()
-        return row if (row is not None and row['tool'] == 'terminal_run'
+        return row if (row is not None
+                       and (row['tool'] == 'terminal_run'
+                            or (any_tool and type(row['tool']) is str
+                                and 0 < len(row['tool']) <= 128))
                        and isinstance(row['intent_sha256'], str)
                        and _SHA256_HEX.fullmatch(row['intent_sha256']) is not None) else None
 
-    def _record_chat_guardian_denial_locked(self, task: Task, snapshot_sha256: str) -> None:
+    def _record_chat_guardian_denial_locked(self, task: Task, snapshot_sha256: str, *,
+                                            any_tool: bool = False) -> None:
         """Append one exact event and increment its consumer in the caller's CAS."""
-        consumer = self._chat_denial_consumer_locked(task)
+        consumer = self._chat_denial_consumer_locked(task, any_tool=any_tool)
         if consumer is None:
             return
         key = (consumer['session_id'], consumer['session_instance'], consumer['principal_key'])
@@ -3055,14 +3067,15 @@ class TaskQueue:
                 (consumer['session_id'], consumer['session_instance'], consumer['principal_key']))
 
     def _record_chat_owner_denial_locked(self, task: Task) -> None:
-        """Count the owner's rejection of a chat terminal call as one denial event.
+        """Count the owner's rejection of a chat approval card as one denial event.
 
         Runs inside the rejecting CAS on the pre-decision row. Only a ready chat
-        terminal association counts; the snapshot is the same digest a reviewer's
-        DENY binds to, so a task already denied under it (reviewer first, then the
+        association counts: a terminal call, or since H486 any other gated tool the
+        chat model asked for. The snapshot is the same digest a reviewer's DENY
+        binds to, so a task already denied under it (reviewer first, then the
         owner's reject of the same card) is one event, never two.
         """
-        consumer = self._chat_denial_consumer_locked(task)
+        consumer = self._chat_denial_consumer_locked(task, any_tool=True)
         if consumer is None:
             return
         original = replace(task, status=TaskStatus.BLOCKED.value,
@@ -3071,7 +3084,16 @@ class TaskQueue:
         snapshot = self._approval_snapshot_digest_locked(original)
         if snapshot is None or consumer['denial_snapshot_sha256'] == snapshot:
             return
-        self._record_chat_guardian_denial_locked(task, snapshot)
+        self._record_chat_guardian_denial_locked(task, snapshot, any_tool=True)
+
+    def _record_chat_expiry_denial_locked(self, task: Task) -> None:
+        """H486: a chat card nobody answered before its deadline is one denial event.
+
+        Silence is not consent. Runs inside the expiring CAS on the pre-expiry row,
+        with the owner reject's rules: the same tally, one event per exact snapshot
+        (a card the reviewer already denied is not counted again), and no reset.
+        """
+        self._record_chat_owner_denial_locked(task)
 
     @staticmethod
     def _owner_rejected(task: Task) -> bool:
@@ -3095,12 +3117,15 @@ class TaskQueue:
                 or type(sequence) is not int or sequence <= 0):
             return None
         row = self._conn.execute('SELECT * FROM tasks WHERE id=?', (task.id,)).fetchone()
+        # H486: the owner's "no" on any chat card, or a card nobody answered before its
+        # deadline, is itself the denial; no reviewer opinion is required.
+        settled = self._owner_rejected(task) or task.status == TaskStatus.EXPIRED.value
         if task.status == TaskStatus.BLOCKED.value:
             if (not approval_is_pending(task) or task.decided_by != 'policy'
                     or task.decision != 'needs-approval' or task.human_decision is not None):
                 return None
-        elif self._owner_rejected(task):
-            pass  # The owner's reject is the denial; no reviewer opinion is required.
+        elif settled:
+            pass
         elif task.status == TaskStatus.REJECTED.value:
             if self._smart_terminal_denial_locked(task.id, snapshot) is None:
                 bound = self._conn.execute('SELECT * FROM task_owner_once WHERE task_id=?',
@@ -3125,13 +3150,13 @@ class TaskQueue:
                            mediation_execution_id=None, human_decision=None)
         if self._approval_snapshot_digest_locked(original) != snapshot:
             return None
-        if not self._owner_rejected(task):
+        if not settled:
             opinion = self._conn.execute('''SELECT snapshot_sha256,annotation,receipt,signature
                 FROM task_smart_approvals WHERE task_id=? AND snapshot_sha256=?''',
                 (task.id, snapshot)).fetchone()
             if opinion is None or self._unsigned_smart_hold_verdict(opinion) != 'deny':
                 return None
-        consumer = self._chat_denial_consumer_locked(task)
+        consumer = self._chat_denial_consumer_locked(task, any_tool=settled)
         if consumer is None:
             return None
         tally = self._conn.execute('''SELECT consecutive_denials,epoch

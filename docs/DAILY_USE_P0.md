@@ -275,32 +275,128 @@ The 646 in-scope requirements include the 186 supported at review. Start with th
 
 | Steps | P0 requirements | With new evidence | What to establish before switching |
 | --- | ---: | ---: | --- |
-| [01–05](#try-a-local-conversation-and-recover-it) | 57 | 19 | Know which model receives a conversation and recover it after an interruption. |
-| [06–10](#bring-work-across-without-losing-originals) | 40 | 16 | Move selected work, check omissions and undo the move with originals intact. |
-| [11–15](#trust-one-skill-and-one-external-tool) | 42 | 6 | Run a trusted procedure and an external tool within the permissions you chose. |
-| [16–19](#run-a-recurring-task-without-duplicate-effects) | 27 | 17 | Recover a scheduled job and confirm delivery without repeating an action. |
-| [20–26](#extend-the-workflows-that-passed) | 54 | 4 | Extend proven workflows across more models, memory stores, skills and clients. |
+| [01–05](#try-a-local-conversation-and-recover-it) | 57 | 33 | Know which model receives a conversation and recover it after an interruption. |
+| [06–10](#bring-work-across-without-losing-originals) | 40 | 24 | Move selected work, check omissions and undo the move with originals intact. |
+| [11–15](#trust-one-skill-and-one-external-tool) | 42 | 20 | Run a trusted procedure and an external tool within the permissions you chose. |
+| [16–19](#run-a-recurring-task-without-duplicate-effects) | 27 | 20 | Recover a scheduled job and confirm delivery without repeating an action. |
+| [20–26](#extend-the-workflows-that-passed) | 54 | 12 | Extend proven workflows across more models, memory stores, skills and clients. |
 
 ### Evidence after the review
 
 For H462 and H463, [scheduled grading tests](../tests/test_h464d_company_run_grading.py) exercise a completed task before budget exhaustion, unsupported criteria, changed approval and reopened storage. The queue is real and the worker transitions are simulated. A desktop browser at two widths submitted approval cards with both a written requirement and the opt-in task check. For H593, [stop tests](../tests/test_schedule_runtime.py) cover ordinary, waiting, parked and spent runs. These results cover parts of each requirement.
 
-As of December 9 the preview has specific progress notes for **62 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
+As of December 23 the preview has specific progress notes for **109 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
 
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
 | Backlog family | P0 at review | With new evidence | IDs and trials |
 | --- | ---: | ---: | --- |
-| HM-22 · Approvals and network access | 46 | 2 | [H488](memory-write-review.md), [H555](mcp-catalog-change.md) |
-| HM-07 · Model selection | 36 | 10 | [H370](#check-daily-cloud-spending), [H031, H261](#model-selection), [H381](prompt-attribution.md), [H369, H377, H634](#compare-installed-local-models), [H374, H606, H635](#try-another-model-on-the-same-local-server) |
-| HM-04 · Chat continuity | 30 | 13 | [H210](chat-reconnect.md#when-a-chat-save-cannot-be-confirmed), [H064](chat-reconnect.md#find-name-or-copy-a-conversation-from-chat), [H180](chat-reconnect.md#open-the-same-chat-in-another-window), [H140](chat-reconnect.md#resume-the-same-reply), [H195](hermes-preview.md#branch-a-chat-or-move-it-to-a-project), [H060, H395, H678, H697](chat-reconnect.md), [H141, H436, H437, H439](hermes-preview.md) |
-| HM-13 · Scheduled work | 23 | 17 | [H462, H463, H593](automations-operations.md#verify-an-approved-goal), [H452](automations-operations.md#check-a-job-before-it-starts), [H451](automations-operations.md#check-the-scheduler-and-missed-runs), [H072](automations-operations.md#run-one-task-in-the-background), [H460, H461, H577](automations-operations.md#repeat-an-instruction-in-the-same-conversation), [H319](automations-operations.md#review-a-suggestion-from-chat), [H074, H458](automations-operations.md#manage-a-reminder-from-chat), [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery) |
-| HM-10 · Skills | 22 | 6 | [H024, H147, H346, H352, H647](skill-versions.md), [H338](chat-skills.md) |
-| HM-16 · External tools | 21 | 2 | [H300](chat-reconnect.md#check-what-an-interrupted-tool-did), [H554](mcp-independent-consent.md) |
-| HM-06 · Profiles | 16 | 4 | [H036, H250](profile-lifecycle.md), [H155](profile-lifecycle.md#open-another-profile-from-the-desktop), [H269](credential-readiness.md) |
-| HM-09 · Memory | 15 | 4 | [H045](memory-write-review.md#local-search-after-restart), [H424, H605](memory-write-review.md), [H425](memory-removal.md) |
-| HM-25 · Migration and recovery | 11 | 4 | [H005](hermes-preview.md#browse-by-source-and-recorded-calls), [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md) |
-| **Total** | **220** | **62** | |
+| HM-22 · Approvals and network access | 46 | 27 | [H488](memory-write-review.md), [H555](mcp-catalog-change.md), [H059, H253, H270, H274, H287, H411, H481, H483, H486, H495, H496, H497, H498, H499, H500, H505, H506, H509, H510, H512, H514, H563, H570, H675, H676](#added-on-december-19-and-23) |
+| HM-07 · Model selection | 36 | 13 | [H370](#check-daily-cloud-spending), [H031, H261](#model-selection), [H381](prompt-attribution.md), [H369, H377, H634](#compare-installed-local-models), [H374, H606, H635](#try-another-model-on-the-same-local-server), [H277, H364, H596](#added-on-december-19-and-23) |
+| HM-04 · Chat continuity | 30 | 14 | [H210](chat-reconnect.md#when-a-chat-save-cannot-be-confirmed), [H064](chat-reconnect.md#find-name-or-copy-a-conversation-from-chat), [H180](chat-reconnect.md#open-the-same-chat-in-another-window), [H140](chat-reconnect.md#resume-the-same-reply), [H195](hermes-preview.md#branch-a-chat-or-move-it-to-a-project), [H060, H395, H678, H697](chat-reconnect.md), [H141, H436, H437, H439](hermes-preview.md), [H081](#added-on-december-19-and-23) |
+| HM-13 · Scheduled work | 23 | 18 | [H462, H463, H593](automations-operations.md#verify-an-approved-goal), [H452](automations-operations.md#check-a-job-before-it-starts), [H451](automations-operations.md#check-the-scheduler-and-missed-runs), [H072](automations-operations.md#run-one-task-in-the-background), [H460, H461, H577](automations-operations.md#repeat-an-instruction-in-the-same-conversation), [H319](automations-operations.md#review-a-suggestion-from-chat), [H074, H458](automations-operations.md#manage-a-reminder-from-chat), [H146, H199, H449, H455, H620](automations-operations.md#recover-one-text-delivery), [H457](#added-on-december-19-and-23) |
+| HM-10 · Skills | 22 | 9 | [H024, H147, H346, H352, H647](skill-versions.md), [H338](chat-skills.md), [H342, H349, H403](#added-on-december-19-and-23) |
+| HM-16 · External tools | 21 | 7 | [H300](chat-reconnect.md#check-what-an-interrupted-tool-did), [H554](mcp-independent-consent.md), [H030, H294, H301, H585, H664](#added-on-december-19-and-23) |
+| HM-06 · Profiles | 16 | 8 | [H036, H250](profile-lifecycle.md), [H155](profile-lifecycle.md#open-another-profile-from-the-desktop), [H269](credential-readiness.md), [H248, H258, H264, H266](#added-on-december-19-and-23) |
+| HM-09 · Memory | 15 | 7 | [H045](memory-write-review.md#local-search-after-restart), [H424, H605](memory-write-review.md), [H425](memory-removal.md), [H426, H427, H443](#added-on-december-19-and-23) |
+| HM-25 · Migration and recovery | 11 | 6 | [H005](hermes-preview.md#browse-by-source-and-recorded-calls), [H162, H693](backup-rehearsal.md), [H642](hermes-preview.md), [H053, H084](#added-on-december-19-and-23) |
+| **Total** | **220** | **109** | |
+
+#### Added on December 19 and 23
+
+Each row links to its check. Most of these checks fail without the change. H364 and H664 add checks only, because the behavior was already there. A row records one advance. It does not close the requirement.
+
+**HM-22 · Approvals and network access**
+
+| Requirement | What now holds | Still open |
+| --- | --- | --- |
+| [H059](../tests/test_h059_inbound_policy_matrix.py) | In a group, an unpaired sender is held without a pairing record. Only a direct message asks to be paired. | Telegram gives a held sender no reply, and held messages use the owner's reply budget. |
+| [H253](../tests/test_h253_credential_rotation.py) | Set credentials read as a mask in the admin settings views. Sending the mask back keeps the stored value. | Backups without a key, the partly shown values in `/api/admin/env`, and `nerva config set` given the mask. |
+| [H270](../tests/test_h270_env_writer_allowlist.py) | Writers of hub environment values accept only declared names. MCP installs follow the same write policy. | Some names that affect execution, typed as secrets in a deep-link install. |
+| [H274](../tests/test_h274_posture_flags.py) | Each safety switch is listed with its default and safe position. A typo that would leave the wider setting stops the start. | Settings that are not on/off switches, and runtime settings. |
+| [H287](../tests/test_h287_desktop_caller_identity.py) | Each step of an approved desktop run acts for the agent that asked. A mismatched identity is refused before the screen is read. | Real desktop hosts. A sub-agent's terminal request is still refused at intake. |
+| [H411](../tests/test_h411_wire_recovery.py) | A tool call sent twice in one response under one ID runs once. Each call in a turn has its own ID. | Repeats across responses and repair of malformed arguments. |
+| [H481](../tests/test_h481_wrapper_prefix_floor.py) | Options such as `sudo -u root` no longer hide a catastrophic command from the terminal floor. | `rm` inside a command substitution, wrappers the floor does not know, and risk levels on approval cards. |
+| [H483](../tests/test_h483_policy_preview.py) | `nerva kernel explain terminal.exec --command` previews the terminal floor's own refusal without running anything. | A local or SSH target can still refuse after approval. |
+| [H486](../tests/test_h486_denial_counting.py) | A chat tool card that is rejected, or expires, counts once toward the stop on repeated denials. | Image, video and speech cards. Chat cards have no deadline yet. |
+| [H495](../tests/test_h495_secret_canary.py) | The audit log and the signed intent log mask credentials before a row is sealed. | Queued task payloads, the data export, saved conversations and older rows. |
+| [H496](../tests/test_h496_identity_credentials.py) | An owner credential shared with one guest is refused to every other guest. | A guest cannot hold a credential of its own. |
+| [H497](../tests/test_pairing_code_lockout.py) | Five wrong pairing codes close code checks for one hour, also across a restart. | Code generation, code expiry and a cap on pending requests. |
+| [H498](../tests/test_h498_managed_pin_beats_env_override.py) | An administrator's pin also holds where a reader takes an environment variable first. | Log file settings and fields in `agents.yaml`. |
+| [H499](../tests/test_h499_env_write_denylist.py) | Every settings surface that stores environment values refuses one shared list of dangerous names. | The list is not complete. |
+| [H500](../tests/test_h500_compromised_releases.py) | A known-compromised installed release is reported at every start until acknowledged. | New advisories arrive with a Nerva release. MCP and system packages are not checked. |
+| [H505](../tests/test_h505_file_tool_confinement.py) | File tools refuse the hub's credential folders under a broad root. Write roots hold in every turn. | Other hub files under a root that covers the data folder. |
+| [H506](../tests/test_h506_every_instruction_loader.py) | Nerva's own instruction loaders all keep the same hostile text from the model. | Files that external coding tools read themselves. |
+| [H509](../tests/test_h509_network_signin_transport.py) | A browser relayed by a local port forward must use HTTPS to sign in. Its failed sign-ins count across the hub. | Some local proxies still look like this machine. |
+| [H510](../tests/test_h510_rebound_host_probes_and_upgrades.py) | A rebound host name reads only a bare health answer and opens no socket. | A trial with a real browser and a real DNS rebind. |
+| [H512](../tests/test_auth_audit_dedup.py) | Every failed sign-in is recorded. Identical repeated admissions are recorded once a minute. | Login start, session refresh and native app events. |
+| [H514](../tests/test_h514_hook_action_contract.py) | A hook runs only under the action contract the owner approved, with the Action Kernel on or off. | With the kernel off, the hook's own row is the only audit record. |
+| [H563](../tests/test_h563_a2a_hardening.py) | An untrusted A2A peer cannot block the inbox, probe peer IDs or send an unbounded body. | A separate listener for A2A. |
+| [H570](../tests/test_h570_capability_consent.py) | An owner can grant only some of an extension's declared capabilities. What was left off cannot be reached. | A live Docker trial. |
+| [H675](../tests/test_h675_review_parent_bound.py) | A background review gets only the tools that every agent answering its turn was offered. | `/refine`, and an owner setting for the review. |
+| [H676](../tests/test_h676_unattended_approvals.py) | Requests from scheduled jobs, scripts and URL monitors are queued or refused. None is approved by policy alone. | Webhook, API and room requests, which use the ordinary inbound rules. |
+
+**HM-07 · Model selection**
+
+| Requirement | What now holds | Still open |
+| --- | --- | --- |
+| [H277](../tests/test_h277_role_failures.py) | Auxiliary model roles and the approval judge were checked through empty answers and provider failure. | The main chat role, vision and video. |
+| [H364](../tests/test_h364_effort_wire_sweep.py) | No request carries a reasoning level its model does not accept. | Choosing a model or level for a single chat message. |
+| [H596](../tests/test_h596_credential_failure_classes.py) | A key refused for billing moves to the next key and rests for an hour. | Rest times are lost on a restart. Sign-in tokens do not rotate. |
+
+**HM-04 · Chat continuity**
+
+| Requirement | What now holds | Still open |
+| --- | --- | --- |
+| [H081](../tests/test_h081_governed_reply_key.py) | An approved channel reply is tied to its task, so a retry does not send it twice. | Ordinary replies and job texts. Unsent replies are not resent after a restart. |
+
+**HM-13 · Scheduled work**
+
+| Requirement | What now holds | Still open |
+| --- | --- | --- |
+| [H457](../tests/test_h457_source_taint_authorization.py) | A job turn that reads another job's output is treated as untrusted when it asks for an action. | The job's own earlier output and the owner's notes. |
+
+**HM-10 · Skills**
+
+| Requirement | What now holds | Still open |
+| --- | --- | --- |
+| [H342](../tests/test_h342_skill_credential_files.py) | A skill's declared credential files are checked in its folder before it runs. | Passing approved values to isolated skill scripts. |
+| [H349](../tests/test_h349_view_counts_as_use.py) | Reading a whole skill counts as a view and a use. | A sync decision that uses the counts. |
+| [H403](../tests/test_background_review_lifecycle.py) | Background review summaries wait through a restart until they are shown. | Showing one without another chat turn. |
+
+**HM-16 · External tools**
+
+| Requirement | What now holds | Still open |
+| --- | --- | --- |
+| [H030](../tests/test_h030_channel_tool_view.py) | `nerva inspect --channel` shows a channel's tools, why others are withheld and what needs setup. | Setup feedback for image, video, speech and MCP providers. |
+| [H294](../tests/test_tool_rpc_h294_registration.py) | A tool name already in use is refused unless the registrar asks to replace it. | Built-in tools declare no availability checks. |
+| [H301](../tests/test_h301_channel_toolsets.py) | Each channel can have its own tool list. Toolsets can include others, and cycles are refused. | A live Telegram trial. Direct tool actions ignore the list. |
+| [H585](../tests/test_h585_tool_search_scale.py) | Ten plain requests find their tool among hundreds, and the prompt stays within its budget. | Some requests that hinge on a small word now miss their tool. Real models are untested. |
+| [H664](../tests/test_h664_tool_offer_budget.py) | Each tool offer is measured against a 32K local model budget without dropping built-in tools. | With the task board on, the offer is too large for a 32K local model. |
+
+**HM-06 · Profiles**
+
+| Requirement | What now holds | Still open |
+| --- | --- | --- |
+| [H248](../tests/test_h248_config_explain.py) | A setting changed and removed while the hub runs reads the same everywhere in the hub. The view names its source. | A separate `nerva` process after an invalid pin. |
+| [H258](../tests/test_h258_settings_ladder.py) | Saved MCP servers get the loader's own spelling, unusable entries are set aside and a failed run rolls back. | Old SSE definitions are set aside, not converted. |
+| [H264](../tests/test_h264_env_registry.py) | Each listed environment variable has its own description. | Defaults and types for many variables. |
+| [H266](../tests/test_h266_layered_precedence.py) | A variable resolves in one order: managed pin, process environment, `.env` files, then keys stored by the hub. | A view that says when a restart is needed. |
+
+**HM-09 · Memory**
+
+| Requirement | What now holds | Still open |
+| --- | --- | --- |
+| [H426](../tests/test_h426_memory_shutdown_drain.py) | Stopping the hub writes queued memory within a time limit and counts what was dropped. | Saving the transcript still runs during the turn. |
+| [H427](../tests/test_h427_checkpoint_readback.py) | A checkpoint required before compression counts only after its copy was read back. | Extracting facts before compression, which needs an owner decision. |
+| [H443](../tests/test_h443_reflection_review.py) | Nightly lessons from a conversation not known to be clean wait for approval. | Names and relations from such a conversation are dropped. |
+
+**HM-25 · Migration and recovery**
+
+| Requirement | What now holds | Still open |
+| --- | --- | --- |
+| [H053](../tests/test_h053_worktree_prune.py) | `/worktree prune` previews the untracked files it would archive and never deletes them. | Cleaning up merged branches and squash merges. |
+| [H084](../tests/test_h084_restart_stop_gate.py) | The desktop restart is refused while the emergency stop or a kill switch is on. | The automatic rollback after a failed update does not check the stop. |
 
 For a first switch, try text chat and a copy of one project. Keep the original history and scheduled work available in the existing assistant until recovery and duplicate prevention pass with your own workflows.
 

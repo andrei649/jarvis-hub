@@ -3,9 +3,11 @@ auth_rotation.py — H12.20 Auth-profile rotation + failover for cloud LLM backe
 
 A provider (Anthropic, Gemini) can be given **several** API keys / accounts; the
 pool rotates to the next healthy key when one fails with a rotatable error
-(401/403 auth, 429 rate-limit/quota). A failed key goes into an exponential
-cooldown and is retried later — so a single rate-limited or expired key no longer
-takes the whole cloud tier down.
+(401/403 auth, 402 billing, 429 rate-limit/quota). A failed key goes into an
+exponential cooldown and is retried later — so a single rate-limited or expired key
+no longer takes the whole cloud tier down. An account that is out of credit (402)
+rests for an hour (H596); any other failure — a 5xx, a timeout, a request the provider
+judged invalid — rests no key and is never sent again under another account.
 
 * **Backward compatible.** A pool built from a single key behaves exactly like the
   old single-key backend (one profile, no rotation).
@@ -25,14 +27,20 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 # Status codes that mean "this credential is the problem — try another one".
-_ROTATABLE_STATUS = frozenset({401, 403, 429})
+# H596: 402 is a billing refusal (Anthropic's ``billing_error``): the account behind
+# the key is out of credit, so the request was not served and another key may serve it.
+_ROTATABLE_STATUS = frozenset({401, 402, 403, 429})
 
 _BASE_COOLDOWN = 30.0      # seconds, first failure
 _MAX_COOLDOWN = 900.0      # cap (15 min)
+# H596 — an account that is out of credit does not refill in seconds: a key refused for
+# billing rests for an hour before the pool asks it again.
+_BILLING_STATUS = 402
+_BILLING_COOLDOWN = 3600.0
 
 
 def is_rotatable_status(status: int) -> bool:
-    """True for auth/quota/rate-limit statuses that warrant trying another key."""
+    """True for auth/billing/quota/rate-limit statuses that warrant trying another key."""
     return status in _ROTATABLE_STATUS
 
 
@@ -156,17 +164,25 @@ class AuthProfilePool:
         self._active = (self._active + 1) % len(self._profiles)
         return self._profiles[self._active]
 
-    def report_failure(self, key: Optional[str] = None, cooldown: float = 0.0) -> Optional[AuthProfile]:
+    def report_failure(self, key: Optional[str] = None, cooldown: float = 0.0,
+                       status: Optional[int] = None) -> Optional[AuthProfile]:
         """Mark a profile failed (exponential cooldown) and rotate away from it.
 
         ``cooldown`` is a floor: a key the shared 429 guard holds (H373) cools at least
-        as long as its hold, so the pool does not come back to it while it is held."""
+        as long as its hold, so the pool does not come back to it while it is held.
+
+        ``status`` is the HTTP status that failed the key, when the caller has it (H596):
+        a billing refusal (402) rests the key for an hour. A failure never shortens a
+        rest already in force, so a shorter failure reported later (a call that was
+        still in flight) cannot end that hour early."""
         p = self._find(key)
         if p is None:
             return None
         p.failures += 1
         backoff = min(self._base * (2 ** (p.failures - 1)), self._max)
-        p.cooldown_until = self._clock() + max(backoff, cooldown)
+        if status == _BILLING_STATUS:
+            cooldown = max(_BILLING_COOLDOWN, cooldown)
+        p.cooldown_until = max(p.cooldown_until, self._clock() + max(backoff, cooldown))
         return self.rotate()
 
     def report_success(self, key: Optional[str] = None) -> None:

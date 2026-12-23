@@ -30,6 +30,8 @@ from ..security.taint import is_tainted, is_untrusted_source
 from .budget import BudgetDimension, BudgetLedger, BudgetLimits, LoopDetector
 from .flags import kernel_enabled
 from .metrics import KERNEL_METRICS
+from .unattended import QUEUE as _UNATTENDED_QUEUE
+from .unattended import unattended_door
 
 # NOTE: autonomy.policy / autonomy.dry_run are imported lazily inside authorize()
 # — importing them at module top would pull the whole autonomy package (observer,
@@ -236,7 +238,19 @@ def authorize(action: Action,
     # kind/agent (or spoof risk_tier) and downgrade a QUEUE-worthy action to GRANT.
     pdec = policy.decide({**(action.payload or {}), "kind": action.kind, "agent": action.agent})
     tier = int(pdec.tier)
-    if pdec.outcome in (ACT, NOTIFY):
+    # 3a) Unattended origins (H676, ``kernel/unattended.py``) — nobody is there to answer
+    #     a request from the scheduler's doors. A ``deny`` door is refused before any card
+    #     exists; a ``queue`` door is never granted on the policy alone. A sealed receipt
+    #     (a recorded approval of that exact task) is decided below, unchanged.
+    door = unattended_door(action.origin)
+    if door is not None and door.disposition != _UNATTENDED_QUEUE:
+        decision = Decision(Verdict.DENY, reason=door.reason, tier=tier)
+    elif pdec.outcome in (ACT, NOTIFY) and door is not None:
+        card = preview_task({"kind": action.kind, "title": action.title,
+                             "payload": action.payload, "risk_tier": tier})
+        decision = Decision(Verdict.QUEUE, reason=f"{door.reason}; {pdec.reason}",
+                            tier=tier, card=card)
+    elif pdec.outcome in (ACT, NOTIFY):
         decision = Decision(Verdict.GRANT, reason=pdec.reason, tier=tier)
     else:  # ASK (or anything unexpected) → queue for approval
         # Only a trusted, action-bound receipt can satisfy the ordinary tier-3

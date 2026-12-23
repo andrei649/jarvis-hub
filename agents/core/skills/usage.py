@@ -749,12 +749,15 @@ class SkillUsageStore(JsonStore):
 
     # ── counters, pin, lifecycle ──────────────────────────────────────────────────
 
-    def bump(self, name: str, kind: str) -> None:
-        """Best-effort counter bump — a broken sidecar never breaks the call."""
-        keys = _BUMP_KEYS.get(kind)
-        if keys is None or not name:
+    def bump(self, name: str, kind: str, *more: str) -> None:
+        """Best-effort counter bump — a broken sidecar never breaks the call.
+
+        H349 — ``more`` names further kinds counted in the same write: a ``skill_view``
+        served in full is a view and a use, so both counters (kept apart in the row) move
+        together, with one wait for the lock and one save."""
+        kinds = [k for k in dict.fromkeys((kind, *more)) if k in _BUMP_KEYS]
+        if not kinds or not name:
             return
-        count_key, ts_key = keys
         # A skill runs on the event loop, and a removal may hold the lock across a folder
         # move (review m2): wait for it only briefly. A counter that is not counted is the
         # best-effort contract; a stalled loop is not.
@@ -763,17 +766,20 @@ class SkillUsageStore(JsonStore):
         if not self._lock.acquire(timeout=BUMP_WAIT_SECONDS if self._removals else BUMP_WAIT_BUSY_SECONDS):
             self._bumps_dropped += 1
             logger.info("a %s counter of skill %r was not counted: the usage sidecar was busy "
-                        "(%d dropped since the start)", kind, str(name), self._bumps_dropped)
+                        "(%d dropped since the start)", "/".join(kinds), str(name), self._bumps_dropped)
             return
         try:
             rec = self._rec(str(name))
-            rec[count_key] = _count(rec.get(count_key)) + 1
-            rec[ts_key] = _now_iso()
+            when = _now_iso()
+            for each in kinds:
+                count_key, ts_key = _BUMP_KEYS[each]
+                rec[count_key] = _count(rec.get(count_key)) + 1
+                rec[ts_key] = when
             if rec.get("state") == STATE_STALE:
                 rec["state"] = STATE_ACTIVE      # activity reactivates
             self._save()
         except Exception:
-            logger.debug("usage bump skipped for %s/%s", name, kind, exc_info=True)
+            logger.debug("usage bump skipped for %s/%s", name, "/".join(kinds), exc_info=True)
         finally:
             self._lock.release()
 

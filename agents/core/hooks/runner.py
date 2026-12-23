@@ -14,12 +14,26 @@
    (:func:`agents.core.hooks.store.approval_verified`): ``hooks.json`` is never its own
    proof, so a row any other writer put there is ``not_approved`` and does not run (and
    blocks nothing). This is checked whether or not the Action Kernel is on;
-5. with the Action Kernel on (``JARVIS_ACTION_KERNEL``), the run also crosses it as
-   ``hook.exec`` at risk tier 3, with a receipt naming the hook, the task that activated it
-   and its binding digest. The kernel grants it only through that receipt, re-verified
-   against the queue (:func:`agents.core.hooks.store.receipt_matches`), and its kill
-   switch, plan mode and policy mode ``off`` refuse it. **With the kernel off (the default)
-   a run does not cross the kernel**: checks 1-4 are made directly;
+5. **the run is bound to the ``hook.exec`` action contract whether or not the Action Kernel
+   is on** (H514). The contract (:data:`agents.core.hooks.store.HOOK_EXEC_CONTRACT`, the one
+   the capability manifest names) is judged first, on the view the run's receipt is cut
+   from: the event is the one the owner approved, the argv matches its fingerprint and
+   clears the hardline denylist, the working directory is the private run directory, the
+   timeout is within the approved one, and the receipt names the hook's binding digest and
+   the task that activated it (``contract_denied:<reason>`` otherwise). Then:
+
+   * with the kernel on (``JARVIS_ACTION_KERNEL``), the run crosses it as ``hook.exec`` at
+     risk tier 3. The kernel grants it only through that receipt, re-verified against the
+     store and the queue (:func:`agents.core.hooks.store.receipt_matches`), and its kill
+     switch, plan mode, read-only review floor and policy mode ``off`` refuse it
+     (``kernel_denied`` / ``kernel_queued``);
+   * **with the kernel off (the default) the kernel is not called, and the same floors are
+     read directly** (:func:`_floors_without_kernel`): no reachable approval policy
+     (``governance_unavailable``), a conversation in plan mode (``plan_mode``), a read-only
+     review (``read_only_review``), approval mode ``off`` (``approval_mode_off``), and a
+     receipt that no longer names the store's active hook (``receipt_mismatch``).
+
+   Each of these is a failure, not an off state: no process starts and a guard blocks;
 6. the program runs through the governed local host transport
    (:class:`agents.core.environments.local_transport.LocalHostTransport`) in its own
    process group: the argv verbatim (no shell, no interpolation), the hardline denylist
@@ -206,7 +220,12 @@ def binding_current(row: dict) -> bool:
     return all(_file_unchanged(identity) for identity in row["identities"])
 
 
-def _gate(row: dict, orch: Any) -> str | None:
+def _limit(row: dict, timeout_s: int | None) -> int:
+    """How long this run may take: the approved timeout, or less when the caller has less."""
+    return row["timeout_s"] if timeout_s is None else max(1, min(int(timeout_s), row["timeout_s"]))
+
+
+def _gate(row: dict, orch: Any, event: str, timeout_s: int | None = None) -> str | None:
     """Why this run may not happen, or None. Never raises. A reason in :data:`OFF_STATES`
     means the hook is not running here at all; any other is a failure."""
     try:
@@ -221,37 +240,68 @@ def _gate(row: dict, orch: Any) -> str | None:
         # this exact binding. A row that only hooks.json vouches for is not an owner hook.
         if not store.approval_verified(row, orch):
             return "not_approved"
-        return _kernel_gate(row, orch)
+        # Kernel on or off: this run must be the ``hook.exec`` the owner approved. It comes
+        # after the approval check on purpose: a row nobody approved stays an off state, so
+        # its guard flag cannot block tool calls.
+        view = store.hook_exec_view(row, event=event, timeout=_limit(row, timeout_s))
+        verdict = store.HOOK_EXEC_CONTRACT.evaluate(view)
+        if not verdict.admissible:
+            return f"contract_denied:{verdict.reason}"
+        return _kernel_gate(view, orch)
     except Exception:  # noqa: BLE001 — a gate that fails, fails closed
         logger.warning("hook gate failed", exc_info=True)
         return "gate_unavailable"
 
 
-def _kernel_gate(row: dict, orch: Any) -> str | None:
+def _kernel_gate(view: dict, orch: Any) -> str | None:
+    from agents.core.kernel import Action, Verdict
     from agents.core.kernel.flags import kernel_enabled
 
-    if not kernel_enabled():
-        return None
-    from agents.core.environments.terminal_contract import argv_fingerprint
-    from agents.core.kernel import Action, Verdict
-
-    kernel = kernel_for(orch)
-    if kernel is None:
-        return "governance_unavailable"
     # The origin is "generated" on purpose: what runs is fixed by the owner's approval; the
     # turn's (possibly untrusted) data only reaches the hook as JSON on stdin. A guard must
     # run on exactly the turns that read untrusted content.
-    action = Action(kind="hook.exec", agent="owner", title=f"owner hook {row['id']} on {row['event']}",
-                    payload={"hook_id": row["id"], "event": row["event"],
-                             "argv_sha256": argv_fingerprint(row["argv"]),
-                             "binding_sha256": store.binding_digest(row),
-                             "approved_task_id": row.get("approved_task_id"),
+    action = Action(kind=store.HOOK_EXEC_KIND, agent="owner",
+                    title=f"owner hook {view['hook_id']} on {view['event']}",
+                    payload={"hook_id": view["hook_id"], "event": view["event"],
+                             "argv_sha256": view["argv_sha256"],
+                             "binding_sha256": view["binding_sha256"],
+                             "approved_task_id": view["approved_task_id"],
                              "risk_tier": 3, "reversible": False},
                     origin="generated")
+    if not kernel_enabled():
+        return _floors_without_kernel(action, orch)
+    kernel = kernel_for(orch)
+    if kernel is None:
+        return "governance_unavailable"
     decision = kernel(action, approval_check=store.receipt_matches)
     if decision.verdict is Verdict.GRANT:
         return None
     return "kernel_" + ("denied" if decision.verdict is Verdict.DENY else "queued")
+
+
+def _floors_without_kernel(action: Any, orch: Any) -> str | None:
+    """With the Action Kernel off, what it would have refused this ``hook.exec`` for, read
+    directly (the kernel is not called, so there is no ``authorize:hook.exec`` audit row;
+    the run's own ``hook.run`` row carries the reason). Each of these is a failure, as the
+    kernel's refusal is: a guard blocks on it. The emergency stop was read before
+    (:func:`_off_state`). Anything that cannot be read raises, and :func:`_gate` refuses."""
+    from agents.core.kernel import plan_mode
+
+    policy = getattr(getattr(orch, "autonomy", None), "policy", None) or getattr(orch, "autonomy_policy", None)
+    if policy is None:
+        return "governance_unavailable"
+    planned = plan_mode.action_denial(action.kind, action.payload)
+    if planned is not None:
+        return "read_only_review" if planned.startswith(plan_mode.READ_ONLY_PREFIX) else "plan_mode"
+    # The card is the owner's standing approval of this exact hook, so it holds in "ask";
+    # "off" (everything waits) refuses it, and so does a mode this does not know.
+    if policy.effective_mode(action.agent) not in ("auto", "ask"):
+        return "approval_mode_off"
+    # The receipt against the store as it is now: the row in hand may have been listed
+    # before the hook was switched off, removed or changed.
+    if store.receipt_matches(action, orch) is not True:
+        return "receipt_mismatch"
+    return None
 
 
 # ── the payload ────────────────────────────────────────────────────────────────
@@ -459,12 +509,12 @@ async def run_hook(row: dict, event: str, fields: dict, *, orch: Any = None, tes
                  "test": test, "message": None}
     result: dict = {}
     try:
-        refusal = _gate(row, orch)
+        refusal = _gate(row, orch, event, timeout_s)
         if refusal is not None:
             result = {"ok": False, "reason": refusal}
         else:
             stdin = build_stdin(row, event, fields)
-            limit = row["timeout_s"] if timeout_s is None else max(1, min(int(timeout_s), row["timeout_s"]))
+            limit = _limit(row, timeout_s)
             async with _slot(event in store.BLOCKING_EVENTS):
                 result = await _spawn(row, stdin, limit, orch)
     except asyncio.CancelledError:

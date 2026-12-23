@@ -93,7 +93,8 @@ change a call's arguments. For every other event, nothing a hook prints is read.
 
 **Guards.** If a hook fails (timed out, crashed, exited with neither 0 nor 2, printed
 something that is not a JSON object, its files changed since approval, the hub has no admin
-credential, the kernel refused it, or the tool call's hooks used up their 60-second budget), a
+credential, the action contract or one of the refusals in the next section stopped it, or the
+tool call's hooks used up their 60-second budget), a
 hook you marked as a guard (`--guard`, `tool.before` only) blocks the call: it fails closed.
 Any other hook lets the call through and the failure is audited (it fails open). A hook store
 that cannot be read blocks every tool call (its guards cannot run) until it is fixed or
@@ -110,10 +111,15 @@ its files still have the approved content, and **the approval queue still holds 
 acceptance of this exact hook**: the task that activated it is a `hooks.define` card decided
 accept by a person, and its stored payload is this hook's whole definition (event, argv,
 matcher, guard, timeout, name, every file and its sha256). `hooks.json` is never its own
-proof: a row any other program wrote there does not run. With `NERVA_ACTION_KERNEL` on, the
-Action Kernel also grants the run as `hook.exec` (risk tier 3), only through that receipt,
-re-checked against the queue; the kernel's mode `off` refuses it. **With the kernel off (the
-default) a run does not cross the kernel**; the checks above are made directly.
+proof: a row any other program wrote there does not run.
+
+Every run is then checked against the `hook.exec` action contract, with `NERVA_ACTION_KERNEL`
+on or off. The run must be on the event you approved (a hook approved for `tool.after` never
+runs as `tool.before`). It must use the approved argv, pass the hardline denylist, start in
+`<data>/hooks/run`, stay within the approved timeout and carry the approval that activated
+it. Otherwise it is refused as `contract_denied:<reason>`. With the kernel on, the Action
+Kernel then grants the run as `hook.exec` (risk tier 3), only through that receipt, re-checked
+against the queue.
 
 `<data>/hooks` is kept closed to other writers: it is 0700 and `hooks.json` 0600, the HUD file
 browser never shows it, and a model file write refuses it (and any `hooks.json` under the data
@@ -136,6 +142,22 @@ you trust.
 
 Every run is audited: an intent-log row `hook.run` (actor `hook:<id>`) with the outcome,
 reason, exit code and duration, and the last 200 runs in the HUD and `nerva hooks list`.
+
+### Refusals that hold with the kernel on or off
+
+The kernel is off by default. Hooks get the same refusals either way. In each case the hook
+does not start, the refusal is in its `hook.run` row, and a guard blocks the tool call.
+
+| Kernel off | Kernel on | When |
+|---|---|---|
+| `plan_mode` | `kernel_denied` | the conversation is in plan mode |
+| `read_only_review` | `kernel_denied` | the run comes from a read-only review |
+| `approval_mode_off` | `kernel_queued` | the approval mode is `off` (`ask` and `auto` keep the hook running) |
+| `receipt_mismatch` | `kernel_queued` | the hook was switched off, removed or changed after this tool call listed it |
+| `governance_unavailable` | `governance_unavailable` | no approval policy is loaded |
+
+With the kernel off, Nerva reads these conditions itself and never calls the kernel, so no
+`authorize:hook.exec` audit row is written.
 
 ## Commands
 
