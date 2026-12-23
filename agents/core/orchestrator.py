@@ -906,9 +906,11 @@ class Orchestrator:
             from .security.secret_broker import SecretBroker
             try:
                 from .secrets import SecretStore
-                from .security.secret_sources import ExternalSecretSources
+                from .security.secret_sources import ExternalSecretSources, leases
                 store = SecretStore()
-                return SecretBroker(store, sources=ExternalSecretSources(store))
+                sources = ExternalSecretSources(store)
+                # H254: one broker. A running hub's provider and bot leases use these sources.
+                return SecretBroker(store, sources=leases.LEASES.adopt(sources) if leases.running() else sources)
             except Exception:
                 return SecretBroker()   # in-memory fallback
 

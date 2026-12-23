@@ -20,7 +20,6 @@ Keys are read from the environment: a comma/whitespace-separated ``*_API_KEYS``
 
 from __future__ import annotations
 
-import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -94,9 +93,14 @@ class AuthProfilePool:
     def from_env(cls, single_var: str, multi_var: str, provider: str = "",
                  clock: Callable[[], float] = time.monotonic) -> "AuthProfilePool":
         """Build from ``multi_var`` (preferred) or the single ``single_var``."""
-        keys = _split_keys(os.environ.get(multi_var, ""))
+        from agents.core.env_config import env_str
+        from agents.core.security.secret_sources.leases import LEASES
+
+        # H254: a key bound to an external secret source is the only one of this pool; the
+        # extra accounts in .env are older copies then.
+        keys = [] if LEASES.bound(single_var) else _split_keys(env_str(multi_var))
         if not keys:
-            single = os.environ.get(single_var, "").strip()
+            single = env_str(single_var).strip()
             keys = [single] if single else []
         return cls(keys, provider=provider, clock=clock)
 

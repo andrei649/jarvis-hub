@@ -54,6 +54,11 @@ The rules here:
   piece of state, empty until a pin is installed; with no managed scope a read costs
   one truthiness check more than before.
 
+- **A key bound to an external secret source has that one home (H254).** The hub installs
+  :func:`set_external_reader` with the leases of ``security/secret_sources``; a provider or
+  bot key the owner mapped to a password manager or vault is answered from its live lease
+  and reads as unset without one, whatever ``os.environ`` holds. Pins still come first.
+
 What does NOT belong here: the settings-DB plane (``settings_db.get_value``
 is live-updatable /admin state with its own precedence at each call site),
 composition/override logic (JARVIS_HARDENED forcing strict egress or
@@ -66,6 +71,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 
 TRUTHY_SPELLINGS = frozenset({"1", "true", "yes", "on"})
 FALSY_SPELLINGS = frozenset({"0", "false", "no", "off", "disable", "disabled"})
@@ -183,6 +189,52 @@ def pin_environment(mapping) -> None:
     _PINNED.update(pinned)
 
 
+#: The provider and bot keys the owner bound to an external secret source (H254), read by
+#: ``security/secret_sources/leases``: ``reader(name)`` answers ``(claimed, value or None)``.
+#: None (no hub is running, or nothing is bound) costs a read one comparison.
+_EXTERNAL = None
+
+
+def set_external_reader(reader) -> None:
+    """Install (or, with ``None``, remove) the reader of externally held keys. A claimed
+    name is answered by its source alone: with no live value there it reads as unset, and
+    a copy in ``os.environ`` is not used in its place."""
+    global _EXTERNAL
+    _EXTERNAL = reader
+
+
+def external_value(name: str) -> tuple[bool, str | None]:
+    """``(claimed, value or None)`` for a key bound to an external secret source, for the few
+    readers that take a whole environment (:func:`hub_environ`). A pinned name is not claimed."""
+    if _EXTERNAL is None or name in _PINNED:
+        return False, None
+    return _EXTERNAL(name)
+
+
+class _HubEnviron(Mapping):
+    """``os.environ`` as the hub's own reads see it: a key bound to an external secret source
+    holds its source's value, or is not set, whatever copy the process environment has."""
+
+    def __getitem__(self, name: str) -> str:
+        claimed, value = external_value(name)
+        if not claimed:
+            return os.environ[name]
+        if value is None:
+            raise KeyError(name)
+        return value
+
+    def __iter__(self):
+        return (name for name in os.environ if name in self)
+
+    def __len__(self) -> int:
+        return sum(1 for _name in self)
+
+
+def hub_environ() -> Mapping[str, str]:
+    """A live, read-only view for code that looks names up in a mapping it is given."""
+    return _HubEnviron()
+
+
 def credential_values(is_credential, *, min_length: int = 12) -> list[tuple[str, str]]:
     """``(name, value)`` for every variable in the process environment (and the pinned
     layer) whose *name* the caller's predicate calls a credential and whose value is at
@@ -215,6 +267,10 @@ def _read(name: str) -> str | None:
             pinned = _PINNED.get(other_spelling(name) or name)
         if pinned is not None:
             return pinned
+    if _EXTERNAL is not None:
+        claimed, external = _EXTERNAL(name)
+        if claimed:
+            return external
     other = _OTHER.get(name)
     if other is None:
         if not name.startswith(_BOTH_PREFIXES):

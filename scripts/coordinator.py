@@ -91,8 +91,11 @@ async def _build_orchestrator():
     from agents.core.config import JarvisConfig
     from agents.core.env_config import env_flag
     from agents.core.orchestrator import Orchestrator
+    from agents.core.security.secret_sources import hub as secret_hub
 
+    await secret_hub.open_leases()   # H254: keys bound to a password manager or vault, as the hub reads them
     orch = Orchestrator(JarvisConfig())
+    secret_hub.follow(lambda: orch)
     if env_flag("JARVIS_RUNTIME_FAKE_LLM"):
         from agents.core.llm.base import LLMBackend
         from scripts.install_smoke import FAKE_BACKEND_NAME, FAKE_MODEL

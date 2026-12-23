@@ -458,10 +458,11 @@ class TTSEngine:
 
     async def _speak_elevenlabs(self, text: str, voice: str) -> Optional[str]:
         import httpx
-        import os
+
+        from agents.core.env_config import env_str
         if not _credential_allowed("elevenlabs"):
             return None
-        api_key = os.environ.get("ELEVENLABS_API_KEY")
+        api_key = env_str("ELEVENLABS_API_KEY")
         if not api_key:
             logger.warning("ELEVENLABS_API_KEY not configured. Falling back to edge-tts.")
             return None
@@ -508,9 +509,11 @@ class TTSEngine:
         import os
 
         import httpx
+
+        from agents.core.env_config import env_str
         if not _credential_allowed("fish_audio"):
             return None
-        api_key = os.environ.get("FISH_AUDIO_API_KEY")
+        api_key = env_str("FISH_AUDIO_API_KEY")
         if not api_key:
             logger.warning("FISH_AUDIO_API_KEY not configured. Falling back to edge-tts.")
             return None

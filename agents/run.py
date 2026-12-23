@@ -31,7 +31,11 @@ setup_logging()
 async def main():
     load_hub_env()                     # once per process: the import above already loaded
     config = JarvisConfig()
+    # H254: a provider key bound to a password manager or vault, as the hub reads it.
+    from agents.core.security.secret_sources import hub as secret_hub
+    await secret_hub.open_leases()
     orch = Orchestrator(config)
+    secret_hub.follow(lambda: orch)
     await orch.load_agents()
     skin = get_active_skin()
     print(
@@ -62,6 +66,7 @@ async def main():
         response = await orch.handle_input(text)
         print(f"\n{response}\n")
     await _flush_embeddings(orch)
+    secret_hub.leases.stop()
 
 
 async def _prompt(text: str) -> str | None:

@@ -72,6 +72,13 @@ detached_mailbox_posix = pytest.mark.skipif(
     reason="windows-lane detached-kernel-posix: container tmpfs mailbox uses O_DIRECTORY/O_NONBLOCK dir_fd",
 )
 
+#: H271/H494 — the stand-in password managers are scripts with an interpreter line. Windows
+#: starts only an .exe here (a .cmd or .bat would go through its command shell, and is refused).
+helper_program_posix = pytest.mark.skipif(
+    os.name == "nt",
+    reason="windows-lane helper-program-posix: the stand-in password manager is an executable script (POSIX only)",
+)
+
 #: ``agents/core/image_generation_runtime.py`` and ``activation_hints.py`` fsync parent
 #: directory descriptors only where ``DIR_FSYNC_SUPPORTED`` is True (POSIX).
 dir_fsync_posix = pytest.mark.skipif(

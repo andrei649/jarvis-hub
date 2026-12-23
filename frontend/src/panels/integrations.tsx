@@ -33,10 +33,11 @@ import { AccountRows, accountsMatch, type AccountApps } from './accounts';
 import { ChatGptPlan } from './chatgpt-plan';
 import { LocalEndpoints, type LocalServer } from './local-endpoints';
 import { ModelInUse, ProveRoute, type RouteInUse } from './model-in-use';
+import { SecretSources } from './secret-sources';
 
 export const INTEGRATIONS_PATH = '/api/admin/integrations';
 
-type KeyState = { names: string[]; name: string; primary?: string; set: boolean; source: 'env' | 'hub' | 'managed' | null; hint: string | null;
+type KeyState = { names: string[]; name: string; primary?: string; set: boolean; source: 'env' | 'hub' | 'managed' | 'external' | null; hint: string | null;
   editable: boolean; own: boolean; shared_with: string[]; primary_shared_with?: string[]; stored_copy?: boolean };
 type Facts = { host: string; host_country: string | null; data_policy: string; data_policy_note: string;
   price_known: 'yes' | 'some' | 'no'; price_note: string; receives: string };
@@ -186,7 +187,10 @@ function IntegrationDetail({ item, route, onChanged }: { item: Integration; rout
             ? <>Key <b>set</b>{item.key.hint ? <span style={mono}> ({item.key.hint})</span> : null}
                 {item.key.source === 'managed'
                   ? <span data-testid="key-managed"> · 🔒 managed by your administrator ({item.key.name})</span>
-                  : item.key.source === 'env' ? <> · in <span style={mono}>.env</span>, edit it there ({item.key.name})</> : ' · stored encrypted by Nerva'}</>
+                  : item.key.source === 'env' ? <> · in <span style={mono}>.env</span>, edit it there ({item.key.name})</>
+                    : item.key.source === 'external' ? <> · from your external secret source ({item.key.name}), change it there</> : ' · stored encrypted by Nerva'}</>
+            : item.key.source === 'external'
+              ? <span data-testid="key-external">Key <b>refused</b> by your external secret source ({item.key.name}). No other copy is used.</span>
             : <>No key yet{item.key.names.length ? <> · <span style={mono}>{item.key.names.join(' / ')}</span></> : null}</>}
       </div>
       {item.pool && <div style={{ fontSize: 'var(--n-fs-meta)', marginBottom: 4 }}>
@@ -195,7 +199,7 @@ function IntegrationDetail({ item, route, onChanged }: { item: Integration; rout
       {item.problem && <div style={{ fontSize: 'var(--n-fs-meta)', marginBottom: 4, color: 'var(--amber)' }}>It cannot be used now: {item.problem}</div>}
       {item.key.stored_copy && (
         <div style={{ fontSize: 'var(--n-fs-meta)', marginBottom: 4 }}>
-          Nerva still holds an older copy of this key from this panel; the .env key is the one in use.
+          Nerva still holds an older copy of this key from this panel; {item.key.source === 'external' ? 'your external secret source' : 'the .env key'} is the one in use.
           <button className="tool-btn" style={{ marginLeft: 6 }} disabled={busy} onClick={() => void removeKey()}>remove the stored copy</button>
         </div>
       )}
@@ -320,7 +324,7 @@ export function IntegrationsPanel() {
       sub={d ? `${counts.active || 0} active · ${counts.key_set || 0} key set · ${counts.error || 0} error` : null}>
       {e && <div role="status" style={{ color: 'var(--amber)', fontSize: 'var(--n-fs-meta)' }}>not loaded · {String(e)}</div>}
       <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 6 }}>
-        Keys are stored encrypted by Nerva and take effect without a restart. A key in <span style={mono}>.env</span> wins. Keys are never shown again.
+        Keys are stored encrypted by Nerva and take effect without a restart. A key in <span style={mono}>.env</span> wins over one typed here; a key bound to an external secret source comes only from there. Keys are never shown again.
       </div>
       {search && (
         <div style={{ fontSize: 'var(--n-fs-meta)', marginBottom: 6 }}>
@@ -384,6 +388,7 @@ export function IntegrationsPanel() {
         })}
       </ul>
       {d && !shown.length && !showChatGptPlan && !showAccounts && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>nothing matches</div>}
+      {d && <SecretSources onChanged={reload} />}
     </Card>
     </section>
     <section id="integrations-endpoints" aria-label="Local and your own endpoints">

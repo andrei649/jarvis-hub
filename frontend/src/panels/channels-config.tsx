@@ -14,11 +14,12 @@ import { ChannelDeliveriesPanel } from './channel-deliveries';
 export const CHANNELS_CONFIG_PATH = '/api/admin/channels/config';
 
 type FieldState = { name: string; label: string; kind: string; secret: boolean; applies: 'now' | 'restart';
-  set: boolean; source: 'env' | 'hub' | 'managed' | null; editable: boolean; value?: string | null };
+  set: boolean; source: 'env' | 'hub' | 'managed' | 'external' | null; editable: boolean; value?: string | null };
 type ChannelRow = { id: string; label: string; note: string; running: boolean; fields: FieldState[];
   restart_required: boolean; changed: string[] };
 
-const SOURCE: Record<string, string> = { env: 'set in .env', hub: 'set here', managed: '🔒 managed by your administrator' };
+const SOURCE: Record<string, string> = { env: 'set in .env', hub: 'set here', managed: '🔒 managed by your administrator',
+  external: 'from your external secret source' };
 
 const why = (err: any) => {
   const body = err?.body;

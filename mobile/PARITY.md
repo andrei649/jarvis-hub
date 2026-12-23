@@ -12,6 +12,10 @@ Desktop Settings → Gateways (`frontend/src/panels/gateways.tsx`, `/api/gateway
 Desktop Decision Inbox (`frontend/src/panels/tool-cards.tsx`, `GET /autonomy/approvals`, `POST /api/actions/{id}/decide`) lists the requests that wait as tool cards (an MCP server's question, a client's request) with their arguments, time limit and a reason box, and how the last requests were answered. Arguments are masked; "show it whole" reads one request exactly as stored (`GET /api/actions/pending`) before it can be approved. `/approve` and `/deny` work in the chat of either client. Mobile: frozen, 2026-11-25.
 **Facts, trust and retraction in Memory (`H447`, mobile: frozen, 2026-11-25).**
 Desktop Memory (`frontend/src/panels/memory-facts.tsx`, `/api/kg/facts/*`, `/api/kg/entities/merge`) lists the facts true now with trust and source, takes the owner's verdicts, corrects or retracts a fact after a review, answers held changes and merges two names. Mobile: frozen, 2026-11-25.
+**Keys from a password manager or vault, with provenance and conflicts (`H254`, `H271`, `H494`, 2026-12-23, mobile: frozen, 2026-11-25).**
+Desktop Console → Start → Integrations (`frontend/src/panels/secret-sources.tsx`, `GET /api/admin/secret-sources`,
+`POST /api/admin/secret-sources/refresh`) lists where each provider and bot key comes from, whether its source
+supplies it now, and every other copy. Set up with `nerva secrets` on the hub's machine.
 
 **Start and update another hub from the desktop settings (`H176`, mobile: frozen, 2026-11-25).**
 Desktop Settings → Gateways starts a hub over SSH, asks one or all hubs to update, and follows each to its receipt. Mobile: frozen, 2026-11-25.

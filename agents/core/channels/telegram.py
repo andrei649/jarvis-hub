@@ -384,6 +384,10 @@ async def _bot_api_only(request: httpx.Request) -> None:
     it cannot be used to carry anything elsewhere."""
     if request.url.scheme != "https" or request.url.host != TELEGRAM_API_HOST:
         raise TelegramHostRefused("telegram_host_refused")
+    # H254: a token its external source has ended is stopped here, whoever still holds it.
+    from agents.core.security.secret_sources.leases import refuse_withdrawn
+
+    refuse_withdrawn(request.url)
 
 
 #: H100 — pause after an error while handling a page (not a transport failure).
@@ -578,6 +582,16 @@ class TelegramChannel(ChannelAdapter):
             lock = asyncio.Lock()
             self._poll_start_stop_lock = lock
         return lock
+
+    def set_token(self, token: str) -> None:
+        """H254 — the token the next start uses. Only while stopped: a session belongs to
+        the token it was opened with. Another bot's saved offset does not carry over."""
+        if self._running:
+            raise RuntimeError("telegram channel is running")
+        if str(token).partition(":")[0] != str(self.token).partition(":")[0]:
+            self._offset = 0
+        self.token = token
+        self.api_base = f"https://{TELEGRAM_API_HOST}/bot{token}"
 
     async def start(self):
         async with self._poll_lifecycle_lock():

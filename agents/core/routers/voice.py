@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from agents.core.app_state import get_orch
+from agents.core.env_config import env_str
 from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.web_helpers import nocache_json, read_bounded_body
 
@@ -343,8 +344,8 @@ async def voice_capabilities():
     consent_fn = engines["consent_fn"]
     last_consent_fn = engines.get("last_consent_fn")
     xtts = bool(os.getenv("XTTS_SERVER_URL"))
-    eleven = bool(os.getenv("ELEVENLABS_API_KEY"))
-    fish = bool(os.getenv("FISH_AUDIO_API_KEY"))
+    eleven = bool(env_str("ELEVENLABS_API_KEY"))
+    fish = bool(env_str("FISH_AUDIO_API_KEY"))
     local = await asyncio.to_thread(_local_providers_state, bool(has_whisper))     # H613: read per request
     piper, command = local["piper"], local["command"]
     tts_command = command['tts']['ready']

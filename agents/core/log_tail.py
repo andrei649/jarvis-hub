@@ -143,6 +143,10 @@ def _known_secret_values() -> list[str]:
         if (any(hint in lowered for hint in _ENV_HINTS) and len(value) >= 6
                 and value.lower() not in ("true", "false", "enabled", "disabled")):
             values.add(value)
+    from .security.secret_sources.leases import LEASES
+
+    if LEASES.sources is not None:           # H254: held in memory only, never in the environment
+        values.update(value for _name, value in LEASES.sources.redaction_values() if len(value) >= 6)
     try:
         from .settings_db import _SPEC, SECRET_KEYS, get_value
 

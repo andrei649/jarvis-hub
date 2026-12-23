@@ -77,6 +77,11 @@ class PluginEgressError(PermissionError):
     """A plugin HTTP request violated its manifest's network policy (F-07)."""
 
 
+class EndedKeyRefused(PluginEgressError):
+    """The request carried a key that has ended (H254). The service did not fail, so the
+    circuit breaker does not count it: the next key must not find the breaker open."""
+
+
 @dataclass(frozen=True, slots=True)
 class PinnedTarget:
     """A logical URL and the one resolver-validated IP that may receive its bytes."""
@@ -500,7 +505,7 @@ class PluginHTTPClient:
                 # Request hooks run after httpx auth/cookie processors and immediately
                 # before the pinned transport. A caller or pooled jar cannot reattach
                 # credentials after a cross-origin redirect is sanitized here.
-                event_hooks={"request": [self._sanitize_cross_origin_request]},
+                event_hooks={"request": [self._sanitize_cross_origin_request, self._refuse_ended_key]},
                 # An injected transport decides its own TLS (that is what makes the
                 # SSRF tests hermetic); only a real dial consults the trust store.
                 **({} if transport is not None else {
@@ -536,6 +541,23 @@ class PluginHTTPClient:
     def _cross_origin(left: str, right: str) -> bool:
         a, b = urlparse(left), urlparse(right)
         return (a.scheme, a.hostname, a.port) != (b.scheme, b.hostname, b.port)
+
+    async def _refuse_ended_key(self, request: httpx.Request) -> None:
+        """H254 — a key its external secret source has ended does not leave, even from a
+        plugin that was built while it was still good. A request hook of every pinned client,
+        so it sees the request as it was built: address, headers and body, and each
+        redirect's own."""
+        from .security.secret_sources import leases
+
+        def stop(name: str) -> None:
+            # _prepare_target recorded the attempt; this row says that it was stopped.
+            reason = leases.refusal(name)
+            _record_egress(self.plugin_name, str(request.extensions.get("sni_hostname") or request.url.host),
+                           request.method, allowed=False, local=_host_is_local(request.url.host),
+                           reason=reason, url=str(request.url))
+            raise EndedKeyRefused(f"egress blocked: {reason}")
+
+        await leases.check_request(request, stop)
 
     async def _request_pinned(self, method: str, url: str, **kwargs) -> httpx.Response:
         follow_redirects = bool(kwargs.pop("follow_redirects", False))
@@ -597,6 +619,8 @@ class PluginHTTPClient:
             resp = await self._request_pinned(method, url, **kwargs)
             self.circuit_breaker.record_success()
             return resp
+        except EndedKeyRefused:
+            raise
         except Exception:
             self.circuit_breaker.record_failure()
             raise
@@ -632,6 +656,8 @@ class PluginHTTPClient:
             resp = await self._request_pinned(method, url, **kwargs)
             self.circuit_breaker.record_success()
             return resp
+        except EndedKeyRefused:
+            raise
         except Exception:
             self.circuit_breaker.record_failure()
             raise

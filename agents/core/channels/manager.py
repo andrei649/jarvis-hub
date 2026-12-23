@@ -158,6 +158,9 @@ class ChannelManager:
         # H083: track the current adapter while preserving platform pause intent
         # across replacement. These controls do not write profile/config state.
         self._platform_paused: dict[str, tuple[ChannelAdapter, str]] = {}
+        #: H254: a changed token its channel has not started with yet, and whether the owner
+        #: paused the channel (else a pause beside it is this module's own, and temporary).
+        self._next_credential: dict[str, tuple[ChannelAdapter, str, bool]] = {}
         self._platform_locks: dict[str, asyncio.Lock] = {}
         self._platform_revisions: dict[str, int] = {}
         self._platform_epoch = 0
@@ -186,6 +189,9 @@ class ChannelManager:
                     self._platform_retire_tasks[(cid, id(old))] = task
                     self._track_platform_cleanup(cid, task)
             self._platform_revisions[cid] = self._platform_revisions.get(cid, 0) + 1
+            credential = self._next_credential.pop(cid, None)
+            if credential is not None and not credential[2]:
+                self._platform_paused.pop(cid, None)
             if cid in self._platform_paused:
                 # The owner's pause applies to the platform even if its adapter
                 # object is replaced. A stale operation still cannot start it.
@@ -458,6 +464,11 @@ class ChannelManager:
             rows[cid] = row
         return rows
 
+    def _pause_is_the_owners(self, cid: str) -> None:
+        """A token change that is still being tried must not lift the pause (H254)."""
+        if (pending := self._next_credential.get(cid)) is not None:
+            self._next_credential[cid] = (pending[0], pending[1], True)
+
     async def pause_failed(self, cid: str) -> dict[str, str]:
         if self._platform_stopping:
             return {"status": "shutdown"}
@@ -467,6 +478,7 @@ class ChannelManager:
                 return {"status": "unknown"}
             paused = self._platform_paused.get(cid)
             if paused and paused[0] is ch:
+                self._pause_is_the_owners(cid)
                 return {"status": "already_paused"}
             if self._platform_stopping:
                 return {"status": "shutdown"}
@@ -482,6 +494,7 @@ class ChannelManager:
                 return {"status": "not_failed"}
             epoch = self._platform_epoch
             revision = self._platform_revisions.get(cid)
+            self._pause_is_the_owners(cid)
             self._platform_paused[cid] = (ch, "stop_unconfirmed")
             stopped = await self._bounded_platform_stop(cid, ch)
             if (epoch != self._platform_epoch or revision != self._platform_revisions.get(cid)
@@ -531,10 +544,71 @@ class ChannelManager:
                 if _safe_mode_active():
                     return {"status": "safe_mode"}
                 self._platform_paused[cid] = (ch, "paused")
+            pending = self._next_credential.get(cid)
+            if pending is not None and pending[0] is ch:
+                ch.set_token(pending[1])         # stopped, by the check above or by the pause
+                if not pending[1]:
+                    ch.health.failed_fatally("invalid_credential")
+                    return {"status": "no_credential"}
             result = await self._bounded_platform_start(cid, ch, owner_resume=True)
             if result == "resumed":
                 self._platform_paused.pop(cid, None)
+                self._next_credential.pop(cid, None)
             return {"status": result}
+
+    async def change_credential(self, cid: str, token: str) -> dict[str, str]:
+        """H254 — the channel's token was rotated or ended at its external source: close the
+        old session, then open one with *token*. With no token it stays closed and says so.
+        A channel the owner paused keeps its pause and starts with the new token later.
+
+        Safe to repeat until it succeeds: the token is kept as the channel's next one from
+        the first call on, so neither a retry nor the owner's resume starts the old one."""
+        if self._platform_stopping:
+            return {"status": "shutdown"}
+        async with self._platform_lock(cid):
+            ch = self.channels.get(cid)
+            if ch is None or not callable(getattr(ch, "set_token", None)):
+                return {"status": "unknown"}
+            pending = self._next_credential.get(cid)
+            if (token and pending is None and cid not in self._platform_paused
+                    and getattr(ch, "_running", False) and getattr(ch, "token", None) == token):
+                return {"status": "resumed"}         # it runs with this token already
+            by_owner = pending[2] if pending is not None else cid in self._platform_paused
+            self._next_credential[cid] = (ch, token, by_owner)
+            stopped = await self._bounded_platform_stop(cid, ch)
+            if self.channels.get(cid) is not ch:
+                return {"status": "owner_changed"}
+            if not stopped:
+                # Never a second session beside one that may still be open. The ended token
+                # itself is refused by the channel's request hook.
+                self._platform_paused[cid] = (ch, "stop_unconfirmed")
+                return {"status": "stop_unconfirmed"}
+            ch.set_token(token)
+            if by_owner:
+                self._platform_paused[cid] = (ch, "paused")
+            elif self._platform_cleanup.get(cid):
+                return {"status": "stop_unconfirmed"}
+            else:
+                self._platform_paused.pop(cid, None)
+            status = await self._start_with_new_credential(cid, ch, token, by_owner)
+            if status not in ("start_failed", "start_unconfirmed"):
+                self._next_credential.pop(cid, None)
+            return {"status": status}
+
+    async def _start_with_new_credential(self, cid: str, ch: ChannelAdapter, token: str, by_owner: bool) -> str:
+        if not token:
+            ch.health.failed_fatally("invalid_credential")
+            return "no_credential"
+        if by_owner:
+            return "paused"
+        if self._platform_stopping:
+            return "shutdown"
+        if _safe_mode_active():
+            return "safe_mode"
+        status = await self._bounded_platform_start(cid, ch)
+        if status == "start_failed" and ch.health_snapshot().get("fatal") == "invalid_credential":
+            return "invalid_credential"              # an answer, not a failure: trying again changes nothing
+        return status
 
     async def start_all(self) -> None:
         if self._platform_stop_calls:

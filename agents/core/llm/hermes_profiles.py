@@ -295,14 +295,16 @@ class HermesAdoptedProfile(ProviderProfile):
 
     def auth_key(self, environ=None) -> str:
         """The first of this provider's own key names that is set (env registry)."""
+        names = _ROWS[self.id][2]
         if environ is None:
             from agents.core.env_config import env_str
+            from agents.core.security.secret_sources.leases import LEASES
 
-            read = env_str
+            read, names = env_str, LEASES.homes(names)
         else:
             def read(name, default=""):
                 return environ.get(name, default)
-        for name in _ROWS[self.id][2]:
+        for name in names:
             value = str(read(name, "") or "").strip()
             if value:
                 return value

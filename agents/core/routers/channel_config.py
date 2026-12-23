@@ -88,6 +88,12 @@ def _not_found() -> Any:
 
 
 def _env_owned(name: str) -> Any:
+    from agents.core.integration_keys import externally_bound
+
+    if externally_bound(name):
+        return nocache_json({"error": "external_source", "name": name,
+                             "detail": f"{name} comes from an external secret source; change it there, or "
+                                       "take it off the source with nerva secrets"}, status_code=409)
     return nocache_json({"error": "env_managed", "name": name,
                          "detail": f"{name} is set in .env (or the hub's environment); change it there"},
                         status_code=409)

@@ -84,6 +84,20 @@ def _record(backend: str, request: httpx.Request, *, allowed: bool, reason: str 
         pass
 
 
+def _refuse_ended_key(backend: str, request: httpx.Request) -> None:
+    """H254 — stop a request that carries a key its external secret source has ended. A
+    backend holds the key it was built with, so a rotation or a revocation is enforced
+    here, not only at the next detect(). The key of a model request is in its address or a
+    header; the body is the conversation, and is not searched."""
+    from agents.core.security.secret_sources.leases import WithdrawnCredential, refuse_withdrawn
+
+    try:
+        refuse_withdrawn(request.url, request.headers.items())
+    except WithdrawnCredential as exc:
+        _record(backend, request, allowed=False, reason=str(exc))
+        raise
+
+
 def _recorder(backend: str, protocol_backend: str | None = None, client_ref=None):
     """Build the async httpx request hook: refuse a protocol/host mismatch, then record.
 
@@ -102,6 +116,7 @@ def _recorder(backend: str, protocol_backend: str | None = None, client_ref=None
         except Exception:
             _record(backend, request, allowed=False, reason="routed data-handling gate refused")
             raise
+        _refuse_ended_key(backend, request)
         reason = protocol_refusal(protocol_backend or backend, request.url)
         if reason:
             _record(backend, request, allowed=False, reason=reason)
@@ -157,6 +172,7 @@ def llm_sync_request_hook(backend):
         except Exception:
             _record(backend, request, allowed=False, reason="routed data-handling gate refused")
             raise
+        _refuse_ended_key(backend, request)
         reason = protocol_refusal(backend, request.url)
         if reason:
             _record(backend, request, allowed=False, reason=reason)

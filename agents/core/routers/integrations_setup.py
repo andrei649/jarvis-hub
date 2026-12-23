@@ -127,6 +127,12 @@ def _not_found() -> JSONResponse:
 
 
 def _env_managed(name: str) -> JSONResponse:
+    from agents.core import integration_keys
+
+    if integration_keys.externally_bound(name):
+        return nocache_json({"error": "external_source", "name": name,
+                             "detail": f"{name} comes from an external secret source; change it there, or "
+                                       "take it off the source with nerva secrets"}, status_code=409)
     return nocache_json({"error": "env_managed", "name": name,
                          "detail": f"{name} is set in .env (or the hub's environment); change it there"},
                         status_code=409)
@@ -184,11 +190,15 @@ async def _audit(preview: str, action: str, *, required: bool = False) -> None:
 
 
 async def _redetect_router(when=None) -> bool:
+    """:func:`redetect_router` for the running hub."""
+    return await redetect_router(get_orch(), when)
+
+
+async def redetect_router(orch, when=None) -> bool:
     """Rebuild the LLM router's backends from the keys and settings now in effect; with
     *when* (a question to the router), only if it says so once no other switch is running."""
     from agents.core.env_config import env_str
 
-    orch = get_orch()
     llm = getattr(orch, "llm_router", None) if orch else None
     if llm is None or not callable(getattr(llm, "detect", None)):
         return False
@@ -515,7 +525,7 @@ async def integration_key_put(body: KeyBody, entry_id: str = Path(pattern=ENTRY_
     refused = await _denied_env(name)             # H499: never stored, whatever the row says
     if refused is not None:
         return refused
-    if integration_keys.env_owned(name):
+    if integration_keys.externally_bound(name) or integration_keys.env_owned(name):
         return _env_managed(name)
     if entry.id == "image.codex":
         from agents.core.media_backends import codex_image

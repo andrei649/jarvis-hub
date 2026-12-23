@@ -78,6 +78,9 @@ class SecretBroker:
         if name.startswith(_INTERNAL_PREFIX):
             return None
         try:
+            if external and self._sources is not None and self._sources.claims(name):
+                # A mapped name has one home: a copy stored here earlier is not used for it.
+                return self._sources.resolve(name, owner_id=owner_id, background=background)
             value = self._store.get(name)
             if value is None and external and self._sources is not None:
                 return self._sources.resolve(name, owner_id=owner_id, background=background)

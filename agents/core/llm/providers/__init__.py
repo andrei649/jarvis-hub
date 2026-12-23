@@ -196,9 +196,14 @@ class ProviderProfile:
         return self.default_max_tokens
 
     def auth_key(self, environ: Mapping[str, str] | None = None) -> str:
-        env = os.environ if environ is None else environ
-        return next((str(env.get(name, "")).strip() for name in self.env_vars
-                     if str(env.get(name, "")).strip()), "")
+        from agents.core.env_config import env_str
+        from agents.core.security.secret_sources.leases import LEASES
+
+        # The hub's own reader, not os.environ: an administrator's pin and a key held by an
+        # external secret source answer there (H254).
+        read = env_str if environ is None else (lambda name: str(environ.get(name, "") or ""))
+        names = self.env_vars if environ is not None else LEASES.homes(self.env_vars)
+        return next((value for name in names if (value := read(name).strip())), "")
 
     def resolve_base_url(self, environ: Mapping[str, str] | None = None) -> str | None:
         env = os.environ if environ is None else environ
@@ -240,7 +245,7 @@ class ProviderProfile:
         env = os.environ if environ is None else environ
         auth_configured = (
             self.auth_type == "none"
-            or bool(self.auth_key(env))
+            or bool(self.auth_key(environ))
         )
         base_url = (
             str(env.get(self.base_url_env, "")).strip()

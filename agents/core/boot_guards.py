@@ -232,8 +232,12 @@ def _get(env: Mapping[str, str], name: str):
 
 
 def _env_set(*names: str) -> Callable[[Mapping[str, str]], bool]:
-    """A channel is configured when every one of *names* is non-empty after strip."""
-    return lambda env: all(str(_get(env, n) or "").strip() for n in names)
+    """A channel is configured when every one of *names* is non-empty after strip, or is
+    bound to an external secret source (H254): that opens the same door, now or as soon as
+    the source answers."""
+    from agents.core.security.secret_sources import leases
+
+    return lambda env: all(str(_get(env, n) or "").strip() or leases.LEASES.bound(n) for n in names)
 
 
 class _InboundChannel(NamedTuple):

@@ -33,7 +33,6 @@ Included:
 from __future__ import annotations
 
 import contextlib
-import os
 import re
 import sys
 from collections.abc import Mapping
@@ -223,7 +222,11 @@ def _credentials(environ: Mapping[str, str] | None = None) -> dict:
     """Which credential variables are set — the variable *names*, never a value or a
     prefix of one. Provider keys come from the provider profiles; the ``*_API_KEYS``
     multi-account pool is listed only for the providers that pool (provider_probe)."""
-    env = os.environ if environ is None else environ
+    from agents.core.env_config import env_str
+
+    # The hub's own reader: a key bound to an external secret source counts as set only
+    # while the source supplies it (H254).
+    read = env_str if environ is None else (lambda name: str(environ.get(name, "")))
     try:
         from agents.core.llm.provider_probe import POOLED
         from agents.core.llm.providers import list_profiles
@@ -234,7 +237,7 @@ def _credentials(environ: Mapping[str, str] | None = None) -> dict:
                                   | {f"{p.auth_env}S" for p in profiles if p.id in POOLED}),
               **{name: sorted(keys) for name, keys in _OTHER_KEYS.items()}}
     names = [n for group in groups.values() for n in group]
-    present = [n for n in names if str(env.get(n, "")).strip()]
+    present = [n for n in names if read(n).strip()]
     return {"set": present, "unset": [n for n in names if n not in present],
             "groups": groups}
 

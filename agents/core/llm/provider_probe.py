@@ -100,18 +100,23 @@ def configured_keys(profile: ProviderProfile, environ: Mapping[str, str] | None 
     key of ``<VAR>S``, split as the pool splits it; else the one in ``<VAR>``; ``("", [])``
     when none is set."""
     from agents.core.env_config import env_str
+    from agents.core.security.secret_sources.leases import LEASES
 
     from .auth_rotation import _split_keys
 
     if not profile.auth_env:
         return "", []
+    names = profile.env_vars or (profile.auth_env,)
+    if environ is None:                  # H254: an externally bound key has no stand-in
+        names = LEASES.homes(names)
     read = env_str if environ is None else (lambda name: str(environ.get(name, "")))
-    pool = _split_keys(read(f"{profile.auth_env}S")) if profile.id in POOLED else []
+    pool = _split_keys(read(f"{profile.auth_env}S")) if (
+        profile.id in POOLED and not (environ is None and LEASES.bound(profile.auth_env))) else []
     if pool:
         return f"{profile.auth_env}S", list(dict.fromkeys(pool))
     # Every key name the provider reads, in its order (an adopted profile may list several).
     return next(((name, [value]) for name, value in (
-        (name, str(read(name) or "").strip()) for name in (profile.env_vars or (profile.auth_env,)))
+        (name, str(read(name) or "").strip()) for name in names)
         if value), ("", []))
 
 

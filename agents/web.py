@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Annotated, Literal, NotRequired, Optional, TypedDict
 
-from agents.core.env_config import env_flag, env_int, env_list
+from agents.core.env_config import env_flag, env_int, env_list, env_str
 from agents.core.cors_policy import CORS_HEADERS, CORS_METHODS, normalize_cors_origins
 from agents.core.host_policy import connection_host_accepted
 from agents.core.proxy_trust import (
@@ -703,6 +703,11 @@ async def lifespan(application: FastAPI):
     # likewise only where .env left a name unset, before the channels are wired below.
     from agents.core.channel_config import apply_stored as _apply_channel_config
     _apply_channel_config()
+    # H254: provider and bot keys the owner bound to a password manager or vault. Filled
+    # before the front-door check and the router, so both see the key in effect; a bound
+    # name with no value at its source reads as unset, never as an older copy.
+    from agents.core.security.secret_sources import hub as secret_hub
+    await secret_hub.open_leases()
     # O26-P0.6 (F6): the fail-closed boot guards (unauthenticated external
     # bind, hardened-profile preconditions) used to run only in serve.py — a
     # raw `python -m uvicorn agents.web:app` start silently skipped them.
@@ -817,8 +822,10 @@ async def lifespan(application: FastAPI):
     channel_open_timeout = channel_connect_timeout(
         orch.get_setting(CONNECT_TIMEOUT_SETTING, DEFAULT_CONNECT_TIMEOUT))
 
-    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-    if tg_token:
+    # H254: bound to an external source that has no value now, the channel is wired all the
+    # same: it stays closed, says why, and opens when the source answers.
+    tg_token = env_str("TELEGRAM_BOT_TOKEN")
+    if tg_token or secret_hub.leases.LEASES.bound("TELEGRAM_BOT_TOKEN"):
         # SEC-B3 (adversarial audit 2026-07-25): this was constructed with no
         # allowed_user_ids, so `self.allowed_users == []` and BOTH `if self.allowed_users
         # and ...` guards inside the channel were unreachable no-ops. The security-wave
@@ -886,6 +893,7 @@ async def lifespan(application: FastAPI):
     vault_worker = asyncio.create_task(vault_sync.watch(vault_stop), name="vault-live-index")
     from agents.core.kernel import dogfood
     kernel_evidence = asyncio.create_task(dogfood.watch(), name="kernel-evidence")
+    secret_watch = secret_hub.follow(lambda: orch)
     # H283: systemd's READY/STOPPING are not sent from here — uvicorn binds the port
     # only after this startup returns; serve.py's NotifyingServer sends them.
     with profile_endpoint.publish(application.state, os.environ, env_int("JARVIS_PORT", 8080),
@@ -897,6 +905,8 @@ async def lifespan(application: FastAPI):
     await chat_reconnect.cancel()
     vault_stop.set()
     await vault_worker
+    secret_watch.cancel()
+    await asyncio.wait({secret_watch})
     # Before the orchestrator closes: in-flight workspace report runs use its model router.
     try:
         await workspace_scheduler.stop_background()
@@ -924,6 +934,7 @@ async def lifespan(application: FastAPI):
         # sessions and the autonomy sqlite queue so a closed app context
         # (e.g. a TestClient context manager) does not leak them.
         await orch.aclose()
+    secret_hub.leases.stop()
     orch = None
     gateway = None
     kernel_evidence.cancel()               # last: closing the orchestrator can still decide something
@@ -2967,6 +2978,7 @@ from agents.core.routers.models_llm import router as _models_llm_router  # noqa:
 from agents.core.routers.provider_credentials import router as _provider_credentials_router  # noqa: E402
 from agents.core.routers.provider_selection import router as _provider_selection_router  # noqa: E402
 from agents.core.routers.integrations_setup import router as _integrations_setup_router  # noqa: E402
+from agents.core.routers.secret_sources import router as _secret_sources_router  # noqa: E402
 from agents.core.routers.custom_endpoints import router as _custom_endpoints_router  # noqa: E402
 from agents.core.routers.multimodal import router as _multimodal_router  # noqa: E402
 from agents.core.routers.notes import router as _notes_router  # noqa: E402
@@ -3066,6 +3078,7 @@ app.include_router(_models_llm_router)
 app.include_router(_provider_credentials_router)
 app.include_router(_provider_selection_router)
 app.include_router(_integrations_setup_router)   # HUD Integrations panel (keys, test, consented choice)
+app.include_router(_secret_sources_router)   # H494: where each key comes from, and what else holds it
 app.include_router(_custom_endpoints_router)
 app.include_router(_moa_router)
 app.include_router(_browser_broker_router)

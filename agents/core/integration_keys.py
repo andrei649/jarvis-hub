@@ -33,6 +33,10 @@ values here instead:
   start, :func:`apply_stored` fills only names the environment left unset, after the
   ``.env`` files are loaded, so a key in ``.env`` keeps winning across restarts.
 
+* **An external secret source wins over both (H254).** A name the owner bound to a
+  password manager or vault (``nerva secrets``) is read from there alone: a stored copy
+  is not placed, storing a new one is refused, and :func:`status` says ``external``.
+
 Values never leave this module except into the process environment: :func:`status`
 answers whether a name is set, by whom, and at most the value's last four characters.
 """
@@ -68,6 +72,10 @@ class EnvManaged(Exception):
 
 class InvalidKey(ValueError):
     """A value that cannot be a key. The text says why and never holds any of the value."""
+
+
+class ExternalManaged(EnvManaged):
+    """The name is bound to an external secret source (H254): a copy here would not be read."""
 
 
 class UnknownName(KeyError):
@@ -139,6 +147,21 @@ def env_owned(name: str) -> bool:
         if value is not None and value.strip() and not placed_here(spelling):
             return True
     return False
+
+
+def externally_bound(name: str) -> bool:
+    """H254 — whether the running hub reads *name* from an external secret source only."""
+    from agents.core.security.secret_sources.leases import LEASES
+
+    return LEASES.bound(name)
+
+
+def withdraw_bound() -> None:
+    """Take the stored copies of externally bound names out of the environment. The copies
+    stay in the store (the owner sees them as conflicts) and are not read."""
+    with _LOCK:
+        for name in [n for n in _PLACED if externally_bound(n)]:
+            _unplace(name)
 
 
 def _place(name: str, value: str) -> None:
@@ -221,6 +244,8 @@ def set_key(name: str, value: str, *, allowed: frozenset[str] | None = None, own
     value = str(value or "").strip()
     check_value(value)
     with _LOCK:
+        if externally_bound(name):
+            raise ExternalManaged(name)
         if env_owned(name):
             raise EnvManaged(name)
         before = owners(name) if keep_owners else []
@@ -271,7 +296,13 @@ def clear_key(name: str, *, allowed: frozenset[str] | None = None) -> dict:
 def status(name: str) -> dict:
     """``{"set", "source", "hint"}`` for *name*: source ``env`` (.env or the process),
     ``hub`` (stored here), or None; ``hint`` is ``…`` and the last four characters of a
-    value at least :data:`HINT_MIN_LENGTH` long, else None. Never the value."""
+    value at least :data:`HINT_MIN_LENGTH` long, else None. Never the value. A key an
+    external secret source supplies (H254) is source ``external``, with no characters."""
+    from agents.core.security.secret_sources.leases import LEASES
+
+    claimed, external = LEASES.read(name)
+    if claimed and not admin_managed(name):
+        return {"set": bool(external), "source": "external", "hint": None}
     for spelling in _spellings(name):
         value = os.environ.get(spelling)
         if value is None or not value.strip():
@@ -371,7 +402,8 @@ def apply_stored() -> list[str]:
                 allowed_here = name in choices
             else:
                 continue
-            if not name or not allowed_here or env_owned(name) or placed_here(name):
+            if (not name or not allowed_here or env_owned(name) or placed_here(name)
+                    or externally_bound(name)):
                 continue
             if persistent_write_refusal(name) is not None:
                 # H499: stored by an older build, by hand or by another tool, and named by

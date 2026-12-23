@@ -389,7 +389,10 @@ def _key_state(entry: Entry, by_name: dict[str, list[str]] | None = None) -> dic
         return {"name": "", "primary": "", "set": False, "source": None, "hint": None,
                 "shared_with": [], "own": False, "stored_copy": False}
     by_name = readers() if by_name is None else by_name
-    name = next((n for n in entry.keys if integration_keys.status(n)["set"]), entry.keys[0])
+    from agents.core.security.secret_sources.leases import LEASES
+
+    homes = LEASES.homes(entry.keys)
+    name = next((n for n in homes if integration_keys.status(n)["set"]), homes[0])
     state = integration_keys.status(name)
     shared_with = [eid for eid in by_name.get(name, []) if eid != entry.id]
     if not state["set"]:
@@ -398,7 +401,7 @@ def _key_state(entry: Entry, by_name: dict[str, list[str]] | None = None) -> dic
         own = entry.id in integration_keys.owners(name)
     else:
         own = not shared_with
-    stored = state["source"] in ("env", "managed") and integration_keys.stored_copy(name)
+    stored = state["source"] in ("env", "managed", "external") and integration_keys.stored_copy(name)
     return {"name": name, "primary": entry.keys[0], **state, "shared_with": shared_with,
             "own": own, "stored_copy": stored}
 
@@ -480,7 +483,8 @@ def as_dict(entry: Entry, *, selected: str, backend: str, primary: str,
                 "own": key["own"], "shared_with": key["shared_with"],
                 "primary_shared_with": primary_shared,
                 "stored_copy": key["stored_copy"],
-                "editable": not integration_keys.env_owned(key["primary"])},
+                "editable": not (integration_keys.env_owned(key["primary"])
+                                 or integration_keys.externally_bound(key["primary"]))},
         "facts": {"host": entry.host, "host_country": entry.host_country,
                   "data_policy": entry.data_policy, "data_policy_note": entry.data_policy_note,
                   "price_known": entry.price_known, "price_note": entry.price_note,

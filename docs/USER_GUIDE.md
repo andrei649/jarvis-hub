@@ -132,6 +132,11 @@ Hermes skills catalog. The buttons at the top jump to each part.
 - **`.env` still works and wins.** A key or search choice set in `.env` (or the hub's
   environment) is shown as "set in .env" and cannot be changed or removed from the panel.
   At start, a key stored from the panel is used only when `.env` does not set that name.
+- **A key can also come from your password manager or vault.** Bind it on the machine Nerva
+  runs on with `nerva secrets`, as [`SECRET_SOURCES.md`](SECRET_SOURCES.md) shows. Nerva then
+  reads it only there: when the source says it is missing, expired or revoked, the key is
+  refused, even if `.env` or this panel has an older copy. "Where each key comes from", at the
+  end of the panel, names the place in use for every key and the other copies.
 - **Names a settings screen never stores.** A value saved here ends up in the hub's own
   environment, which every program the hub starts inherits. So the Integrations and Channels
   panels refuse, with a message naming the variable (never your value), any name that decides

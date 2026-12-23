@@ -15,9 +15,13 @@ logger = logging.getLogger("jarvis.plugins.telegram_bot")
 
 class TelegramBotPlugin:
     def __init__(self, token: str = ""):
+        self.adopt_token(token)
+        self.client = PluginHTTPClient.for_plugin("telegram")
+
+    def adopt_token(self, token: str) -> None:
+        """Use *token* from the next call on; an empty one refuses every send (H254)."""
         self.token = token
         self.api_base = f"https://api.telegram.org/bot{token}" if token else ""
-        self.client = PluginHTTPClient.for_plugin("telegram")
 
     @property
     def configured(self) -> bool:
