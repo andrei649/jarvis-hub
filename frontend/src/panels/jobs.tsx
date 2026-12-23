@@ -975,7 +975,7 @@ export function JobsPanel() {
                     </div>
                   </div>
                 )}
-                <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} value={editing[id]!.options} onChange={options=>setEditing(m=>({...m,[id]:{...m[id]!,options}}))}/>
+                <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} targets={arr(toolCatalog.d, 'delivery_targets')} ro={ro} value={editing[id]!.options} onChange={options=>setEditing(m=>({...m,[id]:{...m[id]!,options}}))}/>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button className="tool-btn" onClick={() => saveEdit(id)}>save</button>
                   <button className="tool-btn" onClick={() => setEditing((m) => ({ ...m, [id]: null }))}>cancel</button>
@@ -1015,7 +1015,7 @@ export function JobsPanel() {
             {params.includes('agent') && <input aria-label="agent" value={agent} onChange={(ev) => setAgent(ev.target.value)} placeholder={`agent (default: ${chosen.action?.agent || 'jarvis'})`} style={{ ...inpS, width: '100%' }} />}
             {(chosen.fields || []).filter((f:any)=>!['schedule_text','message','prompt','agent'].includes(f.key)).map((f:any)=><label key={f.key}>{f.label}<input aria-label={f.key} type={f.type === 'number' ? 'number' : 'text'} min={f.minimum} required={f.required} style={inpS} value={typed[f.key] ?? f.default ?? ''} onChange={ev=>setTyped(p=>({...p,[f.key]:f.type==='number'?Number(ev.target.value):ev.target.value}))}/></label>)}
             <ScheduleBuilder onChange={setWhen}/>
-            <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} value={options} onChange={setOptions}/>
+            <OptionsEditor toolsets={arr(toolCatalog.d, 'toolsets')} targets={arr(toolCatalog.d, 'delivery_targets')} ro={ro} value={options} onChange={setOptions}/>
             <div style={{ display: 'flex', gap: 6 }}>
               <button className="tool-btn" disabled={creating} onClick={arm}>arm</button>
               <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', alignSelf: 'center' }}>a task-type job still crosses the approval queue; a reminder never touches the model</span>
@@ -1023,7 +1023,7 @@ export function JobsPanel() {
           </div>
         )}
         <button className="tool-btn" disabled={creating} onClick={()=>{setNote(null);setCreationRecovery(null);setCustom(true);}}>custom job</button>
-        {custom && <JobCreateDialog toolsets={arr(toolCatalog.d, 'toolsets')} onClose={()=>{guard.cancel();setCreationRecovery(null);setCustom(false);}} error={note} guard={guard.view} onSave={createCustom} busy={creating} recovery={recovery}/>}
+        {custom && <JobCreateDialog toolsets={arr(toolCatalog.d, 'toolsets')} targets={arr(toolCatalog.d, 'delivery_targets')} ro={ro} onClose={()=>{guard.cancel();setCreationRecovery(null);setCustom(false);}} error={note} guard={guard.view} onSave={createCustom} busy={creating} recovery={recovery}/>}
         {!custom && guard.view}
         {note && !custom && <Note c={note.startsWith('refused') ? 'var(--red)' : 'var(--accent-light)'}>{note}</Note>}
         {!custom && recovery}

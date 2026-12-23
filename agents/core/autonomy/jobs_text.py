@@ -73,6 +73,27 @@ class ScheduledText:
                 return "Invalid owner chat configuration"
         return None
 
+    def targets(self):
+        """The destinations a job can name, for the picker and ``nerva jobs --deliver``.
+
+        Telegram is always listed: it is where a job without a delivery list sends. A
+        reason states a condition only, never the owner's chat or a channel's settings.
+        """
+        rows = []
+        for name in sorted({"telegram", *(getattr(self.runner._orch, "channels", None) or {})}):
+            try:
+                adapter, owner = self.destination(name)
+                reason = self.destination_problem(name, (adapter, owner))
+                ready = reason is None
+                state = getattr(adapter, "delivery_state", None)
+                if ready and callable(state):
+                    ready, reason = state()
+            except Exception:
+                ready, reason = False, "Could not read this channel's settings."
+            rows.append({"id": name, "label": name.replace("_", " ").capitalize(),
+                         "ready": ready, "reason": reason})
+        return rows
+
     def public(self, row):
         result = {k: row[k] for k in ("id", "job_id", "run_id", "target", "revision",
                                        "status", "created_at", "attempts")}

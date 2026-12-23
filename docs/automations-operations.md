@@ -183,6 +183,32 @@ Use `nerva jobs list` for saved jobs and scheduler status, and `nerva jobs docto
 for a health check. Doctor is read-only and exits nonzero when it finds a problem.
 `nerva jobs status JOB_ID` shows one job and its recent runs.
 
+## Choose where results go
+
+In the job editor, **Delivery** keeps three separate choices.
+
+- **Default owner channel** sends to Telegram.
+- **Run history only** sends nothing.
+- **Chosen channels** lists the channels this hub has. Tick up to eight. If nothing is ticked, the result stays in run history.
+
+A channel that cannot receive results now is marked unavailable, with the reason. It can't be ticked for a new job.
+A saved channel that has since been disconnected stays on the list and ticked until you untick it.
+**Web** reaches only the browser windows that are open when the job runs. The list shows local state and sends no test message.
+
+```bash
+nerva jobs create --blueprint reminder --param message=Water --deliver telegram,web
+nerva jobs edit JOB_ID --deliver web
+nerva jobs edit JOB_ID --deliver none
+nerva jobs edit JOB_ID --deliver default
+```
+
+`--deliver` on an edit keeps the job's other options. The terminal warns about a channel that is not ready
+and still saves the job, because the channel may be connected by the time it runs.
+`nerva jobs doctor` lists the same channels as `delivery_targets`.
+
+Each profile keeps its own jobs, pauses, missed-run records and deliveries. A retry in one profile cannot reach
+a message saved in another.
+
 ## Recover one text delivery
 
 In **Console → Jobs → Deliveries**, find the job, run number and destination.

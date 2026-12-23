@@ -1,12 +1,14 @@
 import React, { useEffect, useId, useRef } from 'react';
-import { JobBuilder, type JobToolset } from './job-builder';
+import { JobBuilder, type JobTarget, type JobToolset } from './job-builder';
 
 /** Native modal supplies background inertness; keyboard handling also excludes shell shortcuts. */
-export function JobCreateDialog({ onClose, onSave, error, toolsets, guard, busy, recovery }: {
+export function JobCreateDialog({ onClose, onSave, error, toolsets, targets, ro, guard, busy, recovery }: {
   onClose: () => void;
   onSave: (body: Record<string, unknown>) => void;
   error?: string | null;
   toolsets?: JobToolset[];
+  targets?: JobTarget[];
+  ro?: boolean;
   /** H378 — the model-choice confirmation, shown inside the modal (the page behind is inert). */
   guard?: React.ReactNode;
   busy?: boolean;
@@ -44,6 +46,6 @@ export function JobCreateDialog({ onClose, onSave, error, toolsets, guard, busy,
     {error && <div role="alert" style={{ color: 'var(--red)' }}>{error}</div>}
     {guard}
     {recovery}
-    <JobBuilder toolsets={toolsets} onSave={onSave} busy={busy} />
+    <JobBuilder toolsets={toolsets} targets={targets} ro={ro} onSave={onSave} busy={busy} />
   </dialog>;
 }

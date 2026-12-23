@@ -79,6 +79,16 @@ class ChannelAdapter(ABC):
             row["state"] = "running"
         return row
 
+    def delivery_state(self) -> tuple[bool, Optional[str]]:
+        """(can a scheduled message leave now, what the owner should know). Shown where a
+        destination is chosen; the send itself still decides. Never names an account."""
+        state = self.health_snapshot()["state"]
+        if state in ("fatal", "stopped"):
+            return False, "The channel stopped. Check its connection."
+        if state == "retrying":
+            return True, "Reconnecting."
+        return True, None
+
     @abstractmethod
     async def start(self):
         ...

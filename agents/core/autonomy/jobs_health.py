@@ -104,6 +104,12 @@ def inspect_jobs(runner) -> dict:
         problem(None, "scheduler_not_running", "Scheduler is stopped or paused")
     if getattr(scheduler, "_nerva_health_error", False):
         problem(None, "health_recording_failed", "Scheduler outcomes could not be persisted")
+    try:
+        # Jobs fire in the app's own zone (H450), which can differ from the host scheduler's.
+        zone = str(runner.scheduler_timezone())
+    except ValueError as exc:
+        zone = "unknown"
+        problem(None, "timezone_unavailable", str(exc))
     evidence = diagnostics(runner, scheduler)
     # Keep the public codes explicit so the troubleshooting guide can check their spelling.
     pulse = f"scheduler_pulse_{evidence['pulse']['state']}"
@@ -192,13 +198,13 @@ def inspect_jobs(runner) -> dict:
         "ok": not problems, "checked_at": now.isoformat(), "jobs": rows,
         "scheduler": {
             **evidence,
-            "alive": alive, "timezone": str(getattr(scheduler, "timezone", "unknown")),
+            "alive": alive, "timezone": zone,
             "registered": sorted(key[4:] for key in registered if key.startswith("job-")),
             "jobs": len(jobs), "runnable": sum(bool(job.runnable) for job in jobs),
             "paused": sum(bool(job.paused_reason) for job in jobs),
             "held": runner.store.held_count(), "quiet_hours": runner.quiet_hours(),
         },
-        "channels": channels, "problems": problems,
+        "channels": channels, "delivery_targets": runner.text_delivery.targets(), "problems": problems,
         "supported_options": ["repeat", "deliver", "script", "no_agent", "monitor_script", "monitor_url", "model", "provider", "workdir", "enabled_toolsets", "reasoning_effort", "continuity", "context_from"],
         "model_pin_contract": "Configured providers only; cloud must match policy route. Changed local models require loaded context metadata; other changes require known windows. Current defaults retain existing window estimates; completion caps at 25%. Recent conversation and agent context remain; compression is deterministic and embedding recall is omitted.",
         "script_contract": "Bounded Python, fresh approval each run; no shell. Optional approved workdir only with script and no_agent true; no model workspace context",

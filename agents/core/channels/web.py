@@ -44,6 +44,10 @@ class WebChannel(ChannelAdapter):
             await self.disconnect(cid)
         logger.info("Web channel stopped")
 
+    def delivery_state(self):
+        ready, reason = super().delivery_state()
+        return ready, reason or "Reaches only the browser windows open when the job runs."
+
     def connect(self) -> str:
         cid = str(uuid4())[:8]
         self.clients[cid] = WebClient(cid)

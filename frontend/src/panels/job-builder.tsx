@@ -4,6 +4,8 @@ import { inpS } from '../panel-kit';
 const REASONING_EFFORTS = ['none','minimal','low','medium','high','xhigh','max','ultra'] as const;
 export type JobOptions = { repeat?: number | null; deliver?: string[]; model?: string; provider?: string; script?: string; no_agent?: boolean; workdir?: string; enabled_toolsets?: string[] | null; reasoning_effort?: typeof REASONING_EFFORTS[number] };
 export type JobToolset = {id:string;tools:string[];available:boolean};
+export type JobTarget = {id:string;label:string;ready:boolean;reason?:string|null};
+const MAX_TARGETS = 8;
 
 export function ScheduleBuilder({ onChange }: { onChange: (value: string) => void }) {
   const [mode, setMode] = useState('daily');
@@ -31,11 +33,43 @@ export function ScheduleBuilder({ onChange }: { onChange: (value: string) => voi
   </fieldset>;
 }
 
-export function OptionsEditor({value,onChange,toolsets=[]}: {value:JobOptions;onChange:(v:JobOptions)=>void;toolsets?:JobToolset[]}) {
+/** "Deliver to": where a job's result goes. Default (no list), run history only (an empty list)
+ *  and chosen channels are three different saved values, and unticking never turns one into another. */
+function DeliverTo({value,onChange,targets,ro}: {value:JobOptions;onChange:(v:JobOptions)=>void;targets:JobTarget[];ro:boolean}) {
+  const label = (en: string, romanian: string) => ro ? romanian : en;
+  const [picking,setPicking] = useState(false);
+  // A saved name stays on the list after it is unticked, so one wrong click can be undone.
+  const [saved] = useState(() => value.deliver ?? []);
+  const ticked = value.deliver ?? [];
+  const mode = value.deliver === undefined ? 'default' : ticked.length || picking ? 'channels' : 'history';
+  const rows = [...targets, ...[...new Set([...saved, ...ticked])].filter(id=>!targets.some(row=>row.id===id))
+    .map(id=>({id,label:id,ready:false,reason:targets.length?label('Not connected.','Neconectat.'):label('Not checked yet.','Neverificat încă.')}))];
+  const owner = targets.find(row=>row.id==='telegram');
+  const deliver = (next?: string[]) => {const options={...value};if(next) options.deliver=next;else delete options.deliver;onChange(options);};
+  return <>
+    <label>{label('Delivery','Livrare')} <select aria-label="delivery mode" style={inpS} value={mode} onChange={e=>{
+      setPicking(e.target.value==='channels');
+      if(e.target.value==='default') deliver();
+      else deliver(e.target.value==='channels' && (!owner || owner.ready) ? ['telegram'] : []);
+    }}><option value="default">{label('Default owner channel','Canalul implicit al proprietarului')}</option><option value="history">{label('Run history only','Doar istoricul rulărilor')}</option><option value="channels">{label('Chosen channels','Canale alese')}</option></select></label>
+    {mode==='default' && owner && !owner.ready && <small role="status">{label('Telegram cannot receive results now','Telegram nu poate primi rezultate acum')}: {owner.reason}</small>}
+    {mode==='channels' && <fieldset style={{border:'1px solid var(--panel-line)'}}>
+      <legend>{label('Deliver to','Livrează către')}</legend>
+      {rows.map(row=>{const on=ticked.includes(row.id);return <label key={row.id} style={{display:'block'}}>
+        <input type="checkbox" aria-label={`${label('deliver to','livrează către')} ${row.label}`} checked={on}
+          disabled={!on && ((!row.ready && !saved.includes(row.id)) || ticked.length>=MAX_TARGETS)}
+          onChange={e=>{setPicking(true);deliver(e.target.checked?[...ticked,row.id]:ticked.filter(id=>id!==row.id));}}/> {row.label}
+        {!row.ready && ` (${label('unavailable','indisponibil')})`}{row.reason && <small> {row.reason}</small>}
+      </label>;})}
+      {!ticked.length && <small role="status">{label('Nothing is ticked: the result stays in run history.','Nimic bifat: rezultatul rămâne în istoricul rulărilor.')}</small>}
+    </fieldset>}
+  </>;
+}
+
+export function OptionsEditor({value,onChange,toolsets=[],targets=[],ro=false}: {value:JobOptions;onChange:(v:JobOptions)=>void;toolsets?:JobToolset[];targets?:JobTarget[];ro?:boolean}) {
   const [selecting,setSelecting] = useState(false);
   const toolMode = value.enabled_toolsets == null ? 'default' : value.enabled_toolsets.length || selecting ? 'selected' : 'none';
   const choices = [...toolsets, ...(value.enabled_toolsets ?? []).filter(id=>!toolsets.some(row=>row.id===id)).map(id=>({id,tools:[],available:false}))];
-  const mode = value.deliver === undefined ? 'default' : value.deliver.length === 0 ? 'history' : 'channels';
   return <fieldset style={{border:'1px solid var(--panel-line)',display:'grid',gap:6}}>
     <legend>Advanced</legend>
     <label>Python script (ask jobs)<input aria-label="job script" style={inpS} value={value.script ?? ''} onChange={e=>{const next={...value};if(e.target.value)next.script=e.target.value;else {delete next.script;delete next.no_agent;delete next.workdir;}onChange(next);}}/></label>
@@ -61,15 +95,12 @@ export function OptionsEditor({value,onChange,toolsets=[]}: {value:JobOptions;on
     </select></label>
     <small>Pins require a configured, policy-permitted adapter. Cloud pins must match the existing route; unavailable pins fail instead of falling back. Changing local models requires loaded context metadata; other model changes require a known window. The current default retains its existing window estimate. Completion is capped at 25% of the resolved window. Pinned jobs retain recent conversation and agent context, use deterministic history compression, and omit embedding-based long-term recall.</small>
     <label>Maximum attempts (blank = unlimited)<input aria-label="maximum attempts" type="number" min="1" max="10000" style={inpS} value={value.repeat ?? ''} onChange={e=>onChange({...value,repeat:e.target.value ? Number(e.target.value):null})}/></label>
-    <label>Delivery <select aria-label="delivery mode" style={inpS} value={mode} onChange={e=>{
-      const next={...value}; if(e.target.value==='default') delete next.deliver; else next.deliver=e.target.value==='history'?[]:['telegram']; onChange(next);
-    }}><option value="default">Default owner channel</option><option value="history">Run history only</option><option value="channels">Configured owner channels</option></select></label>
-    {mode==='channels' && <label>Channel names, separated by commas<input aria-label="delivery channels" style={inpS} value={value.deliver?.join(', ') ?? ''} onChange={e=>onChange({...value,deliver:e.target.value.split(',').map(x=>x.trim())})}/></label>}
+    <DeliverTo value={value} onChange={onChange} targets={targets} ro={ro}/>
     <small>Attempts include failures. Delivery keeps quiet hours and interrupt limits. Channels must already be configured for the owner.</small>
   </fieldset>;
 }
 
-export function JobBuilder({onSave,toolsets=[],busy=false}: {onSave:(body:Record<string,unknown>)=>void;toolsets?:JobToolset[];busy?:boolean}) {
+export function JobBuilder({onSave,toolsets=[],targets=[],ro=false,busy=false}: {onSave:(body:Record<string,unknown>)=>void;toolsets?:JobToolset[];targets?:JobTarget[];ro?:boolean;busy?:boolean}) {
   const [name,setName]=useState(''); const [when,setWhen]=useState('0 9 * * *');
   const [kind,setKind]=useState('remind'); const [text,setText]=useState('');
   const [agent,setAgent]=useState('jarvis'); const [brief,setBrief]=useState('morning');
@@ -97,7 +128,7 @@ export function JobBuilder({onSave,toolsets=[],busy=false}: {onSave:(body:Record
     {kind==='ask' && <label>Agent<input aria-label="job agent" style={inpS} value={agent} onChange={e=>setAgent(e.target.value)}/></label>}
     {kind==='brief' && <select aria-label="brief kind" style={inpS} value={brief} onChange={e=>setBrief(e.target.value)}><option>morning</option><option>evening</option></select>}
     {kind==='task' && <><label>Registered task kind<input aria-label="task kind" style={inpS} value={taskKind} onChange={e=>setTaskKind(e.target.value)}/></label><label>Payload JSON<textarea aria-label="task payload" style={inpS} value={payload} onChange={e=>setPayload(e.target.value)}/></label><label>Requested risk tier<select aria-label="task tier" style={inpS} value={tier} onChange={e=>setTier(Number(e.target.value))}>{[0,1,2,3].map(n=><option key={n}>{n}</option>)}</select></label><small>Enqueued for the autonomy policy; a requested tier grants no authority.</small></>}
-    <OptionsEditor toolsets={toolsets} value={options} onChange={setOptions}/>
+    <OptionsEditor toolsets={toolsets} targets={targets} ro={ro} value={options} onChange={setOptions}/>
     {error && <div role="alert">{error}</div>}
     <button className="tool-btn" disabled={busy} onClick={save}>create job</button>
   </div>;

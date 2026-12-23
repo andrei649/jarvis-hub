@@ -63,6 +63,11 @@ class VoiceChannel(ChannelAdapter):
         mic.ARBITER.stop(self.SURFACE)
         logger.info("Voice channel stopped")
 
+    def delivery_state(self):
+        if not self.pipeline or not self.pipeline.tts:
+            return False, "Speech output is not running on this hub."
+        return super().delivery_state()
+
     async def send(self, message: str, **kwargs) -> bool:
         if not self.pipeline or not self.pipeline.tts:
             logger.warning("TTS not available")

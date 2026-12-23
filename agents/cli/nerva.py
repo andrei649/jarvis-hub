@@ -946,6 +946,9 @@ def build_parser() -> argparse.ArgumentParser:
     jobs_create.add_argument("--workdir", help="script-only cwd; requires complete --options with script and no_agent true")
     jobs_create.add_argument("--media-id", action="append", help="opaque artifact ID for an explicit reminder action; repeat up to 8 times")
     jobs_create.add_argument("--options", help='JSON options: repeat, deliver ([] disables delivery); ask jobs accept model/provider pins (configured route only; deterministic compression, no embedding recall)')
+    jobs_create.add_argument("--deliver", metavar="CHANNELS",
+                             help="where results go: channel names from jobs doctor separated by commas, "
+                                  "none (run history only) or default (your owner channel)")
     create_continuity = jobs_create.add_mutually_exclusive_group()
     create_continuity.add_argument("--continuity", dest="continuity", action="store_true", default=None,
                                    help="include previous model output on later runs")
@@ -966,6 +969,9 @@ def build_parser() -> argparse.ArgumentParser:
     jobs_edit.add_argument("--workdir", help="script-only cwd; requires complete --options; empty clears the field")
     jobs_edit.add_argument("--media-id", action="append", help="replace reminder attachments; requires --action and explicitly reauthorizes content/owner")
     jobs_edit.add_argument("--options", help="replace advanced options as JSON; model/provider pins use deterministic compression and omit embedding recall")
+    jobs_edit.add_argument("--deliver", metavar="CHANNELS",
+                           help="replace where results go and keep the other options: channel names from jobs "
+                                "doctor separated by commas, none (run history only) or default (your owner channel)")
     edit_continuity = jobs_edit.add_mutually_exclusive_group()
     edit_continuity.add_argument("--continuity", dest="continuity", action="store_true", default=None,
                                  help="include previous model output on later runs")
@@ -6365,6 +6371,45 @@ def _params(pairs: list[str]) -> dict[str, str]:
     return out
 
 
+def _job_cli_deliver(options: dict, choice: str) -> None:
+    """Default, none and names stay three different things: an empty choice never becomes one."""
+    names = [name.strip() for name in choice.split(",")]
+    if not all(names):
+        raise ValueError("--deliver takes channel names separated by commas, none or default")
+    if names == ["default"]:
+        options.pop("deliver", None)
+    elif names == ["none"]:
+        options["deliver"] = []
+    elif {"none", "default"} & set(names):
+        raise ValueError("--deliver none and default cannot be combined with channel names")
+    else:
+        options["deliver"] = names
+
+
+def _warn_unready_targets(ctx: Context, client: Any, body: dict) -> None:
+    """Name a destination that could not receive a result now. The job is still saved: a
+    channel is resolved when the job runs, so it may be connected by then."""
+    options = body.get("options")
+    names = options.get("deliver") if isinstance(options, dict) else None
+    if not isinstance(names, list) or not names:
+        return
+    try:
+        report = client.get("/api/jobs/doctor")
+    except HubError:
+        report = None
+    rows = report.get("delivery_targets") if isinstance(report, dict) else None
+    if not isinstance(rows, list):
+        ctx.err.write("warning: delivery channels could not be checked\n")
+        return
+    known = {row.get("id"): row for row in rows if isinstance(row, dict)}
+    for name in names:
+        row = known.get(name) if isinstance(name, str) else None
+        if row is None or row.get("ready") is not True:
+            reason = (row or {}).get("reason") or "no channel with this name is connected"
+            ctx.err.write(f"warning: {_log_display(name, 40)} cannot receive results now: "
+                          f"{_log_display(reason, 160)}\n")
+
+
 def _job_cli_options(ns):
     value = json.loads(ns.options) if ns.options is not None else {}
     if not isinstance(value, dict):
@@ -6390,6 +6435,8 @@ def _job_cli_options(ns):
             value.pop('reasoning_effort', None)
         else:
             value['reasoning_effort'] = ns.reasoning_effort
+    if ns.deliver is not None:
+        _job_cli_deliver(value, ns.deliver)
     if ns.continuity is not None:
         value['continuity'] = ns.continuity
     if getattr(ns, 'clear_context_from', False):
@@ -6607,7 +6654,7 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
         body: dict[str, Any] = {}
         try:
             if (ns.options is not None or ns.workdir is not None or ns.toolsets is not None
-                    or ns.reasoning_effort is not None
+                    or ns.reasoning_effort is not None or ns.deliver is not None
                     or ns.continuity is not None or ns.context_from is not None):
                 body["options"] = _job_cli_options(ns)
             if ns.media_id and ns.blueprint:
@@ -6635,6 +6682,7 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
         except ValueError as exc:
             ctx.err.write(f"{exc}\n")
             return EXIT_USAGE
+        _warn_unready_targets(ctx, client, body)
         reply = _guarded_job_call(ctx, lambda: client.post("/api/jobs", _selection_body(ns, body)))
         if reply is None:
             return EXIT_FAILED
@@ -6665,6 +6713,23 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
                 body["context_from"] = ns.context_from
             elif ns.clear_context_from:
                 body["context_from"] = []
+            if ns.deliver is not None:
+                # The route replaces options as a whole, so start from the saved ones.
+                try:
+                    choice: dict[str, Any] = {}
+                    _job_cli_deliver(choice, ns.deliver)
+                except ValueError as exc:
+                    ctx.err.write(f"{exc}\n")
+                    return EXIT_USAGE
+                saved = (client.get(f"/api/jobs/{quote(ns.job_id, safe='')}") or {}).get("job") or {}
+                if not isinstance(saved.get("options"), dict):
+                    ctx.err.write("the hub did not return this job's saved options; nothing was changed\n")
+                    return EXIT_FAILED
+                options = {key: value for key, value in saved["options"].items() if key != "deliver"}
+                for key in ("continuity", "context_from"):
+                    if key in body:
+                        options[key] = body.pop(key)
+                body["options"] = {**options, **choice}
         if ns.name:
             body["name"] = ns.name
         if ns.when:
@@ -6682,6 +6747,7 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
         if not body:
             ctx.err.write("nothing to change — pass --name, --when or --action\n")
             return EXIT_USAGE
+        _warn_unready_targets(ctx, client, body)
         reply = _guarded_job_call(ctx, lambda: client.request("PATCH", f"/api/jobs/{ns.job_id}", _selection_body(ns, body)))
         if reply is None:
             return EXIT_FAILED

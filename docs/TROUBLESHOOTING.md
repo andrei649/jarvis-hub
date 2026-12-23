@@ -299,9 +299,11 @@ job's configuration and its last attempts.
   shows the attempts, `nerva logs -n 100` the error.
 - `last_run_missed` — the slot passed while the hub was down or the machine slept.
 - `last_run_max_instances` — the previous run was still going; make the schedule sparser.
-- **Fires at the wrong hour** — schedules use the scheduler's time zone, which is the
-  machine's (`scheduler.timezone` in the doctor output). Fix the machine's time zone (or
-  `TZ` for the service) and restart.
+- **Fires at the wrong hour** — your jobs use the app's time zone, whatever the machine's
+  clock is set to (`scheduler.timezone` in the doctor output). Choose it under
+  `general.timezone` in Settings and restart: a running hub keeps the zone it started with.
+- `timezone_unavailable` — the doctor could not read that zone, or it is not a valid one.
+  Choose it again under `general.timezone`.
 - **Did not fire right after creation** — by default only an ask, brief, task or script
   job on an interval cadence fires at once, and not during quiet hours or when its first
   slot is near; a calendar schedule, a reminder or a repeat-limited job waits for its
