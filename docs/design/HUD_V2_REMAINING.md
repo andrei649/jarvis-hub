@@ -932,9 +932,11 @@ review. No native install control or live upstream acceptance is implied.
 H027 local candidate (2026-11-04): `nerva curator` and the admin `/api/curator`
 domain expose lifecycle inspection, exact reviewed owner requests and recovery.
 The existing action approval inbox decides curator cards; the CLI prepares their
-targets and reports pending until approval actually applies them. There is no
-dedicated curator browser panel or native control. Dry-run requests do not queue
-or mutate. Full H027 integration is still pending; no new capability credit is
+targets and reports pending until approval actually applies them. Dry-run
+requests do not queue or mutate. Since 2026-12-23 (H347, H604) the console has
+its panel, Trust → Skill curator (`frontend/src/panels/skill-curator.tsx`): preview,
+approve and undo a pass, pause, pin, adopt, retire, restore and purge, with the
+pass reports, the history and the snapshots. There is no native mobile control. Full H027 integration is still pending; no new capability credit is
 claimed from wiring alone.
 
 SEC-B6 local client/security source (2026-11-03): twelve content-bearing GETs

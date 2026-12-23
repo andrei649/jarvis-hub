@@ -229,6 +229,7 @@ const SPEC: readonly AreaSpec[] = [
         panel('permissions', 'Permissions', 'Permisiuni'),
         panel('capabilities', 'Capabilities', 'Capabilități'),
         panel('skill-switches', 'Skill switches', 'Comutatoare de abilități', MORE),
+        panel('skill-curator', 'Skill curator', 'Curatorul de abilități', MORE),
       ] },
       { id: 'secrets', en: 'Secrets and access', ro: 'Secrete și acces', pages: [
         panel('secrets', 'Secrets', 'Secrete'),

@@ -145,7 +145,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     # H027: owner-governed skill curation. Reads (status, usage, ledger, lists) change nothing;
     # every other verb previews or requests an owner-approved, recoverable change.
     assert tree["curator"] == ["adopt", "archive", "backup", "ledger", "list-archived", "list-unmanaged",
-                               "pause", "pin", "prune", "purge", "restore", "resume", "rollback",
+                               "pause", "pin", "prune", "purge", "reports", "restore", "resume", "rollback",
                                "run", "status", "unpin", "usage"]
     # H202: Hermes's profile create/rename/delete beside the SOUL editor; retire deletes
     # nothing and restore brings an agent back.

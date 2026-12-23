@@ -463,10 +463,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     curator = verbs.add_parser("curator", help="review and request owner-governed skill curation")
     curator_verbs = curator.add_subparsers(dest="action", required=True, metavar="action")
-    for action in ("status", "usage", "list-unmanaged", "list-archived", "ledger"):
+    for action in ("status", "usage", "list-unmanaged", "list-archived", "ledger", "reports"):
         read = curator_verbs.add_parser(action, help=f"read curator {action}")
         read.add_argument("--json", action="store_true")
-        if action in {"usage", "list-unmanaged", "list-archived", "ledger"}:
+        if action == "reports":
+            read.add_argument("report_id", nargs="?", metavar="ID", help="read one pass's report")
+        if action in {"usage", "list-unmanaged", "list-archived", "ledger", "reports"}:
             read.add_argument("--limit", type=int, metavar="N")
         if action == "usage":
             read.add_argument("--origin", choices=("agent", "import", "bundled", "unknown"))
@@ -484,6 +486,8 @@ def build_parser() -> argparse.ArgumentParser:
                             help="acknowledge the request; owner approval and kernel checks still apply")
         if action in {"pin", "unpin", "archive", "restore"}:
             change.add_argument("name" if action != "restore" else "archive_id")
+            if action == "archive":
+                change.add_argument("--reason", metavar="TEXT", help="why, kept in the journal and the archive")
         elif action == "adopt":
             change.add_argument("name", nargs="?")
             change.add_argument("--all-unmanaged", action="store_true")
@@ -4036,7 +4040,7 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
-_CURATOR_READS = frozenset({"status", "usage", "list-unmanaged", "list-archived", "ledger"})
+_CURATOR_READS = frozenset({"status", "usage", "list-unmanaged", "list-archived", "ledger", "reports"})
 _CURATOR_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -4051,8 +4055,27 @@ def _curator_id(value: Any) -> bool:
             and all(char.isprintable() for char in value))
 
 
+def _curator_preview_lines(action: str, preview: Mapping[str, Any]) -> list[str]:
+    """What a pass or an undo would do, for a person: each skill with its reason, then what a
+    pass leaves alone."""
+    targets = [row for row in preview.get("targets") or [] if isinstance(row, Mapping)]
+    if action == "rollback":
+        changes = [row for target in targets for row in target.get("changes") or [] if isinstance(row, Mapping)]
+        return [f"rollback would make {len(changes)} change(s)"] + [
+            f"  {_curator_label(row.get('name'))} {_curator_label(row.get('reason'))}" for row in changes]
+    lines = [f"{action} would change {len(targets)} skill(s); a snapshot of the library is taken first"]
+    for row in targets:
+        verb = "mark stale" if row.get("action") == "stale" else "retire"
+        lines.append(f"  {verb}  {_curator_label(row.get('name'))} — {_curator_label(row.get('reason'))}")
+    kept = [row for row in preview.get("kept") or [] if isinstance(row, Mapping)]
+    if kept:
+        lines.append(f"leaves {len(kept)} alone")
+        lines += [f"  keep  {_curator_label(row.get('name'))} — {_curator_label(row.get('reason'))}" for row in kept[:50]]
+    return lines
+
+
 def cmd_curator(ns: argparse.Namespace, ctx: Context) -> int:
-    """One CLI for the 17 frozen operations; all writes create owner review cards."""
+    """One CLI for the curator's operations and reports; all writes create owner review cards."""
     action = ns.action
     if action in _CURATOR_READS or (action == "rollback" and ns.list):
         view = "backups" if action == "rollback" else action
@@ -4068,12 +4091,21 @@ def cmd_curator(ns: argparse.Namespace, ctx: Context) -> int:
                     return EXIT_USAGE
                 filters[key] = str(value)
         path = f"/api/curator/{view}"
+        report_id = getattr(ns, "report_id", None)
+        if report_id is not None:
+            if not _curator_id(report_id):
+                ctx.err.write("report ID must be a bounded identifier\n")
+                return EXIT_USAGE
+            path, filters = f"{path}/{quote(report_id, safe='')}", {}
         if filters:
             path += "?" + urlencode(filters)
         reply = ctx.client().get(path)
         if not isinstance(reply, Mapping):
             ctx.err.write("curator read unavailable: malformed hub reply\n")
             return EXIT_FAILED
+        if report_id is not None and not ns.json and isinstance(reply.get("markdown"), str):
+            ctx.say("".join(char if char.isprintable() or char == "\n" else "?" for char in reply["markdown"]))
+            return EXIT_OK
         ctx.dump(reply)
         return EXIT_OK
 
@@ -4083,6 +4115,11 @@ def cmd_curator(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.err.write("skill name must be a bounded identifier\n")
             return EXIT_USAGE
         args["name"] = ns.name
+        if action == "archive" and ns.reason is not None:
+            if len(ns.reason) > 280 or not all(char.isprintable() for char in ns.reason):
+                ctx.err.write("archive reason must be at most 280 printable characters\n")
+                return EXIT_USAGE
+            args["reason"] = ns.reason
     elif action == "adopt":
         if bool(ns.name) == bool(ns.all_unmanaged) or (ns.name and not _curator_id(ns.name)):
             ctx.err.write("choose one bounded skill name or --all-unmanaged\n")
@@ -4139,7 +4176,11 @@ def cmd_curator(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.err.write("curator preview changed; review the current targets before requesting\n")
         return EXIT_FAILED
     if ns.dry_run:
-        ctx.dump(preview)
+        if action in {"run", "prune", "rollback"} and not ns.json:
+            for line in _curator_preview_lines(action, preview):
+                ctx.say(line)
+        else:
+            ctx.dump(preview)
         return EXIT_OK
     outcome = ctx.client().post("/api/curator/request", {**body, "preview_fingerprint": fingerprint})
     if not isinstance(outcome, Mapping) or outcome.get("ok") is not True or outcome.get("status") != "pending":
@@ -4150,7 +4191,10 @@ def cmd_curator(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.dump(outcome)
     else:
         targets = preview.get("targets")
-        if isinstance(targets, list):
+        if action in {"run", "prune", "rollback"}:
+            for line in _curator_preview_lines(action, preview):
+                ctx.say(line)
+        elif isinstance(targets, list):
             labels = [_curator_label(item.get("id", item.get("name", "?")) if isinstance(item, Mapping) else item)
                       for item in targets[:20]]
             ctx.say(f"{action}: reviewed {len(targets)} target(s)" + (f" — {', '.join(labels)}" if labels else ""))

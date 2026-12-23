@@ -26,6 +26,7 @@ import { LongTermMemoryPanel } from './panels/long-term-memory';
 import { MemoryApprovalScope, MemoryRemovalReview, memoryApprovalScope, useRomanian } from './panels/memory-removal';
 import { SessionUsage } from './panels/session-usage';
 import { SkillSwitchesPanel } from './panels/skill-switches';
+import { SkillCuratorPanel } from './panels/skill-curator';
 import { ProviderCheckPanel } from './panels/provider-check';
 import { ProviderQuotaPanel } from './panels/provider-quota';
 import { InspectorPanel } from './panels/inspector';
@@ -6174,6 +6175,7 @@ const PANEL_COMPONENTS = {
   MemoryWritePanel,
   LongTermMemoryPanel,
   SkillSwitchesPanel,
+  SkillCuratorPanel,
   ProviderCheckPanel,
   ProviderQuotaPanel,
   CustomEndpointsPanel,

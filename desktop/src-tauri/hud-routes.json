@@ -118,6 +118,8 @@
     "/v2/console/security-skills/",
     "/v2/console/skill-switches",
     "/v2/console/skill-switches/",
+    "/v2/console/skill-curator",
+    "/v2/console/skill-curator/",
     "/v2/console/network-monitor",
     "/v2/console/network-monitor/",
     "/v2/console/comms-rate",

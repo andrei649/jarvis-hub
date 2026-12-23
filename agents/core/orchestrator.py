@@ -1559,6 +1559,8 @@ class Orchestrator:
                 archive_dir=_dp("skills", "archive"),
                 get_setting=self.get_setting,
                 holders=lambda: skill_references.hub_holders(self),
+                audit=lambda: getattr(self, "intent_log", None),
+                batches=lambda: self.skill_batches.list("applied"),
             )
         except Exception:
             logger.warning("learning reviewer init failed", exc_info=True)

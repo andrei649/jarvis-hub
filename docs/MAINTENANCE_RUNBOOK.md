@@ -57,6 +57,36 @@ Backups are encrypted once a key is set (AUD-1). The restore drill is part of
 [MANUAL_TESTING.md](MANUAL_TESTING.md). Forget/erase: `POST /api/admin/forget` or the CLI
 (AUD-2) — clears memory at rest *and* live.
 
+### The skill library (curator)
+
+With the learning loop on, a nightly pass marks skills the agent made as stale after 30
+idle days and archives them after 90. Nothing is deleted, and your own, imported, shipped
+and pinned skills are left alone. In the console this is Trust → Skill curator; on the
+command line:
+
+| To | Run |
+|----|-----|
+| see what a pass would retire, and why | `nerva curator run --dry-run` |
+| run it now (asks for your approval) | `nerva curator run` |
+| read what past passes did | `nerva curator reports`, then `nerva curator reports ID` |
+| undo a whole pass | `nerva curator rollback --ledger-id ID` (the report names it) |
+| see what an undo would change | `nerva curator rollback --ledger-id ID --dry-run` |
+| get one skill back | `nerva curator list-archived`, then `nerva curator restore ID` |
+| protect a skill | `nerva curator pin NAME` |
+| stop the nightly pass | `nerva curator pause` (and `resume`) |
+| delete old archives for good | `nerva curator purge --days 180` (never automatic; the bytes are saved first) |
+
+An undo is whole or refused: when a skill's name is in use again it says so, and works once
+you retire the newer skill. What you did to a skill since the pass (a pin, an edit, a restore)
+stands. Undoing a retirement is final; to retire the skill again, run `nerva curator archive
+NAME`. If the hub stopped in the middle of a pass, `nerva curator status` names it under
+`cut_short`; undo it by that ID. That gives back only what the pass had retired. A skill whose
+folder cannot be moved (open in another program, or a read-only parent folder) stays installed
+and the pass names it. An archive in such a folder can still be restored; its old copy is
+deleted by a later curator change. When a restore says `folder_in_the_way`, move away the folder
+of that name in your skills folder: it is not a skill and holds files of its own. Restoring a whole snapshot (`rollback --backup-id`) also puts
+back the pins and the pause of that moment; the preview lists each change.
+
 ## 5. Upgrading
 
 1. Backup first (§4). 2. `git pull` on `main` (CI is green-gated; every merge passed the
