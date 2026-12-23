@@ -32,6 +32,15 @@ def test_every_row_of_the_record_is_backed_by_a_test_or_a_reason():
     assert closure.problems() == []
 
 
+def test_every_upstream_change_and_page_has_one_row_with_a_test_or_a_reason():
+    assert closure.followup_problems() == []
+
+
+def test_the_changes_and_pages_the_review_listed_have_not_moved():
+    kinds = [item["kind"] for item in closure.due().values()]
+    assert [kinds.count("change"), kinds.count("page")] == [45, 324]
+
+
 def test_the_summary_page_is_the_one_the_record_produces():
     assert closure.main(["build", "--check"]) == 0
 
@@ -76,6 +85,7 @@ def test_a_stale_page_fails_the_check_and_build_repairs_it(tmp_path, monkeypatch
     monkeypatch.setattr(closure, "PAGE", page)
     monkeypatch.setattr(closure, "ROOT", tmp_path)
     monkeypatch.setattr(closure, "problems", lambda: [])
+    monkeypatch.setattr(closure, "followup_problems", lambda: [])
     assert closure.main(["build", "--check"]) == 1
     assert "stale" in capsys.readouterr().err
     assert closure.main(["build"]) == 0 and closure.main(["build", "--check"]) == 0
@@ -91,3 +101,58 @@ def test_open_lists_untouched_and_advanced_requirements_but_not_closed_ones(tmp_
     assert closure.main(["open", "--family", "HM-04"]) == 0
     out = capsys.readouterr().out
     assert "H061 " not in out and "H060 P0 HM-04 advanced: A second client." in out and "H062 P0 HM-04 untouched" in out
+
+
+DUE = {"D01": {"family": "HM-01", "kind": "change", "title": "Open a page", "check": "It opens.", "held": ""},
+       "D09": {"family": "HM-01", "kind": "change", "title": "Another platform", "check": "Ask first.", "held": "yes"},
+       "website/docs/a.md": {"family": "HM-04", "kind": "page", "title": "a", "check": "Compare it.", "held": ""}}
+FOLLOWUPS = [{"id": "D01", "state": "covered", "test": "tests/test_hermes_closure.py::test_two_rows_for_one_requirement_are_refused"},
+             {"id": "D09", "state": "held", "note": "A platform outside the current scope."},
+             {"id": "website/docs/a.md", "state": "tracked", "requirement": "H061", "note": "The same burst."}]
+
+
+def _followups(tmp_path, monkeypatch, *rows, requirement=None):
+    path, rec = tmp_path / "followups.csv", tmp_path / "closure.csv"
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        out = csv.DictWriter(handle, closure.FOLLOWUP_FIELDS, lineterminator="\n")
+        out.writeheader()
+        out.writerows({**dict.fromkeys(closure.FOLLOWUP_FIELDS, ""), **row} for row in rows)
+    _write(rec, *([requirement] if requirement else []))
+    monkeypatch.setattr(closure, "FOLLOWUPS", path)
+    monkeypatch.setattr(closure, "RECORD", rec)
+    monkeypatch.setattr(closure, "due", lambda: DUE)
+
+
+@pytest.mark.parametrize(
+    ("index", "change", "complaint"),
+    [
+        (0, {"id": "D99"}, "not a change or page"),
+        (0, {"id": "D99"}, "D01: no row"),
+        (0, {"state": "done"}, "unknown state"),
+        (0, {"test": ""}, "no test named"),
+        (0, {"test": "tests/test_never_written.py"}, "does not exist"),
+        (0, {"test": "tests/test_hermes_closure.py::test_nobody_wrote"}, "does not exist"),
+        (0, {"state": "held", "note": "Later."}, "only what the review held"),
+        (1, {"state": "irrelevant", "note": "Not ours."}, "only what the review held"),
+        (1, {"note": ""}, "no note says why"),
+        (2, {"requirement": "H002"}, "did not leave open"),
+    ],
+)
+def test_a_followup_that_cannot_be_checked_is_named(tmp_path, monkeypatch, index, change, complaint):
+    _followups(tmp_path, monkeypatch, *FOLLOWUPS)
+    assert closure.followup_problems() == []
+    rows = [{**row, **change} if i == index else row for i, row in enumerate(FOLLOWUPS)]
+    _followups(tmp_path, monkeypatch, *rows)
+    assert [p for p in closure.followup_problems() if complaint in p]
+
+
+def test_a_family_is_finished_only_when_its_requirements_changes_and_pages_are(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(closure, "audit", lambda: {"H061": {"backlog": "HM-08", "priority": "P0", "acceptance": "A burst is bounded."},
+                                                   "H062": {"backlog": "HM-01", "priority": "P0", "acceptance": "It scrolls."}})
+    _followups(tmp_path, monkeypatch, {**FOLLOWUPS[0], "state": "open", "test": "", "note": "Nothing opens it."}, *FOLLOWUPS[1:])
+    assert closure.family_left("HM-01") == ["H062 untouched: It scrolls.", "D01 open: Nothing opens it."]
+    assert closure.family_left("HM-04") == ["website/docs/a.md waits for H061 (untouched)"]
+    _followups(tmp_path, monkeypatch, *FOLLOWUPS, requirement=GOOD)
+    assert closure.family_left("HM-04") == [] and closure.family_left("HM-08") == []
+    assert closure.main(["family", "hm-04"]) == 0
+    assert "nothing left" in capsys.readouterr().out
