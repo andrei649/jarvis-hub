@@ -1,7 +1,7 @@
 import { SAFE_MODE_OFF } from './safe-mode-banner';
 import { usePower } from './power-chip';
 import { usePressure } from './pressure-banner';
-import {describeImages,restoreVisionTurn} from './vision-turn';
+import {describeImages,isSavedQuestion,keptVisionAnswer,restoreVisionTurn,visionRequest} from './vision-turn';
 import type {VisionDraft} from './composer-images';
 import type { components } from './api/schema.gen';
 import { useAppearance, type AppearanceKey } from './appearance';
@@ -29,7 +29,7 @@ import { HistoryRecovery, historyProblem, useHistoryRecovery } from './home/talk
 import { toolActivity, turnOutcome, type TurnOutcome } from './turn-outcome';
 import { createLatestRefreshRunner, loadJarvisData } from './api/loaders';
 import { PREVIEW_MODE_LIVE_KEYS, useLiveModes } from './api/live';
-import { postStream, postReconnectStream, apiGet, apiFetchOnce, getToken, getAdminToken } from './api/client';
+import { postStream, postReconnectStream, type ReconnectEnd, apiGet, apiFetchOnce, getToken, getAdminToken } from './api/client';
 import type { CloudHistoryPreview, CloudHistorySend } from './cloud-history';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession } from './api/owner-session';
 import { pendingQuestion, PendingQuestion, type Question, type QuestionAnswer } from './pending-question';
@@ -41,12 +41,15 @@ import { boardSources } from './board-sources';
 import { savedToolOutcomes } from './home/talk/tool-outcomes';
 import { initAnalytics, trackPageview } from './analytics';
 import { useDemoMode } from './demo-mode';
-import { notifyDesktopConversation, useDesktopConversation, useDesktopDecisionNotifications, useQuickEntryFocus } from './desktop';
+import { hasDesktopBridge, notifyDesktopConversation, showFloatingChat, useDesktopConversation, useDesktopDecisionNotifications, useQuickEntryFocus } from './desktop';
 import { useListeningIndicator } from './listening';
 import { SessionRecovery } from './session-recovery';
 import { ChatSessionDialog, type ChatCommand } from './chat-session-dialog';
-import { CHAT_RECIPIENT_KEY, CHAT_SESSION_KEY, openChatWindow, readChatView, saveSelection, sessionChange, windowInstance, windowCommand } from './chat-window';
+import { CHAT_RECIPIENT_KEY, CHAT_SESSION_KEY, endPopout, hadChat, isPopout, noteChatOwner, readChatView, savedReconnect, saveReconnect, saveSelection, sessionChange, startsNewChat, windowInstance, windowCommand } from './chat-window';
+import { floatingChat, popOutChat, popoutProblem, receivePopout, type PopoutProblem } from './chat-popout';
 import { chatIsMissing, watchChat } from './session-presence';
+import { claimChat, type ChatClaim, type Ownership } from './chat-ownership';
+import { liveReplies, withLiveReplies, type LiveReply } from './live-replies';
 import { modelCalls, replyUsage } from './model-call-provenance';
 import { selectableChatAgents } from './chat-routing-policy';
 import { isLocalOnlyAgent } from './signals/agents-policy';
@@ -65,7 +68,7 @@ import { hubReading, hubSnapshotFrom, hubWithLocality, initialHubSnapshot, type 
 import { langOf, type Lang } from './frame/strings';
 import { Home } from './home/Home';
 import { ChatPage } from './home/ChatPage';
-import type { HeldFollowup, RecipientHold, RecipientRefusal, RecipientSwitch, RecipientSwitchDropped, TalkInput } from './home/talk/types';
+import type { ComposerDraft, HeldFollowup, RecipientHold, RecipientRefusal, RecipientSwitch, RecipientSwitchDropped, TalkInput } from './home/talk/types';
 import { recipientChoosable, rosterServed, switchStanding } from './home/talk/RecipientPicker';
 import { DOCKET_FEED_PATH } from './docket/types';
 import { AllPages } from './nav/AllPages';
@@ -251,9 +254,33 @@ function App({ floating = false }: {
   const recipientSelected = useRef(!!initialRecipient.current);
   const recipientPrincipalAtChoice = useRef(recipientPrincipal());
   const [messages, setMessages] = useState<any[]>(demo ? V2.SEED_MESSAGES : []);
-  const [reconnectChat, setReconnectChat] = useState(false);
+  const [reconnectChat, setReconnectChat] = useState(savedReconnect);
+  const retryReconnect = useRef(new Map<number, () => void>());
+  // Which window writes in this conversation (chat-ownership.ts), and what it does when that changes.
+  const [ownership, setOwnership] = useState<Ownership | null>(null);
+  const ownershipNow = useRef<Ownership | null>(null);
+  const chatClaim = useRef<ChatClaim | null>(null);
+  const composerDraft = useRef<ComposerDraft | null>(null);
+  // Text of another window can arrive while no message box is on screen: it waits for one.
+  const waitingDraft = useRef('');
+  const addDraft = useCallback((text: string) => {
+    if (composerDraft.current) composerDraft.current.add(text);
+    else waitingDraft.current = waitingDraft.current ? `${waitingDraft.current}\n${text}` : text;
+  }, []);
+  useEffect(() => {
+    if (!waitingDraft.current || !composerDraft.current) return;
+    composerDraft.current.add(waitingDraft.current);
+    waitingDraft.current = '';
+  });
+  const [poppedOut, setPoppedOut] = useState(false);
+  const [elsewhere, setElsewhere] = useState(false);
+  const liveAttempt = useRef(0);
+  const continueLiveNow = useRef<(options?: { reread?: boolean; take?: boolean }) => Promise<void>>(async () => {});
+  const refreshPeer = useRef<() => Promise<void>>(async () => {});
   const [saveInterruptedText, setSaveInterruptedText] = useState(false);
-  const [reconnectingTurns, setReconnectingTurns] = useState<ReadonlySet<number>>(() => new Set());
+  // The turns waiting for the hub, each with the seconds it is kept without a page; null while it
+  // is not known whether the hub got the question.
+  const [reconnectingTurns, setReconnectingTurns] = useState<ReadonlyMap<number, number | null>>(() => new Map());
   const [holdFollowups, setHoldFollowups] = useState(false);
   const holdEnabledNow = useRef(false);
   holdEnabledNow.current = holdFollowups;
@@ -272,9 +299,10 @@ function App({ floating = false }: {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessionId.current);
   const sessionGeneration = useRef(0);
   const sessionInstance = useRef<string | null>(null);
+  const [activeInstance, setActiveInstance] = useState<string | null>(null);
   const [unconfirmed,setUnconfirmed] = useHistoryRecovery();
   const [chatCommand,setChatCommand] = useState<ChatCommand|null>(null);
-  const [windowNotice, setWindowNotice] = useState<'blocked'|'retry'|'updated'|'opened'|null>(null);
+  const [windowNotice, setWindowNotice] = useState<PopoutProblem|'retry'|'updated'|'opened'|'held'|'away'|null>(null);
   const [missingChat, setMissingChat] = useState<{
     session: string; samePrincipal: () => boolean; drafts: string[]; recovered?: boolean; failed?: boolean; early?: boolean; replaced?: boolean;
   } | null>(null);
@@ -337,7 +365,9 @@ function App({ floating = false }: {
     } else if (previousId !== id) setMissingChat(null);
     else if (nextInstance && (turns || !sessionInstance.current)) setMissingChat(previous => previous?.replaced
       ? {...previous, recovered: true, failed: false} : previous);
-    sessionGeneration.current++;
+    // Only leaving what is shown ends the page's hold on its running replies. A reply that ends
+    // names the conversation it was in, which is the one shown or the first one this page has.
+    if (turns || recovered || (previousId !== null && previousId !== id) || replaced) sessionGeneration.current++;
     sessionRecovery.current?.allowExplicitSelection(id);
     if (id !== sessionId.current || turns) setCurrentOutcome(null);
     if (recipientSelected.current && (id !== sessionId.current || replaced) && (sessionId.current || turns)) {
@@ -351,6 +381,7 @@ function App({ floating = false }: {
     sessionInstance.current = nextInstance;
     sessionId.current = id;
     setActiveSessionId(id);
+    setActiveInstance(nextInstance);
     saveSelection(id, nextInstance);
     setChatCommand(null);
     setWindowNotice(null);
@@ -492,10 +523,13 @@ function App({ floating = false }: {
         if (turnBusy.current || textTurns.current.size) {
           abortRef.current?.abort(); abortRef.current = null;
           turnEpoch.current++; turnBusy.current = false;
-          for(const turn of textTurns.current.values()){turn.controller.abort();turn.settle('');}
+          // The hub keeps the replies left behind, as for a closed page; anything else stops.
+          for (const turn of [...textTurns.current.values()]) if (!turn.handOver()) { turn.controller.abort(); turn.settle(''); }
           setThinking(null);
         }
+        const same = sessionId.current === detail.sessionId && sessionInstance.current === detail.sessionInstance;
         selectSession(detail.sessionId, detail.turns, false, detail.sessionInstance);
+        if (same) void continueLiveNow.current();
       }
     };
     window.addEventListener('nerva:session-selected', selected);
@@ -712,8 +746,8 @@ function App({ floating = false }: {
   // says; the Observe › Cognition panel keeps its own reads.)
   const timers = useRef([]);
   const turnBusy=useRef(false), turnEpoch=useRef(0);
-  const abortRef = useRef<AbortController|null>(null); // vision turn
-  const textTurns=useRef(new Map<number,{controller:AbortController;settle:(text:string)=>void;wireTurnId:string;guidance:GuidanceTurn;admin:boolean;stopping?:boolean;stopConfirmed?:boolean;stopTimeout?:number;markStop:(confirmed:boolean)=>void}>());
+  const abortRef = useRef<AbortController|null>(null); // an image question sent without reconnecting
+  const textTurns=useRef(new Map<number,{controller:AbortController;settle:(text:string)=>void;wireTurnId:string;guidance:GuidanceTurn;admin:boolean;stopping?:boolean;stopConfirmed?:boolean;stopTimeout?:number;markStop:(confirmed:boolean)=>void;handOver:()=>boolean;isKept:()=>boolean;attachNow:()=>void}>());
   // A state copy of the in-flight turns (textTurns is a ref), so the pages re-render; the agent
   // asked and the time are kept from the moment the reply bubble is reserved.
   const [inflight, setInflight] = useState<readonly { turnId: number; agent: string; askedAt: number }[]>([]);
@@ -751,25 +785,54 @@ function App({ floating = false }: {
   // H5.16: runTurn is defined before useVoice (which takes runTurn as onTurn), so
   // the token->TTS forward goes through a ref, assigned right after the hook runs.
   const voiceRef = useRef(null);
+  /** Draws the saved conversation once the hub has the whole of a reply this page lost. */
+  const lostReplies = useRef<Array<{ session: string; question: string; askedAt: number }>>([]);
+  const showSavedReplies = useCallback(async () => {
+    const lost = lostReplies.current, session = sessionId.current;
+    if (!lost.length || textTurns.current.size || turnBusy.current) return;   // asked again when the last one ends
+    lostReplies.current = [];
+    if (!session || lost.some(reply => reply.session !== session)) return;
+    const view = await readSelected(session).catch(() => null);
+    if (!view) return;
+    if (textTurns.current.size || turnBusy.current) { lostReplies.current.push(...lost); return; }
+    const rows: any[] = view.turns;
+    // Minutes, not seconds: this device's clock and the hub's can differ.
+    const answered = ({ question, askedAt }: { question: string; askedAt: number }) => !askedAt || rows.some((row, index) =>
+      row?.role === 'user' && isSavedQuestion(row.content, question) && !(Date.parse(row.timestamp || '') < askedAt - 120_000) &&
+      rows[index + 1]?.role === 'assistant');
+    if (lost.every(answered)) selectSession(session, rows, false, view.session_instance);
+  }, [readSelected, selectSession]);
+  const showSavedReply = useCallback((session: string | null, question: string, askedAt: number) => {
+    if (session) lostReplies.current = [...lostReplies.current.filter(reply => reply.session === session), { session, question, askedAt }];
+    return showSavedReplies();
+  }, [showSavedReplies]);
   const runTurn = useCallback((text:string, origin:'typed'|'voice'|HeldFollowup='typed', excerpts?:ChatAttachment[], directReply=false, history?:HistorySend, onAdmitted?: () => void,
-    board?: BoardSend & { onFinished: (ok: boolean) => void }, cloudHistory?: CloudHistoryPreview, cardSource?: WorkshopCardRef, allowWorkshopCloud = false) => new Promise<string>((resolve) => {
+    board?: BoardSend & { onFinished: (ok: boolean) => void }, cloudHistory?: CloudHistoryPreview, cardSource?: WorkshopCardRef, allowWorkshopCloud = false,
+    resumed?: { reply: LiveReply; row?: any; take?: boolean; earlier?: Promise<unknown> }, vision?: VisionDraft) => new Promise<string>((resolve) => {
     const released = typeof origin === 'object' ? origin : null;
     const source = origin === 'voice' ? 'voice' : 'typed';
     const refuse = (why: string) => { if (source === 'voice') voiceRef.current?.refuse?.(why); resolve(''); };
-    if (recipientSelected.current && recipientPrincipalAtChoice.current !== recipientPrincipal()) { clearRecipient({ reason: 'signin' }); refuse('The sign-in changed, so what you said was not sent. Say it again.'); return; }
-    if (!demo && (!recipientReady || (activeId !== 'jarvis' && !selectableChatAgents(agents, false).some(agent => agent.id === activeId)))) { refuse('The chosen agent is not available right now, so what you said was not sent.'); return; }
-    if (turnBusy.current || (source==='voice' && (thinking || textTurns.current.size>0)) || (thinking && textTurns.current.size===0)) { refuse('Nerva is still working on another message, so what you said was not sent. Say it again when that answer is done.'); return; }
+    // A reply this page did not start is only drawn here: its question was sent and accepted before.
+    if (!resumed && ownershipNow.current === 'peer' && !startsNewChat(text)) { refuse('This chat is open in another window, so what you said was not sent. Say it there, or continue here first.'); return; }
+    if (!resumed && recipientSelected.current && recipientPrincipalAtChoice.current !== recipientPrincipal()) { clearRecipient({ reason: 'signin' }); refuse('The sign-in changed, so what you said was not sent. Say it again.'); return; }
+    if (!demo && !resumed && (!recipientReady || (activeId !== 'jarvis' && !selectableChatAgents(agents, false).some(agent => agent.id === activeId)))) { refuse('The chosen agent is not available right now, so what you said was not sent.'); return; }
+    if (!resumed && (turnBusy.current || (source==='voice' && (thinking || textTurns.current.size>0)) || (thinking && textTurns.current.size===0))) { refuse('Nerva is still working on another message, so what you said was not sent. Say it again when that answer is done.'); return; }
     // The turn is sent, typed or hands-free voice: it ends the line about a dropped change of
     // recipient (switchDropped, below). A turn refused above sends nothing and ends nothing.
     setSwitchDropped(null);
+    const image = vision && visionRequest(text, vision);
+    // Nothing else is sent beside an image question: a change of the conversation would refuse it.
+    const alone = !!vision || resumed?.reply.saves === false;
+    if (alone) turnBusy.current = true;
     const id=++nextTextTurn.current, epoch=turnEpoch.current;
     const requestedSession=sessionId.current, requestedInstance=sessionInstance.current, requestedGeneration=sessionGeneration.current, principal=recipientPrincipal();
-    const submission=source==='typed' ? lastTypedSubmit.current : null;
+    const submission=source==='typed' && !resumed ? lastTypedSubmit.current : null;
     const samePrincipal=()=>recipientPrincipal()===principal;
     latestTextTurn.current=id;
     setCurrentOutcome(null);
     timers.current.forEach(clearTimeout); timers.current = [];
     const ctl = new AbortController();
+    const turnAgent = resumed ? resumed.reply.agent : activeId;
     const wireBytes = new Uint8Array(16);
     const secureRandom = typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function';
     if (secureRandom) {
@@ -777,13 +840,14 @@ function App({ floating = false }: {
     } else {
       for (let i = 0; i < 16; i++) wireBytes[i] = Math.floor(Math.random() * 256);
     }
-    const wireTurnId = Array.from(wireBytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    let streamed='', closed=false, referenceReported=false, admitted=false, boardReported=false, boardAccepted=false;
+    const wireTurnId = resumed ? resumed.reply.turnId : Array.from(wireBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    let streamed='', spoken=0, keptFor: number | null=resumed ? resumed.reply.kept : null, handedOver=false, closed=false, referenceReported=false, admitted=false, boardReported=false, boardAccepted=false;
     const reportReference = (ok: boolean) => { if (history && !referenceReported) { referenceReported=true; history.onResult(ok); } };
     const reportBoard = (ok: boolean) => { if (board && !boardReported) { boardReported=true; board.onFinished(ok); } };
     const settle=(reply:string)=>{
       if(closed)return;
       closed=true;
+      if (alone) turnBusy.current = false;
       const current=textTurns.current.get(id);
       if(current?.stopTimeout)clearTimeout(current.stopTimeout);
       if (board && !boardAccepted) setMessages(messages => messages.filter(message => message._turnId !== id && message._boardTurnId !== id));
@@ -799,7 +863,7 @@ function App({ floating = false }: {
       if(textTurns.current.size===0 && !turnBusy.current)setThinking(null);
       resolve(reply);
     };
-    const streamAdmin=!!history || !!board || !!cloudHistory;
+    const streamAdmin=resumed ? resumed.reply.admin : image?.admin || !!history || !!board || !!cloudHistory;
     const markIncomplete=(notice:string)=>{
       setMessages(messages => messages.some(message => message._turnId === id)
         ? messages.map(message => message._turnId === id ? { ...message, _complete: false, _stopPending: false, _turnNotice: notice } : message)
@@ -813,24 +877,45 @@ function App({ floating = false }: {
           : 'Stop could not be confirmed. An already running step may still finish; check activity before sending again.';
       markIncomplete(notice);
     };
-    const guidance: GuidanceTurn = { id, agent: activeId, session: requestedSession, instance: requestedInstance, samePrincipal };
-    textTurns.current.set(id,{controller:ctl,settle,wireTurnId,guidance,admin:streamAdmin,markStop});
+    const guidance: GuidanceTurn = { id, agent: turnAgent, session: requestedSession, instance: requestedInstance, samePrincipal };
+    // A question still waiting behind an earlier one has nothing to show, and a browser has few
+    // connections for one hub: it is read once the earlier one ends, or when it is stopped. Half
+    // the time the hub keeps it is the limit, so it never expires while this page shows it.
+    let attachNow = () => {};
+    const after = resumed?.earlier && new Promise<void>(go => {
+      const latest = setTimeout(go, resumed.reply.kept * 500);
+      attachNow = () => { clearTimeout(latest); go(); };
+      void resumed.earlier!.then(attachNow);
+    });
+    textTurns.current.set(id,{controller:ctl,attachNow:()=>attachNow(),settle,wireTurnId,guidance,admin:streamAdmin,markStop,
+      // Another window reads this reply from now on. The hub keeps it, so nothing is stopped here.
+      handOver: () => {
+        if (!keptFor) return false;
+        handedOver = true;
+        ctl.abort();
+        settle('');
+        markIncomplete(lang === 'ro' ? 'Răspunsul continuă în cealaltă fereastră.' : 'This reply continues in the other window.');
+        return true;
+      }, isKept: () => !!keptFor});
     // Reserve the reply bubble now: a queued request may emit start after a newer one.
     // Phase B stamps (home/talk/types.ts ReplyStamps, epoch ms): _askedAt here, _startedAt on the
     // first `start` frame, _firstTokenAt on the first `token` frame.
     const askedAt = Date.now();
-    setInflight(list => [...list, { turnId: id, agent: activeId, askedAt }]);
+    setInflight(list => [...list, { turnId: id, agent: turnAgent, askedAt }]);
+    const saved = resumed?.row ? visibleTurns([resumed.row])[0] : undefined;
     setMessages((m) => [...m,
-      { role: 'user', text, ts: fmtTimeShort(new Date()), ...(cardSource ? { workshopCard: cardSource } : {}), _draftTurnId: id, ...(board ? { _boardTurnId: id } : {}), ...(history ? { _historyTurnId: id, attachmentNames: [historySourceLabel({ ...history.reference, role: history.role })].filter(Boolean) } : excerpts?.length ? { attachmentNames: excerpts.map(item => item.name) } : {}) },
-      { role: 'agent', who: activeId, role_label: '', ts: fmtTimeShort(new Date()), text: '', _turnId:id, _askedAt:askedAt, ...(cardSource ? { workshopCard: cardSource } : {}) },
+      { role: 'user', text, ...(saved ?? {}), ts: saved?.ts ?? fmtTimeShort(new Date()), ...(cardSource ? { workshopCard: cardSource } : {}), _draftTurnId: id, ...(board ? { _boardTurnId: id } : {}), ...(history ? { _historyTurnId: id, attachmentNames: [historySourceLabel({ ...history.reference, role: history.role })].filter(Boolean) } : vision ? { imageNames: [...vision.names] } : excerpts?.length ? { attachmentNames: excerpts.map(item => item.name) } : {}) },
+      { role: 'agent', who: turnAgent, role_label: '', ts: fmtTimeShort(new Date()), text: '', _turnId:id, _askedAt:askedAt, ...(cardSource ? { workshopCard: cardSource } : {}) },
     ]);
-    setThinking({ label: t.think + ' · routing', route: null });
+    setThinking({ label: vision ? 'Vision analysis' : t.think + ' · routing', route: null });
     const updateBubble=(change:(message:any)=>any)=>setMessages((messages)=>messages.map(message=>message._turnId===id?change(message):message));
     let receivedFrame=false;
-    const incomplete=(reason?: 'unavailable' | 'timeout')=>{
+    const incomplete=(reason?: ReconnectEnd)=>{
       if (holdEnabledNow.current) holdAfterStop.current = true;
       settle('');
-      const cause = reason === 'unavailable'
+      const cause = reason === 'restarted'
+        ? (lang==='ro' ? 'Nerva a repornit în timpul acestui răspuns.' : 'Nerva restarted while this reply was being written.')
+        : reason === 'unavailable'
         ? (lang==='ro' ? 'Răspunsul nu mai poate fi reluat din acest punct.' : 'This reply is no longer available to resume from this point.')
         : reason === 'timeout'
           ? (lang==='ro' ? 'Timpul de reconectare a expirat.' : 'The reconnect window ended.')
@@ -838,14 +923,14 @@ function App({ floating = false }: {
       markIncomplete(cause + (lang==='ro'
         ? ' Răspunsul poate fi incomplet. Verifică istoricul și activitatea înainte să retrimiți.'
         : ' The reply may be incomplete. Check history and activity before sending again.'));
+      // The hub may have finished and saved it while this page was away.
+      if (reason && !demo) void showSavedReply(requestedSession ?? sessionId.current, text, askedAt);
     };
-    // Only /new has a replay binding for both sides of a session transition.
-    const ordinaryTextTurn = source === 'typed' && !demo &&
-      (!sessionChange(text) || /^\/new(?:\s|$)/i.test(text.trimStart())) &&
+    const ordinaryTextTurn = source === 'typed' && !demo && !resumed &&
       !excerpts?.length && !history && !board && !cloudHistory && !cardSource && !onAdmitted;
-    const reconnectTurn = reconnectChat && secureRandom && ordinaryTextTurn;
+    const reconnectTurn = !!resumed || (reconnectChat && secureRandom && !demo);
     const savePartial = saveInterruptedText && ordinaryTextTurn && !text.trimStart().startsWith('/');
-    const streamBody = { message: text, agent: activeId, tool_events: true,
+    const streamBody = image ? image.body : { message: text, agent: turnAgent, tool_events: true,
       ...(source==='typed' && directReply && !text.trim().startsWith('/') ? { reasoning: 'none' } : {}),
       ...(excerpts?.length ? { attachments: excerpts } : {}),
       ...(onAdmitted && excerpts?.length ? { require_full_attachments: true } : {}),
@@ -864,7 +949,7 @@ function App({ floating = false }: {
         setHeldProblem('stale');
       }
       if (requestedSession && requestedSession===sessionId.current && requestedInstance===sessionInstance.current && samePrincipal()) {
-        const draft=!released && source==='typed' && !onAdmitted && !history && !board && !excerpts?.length ? [text] : [];
+        const draft=!released && !resumed && source==='typed' && !onAdmitted && !history && !board && !excerpts?.length ? [text] : [];
         setMissingChat(previous=>({session:requestedSession,samePrincipal,replaced,
           drafts:[...(previous?.session===requestedSession && previous.samePrincipal() ? previous.drafts : []),...draft]}));
         setMessages(messages=>messages.filter(message=>message._draftTurnId!==id && message._turnId!==id));
@@ -875,6 +960,14 @@ function App({ floating = false }: {
     const onStreamEvent = (evt: any) => {
       if(closed||epoch!==turnEpoch.current||ctl.signal.aborted)return;
       if (evt.type === 'session_replaced') { refusedSession(true); return; }
+      if (evt.type === 'replay') {
+        // The reply is drawn again from its first word.
+        streamed = '';
+        if (questionTurn.current === id) { questionTurn.current = null; setQuestion(null); }
+        updateBubble(message => ({ ...message, text: '', tools: undefined, _turnNotice: evt.shortened
+          ? (lang === 'ro' ? 'Începutul răspunsului apare când se termină.' : 'The start of this reply appears when it finishes.') : undefined }));
+        return;
+      }
       receivedFrame=true;
       // An authoritative end may win the race with a pending interrupt.
       if(textTurns.current.get(id)?.stopping && evt.type !== 'end')return;
@@ -887,9 +980,9 @@ function App({ floating = false }: {
         onAdmitted();
       }
       if (evt.type === 'start') {
-        if(id===latestTextTurn.current)setThinking({ label: t.think, route: [String(evt.agent || activeId).toUpperCase()] });
+        if(id===latestTextTurn.current && !vision)setThinking({ label: t.think, route: [String(evt.agent || turnAgent).toUpperCase()] });
         const startedAt=Date.now();
-        updateBubble(message=>({...message,who:evt.agent||activeId,_startedAt:message._startedAt??startedAt}));
+        updateBubble(message=>({...message,who:evt.agent||turnAgent,_startedAt:message._startedAt??startedAt}));
       } else if (evt.type === 'clarify') {
         const prompt=pendingQuestion(evt);
         if(prompt){questionTurn.current=id;setQuestion(prompt);}
@@ -898,7 +991,8 @@ function App({ floating = false }: {
         // H5.16: forward the delta to the voice loop's streaming-speak session so
         // sentence #1 is synthesized while the model is still writing sentence #2.
         // No-op unless a voice turn opened a session (typed turns stay silent).
-        try { if(source==='voice')voiceRef.current?.pushSpeakDelta(evt.text || ''); } catch { /* never break the stream over TTS */ }
+        try { if(source==='voice' && streamed.length>spoken)voiceRef.current?.pushSpeakDelta(streamed.slice(spoken)); } catch { /* never break the stream over TTS */ }
+        spoken=Math.max(spoken,streamed.length);   // a replayed start is not said twice
         const tokenAt=Date.now();
         updateBubble(message=>({...message,text:streamed,_firstTokenAt:message._firstTokenAt??tokenAt}));
       } else if (evt.type === 'tool') {
@@ -906,6 +1000,13 @@ function App({ floating = false }: {
         updateBubble(message=>({...message,tools:mergeToolEvent(message.tools,evt.event)}));
       } else if (evt.type === 'outcome_progress') {
         if (id === latestTextTurn.current) setCurrentOutcome(turnOutcome(evt.outcome));
+      } else if (evt.type === 'end' && evt.image) {
+        const ts = fmtTimeShort(new Date());
+        let shown: any;
+        try { shown = { role: 'vision', ...keptVisionAnswer(evt), ts }; }
+        catch (error) { shown = { role: 'agent', who: 'system', text: `Vision analysis failed: ${(error as Error).message}`, ts }; }
+        updateBubble(() => ({ ...shown, _turnId: id }));
+        settle(shown.role === 'vision' ? shown.text : '');
       } else if (evt.type === 'end') {
         const problem = historyProblem(evt);
         // A refused snapshot can end the stream with a generic error after visible tokens.
@@ -961,7 +1062,7 @@ function App({ floating = false }: {
         // H674: what the owner should know beside the reply (e.g. the summary was deferred).
         const notes = noticeMessages(evt, fmtTimeShort(new Date())).filter(note => note.notice !== problem);
         if (changed && sessionChange(text)) {
-          const said = { role: 'agent', who: evt.agent || activeId, role_label: '', ts: fmtTimeShort(new Date()), text: finalText, _complete: true,
+          const said = { role: 'agent', who: evt.agent || turnAgent, role_label: '', ts: fmtTimeShort(new Date()), text: finalText, _complete: true,
             toolActivity: activity, ...receipt };
           if (sessionChange(text) === 'copy') {
             const commandEpoch = turnEpoch.current;
@@ -982,7 +1083,7 @@ function App({ floating = false }: {
           }
           setMessages([said]);
         } else {
-          updateBubble(message=>({...message,text:finalText,who:evt.agent||activeId,approvals:approvalIds(evt.pending_approvals),
+          updateBubble(message=>({...message,text:finalText,who:evt.agent||turnAgent,_turnNotice:undefined,approvals:approvalIds(evt.pending_approvals),
             toolActivity:activity,_complete:!incomplete,_stopPending:false,...receipt}));
         }
         if (notes.length) setMessages((m) => [...m, ...notes]);
@@ -990,15 +1091,20 @@ function App({ floating = false }: {
       }
     };
     const streamCall = reconnectTurn
-      ? postReconnectStream('/chat/stream', streamBody, onStreamEvent, { signal: ctl.signal, admin: streamAdmin,
-        savePartial,
+      ? postReconnectStream(image?.path ?? '/chat/stream', streamBody, onStreamEvent, { signal: ctl.signal, admin: streamAdmin,
+        savePartial, session: requestedSession, instance: requestedInstance, onKept: seconds => { keptFor = seconds; }, handedOver: () => handedOver,
+        ...(resumed ? { attach: { take: resumed.take, after } } : {}),
         turnId: wireTurnId, isCurrent: () => samePrincipal() && (closed ||
-          (epoch === turnEpoch.current && requestedGeneration === sessionGeneration.current && requestedSession === sessionId.current)),
-        onReconnectStateChange: active => setReconnectingTurns(current => {
-          const next = new Set(current);
-          if (active) next.add(id); else next.delete(id);
-          return next;
-        }) })
+          (epoch === turnEpoch.current && requestedGeneration === sessionGeneration.current &&
+            (requestedSession === null || requestedSession === sessionId.current))),
+        onReconnectStateChange: (active, retry) => {
+          if (active && retry) retryReconnect.current.set(id, retry); else retryReconnect.current.delete(id);
+          setReconnectingTurns(current => {
+            const next = new Map(current);
+            if (active) next.set(id, keptFor); else next.delete(id);
+            return next;
+          });
+        } })
       : postStream('/chat/stream', streamBody, onStreamEvent,
         { signal: ctl.signal, admin: streamAdmin, headers: { 'X-Nerva-Turn-Id': wireTurnId,
           ...(savePartial ? { 'X-Nerva-Save-Partial': '1', 'X-Nerva-Save-Tool-Outcomes': '1' } : {}) } });
@@ -1016,10 +1122,28 @@ function App({ floating = false }: {
       if(!closed && epoch===turnEpoch.current && id===latestTextTurn.current)setCurrentOutcome(null);
       if (requestedSession && err?.status===409 && err?.body?.error==='session_replaced') { refusedSession(true); return; }
       if (requestedSession && err?.status===404 && err?.body?.error==='session_not_found') { refusedSession(false); return; }
-      if((receivedFrame || err?.reconnectUncertain) && err?.name!=='AbortError'){
-        const unavailable = err?.reconnectUncertain && (err.status===404 || err.status===409);
-        incomplete(unavailable ? 'unavailable' : err?.reconnectExpired ? 'timeout' : undefined);
+      if (err?.reconnectEnd === 'moved') {
+        settle('');
+        markIncomplete(lang === 'ro' ? 'Răspunsul continuă în altă fereastră.' : 'This reply continues in another window.');
+        void continueLiveNow.current();
         return;
+      }
+      if (resumed && !receivedFrame && err?.name !== 'AbortError') {
+        // Gone before it could be drawn: the saved conversation is what there is.
+        settle('');
+        setMessages(messages => messages.filter(message => message._turnId !== id));
+        void showSavedReply(requestedSession, text, 0);
+        return;
+      }
+      if((receivedFrame || err?.reconnectUncertain) && !err?.neverAccepted && err?.name!=='AbortError'){
+        const unavailable = err?.reconnectUncertain && (err.status===404 || err.status===409);
+        incomplete(err?.reconnectEnd ?? (unavailable ? 'unavailable' : undefined));
+        return;
+      }
+      if (vision && err?.name !== 'AbortError') {
+        updateBubble(() => ({ role: 'agent', who: 'system', ts: fmtTimeShort(new Date()), _turnId: id,
+          text: `Vision analysis failed: ${String(err?.body?.error ?? err?.message).slice(0, 240)}` }));
+        settle(''); return;
       }
       if (history && err?.name !== 'AbortError') {
         setMessages(messages => [...messages.filter(message => message._turnId !== id && message._historyTurnId !== id), { role: 'agent', who: 'system',
@@ -1063,10 +1187,115 @@ function App({ floating = false }: {
         : '⚠ No reply — the model backend is unreachable or no model is loaded. Load a model (Settings › Model setup), or turn the demo sample on from search (Ctrl K) to preview the interface.' }]);
       settle('');
     });
-  }).finally(() => { if (!demo) notifyDesktopConversation(); }), [t, activeId, agents, recipientReady, runMock, demo, thinking, selectSession, lang, clearRecipient, reconnectChat, saveInterruptedText, updateHeld, warnReplacement, acceptsSnapshot]);
+  }).finally(() => { if (!demo) { void showSavedReplies(); notifyDesktopConversation(); chatClaim.current?.changed(); } }), [t, activeId, agents, recipientReady, runMock, demo, thinking, selectSession, lang, clearRecipient, reconnectChat, saveInterruptedText, updateHeld, warnReplacement, acceptsSnapshot, showSavedReply, showSavedReplies]);
+
+  /** Continues the replies of this conversation that no page is reading: after a reload, or when
+   *  the window that had them closed. One that another page still reads is offered, not taken. */
+  const continueLive = useCallback(async ({ reread = false, take = false }: { reread?: boolean; take?: boolean } = {}) => {
+    const id = sessionId.current, instance = sessionInstance.current, principal = recipientPrincipal();
+    if (demo || !id || !instance) return;
+    const attempt = ++liveAttempt.current;
+    const current = () => attempt === liveAttempt.current && sessionId.current === id && sessionInstance.current === instance &&
+      recipientPrincipal() === principal && ownershipNow.current !== 'peer';
+    const idle = () => !textTurns.current.size && !turnBusy.current;
+    let watched: string[] = [];
+    for (let round = 0; ; round++) {
+      const listed = (await liveReplies(id)).filter(reply => reply.instance === instance);
+      if (!current()) return;
+      const own = new Set(Array.from(textTurns.current.values(), turn => turn.wireTurnId));
+      const live = listed.filter(reply => !own.has(reply.turnId));
+      const waiting = take ? [] : live.filter(reply => reply.attached);
+      const ready = live.filter(reply => !waiting.includes(reply));
+      reread ||= watched.some(turn => !live.some(reply => reply.turnId === turn));   // it ended elsewhere
+      if (reread || ready.length) {
+        let replies: Array<{ reply: LiveReply; row?: any }> = ready.map(reply => ({ reply }));
+        if (idle()) {
+          const view = await readSelected(id).catch(() => null);
+          if (!current()) return;
+          if (view && idle()) {
+            const merged = withLiveReplies(view.turns, ready);
+            selectSession(id, merged.rows, false, view.session_instance);
+            replies = merged.replies;
+          }
+        }
+        let earlier: Promise<unknown> | undefined;
+        for (const { reply, row } of replies) earlier = runTurn(reply.question, 'typed', undefined, false, undefined, undefined, undefined, undefined,
+          undefined, false, { reply, row, take, earlier: reply.beganAt === null && reply.saves && !take ? earlier : undefined });
+      }
+      reread = false;
+      watched = waiting.map(reply => reply.turnId);
+      // A page that is reloading or closing lets go within a moment.
+      setElsewhere(round >= 4 && waiting.length > 0);
+      if (!waiting.length) return;
+      await new Promise(resolve => setTimeout(resolve, round < 4 ? 1000 : 4000));
+      if (!current()) return;
+    }
+  }, [demo, readSelected, selectSession, runTurn]);
+  continueLiveNow.current = continueLive;
+  const handedBack = useRef(() => {});
+  const returning = useRef<string | null>(null);   // the chat being opened here for that
+  useEffect(() => {
+    ownershipNow.current = null;
+    setOwnership(null); setElsewhere(false);
+    if (demo || !activeSessionId || !activeInstance) return;
+    const claim = claimChat({ principal: recipientPrincipal(), session: activeSessionId, instance: activeInstance,
+      popout: isPopout(), hadIt: hadChat(activeSessionId),
+      preferred: hasDesktopBridge() && !floating }, {
+      onState: state => {
+        const before = ownershipNow.current;
+        ownershipNow.current = state;
+        setOwnership(state);
+        noteChatOwner(state === 'owner' ? activeSessionId : null);
+        if (state === 'peer') {
+          liveAttempt.current++;
+          setElsewhere(false);
+          setWindowNotice(notice => notice === 'opened' ? null : notice);
+          endPopout();
+          for (const turn of [...textTurns.current.values()]) turn.handOver();
+          return;
+        }
+        setPoppedOut(false);
+        void continueLiveNow.current({ reread: before === 'peer' });
+      },
+      canMove: () => !abortRef.current && Array.from(textTurns.current.values()).every(turn => turn.isKept()),
+      yields: () => !turnBusy.current && !textTurns.current.size && !heldNow.current.length && !isPopout()
+        && !(composerDraft.current?.read() ?? waitingDraft.current).trim(),
+      release: () => { for (const turn of [...textTurns.current.values()]) turn.handOver(); },
+      draft: () => composerDraft.current?.read() ?? waitingDraft.current,
+      draftMoved: text => {
+        if (composerDraft.current) composerDraft.current.clear(text);
+        else if (waitingDraft.current === text) waitingDraft.current = '';
+      },
+      onDraft: addDraft,
+      onChanged: () => { void refreshPeer.current(); },
+    });
+    chatClaim.current = claim;
+    if (returning.current === activeSessionId) void claim.ready.then(() => { if (chatClaim.current === claim) handedBack.current(); });
+    returning.current = null;
+    return () => {
+      liveAttempt.current++;
+      if (chatClaim.current === claim) chatClaim.current = null;
+      claim.stop();
+    };
+  }, [demo, activeSessionId, activeInstance, watchIdentity]);
+  // "Open in app" brings the floating window's chat into this one, with its reply and unsent text.
+  useEffect(() => {
+    if (floating || demo || !hasDesktopBridge()) return;
+    const back = () => handedBack.current();
+    window.addEventListener('nerva-desktop-handoff', back);
+    return () => window.removeEventListener('nerva-desktop-handoff', back);
+  }, [floating, demo]);
+  // The floating window is given a chat by the main one, unless that would lose something it holds.
+  const popoutOffered = useRef<Parameters<typeof receivePopout>[0]>(() => 'busy');
+  useEffect(() => floating && !demo ? receivePopout(offer => popoutOffered.current(offer), () =>
+    isPopout() && sessionId.current && sessionInstance.current ? { session: sessionId.current, instance: sessionInstance.current } : null) : undefined, [floating, demo]);
 
   const runVision=useCallback(async(text:string,draft:VisionDraft)=>{
     if(turnBusy.current||thinking||textTurns.current.size>0)return;
+    if(!demo&&reconnectChat&&sessionInstance.current&&typeof crypto.getRandomValues==='function'){
+      await runTurn(text,'typed',undefined,false,undefined,undefined,undefined,undefined,undefined,false,undefined,draft);
+      return;
+    }
     turnBusy.current=true;
     setSwitchDropped(null);   // a sent turn ends the line about a dropped change of recipient (runTurn)
     setCurrentOutcome(null);
@@ -1083,7 +1312,7 @@ function App({ floating = false }: {
     } finally {
       if(epoch===turnEpoch.current){turnBusy.current=false;abortRef.current=null;setThinking(null);}
     }
-  },[thinking]);
+  },[thinking,demo,reconnectChat,runTurn]);
   const stopTurn=useCallback(()=>{
     questionTurn.current=null;setQuestion(null);
     turnEpoch.current++;
@@ -1097,6 +1326,7 @@ function App({ floating = false }: {
     if(!turn || turn.stopping)return;
     if (holdFollowups) holdAfterStop.current = true;
     turn.stopping=true;
+    turn.attachNow();   // only a page that reads a reply can end it for certain
     if(questionTurn.current===id){questionTurn.current=null;setQuestion(null);}
     setMessages(messages=>messages.map(message=>message._turnId===id?{...message,_stopPending:true}:message));
     const epoch=turnEpoch.current, interrupt=new AbortController();
@@ -1188,6 +1418,7 @@ function App({ floating = false }: {
       });
       return true;
     }
+    if (!demo && ownershipNow.current === 'peer' && !startsNewChat(text)) return false;   // the composer says where to write
     if (!demo && !vision && sessionId.current && !sessionInstance.current) {
       warnReplacement();
       return false;
@@ -1485,7 +1716,7 @@ function App({ floating = false }: {
 
   const steerTurn = useCallback(async (text: string, stillInComposer: () => boolean): Promise<boolean> => {
     const trimmed = text.trim();
-    if (demo || !trimmed || textTurns.current.size === 0) return false;
+    if (demo || !trimmed || turnBusy.current || textTurns.current.size === 0) return false;
     const entries = Array.from(textTurns.current.values()).filter(turn=>!turn.stopping);
     const activeTurn = (textTurns.current.get(latestTextTurn.current)?.stopping ? null : textTurns.current.get(latestTextTurn.current))
       ?? entries[entries.length - 1];
@@ -1547,25 +1778,72 @@ function App({ floating = false }: {
       setWindowNotice('updated');
     } catch { setWindowNotice('retry'); }
   };
+  refreshPeer.current = async () => {
+    const id = sessionId.current;
+    if (!id || ownershipNow.current !== 'peer' || textTurns.current.size) return;
+    const view = await readSelected(id).catch(() => null);
+    if (view && ownershipNow.current === 'peer' && !textTurns.current.size) selectSession(id, view.turns, false, view.session_instance);
+  };
+  const takeChat = async (soft: boolean) => {
+    const claim = chatClaim.current;
+    if (!claim) return;
+    const taken = await claim.take(soft ? { soft } : { draft: true });
+    if (!soft && chatClaim.current === claim) setWindowNotice(taken ? null : 'held');
+  };
+  /** Opens the chat of the floating window here, unless that would lose something of the chat shown. */
+  const openFloatingChat = async () => {
+    const held = await floatingChat();
+    if (!held || (held.session === sessionId.current && held.instance === sessionInstance.current)) return;
+    const free = () => !abortRef.current && !heldNow.current.length && composerDraft.current?.idle() !== false && !waitingDraft.current &&
+      Array.from(textTurns.current.values()).every(turn => turn.isKept());
+    const view = free() ? await readChatView(held.session, held.instance).catch(() => null) : null;
+    if (!view || !free()) {
+      setWindowNotice('away');
+      void showFloatingChat().catch(() => {});   // the shell hid it with the chat still in it
+      return;
+    }
+    returning.current = held.session;
+    window.dispatchEvent(new CustomEvent('nerva:session-selected', { detail: {
+      sessionId: held.session, turns: view.turns, sessionInstance: view.session_instance } }));
+  };
+  handedBack.current = () => { if (ownershipNow.current === 'peer') void takeChat(false); else void openFloatingChat(); };
+  popoutOffered.current = offer => {
+    const here = sessionId.current === offer.session && sessionInstance.current === offer.instance;
+    if (!turnBusy.current && !textTurns.current.size && !heldNow.current.length && composerDraft.current?.idle() === true) return 'load';
+    if (!here) return 'busy';
+    void chatClaim.current?.take();
+    return 'keep';
+  };
   const talkInput = (): TalkInput => ({
     historyRecovery: !demo && <HistoryRecovery items={unconfirmed} ro={lang === 'ro'}
       dismiss={id => setUnconfirmed(items => items.filter(item => item.id !== id))}/>,
     chatWindow: !demo && activeSessionId ? {
-      open: sessionInstance.current && (!missingChat || missingChat.recovered) ? () => {
+      open: !floating && sessionInstance.current && (!missingChat || missingChat.recovered) ? () => {
         const id = sessionId.current, instance = sessionInstance.current, recipient = savedRecipient();
         if (!id || !instance) return;
         const choice = recipient?.session === id ? JSON.stringify({
           session:id, agent:recipient.agent, name:recipient.name, credential:recipient.credential,
         }) : null;
-        const opened = openChatWindow(id, instance, choice);
-        setWindowNotice(opened ? 'opened' : 'blocked');
+        void popOutChat(id, instance, choice).then(result => {
+          if (sessionId.current !== id || sessionInstance.current !== instance) return;
+          setWindowNotice(result);
+          if (result === 'opened') { setPoppedOut(true); chatClaim.current?.handOver(); }
+        });
       } : undefined,
+      floats: hasDesktopBridge(),
+      peer: ownership === 'peer' ? { poppedOut, take: () => { void takeChat(false); }, focus: () => { void takeChat(true); } } : undefined,
+      elsewhere: elsewhere ? () => { void continueLive({ take: true }); } : undefined,
       refresh: refreshSaved,
       notice: windowNotice ? {
-        blocked: lang === 'ro' ? 'Permite ferestrele noi și stocarea locală, apoi încearcă din nou.' : 'Allow pop-ups and local storage, then try again.',
+        blocked: popoutProblem('blocked', lang === 'ro'),
+        busy: popoutProblem('busy', lang === 'ro'),
+        unavailable: popoutProblem('unavailable', lang === 'ro'),
         retry: lang === 'ro' ? 'Nu am putut citi conversația. În Opțiuni, actualizează mesajele salvate.' : 'Could not load this chat. In Options, refresh saved messages.',
         updated: lang === 'ro' ? 'Mesajele salvate au fost actualizate.' : 'Saved messages refreshed.',
         opened: lang === 'ro' ? 'Ciorna rămâne aici. Pentru răspunsurile din cealaltă fereastră, actualizează mesajele din Opțiuni.' : 'Your draft stays here. Use Options to refresh replies from the other window.',
+        away: lang === 'ro' ? 'Conversația din fereastra plutitoare rămâne acolo. Fie nu a putut fi citită, fie aici există text netrimis, un atașament sau ceva ce nu poate fi mutat. Termină aici, apoi alege din nou Deschide în aplicație.'
+          : 'The chat from the floating window stays there. It could not be read, or this window has unsent text, an attachment or work that cannot be moved. Finish here, then choose Open in app again.',
+        held: lang === 'ro' ? 'Cealaltă fereastră lucrează la ceva ce nu poate fi mutat. Încearcă din nou după ce termină.' : 'The other window is working on something that cannot be moved. Try again when it finishes.',
       }[windowNotice] : undefined,
     } : undefined,
     missingChat: !demo && missingChat?.session===activeSessionId && missingChat?.samePrincipal() ? {
@@ -1583,7 +1861,11 @@ function App({ floating = false }: {
     }, onProv: setProvModal, onArtifactSaved: demo ? undefined : bumpArtifacts,
     exportAllowed: !demo, messageActionsAllowed: !demo, messageScope: `${activeId}:${activeSessionId || ''}`, lang, t,
     onSubmit: submit, mic: voice.active, setMic: voice.toggle, voice, cfg: voiceCfg, onCfg: setVoice, micMuted: trust.mic === 'off',
-    reconnectChat, reconnectingChat: reconnectingTurns.size > 0, onReconnectChatChange: setReconnectChat,
+    reconnectChat, reconnectingChat: reconnectingTurns.size > 0,
+    reconnectKept: [...reconnectingTurns.values()].reduce<number | null>((least, seconds) =>
+      least === null || seconds === null ? null : Math.min(least, seconds), Infinity),
+    onReconnectNow: () => { for (const retry of [...retryReconnect.current.values()]) retry(); },
+    onReconnectChatChange: enabled => { setReconnectChat(enabled); saveReconnect(enabled); }, composerDraft,
     draftInstance: sessionInstance.current, saveInterruptedText, onSaveInterruptedTextChange: setSaveInterruptedText,
     holdFollowups, heldFollowups: heldFollowups.filter(item => item.samePrincipal()),
     holdAfterStop: holdAfterStop.current,

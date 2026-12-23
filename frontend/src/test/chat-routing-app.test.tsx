@@ -48,12 +48,7 @@ vi.mock('../api/loaders', () => ({
 }));
 vi.mock('../api/client', async importOriginal => {
   const actual = await importOriginal<typeof import('../api/client')>();
-  return { ...actual, apiGet: async (path: string, options: any) => path === '/memory' ? { turns: historyTurns } : path.startsWith('/api/kanban') ? actual.apiGet(path, options) : {},
-    apiFetchOnce: (path: string, options: any) => {
-      if (path === '/chat/interrupt') { interrupts.calls.push({ body: options.body, admin: options.admin });
-        return interrupts.hang ? new Promise<Response>(resolve=>{interrupts.resolve=resolve;}) : Promise.resolve(Response.json({ ok: true, interrupted: interrupts.result })); }
-      return actual.apiFetchOnce(path, options);
-    }, postStream: async (_url: string, body: any, event: (frame: any) => void, options: any) => {
+  const postStream = async (_url: string, body: any, event: (frame: any) => void, options: any) => {
     sent.push({ ...body, _admin: options?.admin });
     if (refusal.attachmentLimit) throw { body: { detail: 'attachment_limit' }, status: 413 };
     if (refusal.enabled) throw { body: { detail: 'chat_agent_unavailable' }, status: 409 };
@@ -70,7 +65,14 @@ vi.mock('../api/client', async importOriginal => {
     }
     event({ type: 'end', text: 'Done', agent: body.agent, outcome: { latency_ms: 0, completion: { kind: 'answered' } },
       ...(body.board_references ? { board_sources: body.board_references.map(({ board, task_id, source, sha256 }: any) => ({ board, task_id, source, sha256 })) } : {}) });
-  } };
+  };
+  return { ...actual, apiGet: async (path: string, options: any) => path === '/memory' ? { turns: historyTurns } : path.startsWith('/api/kanban') ? actual.apiGet(path, options) : {},
+    apiFetchOnce: (path: string, options: any) => {
+      if (path === '/chat/interrupt') { interrupts.calls.push({ body: options.body, admin: options.admin });
+        return interrupts.hang ? new Promise<Response>(resolve=>{interrupts.resolve=resolve;}) : Promise.resolve(Response.json({ ok: true, interrupted: interrupts.result })); }
+      return actual.apiFetchOnce(path, options);
+    }, postStream, postReconnectStream: (url: string, body: any, event: (frame: any) => void, options: any) =>
+      postStream(url, body, event, { ...options, headers: { 'X-Nerva-Turn-Id': options.turnId } }) };
 });
 
 beforeEach(() => {

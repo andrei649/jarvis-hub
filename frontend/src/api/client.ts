@@ -423,10 +423,23 @@ async function readLegacyStream(res: Response, path: string, onEvent: (evt: any)
   if (buf) flush(buf);
 }
 
-/** An opted-in chat turn sends its prompt once and keeps only its relay secret in this call. */
-export async function postReconnectStream(path: '/chat/stream', body: unknown, onEvent: (evt: any) => void,
+/** Why a kept reply can no longer be continued in this page. */
+export type ReconnectEnd = 'moved' | 'restarted' | 'unavailable' | 'timeout';
+
+/** A chat turn sends its prompt once and keeps only its relay secret in this call. With `attach`
+ * it sends no prompt at all: it continues a reply this page did not start, from its first word. */
+export async function postReconnectStream(path: string, body: unknown, onEvent: (evt: any) => void,
   opts: { turnId: string; admin?: boolean; signal?: AbortSignal; isCurrent: () => boolean;
-    onReconnectStateChange?: (active: boolean) => void; savePartial?: boolean }): Promise<void> {
+    /** While waiting for the hub, `retry` tries again at once ("Reconnect now"). */
+    onReconnectStateChange?: (active: boolean, retry?: () => void) => void; savePartial?: boolean;
+    /** The conversation, so a page that fell too far behind can ask for the reply from its start. */
+    session?: string | null; instance?: string | null;
+    /** `after`: when to attach. Until then the hub alone keeps the reply. */
+    attach?: { take?: boolean; after?: Promise<unknown> };
+    /** The hub has the turn, and keeps it this many seconds if this page goes away. */
+    onKept?: (seconds: number) => void;
+    /** True once this page handed its reply to another window: the hub must keep the turn. */
+    handedOver?: () => boolean }): Promise<void> {
   if (!/^[a-f0-9]{32}$/.test(opts.turnId) || !globalThis.crypto?.getRandomValues)
     throw new Error('secure chat reconnection unavailable');
   const secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -436,34 +449,38 @@ export async function postReconnectStream(path: '/chat/stream', body: unknown, o
   let accepted = false;
   let sendUncertain = false;
   let unrecoverable = false;
+  let fromStart = !!opts.attach;
+  let run = '';
+  let windowMs = 10_000;   // what a hub that names no window keeps
   const current = () => {
     if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     if (!opts.isCurrent()) throw new Error('chat identity changed during reconnection');
   };
-  const send = async (target: string, cursorHeader?: number, timeoutMs?: number): Promise<Response> => {
+  const send = async (target: string, payload?: unknown, cursorHeader?: number, timeoutMs?: number): Promise<Response> => {
     current();
     if (needsOwnerSession('POST')) await loadOwnerSession();
     current();
     const requestHeaders: Record<string, string> = { ...buildHeaders(opts.admin, 'POST'), ...headers,
       Accept: 'text/event-stream', ...(cursorHeader === undefined ? {} : { 'Last-Event-ID': String(cursorHeader) }) };
-    if (target === path) {
-      requestHeaders['Content-Type'] = 'application/json';
-      if (opts.savePartial) {
-        requestHeaders['X-Nerva-Save-Partial'] = '1';
-        requestHeaders['X-Nerva-Save-Tool-Outcomes'] = '1';
-      }
+    if (payload !== undefined) requestHeaders['Content-Type'] = 'application/json';
+    if (target === path && opts.savePartial) {
+      requestHeaders['X-Nerva-Save-Partial'] = '1';
+      requestHeaders['X-Nerva-Save-Tool-Outcomes'] = '1';
     }
     const timeout = timeoutMs ? new AbortController() : null;
     const signal = timeout ? opts.signal ? AbortSignal.any([opts.signal, timeout.signal]) : timeout.signal : opts.signal;
     const timer = timeout ? setTimeout(() => timeout.abort(), timeoutMs) : undefined;
     try {
       const response = await fetch(appUrl(target), { method: 'POST', headers: requestHeaders,
-        ...(target === path ? { body: JSON.stringify(body) } : {}), signal,
+        ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}), signal,
         redirect: 'error', credentials: 'same-origin', cache: 'no-store' });
       if (response.status === 401 && isNetworkedOrigin() && !getToken() && typeof window !== 'undefined') requireSignIn();
       return response;
     } finally { if (timer !== undefined) clearTimeout(timer); }
   };
+  const canAttach = () => !!opts.session && !!opts.instance;
+  const attach = (timeoutMs?: number) => send('/chat/stream/attach', { session_id: opts.session,
+    expected_session_instance: opts.instance, ...(opts.attach?.take ? { take: true } : {}) }, undefined, timeoutMs);
   const discard = () => {
     if (!opts.isCurrent()) return;
     const timeout = new AbortController();
@@ -471,6 +488,25 @@ export async function postReconnectStream(path: '/chat/stream', body: unknown, o
     const requestHeaders = { ...buildHeaders(opts.admin, 'POST'), ...headers };
     void fetch(appUrl('/chat/stream/discard'), { method: 'POST', headers: requestHeaders,
       signal: timeout.signal, redirect: 'error', credentials: 'same-origin', cache: 'no-store' }).catch(() => {});
+  };
+  const accept = (response: Response) => {
+    accepted = true;
+    run = response.headers.get('X-Nerva-Hub-Run') || run;
+    const header = response.headers.get('X-Nerva-Reconnect-Window');
+    const seconds = Number(header);
+    if (header !== null && Number.isFinite(seconds) && seconds >= 0) windowMs = Math.min(seconds, 3600) * 1000;
+    opts.onKept?.(windowMs / 1000);
+  };
+  /** The hub's refusal, with what it means for the owner. */
+  const refuse = async (target: string, response: Response): Promise<never> => {
+    try { return await failMutation('POST', target, response); }
+    catch (error: any) {
+      const code = error?.body?.error;
+      const reconnectEnd: ReconnectEnd | undefined = code === 'stream_moved' || code === 'stream_attached' ? 'moved'
+        : response.status !== 404 && response.status !== 409 ? undefined
+          : response.status === 404 && run && typeof error?.body?.run === 'string' && error.body.run !== run ? 'restarted' : 'unavailable';
+      throw Object.assign(error, { reconnectEnd });
+    }
   };
   const readOrdered = async (res: Response) => {
     if (!res.body) throw new Error('chat stream missing body');
@@ -488,12 +524,18 @@ export async function postReconnectStream(path: '/chat/stream', body: unknown, o
       if (fields.length !== 2 || !fields[0].startsWith('id:') || !fields[1].startsWith('data:'))
         throw new Error('invalid chat stream event');
       const idText = fields[0].slice(3).trim();
-      if (!/^[1-9][0-9]*$/.test(idText)) throw new Error('invalid chat stream event id');
+      if (!/^(0|[1-9][0-9]*)$/.test(idText)) throw new Error('invalid chat stream event id');
       const id = Number(idText);
-      if (!Number.isSafeInteger(id) || id !== cursor + 1) throw new Error('chat stream event gap');
       const event = JSON.parse(fields[1].slice(5).trim());
+      if (!Number.isSafeInteger(id) || (fromStart ? event?.type !== 'replay' : id !== cursor + 1))
+        throw new Error('chat stream event gap');
       current();
-      onEvent(event);
+      if (fromStart) {
+        // The hub folded the start of the reply into one event: whatever was drawn is drawn again.
+        onEvent({ type: 'replay', shortened: event.shortened === true });
+        for (const folded of Array.isArray(event.events) ? event.events : []) onEvent(folded);
+        fromStart = false;
+      } else onEvent(event);
       cursor = id;
       if (event?.type === 'end' || event?.type === 'session_replaced') complete = true;
     };
@@ -522,12 +564,24 @@ export async function postReconnectStream(path: '/chat/stream', body: unknown, o
       }
     } catch (error) { broken = true; throw error; }
     finally {
-      if (complete || opts.signal?.aborted || broken) void reader.cancel().catch(() => {});
+      if (opts.signal?.aborted || broken) void reader.cancel().catch(() => {});
+      else if (complete) {
+        // Let the response end by itself, so the connection is kept for the next request.
+        const giveUp = setTimeout(() => void reader.cancel().catch(() => {}), 2000);
+        void (async () => { while (!(await reader.read()).done); })().catch(() => {}).finally(() => clearTimeout(giveUp));
+      }
     }
   };
   try {
     let initial: Response | undefined;
-    try { initial = await send(path); }
+    if (opts.attach?.after) {
+      const aborted = new Promise<void>(resolve => {
+        if (opts.signal?.aborted) resolve(); else opts.signal?.addEventListener('abort', () => resolve(), { once: true });
+      });
+      await Promise.race([opts.attach.after, aborted]);
+      current();
+    }
+    try { initial = opts.attach ? await attach() : await send(path, body); }
     catch (error) { sendUncertain = true; current(); /* The send may have reached the hub; only resume it. */ }
     // A gateway can lose the response after forwarding the prompt. Only look up that turn.
     const gatewayLostReply = initial?.status === 502 || initial?.status === 504;
@@ -535,69 +589,96 @@ export async function postReconnectStream(path: '/chat/stream', body: unknown, o
       sendUncertain = true;
       void initial?.body?.cancel().catch(() => {});
     } else if (initial) {
-      if (!initial.ok) await failMutation('POST', path, initial);
-      accepted = initial.headers.get('X-Nerva-Reconnect') === '1';
-      if (!accepted) return readLegacyStream(initial, path, onEvent);
+      if (!initial.ok) { if (opts.attach) await refuse('/chat/stream/attach', initial); else await failMutation('POST', path, initial); }
+      if (initial.headers.get('X-Nerva-Reconnect') !== '1') {
+        if (opts.attach) throw new Error('chat attach not accepted');
+        return readLegacyStream(initial, path, onEvent);
+      }
+      accept(initial);
       try { await readOrdered(initial); }
       catch (error) { if (!(error as { transport?: boolean })?.transport) throw error; current(); }
     }
     if (complete) return;
-    opts.onReconnectStateChange?.(true);
-    let deadline = Date.now() + 10_000;
+    let wake = () => {};
+    const retryNow = () => wake();
+    opts.onReconnectStateChange?.(true, retryNow);
+    let deadline = Date.now() + windowMs;
     let backoff = 250;
     const waitToResume = async (retryAfter?: string | null) => {
       current();
       const requested = !retryAfter ? 0 : /^\d+$/.test(retryAfter)
         ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
       const delay = Math.min(deadline - Date.now(), Math.max(backoff, requested || 0));
-      backoff = Math.min(backoff * 2, 1000);
+      backoff = Math.min(backoff * 2, windowMs > 10_000 ? 5000 : 1000);
       await new Promise<void>(resolve => {
+        const visible = () => { if (document.visibilityState === 'visible') done(); };
         const done = () => {
           clearTimeout(timer);
+          wake = () => {};
           opts.signal?.removeEventListener('abort', done);
+          if (typeof window !== 'undefined') {
+            window.removeEventListener('online', done);
+            document.removeEventListener('visibilitychange', visible);
+          }
           resolve();
         };
         const timer = setTimeout(done, delay);
+        wake = done;
         opts.signal?.addEventListener('abort', done, {once:true});
+        if (typeof window !== 'undefined') {
+          window.addEventListener('online', done);
+          document.addEventListener('visibilitychange', visible);
+        }
       });
       current();
     };
     if (gatewayLostReply && initial?.headers.has('Retry-After')) await waitToResume(initial.headers.get('Retry-After'));
-    while (!complete && Date.now() < deadline) {
+    // A sleeping computer can wake up past the deadline: the hub is always asked once more.
+    for (let last = false; !complete && !last;) {
       current();
+      last = Date.now() >= deadline;
+      const target = fromStart ? '/chat/stream/attach' : '/chat/stream/resume';
+      const timeoutMs = Math.min(windowMs > 10_000 ? 5000 : 2000, Math.max(1000, deadline - Date.now()));
       let response: Response;
-      try { response = await send('/chat/stream/resume', cursor, Math.min(2000, deadline - Date.now())); }
-      catch { await waitToResume(); continue; }
+      try { response = fromStart ? await attach(timeoutMs) : await send(target, undefined, cursor, timeoutMs); }
+      catch { if (!last) await waitToResume(); else current(); continue; }
       if ([502, 503, 504].includes(response.status)) {
         void response.body?.cancel().catch(() => {});
-        await waitToResume(response.headers.get('Retry-After'));
+        if (!last) await waitToResume(response.headers.get('Retry-After'));
         continue;
       }
-      if (!response.ok) await failMutation('POST', '/chat/stream/resume', response);
+      if (response.status === 409 && !fromStart && canAttach()) {
+        // This page fell behind what the hub keeps word for word: ask for the reply from its start.
+        const refusal = await response.clone().json().catch(() => null) as { error?: string } | null;
+        if (refusal?.error === 'stream_unavailable') { fromStart = true; last = false; continue; }
+      }
+      if (!response.ok) await refuse(target, response);
       if (response.headers.get('X-Nerva-Reconnect') !== '1') throw new Error('chat resume not accepted');
-      accepted = true;
+      accept(response);
       opts.onReconnectStateChange?.(false);
       const before = cursor;
       try { await readOrdered(response); }
       catch (error) { if (!(error as { transport?: boolean })?.transport) throw error; current(); }
       if (!complete) {
-        opts.onReconnectStateChange?.(true);
+        opts.onReconnectStateChange?.(true, retryNow);
         // A later break gets its own window only after actual progress.
         if (cursor > before) {
-          deadline = Date.now() + 10_000;
+          deadline = Date.now() + windowMs;
           backoff = 250;
-        } else await waitToResume();
+          last = false;
+        } else if (!last) await waitToResume();
       }
     }
-    if (!complete) throw Object.assign(new Error('chat stream incomplete after reconnection'), {reconnectExpired:true});
+    if (!complete) throw Object.assign(new Error('chat stream incomplete after reconnection'),
+      { reconnectExpired: true, reconnectEnd: 'timeout' as ReconnectEnd });
   } catch (error) {
-    unrecoverable = true;
+    unrecoverable = (error as { reconnectEnd?: ReconnectEnd })?.reconnectEnd !== 'moved';
     if ((accepted || sendUncertain) && !opts.signal?.aborted && error instanceof Error)
-      Object.assign(error, { reconnectUncertain: true });
+      Object.assign(error, { reconnectUncertain: true, neverAccepted: !accepted && (error as { reconnectEnd?: ReconnectEnd }).reconnectEnd === 'timeout' });
     throw error;
   } finally {
     opts.onReconnectStateChange?.(false);
-    if ((accepted || sendUncertain) && (complete || opts.signal?.aborted || unrecoverable)) discard();
+    if (!opts.handedOver?.() && (accepted || sendUncertain) && (complete || opts.signal?.aborted || unrecoverable)) discard();
   }
 }
 

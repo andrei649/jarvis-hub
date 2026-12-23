@@ -1,4 +1,4 @@
-import {windowCommand} from './chat-window';
+import {startsNewChat, windowCommand} from './chat-window';
 import { UnsentCopies, recoveryTitle } from './home/talk/UnsentCopies';
 import {ComposerImages,useComposerImages} from './composer-images';
 import { useVaultNotes, VaultNoteReview } from './composer-vault';
@@ -426,7 +426,8 @@ function Seg({ cur, opts, on }) {
                     Dismiss; without them the composer says it of the To's own question
    `outcome` and `power` stay in the props (InputBarProps) and are not drawn here: the turn's
    outcome lines are its reply's "Turn details" (Conversation). */
-function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, t, lang='en', demo=false, agent='jarvis', agents=[], recipientStatus='ready', sessionId='', selectedTurn=false, projectForChat, onProjectReviewed, workshopCard, onDismissWorkshopCard, boardResultForChat, onBoardResultReviewed, inspectBlend, turnActive=false, canContinue, onSteer, onSelectAgent, approvalMode, variant='home', openHistory, recipientSwitch, onRecipientSwitch, recipientRefusal = null, recipientHold = null, recipientSwitchDropped, onRecipientSwitchDropped, reconnectChat, reconnectingChat, onReconnectChatChange, draftInstance, saveInterruptedText=false, onSaveInterruptedTextChange, holdFollowups=false, heldFollowups=[], heldBusy=false, holdAfterStop=false, heldProblem=null, onHoldFollowupsChange, onReleaseHeld, onDiscardHeld }: { chatWindow?: import('./home/talk/types').InputBarProps['chatWindow']; missingChat?: import('./home/talk/types').InputBarProps['missingChat']; onSubmit?: any; mic?: any; setMic?: any; voice?: any; cfg?: any; onCfg?: any; micMuted?: any; motion?: any; t?: any; lang?: string; demo?: boolean; agent?: string; agents?: ChatAgent[]; recipientStatus?: 'ready' | 'checking' | 'choose'; sessionId?: string; selectedTurn?: boolean; outcome?: TurnOutcome | null; power?: PowerState; projectForChat?: WorkshopRef | null; onProjectReviewed?: () => void; workshopCard?: WorkshopCardRef | null; onDismissWorkshopCard?: () => void; boardResultForChat?: BoardResultRef | null; onBoardResultReviewed?: () => void; inspectBlend?: React.RefObject<((file: File) => boolean) | null>; turnActive?: boolean; canContinue?: () => boolean; onSteer?: (text: string, stillInComposer: () => boolean) => Promise<boolean>; onSelectAgent?: (id: string) => void; approvalMode?: ApprovalModeInput | null; variant?: TalkVariant; openHistory?: React.MutableRefObject<((opener: HTMLElement) => boolean) | null>; recipientSwitch?: RecipientSwitch | null; onRecipientSwitch?: (id: string | null) => void; recipientRefusal?: RecipientRefusal | null; recipientHold?: RecipientHold | null; recipientSwitchDropped?: RecipientSwitchDropped | null; onRecipientSwitchDropped?: () => void; reconnectChat?: boolean; reconnectingChat?: boolean; onReconnectChatChange?: (enabled: boolean) => void; draftInstance?: string | null; saveInterruptedText?: boolean; onSaveInterruptedTextChange?: (enabled: boolean) => void; holdFollowups?: boolean; heldFollowups?: import('./home/talk/types').InputBarProps['heldFollowups']; heldBusy?: boolean; holdAfterStop?: boolean; heldProblem?: import('./home/talk/types').InputBarProps['heldProblem']; onHoldFollowupsChange?: (enabled: boolean) => void; onReleaseHeld?: (id: number) => Promise<boolean>; onDiscardHeld?: (id: number) => void }) {
+const keptTime = (seconds: number) => seconds < 60 ? `${Math.round(seconds)} s` : `${Math.floor(seconds / 60)} min`;
+function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, t, lang='en', demo=false, agent='jarvis', agents=[], recipientStatus='ready', sessionId='', selectedTurn=false, projectForChat, onProjectReviewed, workshopCard, onDismissWorkshopCard, boardResultForChat, onBoardResultReviewed, inspectBlend, turnActive=false, canContinue, onSteer, onSelectAgent, approvalMode, variant='home', openHistory, recipientSwitch, onRecipientSwitch, recipientRefusal = null, recipientHold = null, recipientSwitchDropped, onRecipientSwitchDropped, reconnectChat, reconnectingChat, reconnectKept, onReconnectChatChange, draftInstance, saveInterruptedText=false, onSaveInterruptedTextChange, holdFollowups=false, heldFollowups=[], heldBusy=false, holdAfterStop=false, heldProblem=null, onHoldFollowupsChange, onReleaseHeld, onDiscardHeld }: { chatWindow?: import('./home/talk/types').InputBarProps['chatWindow']; composerDraft?: import('./home/talk/types').InputBarProps['composerDraft']; onReconnectNow?: () => void; missingChat?: import('./home/talk/types').InputBarProps['missingChat']; onSubmit?: any; mic?: any; setMic?: any; voice?: any; cfg?: any; onCfg?: any; micMuted?: any; motion?: any; t?: any; lang?: string; demo?: boolean; agent?: string; agents?: ChatAgent[]; recipientStatus?: 'ready' | 'checking' | 'choose'; sessionId?: string; selectedTurn?: boolean; outcome?: TurnOutcome | null; power?: PowerState; projectForChat?: WorkshopRef | null; onProjectReviewed?: () => void; workshopCard?: WorkshopCardRef | null; onDismissWorkshopCard?: () => void; boardResultForChat?: BoardResultRef | null; onBoardResultReviewed?: () => void; inspectBlend?: React.RefObject<((file: File) => boolean) | null>; turnActive?: boolean; canContinue?: () => boolean; onSteer?: (text: string, stillInComposer: () => boolean) => Promise<boolean>; onSelectAgent?: (id: string) => void; approvalMode?: ApprovalModeInput | null; variant?: TalkVariant; openHistory?: React.MutableRefObject<((opener: HTMLElement) => boolean) | null>; recipientSwitch?: RecipientSwitch | null; onRecipientSwitch?: (id: string | null) => void; recipientRefusal?: RecipientRefusal | null; recipientHold?: RecipientHold | null; recipientSwitchDropped?: RecipientSwitchDropped | null; onRecipientSwitchDropped?: () => void; reconnectChat?: boolean; reconnectingChat?: boolean; reconnectKept?: number | null; onReconnectChatChange?: (enabled: boolean) => void; draftInstance?: string | null; saveInterruptedText?: boolean; onSaveInterruptedTextChange?: (enabled: boolean) => void; holdFollowups?: boolean; heldFollowups?: import('./home/talk/types').InputBarProps['heldFollowups']; heldBusy?: boolean; holdAfterStop?: boolean; heldProblem?: import('./home/talk/types').InputBarProps['heldProblem']; onHoldFollowupsChange?: (enabled: boolean) => void; onReleaseHeld?: (id: number) => Promise<boolean>; onDiscardHeld?: (id: number) => void }) {
   const [val,setVal]=useState('');
   const draftEdit=useRef(0);
   const [blenderMode, setBlenderMode] = useState(false);
@@ -542,6 +543,17 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
     };
     return () => { inspectBlend.current = null; };
   }, [inspectBlend, canStartAttachment, boardInUse, office.choose]);
+  const nothingStaged = useRef(true);
+  useLayoutEffect(() => {
+    if (!composerDraft) return;
+    composerDraft.current = {
+      read: () => val,
+      idle: () => nothingStaged.current && !val.trim(),
+      clear: text => setVal(current => current === text ? '' : current.endsWith(`\n${text}`) ? current.slice(0, -text.length - 1) : current),
+      add: text => setVal(current => current.trim() ? `${current}\n${text}` : text),
+    };
+    return () => { composerDraft.current = null; };
+  }, [composerDraft, val]);
   const directReply = selectedTurn && !draft.enabled && !val.trim().startsWith('/') && directReplyScope === `${agent}\u0000${sessionId}`;
   const latestDraft = useRef({ val, directReply, onSubmit, scope: historyScope });
   latestDraft.current = { val, directReply, onSubmit, scope: historyScope };
@@ -632,8 +644,9 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   const cardReady = cardCompatible && !turnActive && recipientStatus === 'ready' && !switchPending && !skillWarning;
   const cardReadyNow = useRef(false);
   cardReadyNow.current = cardReady;
-  const plainChat = selectedTurn && !demo && !turnActive && !draft.enabled && !officeActive &&
-    !boardInUse && !currentHistory && !vault.selected.length && !blenderMode && !visibleCloudReview && !cloudSending;
+  nothingStaged.current = !draft.enabled && !officeActive && !boardInUse && !currentHistory && !vault.selected.length &&
+    !blenderMode && !visibleCloudReview && !cloudSending;
+  const plainChat = selectedTurn && !demo && !turnActive && nothingStaged.current;
   const localCommand = plainChat && !!windowCommand(val);
   const submit=()=>{
     if (localCommand) {
@@ -774,7 +787,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   }, [sessionId, draftInstance, selectedTurn, demo, variant, turnActive]);
   const attachButton = useRef<HTMLButtonElement | null>(null);
   const optionsButton = useRef<HTMLButtonElement | null>(null);
-  const whyId = useId(), skillWarningId = useId(), officeSendingId = useId(), blenderAlertId = useId(), countId = useId(), inputId = useId(), reconnectHelpId = useId(), partialHelpId = useId(), holdHelpId = useId();
+  const whyId = useId(), skillWarningId = useId(), officeSendingId = useId(), blenderAlertId = useId(), countId = useId(), inputId = useId(), reconnectHelpId = useId(), peerId = useId(), partialHelpId = useId(), holdHelpId = useId();
   // A document or task-result review returns focus to its trigger inside the Attach menu, so the
   // menu opens with the review (behind its dialog) and is there when the review closes.
   useEffect(() => { if (office.expanded || boardResult.reviewing) setAttachOpen(true); }, [office.expanded, boardResult.reviewing]);
@@ -822,6 +835,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   const blenderWhy = !val.trim() ? s.whyBlenderEmpty : blenderAlertShown ? null : blenderTooLong ? s.whyBlenderLong
     : command ? s.whyBlenderCommand : s.whyBlenderBlocked;
   const blockers: Array<[boolean, string | null, string | null]> = [
+    [!!chatWindow?.peer && !startsNewChat(val), null, peerId],
     [recipientStatus !== 'ready', null, recipientHintId],
     [switchPending, null, switchWhyId],
     [!!skillWarning, null, skillWarningId],
@@ -859,7 +873,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
   };
   const [steeringBusy, setSteeringBusy] = useState(false);
   const [unconfirmedEdit, setUnconfirmedEdit] = useState<number | null>(null);
-  const canSteer = !!onSteer && turnActive && !demo && recipientStatus === 'ready' && !switchPending
+  const canSteer = !!onSteer && turnActive && !chatWindow?.peer && !demo && recipientStatus === 'ready' && !switchPending
     && !!val.trim() && !command && !tooLong && !blenderMode && !draft.enabled && !officeActive
     && !boardInUse && !vault.selected.length && !currentHistory && !visibleCloudReview;
   const steerActiveTurn = async () => {
@@ -1052,12 +1066,22 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
           </p>}
         </div>
         {chatWindow?.notice && <div className="n-composer__reconnect-status" role="status">{chatWindow.notice}</div>}
-        {reconnectingChat && <div className="n-composer__reconnect-status" role="status">{s.reconnecting}</div>}
+        {chatWindow?.peer && <div className="n-composer__reconnect-status" role="status" id={peerId} data-chat-peer="">
+          <span>{s.peer}</span>{' '}
+          <button type="button" className="n-btn n-btn--sm n-btn--bare" onClick={chatWindow.peer.take}>{chatWindow.peer.poppedOut ? s.bringBack : s.continueHere}</button>
+        </div>}
+        {chatWindow?.elsewhere && <div className="n-composer__reconnect-status" role="status">
+          <span>{s.elsewhere}</span>{' '}
+          <button type="button" className="n-btn n-btn--sm n-btn--bare" onClick={chatWindow.elsewhere}>{s.continueHere}</button>
+        </div>}
+        {reconnectingChat && <div className="n-composer__reconnect-status" role="status"><span>{reconnectKept === null ? s.reconnectUnsure : s.reconnecting}{reconnectKept ? ` ${fmt(s.reconnectKept, { time: keptTime(reconnectKept) })}` : ''}</span>
+          {onReconnectNow && <>{' '}<button type="button" className="n-btn n-btn--sm n-btn--bare" onClick={onReconnectNow}>{s.reconnectNow}</button></>}
+        </div>}
         <div className="n-composer__field" style={{position:'relative'}}>
           <ContextRefHints items={refs} onPick={ref=>setVal(acceptRef(val,ref))}/>
           <label className="n-composer__label" htmlFor={inputId} data-visually-hidden="">{recipientName ? fmt(s.composerLabel, { agent: recipientName }) : s.toChoose}</label>
           <textarea id={inputId} ref={composerInput} data-composer="1" data-anchor="composer" className="n-composer__input" rows={1}
-            value={val} onChange={e=>{draftEdit.current++;setVal(e.target.value);}} placeholder={placeholder} onKeyDown={keyDown}
+            value={val} onChange={e=>{draftEdit.current++;setVal(e.target.value);}} placeholder={placeholder} onKeyDown={keyDown} onFocus={chatWindow?.peer?.focus}
             aria-describedby={typedLength > COUNT_FROM ? countId : undefined}/>
           {typedLength > COUNT_FROM && <span className="n-composer__count" id={countId} data-over={typedLength > limit ? '' : undefined}>
             {fmt(s.count, { n: typedLength.toLocaleString(locale), max: limit.toLocaleString(locale) })}</span>}
@@ -1114,7 +1138,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
               : voice && voice.caps && voice.caps.stt === true && <>{' '}<small className="n-composer__stt">· {s.voiceLocalStt}</small></>}
           </button>
           <TalkMenu hook="options" menuLabel={s.options} ariaLabel={s.options} open={optionsOpen} onOpenChange={setOptionsOpen} buttonRef={optionsButton}
-            buttonClassName="n-btn n-btn--bare n-composer__tool" label={<>{s.options}{chevron}{reconnectChat && <small className="n-composer__reconnect-on">· {s.reconnectOn}</small>}</>}>
+            buttonClassName="n-btn n-btn--bare n-composer__tool" label={<>{s.options}{chevron}{selectedTurn && !demo && reconnectChat === false && <small className="n-composer__reconnect-on">· {s.reconnectOff}</small>}</>}>
             {selectedTurn && !demo && <div className="n-tmenu__choice">
               <button type="button" className="n-tmenu__item" aria-haspopup="dialog" disabled={!plainChat || !!val.trim()}
                 onClick={() => { closeOptions(); onSubmit('/open'); }}>
@@ -1126,7 +1150,7 @@ function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, 
             </div>}
             {chatWindow?.open && <button type="button" className="n-tmenu__item"
               onClick={() => { closeOptions(); chatWindow.open?.(); }}>
-              {lang === 'ro' ? 'Deschide conversația în altă fereastră' : 'Open chat in a new window'}
+              {chatWindow.floats ? s.openFloating : s.openWindow}
             </button>}
             {chatWindow && <button type="button" className="n-tmenu__item" disabled={turnActive}
               onClick={() => { closeOptions(); chatWindow.refresh(); }}>

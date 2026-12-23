@@ -513,6 +513,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="channels", key="unknown_dm", value="pair", label="Telegram direct message from an unknown sender: pair holds it, says so once and asks you; ignore says and files nothing", kind="select", opts=["pair", "ignore"]),
     dict(category="channels",key="web_enabled",      value=True,                  label="Web channel",        kind="toggle"),
     dict(category="channels",key="streaming_replies", value=True,                 label="Write chat replies in place as they are produced (channels that can edit a message)", kind="toggle"),
+    dict(category="channels", key="web_detached_seconds", value=1800, label="Web chat: keep a reply going after its page disconnects (seconds, 0–3600; 0 stops it at once)", kind="number"),
     dict(category="channels",key="pending_inputs_enabled", value=False, label="Chat clarification preview (restart to apply)", kind="toggle"),
     dict(category="channels", key="directory", value={}, label="Named channels: the owner's names for Telegram chats and topics, and \"home\" for Nerva's own messages (/sethome, /channels)", kind="json"),
     dict(category="channels", key="config", value={}, label="Channel settings set in the HUD Channels panel (no secrets; .env wins; restart to apply)", kind="json"),
@@ -1473,6 +1474,8 @@ def _validate_value(key: str, value: Any, kind: str, opts: list) -> str | None:
             return f"{key}: expected an approved provider name or empty for the legacy command"
     if key == "media_send_timeout_seconds" and (type(value) is not int or not 1 <= value <= 300):
         return f"{key}: expected an integer between 1 and 300 seconds"
+    if key == "web_detached_seconds" and (type(value) is not int or not 0 <= value <= 3600):
+        return f"{key}: expected an integer from 0 to 3600 seconds"
     if key == "run_timeout_seconds" and (type(value) is not int or not 0 <= value <= 86_400):
         return f"{key}: expected an integer between 0 (unbounded) and 86400 seconds"
     if key == "subagent_timeout_seconds" and (type(value) is not int or not 5 <= value <= 3600):

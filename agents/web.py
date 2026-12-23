@@ -2530,6 +2530,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                         return
                     if still_bound is not None and not still_bound():
                         raise RuntimeError("chat binding changed before dispatch")
+                    if still_bound is not None:
+                        still_bound.begin()
                     bound_session = session_id or getattr(orch, "session_id", None)
                     bound_instance = _session_instance(bound_session)
                     pending_service = getattr(orch, "_pending_input_service", None)
@@ -2595,9 +2597,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             actual = getattr(orch, "session_id", session)
             if still_bound is None:
                 session = actual
-            elif (actual and transition_sink.command == "new"
-                  and actual == transition_sink.session_id):
-                # Only this turn's confirmed /new can move a reconnecting reader.
+            elif actual and actual == transition_sink.session_id:
+                # Only a change this turn made and confirmed can move a reconnecting reader.
                 if not still_bound.pin_transition(actual, transition_sink.instance(actual)):
                     await queue.put(("session_replaced", None))
                     return
@@ -2621,8 +2622,11 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             queued_approvals[:] = sink
             turn_notices[:] = notices
             # H064: a /retry moved the conversation before its turn failed; the client
-            # follows it, except a reconnecting reader, which only /new can move.
-            moved = transition_sink if still_bound is None else None
+            # follows it, a reconnecting reader too once its reply is bound to both ends.
+            moved = transition_sink
+            if still_bound is not None and moved.session_id and not still_bound.pin_transition(
+                    moved.session_id, moved.instance_id):
+                moved = None
             await queue.put(("error", (collector.snapshot(), stops.snapshot(),
                                        moved and moved.session_id, moved and moved.instance_id)))
         finally:
@@ -2714,15 +2718,17 @@ async def chat_stream(req: ChatRequest, request: Request):
     req = _pin_sourced_destination(req, request)
     reconnect = "x-nerva-reconnect" in request.headers
     binding = None
+    if reconnect:
+        # Without a conversation or a credential to check a later page against, the reply is
+        # an ordinary stream: the missing response header tells the page it cannot resume.
+        from agents.core.routers.chat_pending import http_actor
+        reconnect = bool((req.session_id or getattr(orch, "session_id", None)) and http_actor(request))
     if reconnect and req.session_id is None:
         # A queued or detached turn must never follow a later choice in another tab.
-        sid = getattr(orch, "session_id", None)
-        if not sid:
-            raise HTTPException(status_code=409, detail="stream_unavailable")
-        req = req.model_copy(update={"session_id": sid})
+        req = req.model_copy(update={"session_id": orch.session_id})
     if reconnect:
         from agents.core import chat_reconnect
-        binding = chat_reconnect.Binding(orch, req.session_id, request)
+        binding = chat_reconnect.Binding(orch, req.session_id, request, question=req.message, agent=req.agent)
     state = await _guard_chat_request(req, request)
     if state != "current":
         return _instance_refusal(state)
@@ -2765,6 +2771,8 @@ async def chat_stream(req: ChatRequest, request: Request):
     # H223: `nerva chat -i` asks for the POST /chat question path (GET /chat/pending, which
     # also carries the owner's secret prompts) instead of in-stream clarify events.
     pending_poll = request.headers.get("x-nerva-pending", "").strip().lower() == "poll"
+    if reconnect and not (binding.bound() and chat_reconnect.make_room()):
+        reconnect, binding = False, None
     stream = _chat_event_stream(orch, message, req.agent, agent_override, principal=_web_principal(request), reasoning=req.reasoning, session_id=req.session_id,
                            disclosure=disclosure,
                            attached=expansion, own_words=req.message, pending_actor=actor, board_sources=verified_boards,

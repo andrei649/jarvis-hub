@@ -1,6 +1,6 @@
 /* Two real turns in one Ledger conversation. The fixture confines both model
    transports to loopback; this spec never replaces the roster or chat stream. */
-import { expect, test, type Page, type Response } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page, type Response } from '@playwright/test';
 import { createHash, randomUUID } from 'node:crypto';
 
 type ModelCall = { provider: string; model: string };
@@ -221,6 +221,8 @@ for (const interruption of ['Stop', 'reload']) {
     await to(page).selectOption('frigga');
     await page.getByRole('button', {name: 'Options', exact: true}).click();
     await page.getByRole('button', {name: 'Save interrupted text to this hub', exact: true}).click();
+    // With reconnection off, a reload ends the reply and leaves its fragment.
+    if (interruption === 'reload') await page.getByRole('button', {name: 'Reconnect text replies', exact: true}).click();
     await page.keyboard.press('Escape');
     await ask(page, 'Check a normal completed reply first.');
     const complete = await (await page.request.get('/memory', {headers: adminHeaders})).json();
@@ -268,9 +270,7 @@ test('a visible short stream retries a busy resume and completes the same reply 
   const options = page.getByRole('button', {name: 'Options', exact: true});
   const option = page.getByRole('button', {name: 'Reconnect text replies'});
   await options.click();
-  await expect(option).toHaveAttribute('aria-pressed', 'false');
-  await option.click();
-  await expect(options).toContainText('Reconnect on');
+  await expect(option).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Escape');
   const before = await routing(page);
   const trial = '/__test/reconnect-stream';
@@ -392,7 +392,279 @@ test('a visible short stream retries a busy resume and completes the same reply 
   await expect(visibleReply).toHaveText(expectedReply);
   expect(await page.evaluate(() => sessionStorage.getItem('nerva.chat.session_id'))).toBe(session);
   await options.click();
-  await expect(option).toHaveAttribute('aria-pressed', 'false');
+  await expect(option).toHaveAttribute('aria-pressed', 'true');
+});
+
+/** The held local reply of /__test/reconnect-stream, and what its page asked the hub for. */
+async function heldReply(page: Page, context: BrowserContext) {
+  const trial = '/__test/reconnect-stream';
+  const read = async (): Promise<{prompt: string; first: string; reply: string; waiting: boolean; calls: number}> =>
+    (await page.request.get(trial, {headers: adminHeaders})).json();
+  expect((await page.request.post(trial, {headers: adminHeaders})).status()).toBe(200);
+  const {prompt, first, reply, calls} = await read();
+  const requests: string[] = [];
+  context.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (/^\/chat\/(stream|stream\/(attach|discard)|interrupt)$/.test(path)) requests.push(path);
+  });
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  const session = (await ask(page, '/new')).end.session_id!;
+  await to(page).selectOption('frigga');
+  requests.length = 0;
+  await field(page).fill(prompt);
+  await send(page).click();
+  const body = (target: Page) => target.locator('[data-turn="reply"]').last().locator('[data-turn-body]');
+  await expect(body(page)).toContainText(first.split(' ')[0], {timeout: 30_000});
+  await expect.poll(async () => (await read()).waiting).toBe(true);
+  const finish = async () => expect((await page.request.put(trial, {headers: adminHeaders})).status()).toBe(200);
+  const saved = async () => {
+    const view = await (await page.request.get(`/sessions/${session}/view`, {headers: adminHeaders})).json();
+    return view.turns.map((turn: {role: string; content: string}) => [turn.role, turn.content]);
+  };
+  return {prompt, first, reply, requests, body, finish, saved, calls: async () => (await read()).calls - calls};
+}
+
+test('a page reloaded in the middle of a reply shows all of it without asking again', async ({page, context}) => {
+  const held = await heldReply(page, context);
+  await page.reload();
+  await expect(page.getByText(held.prompt, {exact: true})).toHaveCount(1);
+  await expect(held.body(page)).toContainText(held.first.split(' ')[0]);
+  await expect(page.getByRole('button', {name: 'Stop this reply'})).toBeVisible();
+  // Gone again, and this time the reply ends with no page open at all.
+  await page.goto('about:blank');
+  await held.finish();
+  await expect.poll(held.saved).toContainEqual(['assistant', held.reply]);
+  await page.goto('/v2/chat');
+  await expect(held.body(page)).toHaveText(held.reply);
+  await expect(page.getByText(held.prompt, {exact: true})).toHaveCount(1);
+  expect(held.requests.filter(path => path === '/chat/stream')).toHaveLength(1);
+  expect(held.requests).toContain('/chat/stream/attach');
+  expect(await held.calls()).toBe(1);
+  expect((await held.saved()).filter(([role]: string[]) => role === 'user')).toEqual([['user', held.prompt]]);
+});
+
+test('a retried message goes on without its page, which then follows it to the new conversation', async ({page, context}) => {
+  const trial = '/__test/reconnect-stream', held = await heldReply(page, context);
+  await held.finish();
+  await expect(held.body(page)).toHaveText(held.reply);
+  const chosen = () => page.evaluate(() => sessionStorage.getItem('nerva.chat.session_id'));
+  const before = await chosen();
+  expect((await page.request.post(trial, {headers: adminHeaders})).status()).toBe(200);
+  await field(page).fill('/retry');
+  await send(page).click();
+  await expect.poll(async () => (await (await page.request.get(trial, {headers: adminHeaders})).json()).waiting).toBe(true);
+  await page.reload();
+  await expect(page.getByRole('button', {name: 'Stop this reply'})).toBeVisible();
+  expect(await chosen()).toBe(before);
+  await held.finish();
+  await expect.poll(chosen).not.toBe(before);
+  await expect(held.body(page)).toHaveText(held.reply);
+  await expect(page.getByText(held.prompt, {exact: true})).toHaveCount(1);
+  const view = await (await page.request.get(`/sessions/${await chosen()}/view`, {headers: adminHeaders})).json();
+  expect(view.turns.map((turn: {role: string; content: string}) => [turn.role, turn.content]))
+    .toEqual([['user', held.prompt], ['assistant', held.reply]]);
+  expect(held.requests.filter(path => path === '/chat/stream')).toHaveLength(2);
+  expect(await held.calls()).toBe(2);
+});
+
+test('an image question goes on without its page, and a reload shows the whole answer', async ({page}) => {
+  const trial = '/__test/reconnect-stream', read = async () => (await page.request.get(trial, {headers: adminHeaders})).json();
+  expect((await page.request.post(`${trial}?image=1`, {headers: adminHeaders})).status()).toBe(200);
+  const before = (await read()).images;
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  const session = (await ask(page, '/new')).end.session_id!;
+  await to(page).selectOption('frigga');
+  await page.getByLabel('Attach images', {exact: true}).setInputFiles({name: 'square.png', mimeType: 'image/png', buffer: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')});
+  const question = `Which synthetic square is this ${randomUUID().slice(0, 8)}`;
+  await field(page).fill(question);
+  await expect(send(page)).toBeEnabled();
+  await send(page).click();
+  await expect.poll(async () => (await read()).waiting).toBe(true);
+  await page.reload();
+  await expect(page.getByText(question, {exact: true})).toHaveCount(1);
+  await expect(page.getByRole('button', {name: 'Stop this reply'})).toBeVisible();
+  expect((await page.request.put(trial, {headers: adminHeaders})).status()).toBe(200);
+  const saved = async () => (await (await page.request.get(`/sessions/${session}/view`, {headers: adminHeaders})).json()).turns;
+  await expect.poll(async () => (await saved()).length).toBe(2);
+  const [asked, answer] = await saved();
+  expect([asked.content, answer.role]).toEqual([`${question}\n[1 image attached]`, 'assistant']);
+  const shown = page.locator('[data-turn="vision"]');
+  await expect(shown).toContainText(answer.content);
+  await expect(page.getByRole('button', {name: 'Stop this reply'})).toHaveCount(0);
+  await page.reload();
+  await expect(shown).toContainText(answer.content);
+  await expect(shown).toHaveCount(1);
+  expect((await read()).images - before).toBe(1);
+});
+
+test('a popped-out chat owns the running reply and comes back without a second backend turn', async ({page, context}) => {
+  const held = await heldReply(page, context);
+  await field(page).fill('Words kept in the first window');
+  const opening = context.waitForEvent('page');
+  await page.getByRole('button', {name: 'Options', exact: true}).click();
+  await page.getByRole('button', {name: 'Open chat in a new window', exact: true}).click();
+  const child = await opening;
+  await expect(held.body(child)).toContainText(held.first.split(' ')[0]);
+  await expect(child.getByRole('button', {name: 'Stop this reply'})).toBeVisible();
+  // The first window reads: it can neither send nor stop, and it did not end the reply.
+  await expect(page.getByText('This chat is open in another window.', {exact: false})).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Stop this reply'})).toHaveCount(0);
+  await expect(send(page)).toBeDisabled();
+  expect(held.requests).toEqual(['/chat/stream', '/chat/stream/attach']);
+  await field(child).fill('Words typed in the second window');
+  await page.getByRole('button', {name: 'Bring back here', exact: true}).click();
+  await expect(held.body(page)).toContainText(held.first.split(' ')[0]);
+  await expect(page.getByRole('button', {name: 'Stop this reply'})).toBeVisible();
+  await expect(field(page)).toHaveValue('Words kept in the first window\nWords typed in the second window');
+  await expect(field(child)).toHaveValue('');
+  await expect(child.getByText('This chat is open in another window.', {exact: false})).toBeVisible();
+  await expect(send(child)).toBeDisabled();
+  await held.finish();
+  await expect(held.body(page)).toHaveText(held.reply, {timeout: 30_000});
+  await expect(held.body(child)).toHaveText(held.reply);
+  await child.close();
+  expect(held.requests.filter(path => path !== '/chat/stream/discard')).toEqual(
+    ['/chat/stream', '/chat/stream/attach', '/chat/stream/attach']);
+  expect(await held.calls()).toBe(1);
+  expect(await held.saved()).toEqual([['user', held.prompt], ['assistant', held.reply]]);
+});
+
+test('closing the popped-out window in the middle of a reply restores it in the first one', async ({page, context}) => {
+  const held = await heldReply(page, context);
+  const opening = context.waitForEvent('page');
+  await page.getByRole('button', {name: 'Options', exact: true}).click();
+  await page.getByRole('button', {name: 'Open chat in a new window', exact: true}).click();
+  const child = await opening;
+  await expect(child.getByRole('button', {name: 'Stop this reply'})).toBeVisible();
+  await expect(send(page)).toBeDisabled();
+  await child.close();
+  await expect(page.getByRole('button', {name: 'Stop this reply'})).toBeVisible();
+  await held.finish();
+  await expect(held.body(page)).toHaveText(held.reply, {timeout: 30_000});
+  await expect(page.getByText(held.prompt, {exact: true})).toHaveCount(1);
+  expect(held.requests.filter(path => path === '/chat/stream')).toHaveLength(1);
+  expect(held.requests).not.toContain('/chat/interrupt');
+  expect(await held.calls()).toBe(1);
+});
+
+for (const move of ['stays', 'reloads', 'moves to another window'] as const) {
+  test(`two questions in flight are both answered in full when the page ${move}`, async ({page, context}) => {
+    const held = await heldReply(page, context);
+    const second = `Synthetic question asked meanwhile ${randomUUID().slice(0, 8)}`;
+    await field(page).fill(second);
+    await send(page).click();
+    await expect.poll(() => held.requests.filter(path => path === '/chat/stream')).toHaveLength(2);
+    let shown = page;
+    if (move === 'reloads') await page.reload();
+    else if (move === 'moves to another window') {
+      const opening = context.waitForEvent('page');
+      await page.getByRole('button', {name: 'Options', exact: true}).click();
+      await page.getByRole('button', {name: 'Open chat in a new window', exact: true}).click();
+      shown = await opening;
+    }
+    await expect(shown.getByText(second, {exact: true})).toHaveCount(1);
+    if (shown !== page || move === 'reloads')
+      await expect(shown.locator('[data-turn="reply"]').filter({hasText: held.first.split(' ')[0]})).toHaveCount(1);
+    await held.finish();
+    await expect.poll(async () => (await held.saved()).length, {timeout: 30_000}).toBe(4);
+    const saved = await held.saved();
+    expect(saved.map(([role]: string[]) => role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+    const replies = shown.locator('[data-turn="reply"] [data-turn-body]');
+    for (const [fromEnd, row] of [saved[3], saved[1]].entries())
+      await expect.poll(async () => visibleWords(await replies.nth(await replies.count() - 1 - fromEnd).textContent() || '')).toBe(visibleWords(row[1]));
+    await expect(shown.getByText('may be incomplete', {exact: false})).toHaveCount(0);
+    expect(held.requests.filter(path => path === '/chat/stream')).toHaveLength(2);
+    expect(await held.calls()).toBe(2);   // one for each: the second carries the first as history
+  });
+}
+
+/** The shell's two windows and its fixed actions; it denies every new window (desktop/src-tauri/src/main.rs). */
+async function desktopShell(context: BrowserContext) {
+  await context.addInitScript(() => {
+    window.open = () => { throw new Error('denied by the shell'); };
+    (window as any).__TAURI__ = {core: {invoke: async (command: string, args: {action?: string}) => {
+      if (command === 'desktop_action') new BroadcastChannel('test-shell').postMessage(args.action);
+      return {};
+    }}};
+    if (!location.search.includes('floating'))
+      new BroadcastChannel('test-shell').onmessage = ({data}) => { if (data === 'handoff') window.dispatchEvent(new Event('nerva-desktop-handoff')); };
+  });
+}
+
+test('in the desktop app a chat moves to the floating window and back with both replies in flight', async ({page, context}) => {
+  await desktopShell(context);
+  const held = await heldReply(page, context);
+  const second = `Synthetic question asked meanwhile ${randomUUID().slice(0, 8)}`;
+  await field(page).fill(second);
+  await send(page).click();
+  await expect.poll(() => held.requests.filter(path => path === '/chat/stream')).toHaveLength(2);
+  const floating = await context.newPage();
+  await floating.goto('/v2/?desktop=floating');
+  await expect(floating.locator('[data-chatpage="floating"]')).toBeVisible();
+  await page.getByRole('button', {name: 'Options', exact: true}).click();
+  await page.getByRole('button', {name: 'Open chat in the floating window', exact: true}).click();
+  await expect(floating.getByText(second, {exact: true})).toHaveCount(1);
+  await expect(to(floating)).toHaveValue('frigga');
+  await expect(floating.locator('[data-turn="reply"]').filter({hasText: held.first.split(' ')[0]})).toHaveCount(1);
+  await expect(page.getByRole('button', {name: 'Bring back here', exact: true})).toBeVisible();
+  await expect(send(page)).toBeDisabled();
+  await field(floating).fill('Typed in the floating window');
+  await floating.getByRole('button', {name: 'Open in app', exact: true}).click();
+  await expect(field(page)).toHaveValue('Typed in the floating window');
+  await expect(send(floating)).toBeDisabled();
+  await held.finish();
+  await expect.poll(async () => (await held.saved()).length, {timeout: 30_000}).toBe(4);
+  const saved = await held.saved();
+  const replies = page.locator('[data-turn="reply"] [data-turn-body]');
+  for (const [fromEnd, row] of [saved[3], saved[1]].entries())
+    await expect.poll(async () => visibleWords(await replies.nth(await replies.count() - 1 - fromEnd).textContent() || '')).toBe(visibleWords(row[1]));
+  expect(held.requests.filter(path => path === '/chat/stream')).toHaveLength(2);
+  expect(held.requests).not.toContain('/chat/interrupt');
+  expect(await held.calls()).toBe(2);
+});
+
+test('the floating window keeps its text through a reload, and Open in app finds a main window that went on', async ({page, context}) => {
+  await desktopShell(context);
+  await page.goto('/v2/chat');
+  await expect(to(page)).toBeVisible();
+  const earlier = (await ask(page, '/new')).end.session_id!;
+  const held = await heldReply(page, context);
+  const session = await page.evaluate(() => sessionStorage.getItem('nerva.chat.session_id'));
+  const floating = await context.newPage();
+  await floating.goto('/v2/?desktop=floating');
+  await expect(floating.locator('[data-chatpage="floating"]')).toBeVisible();
+  await page.getByRole('button', {name: 'Options', exact: true}).click();
+  await page.getByRole('button', {name: 'Open chat in the floating window', exact: true}).click();
+  await expect(held.body(floating)).toContainText(held.first.split(' ')[0]);
+  await field(floating).fill('Typed in the floating window');
+  await floating.reload();
+  await expect(held.body(floating)).toContainText(held.first.split(' ')[0]);
+  await expect(field(floating)).toHaveValue('Typed in the floating window');
+  await expect(field(page)).toHaveValue('');
+  await expect(page.getByRole('button', {name: 'Continue here', exact: true})).toBeVisible();
+  await page.getByRole('button', {name: 'Options', exact: true}).click();
+  await page.getByRole('button', {name: 'Open a saved chat', exact: true}).click();
+  await page.getByLabel('Title, ID or latest').fill(earlier);
+  await page.getByRole('button', {name: 'Open', exact: true}).click();
+  await expect(page.getByRole('button', {name: 'Continue here', exact: true})).toHaveCount(0);
+  await field(page).fill('Mine');
+  await floating.getByRole('button', {name: 'Open in app', exact: true}).click();
+  await expect(page.getByText('The chat from the floating window stays there.', {exact: false})).toBeVisible();
+  await field(page).fill('');
+  await floating.getByRole('button', {name: 'Open in app', exact: true}).click();
+  await expect(field(page)).toHaveValue('Typed in the floating window');
+  await expect(held.body(page)).toContainText(held.first.split(' ')[0]);
+  await expect(page.getByRole('button', {name: 'Stop this reply'})).toBeVisible();   // it is still being written
+  expect(await page.evaluate(() => sessionStorage.getItem('nerva.chat.session_id'))).toBe(session);
+  await expect(field(floating)).toHaveValue('');
+  await held.finish();
+  await expect(held.body(page)).toHaveText(held.reply, {timeout: 30_000});
+  expect(held.requests).not.toContain('/chat/interrupt');
+  expect(await held.calls()).toBe(1);
+  expect(await held.saved()).toEqual([['user', held.prompt], ['assistant', held.reply]]);
 });
 
 test('cloud history is current-only by default, then includes the reviewed session only', async ({ page }) => {
@@ -604,9 +876,7 @@ test('a short stream resumes the same reply without a second prompt', async ({pa
   const options = page.getByRole('button', {name: 'Options', exact: true});
   const option = page.getByRole('button', {name: 'Reconnect text replies'});
   await options.click();
-  await expect(option).toHaveAttribute('aria-pressed', 'false');
-  await option.click();
-  await expect(options).toContainText('Reconnect on');
+  await expect(option).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Escape');
   const before = await routing(page);
   const requests: string[] = [];
@@ -654,7 +924,7 @@ test('a short stream resumes the same reply without a second prompt', async ({pa
   expect(transcript.turns.filter((turn: {content:string}) => turn.content === prompt)).toHaveLength(1);
   await page.reload();
   await options.click();
-  await expect(option).toHaveAttribute('aria-pressed', 'false');
+  await expect(option).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('Stop during a broken stream keeps both follow-ups until one is released', async ({page}) => {
@@ -663,7 +933,7 @@ test('Stop during a broken stream keeps both follow-ups until one is released', 
   await expect(to(page)).toBeVisible();
   const session = (await ask(page, '/new')).end.session_id;
   await to(page).selectOption('frigga');
-  for (const name of ['Reconnect text replies', 'Hold follow-ups']) {
+  for (const name of ['Hold follow-ups']) {
     await page.getByRole('button', {name: 'Options', exact: true}).click();
     await page.getByRole('button', {name, exact: true}).click();
     await page.keyboard.press('Escape');
@@ -1536,8 +1806,7 @@ test('Steer is consumed by a local fallback, and unconsumed guidance stays edita
     const options = page.getByRole('button', {name: 'Options', exact: true});
     await options.click();
     const reconnect = page.getByRole('button', {name: 'Reconnect text replies'});
-    await expect(reconnect).toHaveAttribute('aria-pressed', 'false');
-    await reconnect.click();
+    await expect(reconnect).toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.press('Escape');
     await page.evaluate(() => {
       const originalFetch = window.fetch.bind(window);
@@ -1883,6 +2152,7 @@ test('a separate chat window reads the exact saved conversation without moving t
   await child.reload();
   await expect(child.getByText(followup,{exact:true})).toHaveCount(1);
   await page.setViewportSize({width:390,height:820});
+  await expect(page.getByRole('button',{name:/^(Bring back|Continue) here$/})).toBeVisible();
   await options(page,'Refresh saved messages');
   await expect(page.getByText(followup,{exact:true})).toHaveCount(1);
   await expect(field(page)).toHaveValue('Keep this draft in the first window');

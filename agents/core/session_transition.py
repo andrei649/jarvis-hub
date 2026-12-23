@@ -5,7 +5,7 @@ import contextvars
 import re
 
 #: The chat commands that move a conversation to another session (H064). ``/new`` alone
-#: earns the completion marker a reconnecting client replays (``finish``).
+#: earns the completion marker of the end event (``finish``).
 COMMANDS = frozenset({"new", "reset", "undo", "retry", "branch", "compress", "open"})
 
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")

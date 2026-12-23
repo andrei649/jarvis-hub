@@ -990,6 +990,7 @@ async def _display_history(orch, checkpoints, sid, instance, *, owner):
 async def view_session(session_id: str, req: Request, expected_session_instance: str | None = None):
     """Display one durable session without selecting, resuming, or unarchiving it."""
     from agents import web
+    from agents.core.chat_reconnect import running
     from agents.core.foreign_history import http_owner_guard
     from agents.core.memory.manager import RewindRefused
     from agents.core.session_continuation import (
@@ -1017,7 +1018,10 @@ async def view_session(session_id: str, req: Request, expected_session_instance:
             or current_instance(cp, session_id) != instance):
         return JSONResponse({"error": "session_replaced"}, status_code=409, headers=_NO_STORE)
     try:
-        async with orch.turn_lease(session_id) as acquired:
+        # H140: a page that reopens while its reply is being written must not wait for that
+        # reply. The running turn has loaded this history, so the saved rows are read as they are.
+        writing = running(session_id, instance)
+        async with contextlib.nullcontext(True) if writing else orch.turn_lease(session_id) as acquired:
             if not acquired:
                 raise ContinuationRefused("source_busy")
             with cp._lock:
@@ -1027,7 +1031,8 @@ async def view_session(session_id: str, req: Request, expected_session_instance:
             # A cold rewind must validate its durable head before prepare_session sees it.
             async with orch.memory._lock:
                 orch.memory._ensure_rewind_ready(session_id, activate=False)
-            await prepare_session(orch, session_id)
+            if not writing:
+                await prepare_session(orch, session_id)
             owner = web._web_principal(req).admin
             _, shown = await _display_history(orch, cp, session_id, instance, owner=owner)
             if current_instance(cp, session_id) != instance:

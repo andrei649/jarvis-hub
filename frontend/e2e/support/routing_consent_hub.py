@@ -192,6 +192,10 @@ def _loopback_only(event, args):
         raise PermissionError("routing fixture requires its own listener")
 
 
+def _has_image(payload):
+    return '"image_url"' in json.dumps(payload.get("messages") or [])
+
+
 class InterruptibleModel(FakeOpenAIServer):
     """Keep the first marked request busy until the next streamed question."""
 
@@ -376,6 +380,9 @@ class InterruptibleModel(FakeOpenAIServer):
 
     def record(self, path, payload):
         super().record(path, payload)
+        if _has_image(payload):
+            self.reconnect_waiting.set()
+            self.reconnect_release.wait(30)
         if not payload.get("stream"):
             return
         prompt = split_messages(payload.get("messages"))[1]
@@ -432,7 +439,7 @@ def main() -> None:
             "JARVIS_LLM_WARMUP": "0", "JARVIS_MCP_AUTOCONNECT": "0",
             "JARVIS_LM_STUDIO_URL": f"http://127.0.0.1:{args.local_port}",
             "EMBED_BASE_URL": f"http://127.0.0.1:{args.local_port}",
-            "EMBED_MODEL": LOCAL_MODEL,
+            "EMBED_MODEL": LOCAL_MODEL, "JARVIS_ROLE_VISION_PROVIDER": "auto",
             "JARVIS_OLLAMA_URL": "http://127.0.0.1:9", "NERVA_WORKSPACE_SCHEDULER": "0",
             "MEMORY_EMBED_TURNS": "0", "JARVIS_FILE_TOOLS": "1",
             "JARVIS_FILE_ROOTS": str(workspace), "JARVIS_FILE_WRITE_ROOTS": str(workspace),
@@ -625,6 +632,12 @@ def main() -> None:
             )
 
             async def reconnect_trial(request: Request) -> dict:
+                if request.method == "POST":   # hold the next reply again
+                    local.reconnect_waiting.clear()
+                    local.reconnect_release.clear()
+                    # The image trial needs a model that says it can see.
+                    local.catalog_responses["/api/v1/models"]["models"][0]["capabilities"]["vision"] = (
+                        request.query_params.get("image") == "1")
                 if request.method == "PUT":
                     local.reconnect_release.set()
                 with local._lock:
@@ -632,12 +645,13 @@ def main() -> None:
                                 and row["body"].get("stream") is True
                                 and RECONNECT_PROMPT in split_messages(row["body"].get("messages"))[1]
                                 for row in local.requests)
-                return {"prompt": RECONNECT_PROMPT, "first": RECONNECT_FIRST,
+                    images = sum(_has_image(row["body"]) for row in local.requests)
+                return {"images": images, "prompt": RECONNECT_PROMPT, "first": RECONNECT_FIRST,
                         "reply": RECONNECT_REPLY, "waiting": local.reconnect_waiting.is_set()
                         and not local.reconnect_release.is_set(), "calls": calls}
 
             web.app.add_api_route(
-                "/__test/reconnect-stream", reconnect_trial, methods=["GET", "PUT"],
+                "/__test/reconnect-stream", reconnect_trial, methods=["GET", "POST", "PUT"],
                 dependencies=[Depends(web._admin_guard)], include_in_schema=False,
             )
 

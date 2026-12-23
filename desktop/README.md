@@ -152,7 +152,12 @@ Both windows use the same origin, persistent webview data store, existing HUD to
 storage, `/memory` and `/chat/stream`. There is no second backend or session ID.
 On focus/handoff and after another window completes a turn, persisted history refreshes;
 a pending refresh cannot replace a streaming turn. Hidden windows keep a running turn.
-Unsent composer drafts remain in their original window; they are not transferred by handoff.
+One window at a time writes in a conversation. **Options → Open chat in the floating window** in the main window
+moves the open chat, with its running reply, to the floating window; the shell denies every other new window.
+**Open in app** or **Bring back here** returns the chat, the reply and the text typed there. **Open in app**, like
+**Open Nerva** in the tray, does so even when the main window shows another chat, unless that would lose unsent text
+or work there: then the floating window is shown again and the main one says why. In a chat that was not moved,
+unsent text stays in its own window. See [the chat guide](../docs/chat-reconnect.md#open-the-same-chat-in-another-window).
 
 Layout (physical coordinates and size) is stored in `floating-geometry.json` inside
 Tauri's application config directory. Every show/reset clamps against current monitor

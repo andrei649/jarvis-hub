@@ -17,9 +17,10 @@ vi.mock('../analytics', () => ({ initAnalytics: () => {}, trackPageview: () => {
 vi.mock('../gap', () => ({ FirstRunGate: () => null }));
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>();
-  return { ...actual, apiGet: (path: string) => path === '/api/cognition' ? cognition() : Promise.resolve({}), postStream: (_path: string, body: Stream['body'], event: Stream['event'], opts: { signal: AbortSignal }) => new Promise<void>(resolve => {
+  const postStream = (_path: string, body: Stream['body'], event: Stream['event'], opts: { signal: AbortSignal }) => new Promise<void>(resolve => {
     streams.push({ body, event, signal: opts.signal, resolve });
-  }) };
+  });
+  return { ...actual, apiGet: (path: string) => path === '/api/cognition' ? cognition() : Promise.resolve({}), postStream, postReconnectStream: postStream };
 });
 
 beforeEach(() => {

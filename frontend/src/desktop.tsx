@@ -15,6 +15,8 @@ type Capabilities = { compositor: string; positioning: boolean; alwaysOnTop: boo
 function bridge() { return (window as any).__TAURI__?.core; }
 export function isFloatingDesktop() { return !!bridge() && new URLSearchParams(window.location.search).get('desktop') === 'floating'; }
 export function hasDesktopBridge() { return !!bridge(); }
+/** The shell's one separate chat window, brought to the front. */
+export async function showFloatingChat() { await bridge().invoke('desktop_action', { action: 'show' }); }
 // H222: tell the shell's tray whether this window has Nerva listening (and active HUD
 // language when known). Only a change is sent; a refused call is sent again next time.
 let lastListening = '';

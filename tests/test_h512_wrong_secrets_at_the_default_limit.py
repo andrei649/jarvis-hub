@@ -419,7 +419,8 @@ def _running_answer(rig):
     c = _phone()
     headers = {**GUESTS, TURN_ID_HEADER: "5" * 32, "x-nerva-reconnect": CANARY.encode().hex()[:64]}
     rig.monkeypatch.setattr(chat_reconnect, "_live", SimpleNamespace(
-        get=lambda key: SimpleNamespace(revoked=False, identity=(key, b"of another page", False, False))))
+        get=lambda key: SimpleNamespace(revoked=False, identity=(key, b"of another page", False, False),
+                                        retired=())))
     return lambda: c.post("/chat/stream/resume", headers=headers)
 
 

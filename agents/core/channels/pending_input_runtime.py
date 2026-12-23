@@ -275,6 +275,11 @@ class ChannelPendingRuntime:
         prompt = self.inputs.pending(pending_key(binding.source), active.kind)
         return prompt if prompt is not None and prompt.id == prompt_id else None
 
+    def http_waiting(self, prompt_id) -> bool:
+        """Whether a streamed question is still open, so a replayed page may show it again."""
+        binding = self._delivered.get(prompt_id) or self._offered.get(prompt_id)
+        return binding is not None and binding.active and self._live_prompt(binding, prompt_id) is not None
+
     def acknowledge_http(self, prompt_id, actor):
         """A response's completed send acknowledges this exact live offer."""
         binding = self._offered.get(prompt_id)

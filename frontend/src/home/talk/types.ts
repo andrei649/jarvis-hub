@@ -94,9 +94,25 @@ export interface ConversationProps {
   readonly t: Readonly<Record<string, any>>;
 }
 
+export interface ComposerDraft {
+  read(): string;
+  /** Nothing typed, attached or under review: a reload loses nothing. */
+  idle(): boolean;
+  /** Takes a text out again: the whole of it, or the part `add` put below. Edited text stays. */
+  clear(text: string): void;
+  add(text: string): void;
+}
+
 /** Today's InputBar props (cockpit.tsx), unchanged. */
 export interface InputBarProps {
-  readonly chatWindow?: { open?: () => void; refresh: () => void; notice?: string };
+  readonly chatWindow?: { open?: () => void; /** It opens in the desktop app's floating window. */ floats?: boolean; refresh: () => void; notice?: string;
+    /** Another window writes in this conversation: this one reads until it takes it back. */
+    peer?: { poppedOut: boolean; take: () => void; focus: () => void };
+    /** A reply another page is reading, which this window can continue instead. */
+    elsewhere?: () => void };
+  /** The unsent text, for the window a conversation moves to. */
+  readonly composerDraft?: React.RefObject<ComposerDraft | null>;
+  readonly onReconnectNow?: () => void;
   readonly holdFollowups?: boolean;
   readonly heldFollowups?: readonly HeldFollowup[];
   readonly heldBusy?: boolean;
@@ -107,6 +123,9 @@ export interface InputBarProps {
   readonly onDiscardHeld?: (id: number) => void;
   readonly reconnectChat?: boolean;
   readonly reconnectingChat?: boolean;
+  /** Seconds the hub keeps the waiting replies without a page; null while it is not known
+   *  whether it got the question. */
+  readonly reconnectKept?: number | null;
   readonly onReconnectChatChange?: (enabled: boolean) => void;
   readonly draftInstance?: string | null;
   readonly saveInterruptedText?: boolean;

@@ -20,9 +20,47 @@ export function sessionChange(text:string): 'fresh' | 'copy' | null {
   }
 }
 
+/** `/new` leaves the conversation for a fresh one, so it needs no turn in the current one. */
+export function startsNewChat(text:string) {
+  return sessionChange(text) === 'fresh';
+}
+
 export const CHAT_SESSION_KEY = 'nerva.chat.session_id';
 export const CHAT_RECIPIENT_KEY = 'nerva.chat.recipient';
 const bindingKey = 'nerva.chat.window';
+const popoutKey = 'nerva.chat.popout';
+const reconnectKey = 'nerva.chat.reconnect';
+
+/** Replies survive a lost connection unless this browser was told otherwise. */
+export function savedReconnect(): boolean {
+  try { return localStorage.getItem(reconnectKey) !== 'off'; } catch { return true; }
+}
+
+export function saveReconnect(enabled: boolean) {
+  try { if (enabled) localStorage.removeItem(reconnectKey); else localStorage.setItem(reconnectKey, 'off'); }
+  catch { /* The choice still holds until this page closes. */ }
+}
+
+/** Whether this window was opened to hold its conversation, until another window takes it back. */
+export function isPopout(): boolean {
+  try { return sessionStorage.getItem(popoutKey) === '1'; } catch { return false; }
+}
+
+const ownerKey = 'nerva.chat.owner';
+
+/** Whether this window wrote in the conversation before it was reloaded. */
+export function hadChat(id: string): boolean {
+  try { return sessionStorage.getItem(ownerKey) === id; } catch { return false; }
+}
+
+export function noteChatOwner(id: string | null) {
+  try { if (id) sessionStorage.setItem(ownerKey, id); else sessionStorage.removeItem(ownerKey); }
+  catch { /* storage unavailable */ }
+}
+
+export function endPopout() {
+  try { sessionStorage.removeItem(popoutKey); } catch { /* storage unavailable */ }
+}
 
 export function windowInstance(id:string): string | null {
   try {
@@ -39,6 +77,21 @@ export function saveSelection(id:string, instance:string|null) {
   } catch { /* The in-memory selection still works without storage. */ }
 }
 
+/** What a page needs to load as the separate window of one conversation. */
+export function bindPopout(storage: Storage, id: string, instance: string, recipient: string | null, key = (name: string) => name): string {
+  const binding = JSON.stringify({id,instance});
+  storage.setItem(key(CHAT_SESSION_KEY),id);
+  storage.setItem(key(bindingKey),binding);
+  storage.setItem(key(popoutKey),'1');
+  if (recipient) storage.setItem(key(CHAT_RECIPIENT_KEY),recipient);
+  return binding;
+}
+
+/** Keeps this window on the exact conversation it moved into a separate one. */
+export function pinChat(id: string, instance: string) {
+  try { sessionStorage.setItem(bindingKey, JSON.stringify({id,instance})); } catch { /* the selection in memory still holds */ }
+}
+
 export function openChatWindow(id:string, instance:string, recipient:string|null, bindParent = true): boolean {
   let child: Window | null;
   try { child = window.open('about:blank', '_blank'); }
@@ -48,11 +101,7 @@ export function openChatWindow(id:string, instance:string, recipient:string|null
     // A blank child inherits a copy of tab storage. Remove it before loading the app.
     child.opener = null;
     child.sessionStorage.clear();
-    const binding = JSON.stringify({id,instance});
-    const childKey = inheritGateway(child.sessionStorage);
-    child.sessionStorage.setItem(childKey(CHAT_SESSION_KEY),id);
-    child.sessionStorage.setItem(childKey(bindingKey),binding);
-    if (recipient) child.sessionStorage.setItem(childKey(CHAT_RECIPIENT_KEY),recipient);
+    const binding = bindPopout(child.sessionStorage,id,instance,recipient,inheritGateway(child.sessionStorage));
     if (bindParent) sessionStorage.setItem(bindingKey,binding);
     child.location.replace(appUrl('/v2/chat'));
     return true;

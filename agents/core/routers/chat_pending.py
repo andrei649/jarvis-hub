@@ -96,6 +96,41 @@ async def discard_stream(request: Request):
     return await reconnect(request, discard=True)
 
 
+def _live_session(session_id):
+    from ..session_continuation import is_valid_session_id
+
+    return None if is_valid_session_id(session_id) else JSONResponse(
+        {"error": "invalid_session_id"}, status_code=422, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/chat/stream/live", dependencies=[Depends(user_guard)])
+async def live_streams(request: Request, session_id: str = Query(max_length=128)):
+    """The caller's own replies in this conversation that are still being written, or that
+    finished while no page was reading. Another credential's reply is not listed."""
+    from ..chat_reconnect import live_turns
+
+    return _live_session(session_id) or await live_turns(request, session_id)
+
+
+class StreamAttach(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    session_id: str = Field(max_length=128)
+    expected_session_instance: str = Field(min_length=1, max_length=128)
+    take: bool = Field(default=False, description=
+        "Take the reply over from a page that is still reading it.")
+
+
+@router.post("/chat/stream/attach", dependencies=[Depends(user_guard)])
+async def attach_stream(request: Request, body: StreamAttach):
+    """Continue a reply in this page after a reload or in another window. The turn ID names it,
+    X-Nerva-Reconnect is the new page's own key and the earlier page's key stops working.
+    Never starts a turn."""
+    from ..chat_reconnect import attach
+
+    return _live_session(body.session_id) or await attach(
+        request, body.session_id, body.expected_session_instance, take=body.take)
+
+
 @router.get("/chat/pending", dependencies=[Depends(user_guard)])
 async def list_pending(request: Request,
                        session_id: str | None = Query(default=None, max_length=128),

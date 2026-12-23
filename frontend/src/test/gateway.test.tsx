@@ -2,6 +2,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { installWindows } from './chat-windows-support';
 import { stringProblems } from '../frame/strings';
 
 const ID = 'gw_0123456789abcdef';
@@ -121,8 +122,38 @@ it('opens a chat window on the same hub as the window it came from', async () =>
     expect(openChatWindow('alpha', 'one', null)).toBe(true);
     expect(child.location.replace).toHaveBeenCalledWith('/v2/chat');
     expect(kept.get(key)).toBe('alpha');
+    expect(kept.get(key.replace('session_id', 'popout'))).toBe('1');
     expect(JSON.parse(kept.get('nerva.gateway')!)).toEqual(choice);
   }
+});
+
+it('windows on different hubs neither share a chat nor hear its text', async () => {
+  const windows = installWindows();
+  try {
+    const states: string[][] = [];
+    for (const choice of [{ id: 'local', label: '' }, { id: ID, label: 'Homelab' }]) {
+      realSession.clear();
+      await openWindow(choice);
+      const { claimChat } = await import('../chat-ownership');
+      const seen: string[] = [];
+      states.push(seen);
+      const claim = claimChat({ principal: 'owner', session: 'alpha', instance: 'one', popout: false },
+        { onState: state => { seen.push(state); }, yields: () => false, canMove: () => true, release: () => {}, draft: () => 'words',
+          draftMoved: () => {}, onDraft: () => {}, onChanged: () => {} });
+      undo.push(() => claim.stop());
+      expect(await claim.ready).toBe('owner');
+      claim.changed();
+    }
+    expect(states).toEqual([['owner'], ['owner']]);
+    expect(new Set(windows.heard.map(message => message.name)).size).toBe(2);
+    // The floating window of another hub does not answer an offer.
+    const { receivePopout, floatingChat } = await import('../chat-popout');
+    undo.push(receivePopout(() => 'keep', () => ({ session: 'alpha', instance: 'one' })));
+    expect(await floatingChat()).toEqual({ session: 'alpha', instance: 'one' });
+    realSession.clear();
+    await openWindow({ id: 'local', label: '' });
+    expect(await (await import('../chat-popout')).floatingChat()).toBeNull();
+  } finally { windows.remove(); }
 });
 
 it('a new window asks once where to open, and stays here when it gets no usable answer', async () => {

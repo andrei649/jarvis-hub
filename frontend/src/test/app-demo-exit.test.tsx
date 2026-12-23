@@ -60,6 +60,7 @@ vi.mock('../api/client', async importOriginal => ({
   ...await importOriginal<typeof import('../api/client')>(),
   apiGet: mocks.apiGet,
   postStream: vi.fn(),
+  postReconnectStream: vi.fn(),
 }));
 
 vi.mock('../api/live', () => ({
