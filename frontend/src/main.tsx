@@ -1,6 +1,9 @@
+import './gateway-boot';   // first: it decides which hub every other module talks to
 import { createRoot } from 'react-dom/client';
 import App from './app';
 import { isFloatingDesktop } from './desktop';
+import { chooseGateway, gatewayUndecided } from './gateway';
+import { GatewayBar } from './gateway-bar';
 import { OwnerSignIn } from './owner-sign-in';
 import { applyInitialAppearance } from './theme/apply';
 import './styles.css';
@@ -10,9 +13,15 @@ import './theme/index.css';
 // paint is already in the owner's theme (index.html carries the default theme until this runs).
 applyInitialAppearance();
 
-createRoot(document.getElementById('root')!).render(
-  <>
-    {isFloatingDesktop() ? <App floating /> : <App />}
-    <OwnerSignIn />
-  </>,
-);
+function start() {
+  createRoot(document.getElementById('root')!).render(
+    <>
+      <GatewayBar />
+      {isFloatingDesktop() ? <App floating /> : <App />}
+      <OwnerSignIn />
+    </>,
+  );
+}
+
+if (gatewayUndecided()) void chooseGateway().then((elsewhere) => (elsewhere ? window.location.reload() : start()));
+else start();

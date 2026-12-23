@@ -16703,6 +16703,174 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/gateways": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Gateways List
+         * @description Saved gateways, the primary one and the launch mode. No access key, no header value.
+         */
+        get: operations["gateways_list_api_gateways_get"];
+        put?: never;
+        /**
+         * Gateways Add
+         * @description Save a gateway. Nothing is contacted: it stays untested until the owner tests it.
+         */
+        post: operations["gateways_add_api_gateways_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateways/launch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Gateways Launch
+         * @description The gateway a new desktop window opens on; ``null`` for this hub.
+         */
+        get: operations["gateways_launch_api_gateways_launch_get"];
+        /**
+         * Gateways Launch Mode
+         * @description Open new windows on the primary gateway, or on the last one used.
+         */
+        put: operations["gateways_launch_mode_api_gateways_launch_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateways/{gateway_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Gateways Edit
+         * @description Change a gateway. A changed address, key or header ends its live connections.
+         */
+        put: operations["gateways_edit_api_gateways__gateway_id__put"];
+        post?: never;
+        /**
+         * Gateways Remove
+         * @description Forget a gateway and its access key, and end its live connections, also while this hub is stopped.
+         */
+        delete: operations["gateways_remove_api_gateways__gateway_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateways/{gateway_id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Gateways Test
+         * @description Reach the hub, then sign in to it. The result is kept and lets it become primary.
+         */
+        post: operations["gateways_test_api_gateways__gateway_id__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateways/{gateway_id}/primary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Gateways Primary
+         * @description Make a gateway primary; refused unless it just passed its test.
+         */
+        post: operations["gateways_primary_api_gateways__gateway_id__primary_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateways/{gateway_id}/use": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Gateways Use
+         * @description The owner opens a window on this gateway (``local``: back to this hub).
+         */
+        post: operations["gateways_use_api_gateways__gateway_id__use_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateways/{gateway_id}/hub/{path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Gateway Read
+         * @description Pass a window's read to its gateway.
+         */
+        get: operations["gateway_read_api_gateways__gateway_id__hub__path__get"];
+        /**
+         * Gateway Replace
+         * @description Pass a window's replacement to its gateway.
+         */
+        put: operations["gateway_replace_api_gateways__gateway_id__hub__path__put"];
+        /**
+         * Gateway Write
+         * @description Pass a window's request to its gateway, which judges it like its own owner's.
+         */
+        post: operations["gateway_write_api_gateways__gateway_id__hub__path__post"];
+        /**
+         * Gateway Delete
+         * @description Pass a window's removal to its gateway.
+         */
+        delete: operations["gateway_delete_api_gateways__gateway_id__hub__path__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Gateway Change
+         * @description Pass a window's partial change to its gateway.
+         */
+        patch: operations["gateway_change_api_gateways__gateway_id__hub__path__patch"];
+        trace?: never;
+    };
     "/api/workshop/transcript/preview": {
         parameters: {
             query?: never;
@@ -20291,6 +20459,34 @@ export interface components {
              */
             event: string;
         };
+        /** GatewayBody */
+        GatewayBody: {
+            /** Kind */
+            kind: string;
+            /** Label */
+            label: string;
+            /** Url */
+            url?: string | null;
+            ssh?: components["schemas"]["SshBody"] | null;
+            /** Token */
+            token?: string | null;
+            /** Headers */
+            headers?: components["schemas"]["HeaderBody"][] | null;
+        };
+        /** GatewayEdit */
+        GatewayEdit: {
+            /** Expected Revision */
+            expected_revision: number;
+            /** Label */
+            label?: string | null;
+            /** Url */
+            url?: string | null;
+            ssh?: components["schemas"]["SshBody"] | null;
+            /** Token */
+            token?: string | null;
+            /** Headers */
+            headers?: components["schemas"]["HeaderBody"][] | null;
+        };
         /** GenerateStepBody */
         GenerateStepBody: {
             /** Description */
@@ -20371,6 +20567,13 @@ export interface components {
              * @default false
              */
             confirm: boolean;
+        };
+        /** HeaderBody */
+        HeaderBody: {
+            /** Name */
+            name: string;
+            /** Value */
+            value?: string | null;
         };
         /** HistoryChoice */
         HistoryChoice: {
@@ -20703,21 +20906,6 @@ export interface components {
         LMUnload: {
             /** Model */
             model?: string | null;
-        };
-        /** LaunchBody */
-        LaunchBody: {
-            /** Card Id */
-            card_id: string;
-            /** Instruction */
-            instruction: string;
-            /**
-             * Mode
-             * @default immediate
-             * @enum {string}
-             */
-            mode: "immediate" | "plan_first";
-            /** Return Key */
-            return_key?: string | null;
         };
         /** LinkBody */
         LinkBody: {
@@ -22507,6 +22695,33 @@ export interface components {
             /** Include First Line */
             include_first_line?: boolean;
         };
+        /** SshBody */
+        SshBody: {
+            /** Host */
+            host: string;
+            /** User */
+            user: string;
+            /**
+             * Port
+             * @default 22
+             */
+            port: number;
+            /**
+             * Hub Port
+             * @default 8080
+             */
+            hub_port: number;
+            /**
+             * Identity File
+             * @default
+             */
+            identity_file: string;
+            /**
+             * Host Key
+             * @default
+             */
+            host_key: string;
+        };
         /** SubAgentBatchBody */
         SubAgentBatchBody: {
             /** Tasks */
@@ -23583,6 +23798,11 @@ export interface components {
             /** Expected Choice Epoch */
             expected_choice_epoch: number;
         };
+        /** LaunchBody */
+        agents__core__routers__gateways__LaunchBody: {
+            /** Launch Mode */
+            launch_mode: string;
+        };
         /** BriefBody */
         agents__core__routers__market__BriefBody: {
             /** Watches */
@@ -23626,6 +23846,21 @@ export interface components {
             style_preset: "architect" | "visual" | "concise" | "audit" | "custom";
             /** Context Refs */
             context_refs?: components["schemas"]["ContextRefModel"][];
+        };
+        /** LaunchBody */
+        agents__core__routers__workshop_tasks__LaunchBody: {
+            /** Card Id */
+            card_id: string;
+            /** Instruction */
+            instruction: string;
+            /**
+             * Mode
+             * @default immediate
+             * @enum {string}
+             */
+            mode: "immediate" | "plan_first";
+            /** Return Key */
+            return_key?: string | null;
         };
     };
     responses: never;
@@ -49407,6 +49642,431 @@ export interface operations {
             };
         };
     };
+    gateways_list_api_gateways_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    gateways_add_api_gateways_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateways_launch_api_gateways_launch_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    gateways_launch_mode_api_gateways_launch_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agents__core__routers__gateways__LaunchBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateways_edit_api_gateways__gateway_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateways_remove_api_gateways__gateway_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateways_test_api_gateways__gateway_id__test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateways_primary_api_gateways__gateway_id__primary_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateways_use_api_gateways__gateway_id__use_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateway_read_api_gateways__gateway_id__hub__path__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateway_replace_api_gateways__gateway_id__hub__path__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateway_write_api_gateways__gateway_id__hub__path__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateway_delete_api_gateways__gateway_id__hub__path__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gateway_change_api_gateways__gateway_id__hub__path__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gateway_id: string;
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     workshop_transcript_preview_api_workshop_transcript_preview_post: {
         parameters: {
             query?: never;
@@ -49983,7 +50643,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LaunchBody"];
+                "application/json": components["schemas"]["agents__core__routers__workshop_tasks__LaunchBody"];
             };
         };
         responses: {

@@ -40,6 +40,7 @@ RULES = [
     ("/favicon", "shell"),
     ("/sw.js", "shell"),
     ("/admin", "admin"),
+    ("/api/gateways", "admin"),  # H175: Settings → Gateways, and the windows opened on one
     # Nerva Workspace — a separate B2B web app, not a HUD surface: its own SPA at
     # /workspace (agents/web/workspace) calls every /api/workspace route; the caller gate
     # below reads frontend/src/workspace like any other client.

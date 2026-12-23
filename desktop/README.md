@@ -51,6 +51,10 @@ The app reads no hub credential: the hub reads its own `.env`, readiness is the
 unauthenticated `/readyz`, and the HUD signs in as in a browser. The hub must listen on
 port 8080 (the HUD origin is fixed).
 
+The app itself still talks only to that local hub. To work on another Nerva hub, add it under
+**Settings → Gateways** (H175): the local hub keeps its access key and passes the window's
+requests on. See [`docs/GATEWAYS.md`](../docs/GATEWAYS.md).
+
 ## If the desktop cannot start
 
 The desktop opens a small local window while it checks the service. Choose

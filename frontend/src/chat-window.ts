@@ -1,5 +1,6 @@
 import {apiGet} from './api/client';
 import {appUrl} from './base-path';
+import {inheritGateway} from './gateway';
 import type {CurrentSessionSnapshot} from './session-recovery';
 
 export function windowCommand(text:string) {
@@ -48,9 +49,10 @@ export function openChatWindow(id:string, instance:string, recipient:string|null
     child.opener = null;
     child.sessionStorage.clear();
     const binding = JSON.stringify({id,instance});
-    child.sessionStorage.setItem(CHAT_SESSION_KEY,id);
-    child.sessionStorage.setItem(bindingKey,binding);
-    if (recipient) child.sessionStorage.setItem(CHAT_RECIPIENT_KEY,recipient);
+    const childKey = inheritGateway(child.sessionStorage);
+    child.sessionStorage.setItem(childKey(CHAT_SESSION_KEY),id);
+    child.sessionStorage.setItem(childKey(bindingKey),binding);
+    if (recipient) child.sessionStorage.setItem(childKey(CHAT_RECIPIENT_KEY),recipient);
     if (bindParent) sessionStorage.setItem(bindingKey,binding);
     child.location.replace(appUrl('/v2/chat'));
     return true;

@@ -1,0 +1,10 @@
+/* H175 — in the page's flow, above the app, so it never covers a control. */
+#root:has(> .gateway-bar) { display: flex; flex-direction: column; }
+#root > .gateway-bar ~ .hud-root { flex: 1 1 0; min-height: 0; }
+.gateway-bar {
+  flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--n-s-1) var(--n-s-3);
+  padding: var(--n-s-1) var(--n-s-4);
+  background: var(--n-field-bg); color: var(--n-text); border-bottom: 1px solid var(--n-rule-field);
+  font-family: var(--n-font-ui); font-size: var(--n-fs-label);
+}
+.gateway-bar button { margin: 0; }

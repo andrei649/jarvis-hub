@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { apiGet } from './api/client';
 import { readChatView } from './chat-window';
+import { gatewayChannel } from './gateway';
 import { defineStrings, fmt, pick } from './frame/strings';
 import { TALK_STRINGS } from './home/talk/strings';
 import { fmtTimeShort } from './primitives';
@@ -29,7 +30,7 @@ export function setDesktopListening(state: string, lang?: string) {
 }
 export function notifyDesktopConversation() {
   if (!bridge() || typeof BroadcastChannel === 'undefined') return;
-  const channel = new BroadcastChannel('nerva-desktop-conversation');
+  const channel = new BroadcastChannel(gatewayChannel('nerva-desktop-conversation'));
   channel.postMessage('changed'); channel.close();
 }
 // Only invalidation crosses windows; credentials and messages stay in the existing
@@ -85,7 +86,7 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
     resume.current = () => { if (sync.current.pending) refresh(); };
     // Keep subscribers alive across busy changes so queued channel delivery is
     // not discarded by closing the channel during the busy-to-idle commit.
-    const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('nerva-desktop-conversation');
+    const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(gatewayChannel('nerva-desktop-conversation'));
     if (channel) channel.onmessage = refresh;
     window.addEventListener('focus', refresh);
     window.addEventListener('nerva-desktop-handoff', refresh);

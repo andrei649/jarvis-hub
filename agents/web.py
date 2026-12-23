@@ -2941,6 +2941,9 @@ app.include_router(_hooks_router)
 # G21 (H151/H160): view and edit channel settings from the HUD. Admin-only; secrets only
 # through the integration-key store and never echoed; .env and managed pins win.
 app.include_router(_channel_config_router)
+# H175: the owner's other hubs — saved, tested, made primary and used from the desktop.
+from agents.core.routers.gateways import router as _gateways_router  # noqa: E402
+app.include_router(_gateways_router)
 
 from agents.core.routers.workshop_studio import router as _workshop_studio_router  # noqa: E402
 app.include_router(_workshop_studio_router)

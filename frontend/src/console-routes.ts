@@ -112,6 +112,7 @@ export const CONSOLE_PANELS = [
   {"id": "transcript", "label": "Transcript", "group": "Autonomy & Agents", "component": "TranscriptPanel"},
   {"id": "escalation", "label": "Escalation", "group": "Autonomy & Agents", "component": "EscalationPanel"},
   {"id": "llm-routing", "label": "Llm Routing", "group": "Admin", "component": "LlmRoutingPanel"},
+  {"id": "gateways", "label": "Gateways", "group": "Admin", "component": "GatewaysPanel"},
   {"id": "custom-endpoints", "label": "Custom Endpoints", "group": "Admin", "component": "CustomEndpointsPanel"},
   {"id": "provider-packages", "label": "Provider Packages", "group": "Admin", "component": "ProviderPackagesPanel"},
   {"id": "moa-presets", "label": "MoA Committees", "group": "Admin", "component": "MoaPresetsPanel"},

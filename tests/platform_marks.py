@@ -50,6 +50,13 @@ posix_fifo = pytest.mark.skipif(
     reason="windows-lane os-posix-api: POSIX FIFO special files require os.mkfifo",
 )
 
+#: The SSH gateway tests put a stand-in ``ssh`` on the path as an executable ``#!`` script,
+#: which Windows cannot start by that name.
+ssh_forward_posix = pytest.mark.skipif(
+    os.name == "nt",
+    reason="windows-lane os-posix-api: the stand-in ssh is a #! script",
+)
+
 #: ``scripts/venv_ownership.py`` inspects POSIX UIDs and explicitly returns
 #: ``ownership_unchecked_windows`` on Windows.
 venv_ownership_posix = pytest.mark.skipif(

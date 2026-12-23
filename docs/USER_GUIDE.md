@@ -52,6 +52,8 @@ Key surfaces:
 - **Health:** `GET /healthz` (live), `GET /readyz` (ready).
 - **From a phone / second device:** not reachable by default, by design — the
   token-gated LAN path is [`PHONE_ACCESS.md`](PHONE_ACCESS.md).
+- **Another Nerva hub** (on this computer, over https or through SSH): add, test and open it
+  under **Settings → Gateways**; see [`GATEWAYS.md`](GATEWAYS.md).
 
 ## 4. The cabinet
 

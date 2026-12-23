@@ -83,6 +83,7 @@ import { ExtensionInspectionPanel } from './panels/extension-inspection';
 import { BrowserBrokerPanel } from './panels/browser-broker';
 import { CodeReviewPanel } from './panels/code-review';
 import { DeviceSyncPanel } from './panels/device-sync';
+import { GatewaysPanel } from './panels/gateways';
 import { PetsPanel } from './panels/pets';
 import { CompanyRoomPanel } from './panels/company-room';
 import { QuickbarPanel } from './panels/quickbar';
@@ -6146,6 +6147,7 @@ const PANEL_COMPONENTS = {
   BrowserBrokerPanel,
   CodeReviewPanel,
   DeviceSyncPanel,
+  GatewaysPanel,
   PetsPanel,
   InspectorPanel,
   MemoryHygienePanel,
