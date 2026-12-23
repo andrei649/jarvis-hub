@@ -218,6 +218,8 @@ _NUMBERS_NOT_FORCED = {
     # send in safe mode because outbound sends are disabled there.
     "sessions.idle_minutes", "sessions.daily_hour", "sessions.store_max_age_days",
     "sessions.stall_seconds",
+    # H061: two bounds on running turns, each read back into its range; neither is a permission.
+    "sessions.max_concurrent_sessions", "sessions.stale_turn_seconds",
     # the size and cadence of one review (how many a day is forced)
     "learning.review_max_tokens", "learning.review_every_n", "learning.review_idle_gap_s",
     "learning.review_max_facts",

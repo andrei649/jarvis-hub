@@ -162,6 +162,28 @@ def side_question_command_name(text: str) -> str | None:
     return target if target in {"approve", "deny"} else None
 
 
+#: H061: commands that only show or control what the hub does and make no model call. They
+#: take none of the hub's turn places, so a full hub can still be inspected and stopped.
+#: Leave a command out when its handler asks a model, builds something or changes sessions.
+CONTROL_COMMANDS = frozenset({
+    "help", "commands", "whoami", "status", "approvals", "sessions", "title", "recap", "steer", "usage",
+    "pause", "stop", "resume", "restart", "update", "jobs", "remind", "memory", "checkpoints", "rollback",
+    "goal", "loop", "proactive", "heartbeat", "bg", "delegations", "context", "platform", "egress", "version",
+    "agents", "approve", "deny",
+})
+
+
+def control_command_name(text: str) -> str | None:
+    """The :data:`CONTROL_COMMANDS` name *text* asks for, also under the owner's own name for
+    ``/approve`` or ``/deny`` (a turn may be waiting for that answer); recognition grants no
+    authority."""
+    parsed = CommandRegistry.parse(text) if isinstance(text, str) else None
+    if parsed is None:
+        return None
+    name = parsed[0] if parsed[0] in CONTROL_COMMANDS else side_question_command_name(text)
+    return name if name in CONTROL_COMMANDS else None
+
+
 def preappend_command_name(text: str) -> str | None:
     """A command the orchestrator answers *before* the turn is appended, so neither it
     nor its reply becomes a turn: the checkpoint operations and the ``/btw`` side

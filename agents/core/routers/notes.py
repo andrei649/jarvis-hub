@@ -11,6 +11,7 @@ from agents.core.routers._component import require_component
 
 from agents.core.web_helpers import nocache_json, logger
 from agents.core.app_state import get_orch
+from agents.core.turn_runtime import not_answered
 
 
 router = APIRouter(tags=["notes"])
@@ -67,6 +68,8 @@ async def notes_rewrite(req: Request):
     except Exception:
         logger.exception("notes rewrite failed")
         return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
+    if not_answered(rewritten):          # H061: never saved over the note
+        return nocache_json({"ok": False, "error": rewritten}, status_code=503)
     saved = False
     if (body or {}).get("save"):
         notes.set(sid, rewritten)

@@ -112,16 +112,17 @@ class SessionCommandRuntime:
             return EphemeralReply(denied.reply if denied is not None
                                   else "Only the current owner can confirm this conversation change.")
         from ..orchestrator import TURN_BUSY_REPLY
+        from ..turn_runtime import refusal_reply
 
         shared = self.orch.get_setting("memory.cross_channel_sessions", False)
         base = self.orch._session_id_default if shared else build_session_key(source)
         try:
             async with AsyncExitStack() as locks:
                 if not await locks.enter_async_context(self.orch.turn_lease(base)):
-                    return EphemeralReply(TURN_BUSY_REPLY)
+                    return EphemeralReply(refusal_reply(TURN_BUSY_REPLY))
                 state, actual = self._actual(service, base, shared)
                 if not await locks.enter_async_context(self.orch.turn_lease(actual)):
-                    return EphemeralReply(TURN_BUSY_REPLY)
+                    return EphemeralReply(refusal_reply(TURN_BUSY_REPLY))
                 if not self._route_current(service, source, delivery, base,
                                            state.generation, actual, shared):
                     return EphemeralReply("Conversation or authority changed; nothing was applied.")
@@ -160,9 +161,9 @@ class SessionCommandRuntime:
                     return EphemeralReply("Conversation change cancelled; nothing changed.")
             async with AsyncExitStack() as locks:
                 if not await locks.enter_async_context(self.orch.turn_lease(base)):
-                    return EphemeralReply(TURN_BUSY_REPLY)
+                    return EphemeralReply(refusal_reply(TURN_BUSY_REPLY))
                 if not await locks.enter_async_context(self.orch.turn_lease(snap.actual)):
-                    return EphemeralReply(TURN_BUSY_REPLY)
+                    return EphemeralReply(refusal_reply(TURN_BUSY_REPLY))
                 status = consent.check(key, operation)
                 if (not self._current(snap, service, source, delivery) or status == "deny"
                         or (choice is None and status != "allow")):

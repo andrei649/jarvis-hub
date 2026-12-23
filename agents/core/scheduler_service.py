@@ -47,6 +47,7 @@ class SchedulerService:
         self.schedule_power_monitor()
         self.schedule_pressure_monitor()
         self.schedule_memory_trim()
+        self.schedule_session_sweep()
         self.schedule_company_mode()
         self.schedule_backups()
         self.schedule_owner_jobs()
@@ -454,6 +455,27 @@ class SchedulerService:
                           id="memory-trim", replace_existing=True)
         except Exception as e:
             logger.warning(f"Failed to schedule the heap trim: {e}")
+
+    def schedule_session_sweep(self):
+        """H061 — every minute: end turns that stopped moving, forget chats whose route was
+        ended elsewhere, and let idle conversations leave memory when it is short. Skipped
+        under JARVIS_TESTING (the tests drive the tick)."""
+        from agents.core.env_config import env_flag
+        if env_flag("JARVIS_TESTING"):
+            return
+        sched = getattr(self._orch.heartbeat_scheduler, "scheduler", None)
+        if sched is None:
+            return
+        try:
+            sched.add_job(self.run_session_sweep_tick, "interval", seconds=60,
+                          id="session-sweep", replace_existing=True)
+        except Exception as e:
+            logger.warning(f"Failed to schedule the session sweep: {e}")
+
+    async def run_session_sweep_tick(self):
+        from agents.core import turn_runtime
+
+        return await turn_runtime.sweep(self._orch)
 
     async def run_memory_trim_tick(self):
         """One housekeeping trim attempt; a tick with no trim due records nothing."""

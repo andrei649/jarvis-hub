@@ -323,13 +323,13 @@ async def test_a_turn_holding_two_leases_is_one_slot_and_slots_free_after():
             else:
                 await gate.wait()
 
-    assert orch.turn_slots() == {"running": 0, "per_session": 1, "cap": None}
+    assert orch.turn_slots() == {"running": 0, "per_session": 1, "cap": 12}
     first = asyncio.ensure_future(turn("base:telegram", "session-a"))
     second = asyncio.ensure_future(turn("session-b"))
     await asyncio.sleep(0.02)
     held = sorted(key for key, lock in orch._turn_leases.items() if lock.locked())
     assert held == ["base:telegram", "session-a", "session-b"]
-    assert orch.turn_slots() == {"running": 2, "per_session": 1, "cap": None}
+    assert orch.turn_slots() == {"running": 2, "per_session": 1, "cap": 12}
     gate.set()
     await asyncio.gather(first, second)
     assert orch.turn_slots()["running"] == 0
@@ -510,7 +510,7 @@ def test_status_reads_the_real_orchestrator_counters(monkeypatch):
     orch.running_channels = []
     orch.subagents = None
     slots = _status(orch, monkeypatch)["slots"]
-    assert slots["turns"] == {"running": 0, "per_session": 1, "cap": None}
+    assert slots["turns"] == {"running": 0, "per_session": 1, "cap": 12}
 
 
 HOLDER_ROWS = [

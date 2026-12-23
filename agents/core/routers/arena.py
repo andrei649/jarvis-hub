@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 from agents.core.web_helpers import nocache_json, error_json
 from agents.core.app_state import get_orch
+from agents.core.turn_runtime import not_answered
 
 
 router = APIRouter(tags=["arena"])
@@ -33,7 +34,8 @@ async def arena_run(req: Request):
             return JSONResponse({"error": "provide candidates or >=2 agents"}, status_code=400)
         for aid in agents:
             try:
-                candidates[aid] = await orch.handle_input(query, channel="arena", agent_override=aid)
+                reply = await orch.handle_input(query, channel="arena", agent_override=aid)
+                candidates[aid] = f"[error:{reply}]" if not_answered(reply) else reply
             except Exception as e:
                 candidates[aid] = f"[error:{e}]"
     try:

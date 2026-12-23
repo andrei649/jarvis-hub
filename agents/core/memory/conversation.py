@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 from typing import Optional
 from uuid import uuid4
 
@@ -15,7 +16,13 @@ from agents.core.turn_usage import validated_model_calls, validated_reply_usage
 from agents.core.validation import is_valid_session_id
 
 from ..turn_notices import record_history_save_failure, record_saved_reply
-from .persistence import RewindPersistenceError, list_sessions, load_memory_snapshot, save_memory
+from .persistence import (
+    RewindPersistenceError,
+    list_sessions,
+    load_memory_snapshot,
+    read_snapshot_for_rewind,
+    save_memory,
+)
 
 logger = logging.getLogger("jarvis.memory.conversation")
 
@@ -246,6 +253,10 @@ class ConversationMemory:
         self.max_turns = max_turns
         self.persist = persist
         self.current_session_id: Optional[str] = None
+        #: H061 — when each loaded session was last read or written (monotonic), and how
+        #: many turns each one let go by :meth:`evict` has on disk.
+        self.last_used: dict[str, float] = {}
+        self.evicted: dict[str, int] = {}
         self._dirty = set()
         #: H443 — the one check every turn written into a session passes first:
         #: ``async (session_id, channel, *, force=False)``. The hub installs it
@@ -304,16 +315,91 @@ class ConversationMemory:
             sid = session_id or f"session_{uuid4().hex}"
             if sid in self.pending_rewinds:
                 raise UnverifiedRewind("conversation rewind head unverified")
+            await self._reload_locked(sid)
             if sid not in self.sessions:
                 self.sessions[sid] = []
                 self.revisions[sid] = 0
                 logger.info(f"New session: {sid}")
+            self.last_used[sid] = monotonic()
             self.current_session_id = sid
             return sid
 
+    async def evict(self, session_id: str) -> bool:
+        """H061 — let an idle session's transcript leave memory; whether it did.
+
+        Only one the disk holds whole: the snapshot is read back and must rebuild exactly the
+        turns in memory. The session in use stays, and so does one whose load has checks of
+        its own (an import, a rewound history) or whose turns others ask about in memory (an
+        image turn, H586). The identity and the revision stay known."""
+        async with self._lock:
+            turns = self.sessions.get(session_id)
+            if (not self.persist or not turns or session_id == self.current_session_id
+                    or session_id in self.foreign_origins or session_id in self.rewound_sessions
+                    or session_id in self.pending_rewinds or any(turn.media is not None for turn in turns)):
+                return False
+            try:
+                saved, revision = await self._read_saved(session_id)
+            except (OSError, ValueError, TypeError, KeyError):
+                return False
+            if revision != self.revisions.get(session_id, 0) or (
+                    [turn.to_dict() for turn in saved] != [turn.to_dict() for turn in turns]):
+                return False
+            del self.sessions[session_id]
+            self.last_used.pop(session_id, None)
+            self.evicted[session_id] = len(turns)
+            return True
+
+    async def reload_evicted(self, session_id: str) -> None:
+        """Bring a session :meth:`evict` let go back into memory; nothing to do for any other."""
+        async with self._lock:
+            await self._reload_locked(session_id)
+
+    async def _reload_locked(self, session_id: str) -> None:
+        """The caller holds the lock. A snapshot that is gone was deleted: the session is
+        unknown again. One that cannot be read, or is another session instance's, raises
+        ``OSError``: it is never taken for an empty conversation and written over."""
+        if session_id not in self.evicted:
+            return
+        if session_id in self.sessions:          # loaded again by a reader with its own checks
+            del self.evicted[session_id]
+            return
+        try:
+            turns, revision = await self._read_saved(session_id)
+        except FileNotFoundError:
+            for kept in (self.evicted, self.instances, self.revisions):
+                kept.pop(session_id, None)
+            return
+        except (ValueError, TypeError, KeyError) as exc:
+            raise OSError("conversation history could not be read back") from exc
+        self.sessions[session_id] = turns
+        self.revisions[session_id] = revision
+        self.last_used[session_id] = monotonic()
+        del self.evicted[session_id]
+
+    async def _read_saved(self, session_id: str) -> tuple[list[Turn], int]:
+        """An ordinary session's turns as its snapshot holds them, and their revision."""
+        document, _digest = await asyncio.to_thread(read_snapshot_for_rewind, session_id)
+        instance = document.get("instance_id")
+        if ("foreign_history" in document or document.get("rewound") is True
+                or instance not in (None, self.instances.get(session_id))):
+            raise ValueError("not this session's ordinary snapshot")
+        turns = []
+        for t in document["turns"]:
+            turn = Turn(t["role"], t["content"], t.get("agent_id"), t.get("token_count", 0),
+                        tools=t.get("tools"), media=restored_media(t.get("media")),
+                        foreign_origin=t.get("foreign_origin"),
+                        history_source=t.get("history_source") if instance else None,
+                        board_sources=t.get("board_sources") if instance else None,
+                        workshop_source=t.get("workshop_source") if instance else None,
+                        model_calls=t.get("model_calls"), reply_usage=t.get("reply_usage"),
+                        tool_activity=t.get("tool_activity") if instance else None)
+            turn.timestamp = t["timestamp"]
+            turns.append(turn)
+        return turns, document.get("revision", 0)
+
     def active_image_instance(self, session_id: str) -> str | None:
         """Separate active image history from session ID resets while surviving normal hub restarts."""
-        if session_id not in self.sessions:
+        if session_id not in self.sessions and session_id not in self.evicted:
             return None
         if not self.persist:
             return self._active_image_instances.setdefault(session_id, secrets.token_urlsafe(24))
@@ -332,6 +418,7 @@ class ConversationMemory:
         async with self._lock:
             if session_id in self.pending_rewinds:
                 raise UnverifiedRewind("conversation rewind head unverified")
+            await self._reload_locked(session_id)
             if session_id not in self.sessions:
                 snapshot = load_memory_snapshot(session_id)
                 turns_data = snapshot.get("turns")
@@ -364,6 +451,7 @@ class ConversationMemory:
                     turn.timestamp = t.get("timestamp") or turn.timestamp
                     self.sessions[session_id].append(turn)
                 logger.info(f"Resumed session {session_id} ({len(turns_data)} turns)")
+            self.last_used[session_id] = monotonic()
             self.current_session_id = session_id
             return True
 
@@ -411,8 +499,10 @@ class ConversationMemory:
         async with self._lock:
             if session_id in self.pending_rewinds:
                 raise UnverifiedRewind("conversation rewind head unverified")
+            await self._reload_locked(session_id)
             if session_id not in self.sessions:
                 self.sessions[session_id] = []
+            self.last_used[session_id] = monotonic()
             prior_turns = list(self.sessions[session_id])
             prior_revision = self.revisions.get(session_id, 0)
             was_dirty = session_id in self._dirty
@@ -536,6 +626,9 @@ class ConversationMemory:
         async with self._lock:
             if session_id in self.pending_rewinds:
                 raise UnverifiedRewind("conversation rewind head unverified")
+            await self._reload_locked(session_id)
+            if session_id in self.sessions:
+                self.last_used[session_id] = monotonic()
             turns = self.sessions.get(session_id, [])
             if last_n is not None:
                 turns = turns[-last_n:] if last_n > 0 else []
@@ -568,6 +661,8 @@ class ConversationMemory:
                 self.instances.pop(session_id, None)
                 self.foreign_origins.pop(session_id, None)
                 self.revisions.pop(session_id, None)
+                self.evicted.pop(session_id, None)
+                self.last_used.pop(session_id, None)
                 self.rewound_sessions.discard(session_id)
                 self.pending_rewinds.discard(session_id)
             else:
@@ -577,6 +672,8 @@ class ConversationMemory:
                 self.instances.clear()
                 self.foreign_origins.clear()
                 self.revisions.clear()
+                self.evicted.clear()
+                self.last_used.clear()
                 self.rewound_sessions.clear()
                 self.pending_rewinds.clear()
 

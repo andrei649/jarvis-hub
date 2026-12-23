@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .security.quarantine import detect_injection_normalized, strip_invisible
+from .turn_runtime import outside_any_turn
 
 try:
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -39,6 +40,14 @@ try:
     # root fails there, which used to leave SchedulerNotRunningError = None and turn
     # `except SchedulerNotRunningError` into `except None` → TypeError (CodeQL #26).
     from apscheduler.schedulers.base import SchedulerNotRunningError
+
+    class HubScheduler(AsyncIOScheduler):
+        """The scheduler of the hub's jobs. APScheduler starts its jobs, and its next timer, in
+        the context of whoever last touched it. When that was a turn arming a job, every job
+        would then belong to the turn (H061): run in its place, and lose its tools with it."""
+
+        def wakeup(self):
+            outside_any_turn().run(super().wakeup)
 except ImportError:
     AsyncIOScheduler = None
 
@@ -436,7 +445,7 @@ class HeartbeatScheduler:
             return
 
         if self.scheduler is None:
-            self.scheduler = AsyncIOScheduler()
+            self.scheduler = HubScheduler()
 
         jobs = getattr(orchestrator, "jobs", None)
         if jobs is not None:

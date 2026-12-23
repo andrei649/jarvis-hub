@@ -969,6 +969,10 @@ class ToolRPCServer:
             record_tool_refused()
             return {"ok": False, "reason": reason, "tool": name, **extra}
 
+        from .turn_runtime import run_stopped
+
+        if run_stopped():
+            return refused("turn_abandoned")      # H061: the hub ended the turn this call belongs to
         if not isinstance(args, dict):
             return refused("bad_args")
         if name in BRIDGE_TOOL_NAMES:

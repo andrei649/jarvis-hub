@@ -15,6 +15,8 @@ from __future__ import annotations
 import logging
 import re
 
+from ..turn_runtime import TURN_CAPACITY_REPLY, not_answered
+
 logger = logging.getLogger("jarvis.workflows.hierarchical")
 
 # WFL-062 — upper bound on the retry budget. Mirrors the repo's existing
@@ -22,6 +24,10 @@ logger = logging.getLogger("jarvis.workflows.hierarchical")
 # (execution_provider_contract.py). The router refuses an out-of-range value
 # with a 400; this clamp is the belt behind it for direct library callers.
 MAX_RETRIES_CAP = 10
+
+
+#: H061 — the output of a member the hub had no place for: its agent was never asked.
+_HUB_FULL = f"[error:{TURN_CAPACITY_REPLY}]"
 
 
 def _render(template: str, ctx: dict) -> str:
@@ -42,7 +48,8 @@ class HierarchicalManager:
 
     async def _run(self, agent: str, prompt: str) -> str:
         try:
-            return await self._orch.handle_input(prompt, channel="workflow", agent_override=agent)
+            reply = await self._orch.handle_input(prompt, channel="workflow", agent_override=agent)
+            return f"[error:{reply}]" if not_answered(reply) else reply
         except Exception:
             logger.exception("hierarchical workflow agent execution failed")
             return "[error:agent execution failed]"
@@ -58,7 +65,7 @@ class HierarchicalManager:
             if feedback:
                 prompt = f"{prompt}\n\n[Manager feedback]: {feedback}"
             out = await self._run(used_agent, prompt)
-            if _ok(out):
+            if _ok(out) or out == _HUB_FULL:        # full: another try would only wait again
                 break
             # redistribute: prefer a fallback agent, carry corrective feedback
             feedback = "Previous attempt failed validation; correct and retry."
@@ -87,12 +94,17 @@ class HierarchicalManager:
             r = await self._run_member(member, goal, ctx)
             ctx[r["id"]] = r["output"]
             results.append(r)
-        final = await self._synthesize(goal, results) if results else ""
+            if r["output"] == _HUB_FULL:
+                break                       # nor is a refusal something to synthesize from
+        if results and results[-1]["output"] == _HUB_FULL:
+            final = _HUB_FULL
+        else:
+            final = await self._synthesize(goal, results) if results else ""
         return {
             "goal": goal,
             "manager": self.manager_agent,
             "members": results,
             "final": final,
-            "ok": all(r["ok"] for r in results) if results else True,
+            "ok": all(r["ok"] for r in results) and final != _HUB_FULL,
             "redistributed": [r["id"] for r in results if r["redistributed"]],
         }

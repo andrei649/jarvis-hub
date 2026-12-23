@@ -1052,7 +1052,11 @@ class Agent:
 
             on_token = scrubbed_token
 
-        activity = session_activity_callback()
+        from .turn_runtime import note_turn_progress
+
+        note_turn_progress()
+        # Outside a tracked channel turn the watch never turns a whole reply into a stream.
+        activity = session_activity_callback() or (note_turn_progress if on_token is not None else None)
         if activity is not None:
             deliver_token = on_token
 

@@ -534,6 +534,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="sessions", key="reset_triggers", value=["/new", "/reset"], label="Exact texts that start a new conversation", kind="json"),
     dict(category="sessions", key="store_max_age_days", value=90, label="Retire idle routing-index entries after days (0 = off; transcripts remain saved)", kind="number"),
     dict(category="sessions", key="stall_seconds", value=300, label="Notify when a pending conversation has no processing progress for seconds (0 = off)", kind="number"),
+    dict(category="sessions", key="max_concurrent_sessions", value=12, label="Conversations answered at the same time (1–256); further messages wait for a place", kind="number"),
+    dict(category="sessions", key="stale_turn_seconds", value=1800, label="End a turn that made no progress for seconds and free its conversation (0 = off)", kind="number"),
     dict(category="sessions", key="stall_channel", value="telegram", label="Owner-configured destination for session stall notices", kind="select", opts=["telegram", "web"]),
     # webhooks — H153: the platform-level receiver switch. Off, every inbound delivery
     # is refused with 503 before its body is read; hooks keep their credentials.
@@ -1532,6 +1534,7 @@ def _validate_value(key: str, value: Any, kind: str, opts: list) -> str | None:
 def _session_setting_problem(key: str, value: Any) -> str | None:
     """Apply the same bounds the route lifecycle reads, before an owner write."""
     from .channels.session_reset import ResetPolicy, SessionResetError, resolve_policy
+    from .turn_runtime import MAX_CAP, MAX_STALE_SECONDS, MIN_STALE_SECONDS
 
     try:
         if key in {"reset_mode", "idle_minutes", "daily_hour"}:
@@ -1556,6 +1559,13 @@ def _session_setting_problem(key: str, value: Any) -> str | None:
         elif key == "stall_seconds":
             if type(value) not in (int, float) or not math.isfinite(value) or not 1 <= value <= 86400:
                 return f"{key}: expected a number between 1 and 86400 seconds"
+        elif key == "max_concurrent_sessions":
+            if type(value) is not int or not 1 <= value <= MAX_CAP:
+                return f"{key}: expected a whole number between 1 and {MAX_CAP}"
+        elif key == "stale_turn_seconds":
+            if type(value) not in (int, float) or not (
+                    value == 0 or MIN_STALE_SECONDS <= value <= MAX_STALE_SECONDS):
+                return f"{key}: expected 0 (off) or {MIN_STALE_SECONDS} to {MAX_STALE_SECONDS} seconds"
         elif key == "store_max_age_days":
             if type(value) is not int or not 0 <= value <= 36500:
                 return f"{key}: expected an integer between 0 and 36500 days"

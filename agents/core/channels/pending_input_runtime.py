@@ -24,6 +24,7 @@ from itertools import chain
 
 from ..capability_manifests import RollbackContract
 from ..native_human_wait import native_human_wait_window
+from ..turn_runtime import note_turn_progress
 from .clarify_protocol import _normalize_questions
 from .ephemeral import EphemeralReply
 from .pending_input import SECRET_STORED, PendingInputs, parse_clarify, parse_confirmation
@@ -393,6 +394,7 @@ class ChannelPendingRuntime:
                             binding.source.channel, binding.source.sender,
                             binding.delivery.get("chat_id")).admin):
                     return None
+                note_turn_progress()      # waiting for the owner is not a stalled turn (H061)
                 await asyncio.wait({waiter}, timeout=0.5)
             answer = await waiter
             return answer.choice if answer and self._card_eligible(prompt) else None
@@ -508,6 +510,7 @@ class ChannelPendingRuntime:
                     if (not binding.active or not self._allowed(binding.source)
                             or (binding.source.channel != "telegram" and not self._card_eligible(prompt))):
                         return {"ok": False, "reason": "prompt_binding_lost"}
+                    note_turn_progress()
                     await asyncio.wait({waiter}, timeout=0.5)
                 answer = await waiter
             if answer is None:
@@ -631,6 +634,7 @@ class ChannelPendingRuntime:
                     if (not binding.active or not self._allowed(binding.source)
                             or not self._card_eligible(prompt)):
                         return {"ok": False, "reason": "prompt_binding_lost"}
+                    note_turn_progress()
                     await asyncio.wait({waiter}, timeout=0.5)
                 answer = await waiter
             if answer is None or not self._secret_stored(name):

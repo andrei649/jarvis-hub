@@ -47,6 +47,7 @@ from agents.core.orchestrator import (
 )
 from agents.core.orchestrator_bindings import bind_external_orchestrator_attribute
 from agents.core.security.guardrails import SecurityBlockError
+from agents.core.turn_runtime import TurnStopped, not_answered, refusal_reply, speaking
 from agents.core.turn_approvals import open_turn_approvals, reset_turn_approvals
 # Pure response/format helpers live in core.web_helpers (CLN-3 shared kernel) so
 # the extracted routers can import them without reaching back into this module.
@@ -2075,10 +2076,10 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                 request.headers.get(turn_interrupts.TURN_ID_HEADER))
             if not side_question:   # H414: a side question must not interrupt the running work
                 code_interruptions.interrupt(str(req.session_id or getattr(orch, "session_id", None) or ""))
-            with reasoning_scope(req.reasoning), local_project_view(direct_local_owner(request)):
+            with reasoning_scope(req.reasoning), local_project_view(direct_local_owner(request)), speaking(orch, message):
                 async with _turn_lease(orch, req.session_id, side_question=side_question) as acquired:
                     if not acquired:
-                        return ChatResponse(reply=TURN_BUSY_REPLY, history_source_used=False if verified_history else None,
+                        return ChatResponse(reply=refusal_reply(TURN_BUSY_REPLY), history_source_used=False if verified_history else None,
                                             board_sources=[] if verified_boards else None,
                                             usage=collector.snapshot(),
                                             runtime_stops=stops.snapshot())
@@ -2130,6 +2131,8 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                             code_interruptions.reset_conversation(conversation_token)
         except turn_interrupts.TurnIdInUse:
             return JSONResponse({"error": "turn_id_in_use"}, status_code=409)
+        except TurnStopped as exc:            # H061: the hub ended a turn that had stalled
+            reply = str(exc)
         except asyncio.CancelledError:
             if not turn_interrupts.absorb(live):
                 raise
@@ -2348,10 +2351,10 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             side_question = side_question_command_name(own_words or message) is not None
             if not side_question:
                 code_interruptions.interrupt(str(session_id or getattr(orch, "session_id", None) or ""))
-            with reasoning_scope(reasoning), local_project_view(local_projects):
+            with reasoning_scope(reasoning), local_project_view(local_projects), speaking(orch, message):
                 async with _turn_lease(orch, session_id, side_question=side_question) as acquired:
                     if not acquired:
-                        await end(TURN_BUSY_REPLY)
+                        await end(refusal_reply(TURN_BUSY_REPLY))
                         return
                     if not _instance_matches(session_id, expected_session_instance):
                         await queue.put(("session_replaced", None))
@@ -2439,6 +2442,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             await end(full)
         except turn_interrupts.TurnIdInUse:
             await end("Turn ID already in use.")
+        except TurnStopped as exc:            # H061: the hub ended a turn that had stalled
+            await end(str(exc))
         except asyncio.CancelledError:
             if not turn_interrupts.absorb(live):
                 raise  # client disconnected → propagate so the turn actually stops
@@ -3274,7 +3279,10 @@ def _build_mcp_server():
     }
 
     async def _runner(agent_id: str, text: str) -> str:
-        return await orch.handle_input(text, channel="mcp", agent_override=agent_id)
+        reply = await orch.handle_input(text, channel="mcp", agent_override=agent_id)
+        if not_answered(reply):
+            raise RuntimeError(reply)          # the client reads a tool error, not an answer
+        return reply
 
     allowed = orch.get_setting("mcp.exposed_agents", None)
     route_tools = _build_mcp_route_tools()

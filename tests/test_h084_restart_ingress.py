@@ -7,6 +7,7 @@ import pytest
 from agents.core.commands import SlashCommand, build_default_registry
 from agents.core.orchestrator import Orchestrator
 from agents.core.restart_runtime import runtime_for
+from agents.core.turn_runtime import SessionState
 
 
 @pytest.mark.asyncio
@@ -65,7 +66,7 @@ async def test_replacement_named_pause_does_not_gain_control_admission():
 async def test_waiting_standalone_turn_rechecks_after_lock():
     orch = Orchestrator.__new__(Orchestrator)
     orch._turn_lease_max_wait = 1
-    lock = asyncio.Lock()
+    lock = SessionState()
     await lock.acquire()
     orch._turn_leases = {'session': lock}
     started = asyncio.Event()

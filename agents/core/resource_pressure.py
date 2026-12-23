@@ -7,6 +7,8 @@ autonomy observer (whose samples stop with autonomy off or ESTOP engaged):
 
 - **Thresholds** are the observer's (85 % elevated, 95 % critical, for memory and for
   every watched volume — ``/`` and the data home's).
+  Inside a container with a memory limit the hub's share of that limit counts too,
+  whichever of the two is higher (:func:`cgroup_memory_percent`).
 - **Hysteresis.** A condition is raised at once; it clears — or steps down from
   critical to elevated — only after :data:`RECOVERY_SAMPLES` samples in a row under
   its line by :data:`RECOVERY_MARGIN` points, so a flapping reading does not clear and
@@ -40,6 +42,7 @@ DEFAULT_THRESHOLDS = {"ram_warn": 85.0, "ram_critical": 95.0, "disk_warn": 85.0,
 RECOVERY_SAMPLES = 3
 RECOVERY_MARGIN = 5.0
 BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
+CGROUP_ROOT = Path("/sys/fs/cgroup")
 STATE_FILE = "resource_pressure.json"
 LEVEL_NAMES = {1: "elevated", 2: "critical"}
 
@@ -76,6 +79,37 @@ def current_boot_id() -> str:
         pass
     booted = _boot_time()
     return f"boot-{int(booted)}" if booted is not None else "unknown"
+
+
+def _cgroup_reading(folder: Path, limit: str, usage: str, cache: str) -> float | None:
+    try:
+        ceiling = int((folder / limit).read_text(encoding="ascii"))      # "max" is no number
+        used = int((folder / usage).read_text(encoding="ascii"))
+        if not 0 < ceiling < 2**60:       # cgroup v1 writes "no limit" as a huge page count
+            return None
+        for line in (folder / "memory.stat").read_text(encoding="ascii").splitlines():
+            name, _, value = line.partition(" ")
+            if name == cache:
+                used -= int(value)
+    except (OSError, ValueError):
+        return None
+    return max(0.0, min(100.0, 100.0 * used / ceiling))
+
+
+def cgroup_memory_percent(root: Path = CGROUP_ROOT) -> float | None:
+    """H061 — how much of its own memory limit this container uses, without the page cache the
+    kernel can take back; None outside a cgroup with a limit (and on other systems)."""
+    v2 = _cgroup_reading(root, "memory.max", "memory.current", "inactive_file")
+    if v2 is not None:
+        return v2
+    return _cgroup_reading(root / "memory", "memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file")
+
+
+def hub_sample() -> Sample:
+    """What the hub watches: the machine, or its container when that is closer to its limit."""
+    sample = take_sample(watched_paths())
+    readings = [percent for percent in (sample.memory, cgroup_memory_percent()) if percent is not None]
+    return Sample(memory=max(readings, default=None), disks=sample.disks)
 
 
 def take_sample(paths: list[str]) -> Sample:
@@ -307,11 +341,11 @@ def monitor() -> PressureMonitor:
         from .paths import data_root
 
         _MONITOR = PressureMonitor(Path(data_root()) / STATE_FILE,
-                                   sampler=lambda: take_sample(watched_paths()))
+                                   sampler=hub_sample)
     return _MONITOR
 
 
 __all__ = [
     "CONDITIONS", "DEFAULT_THRESHOLDS", "RECOVERY_MARGIN", "RECOVERY_SAMPLES", "PressureMonitor", "Sample",
-    "current_boot_id", "monitor", "take_sample", "watched_paths",
+    "cgroup_memory_percent", "current_boot_id", "hub_sample", "monitor", "take_sample", "watched_paths",
 ]

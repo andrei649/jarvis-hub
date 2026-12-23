@@ -1462,6 +1462,47 @@ already running: stop one with `POST /api/subagents/{id}/stop`.
 **Rollback:** set `llm.delegate_task` off (it applies at once); the routes, the pause and the
 timeout stay.
 
+### `sessions.max_concurrent_sessions`, `sessions.stale_turn_seconds` — H061
+
+**`sessions.max_concurrent_sessions`** (default 12, a whole number 1..256, read each time a
+turn starts). How many conversation turns the hub works on at the same time, whatever they
+came in through: chat, a channel, the API, a webhook, a room, MCP `ask_*`, a workflow step,
+the builder, arena, notes, eval and widget routes, a Kanban worker. A turn that starts
+further turns (a crew, a delegated step) shares its own place with them. One conversation
+still runs one chat turn at a time. A message past the bound waits in order for a place, for
+up to three minutes, then is answered that the hub is busy and can be sent again; it never
+ran. The OpenAI-compatible API answers `429 hub_busy` and an MCP call a tool error. A webhook
+that found no place for any turn, of an agent or of a workflow, answers `503` with
+`Retry-After` and its idempotency key stays usable. A workflow or crew whose step finds no
+place stops there and is reported as failed. When earlier steps of a webhook's workflow had
+already run, the answer is `200` with `"ok": false`, the hook's last delivery names the step
+that found no place, and a retry with the same key does not run it again, because that would
+repeat those steps. Background work that only runs when a conversation is idle does not wait.
+A stored value that is not in range is read as the default, never as unlimited. `nerva
+status` shows the places in use.
+
+Outside this number, on purpose: commands answered without a model (`/status`, `/stop`,
+`/pause`, `/approvals`, `/steer`, `/goal stop` and the others in `CONTROL_COMMANDS`,
+`agents/core/commands.py`), so a full hub can still be inspected and stopped; and `/btw` side
+questions, of which two run at the same time beside the cap. A command is still answered after
+the message its own chat is working on. Sub-agents, autonomy jobs and Nerva Workspace are not
+conversation turns and keep their own limits.
+
+**`sessions.stale_turn_seconds`** (default 1800; 0 = off, else 60..86400). A turn that showed
+no progress for this long (no model text, no tool event, no wait for your answer) is ended:
+its sender is told, its place and its conversation are free again, and whatever it left
+running can no longer write to that conversation or call a tool. A step that had already
+started may still finish. The bound is never shorter than the longest model call the agent
+timeouts allow, plus a minute.
+
+Not settings: every minute the hub also looks at memory. Above 85% (of the machine, or of the
+container's own limit) conversations unused for five minutes leave memory, above 95% every
+idle one does, and past 128 loaded ones the longest unused leave in any case. A conversation
+leaves only when its saved copy reads back identical, and it is read back on its next use.
+One with images, an imported or a rewound history, or a turn running, stays.
+
+**Rollback:** set the first to 256 and the second to 0.
+
 ### `autonomy.subagent_worktrees`, `autonomy.subagent_stall_seconds`, `autonomy.worktree_auto_reclaim` (+ `autonomy.worktree_reclaim_max_age_hours`) — G18
 
 **`autonomy.subagent_worktrees`** (default **off**, read at each spawn). On: a delegated child

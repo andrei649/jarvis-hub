@@ -43,6 +43,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from agents.core.action_origin import INBOUND_ACTION_ORIGIN, bind_action_origin, reset_action_origin
 from agents.core.security.taint import TaintedStr
+from agents.core.turn_runtime import TURN_CAPACITY_REPLY
 from agents.core.web_helpers import nocache_json, error_json
 from agents.core.app_state import get_orch
 from agents.core.routers._deps import admin_guard
@@ -571,6 +572,10 @@ def _workflow_output(pipeline, result) -> tuple[str, str]:
     if result.get("_ok") is False:
         errors = result.get("_errors")
         failed = [_event_name(step, 64) for step in errors if isinstance(step, str)] if isinstance(errors, list) else []
+        if result.get("_hub_full"):
+            # H061: earlier steps ran, so this outcome is kept: a retry would run them again.
+            return "", (f"the workflow stopped part-way, no free place at {', '.join(failed)} on a full hub: "
+                        "nothing delivered, and a retry with the same key does not run it again")
         return "", "the workflow run failed" + (f" at {', '.join(failed)}" if failed else "") + ": nothing delivered"
     for step in reversed(_run_order(pipeline)):
         out = result.get(getattr(step, "id", None))
@@ -776,6 +781,15 @@ def _public_outcome(response) -> dict:
             if isinstance(body.get(k), (bool, str))}
 
 
+def _hub_full(store, hook_id: str, channel: str, target: str):
+    """H061: the hub was full and no turn ran. The sender is told to try again; a 5xx gives
+    its idempotency key back."""
+    _record(store, hook_id, channel, False, "the hub was running as many turns as it may")
+    busy = nocache_json({"ok": False, "target": target, "error": "the hub is busy; try again"}, status_code=503)
+    busy.headers["Retry-After"] = "30"
+    return busy
+
+
 async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: bytes, request: Request):
     """Run one authenticated delivery of an enabled hook, as the route did before H659."""
     # H153 — the event list and the prompt template, H039 — the payload filter, all from
@@ -807,6 +821,8 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
             # The turn did not finish: say so on the hook, and let the sender's retry run it.
             _record(store, hook_id, channel, False, f"the turn failed: {type(exc).__name__}")
             raise
+        if reply == TURN_CAPACITY_REPLY:
+            return _hub_full(store, hook_id, channel, hook["target"])
         delivery = await _deliver(orch, store, live, reply if isinstance(reply, str) else str(reply), event,
                                   in_session=True)
         return _answer({"ok": True, "target": hook["target"], "response": reply, "delivery": delivery})
@@ -817,6 +833,7 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
         _record(store, hook_id, channel, False, "workflow execution is not available on this hub")
         return nocache_json({"error": "workflow execution not available"}, status_code=501)
     from agents.core.routers.workflows import resolve_pipeline
+    from agents.core.workflows.engine import never_started
     try:
         pipeline = resolve_pipeline(orch, hook["target"])
     except Exception as exc:
@@ -837,6 +854,8 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
         return error_json(exc, 200, "workflow run failed", extra={"ok": False, "target": hook["target"]})
     finally:
         reset_action_origin(origin_token)
+    if never_started(result):
+        return _hub_full(store, hook_id, channel, hook["target"])
     try:
         out, why = _workflow_output(pipeline, result)
     except Exception:

@@ -201,8 +201,10 @@ def test_the_sentinel_table_still_matches_the_hub():
     )
     from agents.core.orchestrator import TURN_BUSY_REPLY
     from agents.core.session_continuation import CONTINUATION_REFUSED_REPLY
+    from agents.core.turn_runtime import TURN_CAPACITY_REPLY, TURN_STALLED_REPLY
 
     for constant in (_APPROVAL_REPLY, TURN_BUSY_REPLY, CONTEXT_REFUSED_REPLY,
+                     TURN_CAPACITY_REPLY, TURN_STALLED_REPLY,
                      CONTINUATION_REFUSED_REPLY, LOCAL_SELECTION_UNAVAILABLE_REPLY,
                      CLOUD_SELECTION_UNAVAILABLE_REPLY, THINKING_EXHAUSTED_REPLY):
         assert constant.strip() in _NOT_AN_ANSWER, (

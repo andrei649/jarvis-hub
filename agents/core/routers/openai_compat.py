@@ -50,7 +50,7 @@ from agents.core.channels.outbound_stream import final_text
 from agents.core.openai_api import policy, protocol
 from agents.core.openai_api.protocol import ApiError
 from agents.core.openai_api.store import ApiKey, get_store
-from agents.core.openai_api.turn import NoModel, TurnBusy, TurnIncomplete, run_turn
+from agents.core.openai_api.turn import HubBusy, NoModel, TurnBusy, TurnIncomplete, run_turn
 
 logger = logging.getLogger("nerva.openai_api")
 
@@ -183,6 +183,9 @@ def _check_size(request: Request, text: str) -> None:
 
 
 def _turn_error(exc: Exception) -> ApiError:
+    if isinstance(exc, HubBusy):
+        return ApiError(429, "Nerva is already working on as many conversations as it may at once. "
+                        "Try again in a moment.", code="hub_busy", err_type="rate_limit_error")
     if isinstance(exc, TurnBusy):
         return ApiError(409, "Nerva is still answering the previous message in this conversation.",
                         code="conversation_busy")

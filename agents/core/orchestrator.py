@@ -84,6 +84,7 @@ from . import project_context  # H594: the project's convention files
 from . import power  # H182: keep awake while a turn runs
 from . import mem_trim  # H448: give freed heap pages back after a turn
 from . import session_runtime  # H076: the model, effort and voice chosen for a turn
+from . import turn_runtime  # H061: who owns a running turn, the cap, what idle chats keep
 from .plugin_manager import PluginManager  # CLN-2: owns the live-plugin registry + I/O
 from .learning.loop import LearningLoop
 from .skills.loader import SkillLoader
@@ -156,7 +157,8 @@ def is_failed_turn_reply(agent_id: str | None, response: object) -> bool:
         (isinstance(response, str) and response.startswith("[data handling error:"))
         or is_backend_failure_reply(response)
         or (agent_id and re.match(rf"^\[{re.escape(agent_id)} (error|timeout)\b", str(response)))
-        or response in (NO_MODEL_REPLY, TURN_BUSY_REPLY, CONTEXT_REFUSED_REPLY, CONTINUATION_REFUSED_REPLY,
+        or response in (NO_MODEL_REPLY, TURN_BUSY_REPLY, turn_runtime.TURN_CAPACITY_REPLY,
+                        turn_runtime.TURN_STALLED_REPLY, CONTEXT_REFUSED_REPLY, CONTINUATION_REFUSED_REPLY,
                         CHAT_AGENT_UNAVAILABLE_REPLY, skill_bundles.SkillUnavailable.reply())
     )
 
@@ -327,11 +329,6 @@ NO_MODEL_REPLY = (
     "and load a model, then try again — or enable DEMO mode in the "
     "HUD to preview the interface."
 )
-_held_turn_leases: contextvars.ContextVar = contextvars.ContextVar(
-    "nerva_held_turn_leases", default=frozenset()
-)
-#: H019: this turn's row in ``Orchestrator._turn_holders`` (surface, session, start).
-_turn_holder: contextvars.ContextVar = contextvars.ContextVar("nerva_turn_holder", default=None)
 # Hermes absorption, wave 1 — who is speaking in this turn (channel, sender, owner?),
 # established by the channel or the web endpoint and read by the slash-command plane.
 _turn_principal: contextvars.ContextVar = contextvars.ContextVar(
@@ -758,6 +755,27 @@ def _core_block_key(orch) -> tuple:
     return cache_key
 
 
+def _takes_a_place(turn):
+    """H061: a turn that came in without a session's lease (a webhook, a room, MCP, a
+    workflow step) still runs in one of the hub's places, and the sweep still watches it.
+    It answers that the hub is full, or that the turn was ended, as its reply."""
+    signature = inspect.signature(turn)
+
+    @functools.wraps(turn)
+    async def placed(self, text, *args, **kwargs):
+        given = signature.bind(self, text, *args, **kwargs).arguments
+        try:
+            async with turn_runtime.place(self, text, surface=str(given.get("channel", "voice")),
+                                             session_id=given.get("session_id")) as admitted:
+                if not admitted:
+                    return turn_runtime.TURN_CAPACITY_REPLY
+                return await turn(self, text, *args, **kwargs)
+        except turn_runtime.TurnStopped as exc:
+            return str(exc)
+
+    return placed
+
+
 class Orchestrator:
     # DRA-08: the reply-target resolver is pure and stateless (no per-instance
     # config), so it lives on the class. That also keeps `channel_handler`
@@ -1042,10 +1060,10 @@ class Orchestrator:
         self._channel_sessions: dict[str, str] = {}
         self._channel_lifecycle = None
         self._pending_inputs = None
-        self._turn_leases: dict[str, asyncio.Lock] = {}
+        self._turn_leases: dict[str, turn_runtime.SessionState] = {}
         self._turn_lease_max_wait: float = _TURN_LEASE_MAX_WAIT_SECONDS
-        # H019: one row per turn holding a session's turn lease (turn_slots/turn_holders).
-        self._turn_holders: dict[int, dict] = {}
+        # H019: every turn holding a session's turn lease (turn_slots/turn_holders).
+        self._turn_holders: dict[int, turn_runtime.TurnRun] = {}
         self.commands = build_default_registry()
         self._last_channel: str = "unknown"
         self._settings_watcher_task: Optional[asyncio.Task] = None
@@ -2505,6 +2523,8 @@ class Orchestrator:
                     await self.channel_manager.send(
                         decision.target.channel, response, **{**kwargs, "voice": False, "plain": True})
                 return response
+            if not observe_only:
+                pending_scope.enter_context(turn_runtime.speaking(self, text))
             pending = self._pending_input_service()
             if pending is not None and not observe_only:
                 pending_scope.enter_context(pending.bind(source, kwargs))
@@ -2577,6 +2597,8 @@ class Orchestrator:
             except (SessionResetError, OSError, OverflowError):
                 logger.warning("channel session lifecycle unavailable", exc_info=True)
                 response = UNAVAILABLE
+            except turn_runtime.TurnStopped as exc:      # H061: logged where it was ended
+                response = None if observe_only else str(exc)
             except Exception:
                 # H069: a failed turn is never invisible on the channel it came from.
                 logger.exception("channel turn failed on %s", channel)
@@ -3103,7 +3125,7 @@ class Orchestrator:
         try:
             async with self.turn_lease(base) as acquired:
                 if not acquired:
-                    return TURN_BUSY_REPLY
+                    return turn_runtime.refusal_reply(TURN_BUSY_REPLY)
                 if change.kind == "open":
                     return await Orchestrator._open_direct_session(self, base, change)
                 return await Orchestrator._replace_direct_session(self, base, change)
@@ -3153,7 +3175,7 @@ class Orchestrator:
             return f"You are already in that conversation. {await session_commands.state_line(self, sid)}"
         async with self.turn_lease(sid) as acquired:
             if not acquired:
-                return TURN_BUSY_REPLY
+                return turn_runtime.refusal_reply(TURN_BUSY_REPLY)
             await session_commands.load(self, sid, instance)
             if base == self._session_id_default:
                 self._session_id_default = sid
@@ -3168,7 +3190,7 @@ class Orchestrator:
         is said about it comes last, also when the turn was stopped: the move stands."""
         try:
             async with self.turn_lease(retry.session_id) as acquired:
-                return await turn() if acquired else TURN_BUSY_REPLY
+                return await turn() if acquired else turn_runtime.refusal_reply(TURN_BUSY_REPLY)
         finally:
             await session_commands.note_retry(self, retry.session_id, retry.lead)
 
@@ -3200,7 +3222,7 @@ class Orchestrator:
             return None
         async with self.turn_lease() as acquired:
             if not acquired:
-                return TURN_BUSY_REPLY
+                return turn_runtime.refusal_reply(TURN_BUSY_REPLY)
             from agents.core.lifecycle_budget import WARMUP
 
             if WARMUP.warming:   # H677: named, so a slow first reply is not a mystery
@@ -3327,7 +3349,7 @@ class Orchestrator:
                 return await self._channel_turn(text, source.channel, observe_only=True, draft=draft)
             async with self.turn_lease() as acquired:
                 if not acquired:
-                    return TURN_BUSY_REPLY
+                    return turn_runtime.refusal_reply(TURN_BUSY_REPLY)
                 with service.track(self._session_id_default):
                     return await self._channel_turn(text, source.channel, observe_only=False, draft=draft)
         except (SessionResetError, OverflowError, OSError):
@@ -3408,19 +3430,26 @@ class Orchestrator:
         another turn held it past the wait bound — the caller answers `TURN_BUSY_REPLY`
         instead of starting a second turn on the same transcript. Re-entrant within one
         turn's context: a workflow step that calls back into the orchestrator inherits the
-        lease rather than deadlocking on it. Never raises.
+        lease rather than deadlocking on it; a task that outlived its turn does not.
+
+        H061: a turn's first lease also takes one of the hub's places
+        (`sessions.max_concurrent_sessions`), waiting for one within the same bound, unless
+        it is a control command's (`turn_runtime.speaking`);
+        `turn_runtime.refusal_reply` says which of the two refused. Taking the lease
+        never raises. Leaving it raises `TurnStopped` when the sweep ended the turn.
         """
         from .restart_runtime import runtime_for
 
         asked = time.perf_counter()
+        turn_runtime.note_refusal(capacity=False)
         runtime = runtime_for(self)
         probe = runtime.acquire("turn", allow_reentrant=True)
         if probe is None:
             yield False
             return
         key = self._lease_key(session_key)
-        held = _held_turn_leases.get()
-        if key in held:
+        run = turn_runtime.enclosing_run()
+        if turn_runtime.holds(key):
             try:
                 with probe.bind():
                     yield True
@@ -3439,12 +3468,14 @@ class Orchestrator:
                     if not stale.locked():
                         del table[stale_key]
                         finished.pop(stale_key, None)
-            lock = asyncio.Lock()
+            lock = turn_runtime.SessionState()
             table[key] = lock
         # Leave the boundary to a follow-up from the person who just spoke.
         if idle_only and (lock.locked() or time.monotonic() - finished.get(key, -10.0) < 2):
             yield False
             return
+        gate = turn_runtime.gate_for(self)
+        deadline = time.monotonic() + max_wait
         try:
             if idle_only:
                 await lock.acquire()
@@ -3458,44 +3489,80 @@ class Orchestrator:
             )
             yield False
             return
+        placed = False
+        if run is None and turn_runtime.needs_place():
+            # One place per turn: a lease taken inside one already held (a channel turn
+            # holds its base key, then its session's) is the same turn. The session's lease
+            # comes first, so messages queued in one chat never take more than one place.
+            try:
+                placed = (gate.claim_now() if idle_only
+                          else await gate.claim(max(0.0, deadline - time.monotonic())))
+            except BaseException:
+                lock.release()
+                raise
+            if not placed:
+                lock.release()
+                if not idle_only:
+                    logger.warning("the hub is at its cap of %d running turns — a message was answered "
+                                   "busy after waiting %.0fs", turn_runtime.cap(self), max_wait)
+                turn_runtime.note_refusal(capacity=True)
+                yield False
+                return
         # Closing admission while this coroutine waited must not start a new
         # standalone turn. A live admitted parent in this same task may finish.
         admission = runtime.acquire("turn", allow_reentrant=True)
         if admission is None:
+            if placed:
+                gate.release()
             lock.release()
             yield False
             return
         binding = admission.bind()
         binding.__enter__()
-        token = _held_turn_leases.set(held | {key})
         # H072: a door with no queue of its own (the web) dates its message here.
         arrived_token = MESSAGE_ARRIVED.set(asked) if MESSAGE_ARRIVED.get() is None else None
-        # H019: one slot per turn — a lease taken inside one already held (a channel turn
-        # holds its base key, then its session's) is the same turn, not another slot; its
-        # holder row follows it to the session it takes last (the one it runs on).
+        # H019: the turn's holder row names the session it took last (the one it runs on).
         holders = self.__dict__.setdefault("_turn_holders", {})
-        holder = _turn_holder.get() if held else None
-        holder_token = None
-        if not held:
-            holder = {"surface": current_principal().channel, "session_id": key,
-                      "started_at": time.time()}
-            holders[id(holder)] = holder
-            holder_token = _turn_holder.set(holder)
-        elif holder is not None:
-            holder["session_id"] = key
+        outermost = run is None
+        if run is None:
+            run = turn_runtime.TurnRun(current_principal().channel, holders, gate=gate if placed else None)
+        inside = run.enter()
+        run.hold(key, lock)
+        tokens = turn_runtime.bind_lease(run, key)
         try:
-            yield True
+            with run.ending() if outermost else nullcontext():
+                await self._reload_evicted_transcript(key)
+                yield True
         finally:
-            if holder_token is not None:
-                holders.pop(id(holder), None)
-                _turn_holder.reset(holder_token)
             if arrived_token is not None:
                 MESSAGE_ARRIVED.reset(arrived_token)
-            _held_turn_leases.reset(token)
-            finished[key] = time.monotonic()
-            lock.release()
+            turn_runtime.reset_lease(tokens)
+            if run.owns(key):
+                finished[key] = time.monotonic()
+            run.let_go(key)
+            run.leave(inside)
             binding.__exit__(None, None, None)
             admission.release()
+
+    async def _reload_evicted_transcript(self, key: str) -> None:
+        """H061 — a turn finds its conversation in memory even when the sweep let it go. One
+        that cannot be read back is left out: its next read or write is refused, so the
+        turn fails instead of answering without the history or writing over it."""
+        conversation = getattr(getattr(self, "memory", None), "conversation", None)
+        if key not in (getattr(conversation, "evicted", None) or ()):
+            return
+        try:
+            await conversation.reload_evicted(key)
+        except Exception:
+            logger.warning("an idle conversation could not be read back from disk", exc_info=True)
+
+    def longest_model_call_seconds(self) -> float:
+        """The longest one model call may take with the current settings (``_agent_timeout``)."""
+        flat, reasoning = (
+            _finite_seconds(self.get_setting(key, default), default) or default
+            for key, default in (("agents.agent_timeout_seconds", DEFAULT_AGENT_TIMEOUT),
+                                 ("agents.reasoning_timeout_seconds", DEFAULT_REASONING_TIMEOUT)))
+        return min(max(TIMEOUT_MIN_SECONDS, flat, reasoning), TIMEOUT_MAX_SECONDS)
 
     def restart_work_pending(self) -> bool:
         """Conservative live-work probe; exceptions make the runtime drain refuse.
@@ -3504,7 +3571,7 @@ class Orchestrator:
         queued ingress so their tasks settle through the closed admission gate.
         This is a prerequisite probe, not authority to restart the process.
         """
-        if self.turn_slots()["running"]:
+        if self.__dict__.get("_turn_holders"):
             return True
         manager = getattr(self, "channel_manager", None)
         if manager is not None:
@@ -3534,9 +3601,11 @@ class Orchestrator:
     def turn_slots(self) -> dict:
         """H019 — turn slots in use, for ``nerva status``: how many turns (or session
         changes made under a lease) hold a session's turn lease right now. The lease allows
-        one per session; nothing caps them hub-wide, so ``cap`` is None."""
-        running = len(self.__dict__.get("_turn_holders", {}))
-        return {"running": running, "per_session": 1, "cap": None}
+        one per session; ``cap`` is how many the hub runs at once (H061). A control command
+        and a ``/btw`` side question take none of these places."""
+        running = sum(1 for run in list(self.__dict__.get("_turn_holders", {}).values())
+                      if run.placed and not run.beside)
+        return {"running": running, "per_session": 1, "cap": turn_runtime.cap(self)}
 
     def turn_holders(self, *, now: Optional[float] = None) -> list[dict]:
         """H019 — who holds the turn slots (Hermes' one row per slot holder): for each
@@ -3545,7 +3614,8 @@ class Orchestrator:
         when it took the slot (epoch seconds) and its age in whole seconds; oldest first.
         Raw values: ``GET /api/status/slots`` (user-guarded) filters them for the wire."""
         current = time.time() if now is None else now
-        rows = [dict(row) for row in list(self.__dict__.get("_turn_holders", {}).values())]
+        rows = [{"surface": run.surface, "session_id": run.session_id, "started_at": run.started_at}
+                for run in list(self.__dict__.get("_turn_holders", {}).values()) if not run.beside]
         rows.sort(key=lambda row: row["started_at"])
         for row in rows:
             row["age_s"] = max(0, int(current - row["started_at"]))
@@ -3822,6 +3892,7 @@ class Orchestrator:
         turns = getattr(conversation, "sessions", {}).get(sid) or []
         return any(getattr(turn, "media", None) for turn in turns)
 
+    @_takes_a_place
     @measure_turn_latency
     async def handle_input(self, text: str, channel: str = "voice", agent_override: str = None,
                            session_id: str = None, preload_skills: tuple[str, ...] = ()) -> str:
@@ -4192,6 +4263,7 @@ class Orchestrator:
         )
         return synthesized
 
+    @_takes_a_place
     @measure_turn_latency
     async def handle_input_stream(self, text: str, channel: str = "voice", on_token: Callable = None,
                                   agent_override: str = None, session_id: str = None,
@@ -6161,7 +6233,7 @@ class Orchestrator:
         if self._session_has_media(key):
             return {"ran": False, "reason": "image_history_not_promotable", "actions": []}
         lock = self.__dict__.get("_turn_leases", {}).get(key)
-        if lock is not None and lock.locked() and key not in _held_turn_leases.get():
+        if lock is not None and lock.locked() and not turn_runtime.holds(key):
             return {"ran": False, "reason": "turn_in_flight", "actions": []}
         try:
             turns = await self.memory.get_history(key, last_n=None)

@@ -7534,6 +7534,14 @@ _NOT_AN_ANSWER: dict[str, str] = {
     # agents.core.orchestrator.TURN_BUSY_REPLY
     "I'm still working on your previous message — send that again in a moment.":
         "the session was busy with the previous turn",
+    # agents.core.turn_runtime.TURN_CAPACITY_REPLY
+    "I'm already working on as many conversations as I can handle at once — "
+    "send that again in a moment.":
+        "the hub was already running as many turns as it may",
+    # agents.core.turn_runtime.TURN_STALLED_REPLY
+    "I stopped working on that message: it had made no progress for too long. A step that "
+    "was already running may still finish, so check what changed before you send it again.":
+        "the hub ended the turn: it had made no progress for too long",
     # agents.core.conversation_clock.CONTEXT_REFUSED_REPLY
     "I stopped this turn because its context could not be safely prepared. Please retry; if this persists, reduce the context size.":
         "the turn was refused: its context could not be safely prepared",

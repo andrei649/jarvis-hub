@@ -22,12 +22,16 @@ class SelectedImageTurn:
 
 
 def history_fingerprint(orch, session_id: str) -> str:
-    """Fingerprint the entire in-process transcript and its session instance."""
+    """Fingerprint the entire in-process transcript, its session instance and its revision.
+
+    Not the list object: an idle conversation that left memory and was read back unchanged
+    (H061) is the same conversation, and an open review of it stays good."""
     conversation = orch.memory.conversation
     turns = conversation.sessions.get(session_id)
     if turns is None:
         raise ValueError("image session unavailable")
-    state = (conversation.instances.get(session_id), id(turns), [turn.to_dict() for turn in turns])
+    state = (conversation.instances.get(session_id), conversation.revisions.get(session_id, 0),
+             [turn.to_dict() for turn in turns])
     encoded = json.dumps(state, ensure_ascii=False, separators=(",", ":"),
                          allow_nan=False).encode("utf-8")
     return sha256(encoded).hexdigest()
@@ -51,6 +55,11 @@ async def prepare_selected_image_turn(
         # foreign ancestry end to end, refuse rather than rely on a missing
         # orchestrator principal bind in the admin-guarded composer route.
         raise ValueError("foreign image history is unavailable")
+
+    # H061: the fingerprint reads the transcript in memory; one let go while idle comes back.
+    reload_evicted = getattr(orch.memory.conversation, "reload_evicted", None)
+    if callable(reload_evicted):
+        await reload_evicted(session_id)
 
     # Orchestrator's session is request-local. Restore both context variables even
     # when prompt construction or route selection raises.

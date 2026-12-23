@@ -38,6 +38,10 @@ class TurnBusy(Exception):
     """Another turn holds this conversation's lease."""
 
 
+class HubBusy(TurnBusy):
+    """The hub already runs as many turns as it may (H061)."""
+
+
 class TurnIncomplete(Exception):
     """The turn ended without an answer (an error, a refusal, an empty reply).
 
@@ -87,8 +91,13 @@ async def _lease(orch, session_id: str):
     if lease is None:
         yield True
         return
-    async with lease(session_id) as acquired:
-        yield acquired
+    from agents.core.turn_runtime import TurnStopped
+
+    try:
+        async with lease(session_id) as acquired:
+            yield acquired
+    except TurnStopped as exc:
+        raise TurnIncomplete("turn_stalled") from exc
 
 
 async def _load_session(orch, session_id: str) -> None:
@@ -129,6 +138,7 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         reset_turn_principal,
     )
     from agents.core.turn_approvals import open_turn_approvals, reset_turn_approvals
+    from agents.core.turn_runtime import TURN_CAPACITY_REPLY, refusal_reply
     from agents.core.turn_usage import turn_usage_scope
 
     speaker = speaker_for(key)
@@ -143,7 +153,7 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         with turn_usage_scope() as collector, listening:
             async with _lease(orch, session_id) as acquired:
                 if not acquired:
-                    raise TurnBusy()
+                    raise HubBusy() if refusal_reply(TURN_BUSY_REPLY) == TURN_CAPACITY_REPLY else TurnBusy()
                 if known_session:
                     await _load_session(orch, session_id)
                 kwargs = {"channel": speaker.channel, "agent_override": agent_override, "session_id": session_id}
@@ -178,5 +188,5 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
     return TurnOutcome(text=final_text(reply), approvals=approvals, usage=usage)
 
 
-__all__ = ["CHANNEL", "NoModel", "Speaker", "TurnBusy", "TurnIncomplete", "TurnOutcome", "run_turn",
+__all__ = ["CHANNEL", "HubBusy", "NoModel", "Speaker", "TurnBusy", "TurnIncomplete", "TurnOutcome", "run_turn",
            "speaker_for"]

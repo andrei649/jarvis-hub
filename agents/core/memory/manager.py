@@ -20,6 +20,7 @@ from typing import Optional
 
 from ..action_origin import INBOUND_ACTION_ORIGIN, origin_for_channel
 from ..security import taint
+from ..turn_runtime import TurnAbandoned, run_abandoned
 from . import persistence
 from .conversation import ConversationMemory, UnverifiedRewind
 from .graph import KnowledgeGraph, create_graph
@@ -301,6 +302,8 @@ class MemoryManager:
 
     async def resume_session(self, session_id: str) -> bool:
         async with self._lock:
+            if session_id in getattr(self.conversation, "evicted", ()):
+                await self.conversation.reload_evicted(session_id)
             self._ensure_rewind_ready(session_id, activate=True)
             manager = getattr(self, "_checkpoint_mgr", None)
             if manager is not None and manager._conn is not None:
@@ -380,7 +383,12 @@ class MemoryManager:
                        channel: str = None, tools: list[str] | None = None,
                        media: dict | None = None, model_calls: list[dict] | None = None,
                        tool_activity: dict | None = None, reply_usage: dict | None = None):
+        if run_abandoned(session_id):
+            # H061: a step left behind by a turn the hub ended; the conversation went on.
+            raise TurnAbandoned("this turn was ended and no longer owns its conversation")
         async with self._lock:
+            if session_id in getattr(self.conversation, "evicted", ()):
+                await self.conversation.reload_evicted(session_id)
             self._ensure_rewind_ready(session_id)
             imported = False
             manager = getattr(self, "_checkpoint_mgr", None)
@@ -964,9 +972,11 @@ class MemoryManager:
         vectors = await asyncio.to_thread(self._vector_count)
         async with self._lock:
             return {
-                "sessions": len(self.conversation.sessions),
+                # H061: a session let out of memory is still one of the hub's sessions.
+                "sessions": len(self.conversation.sessions) + len(self.conversation.evicted),
                 "current_session": self.conversation.current_session_id,
-                "total_turns": sum(len(t) for t in self.conversation.sessions.values()),
+                "total_turns": (sum(len(t) for t in self.conversation.sessions.values())
+                                + sum(self.conversation.evicted.values())),
                 "vectors": vectors,
                 "agent_contexts": list(self.agent_contexts.keys()),
             }

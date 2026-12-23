@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
 from agents.core.routers._deps import user_guard
+from agents.core.turn_runtime import not_answered
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["eval"])
@@ -62,7 +63,10 @@ async def run_eval_dataset(body: DatasetRunBody):
         return nocache_json({"error": "not initialized"}, status_code=503)
 
     async def _runner(prompt: str) -> str:
-        return await orch.handle_input(prompt, channel="eval")
+        reply = await orch.handle_input(prompt, channel="eval")
+        if not_answered(reply):
+            raise RuntimeError(reply)          # the case failed; that text is not its answer
+        return reply
 
     result = await _get_dataset_store().run_dataset(body.name, _runner, body.version)
     status = 404 if result.get("error") else 200

@@ -19,6 +19,7 @@ from .. import session_commands
 from ..commands import side_question_command_name
 from ..paths import data_path
 from ..session_runtime import carry_choices
+from ..turn_runtime import SessionState, TurnStopped, note_turn_progress, refusal_reply
 from .outbound_safety import FAILED_TURN_REPLY
 from .route_targets import RouteTargets
 from .session import SessionSource, build_session_key, session_type
@@ -41,6 +42,7 @@ _activity = contextvars.ContextVar("nerva-session-activity", default=None)
 
 def note_session_activity() -> None:
     """Token/tool/processing activity, scoped to the actual inbound turn."""
+    note_turn_progress()
     callback = _activity.get()
     if callback is not None:
         callback()
@@ -157,7 +159,12 @@ class ChannelSessionLifecycle:
         if self.closed:
             raise SessionResetError("Session lifecycle is closed")
         episode = self.stalls.begin(base)
-        token = _activity.set(lambda: self.stalls.progress(base, episode))
+
+        def moved():
+            note_turn_progress()
+            self.stalls.progress(base, episode)
+
+        token = _activity.set(moved)
         watcher = asyncio.create_task(self._watch_stall(base, episode))
         try:
             yield
@@ -196,7 +203,7 @@ class ChannelSessionLifecycle:
             async with self._current_session(source, base=base, kind=kind, shared=shared, text=text,
                                              authorize_reset=authorize_reset, new_topic=new_topic) as current:
                 if current is None:
-                    return TURN_BUSY_REPLY
+                    return refusal_reply(TURN_BUSY_REPLY)
                 selected, previous, title = current
                 if title is not None:
                     prepared = session_commands.Prepared(lead=RESET_ACK, copied=False, title=title)
@@ -406,16 +413,17 @@ class ChannelSessionLifecycle:
             return await self.run(source, "", shared=shared, new_topic=change, authorize_reset=authorize)
         base = self.orch._session_id_default if shared else build_session_key(source)
         kind = session_type(source)
+        moved = None      # what to say about the route once a retried turn runs on it
         try:
             if self.closed:
                 raise SessionResetError("Session lifecycle is closed")
             async with AsyncExitStack() as leases:
                 if not await leases.enter_async_context(self.orch.turn_lease(base)):
-                    return TURN_BUSY_REPLY
+                    return refusal_reply(TURN_BUSY_REPLY)
                 state = self.store.state(base)
                 actual = self.selected(base, state, shared=shared)
                 if not await leases.enter_async_context(self.orch.turn_lease(actual)):
-                    return TURN_BUSY_REPLY
+                    return refusal_reply(TURN_BUSY_REPLY)
                 if change.kind == "open":
                     return await self._open(source, change, base=base, state=state, actual=actual,
                                             shared=shared, authorize=authorize, leases=leases)
@@ -428,7 +436,7 @@ class ChannelSessionLifecycle:
                 prepared = await session_commands.prepare(self.orch, actual, change)
                 key = generation_key(base, state.generation + 1)
                 if not await leases.enter_async_context(self.orch.turn_lease(key)):
-                    return TURN_BUSY_REPLY
+                    return refusal_reply(TURN_BUSY_REPLY)
                 self._authorized(authorize)
                 selected = await self._new_memory_session(key, prior_route=False)
                 try:
@@ -445,6 +453,7 @@ class ChannelSessionLifecycle:
                     session_commands.follow(str(actual), str(selected), prepared, channel=source.channel)
                 if prepared.retry is None:
                     return await session_commands.report(self.orch, selected, prepared)
+                moved = (selected, prepared.lead)
                 lead = session_commands.retry_lead.set(prepared.lead)
                 try:
                     return await self._turn(source, prepared.retry, base=base, kind=kind,
@@ -457,6 +466,10 @@ class ChannelSessionLifecycle:
                             f"{await session_commands.state_line(self.orch, selected)}")
                 finally:
                     session_commands.retry_lead.reset(lead)
+        except TurnStopped as exc:       # H061: the hub ended the retried turn; the move stands
+            if moved is None:
+                raise
+            return f"{exc}\n\n{moved[1]} {await session_commands.state_line(self.orch, moved[0])}"
         except session_commands.ChangeRefused as exc:
             return exc.reply
         except (SessionResetError, RewindRefused, OSError, ValueError, KeyError, TypeError):
@@ -501,7 +514,7 @@ class ChannelSessionLifecycle:
             raise refuse("That conversation holds messages from another chat or tool; open it on the desktop. "
                          "Nothing changed.")
         if not await leases.enter_async_context(self.orch.turn_lease(sid)):
-            return TURN_BUSY_REPLY
+            return refusal_reply(TURN_BUSY_REPLY)
         await session_commands.load(self.orch, sid, instance)
         self._authorized(authorize)
         self.targets.set(base, state.generation, sid)
@@ -556,7 +569,7 @@ class ChannelSessionLifecycle:
                 continue
             locks = self.orch.__dict__.setdefault("_turn_leases", {})
             temporary = state.base not in locks
-            lock = locks.setdefault(state.base, asyncio.Lock())
+            lock = locks.setdefault(state.base, SessionState())
             current = self.selected(state.base, state)
             actual = locks.get(current)
             if lock.locked() or (actual is not None and actual.locked()):
