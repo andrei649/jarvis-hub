@@ -165,7 +165,9 @@ async def prepare_turn(orch, sid, route, agent, *, limit, runs, since, wall_seco
     return principal, when
 
 
-async def run_turn(orch, sid, state, principal):
+async def run_turn(orch, sid, state, principal, *, may_send=None, heading=""):
+    """One local turn. On Telegram its reply is sent to the chat, unless *may_send* says the
+    owner cancelled it in the meantime."""
     from . import chat_cloud_history
     from .llm.physical_local import physical_local_scope
     from .orchestrator import (
@@ -195,7 +197,9 @@ async def run_turn(orch, sid, state, principal):
         raise HeartbeatRefused("No matching saved reply was confirmed. Review the conversation before retrying.")
     if channel == "telegram":
         live_owner(orch, sid, state["route"])
-        if not await _deliver(orch, state["route"], reply):
+        if may_send is not None and not await may_send():
+            return
+        if not await _deliver(orch, state["route"], heading + reply):
             raise HeartbeatRefused("Telegram delivery was not confirmed. Check before resuming.")
         _touch_route(orch, state["route"])
 

@@ -16,13 +16,28 @@ An owner stop settles on an enabled scheduler sweep, including while a run waits
 
 In a saved desktop Chat, open **Background work** (**Activitate în fundal**) beside the message box. Choose a local agent, enter a plain instruction and select **Start background task**. Try “List the decisions in this conversation.” Leave the hub running. You can work in a different conversation while you wait.
 
-* In an idle Chat, `/bg List the decisions in this conversation` queues one turn with Jarvis. Use `/bg status` or `/bg cancel` there. Use the panel while the chat is busy.
+* In Chat, `/bg List the decisions in this conversation` queues one turn with Jarvis. `/bg status` and `/bg cancel` answer at once, even while a reply or the task itself is running. A new `/bg` instruction waits for the running reply. If you cancel while it waits, it does not start, and says so.
 * Each saved conversation can have one queued or running task alongside its recurring instruction. The turn waits for an idle conversation and uses its history. The model runs locally. Tools can use the network and change files or external services.
 * The owner sees active tasks and notices beside the composer. Visible Chat windows check about every 15 seconds. The list shows up to 50 recent conversations plus the selected one. Refresh the list if a request was interrupted.
 * Choose **Refresh saved messages** to read the result in the current chat, or **Open conversation** to read another chat in a separate window. Your draft stays in the original window. Several results can share a notice. **Dismiss notice** clears that notice without deleting messages. A review stays visible even if a later reply succeeds.
 * **Cancel background task** targets the selected run. An in-flight tool can still finish. Check the conversation and any external effects before repeating work. Archiving cancels queued work. A turn already underway can finish.
 
-Queued tasks survive a restart. If the hub stopped during a turn, Nerva avoids replaying it automatically. Check what happened, cancel any stranded running task and decide whether to start again. Dismiss the review when done. Notices appear inside desktop Chat. Native mobile and other channels have no equivalent panel.
+Queued tasks survive a restart. If the hub stopped during a turn, Nerva avoids replaying it automatically. Check what happened, cancel any stranded running task and decide whether to start again. Dismiss the review when done. A turn that has shown no sign of life for two minutes after its hub stopped is marked **interrupted** once a hub runs again. Notices appear inside desktop Chat. Native mobile has no equivalent panel.
+
+### From Telegram
+
+The owner can send the same commands in a direct Telegram conversation. `/bg List the decisions in this conversation` queues the task. The local model's reply is sent to that chat, under the line “Background task finished.”, and saved in the conversation. The reply leaves this machine through Telegram, like any other answer there.
+
+* The task uses that conversation, so your next ordinary message waits for it, and is answered “still working” after three minutes. `/bg status`, `/bg cancel`, `/btw` and `/agents` do not wait.
+* If the task fails, or the hub stopped during it, the chat gets one short notice with the reason. It contains no conversation text. If you started a new conversation first, the task does not run and the notice says so.
+* Nerva checks the owner, the direct conversation and the cancellation again just before sending. A send that Telegram did not confirm is not repeated. Review it in **Background work** on the desktop.
+* This needs separate channel sessions (**memory.cross_channel_sessions** off). Groups, guests and other channels cannot use it. Queued work waits if the Telegram connection is not up yet after a restart.
+
+### See what is running
+
+`/agents` in desktop Chat or in the owner's direct Telegram conversation lists running background tasks, chat turns, sub-agents, scheduled jobs, approved tasks, goals and open code sessions, each with its age. A job is listed whether its schedule or you started it, and as **waiting** while its script waits for approval. The list leaves out instructions, goal texts and conversation titles. It does show the names of your scheduled jobs. A reminder, or a job whose name repeats its own instruction, appears by its id and type; `/jobs` shows the names. Generation started from other screens, such as Workshop, is not listed. `/agents stop bg-1a2b3c4d` cancels a background task from any conversation, and `/agents stop <sub-agent id>` stops a sub-agent. Manage a job from **Scheduled jobs**, a goal with `/goal`.
+
+When background sub-agents finish (a delegation, or `/review`), the conversation that started them gets one notice for the group: in the chat on Telegram, in **Background work** on the desktop. It waits up to a minute for the others in the group. `/delegations collect` then shows each result once. Work started outside a conversation, by a guest or by another sub-agent has no notice. `/delegations` still lists it.
 
 ## Repeat an instruction in the same conversation
 

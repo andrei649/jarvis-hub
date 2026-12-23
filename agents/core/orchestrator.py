@@ -66,6 +66,7 @@ from .commands import (
     ADMIN,
     CommandOutcome,
     CommandRegistry,
+    MESSAGE_ARRIVED,
     Principal,
     build_default_registry,
     checkpoint_command_name,
@@ -3316,6 +3317,7 @@ class Orchestrator:
         """
         from .restart_runtime import runtime_for
 
+        asked = time.perf_counter()
         runtime = runtime_for(self)
         probe = runtime.acquire("turn", allow_reentrant=True)
         if probe is None:
@@ -3371,6 +3373,8 @@ class Orchestrator:
         binding = admission.bind()
         binding.__enter__()
         token = _held_turn_leases.set(held | {key})
+        # H072: a door with no queue of its own (the web) dates its message here.
+        arrived_token = MESSAGE_ARRIVED.set(asked) if MESSAGE_ARRIVED.get() is None else None
         # H019: one slot per turn — a lease taken inside one already held (a channel turn
         # holds its base key, then its session's) is the same turn, not another slot; its
         # holder row follows it to the session it takes last (the one it runs on).
@@ -3390,6 +3394,8 @@ class Orchestrator:
             if holder_token is not None:
                 holders.pop(id(holder), None)
                 _turn_holder.reset(holder_token)
+            if arrived_token is not None:
+                MESSAGE_ARRIVED.reset(arrived_token)
             _held_turn_leases.reset(token)
             finished[key] = time.monotonic()
             lock.release()

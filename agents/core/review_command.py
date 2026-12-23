@@ -213,7 +213,7 @@ async def review_command(ctx: Any) -> str:
     if out.get("status") != "running":
         return format_findings(out, note)
     return (f"{goal}: a read-only reviewer started ({out['id']}){note}. Its findings arrive once — "
-            "read them with /delegations.")
+            "read them with /delegations collect. A notice appears in this conversation when it finishes.")
 
 
 def format_findings(out: dict, note: str = "") -> str:

@@ -741,7 +741,8 @@ class TaskQueue:
             )
         """)
         delegation_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(subagent_delegations)")}
-        for col, sql_type in (("resumed_at", "REAL"), ("resumed_by", "TEXT"), ("resumed_from", "TEXT")):
+        for col, sql_type in (("resumed_at", "REAL"), ("resumed_by", "TEXT"), ("resumed_from", "TEXT"),
+                              ("origin_json", "TEXT"), ("announced_at", "REAL")):
             if col not in delegation_columns:
                 self._conn.execute(f"ALTER TABLE subagent_delegations ADD COLUMN {col} {sql_type}")
         self._conn.execute(
@@ -5569,16 +5570,52 @@ class TaskQueue:
             self._conn.execute(
                 "INSERT INTO subagent_delegations (delegation_id, spawn_id, boot_id, kind, parent, agent, "
                 "parent_session, child_session, goal, background, status, created_at, heartbeat_at, "
-                "activity_at, worktree_json, transcript_path, resumed_from) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "activity_at, worktree_json, transcript_path, resumed_from, origin_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
+                "COALESCE(?, (SELECT origin_json FROM subagent_delegations WHERE delegation_id=?)))",
                 (str(row["delegation_id"]), str(row["spawn_id"]), str(row["boot_id"]),
                  str(row.get("kind") or "delegate")[:20], str(row.get("parent") or "")[:200],
                  str(row.get("agent") or "")[:80], _opt_text(row.get("parent_session"), 200),
                  _opt_text(row.get("child_session"), 200), str(row.get("goal") or "")[:DELEGATION_GOAL_MAX],
                  1 if row.get("background") else 0, "running", now, now, now,
                  _json_or_none(row.get("worktree")), _opt_text(row.get("transcript_path"), 1000),
+                 _opt_text(row.get("resumed_from"), 80),
+                 json.dumps(row["origin"], sort_keys=True) if row.get("origin") else None,
                  _opt_text(row.get("resumed_from"), 80)),
             )
             self._conn.commit()
+
+    def delegation_unannounced(self, since: float) -> list[dict]:
+        """H072: finished background results nobody has received and no notice has named,
+        grouped by the conversation that started them. A row whose origin is unknown has
+        nowhere to be announced; ``/delegations`` still lists it."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT delegation_id, status, finished_at, origin_json FROM subagent_delegations "
+                "WHERE background=1 AND origin_json IS NOT NULL AND announced_at IS NULL "
+                "AND delivered_at IS NULL AND status IN ('done','failed','stopped','lost') "
+                "AND finished_at >= ? ORDER BY finished_at LIMIT 500", (float(since),)).fetchall()
+            running = {row["origin_json"] for row in self._conn.execute(
+                "SELECT DISTINCT origin_json FROM subagent_delegations WHERE status='running' "
+                "AND background=1 AND origin_json IS NOT NULL").fetchall()} if rows else set()
+        groups: dict[str, dict] = {}
+        for row in rows:
+            group = groups.setdefault(row["origin_json"], {
+                "origin": json.loads(row["origin_json"]), "more_running": row["origin_json"] in running,
+                "first_finished_at": row["finished_at"], "results": []})
+            group["results"].append((row["delegation_id"], row["status"]))
+        return list(groups.values())
+
+    def delegation_announce(self, delegation_ids: list[str]) -> list[str]:
+        """Take these results for one notice, before it is sent. The results themselves stay
+        unclaimed. Returns the ones that were still unannounced and unreceived."""
+        now = time.time()
+        with self._lock:
+            taken = [key for key in delegation_ids if self._conn.execute(
+                "UPDATE subagent_delegations SET announced_at=? WHERE delegation_id=? "
+                "AND announced_at IS NULL AND delivered_at IS NULL", (now, str(key))).rowcount]
+            self._conn.commit()
+        return taken
 
     def delegation_touch(self, delegation_id: str, *, heartbeat_at: float | None = None,
                          activity_at: float | None = None, stalled_at: float | None = None,
@@ -6013,4 +6050,6 @@ def _delegation_row(row: dict) -> dict:
         except ValueError:
             out[key] = None
     out["background"] = bool(out.get("background"))
+    out.pop("origin_json", None)     # where its notice goes; no listing shows it
+    out.pop("announced_at", None)
     return out

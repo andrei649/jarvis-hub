@@ -911,6 +911,27 @@ def _parent_session() -> Optional[str]:
         return None
 
 
+def _origin() -> Optional[dict]:
+    """H072: the owner conversation (desktop Chat or a Telegram DM) a background spawn is
+    made from, so its completion can be announced there. None for a child's own child, a
+    guest, a group or a caller outside any conversation."""
+    if _CURRENT_SPAWN.get() is not None:
+        return None
+    try:
+        from .orchestrator import _active_session, current_principal
+        from .session_heartbeat_route import HeartbeatRefused, owner_route
+
+        session = _active_session.get()
+        try:
+            return ({**owner_route(current_principal()), "session": session}
+                    if isinstance(session, str) and session else None)
+        except HeartbeatRefused:
+            return None
+    except Exception:  # noqa: BLE001
+        logger.warning("sub-agent origin unavailable; its completion is not announced", exc_info=True)
+        return None
+
+
 def _worktree_view(report: Optional[dict]) -> Optional[dict]:
     """What the parent is told about a child's tree: its branch, whether it was kept, the
     commits and files it changed, and the stale-file reminder (H401) when it changed any."""
@@ -1405,7 +1426,7 @@ class SubAgentManager:
                         transcript.append("end", status="failed", error="worktree_unavailable", detail=detail)
                 if tree is not None:
                     rec["worktree"] = tree.to_dict() if hasattr(tree, "to_dict") else dict(tree)
-            await self._durable_start(rec, task)
+            await self._durable_start(rec, task, _origin() if background and _resume_from is None else None)
             if rec["status"] != "running":
                 if rec["status"] == "stopping":
                     self._set_status(rec, "stopped")
@@ -1601,14 +1622,14 @@ class SubAgentManager:
         return {"id": spawn_id, "status": status, "events": events,
                 "next": events[-1]["seq"] if events else after}
 
-    async def _durable_start(self, rec: dict, task: str) -> None:
+    async def _durable_start(self, rec: dict, task: str, origin: Optional[dict] = None) -> None:
         await self._store_call("delegation_start", {
             "delegation_id": rec["delegation_id"], "spawn_id": rec["id"], "boot_id": self.boot_id,
             "kind": rec["kind"], "parent": rec["parent"], "agent": rec["agent"],
             "parent_session": rec.get("parent_session"), "child_session": rec["session_id"],
             "goal": task, "background": rec["background"], "created_at": rec["created_at"],
             "worktree": rec.get("worktree"), "transcript_path": rec.get("transcript"),
-            "resumed_from": rec.get("resumed_from")})
+            "resumed_from": rec.get("resumed_from"), "origin": origin})
         if rec.get("resumed_from"):
             await self._store_call("delegation_bind_resume", rec["resumed_from"], rec["delegation_id"])
 

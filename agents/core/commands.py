@@ -20,6 +20,7 @@ module the HTTP routes call (the e-stop sentinel), and they never reach the mode
 
 from __future__ import annotations
 
+import contextvars
 import inspect
 import logging
 import re
@@ -102,10 +103,26 @@ def checkpoint_command_name(text: str) -> str | None:
     return name if name in {"rollback", "checkpoints"} else None
 
 
+#: H072: what ``/bg`` reads or stops, as opposed to an instruction it starts. A phone
+#: keyboard capitalises the first letter, so case does not matter.
+BACKGROUND_CONTROLS = frozenset({"", "status", "cancel", "stop"})
+
+#: H072: when the message being answered arrived (``time.perf_counter``), before it waited for
+#: its chat's lane or for a turn lease. ``/bg cancel`` answers beside the running turn, so it
+#: can overtake a ``/bg`` instruction sent earlier; this tells the two apart.
+MESSAGE_ARRIVED: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "nerva_message_arrived", default=None)
+
+
 def side_question_command_name(text: str) -> str | None:
-    """Identify a raw ``/btw`` side question or ``/steer`` mid-turn guidance (H414/H395); recognition grants no authority."""
+    """Identify a raw ``/btw`` side question, ``/steer`` mid-turn guidance (H414/H395), or a
+    look at (or a stop of) background work (H072), which would otherwise wait for the very
+    turn it asks about. Recognition grants no authority."""
     name = _raw_command_name(text)
-    return name if name in {"btw", "steer"} else None
+    if name == "bg":
+        words = (_COMMAND_RE.fullmatch(text.strip()).group(2) or "").strip().lower()
+        return name if words in BACKGROUND_CONTROLS else None
+    return name if name in {"btw", "steer", "agents"} else None
 
 
 def preappend_command_name(text: str) -> str | None:
@@ -1294,6 +1311,7 @@ async def _memory(ctx: CommandContext) -> str:
 
 
 def build_default_registry() -> CommandRegistry:
+    from .agent_commands import agents_command
     from .channel_directory_commands import channels_command, sethome_command
     from .checkpoint_commands import checkpoint_command
     from .diagnostic_commands import debug_command
@@ -1395,8 +1413,10 @@ def build_default_registry() -> CommandRegistry:
                                    usage="[interval] <prompt> [--times N] [--until <cond>] | status | pause | resume | stop"))
     registry.register(SlashCommand("proactive", "same as /loop", loop_command, tier=ADMIN,
                                    usage="[interval] <prompt> | status | pause | resume | stop"))
-    registry.register(SlashCommand("bg", "run a local turn in the background in desktop Chat",
+    registry.register(SlashCommand("bg", "run a local turn in the background and get its reply here",
                                    background_command, tier=ADMIN, usage="<instruction> | status | cancel"))
+    registry.register(SlashCommand("agents", "what is running now: background tasks, sub-agents, jobs, approved work",
+                                   agents_command, tier=ADMIN, usage="[stop <id>]"))
     registry.register(SlashCommand("heartbeat", "repeat a bounded prompt in this conversation",
                                    heartbeat_command, tier=ADMIN, aliases=("hb",),
                                    usage="every <interval> <prompt> [--times N] | status | pause | resume | clear"))

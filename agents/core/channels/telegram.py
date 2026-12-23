@@ -77,7 +77,7 @@ from .sticker_reader import turn_text as sticker_turn_text
 from .outbound_safety import may_become_silence, safe_stream_prefix, sanitize_outbound
 from .render import chunk, to_plain, to_telegram_html
 from .spoken_reply import REASON_SEND, Audio, SpokenReply
-from ..commands import side_question_command_name
+from ..commands import MESSAGE_ARRIVED, side_question_command_name
 from ..command_source import plaintext_restart, restart_command_text
 from ..log_safe import log_safe
 from ..settings_db import get_value
@@ -2360,25 +2360,34 @@ class TelegramChannel(ChannelAdapter):
         mark = (chat_id, str(uid))
         if session_meta.get("message_thread_id") is not None:
             mark += (session_meta["message_thread_id"],)
-        side_question = side_question_command_name(turn) is not None
+        side_question = side_question_command_name(turn)
+        arrived = time.perf_counter()
+
+        async def run(spoken):
+            token = MESSAGE_ARRIVED.set(arrived)
+            try:
+                await self._run_turn(chat_id, uid, turn, spoken=spoken, **session_meta)
+            finally:
+                MESSAGE_ARRIVED.reset(token)
+
         if side_question or self._refused_here(chat_id, uid, turn, session_meta):
             # H414: a /btw is asked beside the running turn, so it does not queue behind
             # that chat's lane. It has a lane of its own (still counted by settle/drain),
             # takes no voice mark, and the held pieces were already flushed in order.
             # H058: so is a command this sender may not run here — it changes nothing, and
             # its refusal is answered at once instead of after the chat's running turn, on
-            # a lane of its own: never behind a /btw still waiting on its model call.
-            def work():
-                return self._run_turn(chat_id, uid, turn, spoken=False, **session_meta)
-
+            # a lane of its own: never behind a /btw still waiting on its model call. H072:
+            # nor is a look at, or a stop of, background work.
             if chat_id is None or self._lanes is None:
-                await work()
+                await run(False)
             else:
-                self._lanes.submit(("side-question" if side_question else "refused", chat_id), work)
+                lane = ("background" if side_question in {"bg", "agents"}
+                        else "side-question" if side_question else "refused")
+                self._lanes.submit((lane, chat_id), lambda: run(False))
             return
         spoken = mark in self._voice_pending
         self._voice_pending.discard(mark)
-        await self._in_chat(chat_id, lambda: self._run_turn(chat_id, uid, turn, spoken=spoken, **session_meta))
+        await self._in_chat(chat_id, lambda: run(spoken))
 
     def _refused_here(self, chat_id, uid, turn: str, session_meta: dict) -> bool:
         """H058 — whether *turn* is a command this sender may not run in this chat (judged by

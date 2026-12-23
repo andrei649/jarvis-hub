@@ -297,17 +297,20 @@ class ChannelSessionLifecycle:
         nothing. A route whose session is not loaded is resumed only when the route is
         already known; an unknown route has no conversation to ask about.
 
+        H072: ``/bg status``, ``/bg cancel`` and ``/agents`` come the same way: the turn they
+        ask about holds this route. ``/agents`` needs no conversation of its own.
+
         H058: a sender who may not run ``/btw`` here gets the access gate's audited refusal
         first — before anything about this route (whether it has a conversation) is said."""
         judge = getattr(self.orch, "_slash_access_denial", None)
         denied = await judge(text) if callable(judge) else None
         if denied is not None:
             return denied.reply
-        none_yet = (
-            "No turn is running in this conversation right now; send your message directly."
-            if side_question_command_name(text) == "steer"
-            else "There is no conversation here to ask about yet."
-        )
+        name = side_question_command_name(text)
+        none_yet = {
+            "steer": "No turn is running in this conversation right now; send your message directly.",
+            "bg": "No background task here. Use /bg <instruction> to start one.",
+        }.get(name, "There is no conversation here to ask about yet.")
         state = self.store.state(base)
         default = self.orch._session_id_default
         selected = self.orch._channel_sessions.get(base)
@@ -315,10 +318,11 @@ class ChannelSessionLifecycle:
             selected = default if shared and state.generation == 0 else generation_key(base, state.generation)
         sessions = getattr(getattr(self.orch.memory, "conversation", None), "sessions", {})
         if selected not in sessions:
-            if not (state.active or selected == default or base in self.orch._channel_sessions):
-                return none_yet
-            if not await self.orch.memory.resume_session(selected):
-                return none_yet
+            known = state.active or selected == default or base in self.orch._channel_sessions
+            if not known or not await self.orch.memory.resume_session(selected):
+                if name != "agents":
+                    return none_yet
+                selected = default
         return await self.orch._run_side_question(selected, text, source.channel)
 
     async def undo(self, source: SessionSource, *, shared=False) -> str:

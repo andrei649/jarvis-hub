@@ -1492,6 +1492,16 @@ class JobStore:
         return JobRun(run_id, job_id, row["started_at"], finished, status, summary,
                       summary if status == STATUS_FAILED else None), failures
 
+    def pending_runs(self, limit: int = 100) -> list[dict]:
+        """H072: the runs that started and have no outcome, oldest first. A schedule slot
+        leaves only this, never a ``job_requests`` row. ``script_state`` is None unless the
+        run waits for, or finishes, a governed script."""
+        with self._lock:
+            rows = self._conn.execute("""SELECT r.job_id, r.started_at, s.state AS script_state
+                FROM job_runs r LEFT JOIN job_script_attempts s ON s.id=r.id
+                WHERE r.status='pending' ORDER BY r.id LIMIT ?""", (int(limit),)).fetchall()
+        return [dict(row) for row in rows]
+
     def pending_direct_jobs(self) -> list[str]:
         with self._lock:
             rows = self._conn.execute("""SELECT DISTINCT d.job_id FROM job_direct_attempts d
