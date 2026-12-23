@@ -15,6 +15,7 @@ from .session_continuation import (
     MAX_TURNS,
     ContinuationRefused,
     identity,
+    load_for_paging,
     prepare_session,
 )
 from .validation import is_valid_session_id
@@ -51,11 +52,11 @@ async def read_transcript(orch, session_id, *, references=False, transfer=False,
 
 
 @asynccontextmanager
-async def reviewed_transcript(orch, session_id, *, references=False, transfer=False):
-    """Keep the same turn lease through a caller's checked copy or move."""
+async def _leased(orch, session_id, **lease):
+    """Hold the turn lease of one existing session and yield the identity it has now."""
     if not is_valid_session_id(session_id):
         raise ContinuationRefused("invalid_identifier", 422)
-    async with orch.turn_lease(session_id) as acquired:
+    async with orch.turn_lease(session_id, **lease) as acquired:
         if not acquired:
             raise ContinuationRefused("source_busy")
         cp = orch.checkpoints
@@ -65,6 +66,77 @@ async def reviewed_transcript(orch, session_id, *, references=False, transfer=Fa
             expected = identity(cp._conn, session_id)
             if expected is None:
                 raise ContinuationRefused("session_not_found", 404)
+        yield expected
+
+
+def _rows(history, ineligible, *, references):
+    """The user and assistant turns of *history*, and for each whether it may be cited as the
+    owner's own: nothing after foreign, image-derived or quoted text may."""
+    turns, eligible = [], []
+    for turn, row in enumerate(history):
+        if not isinstance(row, dict) or row.get("role") not in {"user", "assistant", "system"}:
+            raise ContinuationRefused("invalid_history")
+        if row["role"] == "system":
+            continue
+        if references and (row.get("media") or row.get("foreign_origin") or row.get("history_source")):
+            ineligible = True
+        content, agent, timestamp = row.get("content"), row.get("agent_id"), row.get("timestamp")
+        if (not isinstance(content, str) or not isinstance(timestamp, str)
+                or (agent is not None and not isinstance(agent, str))):
+            raise ContinuationRefused("invalid_history")
+        turns.append({"turn": turn, "role": row["role"], "content": content,
+                      "agent_id": agent, "timestamp": timestamp})
+        eligible.append(not ineligible)
+    return turns, eligible
+
+
+def redact_row(scanner, row):
+    """Mask recognized secrets in the text fields of *row*, in place."""
+    for field in ("content", "agent_id", "timestamp"):
+        if row[field] is not None:
+            value = scanner.redact(row[field])
+            if not isinstance(value, str):
+                raise RuntimeError("transcript redaction unavailable")
+            row[field] = value
+    return row
+
+
+async def read_page_rows(orch, session_id, *, max_wait):
+    """The current turns for a reader that shows a page of them at a time.
+
+    The same identity, import and rewind fences as a transcript, but without a transcript's
+    size limits: a chat the owner keeps longer than a copy may be is still searched and read.
+    The text here is NOT redacted; pass every row that is shown through :func:`redact_row`.
+    ``trusted`` is False for a row that could not be cited, ``held`` True for one that a model
+    which may answer from elsewhere must not see (``local_hold``). *max_wait* bounds the wait for a
+    conversation that is answering.
+    """
+    from .foreign_history import ForeignHistoryRefused, status_locked
+    from .memory.local_hold import held_turns
+
+    cp = orch.checkpoints
+    async with _leased(orch, session_id, max_wait=max_wait) as expected:
+        try:
+            async with orch.memory._lock:
+                orch.memory._ensure_rewind_ready(session_id, activate=False)
+            history = await load_for_paging(orch, session_id)
+            with cp._lock:
+                if identity(cp._conn, session_id) != expected:
+                    raise ContinuationRefused("history_identity_changed")
+                foreign = status_locked(cp._conn, session_id).tainted
+        except (RewindRefused, ForeignHistoryRefused) as exc:
+            raise ContinuationRefused("invalid_history") from exc
+    turns, eligible = _rows(history, foreign, references=True)
+    held = held_turns(history)
+    return [{**turn, "trusted": trusted, "held": held[turn["turn"]]}
+            for turn, trusted in zip(turns, eligible, strict=True)]
+
+
+@asynccontextmanager
+async def reviewed_transcript(orch, session_id, *, references=False, transfer=False):
+    """Keep the same turn lease through a caller's checked copy or move."""
+    async with _leased(orch, session_id) as expected:
+        cp = orch.checkpoints
         try:
             # Cold rewind snapshots are quarantined by ConversationMemory until the
             # manager verifies their durable head. Restore through that protocol
@@ -82,27 +154,12 @@ async def reviewed_transcript(orch, session_id, *, references=False, transfer=Fa
             raise ContinuationRefused("invalid_history")
         if len(history) > MAX_TRANSCRIPT_TURNS:
             raise ContinuationRefused("transcript_too_large", 413)
-        turns = []
-        eligible = []
         ineligible = False
         if references:
             from .foreign_history import status_locked
             with cp._lock:
                 ineligible = status_locked(cp._conn, session_id).tainted
-        for turn, row in enumerate(history):
-            if not isinstance(row, dict) or row.get("role") not in {"user", "assistant", "system"}:
-                raise ContinuationRefused("invalid_history")
-            if row["role"] == "system":
-                continue
-            if references and (row.get("media") or row.get("foreign_origin") or row.get("history_source")):
-                ineligible = True
-            content, agent, timestamp = row.get("content"), row.get("agent_id"), row.get("timestamp")
-            if (not isinstance(content, str) or not isinstance(timestamp, str)
-                    or (agent is not None and not isinstance(agent, str))):
-                raise ContinuationRefused("invalid_history")
-            turns.append({"turn": turn, "role": row["role"], "content": content,
-                          "agent_id": agent, "timestamp": timestamp})
-            eligible.append(not ineligible)
+        turns, eligible = _rows(history, ineligible, references=references)
         document = {"schema_version": 1, "session_id": session_id,
                     "scope": "retained_current_history", "redacted": True,
                     "turn_count": len(turns), "turns": turns}
@@ -110,12 +167,7 @@ async def reviewed_transcript(orch, session_id, *, references=False, transfer=Fa
         _encode(document)
         scanner = SecretScanner()
         for row, can_reference in zip(turns, eligible, strict=True):
-            for field in ("content", "agent_id", "timestamp"):
-                if row[field] is not None:
-                    value = scanner.redact(row[field])
-                    if not isinstance(value, str):
-                        raise RuntimeError("transcript redaction unavailable")
-                    row[field] = value
+            redact_row(scanner, row)
             if references and can_reference:
                 row["reference_revision"] = _revision(expected, session_id, row)
         with cp._lock:

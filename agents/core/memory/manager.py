@@ -382,7 +382,8 @@ class MemoryManager:
     async def add_turn(self, session_id: str, role: str, content: str, agent_id: str = None,
                        channel: str = None, tools: list[str] | None = None,
                        media: dict | None = None, model_calls: list[dict] | None = None,
-                       tool_activity: dict | None = None, reply_usage: dict | None = None):
+                       tool_activity: dict | None = None, reply_usage: dict | None = None,
+                       contributors: list[str] | None = None, exchange: str | None = None):
         if run_abandoned(session_id):
             # H061: a step left behind by a turn the hub ended; the conversation went on.
             raise TurnAbandoned("this turn was ended and no longer owns its conversation")
@@ -420,6 +421,10 @@ class MemoryManager:
             try:
                 # H443: the channel rides along to the write guard.
                 extra = {"channel": channel} if channel else {}
+                if contributors is not None:
+                    extra["contributors"] = contributors
+                if exchange is not None:
+                    extra["exchange"] = exchange
                 if tools or media is not None or model_calls or tool_activity is not None:
                     append_receipt = await self.conversation.add_turn(
                         session_id, role, content, agent_id,

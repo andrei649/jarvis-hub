@@ -56,6 +56,13 @@ SCHEMA_MAX_TOKENS = 64
 TEMPERATURE = 0
 SETTING = "memory.session_titles"
 FIRST_WORDS, MODEL, HUMAN, LINEAGE = "first_words", "model", "human", "lineage"
+#: Metadata key of a title made from a question that no strictly local agent had a part in
+#: (``memory.local_hold``). Without it a made title is not shown to a model elsewhere.
+OPEN_TITLE = "title_open"
+#: Metadata key of a continuation's title whose first name was typed or imported: that
+#: ``title_source``. Such a name says nothing of a question, so the kept messages decide.
+TITLE_ORIGIN = "title_origin"
+TYPED_TITLES = (HUMAN, "imported")
 
 #: H440 — what the upgrade call is constrained to when the backend supports a schema.
 TITLE_SCHEMA = {

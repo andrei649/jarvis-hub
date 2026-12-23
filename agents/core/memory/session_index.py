@@ -61,7 +61,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from agents.core.memory import cjk_fts
+from agents.core.memory import cjk_fts, local_hold
 from agents.core.memory.private_db import PRIVATE_MODE, ensure_private
 from agents.core.session_files import is_session_snapshot_payload, is_session_stem
 from agents.core.validation import is_valid_session_id
@@ -75,7 +75,7 @@ PENDING_NAME = "session_index.forget"
 #: no-FTS5 fallback.
 FTS5_MODULE = "fts5"
 #: Bumped when tables or snapshot classification change; an older index is rebuilt.
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 #: The turn prefix the index stores and matches — the scan reads the same prefix.
 MAX_TURN_CHARS = 20_000
 #: A snapshot larger than this is recorded as skipped, never parsed.
@@ -148,9 +148,16 @@ _TABLES = (
     " nturns INTEGER NOT NULL DEFAULT 0, digest TEXT NOT NULL DEFAULT '')",
     "CREATE TABLE turns (id INTEGER PRIMARY KEY, stem TEXT NOT NULL,"
     " session_id TEXT NOT NULL, turn_idx INTEGER NOT NULL, role TEXT NOT NULL,"
-    " content TEXT NOT NULL, ts TEXT, agent_id TEXT, media INTEGER NOT NULL)",
-    "CREATE INDEX idx_turns_stem ON turns(stem)",
+    " content TEXT NOT NULL, ts TEXT, agent_id TEXT, media INTEGER NOT NULL,"
+    " disclosure INTEGER NOT NULL, exchange TEXT)",
+    "CREATE INDEX idx_turns_stem ON turns(stem, exchange)",
 )
+_REPLY = "SELECT 1 FROM turns a WHERE a.stem = t.stem AND a.exchange = t.exchange AND a.role = 'assistant'"
+#: ``local_hold.held_turns`` as a condition on a row ``t`` of ``turns``.
+OPEN_TURN = (
+    f"(t.disclosure = {local_hold.OPEN} OR (t.disclosure = {local_hold.ASKED}"
+    f" AND EXISTS ({_REPLY} AND a.disclosure = {local_hold.OPEN})"
+    f" AND NOT EXISTS ({_REPLY} AND a.disclosure != {local_hold.OPEN})))")
 _DROPS = ("DROP TABLE IF EXISTS turn_fts", "DROP TABLE IF EXISTS turns",
           "DROP TABLE IF EXISTS sessions")
 
@@ -358,8 +365,11 @@ def read_snapshot(path: Path, limit: int, *, size: int | None = None) -> tuple[d
     return None, "non-session"
 
 
-def _fields(turn: object) -> tuple[str, str, str | None, str | None, int] | None:
-    """What the index stores of one turn, or None for a turn it skips."""
+def _fields(turn: object) -> tuple[str, str, str | None, str | None, int, int, str | None] | None:
+    """What the index stores of one turn, or None for a turn it skips. The last two fields are
+    what the turn says by itself about who may see it, and the mark it shares with its answer:
+    whether a question is held depends on that answer, which is appended after the question was
+    indexed (:data:`OPEN_TURN`)."""
     if not isinstance(turn, dict):
         return None
     content = turn.get("content")
@@ -369,7 +379,7 @@ def _fields(turn: object) -> tuple[str, str, str | None, str | None, int] | None
     agent = turn.get("agent_id")
     return (str(turn.get("role") or ""), content[:MAX_TURN_CHARS],
             ts if isinstance(ts, str) else None, agent if isinstance(agent, str) else None,
-            1 if turn.get("media") else 0)
+            1 if turn.get("media") else 0, local_hold.disclosure(turn), local_hold.exchange_of(turn))
 
 
 def _digest_update(digest: Any, turn: object) -> None:
@@ -418,11 +428,11 @@ def _index_file(conn: _IndexConnection, stem: str, path: Path) -> str:
         fields = _fields(turn)
         if fields is None:
             continue
-        role, content, ts, agent, media = fields
+        role, content, ts, agent, media, disclosure, exchange = fields
         cur = conn.execute(
-            "INSERT INTO turns (stem, session_id, turn_idx, role, content, ts, agent_id, media)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (stem, sid, index, role, content, ts, agent, media),
+            "INSERT INTO turns (stem, session_id, turn_idx, role, content, ts, agent_id, media, disclosure,"
+            " exchange) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (stem, sid, index, role, content, ts, agent, media, disclosure, exchange),
         )
         conn.execute("INSERT INTO turn_fts (rowid, seg) VALUES (?, ?)",
                      (cur.lastrowid, cjk_fts.index_text(content)))

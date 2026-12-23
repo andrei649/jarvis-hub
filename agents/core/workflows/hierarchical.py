@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import re
 
+from ..memory import local_hold
 from ..turn_runtime import TURN_CAPACITY_REPLY, not_answered
 
 logger = logging.getLogger("jarvis.workflows.hierarchical")
@@ -48,7 +49,8 @@ class HierarchicalManager:
 
     async def _run(self, agent: str, prompt: str) -> str:
         try:
-            reply = await self._orch.handle_input(prompt, channel="workflow", agent_override=agent)
+            with local_hold.run_step():
+                reply = await self._orch.handle_input(prompt, channel="workflow", agent_override=agent)
             return f"[error:{reply}]" if not_answered(reply) else reply
         except Exception:
             logger.exception("hierarchical workflow agent execution failed")
@@ -88,6 +90,10 @@ class HierarchicalManager:
 
     async def run(self, goal: str, crew: list[dict]) -> dict:
         """Coordinate *crew* toward *goal*: run → validate → redistribute → synthesize."""
+        with local_hold.hub_run():
+            return await self._run_crew(goal, crew)
+
+    async def _run_crew(self, goal: str, crew: list[dict]) -> dict:
         ctx: dict = {"_goal": goal}
         results: list[dict] = []
         for member in crew or []:

@@ -2061,10 +2061,12 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
             "name": "session_search",
             "gated": False,
             "description": (
-                "Search saved conversation text for all query words in one turn. In a strictly local "
-                "owner web chat, this includes unopened imports and returns a private, unsaved reply. "
+                "Find and read past conversations. With query, search saved text for all its words in "
+                "one turn. With session_id alone, read that conversation from the start; add around_turn "
+                "and around_timestamp (a hit's turn and timestamp) to read the messages around it. With no arguments, list conversations. "
                 "Pass next_cursor as cursor with the same query and filters to continue. Restart on "
-                "search_changed. Other allowed callers search snapshots only."
+                "search_changed. In a strictly local owner web chat, this includes unopened imports and "
+                "returns a private, unsaved reply. Other allowed callers reach saved snapshots only."
             ),
             "input_schema": {
                 "type": "object",
@@ -2072,10 +2074,11 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
                     "query": {"type": "string", "minLength": 1, "maxLength": 256},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 20},
                     "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "around_turn": {"type": "integer", "minimum": 0, "maximum": 1000000},
+                    "around_timestamp": {"type": "string", "minLength": 1, "maxLength": 64},
                     "cursor": {"type": "string", "maxLength": 74},
                     "role": {"type": "string", "enum": ["user", "assistant"]},
                 },
-                "required": ["query"],
                 "additionalProperties": False,
             },
             "capability_id": "tool:session_search",

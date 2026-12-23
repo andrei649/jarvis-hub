@@ -1,5 +1,6 @@
 """Explicit continuation: immutable seed and lineage share the checkpoint commit."""
 
+import asyncio
 import hashlib
 import json
 import sqlite3
@@ -13,11 +14,15 @@ from .memory.conversation import (
     validated_history_source,
     validated_workshop_source,
 )
+from .memory.local_hold import exchange_of, validated_contributors
+from .memory.session_index import MAX_INDEX_SNAPSHOT_BYTES
 from .session_document import PROJECT_ID_RE
 from .validation import is_valid_session_id
 
 MAX_SEED_BYTES = 512 * 1024
 MAX_TURNS = 100
+#: What a reader that pages may load: the largest snapshot the search index reads.
+MAX_PAGED_BYTES = MAX_INDEX_SNAPSHOT_BYTES
 MAX_DEPTH = 128
 
 
@@ -136,10 +141,12 @@ def validate_seed(row):
         raise ContinuationRefused("invalid_history") from None
 
 
-def seed_json(turns):
+def seed_json(turns, *, paged=False):
+    """The checked canonical JSON of *turns*. A copy is bounded by MAX_TURNS and MAX_SEED_BYTES;
+    a history that is only paged through (*paged*) keeps the owner's own length."""
     from .memory.conversation import validated_media
 
-    if not isinstance(turns, list) or not 0 < len(turns) <= MAX_TURNS:
+    if not isinstance(turns, list) or not turns or (len(turns) > MAX_TURNS and not paged):
         raise ContinuationRefused("invalid_or_oversized_history")
     result = []
     for turn in turns:
@@ -188,6 +195,12 @@ def seed_json(turns):
         tools = _tool_names(turn.get("tools"))   # H441: names only, absent when none
         if tools:
             carried["tools"] = tools
+        contributors = validated_contributors(turn.get("contributors"), turn["role"])
+        if contributors is not None and foreign_origin is None:   # else not known: the text is held
+            carried["contributors"] = contributors
+        exchange = exchange_of(turn)
+        if exchange is not None:
+            carried["exchange"] = exchange
         raw_media = turn.get("media")
         if raw_media is not None:
             # Snapshot loading may drop corrupted optional metadata; a new
@@ -199,7 +212,7 @@ def seed_json(turns):
         result.append(carried)
     try:
         value = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        if len(value.encode("utf-8")) > MAX_SEED_BYTES:
+        if len(value.encode("utf-8")) > (MAX_PAGED_BYTES if paged else MAX_SEED_BYTES):
             raise ContinuationRefused("invalid_or_oversized_history")
     except (TypeError, ValueError, UnicodeError):
         raise ContinuationRefused("invalid_history") from None
@@ -237,6 +250,23 @@ def _lineage_title(conn, source, root):
     stem = title_key(lineage_stem(base, numbered=numbered))
     return next_lineage_title(base, [title for _sid, title, _kind in title_rows(conn, stem, numbered=True)],
                               numbered=numbered)
+
+
+def _title_standing(conn, source, root):
+    """What decides whether a model elsewhere may see the continuation's name: the same as for
+    the name it was made from (``history_search._title_held``)."""
+    from .session_titles import LINEAGE, OPEN_TITLE, TITLE_ORIGIN, TYPED_TITLES, _stored_title
+
+    for sid in (source, root):
+        row = conn.execute("SELECT metadata FROM sessions WHERE id=?", (sid,)).fetchone()
+        title, kind = _stored_title(row[0] if row else None)
+        if title.strip():
+            meta = json.loads(row[0])
+            origin = meta.get(TITLE_ORIGIN) if kind == LINEAGE else kind
+            if origin in TYPED_TITLES:
+                return {TITLE_ORIGIN: origin}
+            return {OPEN_TITLE: True} if meta.get(OPEN_TITLE) is True else {}
+    return {}
 
 
 def _lineage_stamps(conn, source):
@@ -389,7 +419,7 @@ class ContinuationStore:
                                      "instance_id": instance}} if source_origin.tainted else {})
                 title = _lineage_title(conn, source, root)
                 if title:   # H440: "base #2", "base #3"… — never replaced by the model's upgrade
-                    metadata.update({"title": title, "title_source": "lineage"})
+                    metadata.update({"title": title, "title_source": "lineage", **_title_standing(conn, source, root)})
                 metadata.update(_lineage_stamps(conn, source))
                 conn.execute(
                     "INSERT INTO sessions(id, started_at, turn_count, instance_id, metadata) VALUES(?,?,?,?,?)",
@@ -463,8 +493,9 @@ def _fresh_editor_session(sid) -> bool:
     return acp_sessions.get(sid) is not None
 
 
-def _load_locked(orch, sid, *, saved_only=False):
-    """Normal callers hold both memory locks. Saved-only reads never touch live memory."""
+def _load_locked(orch, sid, *, saved_only=False, paged=False):
+    """Normal callers hold both memory locks. Saved-only reads never touch live memory.
+    *paged* lifts the size limits of a copy; its caller must not seed anything with the result."""
     from .foreign_history import seed as foreign_seed
     from .foreign_history import status_locked, validate_turn_lineage
     from .memory import persistence
@@ -533,7 +564,7 @@ def _load_locked(orch, sid, *, saved_only=False):
             if head is None or conversation.revisions.get(sid) != head[1]:
                 raise ContinuationRefused("invalid_history")
         else:
-            seed_json(turns)
+            seed_json(turns, paged=paged)
         return turns
     path = persistence.memory_dir() / f"{sid}.json"
     if saved_only and (path.is_symlink() or path.is_junction()):
@@ -542,9 +573,10 @@ def _load_locked(orch, sid, *, saved_only=False):
     if path.exists():
         # Never silently fall back to an old seed when a newer snapshot is corrupt.
         try:
+            limit = MAX_PAGED_BYTES if paged else MAX_SEED_BYTES + 4096
             with path.open("rb") as stream:
-                raw = stream.read(MAX_SEED_BYTES + 4097)
-            if len(raw) > MAX_SEED_BYTES + 4096:
+                raw = stream.read(limit + 1)
+            if len(raw) > limit:
                 raise ValueError
             document = json.loads(raw)
             if not isinstance(document, dict) or document.get("session_id") != sid:
@@ -573,7 +605,7 @@ def _load_locked(orch, sid, *, saved_only=False):
                         or known != instance):
                     raise ContinuationRefused("invalid_history")
             else:
-                seed_json(turns)
+                seed_json(turns, paged=paged)
                 if origin.tainted:
                     validate_turn_lineage(orch.checkpoints, sid, turns)
         except (OSError, ValueError, TypeError):
@@ -594,7 +626,8 @@ def _load_locked(orch, sid, *, saved_only=False):
         turn = Turn(
             value["role"], value["content"], value.get("agent_id"), value.get("token_count", 0),
             tools=value.get("tools"), media=restored_media(value.get("media")),
-            foreign_origin=value.get("foreign_origin"),
+            foreign_origin=value.get("foreign_origin"), contributors=value.get("contributors"),
+            exchange=value.get("exchange"),
             history_source=value.get("history_source") if not origin.tainted else None,
             board_sources=value.get("board_sources") if not origin.tainted and not legacy else None,
             workshop_source=value.get("workshop_source") if not origin.tainted and not legacy else None,
@@ -663,9 +696,7 @@ def saved_activity(orch, sid, instance, *, read_state=False):
         return unknown
 
 
-async def prepare_session(orch, sid):
-    """Load an explicitly addressed existing session without resuming the default."""
-    from .foreign_history import ForeignHistoryRefused
+def _check_addressable(orch, sid):
     if not is_valid_session_id(sid):
         raise ContinuationRefused("invalid_identifier", 422)
     if editor_session_closed(sid):
@@ -677,11 +708,34 @@ async def prepare_session(orch, sid):
     with orch.checkpoints._lock:
         if identity(orch.checkpoints._conn, sid) is None:
             raise ContinuationRefused("session_not_found", 404)
+
+
+async def prepare_session(orch, sid):
+    """Load an explicitly addressed existing session without resuming the default."""
+    from .foreign_history import ForeignHistoryRefused
+
+    _check_addressable(orch, sid)
     async with orch.memory._lock, orch.memory.conversation._lock:
         try:
             _load_locked(orch, sid)
         except ForeignHistoryRefused as exc:
             raise ContinuationRefused(exc.reason, exc.status) from exc
+
+
+async def load_for_paging(orch, sid):
+    """The current turns of an addressed session for a reader that holds its turn lease and
+    only shows pages of them. A conversation that is not open is read from its snapshot or
+    seed, off the event loop, and stays out of live memory."""
+    from .foreign_history import ForeignHistoryRefused
+
+    _check_addressable(orch, sid)
+    try:
+        if sid in orch.memory.conversation.sessions:
+            async with orch.memory._lock, orch.memory.conversation._lock:
+                return _load_locked(orch, sid, paged=True)
+        return await asyncio.to_thread(_load_locked, orch, sid, saved_only=True, paged=True)
+    except ForeignHistoryRefused as exc:
+        raise ContinuationRefused(exc.reason, exc.status) from exc
 
 
 async def create_continuation(orch, source, request, *, child_id=None):

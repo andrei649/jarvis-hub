@@ -432,6 +432,7 @@ class CheckpointManager:
             FIRST_WORDS,
             MAX_MODEL_TITLE_CHARS,
             MAX_TITLE_CHARS,
+            OPEN_TITLE,
             sync_title_keys,
         )
 
@@ -465,6 +466,8 @@ class CheckpointManager:
                     return False
                 if replace and not previous:
                     return False        # H064: the message it was named after has been undone
+                if not previous:
+                    meta.pop(OPEN_TITLE, None)      # said again once this question is answered
                 if automatic:
                     # Two chats opened with the same words would share a name and neither
                     # could be resumed by it: the later one is "<words> (2)". Never "#2" —
@@ -482,6 +485,23 @@ class CheckpointManager:
         except Exception as e:
             logger.warning(f"Failed to set session title: {e}")
             return False
+
+    def open_session_title(self, session_id: str) -> None:
+        """Record that the question this session's title was made from is open
+        (``memory.local_hold``). Best effort: without the record the title stays held."""
+        from .session_titles import FIRST_WORDS, MODEL, OPEN_TITLE
+
+        if not self._conn:
+            return
+        try:
+            with self._lock, self._conn:
+                self._conn.execute(
+                    "UPDATE sessions SET metadata=json_set(metadata, ?, json('true')) "
+                    "WHERE id=? AND json_valid(metadata) AND json_extract(metadata, '$.title') IS NOT NULL "
+                    "AND json_extract(metadata, '$.title_source') IN (?, ?)",     # not a name typed meanwhile
+                    (f"$.{OPEN_TITLE}", session_id, FIRST_WORDS, MODEL))
+        except Exception as e:
+            logger.warning(f"Failed to record an open session title: {e}")
 
     def set_import_title_locked(self, session_id: str, meta: dict, title: str) -> None:
         """Name a new imported row inside its receipt transaction. Never rename an existing chat."""
@@ -706,7 +726,13 @@ class CheckpointManager:
         (``session_titles.human_title``, applied here so no caller can store more); ``None``
         when the store is unavailable. Raises :class:`session_titles.TitleRefused` for a
         reserved or already used name (``_title_refusal_locked``)."""
-        from .session_titles import TitleRefused, human_title, sync_title_keys
+        from .session_titles import (
+            OPEN_TITLE,
+            TITLE_ORIGIN,
+            TitleRefused,
+            human_title,
+            sync_title_keys,
+        )
 
         if not self._conn:
             return None
@@ -731,6 +757,8 @@ class CheckpointManager:
                 if not isinstance(meta, dict):
                     meta = {}
                 meta.update({"title": title, "title_source": "human"})
+                for key in (OPEN_TITLE, TITLE_ORIGIN):      # they spoke of the name this one replaces
+                    meta.pop(key, None)
                 self._write_title_locked(session_id, meta)
             return True
         except TitleRefused:

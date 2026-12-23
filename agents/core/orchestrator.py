@@ -41,7 +41,7 @@ from .llm.gemini_context import GeminiRequestBinding
 from .llm.moe_routing import is_reasoning_model
 from .conversation_clock import CONTEXT_REFUSED_REPLY, CompactionClockRefused, capture_clock, prompt_clock
 from .llm.tokenizer import estimate_tokens
-from .memory import turn_tools
+from .memory import local_hold, turn_tools
 from .memory.manager import MemoryManager
 from .checkpoint import CheckpointManager
 from .foreign_history import ForeignHistoryRefused
@@ -420,6 +420,8 @@ _TURN_METER_MAPS: contextvars.ContextVar = contextvars.ContextVar(
 #: H413: the turn's deferred session-title upgrade, started once its reply is final
 #: (Hermes titles after the first response, so the title call never competes with it).
 _TURN_TITLE: contextvars.ContextVar = contextvars.ContextVar("jarvis_turn_title", default=None)
+#: The session whose title was made from this turn's question ("" when none was).
+_TURN_NAMED: contextvars.ContextVar = contextvars.ContextVar("jarvis_turn_named", default="")
 _TURN_CHAT_OUTCOMES: contextvars.ContextVar = contextvars.ContextVar("jarvis_chat_outcomes", default=None)
 
 _active_session: contextvars.ContextVar = contextvars.ContextVar(
@@ -3217,7 +3219,8 @@ class Orchestrator:
             # owner's word: the conversation leaves the clean list before it is stored
             # (the history write guard does too; this holds without it).
             await Orchestrator._note_turn_taint(self, self.session_id, "observed")
-            await self.memory.add_turn(self.session_id, "user", text, channel=channel)
+            await self.memory.add_turn(self.session_id, "user", text, channel=channel,
+                                       **({"contributors": []} if isinstance(self.memory, MemoryManager) else {}))
             own_messages.note_others(self.__dict__.get("checkpoints"), self.session_id)
             return None
         async with self.turn_lease() as acquired:
@@ -3423,7 +3426,8 @@ class Orchestrator:
         return str(getattr(self, "_session_id_default", None))
 
     @asynccontextmanager
-    async def turn_lease(self, session_key: Optional[str] = None, *, idle_only: bool = False):
+    async def turn_lease(self, session_key: Optional[str] = None, *, idle_only: bool = False,
+                         max_wait: Optional[float] = None):
         """One turn at a time per session (Hermes absorption 0.5).
 
         Yields True once this async context holds the session's lease and False when
@@ -3437,6 +3441,10 @@ class Orchestrator:
         it is a control command's (`turn_runtime.speaking`);
         `turn_runtime.refusal_reply` says which of the two refused. Taking the lease
         never raises. Leaving it raises `TurnStopped` when the sweep ended the turn.
+
+        ``max_wait`` is for a reader that shows a page of a conversation and can go on
+        without it: it waits no longer than that, takes no place (nothing is answered) and
+        leaves a conversation the sweep let go on disk.
         """
         from .restart_runtime import runtime_for
 
@@ -3460,7 +3468,9 @@ class Orchestrator:
         # Tolerate a bare instance (test doubles build the orchestrator without __init__).
         table = self.__dict__.setdefault("_turn_leases", {})
         finished = self.__dict__.setdefault("_turn_finished_at", {})
-        max_wait = getattr(self, "_turn_lease_max_wait", _TURN_LEASE_MAX_WAIT_SECONDS)
+        longest = getattr(self, "_turn_lease_max_wait", _TURN_LEASE_MAX_WAIT_SECONDS)
+        reader = max_wait is not None
+        max_wait = min(longest, max_wait) if reader else longest
         lock = table.get(key)
         if lock is None:
             if len(table) >= _TURN_LEASE_TABLE_LIMIT:
@@ -3482,15 +3492,18 @@ class Orchestrator:
             else:
                 await asyncio.wait_for(lock.acquire(), timeout=max_wait)
         except asyncio.TimeoutError:
-            logger.warning(
-                "turn lease not acquired within %.0fs — answering busy instead of starting "
-                "a concurrent turn on the same session",
-                max_wait,
-            )
+            if reader:
+                logger.debug("a history page went on without a session that is answering (%.1fs)", max_wait)
+            else:
+                logger.warning(
+                    "turn lease not acquired within %.0fs — answering busy instead of starting "
+                    "a concurrent turn on the same session",
+                    max_wait,
+                )
             yield False
             return
         placed = False
-        if run is None and turn_runtime.needs_place():
+        if run is None and not reader and turn_runtime.needs_place():
             # One place per turn: a lease taken inside one already held (a channel turn
             # holds its base key, then its session's) is the same turn. The session's lease
             # comes first, so messages queued in one chat never take more than one place.
@@ -3531,7 +3544,8 @@ class Orchestrator:
         tokens = turn_runtime.bind_lease(run, key)
         try:
             with run.ending() if outermost else nullcontext():
-                await self._reload_evicted_transcript(key)
+                if not reader:
+                    await self._reload_evicted_transcript(key)
                 yield True
         finally:
             if arrived_token is not None:
@@ -4062,7 +4076,8 @@ class Orchestrator:
 
         await prepare_continuation_turn(self, self.session_id)
         self._last_channel = channel  # captured for H9.2 tracer
-        await self.memory.add_turn(self.session_id, "user", text, channel=channel)
+        await self.memory.add_turn(self.session_id, "user", text, channel=channel,
+                                   **Orchestrator._exchange_mark(self, local_hold.ask))
         self._note_own_message(text)
         self._begin_chat_outcomes()
         self._title_session(text, channel)   # H413: a first message names the session
@@ -4438,7 +4453,8 @@ class Orchestrator:
 
         await prepare_continuation_turn(self, self.session_id)
         self._last_channel = channel  # captured for H9.2 tracer
-        await self.memory.add_turn(self.session_id, "user", text, channel=channel)
+        await self.memory.add_turn(self.session_id, "user", text, channel=channel,
+                                   **Orchestrator._exchange_mark(self, local_hold.ask))
         self._note_own_message(text)
         self._begin_chat_outcomes()
         self._title_session(text, channel)   # H413: a first message names the session
@@ -5233,6 +5249,7 @@ class Orchestrator:
         from . import session_titles
         from .action_origin import INBOUND_ACTION_ORIGIN, INTERNAL_TURN_CHANNELS
 
+        _TURN_NAMED.set("")
         try:
             if str(channel or "").strip().lower() in INTERNAL_TURN_CHANNELS:
                 return
@@ -5249,6 +5266,7 @@ class Orchestrator:
             title = session_titles.instant_title(text)
             if not title or not manager.set_session_title(session, title, session_titles.FIRST_WORDS):
                 return
+            _TURN_NAMED.set(session)
             generate = self._session_titler()
         except Exception:
             logger.warning("session title skipped", exc_info=True)
@@ -6673,6 +6691,30 @@ class Orchestrator:
             if owned_lifetime:
                 lifetime.close()
 
+    def _exchange_mark(self, mark: Callable) -> dict:
+        """The field that says which question a reply answers (``memory.local_hold``): *mark*
+        is ``ask`` where the question is saved and ``answer`` where its reply is."""
+        value = mark()
+        return {"exchange": value} if value is not None and isinstance(self.memory, MemoryManager) else {}
+
+    @staticmethod
+    def _reply_contributors(responder_id: Optional[str], responses: dict) -> list[str] | None:
+        """Every agent this turn's question was put to, for the saved reply
+        (``memory.local_hold``): the saved name alone is Jarvis's for a reply that others
+        wrote. None (not known, so the text is held) when the turn could read held history or
+        its question may quote it."""
+        if turn_tools.held_read() or local_hold.run_held() or env_flag("JARVIS_STRICT_LOCAL", False):
+            return None
+        names = {responder_id, *(responses if isinstance(responses, dict) else ())}
+        return sorted(name for name in names if name) or None
+
+    async def _open_turn_title(self, contributors: list[str] | None) -> None:
+        """Record that a title made from this turn's question may be shown, once the reply
+        says that no strictly local agent took part."""
+        named = _TURN_NAMED.get()
+        if named and named == str(self.session_id or "") and local_hold.open_contributors(contributors):
+            await asyncio.to_thread(self.checkpoints.open_session_title, named)
+
     async def _complete_llm_turn(
         self,
         *,
@@ -6739,8 +6781,14 @@ class Orchestrator:
             turn_fields.update(media=media, tools=called or None)
         elif called:
             turn_fields["tools"] = called
+        contributors = Orchestrator._reply_contributors(responder_id, responses)
+        if contributors is not None and isinstance(self.memory, MemoryManager):
+            turn_fields["contributors"] = contributors
+        turn_fields.update(Orchestrator._exchange_mark(self, local_hold.answer))
         append_receipt = await self.memory.add_turn(
             self.session_id, "assistant", synthesized, agent_id=responder_id, **turn_fields)
+        local_hold.note_reply(contributors)
+        await Orchestrator._open_turn_title(self, contributors)
         state = _TURN_CHAT_OUTCOMES.get()
         if state is not None and not failed:
             state["persisted"] = True
@@ -6827,7 +6875,8 @@ class Orchestrator:
                 markers.append(f"[{reused_image_count} previous "
                                f"{'image' if reused_image_count == 1 else 'images'} referenced]")
             user_text = f"{question}\n" + "\n".join(markers)
-            await self.memory.add_turn(session_id, "user", user_text, channel="web", media=media)
+            await self.memory.add_turn(session_id, "user", user_text, channel="web", media=media,
+                                       **Orchestrator._exchange_mark(self, local_hold.ask))
             self._title_session(question, "web")
             await self._complete_llm_turn(
                 text=question, intent=intent, plugin_data={},

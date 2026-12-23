@@ -16,6 +16,7 @@ from agents.core.turn_usage import validated_model_calls, validated_reply_usage
 from agents.core.validation import is_valid_session_id
 
 from ..turn_notices import record_history_save_failure, record_saved_reply
+from .local_hold import validated_contributors, validated_exchange
 from .persistence import (
     RewindPersistenceError,
     list_sessions,
@@ -80,14 +81,15 @@ _memory_dir = memory_dir   # internal alias, kept so use sites read tersely
 
 
 class Turn:
-    __slots__ = ("role", "content", "agent_id", "timestamp", "token_count", "tools", "media", "foreign_origin", "model_calls", "reply_usage", "tool_activity", "history_source", "board_sources", "workshop_source")
+    __slots__ = ("role", "content", "agent_id", "timestamp", "token_count", "tools", "media", "foreign_origin", "model_calls", "reply_usage", "tool_activity", "history_source", "board_sources", "workshop_source", "contributors", "exchange")
 
     def __init__(self, role: str, content: str, agent_id: str = None, token_count: int = 0,
                  tools: list[str] | None = None, media: dict | None = None,
                  foreign_origin: str | None = None, model_calls: list[dict] | None = None,
                  tool_activity: dict | None = None, history_source: dict | None = None,
                  board_sources: list[dict] | None = None, reply_usage: dict | None = None,
-                 workshop_source: dict | None = None):
+                 workshop_source: dict | None = None, contributors: list[str] | None = None,
+                 exchange: str | None = None):
         if foreign_origin is not None:
             from ..foreign_history import SOURCES
             if foreign_origin not in SOURCES:
@@ -107,6 +109,10 @@ class Turn:
         self.history_source = validated_history_source(history_source) if role == "user" and foreign_origin is None else None
         self.board_sources = validated_board_sources(board_sources) if role == "user" and foreign_origin is None else None
         self.workshop_source = validated_workshop_source(workshop_source) if role == "user" and foreign_origin is None else None
+        # Who took part in this reply (``local_hold``); [] on a message no agent was asked.
+        self.contributors = validated_contributors(contributors, role) if foreign_origin is None else None
+        # The mark a question shares with its own reply (``local_hold``).
+        self.exchange = validated_exchange(exchange, role) if foreign_origin is None else None
 
     def to_dict(self):
         out = {
@@ -134,6 +140,10 @@ class Turn:
             out["board_sources"] = [dict(row) for row in self.board_sources]
         if self.workshop_source is not None:
             out["workshop_source"] = dict(self.workshop_source)
+        if self.contributors is not None:
+            out["contributors"] = list(self.contributors)
+        if self.exchange is not None:
+            out["exchange"] = self.exchange
         return out
 
 
@@ -292,7 +302,8 @@ class ConversationMemory:
                 for t in turns_data:
                     turn = Turn(t["role"], t["content"], t.get("agent_id"), t.get("token_count", 0),
                                 tools=t.get("tools"), media=restored_media(t.get("media")),
-                                foreign_origin=t.get("foreign_origin"),
+                                foreign_origin=t.get("foreign_origin"), contributors=t.get("contributors"),
+                                exchange=t.get("exchange"),
                                 history_source=t.get("history_source") if snapshot.get("instance_id") and "foreign_history" not in snapshot else None,
                                 board_sources=t.get("board_sources") if snapshot.get("instance_id") and "foreign_history" not in snapshot else None,
                                 workshop_source=t.get("workshop_source") if snapshot.get("instance_id") and "foreign_history" not in snapshot else None,
@@ -387,7 +398,8 @@ class ConversationMemory:
         for t in document["turns"]:
             turn = Turn(t["role"], t["content"], t.get("agent_id"), t.get("token_count", 0),
                         tools=t.get("tools"), media=restored_media(t.get("media")),
-                        foreign_origin=t.get("foreign_origin"),
+                        foreign_origin=t.get("foreign_origin"), contributors=t.get("contributors"),
+                        exchange=t.get("exchange"),
                         history_source=t.get("history_source") if instance else None,
                         board_sources=t.get("board_sources") if instance else None,
                         workshop_source=t.get("workshop_source") if instance else None,
@@ -440,7 +452,8 @@ class ConversationMemory:
                 for t in turns_data:
                     turn = Turn(t["role"], t["content"], t.get("agent_id"), t.get("token_count", 0),
                                 tools=t.get("tools"), media=restored_media(t.get("media")),
-                                foreign_origin=t.get("foreign_origin"),
+                                foreign_origin=t.get("foreign_origin"), contributors=t.get("contributors"),
+                                exchange=t.get("exchange"),
                                 history_source=t.get("history_source") if snapshot.get("instance_id") and "foreign_history" not in snapshot else None,
                                 board_sources=t.get("board_sources") if snapshot.get("instance_id") and "foreign_history" not in snapshot else None,
                                 workshop_source=t.get("workshop_source") if snapshot.get("instance_id") and "foreign_history" not in snapshot else None,
@@ -471,6 +484,7 @@ class ConversationMemory:
             turn = Turn(value["role"], value["content"], value.get("agent_id"),
                         value.get("token_count", 0), tools=value.get("tools"),
                         media=restored_media(value.get("media")), foreign_origin=value.get("foreign_origin"),
+                        contributors=value.get("contributors"), exchange=value.get("exchange"),
                         history_source=value.get("history_source") if marker is None else None,
                         board_sources=value.get("board_sources") if marker is None else None,
                         workshop_source=value.get("workshop_source") if marker is None else None,
@@ -490,7 +504,8 @@ class ConversationMemory:
     async def add_turn(self, session_id: str, role: str, content: str, agent_id: str = None,
                        tools: list[str] | None = None, media: dict | None = None,
                        channel: str | None = None, model_calls: list[dict] | None = None,
-                       tool_activity: dict | None = None, reply_usage: dict | None = None):
+                       tool_activity: dict | None = None, reply_usage: dict | None = None,
+                       contributors: list[str] | None = None, exchange: str | None = None):
         guard = self.write_guard
         if guard is not None:
             # H443: before the turn joins the history, outside the lock (the guard may
@@ -514,7 +529,7 @@ class ConversationMemory:
                         history_source=source_scope.history_source if source_scope else None,
                         board_sources=source_scope.board_sources if source_scope else None,
                         workshop_source=source_scope.workshop_source if source_scope else None,
-                        tools=tools, media=media,
+                        tools=tools, media=media, contributors=contributors, exchange=exchange,
                         model_calls=model_calls if session_id not in self.foreign_origins else None,
                         reply_usage=reply_usage,
                         tool_activity=tool_activity if session_id not in self.foreign_origins else None)

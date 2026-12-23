@@ -1117,6 +1117,8 @@ def build_parser() -> argparse.ArgumentParser:
     history.add_argument("--max-tool-calls", type=int, help="maximum retained assistant tool calls (inclusive)")
     history.add_argument("--interactive", action="store_true", help="browse pages and inspect a selected recap")
     history.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    from .session_search import register as register_session_search
+    register_session_search(session_verbs)
     renamed = session_verbs.add_parser("rename", help="set a human conversation title")
     renamed.add_argument("session_id")
     renamed.add_argument("title", help="one line of 1 to 100 characters")
@@ -7073,6 +7075,9 @@ def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_USAGE
     if getattr(ns, "session_action", None) == "history":
         return _session_history(ns, ctx)
+    if getattr(ns, "session_action", None) == "search":
+        from .session_search import run as run_session_search
+        return run_session_search(ns, ctx)
     if getattr(ns, "session_action", None) in {"branch", "move"}:
         from .session_branch import run as run_session_branch
         return run_session_branch(ns, ctx)

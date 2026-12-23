@@ -138,7 +138,19 @@ In **Workshop → Find saved work**, use **Next chat page**. Projects, sources a
 
 Both views include retained native messages, archived conversations and unopened imported or continued text. Ranked snapshots come first, followed by unopened histories in newest-session order. The hub checks each returned message against its current readable transcript, masks recognized secrets and omits flagged text. Guests cannot request any page. Previously displayed pages can age while the dialog is open. Search again to refresh them.
 
-A page can be empty after filtering. Continue if a next button is available. If the hub reports incomplete coverage, narrow the terms or retry when busy conversations are idle. If a known message opens but search keeps missing it, [check the index on a stopped copy](backup-rehearsal.md#repair-chat-search-offline). Deleted turns, unretained messages and omitted import data cannot be recovered through search.
+A page can be empty after filtering. Continue if a next button is available. If the hub reports incomplete coverage, narrow the terms or retry when busy conversations are idle. If a known message opens but search keeps missing it, [check the index on a stopped copy](backup-rehearsal.md#repair-chat-search-offline). Deleted turns, unretained messages and omitted import data cannot be recovered through search. If a conversation is answering while you search, the page comes back without it and says that some history was unavailable. Search again when it is done.
+
+From an owner terminal, the same search runs over the same conversations.
+
+```text
+nerva sessions search "orchard planting"
+nerva sessions search "orchard planting" --all --json
+nerva sessions transcript SESSION_ID -o conversation.json
+```
+
+Each line names the conversation and the message number. Without `--all`, continue with the printed `--cursor` and the same words.
+
+Search also covers a chat that you keep longer than 100 messages (**Max turns per session** in the settings) or that holds more text than a copy may. Opening the chat again from the list, **Review source**, `nerva sessions transcript`, copies and transfers still refuse it. To read around such a match, [ask a local model](#ask-a-local-model-to-search). A chat that has reached its limit drops its oldest message with each new one, so the message numbers move down by one.
 
 **API.** Send the same query to `POST /sessions/search` and pass the previous `next_cursor` as `cursor`. Keep it private. There are at most 20 results and 100 candidate checks per page. A changed query or reordered prefix can return HTTP 409. Restart without a cursor. When there is no cursor, `truncated` can still signal a scan limit or unavailable history. The indexed search considers up to 5,000 candidates. Its fallback has separate time and snapshot limits. The unopened history scan stops at 5,000 matches, 10,000 records or its three-second processing budget. A skipped snapshot can also make coverage incomplete. Native mobile is unchanged.
 
@@ -148,9 +160,35 @@ In desktop Chat, sign in as the owner with admin access, select **Frigga** with 
 
 > Use session_search to find “orchard” in my chat history. Follow next_cursor until you find the planting date. Tell me which conversation it came from.
 
+The model can also list your conversations, read one from the start, or read the messages around a match. Each of these comes in pages. It finds a match again by its number and time together, so a full chat that moved on in the meantime does not show it a neighbouring message.
+
 The model decides whether to call the tool and follow another page. It can narrow the search to one session or speaker. If a page is too large, request fewer hits. Restart a changed search from the first page. Use manual search above to check the original.
 
-Paged model access requires an owner desktop turn and a strictly local agent using loopback LM Studio or Ollama. The hub rechecks each match, treats imported material as untrusted and keeps this answer out of normal saved chat history. Your **question can be saved**. Copy any answer you need before leaving. Even an empty private lookup can have this behavior. Guests cannot use the tool. Other permitted routes retain their earlier snapshot search without paging.
+**Who sees what.** The hub decides on every call, from who is speaking and which model is answering.
+
+| Caller | Reach |
+|---|---|
+| Owner in desktop Chat, with a strictly local agent using loopback LM Studio or Ollama | All retained conversations, including unopened imports. The answer is private. |
+| Owner on Telegram or with another agent, and the hub's own jobs, where the tool is offered | Saved conversations, page by page, each message up to 2,000 characters. An import that nobody has opened stays out, even when it is named. |
+| Guests, and anyone speaking to the room microphone | Nothing. The tool is not offered, and a direct call or a borrowed cursor is refused. The hub cannot tell who is speaking by voice, so it treats a voice turn as a guest. |
+
+In the second case an agent that may answer through a cloud model can read whole saved conversations, so their text can reach that cloud. The hub therefore records which agents a reply was made from, and holds back every message that may have been said with a strictly local agent (Frigga, Howard or Ultron). These are held:
+
+- a reply that such an agent wrote or took part in, also when it was saved under Jarvis's name, and the question it answers. The hub saves a question and its own reply with the same mark, so two turns that run at once in one conversation, such as the parallel steps of a workflow, are not mixed up
+- a question that got no reply, for example because no local model was running or you stopped it
+- the output of commands such as `/recap`, and any reply that does not record its agents. **Every reply saved before this version is one of these**, so older conversations stay closed to these callers
+- what was said while `JARVIS_STRICT_LOCAL` was on, and a reply for which a local agent searched this history
+- a conversation restored from another Nerva
+- in a workflow or a crew, everything said after a step that such an agent or a command answered, or that got no reply, because the hub writes each step's question from the earlier answers
+- a title made from a held question, and a title you typed or imported while the conversation holds such a message. A continued chat follows the same rule for the name it takes over
+
+A held message never counts as a match. When the conversation is read or listed, `[held: may have been said with a strictly local agent]` stands in place of the message or the title. A strictly local agent, or a hub with `JARVIS_STRICT_LOCAL` on, reads everything, and so do you in the desktop and the terminal.
+
+The hold goes by who took part, not by what the text says. If Jarvis repeats in a later reply of its own something you told Howard, that reply is not held. Neither is text that you bring into a question to Jarvis yourself, for example by pasting it, attaching a saved message or keeping it in the session note.
+
+A cursor from the private search does not work anywhere else.
+
+In the private case the hub rechecks each match, treats imported material as untrusted and keeps this answer out of normal saved chat history. Your **question can be saved**. Copy any answer you need before leaving. Even an empty private lookup can have this behavior.
 
 Explicitly naming `session_search` suppresses automatic plugin lookups for the question. Some English and Romanian history phrases also do this. Wording alone cannot guarantee privacy for arbitrary prompts, other tools or other model routes. Use the manual search for material you want to read without a model.
 

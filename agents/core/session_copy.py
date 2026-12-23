@@ -35,6 +35,8 @@ async def copy_turns(orch, source: str, target: str, turns: list[dict]) -> None:
                 extra = {name: turn[name] for name in _REPLY_FIELDS if name in turn}
                 if "model_calls" in turn and "reply_usage" in turn:
                     extra["reply_usage"] = turn["reply_usage"]
+            # H437: who may read the copy, and which reply is whose.
+            extra.update({name: turn[name] for name in ("contributors", "exchange") if name in turn})
             await orch.memory.add_turn(target, turn["role"], turn["content"],
                                        agent_id=turn.get("agent_id"), tools=turn.get("tools"),
                                        media=turn.get("media"), **extra)   # H586: image provenance
@@ -57,6 +59,8 @@ def _automatic(meta: dict) -> str | None:
 def drop_automatic_name(checkpoints, sid: str) -> None:
     """*sid* was emptied in place: a name made from words that are gone goes with them, and
     the next first message names it. One the owner gave stays."""
+    from .session_titles import OPEN_TITLE
+
     conn = getattr(checkpoints, "_conn", None)
     if conn is None:
         return
@@ -65,7 +69,7 @@ def drop_automatic_name(checkpoints, sid: str) -> None:
             row = conn.execute("SELECT metadata FROM sessions WHERE id=?", (sid,)).fetchone()
             meta = json.loads((row[0] if row else None) or "{}")
             if isinstance(meta, dict) and meta.get("title") and _automatic(meta):
-                for key in ("title", "title_source", "title_root"):
+                for key in ("title", "title_source", "title_root", OPEN_TITLE):
                     meta.pop(key, None)
                 checkpoints._write_title_locked(sid, meta)
     except (sqlite3.Error, ValueError, TypeError):
@@ -81,7 +85,7 @@ def carry_identity(checkpoints, source: str, target: str, *, branch_from: dict |
     conn = getattr(checkpoints, "_conn", None)
     if conn is None:
         return
-    from .session_continuation import _lineage_title
+    from .session_continuation import _lineage_title, _title_standing
 
     try:
         with checkpoints._lock, conn:
@@ -98,7 +102,7 @@ def carry_identity(checkpoints, source: str, target: str, *, branch_from: dict |
             automatic = _automatic(kept)
             title = "" if meta.get("title") or (emptied and automatic) else _lineage_title(conn, source, source)
             if title:
-                meta.update({"title": title, "title_source": "lineage",
+                meta.update({"title": title, "title_source": "lineage", **_title_standing(conn, source, source),
                              **({"title_root": automatic} if automatic else {})})
             checkpoints._write_title_locked(target, meta)
     except (sqlite3.Error, ValueError, TypeError):

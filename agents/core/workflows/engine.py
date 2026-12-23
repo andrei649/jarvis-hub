@@ -14,6 +14,7 @@ import time
 from collections import deque
 from typing import TYPE_CHECKING
 
+from ..memory import local_hold
 from ..turn_runtime import TURN_CAPACITY_REPLY, not_answered, place
 from .pipeline import Pipeline, WorkflowStep
 from .structured import extract_json, validate_output
@@ -96,6 +97,10 @@ class WorkflowEngine:
         refusal is not an answer a later step may work with, and each of them would wait
         for a place in turn. ``_turns`` counts the agent turns that did start.
         """
+        with local_hold.hub_run():
+            return await self._run_batches(pipeline, initial_input, _depth)
+
+    async def _run_batches(self, pipeline: Pipeline, initial_input: str, _depth: int) -> dict:
         t0 = time.monotonic()
         ctx: dict[str, str] = {"_input": initial_input}
         ctx["_structured"] = {}
@@ -467,10 +472,11 @@ class WorkflowEngine:
                 if not admitted:
                     raise _NoPlace(TURN_CAPACITY_REPLY)
                 ctx["_turns"] = ctx.get("_turns", 0) + 1
-                reply = await asyncio.wait_for(
-                    self._orch.handle_input(prompt, channel="workflow", agent_override=step.agent_id),
-                    timeout=_TIMEOUT,
-                )
+                with local_hold.run_step():
+                    reply = await asyncio.wait_for(
+                        self._orch.handle_input(prompt, channel="workflow", agent_override=step.agent_id),
+                        timeout=_TIMEOUT,
+                    )
                 return f"[error:{reply}]" if not_answered(reply) else reply
         except _NoPlace:
             raise                         # past a loop, a router or a critic: _traced_execute ends the run
