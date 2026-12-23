@@ -368,7 +368,8 @@ def test_a_dotenv_key_changed_and_removed_while_running_agrees_after_the_restart
     monkeypatch.setattr(ep, "REPO_ENV_FILE", repo)                 # no repo .env here
     monkeypatch.setenv("JARVIS_USER_HOME", str(home.parent))
     for key in ("JARVIS_OLLAMA_URL", "NERVA_OLLAMA_URL", env_alias.MARKER):
-        monkeypatch.delenv(key, raising=False)                     # restored, whatever a load sets
+        monkeypatch.setenv(key, "")                                # recorded even when unset, so
+        monkeypatch.delenv(key)                                    # what a load sets is taken back
     for state in ("_TABLE", "_FILES", "_LOADED", "_NOT_SET"):
         monkeypatch.setattr(ep, state, type(getattr(ep, state))())
     monkeypatch.setattr(ep, "_PROBLEMS", [])

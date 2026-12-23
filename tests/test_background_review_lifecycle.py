@@ -18,6 +18,7 @@ import contextlib
 import inspect
 import json
 import logging
+import os
 from types import SimpleNamespace
 
 import httpx
@@ -935,7 +936,17 @@ def test_every_line_the_store_saves_is_one_it_reads_back(tmp_path):
     assert lines[2].startswith(EXPLAIN_PREFIX) and back["over"].counts_only is False
 
 
-def test_starting_the_hub_brings_back_the_summaries_still_waiting(monkeypatch, tmp_path):
+@pytest.fixture
+def environment_put_back():
+    """A hub boot writes the process environment (the .env layers and the note of which names
+    were spelled NERVA_) outside monkeypatch; later tests must not inherit either."""
+    saved = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
+
+
+def test_starting_the_hub_brings_back_the_summaries_still_waiting(environment_put_back, monkeypatch, tmp_path):
     """review-H403: the restore in load_agents was pinned by its source text alone. A hub
     booted by its own load_agents over a data root that holds a waiting summary takes it
     back, preview and all, and keeps the store it read for every later save. Hermetic as

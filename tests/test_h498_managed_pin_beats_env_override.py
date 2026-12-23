@@ -53,6 +53,7 @@ def managed(tmp_path, monkeypatch):
     monkeypatch.setattr(settings_db, "_initialized", False)
     monkeypatch.setattr(settings_db, "_wal_set", False)
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "data"))
+    environment = dict(os.environ)
     for name in ("JARVIS_PROFILE", "JARVIS_MANAGED_DIR", "NERVA_MANAGED", "JARVIS_MANAGED", *NAMES):
         monkeypatch.delenv(name, raising=False)
     directory = tmp_path / "etc-nerva"
@@ -75,9 +76,10 @@ def managed(tmp_path, monkeypatch):
     ep._NOT_SET.clear()
     ep._NOT_SET.update(not_set)
     ep._PROBLEMS[:] = problems
-    # the load and the managed layer write os.environ outside monkeypatch
-    for name in (*NAMES, "JARVIS_MANAGED_DIR"):
-        os.environ.pop(name, None)
+    # the load and the managed layer write os.environ outside monkeypatch, including the note
+    # of which names were spelled NERVA_
+    os.environ.clear()
+    os.environ.update(environment)
 
 
 def _pin(directory: Path, text: str, name: str = "config.yaml") -> Path:
