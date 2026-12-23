@@ -56,6 +56,7 @@ import os
 import re
 import sys
 import tempfile
+import unicodedata
 from collections.abc import Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -525,8 +526,10 @@ def test_both_execute_code_shapes_are_pinned(widest, variants):
         k: v for k, v in oneshot.items() if k not in {"description", "input_schema"}}
 
 
+@functools.lru_cache(maxsize=1)
 def _register_tool_calls():
     """Every ``register_tool`` call in ``agents/`` (the web bundle aside), with its keywords."""
+    calls = []
     for path in sorted((REPO / "agents").rglob("*.py")):
         rel = path.relative_to(REPO)
         if rel.parts[:2] == ("agents", "web"):
@@ -536,10 +539,15 @@ def _register_tool_calls():
             # plugin context and is never called here; Nerva registers the adopted tools
             # itself (e.g. ``agents/core/a2a_outbound.py``), and those calls are walked.
             continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        # An identifier is compared after NFKC, so a file that calls it spells it in this text.
+        text = path.read_text(encoding="utf-8")
+        if "register_tool" not in unicodedata.normalize("NFKC", text):
+            continue
+        for node in ast.walk(ast.parse(text)):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "register_tool"):
-                yield rel.as_posix(), node, {kw.arg: kw.value for kw in node.keywords}
+                calls.append((rel.as_posix(), node, {kw.arg: kw.value for kw in node.keywords}))
+    return tuple(calls)
 
 
 def test_every_host_chosen_surface_is_pinned(variants):

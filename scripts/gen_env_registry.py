@@ -30,6 +30,7 @@ import ast
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -39,6 +40,7 @@ if str(REPO) not in sys.path:
 OUT = REPO / "agents" / "core" / "env_registry.json"
 GETTERS = {"env_flag": "flag", "env_str": "text", "env_list": "list", "env_int": "int",
            "env_float": "float", "env_json_object": "json", "env_int_map": "int_map"}
+_GETTER = re.compile("|".join(GETTERS))
 _HUB = re.compile(r"(?:JARVIS|NERVA)_([A-Z0-9_]+)\Z")
 # ``NAME=value`` (commented out or not) with nothing after it but an inline comment: prose
 # that merely mentions an assignment ("# NERVA_HARDENED=1 ignores the list.") is not one.
@@ -454,7 +456,12 @@ def _scan_sources(root: Path) -> dict[str, dict]:
         if "vendor" in path.parts or not path.is_file():
             continue
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
+            # Python compares identifiers after NFKC, so a getter that is called is spelled in
+            # the normalized text; a file without one has nothing to walk.
+            if not _GETTER.search(text if text.isascii() else unicodedata.normalize("NFKC", text)):
+                continue
+            tree = ast.parse(text)
         except (SyntaxError, UnicodeDecodeError, OSError):
             continue
         for node in ast.walk(tree):

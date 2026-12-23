@@ -34,7 +34,9 @@ The hub tokens never open a workspace route, and a workspace session never opens
 route. The workspace's public routes are classified below like any other open route.
 """
 import json
+import re
 import sys
+import unicodedata
 from pathlib import Path
 
 repo_root = Path(__file__).resolve().parent.parent
@@ -756,30 +758,51 @@ def _scan_in_body_guard_calls(root=None, rel_to=None):
     def ref_name(node):
         return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
 
-    def rebindings(tree, base):
+    # Two ways a string constant can equal a watched name without showing it in the source:
+    # an escape, or the name's first part in one literal and the rest in the next.
+    firsts = "|".join(sorted({re.escape(name[:i]) for name in watched for i in range(1, len(name))}, reverse=True))
+    apart = re.compile(r"""\\(?:[0-7NuUx]|\r?\n)|["'](?:""" + firsts
+                       + r""")["']\s*(?:#[^\n]*\n\s*)*[rRbBuUfF]{0,2}["']""")
+
+    def may_hold_a_site(text, tree):
+        """False only for a file no site can be in: every call, reference and alias spells a
+        watched name (compared after NFKC, as Python does), and so does a lookup string,
+        unless it is spelled apart; those files are checked constant by constant."""
+        spelled = text if text.isascii() else unicodedata.normalize("NFKC", text)
+        if any(name in spelled for name in watched):
+            return True
+        return bool(apart.search(text)) and any(
+            isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in watched for n in ast.walk(tree))
+
+    def bindings(tree):
+        """Every import alias and every (target, value) assignment of the file, in one walk."""
+        imported, pairs = [], []
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ImportFrom):
+                imported += [(a.asname, a.name) for a in n.names if a.asname]
+            elif isinstance(n, ast.Assign):
+                pairs += [(ref_name(t), ref_name(n.value)) for t in n.targets]
+            elif isinstance(n, (ast.AnnAssign, ast.NamedExpr)) and n.value is not None:
+                pairs.append((ref_name(n.target), ref_name(n.value)))
+        # An assignment that names nothing on one side cannot rebind anything.
+        return imported, [(dst, src) for dst, src in pairs if dst and src]
+
+    def rebindings(found, base):
         """name -> set of base names it may mean, for `from x import B as n` and any
         `n = <ref to B or to another such n>` (plain, annotated or walrus). The map is
         file-global, so one name bound to two bases (`g = web._admin_guard` in one
         handler, `g = web._user_guard` in another) means both: sets only grow, so the
         fixed point is reached; the pass cap is a backstop (round 5)."""
         out = {}
-        for n in ast.walk(tree):
-            if isinstance(n, ast.ImportFrom):
-                for a in n.names:
-                    if a.asname and a.name in base:
-                        out.setdefault(a.asname, set()).add(a.name)
-        pairs = []
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Assign):
-                pairs += [(t, n.value) for t in n.targets]
-            elif isinstance(n, (ast.AnnAssign, ast.NamedExpr)) and n.value is not None:
-                pairs.append((n.target, n.value))
+        imported, pairs = found
+        for alias, name in imported:
+            if name in base:
+                out.setdefault(alias, set()).add(name)
         for _ in range(len(pairs) + 1):
             changed = False
-            for target, value in pairs:
-                src, dst = ref_name(value), ref_name(target)
+            for dst, src in pairs:
                 resolved = {src} if src in base else out.get(src, set())
-                if resolved and dst and dst not in base and not resolved <= out.get(dst, set()):
+                if resolved and dst not in base and not resolved <= out.get(dst, set()):
                     out.setdefault(dst, set()).update(resolved)
                     changed = True
             if not changed:
@@ -897,12 +920,16 @@ def _scan_in_body_guard_calls(root=None, rel_to=None):
         if rel == "agents/core/routers/_deps.py":   # the lazy wrappers themselves
             continue
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
+            tree = ast.parse(text)
         except (SyntaxError, UnicodeDecodeError):
             continue
-        aliases = rebindings(tree, watched)
-        refusals = base_refusals | set(rebindings(tree, base_refusals))
-        file_state["suppressors"] = {"suppress"} | set(rebindings(tree, {"suppress"}))
+        if not may_hold_a_site(text, tree):
+            continue
+        found = bindings(tree)
+        aliases = rebindings(found, watched)
+        refusals = base_refusals | set(rebindings(found, base_refusals))
+        file_state["suppressors"] = {"suppress"} | set(rebindings(found, {"suppress"}))
         callee_funcs.clear()    # node ids are only meaningful while this tree is alive
         visit(tree, module, rel, aliases, refusals, False, False)
     return guard_sites, tier_sites, suspicious
@@ -971,6 +998,24 @@ def test_guard_scan_flags_aliases_lookups_and_inert_calls(tmp_path):
     assert {s.split()[0] for s in suspicious} == {
         "agents/mod.py:8", "agents/mod.py:11", "agents/mod.py:15", "agents/mod.py:28",
         "agents/mod.py:34"}
+
+
+def test_guard_scan_reads_a_name_that_the_source_does_not_show(tmp_path):
+    """Most files are skipped because they spell no watched name. A lookup string split over
+    two literals, one written with an escape, and an identifier in compatibility characters
+    are the same name to Python, so none of them gets a file skipped."""
+    pkg = tmp_path / "agents"
+    pkg.mkdir()
+    (pkg / "split.py").write_text(
+        'def a(web, r):\n    return getattr(web, "_web_"  # the rest follows\n                   "principal")(r)\n',
+        encoding="utf-8")
+    (pkg / "escaped.py").write_text(
+        'def b(web, r):\n    return getattr(web, "\\x5fweb_principal")(r)\n', encoding="utf-8")
+    (pkg / "wide.py").write_text(
+        "def c(web, r):\n    return web._web_\uff50rincipal(r)\n", encoding="utf-8")
+    (pkg / "plain.py").write_text('def d(web, r):\n    return getattr(web, "_web_" "page")(r)\n', encoding="utf-8")
+    _, tiers, _ = _scan_in_body_guard_calls(pkg, tmp_path)
+    assert tiers == {"agents/split.py:a", "agents/escaped.py:b", "agents/wide.py:c"}
 
 
 def test_guard_scan_sees_module_aliases_and_every_swallowing_path(tmp_path):

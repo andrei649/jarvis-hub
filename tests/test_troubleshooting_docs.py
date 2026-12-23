@@ -112,10 +112,11 @@ def test_every_nerva_command_parses_with_the_real_cli():
     commands = [s for s in _spans() if s.startswith("nerva ")]
     assert len(commands) >= 15
     settings = _settings()
+    parser = build_parser()
     for command in commands:
         argv = shlex.split(command)[1:]
         try:
-            ns = build_parser().parse_args(argv)
+            ns = parser.parse_args(argv)
         except SystemExit:
             pytest.fail(f"the guide names a command the CLI refuses: {command}")
         if ns.verb == "config" and ns.action in ("get", "set"):
