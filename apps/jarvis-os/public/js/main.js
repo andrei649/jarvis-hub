@@ -1325,12 +1325,17 @@ class JarvisOSApp {
         data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || "The hub could not confirm the save.");
       } catch (err) {
-        msgEl.textContent = `Check the vault before retrying. ${err.message || "Could not confirm the save."}`;
+        msgEl.textContent = data?.reason ? data.error :        // refused before anything was written
+          `Check the vault before retrying. ${err.message || "Could not confirm the save."}`;
         return;
       } finally {
         saveButton.disabled = false;
       }
-      if (data.ok) {
+      if (data.pending) {
+        titleInput.value = "";
+        bodyInput.value = "";
+        msgEl.textContent = "Not saved yet: it waits for your approval in the hub, under Memory → Long-Term Memory.";
+      } else if (data.ok) {
         titleInput.value = "";
         bodyInput.value = "";
         msgEl.textContent = `Saved to ${data.path}!`;

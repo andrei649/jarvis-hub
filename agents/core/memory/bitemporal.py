@@ -953,6 +953,51 @@ class BiTemporalKG(JsonStore):
         """Facts valid right now (open valid_to, not invalidated)."""
         return self.as_of(time.time(), subject, predicate)
 
+    def slot_state(self, subject: str, predicate: str) -> list:
+        """What is on file for (subject, predicate), as a value to compare later."""
+        with self._lock:
+            return [[f["id"], f["object"], f["valid_from"], f["valid_to"]] for f in self._slot(subject, predicate)]
+
+    def holds_several(self, subject: str, predicate: str) -> bool:
+        with self._lock:
+            return self._holds_several(predicate, self._slot(subject, predicate))
+
+    def knows(self, subject: str, predicate: str, obj: str) -> bool:
+        """Whether the timeline says so now, under any spelling or merged name."""
+        now = time.time()
+        with self._lock:
+            return any(self._entity(f["object"]) == self._entity(obj) and self._covers(f, now)
+                       for f in self._slot(subject, predicate))
+
+    def would_replace(self, subject: str, predicate: str, obj: str) -> list[dict]:
+        """The facts that stating this from now on would close."""
+        now = time.time()
+        with self._lock:
+            slot = self._slot(subject, predicate)
+            covering = [f for f in slot if self._covers(f, now)]
+            if self._holds_several(predicate, slot) or any(
+                    self._entity(f["object"]) == self._entity(obj) for f in covering):
+                return []
+            return [dict(f) for f in covering]
+
+    def answered_or_waiting(self, subject: str, predicate: str, obj: str) -> bool:
+        """Whether this statement already waits here for the owner, or the owner declined it."""
+        with self._lock:
+            want = self._triple(subject, predicate, obj)
+            return any(p["status"] in ("pending", "declined")
+                       and self._triple(p["subject"], p["predicate"], p["object"]) == want for p in self._proposals)
+
+    def ended_with(self, name: str) -> list:
+        """The facts and waiting statements the owner's :meth:`end_entity` of *name* would end."""
+        now = time.time()
+        with self._lock:
+            ends, entity = self._tx_ends(self._facts), self._entity(name)
+            facts = [[f["id"], f["object"], f["valid_to"]] for f in self._facts if self._names(f, entity)
+                     and (ends[f["id"]] is None or (f.get("retracted_at") is None and f["valid_to"] is not None
+                                                    and f["valid_to"] > now))]
+            return facts + [["waiting", p["id"]] for p in self._proposals
+                            if p["status"] == "pending" and self._names(p, entity)]
+
     def history(self, subject: str, predicate: str = "") -> list[dict]:
         """All versions (incl. invalidated) for a subject, oldest first."""
         with self._lock:

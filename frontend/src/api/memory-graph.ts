@@ -14,8 +14,9 @@ import { SKILLS_PATH, SWITCH_PATH } from '../panels/skill-switches';
 /* 'unknown' = the request may have been executed but its reply never arrived (or the server broke
    while handling it): the caller must reload instead of claiming nothing changed. */
 /* 'unaddressable' = the dot segments '.' and '..': a URL cannot carry them as a path segment, so they can be neither read nor deleted by name.
+   'held' = memory write approval is on: the change waits in Long-Term Memory, `detail` is its proposal id (H488).
    'padded' = a name with leading or trailing whitespace: the server stores the exact name it is sent, so an edit is refused rather than risk writing a different entity. */
-export type MemoryGraphErrorCode = 'auth' | 'admin' | 'denied' | 'invalid' | 'notfound' | 'unavailable' | 'unknown' | 'unaddressable' | 'padded';
+export type MemoryGraphErrorCode = 'auth' | 'admin' | 'denied' | 'invalid' | 'notfound' | 'unavailable' | 'unknown' | 'unaddressable' | 'padded' | 'held';
 export class MemoryGraphError extends Error {
   constructor(public code: MemoryGraphErrorCode = 'unavailable', public detail = '') { super(code); }
 }
@@ -208,12 +209,16 @@ async function mutate<T>(run: () => Promise<T>, admin = false): Promise<T> {
   }
 }
 
+/* A 202 means nothing changed yet: the owner decides first. It must never read as saved or deleted. */
+const notHeld = (body: any): any => (body?.pending === true
+  ? fail('held', typeof body.proposal_id === 'string' ? body.proposal_id.slice(0, 80) : '') : body);
+
 export async function saveEntity(name: string, type: string, properties: Record<string, unknown>): Promise<EntityDetail> {
   if (!text(name)) return fail('invalid', 'name required');
   if (!isAddressable(name)) return fail('unaddressable');
   if (name !== name.trim()) return fail('padded');
   if (!SAFE_TYPE.test(type.trim())) return fail('invalid', 'invalid entity type');
-  const body = await mutate(() => apiPost<any>('/api/kg/entities', { name, type: type.trim(), properties }));
+  const body = notHeld(await mutate(() => apiPost<any>('/api/kg/entities', { name, type: type.trim(), properties })));
   /* A 200 with ok:false means the graph could not store the write (e.g. a Neo4j node-shape
      lookup failed): the owner's edit was NOT kept, so it is never reported as saved. */
   if (body?.ok !== true) return fail('unavailable', 'the graph did not store the change');
@@ -227,7 +232,7 @@ export async function removeEntity(name: string): Promise<{ factsRetracted: numb
   if (!text(name)) return fail('invalid', 'name required');
   if (!isAddressable(name)) return fail('unaddressable');
   /* H447: only the owner ends what the owner said, so their token goes along when one is stored. */
-  const body = await mutate(() => apiDelete<any>('/api/kg/entities/' + encodeURIComponent(name), { admin: true }));
+  const body = notHeld(await mutate(() => apiDelete<any>('/api/kg/entities/' + encodeURIComponent(name), { admin: true })));
   return { factsRetracted: num(body?.facts_retracted) ? body.facts_retracted : 0, graphDeleted: body?.graph_deleted !== false,
     ...(num(body?.facts_kept) && body.facts_kept > 0 ? { factsKept: body.facts_kept } : {}) };
 }

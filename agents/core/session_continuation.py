@@ -781,6 +781,12 @@ async def create_continuation(orch, source, request, *, child_id=None):
     async with orch.turn_lease(source) as acquired:
         if not acquired:
             raise ContinuationRefused("source_busy")
+        # H443: the copy's standing is recorded before the copy exists, so a hub that stops
+        # in between never leaves an unclean conversation's copy reading as unproven. A
+        # reason for a copy that was then refused names no conversation.
+        child_id = child_id or "session_" + uuid.uuid4().hex
+        if is_valid_session_id(child_id) and child_id != source and not _session_exists(orch, child_id):
+            await _inherit_standing(orch, source, {"session_id": child_id})
         async with orch.memory._lock, orch.memory.conversation._lock:
             clock = orch.checkpoints.clock_snapshot(source)
             if clock is None:
@@ -798,6 +804,16 @@ async def create_continuation(orch, source, request, *, child_id=None):
 
         carry_choices(source, created["session_id"], keep=True, once=False)   # H076
     return created
+
+
+def _session_exists(orch, sid):
+    """Whether *sid* already names a conversation (then the create below refuses it, and
+    its own standing must not change)."""
+    conn = getattr(orch.checkpoints, "_conn", None)
+    if conn is None:
+        return False
+    with orch.checkpoints._lock:
+        return identity(conn, sid) is not None
 
 
 async def _inherit_standing(orch, source, created):

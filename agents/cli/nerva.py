@@ -941,6 +941,18 @@ def build_parser() -> argparse.ArgumentParser:
     memory_on = memory_verbs.add_parser(
         "on", help="bring the curated memory back into the prompt after `nerva memory off` (admin)")
     memory_on.add_argument("--json", action="store_true")
+    memory_pending = memory_verbs.add_parser(
+        "pending", help="the memory writes that wait for your decision, in full (admin, H488)")
+    memory_pending.add_argument("--json", action="store_true")
+    for verb, does in (("approve", "write one held memory change now"),
+                       ("reject", "drop one held memory change; nothing is written")):
+        decide = memory_verbs.add_parser(verb, help=f"{does} (admin, H488)")
+        decide.add_argument("proposal", help="the id `nerva memory pending` shows")
+        decide.add_argument("--json", action="store_true")
+    memory_approval = memory_verbs.add_parser(
+        "approval", help="whether every memory write waits for you; on or off changes it (admin, H424)")
+    memory_approval.add_argument("value", nargs="?", choices=("on", "off"), help="omit to read it")
+    memory_approval.add_argument("--json", action="store_true")
 
     agents = verbs.add_parser(
         "agents", help="the owner's roster: create, rename, retire and restore agents (admin, H202)")
@@ -6289,6 +6301,96 @@ def _memory_switch(client: Any, ctx: Context, on: bool, as_json: bool) -> int:
     return EXIT_FAILED
 
 
+#: One held row on the terminal; ``--json`` prints whatever is longer.
+_MEMORY_HELD_CHARS = 4000
+
+
+def _memory_held_lines(record: Mapping[str, Any]) -> list[str]:
+    """A held proposal as the owner decides it: who, why, and every change in full."""
+    def said(key: str) -> str:
+        return _plain(record.get(key) or "unknown")
+
+    lines = [f"{said('id')} · {said('origin')} · {said('status')} · {said('reason')}"
+             + (" · from content you did not write" if record.get("tainted") else "")]
+    for op in record.get("operations") or []:
+        if not isinstance(op, Mapping):
+            continue
+        shown = {key: value for key, value in op.items() if key not in ("target", "action", "text", "outcome")}
+        text = _plain(op.get("text") or "", _MEMORY_HELD_CHARS)
+        cut = len(str(op.get("text") or "")) > _MEMORY_HELD_CHARS
+        lines.append(f"  {_plain(op.get('target'))}{' ' + _plain(op['action']) if op.get('action') else ''}: {text}"
+                     + (" (cut; --json shows all of it)" if cut else ""))
+        for key, value in shown.items():
+            raw = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            lines.append(f"    {_plain(key)}: {_plain(raw, _MEMORY_HELD_CHARS)}"
+                         + (" (cut; --json shows all of it)" if len(raw) > _MEMORY_HELD_CHARS else ""))
+        if op.get("outcome"):
+            lines.append(f"    outcome: {_plain(op['outcome'])}")
+    return lines
+
+
+def _memory_review(ns: argparse.Namespace, client: Any, ctx: Context, as_json: bool) -> int:
+    """H488 — ``nerva memory pending | approve | reject | approval``: the admin routes the
+    Long-Term Memory panel uses, so a change held from any surface is decided from the
+    terminal too. What is printed is what the hub answered, never what was asked for."""
+    if ns.action == "approval" and ns.value:
+        reply = client.post("/api/memory/approval", {"enabled": ns.value == "on"})
+        if as_json:
+            ctx.dump(reply)
+        now = reply.get("write_approval") if isinstance(reply, dict) else None
+        if now is not (ns.value == "on"):
+            ctx.err.write("memory write approval was not changed; run `nerva memory approval` to read it\n")
+            return EXIT_FAILED
+        if not as_json:
+            ctx.say(f"memory write approval is now {ns.value}")
+        return EXIT_OK
+    if ns.action in ("approve", "reject"):
+        from urllib.parse import quote
+
+        approved = ns.action == "approve"
+        # An approved change is written before the hub answers; a store may be slow.
+        reply = client.post(f"/api/memory/proposals/{quote(ns.proposal, safe='')}/decide",
+                            {"approved": approved}, timeout=130.0)
+        reply = reply if isinstance(reply, dict) else {}
+        done = reply.get("applied") is True if approved else reply.get("status") == "rejected"
+        if as_json:
+            ctx.dump(reply)
+            return EXIT_OK if done else EXIT_FAILED
+        proposal = reply.get("proposal") if isinstance(reply.get("proposal"), Mapping) else {}
+        outcomes = [_plain(op.get("outcome")) for op in proposal.get("operations") or []
+                    if isinstance(op, Mapping) and op.get("outcome")]
+        told = f" ({', '.join(outcomes)})" if outcomes else ""
+        if done:
+            ctx.say(f"{_plain(ns.proposal)}: approved{told}" if approved
+                    else f"{_plain(ns.proposal)}: rejected; nothing was written")
+            return EXIT_OK
+        why = told or f": {_plain(reply.get('reason') or reply.get('status') or 'unknown')}"
+        ctx.err.write(f"{_plain(ns.proposal)}: {ns.action} did not take effect{why}\n")
+        return EXIT_FAILED
+    body = client.get("/api/memory/proposals")
+    if not isinstance(body, dict) or not isinstance(body.get("pending"), list):
+        ctx.err.write("unexpected reply from the hub: no held memory writes in it\n")
+        return EXIT_FAILED
+    if as_json:
+        ctx.dump(body)
+        return EXIT_OK
+    gate = body.get("write_approval")
+    ctx.say(f"memory write approval: {'on' if gate is True else 'off' if gate is False else 'unknown'}")
+    if ns.action == "approval":
+        return EXIT_OK
+    if body.get("available") is False:
+        ctx.err.write("held memory writes are not available on this hub\n")
+        return EXIT_FAILED
+    if not body["pending"]:
+        ctx.say("no memory writes are waiting for you")
+    for record in body["pending"]:
+        for line in _memory_held_lines(record) if isinstance(record, Mapping) else ():
+            ctx.say(line)
+    if body["pending"]:
+        ctx.say("decide with: nerva memory approve <id> | nerva memory reject <id>")
+    return EXIT_OK
+
+
 def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
     """H422 — the long-term memory every prompt carries (the agent notes and the user
     profile: LivingMemory's core rings), over the hub's routes.
@@ -6307,6 +6409,8 @@ def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
     as_json = bool(getattr(ns, "json", False))
     if action in ("off", "on"):
         return _memory_switch(client, ctx, action == "on", as_json)
+    if action in ("pending", "approve", "reject", "approval"):
+        return _memory_review(ns, client, ctx, as_json)
     status = client.get("/api/memory")
     stores = status.get("stores") if isinstance(status, dict) else None
     if not isinstance(stores, dict):
@@ -6333,6 +6437,13 @@ def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
                 ctx.say(line)
             else:
                 ctx.say("vector recall: unavailable")
+        turns = status.get("turn_indexing")
+        if isinstance(turns, Mapping) and turns.get("held") is True:
+            ctx.say("turn indexing: held back while memory write approval is on "
+                    f"({int(turns.get('withheld') or 0)} turn(s) not indexed since the hub started)")
+        if isinstance(turns, Mapping) and turns.get("untrusted"):
+            ctx.say(f"turn indexing: {int(turns['untrusted'])} turn(s) from outside, or in a conversation "
+                    "that is not clean, left out since the hub started")
         if not status.get("available"):
             ctx.say("memory: not available on this hub (no cognition module)")
             return EXIT_OK

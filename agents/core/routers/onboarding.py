@@ -57,16 +57,19 @@ async def local_docs_index(body: LocalDocsIndexBody):
             status_code=404,
         )
 
-    from agents.core.local_docs import LocalDocsIndexer
+    from agents.core.learning.direct_memory import index_folder
 
-    async def _remember(text: str, metadata: dict):
-        return await orch.memory.remember(text, metadata=metadata)
-
-    summary = await LocalDocsIndexer(_remember).index(folder)
-    status = 400 if summary.get("error") else 200
-    if not summary.get("error"):
+    # H424: with memory.write_approval on this answers 202 and waits for the owner.
+    status, summary = await index_folder(orch, folder, origin="local_docs", key=body.key)
+    if status == 200:
         _local_docs_last = summary
     return nocache_json(summary, status_code=status)
+
+
+def note_indexed(summary: dict) -> None:
+    """The last indexing summary after the owner approved a held run."""
+    global _local_docs_last
+    _local_docs_last = summary
 
 
 # ── H23.20 first-run wizard + activation funnel ───────────────────────────────

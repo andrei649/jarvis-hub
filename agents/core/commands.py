@@ -128,6 +128,20 @@ def reply_is_literal() -> bool:
     return bool((_REPLY_FORM.get() or {}).get("literal"))
 
 
+#: H443: set by :func:`note_outside_words` while a command answers. A list, so a worker
+#: thread's copy of the context marks the same one.
+_OUTSIDE_WORDS: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar("outside_words", default=None)
+
+
+def note_outside_words() -> None:
+    """Say that the answer being composed quotes someone else: a held write, what a sub-agent
+    or a program wrote, another person's title, a file. Called where that text is put in, so a
+    command's fixed sentences and refusals are not counted. Outside a command: nothing."""
+    seen = _OUTSIDE_WORDS.get()
+    if seen is not None:
+        seen.append(True)
+
+
 def checkpoint_command_name(text: str) -> str | None:
     """Identify only raw checkpoint commands; recognition grants no authority."""
     name = _raw_command_name(text)
@@ -262,6 +276,38 @@ class CommandOutcome:
     #: ``continue`` only (H668 ``/plan``): what the turn goes on to send the model as the
     #: user's message — a ``plan_commands.TurnRewrite``. Every other outcome ends the turn.
     continuation: Any = None
+    #: H443: the reply is the hub's own words (:data:`OWN_WORDS`).
+    own_words: bool = False
+    #: H443: a hub command that is not on that list, and whose handler did not say it quotes
+    #: anyone (:func:`note_outside_words`).
+    unlisted: bool = False
+
+    @property
+    def taint(self) -> str | None:
+        """Why the stored reply takes the conversation off the clean list, or None when it does
+        not. A refusal, an unknown command and a request put in a queue are fixed sentences."""
+        from .learning.memory_proposals import COMMAND_REPLY, COMMAND_UNPROVEN
+
+        if self.own_words or self.status in ("refused", "unknown", "queued"):
+            return None
+        return COMMAND_UNPROVEN if self.unlisted else COMMAND_REPLY
+
+
+#: H443: the built-in commands whose reply never shows text from outside the conversation it
+#: is given in (a held write, another conversation, a sub-agent, a program, a file, a
+#: server): only what the hub says of itself, of its own commands and skills, or of this
+#: conversation, and what the owner just typed. After any command not listed the conversation
+#: is no longer known to be clean (``command_unproven``: what is saved from it waits); it is
+#: known unclean (``command_reply``) only when the answer quotes someone.
+OWN_WORDS = frozenset({
+    "help", "commands", "whoami", "status", "approvals", "title", "new", "reset", "topic", "undo", "retry",
+    "branch", "open", "save", "recap", "btw", "steer", "usage", "pause", "stop", "resume", "restart", "remind",
+    "voice", "personality", "model", "reasoning", "refine", "bundles", "bundle", "reload_skills", "debug",
+    "version", "profile", "plan", "loop", "proactive", "sethome", "context", "compress", "skin"})
+
+
+class HubWords(str):
+    """A reply of a command that can show outside text and, this time, shows none."""
 
 
 def _oversized(name: str, text: str) -> CommandOutcome | None:
@@ -459,20 +505,28 @@ class CommandRegistry:
             form = _REPLY_FORM.get()
             if command.literal and form is not None:
                 form["literal"] = True
-            result = command.handler(CommandContext(orch=orch, principal=principal, name=name,
-                                                    args=args, source=source, raw_text=text))
-            if inspect.isawaitable(result):
-                result = await result
+            quoted: list[bool] = []
+            watch = _OUTSIDE_WORDS.set(quoted)
+            try:
+                result = command.handler(CommandContext(orch=orch, principal=principal, name=name,
+                                                        args=args, source=source, raw_text=text))
+                if inspect.isawaitable(result):
+                    result = await result
+            finally:
+                _OUTSIDE_WORDS.reset(watch)
             from .plan_commands import TurnRewrite
 
             if isinstance(result, TurnRewrite):
                 if not principal.admin:          # only an owner command may continue a turn
                     return self._observed(CommandOutcome(name, "refused", "Nothing changed."))
                 return self._observed(CommandOutcome(name, "continue", result.reply, continuation=result))
-            return self._observed(CommandOutcome(name, "answered", str(result)))
+            own = not quoted and (command.name in OWN_WORDS or isinstance(result, HubWords))
+            return self._observed(CommandOutcome(name, "answered", str(result), own_words=own,
+                                                 unlisted=not own and not quoted))
         except Exception:
             logger.warning("slash command /%s failed", name, exc_info=True)
-            return self._observed(CommandOutcome(name, "failed", f"/{name} failed — check the hub log."))
+            return self._observed(CommandOutcome(name, "failed", f"/{name} failed — check the hub log.",
+                                                 own_words=True))
 
     @staticmethod
     def _started(command: SlashCommand) -> None:
@@ -623,6 +677,8 @@ def _sessions(ctx: CommandContext) -> str:
             if checkpoints is not None else [])
     if not rows:
         return "No sessions recorded."
+    from agents.core import own_messages
+    from agents.core.session_commands import imported
     from agents.core.session_titles import title_fields
 
     continued = getattr(checkpoints, "continued_sessions", None)
@@ -634,6 +690,8 @@ def _sessions(ctx: CommandContext) -> str:
         # H413: a title is the opening words of the owner's conversation, so only the
         # owner sees it; a widget visitor or a paired guest gets the id and time.
         title = title_fields(row.get("metadata"))["title"] if owner else ""
+        if title and (own_messages.others(checkpoints, sid) or imported(ctx.orch, sid)):
+            note_outside_words()       # H443: someone else's opening words
         note = "  (earlier part, still in use)" if sid in continued else ""
         here = "  (this conversation)" if owner and sid == getattr(ctx.orch, "session_id", None) else ""
         lines.append(f"{sid}  {started}  {title}".rstrip() + note + here)
@@ -1090,6 +1148,11 @@ async def _topic(ctx: CommandContext) -> str:
     return await (_session_change(ctx) if ctx.args else topic_command(ctx))
 
 
+#: H443: the board verbs that print a card's text, comments and what its worker reported
+#: (``--json`` does so for ``list`` too). The others print titles and states.
+_KANBAN_READS = frozenset({"show", "context", "runs", "log", "tail", "watch"})
+
+
 async def _kanban(ctx: CommandContext) -> str:
     from .kanban.cli import execute_command
 
@@ -1099,6 +1162,8 @@ async def _kanban(ctx: CommandContext) -> str:
         return "kanban: invalid quoted arguments"
     result = await execute_command(ctx.orch, argv, ctx.principal,
                                    session_id=getattr(ctx.orch, "session_id", None), owner_command=ctx)
+    if result["ok"] and any(word in _KANBAN_READS or word.startswith("--j") for word in argv):
+        note_outside_words()
     return result["output"]
 
 
@@ -1392,6 +1457,16 @@ def _memory_age(seconds) -> str:
 
 
 async def _memory(ctx: CommandContext) -> str:
+    """``/memory``, and whether its answer shows words of a held write (H443)."""
+    shown: list[str] = []
+    reply = await _memory_reply(ctx, shown)
+    if shown:
+        note_outside_words()
+        return reply
+    return HubWords(reply)
+
+
+async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
     """H443 — Hermes' ``/memory pending | approve | reject | approval``: the memory writes the
     post-turn review (or a /refine) holds for the owner. Owner-only and DM-only: a group
     never reads or decides the owner's held facts, and a non-owner is refused here as well
@@ -1418,7 +1493,9 @@ async def _memory(ctx: CommandContext) -> str:
         if len(words) == 1:
             on = await asyncio.to_thread(mp.write_approval_required)
             return (f"Memory write approval is {'on' if on else 'off'}. It covers post-turn review, "
-                    "/refine, the model's memory tool and remember requests from the API or MCP. "
+                    "/refine, the nightly reflection, the model's memory tool, remember requests from the "
+                    "API or MCP, graph edits, consolidation, folder and Drive indexing, new message exports, "
+                    "notes saved into the vault, situation awareness and the names a turn mentions. "
                     "Untrusted background proposals still need review when this is off.")
         wanted = {"on": True, "off": False}.get(words[1].lower()) if len(words) == 2 else None
         if wanted is None:
@@ -1458,24 +1535,31 @@ async def _memory(ctx: CommandContext) -> str:
                              "Read the exact changes in Long-Term Memory before approving this ID.")
                 if local:
                     import json
+                    shown.append(rec["id"])
                     for op in mp.public(rec)["operations"]:
                         lines.append("    " + json.dumps(op, ensure_ascii=True))
                 continue
             why = STAGE_REASONS.get(str(rec.get("reason")), str(rec.get("reason") or "held"))
-            lines.append(f"- {rec['id']}: {len(ops)} fact(s), {why}"
+            lines.append(f"- {rec['id']}: {len(ops)} write(s), {why}"
                          + (" [approved, retrying]" if rec.get("status") == mp.STATUS_APPLYING else ""))
             if local or rec.get("session_id") == current:
+                shown.append(rec["id"])
                 for op in ops[:12]:
                     text = " ".join(str(op.get("text") or "").split())
                     lines.append(f"    {mp.TARGET_LABELS.get(op.get('target'), op.get('target'))}: "
                                  f"\u201c{text[:80]}{'\u2026' if len(text) > 80 else ''}\u201d")
+                if len(ops) > 12:
+                    lines.append(f"    \u2026 and {len(ops) - 12} more; read them all in Long-Term Memory.")
         if len(waiting) > 20:
             lines.append(f"\u2026 and {len(waiting) - 20} more (Long-Term Memory in the HUD lists them all).")
         if stats.get("dropped_at_cap"):
-            lines.append(f"{stats['dropped_at_cap']} held write(s) were not kept because "
-                         f"{stats.get('max_pending')} were already waiting.")
+            lines.append(f"{stats['dropped_at_cap']} held write(s) were not kept because the waiting "
+                         "list was full.")
         if waiting:
             lines.append("Decide with /memory approve <id|all> or /memory reject <id|all> [reason].")
+        if shown:
+            lines.append("This conversation now holds the text above, so what Nerva would save from it waits for "
+                         "you too. A new conversation (/new) does not.")
         from .approval_commands import literal
 
         return literal(ctx, "\n".join(lines))
@@ -1523,6 +1607,8 @@ async def _memory(ctx: CommandContext) -> str:
                     lines.append(f"- {pid}: approved, nothing written (memory is off, or every fact was refused)")
             elif not approved and result.get("status") == mp.STATUS_REJECTED:
                 lines.append(f"- {pid}: rejected, nothing written")
+            elif reason == "superseded":
+                lines.append(f"- {pid}: not decided, {result.get('error')}")
             elif reason == "apply_incomplete":
                 lines.append(f"- {pid}: approved, not written yet (a memory file was busy); it is retried")
             elif reason.startswith("not_pending:"):

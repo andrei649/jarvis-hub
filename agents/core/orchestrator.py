@@ -842,6 +842,7 @@ class Orchestrator:
         self.context_cache: ContextCache | None = None
         self._cache_tasks: set[asyncio.Task] = set()
         self.memory = MemoryManager()
+        self.memory.turn_embedding_gate = write_approval_required    # H424
         from .route_compaction import ManagedAnchorStore
 
         self._managed_route_anchors = ManagedAnchorStore()
@@ -1518,7 +1519,9 @@ class Orchestrator:
 
             # Continuous Ingestion Watcher (H5.1)
             from .ingestion.watcher import IngestionWatcher
-            self.ingestion_watcher = IngestionWatcher()
+            from .learning.direct_memory import archive_hold
+            # H424: with memory.write_approval on, new message exports wait for the owner.
+            self.ingestion_watcher = IngestionWatcher(hold=archive_hold(self))
 
             # Multi-agent workflow engine (H5.6)
             self.workflow_engine = WorkflowEngine(self)
@@ -1590,6 +1593,8 @@ class Orchestrator:
                                "kept for this run only", exc_info=True)
             self.install_history_guards()
             await self.settle_memory_proposals()
+            from .memory.seed_graph import hold_seed
+            await asyncio.to_thread(hold_seed, self)            # H424: not written while approval is on
 
             # H20.5 — usage telemetry (sidecar, best-effort) + the nightly skill
             # curator (lifecycle + approved-patch application; gated at the tick).
@@ -1792,6 +1797,7 @@ class Orchestrator:
         intent log."""
         from .learning.background_review import _default_detect
         from .learning.direct_memory import apply_direct
+        from .learning.held_writes import writer
         from .learning.memory_proposals import apply_to_rings
         from .memory_tool import switched_on
 
@@ -1805,7 +1811,7 @@ class Orchestrator:
             return switched_on(self.get_setting)
 
         return apply_to_rings(_living, switched_on=enabled, detect=_default_detect,
-                              audit=lambda: getattr(self, "intent_log", None),
+                              audit=lambda: getattr(self, "intent_log", None), extra=writer(self),
                               direct=lambda rec: apply_direct(self, rec, loop=loop, living=_living,
                                                               switched_on=enabled))
 
@@ -1890,8 +1896,7 @@ class Orchestrator:
                 offered, _withheld = resolve_tools(rows, posture=posture, agent_patterns=patterns,
                                                    settings=self.get_setting, shared_session=shared)
                 names &= {str(row.get("name")) for row in offered}
-            store = getattr(self, "memory_proposals", None)
-            tainted = _turn_is_untrusted() or store is None or not store.is_clean(sid)
+            tainted = _turn_is_untrusted() or not Orchestrator.conversation_clean(self, sid)
             return ReviewScope(
                 session_id=sid, owner=owner, local_unbound=local_unbound, tainted=tainted,
                 memory_offered=LEG_TOOLS["memory"] in names, skills_offered=LEG_TOOLS["skills"] in names,
@@ -1907,7 +1912,7 @@ class Orchestrator:
         whether or not the review loop is on (it may be switched on later): before the
         turn's reply is stored, and again as the turn ends, whatever way it ends. *reason* is
         what the ledger records (by default read from the turn, ``_turn_taint_reason``);
-        ``recalled_unproven`` keeps the conversation's reviews held without making it
+        one of ``UNPROVEN_REASONS`` keeps the conversation's reviews held without making it
         unclean for other turns' actions. Off the event loop; only a change (a clean
         conversation, a new reason) pays the one small save."""
         store = getattr(self, "memory_proposals", None)
@@ -1924,6 +1929,18 @@ class Orchestrator:
         except Exception:
             logger.warning("learning review: the conversation could not be taken off the clean list on "
                            "disk; it is off it in this process", exc_info=True)
+
+    async def _store_command_reply(self, reply: str, agent_id: str, taint: Optional[str] = "command_reply") -> None:
+        """Keep what a command answered in the conversation. H443: later turns and the
+        nightly reflection read it there, so an answer that is not the hub's own words takes
+        the conversation off the clean list before it is stored. *taint* is why
+        (``CommandOutcome.taint``): ``command_reply`` for someone else's words (a held
+        write, a sub-agent's output, a program's, a skill's), which makes the conversation
+        known unclean, ``command_unproven`` for an answer nobody vouches for, None for the
+        hub's own words."""
+        if taint:
+            await Orchestrator._note_turn_taint(self, self.session_id, taint)
+        await self.memory.add_turn(self.session_id, "assistant", reply, agent_id=agent_id)
 
     async def _history_write_guard(self, session_id: Optional[str], channel: Optional[str] = None, *,
                                    force: bool = False) -> None:
@@ -2100,7 +2117,7 @@ class Orchestrator:
         and an unproven read is carried as one. Returns whether the source is known
         unclean (the copy's embedded turns are then marked). Never raises: a source that
         cannot be judged is read as unclean."""
-        from .learning.memory_proposals import RECALLED_UNPROVEN, TRUST_UNCLEAN
+        from .learning.memory_proposals import TRUST_UNCLEAN, UNPROVEN_REASONS
 
         src = Orchestrator._review_key(source)
         dst = Orchestrator._review_key(target)
@@ -2113,12 +2130,12 @@ class Orchestrator:
             standing = TRUST_UNCLEAN
         reason = store.revoked_reason(src) if store is not None else None
         if standing == TRUST_UNCLEAN:
-            if reason in (None, RECALLED_UNPROVEN):
+            if reason is None or reason in UNPROVEN_REASONS:
                 reason = "foreign_import"
             await Orchestrator._note_turn_taint(self, dst, reason)
             return True
-        if reason == RECALLED_UNPROVEN:
-            await Orchestrator._note_turn_taint(self, dst, RECALLED_UNPROVEN)
+        if reason in UNPROVEN_REASONS:
+            await Orchestrator._note_turn_taint(self, dst, reason)
         return False
 
     def session_trust(self, sid: str) -> str:
@@ -2131,12 +2148,26 @@ class Orchestrator:
             return TRUST_UNCLEAN if self.session_unclean_evidence(sid) else TRUST_UNPROVEN
         return store.session_trust(sid, self.session_unclean_evidence)
 
+    def conversation_clean(self, session_id: Optional[str] = None) -> bool:
+        """H443 — whether *session_id* (by default the turn's own) is on the clean list:
+        watched from its first message, and nothing untrusted entered it. The model reads
+        the whole conversation, so in any other one a later turn can repeat what a page or
+        a guest said there: what the model saves waits for the owner, and its reply is not
+        indexed. No ledger: nothing is known to be clean. One lookup, no lock."""
+        store = getattr(self, "memory_proposals", None)
+        if store is None or (session_id is None and turn_read_unproven()):
+            return False    # this turn searched one nobody watched: its own leaves the list as it ends
+        sid = session_id if session_id is not None else self.session_id
+        return store.is_clean(Orchestrator._review_key(sid)) is True
+
     def install_history_guards(self) -> None:
-        """H443 — put the two guards on the conversation store this hub writes through."""
+        """H443 — put the two guards and the clean list on the conversation store this hub
+        writes through."""
         conversation = getattr(getattr(self, "memory", None), "conversation", None)
         if conversation is not None:
             conversation.write_guard = self._history_write_guard
             conversation.load_guard = self._history_load_guard
+            conversation.clean_check = self.conversation_clean
 
     async def _watch_turn_start(self, session_id: Optional[str]) -> None:
         """H443 — as a turn starts, before its message joins the conversation: an
@@ -2201,10 +2232,12 @@ class Orchestrator:
             core_enabled=lambda: switched_on(getattr(self, "get_setting", None)),
             audit=lambda: getattr(self, "intent_log", None),
             # H443: it writes on its own only from a conversation the review's ledger holds
-            # clean; any other conversation's lessons wait there for the owner.
+            # clean; any other conversation's findings wait there for the owner, as every
+            # conversation's do while memory.write_approval is on (H424).
             memory_proposals=lambda: getattr(self, "memory_proposals", None),
             approvals=lambda: getattr(self, "action_approvals", None),
             require_clean=True,
+            write_approval=write_approval_required,
         )
 
     def load_runtime_settings(self):
@@ -2952,7 +2985,7 @@ class Orchestrator:
         registry = getattr(self, "commands", None)
         # A restart request must never become a model prompt if the command
         # registry disappears or breaks after ingress canonicalization.
-        unavailable = (CommandOutcome("restart", "failed", "Restart command unavailable; nothing queued.")
+        unavailable = (CommandOutcome("restart", "failed", "Restart command unavailable; nothing queued.", own_words=True)
                        if text == "/restart" else None)
         if registry is None:
             return unavailable
@@ -3070,7 +3103,7 @@ class Orchestrator:
             word = text.strip().split(None, 1)[0][:65]
             return CommandOutcome(skill_bundles.EXPLICIT_COMMAND, "failed",
                                   f"The skill bundles folder could not be read, so {word} could not be "
-                                  "looked up as a bundle; nothing was loaded."), False
+                                  "looked up as a bundle; nothing was loaded.", own_words=True), False
         if inv is None:
             return None, False
         if inv.bundle is None:
@@ -3079,7 +3112,7 @@ class Orchestrator:
                      "Usage: /bundle <name> [instruction] — load every skill of a bundle into this turn "
                      "(/bundles lists them; /<name> works too when no command has that name).")
             return CommandOutcome(skill_bundles.EXPLICIT_COMMAND, "refused" if inv.named else "answered",
-                                  reply), False
+                                  reply, own_words=True), False
         from .skills.template_vars import SETTING as TEMPLATE_VARS_SETTING
 
         answer = skill_bundles.begin_load(inv, loader, session=str(self.session_id or ""), agent=agent_override or "",
@@ -3251,7 +3284,8 @@ class Orchestrator:
         reply = await asyncio.to_thread(project_reply, text)
         if reply is not None:
             if not local_project_view_allowed():
-                await self.memory.add_turn(self.session_id, "assistant", reply, agent_id="second_brain")
+                # Read from the owner's own notes, which the hub did not watch being written.
+                await Orchestrator._store_command_reply(self, reply, "second_brain", "command_unproven")
             record_turn_completion("command")
         return reply
 
@@ -4232,7 +4266,8 @@ class Orchestrator:
             # H668: a command that hands the model a prompt as an ordinary turn (/plan).
             text, outcome, bundle_loaded = self._continue_command_turn(outcome), None, True
         if outcome is not None:
-            await self.memory.add_turn(self.session_id, "assistant", outcome.reply, agent_id="commands")
+            await Orchestrator._store_command_reply(self, outcome.reply, "commands",
+                                                    getattr(outcome, "taint", "command_reply"))
             self.last_cognition = self._command_cognition(outcome)
             record_turn_completion("command")
             return outcome.reply
@@ -4244,7 +4279,7 @@ class Orchestrator:
             if skill:
                 result = await skill.execute(command, args, {"channel": channel})
                 if result:
-                    await self.memory.add_turn(self.session_id, "assistant", result, agent_id=skill_name)
+                    await Orchestrator._store_command_reply(self, result, skill_name)
                     self.last_cognition = {
                         "scoring": [],
                         "decision": {
@@ -4618,7 +4653,8 @@ class Orchestrator:
             text, outcome, bundle_loaded = self._continue_command_turn(outcome), None, True
         if outcome is not None:
             record_turn_completion("command")
-            await self.memory.add_turn(self.session_id, "assistant", outcome.reply, agent_id="commands")
+            await Orchestrator._store_command_reply(self, outcome.reply, "commands",
+                                                    getattr(outcome, "taint", "command_reply"))
             if on_token:
                 emitted = on_token(outcome.reply)
                 if inspect.isawaitable(emitted):
@@ -4634,7 +4670,7 @@ class Orchestrator:
                 result = await skill.execute(command, args, {"channel": channel})
                 if result:
                     record_turn_completion("command")
-                    await self.memory.add_turn(self.session_id, "assistant", result, agent_id=skill_name)
+                    await Orchestrator._store_command_reply(self, result, skill_name)
                     if on_token:
                         emitted = on_token(result)
                         if inspect.isawaitable(emitted):
@@ -5243,13 +5279,11 @@ class Orchestrator:
         if not env_flag("JARVIS_DRIVE_AI_INDEX", True):
             return
         try:
-            from agents.core.local_docs import LocalDocsIndexer
+            from .learning.direct_memory import index_folder
 
-            async def _remember(text: str, metadata: dict):
-                return await self.memory.remember(text, metadata=metadata)
-
-            result = await LocalDocsIndexer(_remember).index(summary["dest"])
-            logger.info("Drive AI indexed into memory: %s", result)
+            # H424: with memory.write_approval on, indexing waits for the owner.
+            status, result = await index_folder(self, summary["dest"], origin="drive_import")
+            logger.info("Drive AI index (%s): %s", status, result)
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("Drive AI index failed: %s", e)
 
@@ -8218,11 +8252,19 @@ class Orchestrator:
 
     def _record_interactions(self, text: str, responses: dict, synthesized: str, route_name: str = "", channel: str = "web"):
         # G12 review: a turn that is not the owner's own word (a guest, an inbound channel,
-        # an untrusted read — H443's predicate) writes nothing into the owner's entity index,
-        # knowledge graph or learning ledger text. Its metrics (latency, tokens, cost) are
-        # still recorded, without the words.
-        untrusted = _turn_is_untrusted()
-        text_for_memory = "" if untrusted else text
+        # an untrusted read — H443's predicate), or that runs in a conversation such text
+        # entered earlier, writes nothing into the owner's entity index, knowledge graph or
+        # learning ledger text on its own: the names and relations it mentions wait for the
+        # owner. Its metrics (latency, tokens, cost) are still recorded, without the words.
+        untrusted = _turn_is_untrusted() or not Orchestrator.conversation_clean(self)
+        text_for_memory = text
+        if text_for_memory:
+            # H424: with memory.write_approval on, what the turn names waits for the owner.
+            # H443: an untrusted turn's or conversation's names wait whatever the switch says.
+            from .learning.held_writes import hold_turn_index
+            if hold_turn_index(self, text_for_memory, str(getattr(self, "session_id", "") or ""),
+                               tainted=untrusted) or untrusted:
+                text_for_memory = ""
         self._last_metered_calls = {}
         # H8.1b: index named entities from the user's turn (best-effort, offline).
         if getattr(self, "entities", None) is not None and text_for_memory:

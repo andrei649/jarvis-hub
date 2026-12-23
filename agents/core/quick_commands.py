@@ -142,9 +142,9 @@ async def dispatch_quick(registry, name, args, *, text, orch, principal, seen):
             "target": "local-host", "command": spec["command"],
         }}, actor="jarvis")
     except Exception:
-        return CommandOutcome(name, "failed", "Governed quick-command intake failed.")
+        return CommandOutcome(name, "failed", "Governed quick-command intake failed.", own_words=True)
     if type(result) is not dict:
-        return CommandOutcome(name, "failed", "Invalid governed terminal response.")
+        return CommandOutcome(name, "failed", "Invalid governed terminal response.", own_words=True)
     if result.get("reason") == "approval_required" and type(result.get("task_id")) is int:
         return CommandOutcome(name, "queued", f"Quick command queued for approval: {result['task_id']}.")
     if result.get("ok") is not True:
@@ -158,7 +158,7 @@ async def dispatch_quick(registry, name, args, *, text, orch, principal, seen):
         output = redact(output) if callable(redact) else output
         output = SecretRedactionFilter().redact_text(output)
     except Exception:
-        return CommandOutcome(name, "failed", "Command output could not be safely shown.")
+        return CommandOutcome(name, "failed", "Command output could not be safely shown.", own_words=True)
     status = "failed" if type(value) is dict and (value.get("ok") is False or value.get("exit_code", 0) != 0) else "answered"
     return CommandOutcome(name, status, output[:20_000])
 

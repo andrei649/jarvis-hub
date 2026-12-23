@@ -65,6 +65,23 @@ it('saves only on explicit submit, lists escaped names and offers a project link
   await vi.waitFor(() => expect(controller.status.textContent).toContain('Saved'));
 });
 
+it('says a version waits for approval instead of calling it saved or failed', async () => {
+  await controller.open();
+  post.mockResolvedValue(reply({ ok: true, pending: true, applied: false, proposal_id: 'mp-1' }));
+  controller.title.value = 'First';
+  await controller.save();
+  expect(controller.status.textContent).toMatch(/Not saved yet: it waits for your approval/);
+});
+
+it('says why the hub refused to keep a version for approval', async () => {
+  await controller.open();
+  post.mockResolvedValue({ ok: false, json: async () => ({ ok: false, reason: 'memory_approval_full',
+    error: 'Memory review unavailable. Nothing was changed.' }) });
+  controller.title.value = 'First';
+  await controller.save();
+  expect(controller.status.textContent).toBe('Memory review unavailable. Nothing was changed. Your current scene is still here.');
+});
+
 it('blocks duplicate saves, reports a missing vault, and keeps the scene on a failed save', async () => {
   get.mockResolvedValue({ ok: false });
   await controller.open();

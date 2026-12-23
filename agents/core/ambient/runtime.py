@@ -10,6 +10,7 @@ from threading import RLock
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from agents.core.learning.held_writes import situation_hold
 from agents.core.memory.bitemporal import BiTemporalKG
 from agents.core.memory.decay import DecayMemory
 from agents.core.orchestrator_bindings import bind_external_orchestrator_attribute
@@ -119,6 +120,7 @@ def build_ambient_runtime(
         runtime_root / "situations.db",
         decay=decay,
         kg=kg,
+        hold=situation_hold(orch) if orch is not None else None,
     )
     timezone_name = str(_setting(orch, "general.timezone", "Europe/Bucharest"))
     night_start = _setting(orch, "ambient.quiet_hours_start", 22)

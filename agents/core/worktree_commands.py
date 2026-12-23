@@ -36,6 +36,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .commands import note_outside_words
+
 logger = logging.getLogger("jarvis.worktree_commands")
 
 WORKTREE_USAGE = ("Usage: /worktree new [name] [--from <branch>] · /worktree off · /worktree status · "
@@ -259,6 +261,7 @@ async def opportunistic_reclaim(orch: Any, *, authorizer: Any = None, now: float
 
 
 def _delegation_line(row: dict) -> str:
+    note_outside_words()               # H443: the goal is what a model asked for
     goal = " ".join(str(row.get("goal") or "").split())[:90]
     flags = []
     if row.get("stalled_at") and row.get("status") == "running":
@@ -270,6 +273,7 @@ def _delegation_line(row: dict) -> str:
 
 
 def _delivery(row: dict) -> str:
+    note_outside_words()               # H443: a sub-agent's own account
     result = row.get("result") if isinstance(row.get("result"), dict) else {}
     lines = [f"{row.get('spawn_id')} — {row.get('kind')} — {row.get('status')}: "
              + " ".join(str(row.get("goal") or "").split())[:120]]

@@ -22,6 +22,24 @@ def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def clean_situation(op: object) -> dict[str, Any] | None:
+    """H424 — a held situation as :meth:`AmbientSituationMemory.record_reviewed` takes it,
+    or None when *op* is not one. No identity and no picture, as the store itself."""
+    if not isinstance(op, dict):
+        return None
+    texts = {key: op.get(key) for key in ("source", "scope", "kind", "monitor", "fingerprint", "adapter")}
+    if not all(isinstance(value, str) and 0 < len(value) <= 200 and value.isprintable() for value in texts.values()):
+        return None
+    kinds = {f"anonymous_{label}_observation" for label in _CAMERA_LABELS} | {
+        f"digital_signal_{severity}" for severity in _DIGITAL_SEVERITIES}
+    whole = {key: op.get(key) for key in ("consent_generation", "version")}
+    times = {key: op.get(key) for key in ("occurred_at", "observed_at")}
+    if (texts["kind"] not in kinds or not all(type(value) is int for value in whole.values())
+            or not all(type(value) in (int, float) and math.isfinite(value) for value in times.values())):
+        return None
+    return {**texts, **whole, **times}
+
+
 class AmbientSituationMemory:
     """Durable anonymous aggregates with linked KG/decay deletion."""
 
@@ -33,6 +51,7 @@ class AmbientSituationMemory:
         kg: object,
         clock: Callable[[], float] = time.time,
         private_house_sink: Callable[[AmbientEvent], object] | None = None,
+        hold: Callable[[dict, bool], bool] | None = None,
     ) -> None:
         if not callable(clock):
             raise ValueError("ambient memory clock must be callable")
@@ -52,6 +71,9 @@ class AmbientSituationMemory:
         self._kg = kg
         self._clock = clock
         self._private_house = private_house_sink
+        #: H424: asked before a situation is kept for the first time; True means the owner
+        #: decides first (``learning.held_writes.situation_hold``).
+        self._hold = hold
         self._lock = threading.RLock()
         self._db = sqlite3.connect(str(self.path), timeout=5, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -88,6 +110,12 @@ class AmbientSituationMemory:
             CREATE TABLE IF NOT EXISTS situation_tombstones (
                 event_fingerprint TEXT PRIMARY KEY,
                 purged_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS situation_purged_consents (
+                source TEXT NOT NULL,
+                consent_generation INTEGER NOT NULL,
+                purged_at REAL NOT NULL,
+                PRIMARY KEY (source, consent_generation)
             );
             """
         )
@@ -159,22 +187,58 @@ class AmbientSituationMemory:
         if projection is None:
             return {"status": "ignored", "reason": "situation_not_allowlisted"}
         scope_hash, kind = projection
+        op = {"source": event.source, "scope": scope_hash, "kind": kind, "monitor": definition.monitor_id,
+              "fingerprint": event.fingerprint, "consent_generation": event.consent_generation,
+              "adapter": event.provenance.adapter, "version": event.provenance.version,
+              "occurred_at": event.occurred_at, "observed_at": event.observed_at}
+        if self._hold is not None and not self._known(op) and self._hold(op, bool(event.tainted)):
+            return {"status": "held", "reason": "waits_for_the_owner"}
+        return self._record(op)
+
+    def _known(self, op: dict[str, Any]) -> bool:
+        """Whether this situation is kept already, or this very observation was seen."""
+        with self._lock:
+            return self._db.execute(
+                """SELECT 1 FROM situations WHERE situation_id=?
+                   UNION SELECT 1 FROM situation_tombstones WHERE event_fingerprint=?""",
+                (_hash(f"{op['scope']}:{op['kind']}"), op["fingerprint"])).fetchone() is not None
+
+    def record_reviewed(self, op: dict[str, Any]) -> str:
+        """Keep the situation the owner approved: ``added``, ``duplicate`` (kept meanwhile),
+        or ``stale`` (its consent was purged, or it is past what this store keeps)."""
+        with self._lock:
+            purged = self._db.execute(
+                """SELECT 1 FROM situation_purged_consents
+                   WHERE source=? AND consent_generation=? AND purged_at>=?""",
+                (op["source"], op["consent_generation"], op["observed_at"])).fetchone()
+            # What the place shows now was seen after this one: it stays the current one.
+            overtaken = self._db.execute(
+                "SELECT 1 FROM situations WHERE scope_hash=? AND contradicted=0 AND last_observed_at>?",
+                (op["scope"], op["observed_at"])).fetchone() is not None
+        if purged or op["observed_at"] + _RETENTION_SECONDS < self._now():
+            return "stale"
+        if self._known(op):
+            return "duplicate"
+        return "added" if self._record(op, current=not overtaken)["status"] == "remembered" else "duplicate"
+
+    def _record(self, op: dict[str, Any], *, current: bool = True) -> dict[str, Any]:
+        scope_hash, kind = op["scope"], op["kind"]
         situation_id = _hash(f"{scope_hash}:{kind}")
         kg_subject = f"ambient:{scope_hash[:24]}"
-        consent_root = f"ambient-consent-{event.source}-{event.consent_generation}"
+        consent_root = f"ambient-consent-{op['source']}-{op['consent_generation']}"
         new_situation = False
         with self._lock:
             db = self._db
             db.execute("BEGIN IMMEDIATE")
             if db.execute(
                 "SELECT 1 FROM situation_tombstones WHERE event_fingerprint=?",
-                (event.fingerprint,),
+                (op["fingerprint"],),
             ).fetchone():
                 db.commit()
                 return {"status": "duplicate", "reason": "consent_replay_tombstone"}
             if db.execute(
                 "SELECT 1 FROM situation_observations WHERE event_fingerprint=?",
-                (event.fingerprint,),
+                (op["fingerprint"],),
             ).fetchone():
                 db.commit()
                 return {"status": "duplicate", "reason": "observation_duplicate"}
@@ -182,34 +246,36 @@ class AmbientSituationMemory:
                 "SELECT count FROM situations WHERE situation_id=?", (situation_id,)
             ).fetchone()
             if row is None:
-                db.execute(
-                    "UPDATE situations SET contradicted=1 WHERE scope_hash=? AND contradicted=0",
-                    (scope_hash,),
-                )
+                if current:
+                    db.execute(
+                        "UPDATE situations SET contradicted=1 WHERE scope_hash=? AND contradicted=0",
+                        (scope_hash,),
+                    )
                 db.execute(
                     """INSERT INTO situations(
                            situation_id, source, scope_hash, kind, first_valid_at,
                            first_observed_at, last_observed_at, count, consent_generation,
                            provenance_adapter, provenance_version, contradicted,
                            kg_subject, kg_predicate, kg_object, expires_at
-                       ) VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0, ?, 'situation', ?, ?)""",
+                       ) VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 'situation', ?, ?)""",
                     (
                         situation_id,
-                        event.source,
+                        op["source"],
                         scope_hash,
                         kind,
-                        event.occurred_at,
-                        event.observed_at,
-                        event.observed_at,
-                        event.consent_generation,
-                        event.provenance.adapter,
-                        event.provenance.version,
+                        op["occurred_at"],
+                        op["observed_at"],
+                        op["observed_at"],
+                        op["consent_generation"],
+                        op["adapter"],
+                        op["version"],
+                        0 if current else 1,
                         kg_subject,
                         kind,
-                        event.observed_at + _RETENTION_SECONDS,
+                        op["observed_at"] + _RETENTION_SECONDS,
                     ),
                 )
-                new_situation = True
+                new_situation = current
                 count = 1
             else:
                 count = int(row["count"]) + 1
@@ -218,8 +284,8 @@ class AmbientSituationMemory:
                        WHERE situation_id=?""",
                     (
                         count,
-                        event.observed_at,
-                        event.observed_at + _RETENTION_SECONDS,
+                        op["observed_at"],
+                        op["observed_at"] + _RETENTION_SECONDS,
                         situation_id,
                     ),
                 )
@@ -228,18 +294,18 @@ class AmbientSituationMemory:
                        event_fingerprint, situation_id, occurred_at, observed_at
                    ) VALUES(?, ?, ?, ?)""",
                 (
-                    event.fingerprint,
+                    op["fingerprint"],
                     situation_id,
-                    event.occurred_at,
-                    event.observed_at,
+                    op["occurred_at"],
+                    op["observed_at"],
                 ),
             )
             db.commit()
 
-        self._decay.add(consent_root, ts=event.observed_at, label="ambient consent root")
+        self._decay.add(consent_root, ts=op["observed_at"], label="ambient consent root")
         self._decay.add(
             situation_id,
-            ts=event.observed_at,
+            ts=op["observed_at"],
             depends_on=[consent_root],
             label=kind,
         )
@@ -248,8 +314,8 @@ class AmbientSituationMemory:
                 kg_subject,
                 "situation",
                 kind,
-                valid_from=event.occurred_at,
-                ingested_at=event.observed_at,
+                valid_from=op["occurred_at"],
+                ingested_at=op["observed_at"],
             )
         return {
             "status": "remembered",
@@ -350,6 +416,10 @@ class AmbientSituationMemory:
                        ) VALUES(?, ?)""",
                     (fingerprint, timestamp),
                 )
+            self._db.execute(
+                "INSERT OR REPLACE INTO situation_purged_consents(source, consent_generation, purged_at) VALUES(?, ?, ?)",
+                (source, consent_generation, timestamp),
+            )
             self._db.execute(
                 "DELETE FROM situations WHERE source=? AND consent_generation=?",
                 (source, consent_generation),

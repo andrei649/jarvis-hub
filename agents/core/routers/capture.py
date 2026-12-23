@@ -23,9 +23,11 @@ def _get_capture():
     global _passive_capture
     if _passive_capture is None:
         from agents.core.passive_capture import PassiveCapture
-        orch = get_orch()
-        kg = getattr(orch, "kg_updater", None) if orch else None
-        _passive_capture = PassiveCapture(kg_updater=kg)
+        from agents.core.learning.held_writes import hold_capture
+
+        # H443: captured text is not the owner's own word, so what it says about people
+        # and places waits for the owner and is never written to the graph from here.
+        _passive_capture = PassiveCapture(hold=lambda text: hold_capture(get_orch(), text))
     return _passive_capture
 
 

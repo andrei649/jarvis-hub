@@ -275,8 +275,11 @@ class ConversationMemory:
         #: before its text joins the history. ``load_guard(session_id)`` is the same for
         #: a history loaded whole from elsewhere (a continuation seed, an import), in
         #: memory (it runs under the conversation lock). None: nothing to keep clean.
+        #: ``clean_check(session_id) -> bool`` says whether nothing untrusted ever entered
+        #: the conversation (``Orchestrator.conversation_clean``).
         self.write_guard = None
         self.load_guard = None
+        self.clean_check = None
         self._lock = asyncio.Lock()
 
         if persist:

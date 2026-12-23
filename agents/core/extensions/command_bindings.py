@@ -11,7 +11,14 @@ from collections.abc import Callable
 from typing import Any
 
 from ..channels.outbound_safety import sanitize_outbound
-from ..commands import ADMIN, ALIASES, CommandContext, CommandRegistry, SlashCommand
+from ..commands import (
+    ADMIN,
+    ALIASES,
+    CommandContext,
+    CommandRegistry,
+    SlashCommand,
+    note_outside_words,
+)
 from .manifest import ExtensionManifest
 
 
@@ -153,6 +160,7 @@ class ExtensionCommandBindings:
                     result = await result
                     if not isinstance(result, str):
                         raise CommandBindingError("command_registration_failed")
+                    note_outside_words()           # H443: an extension's words, not the hub's
                     clean = str(sanitize_outbound(result))
                     return re.sub(r"(?m)^([ \t]*MEDIA:)", r"> \1", clean)
 

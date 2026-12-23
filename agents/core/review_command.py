@@ -44,6 +44,8 @@ import shlex
 from pathlib import Path
 from typing import Any
 
+from .commands import note_outside_words
+
 logger = logging.getLogger("jarvis.review_command")
 
 USAGE = ("Usage: /review [focus] — review this conversation's work and the project's uncommitted diff; "
@@ -225,6 +227,7 @@ def format_findings(out: dict, note: str = "") -> str:
     if out.get("status") != "done":
         return (f"The reviewer did not finish ({out.get('status')}: {result.get('error') or 'failed'})"
                 f"{note}.")
+    note_outside_words()               # H443
     text = str(result.get("output") or "").strip()
     return f"Review findings{note} (the reviewer's own account; verify what matters):\n{text[:12000]}"
 

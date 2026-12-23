@@ -232,6 +232,9 @@ export function CapturePanel() {
     </Card>
   );
 }
+/* H488 — 202 from a memory write: nothing changed yet, the owner decides in Long-Term Memory. */
+const heldWrite = (r: any): string => (r?.pending === true
+  ? `waiting for your approval in Long-Term Memory · ${String(r.proposal_id || '')} · nothing written yet` : '');
 export function KgPanel() {
   const ro = useRomanian();
   const { d, e, loading, reload } = useApi('/api/kg/entities');
@@ -260,20 +263,20 @@ export function KgPanel() {
     actA('/api/kg/relations', { source, relation, target },
       (r) => { setRelSrc(''); setRelRel(''); setRelTgt('');
         // H447: 202 — it says what the owner retracted, so it was not drawn.
-        setMsg(r?.outcome === 'declined' ? 'not added · the owner declined this before'
-          : r?.outcome ? 'not added · waits for the owner in What Nerva holds true' : `relation added · ${source} ${relation} ${target}`); reload(); },
+        setMsg(heldWrite(r) || (r?.outcome === 'declined' ? 'not added · the owner declined this before'
+          : r?.outcome ? 'not added · waits for the owner in What Nerva holds true' : `relation added · ${source} ${relation} ${target}`)); reload(); },
       writeErr);
   };
   const ingest = () => {
     const text = ingestText.trim();
     if (!text) return;
     act('/api/kg/ingest', { text },
-      (r) => { const held = arr(r, 'held'); setMsg(`added ${r?.added ?? 0} triple(s)${held.length ? ` · ${held.length} not filed, see What Nerva holds true` : ''}`); setTriples(arr(r, 'triples')); setIngestText(''); reload(); },
+      (r) => { const held = arr(r, 'held'); setMsg(heldWrite(r) || `added ${r?.added ?? 0} triple(s)${held.length ? ` · ${held.length} not filed, see What Nerva holds true` : ''}`); setTriples(arr(r, 'triples')); setIngestText(''); reload(); },
       writeErr);
   };
   // H447: another user's delete leaves what the owner said or confirmed.
   const del = (name) => apiDelete('/api/kg/entities/' + encodeURIComponent(name), { admin: true }).then((r: any) => {
-    setMsg(r?.facts_kept > 0 ? `deleted from the graph · ${r.facts_kept} fact(s) of the owner stay` : `deleted · ${name}`); reload();
+    setMsg(heldWrite(r) || (r?.facts_kept > 0 ? `deleted from the graph · ${r.facts_kept} fact(s) of the owner stay` : `deleted · ${name}`)); reload();
   }).catch((err) => setMsg(err?.body?.facts_kept > 0 ? 'not deleted · only the owner can delete what the owner said or confirmed'
     : `not deleted · ${err?.status || 'error'}`));
   /* PNL-059: the route answers 200 with {entities: [], error} when the store is
@@ -560,10 +563,14 @@ export function DataSpacesPanel() {
 }
 function LocalDocsPanel() {
   const { d, e, loading, reload } = useApi('/api/local-docs');
-  const keys = arr(d, 'folders', 'keys'); const docs = d?.indexed || d?.docs;
+  const [msg, setMsg] = useState<string | null>(null);
+  const keys = arr(d, 'available', 'folders', 'keys'); const docs = d?.indexed || d?.docs;
   return <Card title="LOCAL DOCS" live={asLive(d)} sub={docs != null ? docs : keys.length} onReload={reload}>
     <State e={e} loading={loading} n={keys.length} />
-    {keys.slice(0, 8).map((k, i) => <Row key={i}><span style={mono}>{k.key || k}</span><Btn onClick={() => act('/api/local-docs/index', { key: k.key || k }, reload)}>index</Btn></Row>)}
+    {keys.slice(0, 8).map((k, i) => <Row key={i}><span style={mono}>{k.key || k}</span><Btn onClick={() => act('/api/local-docs/index', { key: k.key || k },
+      (r) => { setMsg(heldWrite(r) || `indexed ${r?.files_indexed ?? 0} file(s)`); reload(); },
+      (err) => setMsg(`not indexed · ${err?.body?.error || err?.status || 'error'}`))}>index</Btn></Row>)}
+    {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
   </Card>;
 }
 function NotesPanel() {
@@ -766,7 +773,11 @@ export function VaultPanel() {
         content: capBody,
         links,
       });
-      if (res && res.ok !== false) {
+      if (res?.pending === true) {
+        setCapturedRelPath('');
+        setCapStatus('Not saved yet: it waits for your approval in Memory → Long-Term Memory.');
+        setCapTitle(''); setCapBody(''); setCapLinks('');
+      } else if (res && res.ok !== false) {
         setCapStatus(`Saved ${res.relPath || 'note'}`);
         setCapturedRelPath(res.relPath || '');
         setCapTitle(''); setCapBody(''); setCapLinks('');
@@ -775,8 +786,8 @@ export function VaultPanel() {
         setCapturedRelPath('');
         setCapStatus(res?.error || 'Could not capture note.');
       }
-    } catch {
-      setCapStatus('Could not capture note.');
+    } catch (err: any) {
+      setCapStatus(typeof err?.body?.error === 'string' ? err.body.error : 'Could not capture note.');
     } finally { setCapSaving(false); }
   }
 

@@ -8,6 +8,7 @@ import shlex
 
 from . import review_command, worktrees
 from .channels.outbound_safety import sanitize_text
+from .commands import note_outside_words
 from .diff_paths import validate_paths
 
 CAPTURE_BYTES = 192_000
@@ -89,6 +90,7 @@ def _fenced(text: str) -> str:
 
 
 def _display(text: str) -> str:
+    note_outside_words()               # H443: what is in the project's files
     lines = text.splitlines()
     clipped = "\n".join(lines[:DISPLAY_LINES])
     truncated = len(lines) > DISPLAY_LINES or len(clipped) > DISPLAY_CHARS

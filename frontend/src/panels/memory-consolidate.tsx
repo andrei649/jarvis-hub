@@ -54,6 +54,10 @@ const refusalText = (err: any, verb: string) => {
   return `${verb} refused (${String((err && err.status) || '?')})${reason ? ` · ${String(reason)}` : ''}`;
 };
 
+/* H488 — with memory write approval on, apply answers 202: nothing changed, the owner decides first. */
+const heldNotice = (what: string, r: any) =>
+  `${what} waiting for your approval in Long-Term Memory · ${String(r?.proposal_id || '')} · nothing written yet`;
+
 export function MemoryConsolidatePanel() {
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
@@ -94,6 +98,10 @@ export function MemoryConsolidatePanel() {
     const request = !dryRun && raw?.vector_backend === 'sqlite' ? actA : act;
     request('/api/memory/consolidate/apply', { plan, existing, dry_run: dryRun },
       (r: any) => {
+        if (r?.pending === true) {
+          setPlan(null); setSummary(null); setNotice(heldNotice('plan', r));
+          return;
+        }
         setResult(r);
         if (!dryRun && r?.ok && !arr(r, 'skipped').length && !arr(r, 'errors').length) {
           setPlan(null); setSummary(null); reload();
@@ -111,6 +119,11 @@ export function MemoryConsolidatePanel() {
       const step = op === 'UPDATE' ? { op, target_id: row.id, text } : { op, target_id: row.id };
       const r: any = await apiPost('/api/memory/consolidate/apply',
         { plan: [step], existing: [row], dry_run: false }, { admin: true });
+      if (r?.pending === true) {
+        setActive(null); setPlan(null); setSummary(null); setResult(null);
+        setNotice(heldNotice(op === 'UPDATE' ? 'edit' : 'delete', r));
+        return true;
+      }
       if (r?.ok !== true || Number(r?.persisted?.[op]) !== 1 || arr(r, 'skipped').length || arr(r, 'errors').length) {
         const reasons = [...arr(r, 'skipped'), ...arr(r, 'errors')].map((s) => s.reason || 'unknown');
         setErr(`${op.toLowerCase()} not persisted · ${reasons.join(', ') || 'store did not confirm the change'}`);

@@ -526,7 +526,8 @@ def _nerva(argv, client, typed=""):
 def test_the_memory_verbs_are_in_the_tree_and_the_completion():
     from agents.cli import nerva
 
-    assert nerva.command_tree(nerva.build_parser())["memory"] == ["off", "on", "reset", "status"]
+    assert nerva.command_tree(nerva.build_parser())["memory"] == [
+        "approval", "approve", "off", "on", "pending", "reject", "reset", "status"]
     assert "memory) COMPREPLY" in nerva.completion_script("bash")
     assert tuple(memory_tool.RESET_TARGETS) == nerva._MEMORY_RESET_TARGETS
     assert memory_tool.RESET_TARGETS == nerva._MEMORY_STORES
@@ -651,6 +652,7 @@ async def _turn(orch) -> str:
 
 def _hub_tools(orch):
     """The hub's own ToolRPC server, wired as the hub wires it (no stand-in registration)."""
+    orch.conversation_clean = lambda session_id=None: True      # H443: a chat nothing untrusted entered
     from agents.core.autonomy_coordinator import AutonomyCoordinator
 
     AutonomyCoordinator(orch)._wire_agent_tool_runtime()

@@ -16,6 +16,7 @@ export function describeError(error: any, action: string): string {
     case 'unaddressable': return 'This name is a dot segment (. or ..), which a URL path cannot carry, so it cannot be edited or deleted here. Nothing was changed.';
     case 'padded': return 'This name starts or ends with whitespace, so it cannot be edited here: the server would store a different, trimmed name. Delete still works. Nothing was changed.';
     case 'notfound': return 'Not found: nothing was deleted. It may already be gone. Refresh the map to see what is stored now.';
+    case 'held': return `Waiting for your approval${detail ? ' (' + detail + ')' : ''}. Nothing was changed yet; approve or reject it in Long-Term Memory.`;
     case 'unknown': return `The result is unknown: the reply did not arrive${detail ? ' (' + detail + ')' : ''}, so the change may have been applied. The map is reloading; check it before trying again.`;
     default: return `Memory graph unavailable${detail ? ': ' + detail : ''}. Nothing was changed.`;
   }
@@ -54,6 +55,7 @@ export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: 
   const [newValue, setNewValue] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [held, setHeld] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -84,6 +86,7 @@ export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: 
     try { await saveEntity(name, type.trim(), properties); onSaved(name); }
     catch (err: any) {
       setError(describeError(err, 'Saving')); setSaving(false);
+      if (err?.code === 'held') setHeld(true);
       if (err?.code === 'unknown') onRefresh?.();
     }
   };
@@ -112,8 +115,8 @@ export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: 
       {error && <div role="alert" style={{ color: 'var(--amber)', margin: '6px 0', overflowWrap: 'anywhere' }}>{error}</div>}
     </>}
     <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', marginTop: 8 }}>
-      <button className="tool-btn" onClick={onClose} disabled={saving}>Cancel</button>
-      {!loading && !loadError && <button className="tool-btn on" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>}
+      <button className="tool-btn" onClick={onClose} disabled={saving}>{held ? 'Close' : 'Cancel'}</button>
+      {!loading && !loadError && !held && <button className="tool-btn on" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>}
     </div>
   </Modal>;
 }
@@ -122,6 +125,7 @@ export function DeleteEntityDialog({ name, onClose, onDeleted, onRefresh }: { na
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [gone, setGone] = useState(false);
+  const [held, setHeld] = useState(false);
   const confirm = async () => {
     if (gone) { onRefresh?.(); onClose(); return; }
     setBusy(true); setError('');
@@ -130,6 +134,7 @@ export function DeleteEntityDialog({ name, onClose, onDeleted, onRefresh }: { na
       /* A 404 means nothing was deleted: say that, never report a deletion that did not happen. */
       setError(describeError(err, 'Deleting')); setBusy(false);
       if (err?.code === 'notfound') setGone(true);
+      else if (err?.code === 'held') setHeld(true);
       else if (err?.code === 'unknown') onRefresh?.();
     }
   };
@@ -142,8 +147,8 @@ export function DeleteEntityDialog({ name, onClose, onDeleted, onRefresh }: { na
     <p style={{ margin: '0 0 6px', color: 'var(--ink-2)' }}>{KERNEL_NOTE} {PERSIST_NOTE}</p>
     {error && <div role="alert" style={{ color: 'var(--amber)', margin: '6px 0', overflowWrap: 'anywhere' }}>{error}</div>}
     <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', marginTop: 8 }}>
-      <button className="tool-btn" onClick={onClose} disabled={busy}>Cancel</button>
-      <button className="tool-btn danger" onClick={confirm} disabled={busy} style={{ color: 'var(--red)', borderColor: 'var(--red)' }}>{busy ? 'Deleting…' : gone ? 'Refresh map' : 'Delete memory'}</button>
+      <button className="tool-btn" onClick={onClose} disabled={busy}>{held ? 'Close' : 'Cancel'}</button>
+      {!held && <button className="tool-btn danger" onClick={confirm} disabled={busy} style={{ color: 'var(--red)', borderColor: 'var(--red)' }}>{busy ? 'Deleting…' : gone ? 'Refresh map' : 'Delete memory'}</button>}
     </div>
   </Modal>;
 }

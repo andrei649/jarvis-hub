@@ -159,6 +159,8 @@ def test_a_guest_turn_writes_nothing_into_the_owners_memory(door):
 
 def test_the_owner_turn_still_feeds_the_owners_memory():
     orch = _recording_orch()
+    orch._session_id_default = "web-1"
+    orch.memory_proposals = SimpleNamespace(is_clean=lambda sid: sid == "web-1")   # a clean conversation
     with _bound(*OWNERS["HUD owner"]):
         orch._record_interactions("Mara's sister is Ioana", {"jarvis": "ok"}, "ok")
     assert orch.entities.calls == ["Mara's sister is Ioana"] == orch.kg_updater.calls

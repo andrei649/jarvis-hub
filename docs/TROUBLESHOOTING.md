@@ -205,9 +205,11 @@ this order — the first ones are the most common and the cheapest to rule out:
     entries (the memory tool in an owner turn, or `nerva memory reset`) to let new facts in.
     A store already over its budget (saved before it, or edited by hand) keeps its facts, the
     prompt leaves the oldest out, and nothing new lands until it is under. The Long-Term
-    Memory panel shows the same sizes and offers the off switch and the reset. A turn that has read untrusted content (an
-    inbound message, web text, a tainted recall) cannot write memory: the tool refuses with
-    `memory_untrusted_turn`, so tell it the fact again in a fresh turn of your own. Older conversations are a separate,
+    Memory panel shows the same sizes and offers the off switch and the reset. In a turn that has read untrusted content
+    (an inbound message, web text, a tainted recall) the tool saves nothing by itself: the
+    change waits in the Long-Term Memory panel until you approve it. If the tool answers
+    `memory_untrusted_turn`, the hub could not tell where the turn came from, so tell it the
+    fact again in a fresh turn of your own. Older conversations are a separate,
     searched store: `memory.recall_enabled` (off by default) adds the
     `memory.recall_top_k` best hits to a turn, and only what was stored is found —
     `MEMORY_EMBED_TURNS=true` stores every turn, `POST /api/memory/remember` one fact;

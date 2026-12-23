@@ -37,6 +37,7 @@ export const decidePath = (id: string) => `${PROPOSALS_PATH}/${encodeURIComponen
 export const HELD_REASONS: Record<string, string> = {
   write_approval: 'memory write approval is on',
   untrusted_content: 'the conversation read untrusted content, or was not watched from its start',
+  captured_text: 'the text was captured, not written by you to Nerva',
   no_principal: 'the turn had no owner signed in',
   memory_tool_withheld: 'the turn was not offered the memory tool',
   approval_mode_ask: 'the approval dial is on ask',
@@ -45,13 +46,31 @@ export const HELD_REASONS: Record<string, string> = {
 const OUTCOMES: Record<string, string> = {
   added: 'written', duplicate: 'already kept', blocked: 'blocked as prompt-injection',
   refused: 'refused: the ring is full or the fact too long', memory_off: 'not written: memory is off',
-  changed: 'change applied', stale: 'not applied: the original changed',
+  changed: 'change applied', partial: 'only part of it was applied', indexing: 'approved, still reading the documents in',
+  stale: 'not applied: the original changed',
   uncertain: 'outcome uncertain: check the store before retrying',
 };
 const ORIGINS: Record<string, string> = {
   background_review: 'background review', refine: '/refine', memory_tool: 'model memory tool',
   remember_api: '/api/memory/remember', remember_mcp: 'MCP remember',
+  kg_api: 'knowledge graph edit', consolidate_api: 'consolidation', local_docs: 'folder indexing', drive_import: 'Drive import',
+  archive_import: 'new message exports', vault_note: 'note for the vault', situation_awareness: 'situation awareness',
+  daily_reflection: 'nightly reflection', turn_index: 'names mentioned in chat', passive_capture: 'captured text',
+  graph_seed: 'facts the hub adds at start',
 };
+/* What the switch holds, and what it leaves alone (docs/memory-write-review.md, tests/test_h424). */
+export const COVERED = 'reviews, the nightly reflection, the memory tool, remember requests, graph edits, consolidation, '
+  + 'folder and Drive indexing, new message exports, notes for the vault, situation awareness, the facts added at start and the names a chat mentions';
+export const NOT_COVERED = 'Your own edits, resets and undos, and the chat history itself, are saved at once.';
+/* One owner request each, listed with their outcome once decided (memory_proposals.DIRECT). */
+const DIRECT = ['memory_tool', 'remember_api', 'remember_mcp', 'kg_api', 'consolidate_api', 'local_docs', 'drive_import', 'archive_import', 'vault_note'];
+/* A held change's own fields, shown as they are: the text line sums the change up, these are the rest of it. */
+const SHOWN = new Set(['target', 'action', 'text', 'old_text', 'metadata', 'store', 'embedding', 'outcome', 'digest', 'text_len', 'content', 'plan', 'existing']);
+export function heldDetails(op: any): string {
+  if (!op || !op.action || ['memory', 'user'].includes(String(op.target))) return '';
+  const rest = Object.entries(op).filter(([key, value]) => !SHOWN.has(key) && value !== null && value !== '');
+  return rest.length ? JSON.stringify(Object.fromEntries(rest), null, 2) : '';
+}
 
 /** H443 — the held writes' status in words: the oldest one's age and how many were not
     kept because the waiting list was full. Counts only; empty when there is nothing to say. */
@@ -63,7 +82,7 @@ export function heldStats(s: any): string {
     parts.push(`oldest waiting ${age < 3600 ? `${Math.floor(age / 60)} min` : age < 86400 ? `${Math.floor(age / 3600)} h` : `${Math.floor(age / 86400)} d`}`);
   }
   if (num(s.dropped_at_cap) > 0) {
-    parts.push(`${n(s.dropped_at_cap)} not kept: ${n(s.max_pending)} were already waiting`);
+    parts.push(`${n(s.dropped_at_cap)} not kept: the waiting list was full`);
   }
   return parts.join(' · ');
 }
@@ -92,6 +111,10 @@ export function decisionMessage(r: any, approved: boolean): string {
 export const RESET_RINGS: Record<string, string[]> = { all: ['memory', 'user'], memory: ['memory'], user: ['user'] };
 const RING_TITLES: Record<string, string> = { memory: 'AGENT NOTES', user: 'USER PROFILE' };
 const RING_LABELS: Record<string, string> = { memory: 'agent notes', user: 'user profile' };
+const TARGETS: Record<string, string> = {
+  ...RING_LABELS, graph: 'knowledge graph', names: 'names list', correction: 'correction', documents: 'documents',
+  archive: 'message archive', vault: 'vault', situation: 'situation awareness',
+};
 
 const num = (v: any): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const n = (v: any): string => num(v).toLocaleString('en-US');
@@ -174,14 +197,14 @@ export function LongTermMemoryPanel() {
   const gate = (on: boolean) => actA(APPROVAL_PATH, { enabled: on },
     (r: any) => {
       setMsg(r && r.write_approval === on
-        ? (on ? 'write approval on · reviews, model memory writes and remember requests now wait for you'
-          : 'write approval off · model memory writes, remember requests and clean reviews write immediately')
+        ? (on ? `write approval on · now waiting for you: ${COVERED}. ${NOT_COVERED}`
+          : 'write approval off · memory writes happen at once; what untrusted text proposes still waits')
         : `not switched · the hub still reads ${r && r.write_approval ? 'on' : 'off'}`);
       held.reload();
     },
     (err) => { setMsg(`not switched · ${refusalReason(err, String(err?.status || 'error'))}`); held.reload(); });
   const pending = arr(h, 'pending');
-  const recent = arr(h, 'decided').filter((p: any) => ['memory_tool', 'remember_api', 'remember_mcp'].includes(p.origin));
+  const recent = arr(h, 'decided').filter((p: any) => DIRECT.includes(p.origin));
   const undo = (ref: string) => {
     setBusy(ref);
     setMsg(null);
@@ -284,14 +307,14 @@ export function LongTermMemoryPanel() {
           )}
           <div style={{ fontSize: 'var(--n-fs-meta)', margin: '2px 0 4px' }}>
             {h.write_approval === true
-              ? 'write approval is on: the post-turn review, /refine, model memory tool and /api/memory/remember ask before they write.'
-              : 'write approval is off: model memory writes, remember requests and clean reviews write immediately; untrusted or unwatched reviews still wait.'}
+              ? `write approval is on. These ask before they write: ${COVERED}. ${NOT_COVERED}`
+              : 'write approval is off: memory writes happen at once; what untrusted or captured text proposes still waits.'}
           </div>
           <ConfirmAction tier={RISK_TIER.REVERSIBLE}
             label={h.write_approval === true ? 'switch write approval off' : 'switch write approval on'}
             armedLabel={h.write_approval === true ? 'confirm off' : 'confirm on'}
-            prompt={h.write_approval === true ? 'let model memory writes, remember requests and clean reviews write immediately again?'
-              : 'hold review, model memory tool and remember writes for your approval?'}
+            prompt={h.write_approval === true ? 'let memory writes happen without asking you again?'
+              : 'hold what Nerva would write into memory until you approve it?'}
             onConfirm={() => gate(h.write_approval !== true)} />
           {h.available === false && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>not available on this hub</div>}
           {h.available !== false && pending.length === 0 && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>none waiting</div>}
@@ -311,15 +334,16 @@ export function LongTermMemoryPanel() {
               )}
               {arr(p, 'operations').map((op: any, i: number) => (
                 <Row key={i}>
-                  <Tag>{RING_LABELS[String(op.target)] || String(op.target)}</Tag>
+                  <Tag>{TARGETS[String(op.target)] || String(op.target)}</Tag>
                   {op.action && <Tag>{String(op.action)}</Tag>}
-                  {op.target === 'vector' && <span>Store: {String(op.store || 'vector memory')} · Embedding: {String(op.embedding || 'configured provider')}</span>}
+                  {op.target === 'vector' && op.store && <span>Store: {String(op.store || 'vector memory')} · Embedding: {String(op.embedding || 'configured provider')}</span>}
                   {op.action === 'replace' || op.action === 'remove'
                     ? <span style={{ fontSize: 'var(--n-fs-label)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>Before: {String(op.old_text ?? '')}</span> : null}
                   {op.action === 'remove' ? null : <span style={{ fontSize: 'var(--n-fs-label)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                     {op.action === 'replace' ? 'After: ' : ''}{String(op.text ?? '')}
                   </span>}
                   {op.metadata && <pre style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 'var(--n-fs-meta)' }}>Metadata: {JSON.stringify(op.metadata, null, 2)}</pre>}
+                  {heldDetails(op) && <pre style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 'var(--n-fs-meta)' }}>{heldDetails(op)}</pre>}
                   {op.outcome && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{outcomeLabel(op)}</span>}
                 </Row>
               ))}

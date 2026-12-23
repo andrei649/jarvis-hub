@@ -54,7 +54,7 @@ def _hub(tmp_path):
     orch.bitemporal = BiTemporalKG(tmp_path / "bitemporal_kg.json")
     orch.kg_updater = IncrementalKGUpdater(orch.memory.graph, bitemporal=orch.bitemporal)
     orch.entities = None
-    orch.memory_proposals = None
+    orch.memory_proposals = SimpleNamespace(is_clean=lambda sid: sid == "web-1")   # H443: a clean conversation
     orch.checkpoints = None
     orch.audit = SimpleNamespace(events=[], log=lambda event: orch.audit.events.append(event))
     orch._wire_fact_memory()

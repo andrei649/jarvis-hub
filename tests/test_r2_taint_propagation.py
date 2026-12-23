@@ -119,17 +119,20 @@ class _HashEmbedder:
 
 
 @pytest.mark.asyncio
-async def test_inbound_user_turn_embedding_carries_taint_metadata():
+async def test_inbound_user_turn_embedding_carries_taint_metadata_and_is_not_stored_by_itself():
     mm = MemoryManager()
     mm._embedder = _HashEmbedder()
     mm.embed_turns = True
     sid = await mm.new_session()
+    offered = []
+    queue = mm._queue_turn_embedding
+    mm._queue_turn_embedding = lambda content, metadata: (offered.append(metadata), queue(content, metadata))
 
     await mm.add_turn(sid, "user", "external channel text", channel="telegram")
     await mm.flush_embeddings()  # H428: turn embeddings are written in the background
 
-    assert len(mm.vectors.records) == 1
-    meta = mm.vectors.records[0].metadata
+    assert mm.vectors.records == [] and mm.turn_embeddings_untrusted == 1   # H443: nobody approved it
+    (meta,) = offered
     assert meta["channel"] == "telegram"
     assert meta["origin"] == "inbound"
     assert taint.is_tainted(meta) is True

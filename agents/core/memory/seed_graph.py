@@ -10,6 +10,9 @@ owner's family. `NERVA_PUBLIC_PROFILE=1` skips the seed entirely.
 The gate lives here rather than at the `MemoryManager.__init__` call site so
 that no present or future caller of `seed_graph()` can re-open the exposure.
 
+While `memory.write_approval` is on (H424) `seed_graph()` writes nothing either:
+`hold_seed()` asks the owner about these facts once the proposal ledger is open.
+
 Spec: docs/decisions/2026-08-24-public-web-demo-digitaholic.md
 """
 
@@ -49,10 +52,16 @@ SEED_FACTS = [
 def seed_graph(graph) -> int:
     """Populate graph with known facts. Returns count of items seeded.
 
-    Returns 0 without touching the graph when `NERVA_PUBLIC_PROFILE` is on.
+    Returns 0 without touching the graph when `NERVA_PUBLIC_PROFILE` is on, or while
+    the owner approves memory writes (`hold_seed`).
     """
+    from ..learning.memory_proposals import write_approval_required
+
     if env_flag("NERVA_PUBLIC_PROFILE"):
         logger.info("Public profile — skipping the owner's personal graph seed")
+        return 0
+    if write_approval_required():
+        logger.info("Memory write approval is on — the personal graph seed waits for the owner")
         return 0
 
     existing = graph.get_entity("Andrei")
@@ -79,3 +88,47 @@ def seed_graph(graph) -> int:
 
     logger.info(f"Knowledge graph seeded with {count} facts")
     return count
+
+
+def hold_seed(orch) -> int:
+    """H424 — with `memory.write_approval` on, ask the owner about the facts
+    :func:`seed_graph` did not write: one proposal, and how many facts it holds. Asked
+    once: while that proposal is kept, whatever the answer was, no later start asks or
+    writes again, and a fact another writer already asked about, waiting or refused, is
+    left out. Never raises; what cannot be held is not written. Blocking."""
+    from ..learning import held_writes
+    from ..learning import memory_proposals as proposals
+
+    try:
+        if env_flag("NERVA_PUBLIC_PROFILE") or not proposals.write_approval_required():
+            return 0
+        store, queue = getattr(orch, "memory_proposals", None), getattr(orch, "action_approvals", None)
+        if store is None or queue is None:
+            return 0
+        if any(rec.get("origin") == held_writes.SEED_ORIGIN and rec.get("status") not in
+               (proposals.STATUS_EXPIRED, proposals.STATUS_FAILED) for rec in store.list()):
+            return 0
+        graph = orch.memory.graph
+        if held_writes.graph_entity(graph, SEED_FACTS[0][1]) is not None:
+            return 0
+        known = store.pending_texts() | store.rejected_texts()
+        rows = []
+        for action, *fact in SEED_FACTS:
+            if action == "add_relation":
+                op = {"kind": "relation", "source": fact[0], "relation": fact[1], "target": fact[2]}
+            elif held_writes.graph_entity(graph, fact[0]) is None:
+                op = {"kind": "entity", "name": fact[0], "type": fact[1], "properties": fact[2]}
+            else:
+                continue
+            item = held_writes.row(held_writes.GRAPH, op)
+            if item and (item["target"], item["text"]) not in known:
+                rows.append(item)
+        records, lost = store.propose_all(rows, queue, origin=held_writes.SEED_ORIGIN, session_id="",
+                                          reason="write_approval")
+        if lost:
+            logger.warning("%d start-up fact(s) need the owner's approval and could not be held; "
+                           "they were not written", lost)
+        return sum(len(record["operations"]) for record in records)
+    except Exception:
+        logger.warning("the start-up facts could not be held for approval; they were not written", exc_info=True)
+        return 0

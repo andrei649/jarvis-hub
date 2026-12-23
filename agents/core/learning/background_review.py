@@ -545,9 +545,11 @@ class BackgroundReviewer:
                 await asyncio.to_thread(self._put_facts, facts, store, ring_label, actions, counts,
                                         label, on_demand, details, target)
         elif disposition == "stage":
-            await asyncio.to_thread(self._stage_facts, rings, scope, why_held, label, actions, counts, details)
+            await asyncio.to_thread(self._stage_facts, rings, scope, why_held, label, actions, counts, details,
+                                    review["corrections"][:MAX_CORRECTIONS] if self._learning is not None else ())
         else:
-            dropped = sum(len(facts) for _target, facts, _store, _label in rings)
+            dropped = sum(len(facts) for _target, facts, _store, _label in rings) + len(
+                review["corrections"][:MAX_CORRECTIONS])
             if dropped:
                 details["skipped"].append({"count": dropped, "why": "the turn is not the owner's"})
 
@@ -555,7 +557,8 @@ class BackgroundReviewer:
             found = sum(1 for fact in review["user_facts"] + review["agent_facts"] if not self._detect(fact))
             if found:
                 actions.append(f"{found} fact(s) found but not kept: learning.review_max_facts is 0")
-        for corr in review["corrections"][:MAX_CORRECTIONS]:
+        # H443: a correction is held with the facts (above), or dropped with them.
+        for corr in review["corrections"][:MAX_CORRECTIONS] if disposition == "write" else ():
             if self._detect(f"{corr['original']} {corr['corrected']}"):
                 counts["blocked"] += 1          # an injected "correction" is no correction
                 continue
@@ -655,12 +658,16 @@ class BackgroundReviewer:
             gate = True
         return memory_disposition(scope, write_approval=gate)
 
-    def _stage_facts(self, rings, scope, why: str, actor: str, actions, counts, details) -> None:
-        """H443 — hold this pass's facts for the owner instead of writing them: one
-        proposal, one approval card. Checked before it is staged as a write is before it
+    def _stage_facts(self, rings, scope, why: str, actor: str, actions, counts, details,
+                     corrections=()) -> None:
+        """H443 — hold this pass's facts and corrections for the owner instead of writing
+        them: one proposal (more when they do not fit in one), an approval card each. Checked before it is staged as a write is before it
         lands (the injection scan, the fact's length, a fact the ring already holds or
         that already waits), so the owner is not asked about a write that would be
-        refused. Blocking: run off the event loop. Nothing is written to a ring here."""
+        refused. The per-turn pass does not ask again about what the owner rejected;
+        /refine is the owner's own request and does. Blocking: run off the event loop.
+        Nothing is written to a ring here."""
+        from .held_writes import CORRECTION, row
         from .memory_proposals import TARGET_LABELS
         from .review_policy import STAGE_REASONS
 
@@ -669,6 +676,8 @@ class BackgroundReviewer:
         skipped = {"memory_off": 0, "too_long": 0}
         try:
             waiting = store.pending_texts() if store is not None else set()
+            if store is not None and actor != "refine":
+                waiting |= store.rejected_texts()
         except Exception:
             waiting = set()
         for target, facts, ring, _label in rings:
@@ -693,6 +702,15 @@ class BackgroundReviewer:
                 except Exception:
                     logger.debug("review: a ring could not be listed before staging", exc_info=True)
                 operations.append({"target": target, "text": text})
+        for corr in corrections:
+            if self._detect(f"{corr['original']} {corr['corrected']}"):
+                counts["blocked"] += 1
+                continue
+            held_row = row(CORRECTION, corr)
+            if held_row is None:
+                skipped["too_long"] += 1
+            elif (CORRECTION, held_row["text"]) not in waiting:
+                operations.append(held_row)
         if skipped["too_long"]:
             details["skipped"].append({"count": skipped["too_long"], "why": "longer than one fact may be"})
         if skipped["memory_off"] and scope is not None:
@@ -706,24 +724,16 @@ class BackgroundReviewer:
             actions.append(f"{len(operations)} fact(s) found but not kept: they need approval and "
                            "the approval queue is not available")
             return
-        try:
-            record = store.propose(operations, origin=actor,
-                                   session_id=str(getattr(scope, "session_id", "") or ""),
-                                   reason=why, tainted=bool(getattr(scope, "tainted", False)))
-        except Exception:
-            logger.warning("review: the held memory write could not be saved; nothing was kept", exc_info=True)
-            record = None
-        if record is None:
-            details["skipped"].append({"count": len(operations), "why": "the approval list is full or unavailable"})
-            actions.append(f"{len(operations)} fact(s) found but not kept: the list of memory writes "
+        records, lost = store.propose_all(operations, queue, origin=actor,
+                                          session_id=str(getattr(scope, "session_id", "") or ""),
+                                          reason=why, tainted=bool(getattr(scope, "tainted", False)))
+        if lost:
+            details["skipped"].append({"count": lost, "why": "the approval list is full or unavailable"})
+            actions.append(f"{lost} fact(s) found but not kept: the list of memory writes "
                            "waiting for approval is full or could not be saved")
+        if not records:
             return
-        try:
-            store.queue_card(record["id"], queue, agent=actor)
-        except Exception:
-            # The proposal is saved; it gets its card at the next settle.
-            logger.warning("review: the approval card for %s could not be queued yet", record["id"], exc_info=True)
-        held = record["operations"]
+        held = [op for record in records for op in record["operations"]]
         counts["proposed"] += len(held)
         for op in held:
             details["proposed"].append({"target": op["target"], "label": TARGET_LABELS.get(op["target"], op["target"]),

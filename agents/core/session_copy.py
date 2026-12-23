@@ -28,7 +28,9 @@ async def copy_turns(orch, source: str, target: str, turns: list[dict]) -> None:
     # H443: the copy stands as its source does, before any copied turn is stored.
     inherit = getattr(orch, "inherit_conversation_standing", None)
     unclean = await inherit(source, target) if callable(inherit) else False
-    with untrusted_embeddings(unclean):
+    # The copy itself is never on the clean list, so its replies are judged by the source.
+    clean = getattr(orch, "conversation_clean", None)
+    with untrusted_embeddings(unclean, source_clean=clean(source) if callable(clean) else None):
         for turn in turns:
             extra = {}
             if not unclean and turn.get("role") == "assistant":

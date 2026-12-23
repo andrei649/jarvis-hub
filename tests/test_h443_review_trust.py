@@ -245,7 +245,20 @@ def test_the_reasons_are_durable_closed_and_a_damaged_one_is_the_stricter(hub):
     assert damaged.revoked_reason("web-2") == "undecidable" and not damaged.is_clean("web-2")
     assert damaged.revoked_reason("web-1") == "guest" and damaged.revoked_reason("web-3") is None
     assert set(mp.REVOKE_REASONS) == {"inbound", "observed", "guest", "foreign_import", "web_or_file_or_image",
-                                      "flagged_recall", "undecidable", "recalled_unproven"}
+                                      "flagged_recall", "undecidable", "recalled_unproven",
+                                      "command_reply", "command_unproven"}
+    # What each does to the standing: two say only that nobody vouches for all of the text.
+    for reason in mp.REVOKE_REASONS:
+        hub.store.revoke(f"s-{reason}", reason)
+    reopened = MemoryProposalStore(hub.ledger)
+    unproven = {reason for reason in mp.REVOKE_REASONS
+                if reopened.session_trust(f"s-{reason}") == mp.TRUST_UNPROVEN}
+    assert unproven == {"recalled_unproven", "command_unproven"} == mp.UNPROVEN_REASONS
+    assert all(reopened.session_trust(f"s-{reason}") == mp.TRUST_UNCLEAN for reason in mp.REVOKE_REASONS - unproven)
+    # A known-unclean reason outranks either of the two, never the other way round.
+    hub.store.revoke("s-command_unproven", "command_reply")
+    hub.store.revoke("s-command_reply", "command_unproven")
+    assert {hub.store.revoked_reason(sid) for sid in ("s-command_unproven", "s-command_reply")} == {"command_reply"}
 
 
 async def test_each_revocation_records_what_the_turn_was(hub):

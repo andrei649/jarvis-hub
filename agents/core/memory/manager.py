@@ -37,15 +37,22 @@ class RewindRefused(RuntimeError):
 #: H443 — set around a copy of a conversation known to be unclean (``/undo``): every turn
 #: the copy embeds carries the taint mark, as the source's would.
 _EMBED_UNTRUSTED: ContextVar[bool] = ContextVar("nerva_h443_embed_untrusted", default=False)
+#: H443 — inside such a copy, whether the conversation it was copied from is clean (the
+#: copy itself never is); None outside one.
+_EMBED_SOURCE_CLEAN: ContextVar[bool | None] = ContextVar("nerva_h443_embed_source_clean", default=None)
 
 
 @contextmanager
-def untrusted_embeddings(on: bool = True):
-    """Mark every turn embedded inside the block as untrusted (when *on*)."""
+def untrusted_embeddings(on: bool = True, *, source_clean: bool | None = None):
+    """Mark every turn embedded inside the block as untrusted (when *on*). *source_clean*:
+    the turns are copies, and whether their replies may be indexed is asked of the
+    conversation they come from."""
     token = _EMBED_UNTRUSTED.set(bool(on) or _EMBED_UNTRUSTED.get())
+    source = _EMBED_SOURCE_CLEAN.set(source_clean)
     try:
         yield
     finally:
+        _EMBED_SOURCE_CLEAN.reset(source)
         _EMBED_UNTRUSTED.reset(token)
 
 
@@ -109,6 +116,9 @@ class MemoryManager:
     #: leg. It is on disk, so what was learned is still recalled after a restart, when the
     #: default in-memory graph is empty.
     facts = None
+    #: H443 — turns of untrusted origin, and replies in conversations that are not clean,
+    #: this run did not index (:meth:`_queue_turn_embedding`).
+    turn_embeddings_untrusted = 0
     #: H426 — closed by the hub's stop (``drain_embeddings``), reopened when its channels
     #: start again: while closed, a turn embedding is refused, never written after the drain.
     _embed_closed = False
@@ -165,6 +175,10 @@ class MemoryManager:
         self._rewind_inconsistent: set[str] = set()
         from agents.core.env_config import env_flag
         self.embed_turns = self.vector_backend not in (None, "off") and env_flag("MEMORY_EMBED_TURNS")
+        #: H424 — whether ``memory.write_approval`` is on (blocking; the hub sets it, a
+        #: bare manager has none). While it is, turns are not indexed automatically.
+        self.turn_embedding_gate = None
+        self.turn_embeddings_withheld = 0
         # No-op on a public box (H23.30): seed_graph() self-gates on
         # NERVA_PUBLIC_PROFILE so the owner's personal facts stay private.
         seed_graph(self.graph)
@@ -450,7 +464,9 @@ class MemoryManager:
         # Long-term recall: embed the turn into the vector store so it can be
         # retrieved later via fused recall. Opt-in (MEMORY_EMBED_TURNS) and never
         # allowed to break the turn — remember() degrades to a no-op on failure.
-        if self.embed_turns and not imported and content and content.strip():
+        # H443: what a hub command answered ("commands") is a screen the owner asked for, not
+        # something said here, and may show text from elsewhere: it is never indexed.
+        if self.embed_turns and not imported and agent_id != "commands" and content and content.strip():
             metadata = {
                 "role": role, "agent": agent_id, "session": session_id,
             }
@@ -462,11 +478,15 @@ class MemoryManager:
             if not taint.is_tainted(metadata) and (_EMBED_UNTRUSTED.get() or _turn_untrusted()):
                 # H443: whatever an untrusted turn (a channel's, a guest's, one that read
                 # web text, a flagged recall or a file) puts here — its reply included —
-                # is not the owner's word, and says so when it is recalled later.
+                # is not the owner's word, and the queue below leaves it out of the index.
                 metadata = taint.mark(metadata, source="turn:untrusted")
+            elif role != "user" and not self._conversation_clean(session_id):
+                # H443: the model wrote this after reading a conversation that untrusted text
+                # entered earlier, and may repeat it. The owner's own message does not.
+                metadata = taint.mark(metadata, source="conversation:unclean")
             if media is not None:
                 # H586: an image turn carries the model's reading of an image (text in an
-                # image is attacker-controllable), so recalling it later taints the turn.
+                # image is attacker-controllable), so it is not indexed by itself either.
                 metadata = taint.mark(metadata, source="external:image")
             self._queue_turn_embedding(content, metadata)
         return append_receipt
@@ -627,6 +647,21 @@ class MemoryManager:
             self._session_epochs[sid] = self._session_epochs.get(sid, 0) + 1
             return RollbackRewindResult(ticket.removed_turns, ticket.revision + 1)
 
+    def _conversation_clean(self, session_id: str) -> bool:
+        """H443 — the hub's answer (``ConversationMemory.clean_check``); a memory with no
+        hub around it keeps no such list. A check that fails says no."""
+        source_clean = _EMBED_SOURCE_CLEAN.get()
+        if source_clean is not None:
+            return source_clean is True
+        check = getattr(self.conversation, "clean_check", None)
+        if check is None:
+            return True
+        try:
+            return check(session_id) is True
+        except Exception:
+            logger.warning("the conversation's standing could not be read; its reply is not indexed", exc_info=True)
+            return False
+
     _EMBED_BACKLOG_MAX = 256
 
     def _queue_turn_embedding(self, content: str, metadata: dict) -> None:
@@ -635,7 +670,15 @@ class MemoryManager:
         The turn never waits on the embedder or the vector store: a hung backend
         cannot stall the conversation, only delay long-term memory. Past the backlog
         cap a turn is not embedded, with a warning, instead of piling up.
+
+        H443: a turn of untrusted origin, or a reply in a conversation that is not clean
+        (``add_turn`` marks both), is never indexed by
+        itself, whatever ``memory.write_approval`` says: nobody approved it. It stays in
+        the chat history and is counted.
         """
+        if taint.is_tainted(metadata):
+            self.turn_embeddings_untrusted += 1
+            return
         if self._embed_closed:
             # H426: the hub's stop has drained this queue. The turn's transcript is saved;
             # its recall copy is refused and counted, never written after the drain.
@@ -661,6 +704,12 @@ class MemoryManager:
                 await asyncio.wait({previous})
             try:
                 if self._embedding_stale(generation, metadata, epoch):
+                    return
+                gate = self.turn_embedding_gate
+                if gate is not None and await asyncio.to_thread(gate) is not False:
+                    # H424: the owner approves every memory write. A turn nobody approved
+                    # is neither sent to the embedder nor stored; the chat history has it.
+                    self.turn_embeddings_withheld += 1
                     return
                 vector = await self.embed(content)
                 await self._store_remembered(content, vector, metadata=metadata, generation=generation,

@@ -52,7 +52,8 @@ the owner.
 taints a turn's **actions** (:func:`hits_trust`). A revocation records *why*, durably,
 per session (``{sid: {reason, at}}``, one of :data:`REVOKE_REASONS`): a conversation
 revoked only because it read an owner conversation the ledger never watched
-(:data:`RECALLED_UNPROVEN`) is unproven, every other reason is known unclean. A
+(:data:`RECALLED_UNPROVEN`), or because a command nobody reviewed answered in it
+(:data:`COMMAND_UNPROVEN`), is unproven, every other reason is known unclean. A
 conversation the ledger never saw (older than it, or its record dropped at
 :data:`MAX_REVOKED_SESSIONS`) is unproven unless the caller's own evidence says otherwise
 (an import or continuation, a channel conversation, a taint mark on the record): an
@@ -75,6 +76,7 @@ from pathlib import Path
 from typing import Any
 
 from ..persistence import JsonStore
+from . import held_writes
 
 logger = logging.getLogger("jarvis.learning.memory_proposals")
 
@@ -87,23 +89,37 @@ STATUS_EXPIRED = "expired"
 STATUS_FAILED = "failed"
 #: The review's names for the two rings are the memory tool's (``memory_tool.TARGETS``).
 TARGETS: dict[str, str] = {"memory": "core", "user": "user_core"}
-TARGET_LABELS: dict[str, str] = {"memory": "agent notes", "user": "user profile"}
+TARGET_LABELS: dict[str, str] = {"memory": "agent notes", "user": "user profile", **held_writes.LABELS}
 #: Proposals waiting for the owner at once; past it a new one is refused (never an old
 #: one dropped to make room).
 MAX_PENDING = 50
+#: How many of those may come from an untrusted conversation, message or capture: text from
+#: outside never takes the last places, so the owner's own requests can still wait.
+MAX_UNTRUSTED = 40
 #: Decided proposals kept for the owner to read back; the oldest go first.
 MAX_DECIDED = 200
-MAX_OPERATIONS = 12
+#: Rows in one proposal. A nightly reflection or a day of conversation fits in one card.
+MAX_OPERATIONS = 60
+#: :meth:`MemoryProposalStore.collect`: a proposal still being added to gets its approval
+#: card when it is full or this old, and at most this many wait per writer. The same number
+#: of memory tool requests from untrusted turns and conversations may wait.
+COLLECT_FOR_S = 12 * 3600.0
+MAX_COLLECTED = 10
 #: A proposal nobody decided is closed after this long.
 PENDING_TTL_S = 14 * 86400.0
 #: Clean conversations tracked at once; the oldest admission is dropped first (and that
 #: conversation is then not clean).
 MAX_CLEAN_SESSIONS = 4096
-#: Why a conversation left (or never joined) the clean list. Every reason but
-#: :data:`RECALLED_UNPROVEN` makes it known unclean.
-RECALLED_UNPROVEN = "recalled_unproven"
+#: Why a conversation left (or never joined) the clean list. The two in
+#: :data:`UNPROVEN_REASONS` say only that nobody vouches for all of its text: it read an
+#: unproven conversation, or a command nobody reviewed answered in it. Every other reason
+#: makes it known unclean.
+RECALLED_UNPROVEN, COMMAND_UNPROVEN = "recalled_unproven", "command_unproven"
+UNPROVEN_REASONS = frozenset({RECALLED_UNPROVEN, COMMAND_UNPROVEN})
+#: A command's or a skill's answer that is known to show someone else's words.
+COMMAND_REPLY = "command_reply"
 REVOKE_REASONS = frozenset({"inbound", "observed", "guest", "foreign_import", "web_or_file_or_image",
-                            "flagged_recall", "undecidable", RECALLED_UNPROVEN})
+                            "flagged_recall", COMMAND_REPLY, "undecidable", *UNPROVEN_REASONS})
 #: Revocation reasons kept at once (ids and a word each). Generous; a record dropped past
 #: it reads as never seen (unproven unless the caller's evidence says otherwise), never as
 #: unclean, and a known-unclean record is dropped only after every unproven one.
@@ -115,8 +131,17 @@ SETTING_CATEGORY, SETTING_KEY = "memory", "write_approval"
 SETTING = f"{SETTING_CATEGORY}.{SETTING_KEY}"
 
 #: An op outcome that will not change on a retry.
-_FINAL = frozenset({"added", "duplicate", "blocked", "refused", "memory_off"})
-DIRECT = frozenset({"memory_tool", "remember_api", "remember_mcp"})
+_FINAL = frozenset({"added", "duplicate", "blocked", "refused", "stale", "memory_off"})
+#: Direct requests: who asked, and where such a request may write.
+DIRECT: dict[str, frozenset[str]] = {
+    "memory_tool": frozenset(TARGETS), "remember_api": frozenset({"vector"}),
+    "remember_mcp": frozenset({"vector"}), "kg_api": frozenset({"graph"}),
+    "consolidate_api": frozenset({"vector"}), "local_docs": frozenset({"documents"}),
+    "drive_import": frozenset({"documents"}), "archive_import": frozenset({"archive"}),
+    "vault_note": frozenset({"vault"}),
+}
+#: What a direct write that landed answers. ``indexing`` is one still running.
+_LANDED = frozenset({"changed", "added", "partial", "indexing"})
 
 
 def _direct_id(origin, operations, direct):
@@ -125,8 +150,9 @@ def _direct_id(origin, operations, direct):
     return "mp-d-" + hashlib.sha256(material.encode()).hexdigest()[:24]
 
 
-def stage_direct(orch, *, origin, operations, before="", actor=""):
-    """Keep the original destination and exact batch private until the owner decides."""
+def stage_direct(orch, *, origin, operations, before="", actor="", reason="write_approval", tainted=False):
+    """Keep the original destination and exact batch private until the owner decides.
+    *tainted*: the request came out of a turn that read untrusted content."""
     store = getattr(orch, "memory_proposals", None)
     queue = getattr(orch, "action_approvals", None)
     if origin not in DIRECT or not operations or store is None or queue is None:
@@ -134,8 +160,13 @@ def stage_direct(orch, *, origin, operations, before="", actor=""):
     # Older hubs only understand add-to-ring proposals. An unknown target makes
     # them close this record rather than interpret a replacement as an addition.
     ops = [{**op, "destination": op["target"], "target": "direct"} for op in operations]
+    if tainted:                                     # a page that says it ten times is one question
+        for rec in store.list(STATUS_PENDING):
+            if (rec.get("origin") == origin and rec.get("operations") == ops
+                    and (rec.get("direct") or {}).get("before") == before):
+                return {"ok": True, "pending": True, "applied": False, "proposal_id": rec["id"]}
     try:
-        rec = store._propose(deepcopy(ops), origin, "", "write_approval", False,
+        rec = store._propose(deepcopy(ops), origin, "", reason, tainted,
                              direct={"before": before, "actor": str(actor or "")})
     except Exception:
         logger.warning("Direct memory review could not be saved")
@@ -204,7 +235,8 @@ def set_write_approval(enabled: bool, *, audit: Any, actor: str = "owner") -> di
 
 
 def clean_operations(operations: Any) -> list[dict]:
-    """The proposal's rows as they are stored: a known target and one line of text each,
+    """The proposal's rows as they are stored: a known target and one line of text each
+    (a graph, names or correction row also keeps what it would write, ``held_writes``),
     no repeats. Anything else is dropped; an empty list means nothing to propose."""
     out: list[dict] = []
     seen: set[tuple[str, str]] = set()
@@ -213,10 +245,16 @@ def clean_operations(operations: Any) -> list[dict]:
             continue
         target = str(op.get("target") or "")
         text = " ".join(str(op.get("text") or "").split())
-        if target not in TARGETS or not text or (target, text) in seen:
+        if (target, text) in seen or not text:
+            continue
+        if target in TARGETS:
+            stored = {"target": target, "text": text}
+        elif held_writes.row_ok(op):
+            stored = {"target": target, "text": op["text"], "op": deepcopy(op["op"])}
+        else:
             continue
         seen.add((target, text))
-        out.append({"target": target, "text": text})
+        out.append(stored)
         if len(out) >= MAX_OPERATIONS:
             break
     return out
@@ -378,7 +416,7 @@ class MemoryProposalStore(JsonStore):
         self._inline_reasons = False
         #: The reasons map passed the cap: trimmed off the event loop, by the next write.
         self._needs_trim = False
-        #: Held writes refused because :data:`MAX_PENDING` were already waiting.
+        #: Held writes refused because the waiting list was full for them.
         self._dropped = 0
         #: The clean list as an admission is saving it (shown only once it is on disk),
         #: and the sessions a revocation is taking off it meanwhile.
@@ -605,7 +643,7 @@ class MemoryProposalStore(JsonStore):
         if len(revoked) <= MAX_REVOKED_SESSIONS:
             return []
         target = MAX_REVOKED_SESSIONS - MAX_REVOKED_SESSIONS // 20
-        order = sorted(revoked, key=lambda key: (revoked[key]["reason"] != RECALLED_UNPROVEN,
+        order = sorted(revoked, key=lambda key: (revoked[key]["reason"] not in UNPROVEN_REASONS,
                                                  not key.startswith("ch_"), revoked[key]["at"]))
         return order[:len(revoked) - target]
 
@@ -692,11 +730,11 @@ class MemoryProposalStore(JsonStore):
 
     def _reason_changes(self, sid: str, reason: str) -> bool:
         """Whether recording *reason* for *sid* changes what is recorded: a first reason,
-        or a known-unclean one over :data:`RECALLED_UNPROVEN` (never the other way)."""
+        or a known-unclean one over one of :data:`UNPROVEN_REASONS` (never the other way)."""
         current = self._revoked.get(sid)
         if current is None:
             return True
-        return current.get("reason") == RECALLED_UNPROVEN and reason != RECALLED_UNPROVEN
+        return current.get("reason") in UNPROVEN_REASONS and reason not in UNPROVEN_REASONS
 
     def _record_reason_swapped(self, sid: str, reason: str) -> dict | None:
         """Record *reason* for *sid* in memory; the journal line to write, or None when
@@ -745,16 +783,16 @@ class MemoryProposalStore(JsonStore):
 
     def session_trust(self, session_id: str, evidence: Callable[[str], bool] | None = None) -> str:
         """*session_id*'s standing: :data:`TRUST_CLEAN` while on the clean list;
-        :data:`TRUST_UNCLEAN` when revoked for any reason but :data:`RECALLED_UNPROVEN`;
-        otherwise (revoked only for reading an unproven conversation, or never seen by
-        this ledger) :data:`TRUST_UNPROVEN`, unless *evidence* (``session_id -> bool``, the
-        hub's own record: an import or continuation, a channel conversation) says it is
-        unclean. Blocking only as far as *evidence* is."""
+        :data:`TRUST_UNCLEAN` when revoked for any reason but :data:`UNPROVEN_REASONS`;
+        otherwise (revoked only for one of those, or never seen by this ledger)
+        :data:`TRUST_UNPROVEN`, unless *evidence* (``session_id -> bool``, the hub's own
+        record: an import or continuation, a channel conversation) says it is unclean.
+        Blocking only as far as *evidence* is."""
         sid = str(session_id or "")
         if sid in self._clean:
             return TRUST_CLEAN
         reason = self.revoked_reason(sid)
-        if reason is not None and reason != RECALLED_UNPROVEN:
+        if reason is not None and reason not in UNPROVEN_REASONS:
             return TRUST_UNCLEAN
         if evidence is not None and evidence(sid) is True:
             return TRUST_UNCLEAN
@@ -844,12 +882,102 @@ class MemoryProposalStore(JsonStore):
     def propose(self, operations: Any, *, origin: str, session_id: str, reason: str,
                 tainted: bool = False) -> dict | None:
         """Record a held write. Returns the record (an identical pending one when there is
-        one), or None when there is nothing to hold or :data:`MAX_PENDING` are waiting.
+        one), or None when there is nothing to hold or no room for it (:data:`MAX_PENDING`,
+        :data:`MAX_UNTRUSTED`).
         Saved before it returns; a record that cannot be saved raises and is not kept."""
         ops = clean_operations(operations)
         if not ops or origin in DIRECT:
             return None
         return self._propose(ops, origin, session_id, reason, tainted)
+
+    def propose_all(self, operations: Any, queue: Any, *, origin: str, session_id: str, reason: str,
+                    tainted: bool = False) -> tuple[list[dict], int]:
+        """:meth:`propose` for any number of rows: as many proposals as they need, in their
+        order, each with its approval card. ``(records, rows that could not be held)``.
+        Never raises. Blocking."""
+        rows = [op for item in operations or [] for op in clean_operations([item])]
+        records: list[dict] = []
+        lost = len(operations or []) - len(rows)
+        for start in range(0, len(rows), MAX_OPERATIONS):
+            part = rows[start:start + MAX_OPERATIONS]
+            try:
+                record = self.propose(part, origin=origin, session_id=session_id, reason=reason, tainted=tainted)
+            except Exception:
+                logger.warning("memory proposals: %s could not be saved; its findings are not kept", origin,
+                               exc_info=True)
+                record = None
+            if record is None:
+                lost += len(part)
+                continue
+            records.append(record)
+            try:
+                self.queue_card(record["id"], queue, agent=origin)
+            except Exception:
+                # The proposal is saved; the next settle gives it its card.
+                logger.warning("memory proposal %s: its approval card could not be queued yet", record["id"],
+                               exc_info=True)
+        return records, lost
+
+    def collect(self, operations: Any, queue: Any, *, origin: str, reason: str, tainted: bool,
+                session_id: str = "") -> int:
+        """Hold rows a frequent writer finds (a turn's names, a capture) in that writer's
+        one open proposal, so the owner decides a batch and not a card per turn. Returns
+        how many rows are held; the rest is counted as not kept.
+
+        The proposal is listed and can be decided at any time. It gets its approval card
+        once it is full or :data:`COLLECT_FOR_S` old, and is then never added to. Adding a
+        row gives the proposal a new id: an id always names the rows the owner read under
+        it, and a decision on an older id is answered with the new one (``superseded``).
+        Untrusted rows are counted apart, so text from outside cannot take the places of
+        the owner's own. Blocking (one save)."""
+        ops = [op for op in (clean_operations([item]) for item in operations or []) if op]
+        rows = [op[0] for op in ops]
+        held, ready = 0, []
+        with self._lock:
+            while rows:
+                current = next((rec for rec in self._items.values()
+                                if rec.get("collecting") and rec.get("status") == STATUS_PENDING
+                                and rec.get("origin") == origin and rec.get("tainted") == bool(tainted)
+                                and not self._ready(rec)), None)
+                if current is None and self._no_room(origin, tainted, per_writer=True):
+                    self._dropped += len(rows)
+                    self._save()
+                    break
+                before = current["operations"] if current else []
+                room = MAX_OPERATIONS - len(before)
+                batch, rows = rows[:room], rows[room:]
+                sid = str(session_id or "")[:200]
+                rec = {"id": f"mp-{uuid.uuid4().hex[:12]}", "origin": origin[:64], "collecting": True,
+                       "session_id": sid if current is None or current["session_id"] == sid else "",
+                       "reason": str(reason)[:64], "tainted": bool(tainted), "operations": before + batch,
+                       "status": STATUS_PENDING, "ts": current["ts"] if current else self._now()}
+                if current is not None:
+                    self._items.pop(current["id"], None)
+                    rec["earlier_ids"] = [*current.get("earlier_ids", []), current["id"]]
+                self._items[rec["id"]] = rec
+                try:
+                    self._save()
+                except Exception:
+                    self._items.pop(rec["id"], None)
+                    if current is not None:
+                        self._items[current["id"]] = current
+                    raise
+                held += len(batch)
+                if self._ready(rec):
+                    ready.append(rec["id"])
+        for pid in ready:
+            try:
+                self.queue_card(pid, queue)
+            except Exception:
+                # The proposal is saved; the next settle gives it its card.
+                logger.warning("memory proposal %s: its approval card could not be queued yet", pid, exc_info=True)
+        return held
+
+    def _ready(self, rec: dict) -> bool:
+        """Whether a proposal takes no more rows and is due its approval card."""
+        return (not rec.get("collecting") or bool(rec.get("card"))
+                or len(rec.get("operations") or []) >= MAX_OPERATIONS
+                or self._now() - float(rec.get("ts") or 0.0) >= COLLECT_FOR_S)
 
     def _propose(self, ops, origin, session_id, reason, tainted, *, direct=None):
         with self._lock:
@@ -861,7 +989,7 @@ class MemoryProposalStore(JsonStore):
                         return _copy(rec)
                 elif rec.get("operations") == ops:
                     return _copy(rec)
-            if len(pending) >= MAX_PENDING:
+            if self._no_room(origin, tainted, per_writer=direct is not None and bool(tainted)):
                 # Counted and saved, so the owner is told how many were not kept.
                 self._dropped += 1
                 try:
@@ -912,6 +1040,38 @@ class MemoryProposalStore(JsonStore):
                     if rec.get("status") in (STATUS_PENDING, STATUS_APPLYING)
                     for op in rec.get("operations") or []}
 
+    def rejected_texts(self) -> set[tuple[str, str]]:
+        """``(target, text)`` of what the owner refused, whichever writer asked, for as long
+        as the decided proposal is kept (:data:`MAX_DECIDED`). A writer that runs on its own
+        does not ask about it again."""
+        with self._lock:
+            return {(op.get("target"), op.get("text")) for rec in self._items.values()
+                    if rec.get("status") == STATUS_REJECTED
+                    for op in rec.get("operations") or []}
+
+    def withdraw(self, origin: str, queue: Any) -> int:
+        """Close *origin*'s waiting proposals and their cards: what they asked about is no
+        longer there (a request the owner has decided is left to its settle). Blocking."""
+        closed = 0
+        for rec in self.list(STATUS_PENDING):
+            if rec.get("origin") != origin:
+                continue
+            with self._apply_lock:
+                item = _card(queue, rec.get("card"))
+                if item is not None and item.get("status") != "pending":
+                    continue
+                if item is not None:
+                    _withdraw(queue, rec["card"], "superseded")
+                self._mark(rec["id"], STATUS_EXPIRED)
+                closed += 1
+        return closed
+
+    def _superseded_by(self, proposal_id: str) -> dict | None:
+        """The proposal that took over the rows of *proposal_id* when more were found."""
+        with self._lock:
+            return next((_copy(rec) for rec in self._items.values()
+                         if proposal_id and proposal_id in (rec.get("earlier_ids") or [])), None)
+
     def stats(self) -> dict:
         """Counts only, never a fact: what the learning status and the HUD show."""
         with self._lock:
@@ -932,7 +1092,16 @@ class MemoryProposalStore(JsonStore):
 
     def is_full(self) -> bool:
         with self._lock:
-            return sum(1 for rec in self._items.values() if rec.get("status") == STATUS_PENDING) >= MAX_PENDING
+            return self._no_room("", False)
+
+    def _no_room(self, origin: str, tainted: bool, *, per_writer: bool = False) -> bool:
+        """Whether one more proposal may not wait: the list is full, what came from outside
+        has all of its places, or (*per_writer*) *origin* has :data:`MAX_COLLECTED` of the
+        same standing. The lock is held."""
+        waiting = [rec for rec in self._items.values() if rec.get("status") == STATUS_PENDING]
+        alike = [rec for rec in waiting if bool(rec.get("tainted")) == bool(tainted)]
+        return (len(waiting) >= MAX_PENDING or (tainted and len(alike) >= MAX_UNTRUSTED)
+                or (per_writer and sum(rec.get("origin") == origin for rec in alike) >= MAX_COLLECTED))
 
     def _mark(self, proposal_id: str, status: str, **fields) -> dict | None:
         with self._lock:
@@ -1013,6 +1182,11 @@ class MemoryProposalStore(JsonStore):
         queue is not decided (there is nothing the owner's decision would be recorded on)."""
         rec = self.get(proposal_id)
         if rec is None:
+            newer = self._superseded_by(str(proposal_id or ""))
+            if newer is not None:
+                return {"ok": False, "reason": "superseded", "proposal_id": newer["id"],
+                        "status": newer.get("status"),
+                        "error": f"more was added since you read it: read and decide {newer['id']} instead"}
             return {"ok": False, "reason": "unknown_proposal"}
         if rec.get("status") not in (STATUS_PENDING, STATUS_APPLYING) or (
                 rec.get("status") == STATUS_APPLYING and not approved):
@@ -1066,7 +1240,7 @@ class MemoryProposalStore(JsonStore):
                     result = apply(rec, None)
                 except Exception:
                     logger.warning("Direct memory write ended without a receipt")
-            landed = result["outcome"] in ("changed", "added")
+            landed = result["outcome"] in _LANDED
             final = STATUS_APPLIED if landed else STATUS_FAILED
             rec = self._mark(pid, final, **result)
             return {"ok": landed, "applied": landed, "status": final,
@@ -1088,6 +1262,14 @@ class MemoryProposalStore(JsonStore):
         return {"ok": bool(landed), "applied": bool(landed), "status": final,
                 "written": sum(1 for outcome in outcomes if outcome == "added"),
                 "proposal": public(rec)}
+
+    def finish_direct(self, proposal_id: str, result: dict) -> None:
+        """The receipt of a direct write that answered ``indexing`` and has now ended.
+        Blocking (one save)."""
+        with self._apply_lock:
+            rec = self.get(proposal_id)
+            if rec is not None and rec.get("outcome") == "indexing":
+                self._mark(proposal_id, STATUS_APPLIED if result["outcome"] in _LANDED else STATUS_FAILED, **result)
 
     def settle(self, queue: Any, apply: Callable[[dict, Callable], dict]) -> dict:
         """Bring every open proposal to what its card says: at start-up (a hub that
@@ -1118,7 +1300,7 @@ class MemoryProposalStore(JsonStore):
                                 out["closed"] += 1
                                 continue
                     if queue is not None and _card(queue, rec.get("card")) is None:
-                        if self.queue_card(pid, queue):
+                        if self._ready(rec) and self.queue_card(pid, queue):
                             out["requeued"] += 1
                         continue
                 result = self.settle_one(pid, queue, apply)
@@ -1172,11 +1354,14 @@ def _sane(key: str, rec: Any) -> dict | None:
             valid = (rec.get("origin") in DIRECT and isinstance(direct, dict) and direct.get("nonce")
                      and isinstance(ops, list)
                      and bool(ops) and all(isinstance(op, dict) and op.get("target") == "direct"
-                                           and op.get("destination") in (*TARGETS, "vector") for op in ops)
+                                           and op.get("destination") in DIRECT[rec["origin"]] for op in ops)
                      and key == _direct_id(rec["origin"], ops, direct)
                      and rec.get("status") in _KNOWN_STATUSES)
         except (TypeError, ValueError):
             valid = False
+        if valid and rec.get("outcome") == "indexing":
+            # The hub stopped while the approved documents or messages were being read in.
+            return {**rec, "id": key, "status": STATUS_FAILED, "outcome": "uncertain"}
         if valid:
             return {**rec, "id": key}
         return {"id": key, "status": STATUS_FAILED, "reason": "damaged_record", "operations": [],
@@ -1184,7 +1369,7 @@ def _sane(key: str, rec: Any) -> dict | None:
     ops, damaged = [], False
     for op in rec.get("operations") if isinstance(rec.get("operations"), list) else []:
         if (isinstance(op, dict) and op.get("target") in TARGETS and isinstance(op.get("text"), str)
-                and op["text"].strip()):
+                and op["text"].strip()) or held_writes.row_ok(op):
             ops.append(op)
         else:
             damaged = True
@@ -1229,10 +1414,16 @@ def card_summary(rec: dict) -> str:
     """The card's one line: who proposes how many writes, and why they wait. No fact."""
     count = len(rec.get("operations") or [])
     who = {"refine": "/refine", "memory_tool": "Model memory tool", "remember_api": "Memory API",
-           "remember_mcp": "MCP client", "daily_reflection": "Nightly reflection"}.get(rec.get("origin"),
-                                                                                         "Background review")
+           "remember_mcp": "MCP client", "daily_reflection": "Nightly reflection",
+           "kg_api": "Knowledge graph API", "consolidate_api": "Memory consolidation",
+           "local_docs": "Folder indexing", "drive_import": "Drive import",
+           "archive_import": "Message archive import", "vault_note": "Vault note",
+           held_writes.SEED_ORIGIN: "Start-up facts",
+           held_writes.TURN_ORIGIN: "Conversation indexing",
+           held_writes.SITUATION_ORIGIN: "Situation awareness",
+           held_writes.CAPTURE_ORIGIN: "Captured text"}.get(rec.get("origin"), "Background review")
     line = f"{who} proposes {count} memory write{'s' if count != 1 else ''}"
-    if rec.get("tainted"):
+    if rec.get("tainted") and rec.get("origin") != held_writes.CAPTURE_ORIGIN:
         line += " from a conversation that read untrusted content or was not watched from its start"
     return line + " (read them in Long-Term Memory before deciding)"
 
@@ -1269,12 +1460,25 @@ def public(rec: dict | None) -> dict | None:
 def apply_to_rings(living: Callable[[], Any], *, switched_on: Callable[[], bool],
                    detect: Callable[[str], list], audit: Callable[[], Any] | None = None,
                    direct: Callable[[dict], dict] | None = None,
+                   extra: Callable[[dict, dict], str] | None = None,
                    ) -> Callable[[dict, Callable], dict]:
     """The writer :meth:`MemoryProposalStore.settle` calls for an approved proposal: each
     fact goes through what a direct review write goes through — the owner's memory switch,
     the injection scan (again: the scanner may have learned since it was staged), the
     ring's own budget, cap and file lock — and its outcome is saved before the next one.
-    A fact with a final outcome is not tried again."""
+    A fact with a final outcome is not tried again. *extra* writes the rows that are not a
+    ring's (``held_writes.writer``) after the same scan; a store that does not answer keeps
+    its rows untried, in their order, while the others still land."""
+    def _extra(op: dict, rec: dict) -> str | None:
+        if extra is None:
+            return "refused"
+        try:
+            return "blocked" if detect(op["text"]) else extra(op, rec)
+        except Exception:
+            logger.warning("memory proposal %s: a %s row could not be written yet", rec.get("id"),
+                           op["target"], exc_info=True)
+            return None
+
     def apply(rec: dict, note: Callable[[int, str], None]) -> dict:
         from ..cognition.memory import CoreMemoryOverBudget
 
@@ -1287,8 +1491,19 @@ def apply_to_rings(living: Callable[[], Any], *, switched_on: Callable[[], bool]
             logger.warning("memory proposal %s: memory could not be read", rec.get("id"), exc_info=True)
             module = None
         written: dict[str, int] = {}
+        silent: set[str] = set()
         for index, op in enumerate(rec.get("operations") or []):
-            if op.get("outcome") in _FINAL:
+            if op.get("outcome") in _FINAL or op.get("target") in silent:
+                continue
+            if op.get("target") in held_writes.LABELS:
+                outcome = _extra(op, rec)
+                if outcome is None:
+                    silent.add(op["target"])     # a relation before its name would invent the name
+                else:
+                    note(index, outcome)
+                    op["outcome"] = outcome      # a later row may depend on this one (held_writes)
+                    if outcome == "added":
+                        written[op["target"]] = written.get(op["target"], 0) + 1
                 continue
             ring = getattr(module, TARGETS.get(str(op.get("target")), ""), None) if module is not None else None
             if ring is None or not callable(getattr(ring, "put", None)):

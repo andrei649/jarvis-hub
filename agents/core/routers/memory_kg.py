@@ -28,6 +28,8 @@ domain and are moved here verbatim (they now resolve the orchestrator through
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import logging
 import math
 import time
@@ -51,7 +53,7 @@ from agents.core.security.recall_taint import mark_turn_recall_tainted
 
 from agents.core.web_helpers import nocache_json, error_json
 from agents.core.app_state import get_orch
-from agents.core.validation import is_safe_kg_label, is_safe_kg_rel_type
+from agents.core.validation import coerce_kg_rel_type, is_safe_kg_label, is_safe_kg_rel_type
 
 
 router = APIRouter(tags=["memory"])
@@ -445,7 +447,9 @@ async def memory_consolidate_apply(req: Request):
     op, an UPDATE/DELETE whose target is not in ``existing``, an ADD/UPDATE with
     no text. The plan is applied to a ``ListStore`` snapshot of ``existing`` (the
     merged result comes back for inspection) and, unless ``dry_run``, written to
-    the live vector store with a per-op ``persisted`` / ``skipped`` report.
+    the live vector store with a per-op ``persisted`` / ``skipped`` report. While
+    ``memory.write_approval`` is on, a plan that is not a dry run is held for the owner
+    instead (HTTP 202 and a proposal id, H488).
     """
     orch, eng, err = require_component("consolidation", "consolidation not available")
     if err is not None:
@@ -471,6 +475,11 @@ async def memory_consolidate_apply(req: Request):
                 return nocache_json({"error": "safe mode"}, 409)
         elif any(isinstance(row, dict) and row.get("vector_revision") for row in existing):
             return nocache_json({"error": "memory destination changed"}, 409)
+        from agents.core.learning.direct_memory import hold_consolidation
+
+        held = await hold_consolidation(orch, plan, existing)
+        if held is not None:
+            return nocache_json(held[1], status_code=held[0])
     store = ListStore(existing)
     report = await _kg_call(eng.apply_report, plan, store, dry_run=dry_run)
     out = {"ok": not report["errors"], "dry_run": dry_run, "counts": report["counts"],
@@ -770,18 +779,138 @@ async def kg_upsert_entity(req: Request):
     denied = _kg_kernel_denial(get_orch(), payload, presented_capability(req))
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
-    existed = await _kg_call(g.get_entity, name) is not None
-    try:
-        # An edit REPLACES the property map (a removed property must go); backends that
-        # predate replace_entity fall back to their own add_entity.
-        write = getattr(g, "replace_entity", None) or g.add_entity
-        ok = await _kg_call(write, name, entity_type, body.get("properties") or {})
-    finally:
-        if existed:
-            # An edit replaces the entity's properties: a fact edited out must not
-            # come back from a cached recall result (H428).
-            _recall_forget(get_orch())
-    return nocache_json({"ok": bool(ok), "entity": await _kg_call(g.get_entity, name)})
+    return await _kg_commit(payload, {"properties": body.get("properties") or {}})
+
+
+async def _kg_commit(payload: dict, fields: dict, *, owner: bool = True):
+    """H424 / H488 — what every ``/api/kg/*`` write does once it was admitted: wait for the
+    owner while ``memory.write_approval`` is on (HTTP 202 and a proposal id, or 503 when
+    it cannot be held), otherwise write now. *owner* off: another user asks, and only the
+    owner replaces or ends what the owner said (H447)."""
+    from agents.core.learning.direct_memory import hold
+
+    orch = get_orch()
+    held = await hold(orch, origin="kg_api", op={"target": "graph", "action": payload["op"],
+                                                 "text": kg_line(payload, fields), **_kg_fields(payload), **fields},
+                      before=lambda: kg_before(orch, payload, fields))
+    if held is not None:
+        return nocache_json(held[1], status_code=held[0])
+    status, out = await kg_write(orch, payload, fields, by="owner" if owner else "user")
+    return nocache_json(out, status_code=status)
+
+
+def _kg_fields(payload: dict) -> dict:
+    # A relation's or a fact's own "target" is not the proposal's destination.
+    return {("to" if key == "target" else key): value for key, value in payload.items() if key != "op"}
+
+
+def kg_line(payload: dict, fields: dict) -> str:
+    """The one line an owner reads for a held graph write; the row carries every field."""
+    op = payload["op"]
+    if op == "add_entity":
+        return f"save {payload['name']} ({payload['type']})"
+    if op == "delete_entity":
+        return f"delete {payload['name']} with its relations and close its timeline facts"
+    if op == "add_fact":
+        return f"{payload['subject']} {payload['predicate']} {fields['object']}"
+    if op == "ingest":
+        return fields["content"]
+    return f"{'add' if op == 'add_relation' else 'delete'} {payload['source']} {payload['relation']} {payload['target']}"
+
+
+def _slot_state(orch, subject: str, predicate: str) -> list:
+    """What the timeline holds for (subject, predicate): what a new fact there would change."""
+    timeline = getattr(orch, "bitemporal", None)
+    return timeline.slot_state(subject, predicate) if timeline is not None else []
+
+
+def kg_before(orch, payload: dict, fields: dict) -> str:
+    """A digest of everything a held graph write would change, replace or close, so an
+    approval given after any of it changed is refused as stale. Blocking."""
+    op, g = payload["op"], getattr(getattr(orch, "memory", None), "graph", None)
+    if op in ("add_entity", "delete_entity"):
+        state = [g.get_entity(payload["name"])]
+        if op == "delete_entity":
+            timeline = getattr(orch, "bitemporal", None)
+            state += [g.get_relations(payload["name"]),      # and the facts end_entity closes
+                      timeline.ended_with(payload["name"]) if timeline is not None else []]
+    elif op in ("add_relation", "delete_relation"):
+        names = {payload["relation"], coerce_kg_rel_type(payload["relation"])}
+        state = sorted(json.dumps(r.get("properties"), sort_keys=True, default=str)
+                       for r in g.get_relations(payload["source"], "outgoing")
+                       if r.get("target") == payload["target"] and r.get("relation") in names)
+    elif op == "add_fact":
+        state = _slot_state(orch, payload["subject"], payload["predicate"])
+    else:
+        from agents.core.memory.fact_rules import is_multi
+        from agents.core.memory.incremental import extract_triples
+
+        state = [_slot_state(orch, subject, predicate) for subject, predicate, _ in extract_triples(fields["content"])
+                 if not is_multi(predicate)]         # one that takes several values closes none
+    return hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
+
+
+async def kg_write(orch, payload: dict, fields: dict, *, by: str) -> tuple[int, dict]:
+    """One admitted graph write: ``(HTTP status, body)``. The routes call it, and so does
+    the owner's approval of a held one (``direct_memory.apply_direct``). *by*: ``owner``,
+    ``user`` (somebody else, whose statement may wait in the timeline, H447: 202) or
+    ``approved`` (the owner said yes to exactly this)."""
+    op, g = payload["op"], getattr(getattr(orch, "memory", None), "graph", None)
+    if op == "add_entity":
+        name = payload["name"]
+        existed = await _kg_call(g.get_entity, name) is not None
+        try:
+            # An edit REPLACES the property map (a removed property must go); backends that
+            # predate replace_entity fall back to their own add_entity.
+            write = getattr(g, "replace_entity", None) or g.add_entity
+            ok = await _kg_call(write, name, payload["type"], fields["properties"])
+        finally:
+            if existed:
+                # An edit replaces the entity's properties: a fact edited out must not
+                # come back from a cached recall result (H428).
+                _recall_forget(orch)
+        return 200, {"ok": bool(ok), "entity": await _kg_call(g.get_entity, name)}
+    if op == "delete_entity":
+        return await _kg_remove_entity(orch, g, payload["name"], by)
+    if op == "add_relation":
+        facts = getattr(orch, "bitemporal", None)
+        if facts is not None and by == "user":
+            held = await _kg_call(facts.hold_if_retracted, payload["source"], payload["relation"],
+                                  payload["target"], "user")
+            if held is not None:
+                return _held_reply(held)
+        ok = await _kg_call(g.add_relation, payload["source"], payload["relation"], payload["target"],
+                            fields["properties"])
+        return 200, {"ok": bool(ok)}
+    if op == "delete_relation":
+        deleted = None  # unknown until the call returns: a cancelled call may still delete
+        try:
+            deleted = await _kg_call(g.delete_relation, payload["source"], payload["relation"], payload["target"])
+        finally:
+            if deleted is not False:
+                _recall_forget(orch)
+        return (200, {"ok": True}) if deleted else (404, {"error": "not found"})
+    if op == "add_fact":
+        # Each holds the store lock across an atomic JSON file rewrite — off-loop.
+        bt, said = orch.bitemporal, (payload["subject"], payload["predicate"], fields["object"])
+        if by == "user":
+            learned = await _kg_call(bt.learn, *said, valid_from=fields["valid_from"], source="user")
+            if learned["fact"] is None:
+                return _held_reply(learned)
+            stated = {"fact": learned["fact"], "closed": learned["closed"]}
+        else:
+            now = time.time()
+            stated = await _kg_call(
+                bt.state_fact, *said,
+                valid_from=float(now if fields["valid_from"] is None else fields["valid_from"]),
+                ingested_at=float(now if fields["ingested_at"] is None else fields["ingested_at"]),
+                multi=fields["multi"], source=by)
+        await _redraw(orch, [stated["fact"], *stated["closed"]])
+        return 200, {"ok": True, **stated}
+    # Pasted text can be anybody's words: recalled as untrusted until the owner confirms it.
+    updater = orch.kg_updater
+    count = await _kg_call(updater.ingest, fields["content"], source="pasted")
+    return 200, {"ok": True, "added": count, "triples": updater.last_added, "held": updater.last_held}
 
 
 def _lookup(g, name: str):
@@ -811,14 +940,18 @@ async def kg_delete_entity(name: str, req: Request = None):
     denied = _kg_kernel_denial(get_orch(), payload, token_id)
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
+    return await _kg_commit(payload, {}, owner=req is None or _is_owner(req))
+
+
+async def _kg_remove_entity(orch, g, name: str, by: str) -> tuple[int, dict]:
     deleted = None  # unknown until the call returns: a cancelled call may still delete
     try:
         deleted = await _kg_call(g.delete_entity, name)
     finally:
         if deleted is not False:
-            _recall_forget(get_orch())
-    bt = getattr(get_orch(), "bitemporal", None)
-    who = "owner" if req is None or _is_owner(req) else "user"
+            _recall_forget(orch)
+    bt = getattr(orch, "bitemporal", None)
+    who = "user" if by == "user" else "owner"
     if not deleted:
         # Nothing left the graph. Either the graph backend failed on an entity that is
         # still there (404, and the timeline is NOT touched: never half-apply), or the
@@ -829,27 +962,26 @@ async def kg_delete_entity(name: str, req: Request = None):
         if error:
             # The graph could not be asked (Neo4j down): the entity may well still be there, so
             # closing its timeline facts would half-apply a delete that did not happen.
-            return JSONResponse({"error": f"graph backend unavailable: {error}"}, status_code=503)
+            return 503, {"error": f"graph backend unavailable: {error}"}
         if bt is None or present:
-            return JSONResponse({"error": "not found"}, status_code=404)
+            return 404, {"error": "not found"}
         ended = await _kg_call(bt.end_entity, name, source=who)
         kept = 0 if who == "owner" else await _kg_call(bt.kept_from, who, name)
         if not ended:
-            return JSONResponse({"error": "Only the owner can delete what the owner said or confirmed.",
-                                 "facts_kept": kept}, status_code=403) if kept \
-                else JSONResponse({"error": "not found"}, status_code=404)
-        await _redraw(get_orch(), ended, draw=False)
-        return nocache_json({"ok": True, "deleted": name, "graph_deleted": False, "facts_retracted": len(ended),
-                             "facts_kept": kept})
+            return (403, {"error": "Only the owner can delete what the owner said or confirmed.",
+                          "facts_kept": kept}) if kept else (404, {"error": "not found"})
+        await _redraw(orch, ended, draw=False)
+        return 200, {"ok": True, "deleted": name, "graph_deleted": False, "facts_retracted": len(ended),
+                     "facts_kept": kept}
     # H206: the timeline must stop asserting what was just deleted. The facts
     # naming the entity are closed (history before now is kept) in this same, already
     # authorised handler. Per-turn ingestion may still re-create the entity later.
     ended = await _kg_call(bt.end_entity, name, source=who) if bt is not None else []
     kept = await _kg_call(bt.kept_from, who, name) if bt is not None and who != "owner" else 0
     # H447: the map may hold it under another spelling too, or the name it was merged into.
-    await _redraw(get_orch(), ended, draw=False)
-    return nocache_json({"ok": True, "deleted": name, "graph_deleted": True, "facts_retracted": len(ended),
-                         "facts_kept": kept})
+    await _redraw(orch, ended, draw=False)
+    return 200, {"ok": True, "deleted": name, "graph_deleted": True, "facts_retracted": len(ended),
+                 "facts_kept": kept}
 
 
 @router.post("/api/kg/relations", dependencies=[Depends(user_guard)])
@@ -881,13 +1013,7 @@ async def kg_add_relation(req: Request):
     denied = _kg_kernel_denial(get_orch(), payload, presented_capability(req))
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
-    facts = getattr(get_orch(), "bitemporal", None)
-    if facts is not None and not _is_owner(req):
-        held = await _kg_call(facts.hold_if_retracted, source, relation, target, "user")
-        if held is not None:
-            return _held_reply(held)
-    ok = await _kg_call(g.add_relation, source, relation, target, body.get("properties") or {})
-    return nocache_json({"ok": bool(ok)})
+    return await _kg_commit(payload, {"properties": body.get("properties") or {}}, owner=_is_owner(req))
 
 
 @router.delete("/api/kg/relations", dependencies=[Depends(user_guard)])
@@ -910,23 +1036,15 @@ async def kg_delete_relation(source: str, relation: str, target: str, req: Reque
     denied = _kg_kernel_denial(get_orch(), payload, token_id)
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
-    deleted = None  # unknown until the call returns: a cancelled call may still delete
-    try:
-        deleted = await _kg_call(g.delete_relation, source, relation, target)
-    finally:
-        if deleted is not False:
-            _recall_forget(get_orch())
-    if not deleted:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    return nocache_json({"ok": True})
+    return await _kg_commit(payload, {})
 
 
-def _held_reply(held: dict):
+def _held_reply(held: dict) -> tuple[int, dict]:
     """The answer to a statement that was not filed: it waits, or it could not even do that."""
     if held["outcome"] == "full":
-        return JSONResponse({"error": "Too many changes already wait for the owner. This one was not kept.",
-                             "outcome": "full"}, status_code=429)
-    return nocache_json({"ok": True, "fact": None, "outcome": held["outcome"], "proposal": held["proposal"]}, 202)
+        return 429, {"error": "Too many changes already wait for the owner. This one was not kept.",
+                     "outcome": "full"}
+    return 202, {"ok": True, "fact": None, "outcome": held["outcome"], "proposal": held["proposal"]}
 
 
 # ── H14.1 Bi-temporal KG (valid-time + ingested-at; as-of recall) ─────────────
@@ -976,23 +1094,12 @@ async def kg_add_fact(req: Request):
     denied = _kg_kernel_denial(orch, payload, presented_capability(req))
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
-    # add_fact() holds the store lock across an atomic JSON file rewrite — off-loop.
-    if not owner:
-        learned = await _kg_call(bt.learn, body["subject"], body["predicate"], body["object"],
-                                 valid_from=body.get("valid_from"), source="user")
-        if learned["fact"] is None:
-            return _held_reply(learned)
-        stated = {"fact": learned["fact"], "closed": learned["closed"]}
-    else:
-        stated = await _kg_call(
-            bt.state_fact,
-            body["subject"], body["predicate"], body["object"],
-            valid_from=float(now if body.get("valid_from") is None else body["valid_from"]),
-            ingested_at=float(now if body.get("ingested_at") is None else body["ingested_at"]),
-            multi=bool(body.get("multi", False)), source="owner",
-        )
-    await _redraw(orch, [stated["fact"], *stated["closed"]])
-    return nocache_json({"ok": True, **stated})
+    # Another user's ``multi`` is not theirs to say, nor when the hub learned it: the timeline knows.
+    return await _kg_commit(payload, {
+        "object": body["object"], "valid_from": body.get("valid_from"),
+        "ingested_at": body.get("ingested_at") if owner else None,
+        "multi": bool(body.get("multi", False)) if owner else await _kg_call(
+            bt.holds_several, body["subject"], body["predicate"])}, owner=owner)
 
 
 @router.get("/api/kg/facts/as-of", dependencies=[Depends(user_guard)])
@@ -1312,10 +1419,7 @@ async def kg_ingest(req: Request):
     denied = _kg_kernel_denial(orch, payload, presented_capability(req))
     if denied is not None:
         return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
-    # Pasted text can be anybody's words: recalled as untrusted until the owner confirms it.
-    count = await _kg_call(updater.ingest, text, source="pasted")
-    return nocache_json({"ok": True, "added": count, "triples": updater.last_added,
-                         "held": updater.last_held})
+    return await _kg_commit(payload, {"content": text})
 
 
 @router.get("/api/memory/eval/corpus")
@@ -1465,6 +1569,20 @@ def _memory_tool_offered(orch) -> bool:
         return False
 
 
+async def _turn_indexing(orch) -> dict:
+    """H424 — whether each turn is indexed for recall by itself: ``on`` (the setting),
+    ``held`` (write approval is on, so none is), how many this run withheld for that, and
+    how many it left out because they came from outside or answer in a conversation
+    that is not clean (``untrusted``, H443)."""
+    from agents.core.learning.memory_proposals import write_approval_required
+
+    memory = getattr(orch, "memory", None)
+    on = getattr(memory, "embed_turns", False) is True
+    return {"on": on, "held": on and await asyncio.to_thread(write_approval_required),
+            "withheld": int(getattr(memory, "turn_embeddings_withheld", 0) or 0),
+            "untrusted": int(getattr(memory, "turn_embeddings_untrusted", 0) or 0)}
+
+
 async def _memory_status_body(orch) -> dict:
     """H422 — what ``GET /api/memory`` answers (and ``POST /api/memory/switch`` after it
     writes): the effective state, read from the running hub's settings, and the stores."""
@@ -1485,7 +1603,8 @@ async def _memory_status_body(orch) -> dict:
     if living is None:
         return {"available": False, "enabled": False, "switch": switch, "cognition": False,
                 "injected": False, "tool": False, "stores": {}, "builtin_files": {},
-                "vector_backend": vector_backend, "vector_destination": vector_destination}
+                "vector_backend": vector_backend, "vector_destination": vector_destination,
+                "turn_indexing": await _turn_indexing(orch)}
     cog = getattr(orch, "cognition", None)
     cognition_on = bool(cog.sub_enabled("memory_enabled"))
     enabled = cognition_on and switch
@@ -1499,6 +1618,7 @@ async def _memory_status_body(orch) -> dict:
         "stores": stores,
         "vector_backend": vector_backend,
         "vector_destination": vector_destination,
+        "turn_indexing": await _turn_indexing(orch),
         "builtin_files": {target: stores[target]["bytes"] for target in stores},
         "block_max_chars": CORE_BLOCK_MAX_CHARS,
     }
@@ -1627,7 +1747,8 @@ async def memory_proposal_decide(proposal_id: str, body: MemoryProposalDecision)
     reason = str(result.get("reason") or "")
     if reason == "unknown_proposal":
         return nocache_json(result, status_code=404)
-    if reason.startswith("not_pending") or reason in ("card_missing", "card_not_decided", "apply_incomplete"):
+    if reason.startswith("not_pending") or reason in ("superseded", "card_missing", "card_not_decided",
+                                                     "apply_incomplete"):
         return nocache_json(result, status_code=409)
     if reason == "bad_reason":
         return nocache_json(result, status_code=400)
@@ -1641,8 +1762,10 @@ async def memory_proposal_decide(proposal_id: str, body: MemoryProposalDecision)
 @router.post("/api/memory/approval", dependencies=[Depends(admin_guard)])
 async def memory_write_approval(body: MemoryApprovalBody):
     """H443 — the owner turns ``memory.write_approval`` on or off (Hermes's ``/memory
-    approval on|off``). When enabled, post-turn learning, /refine, model memory changes
-    and API or MCP remember requests wait for owner approval. Existing proposals keep
+    approval on|off``). When enabled, post-turn learning, /refine, the nightly reflection,
+    model memory changes, API or MCP remember requests, graph edits, consolidation, folder
+    indexing, new message exports, vault notes, situation awareness and the names a turn
+    mentions wait for owner approval. Existing proposals keep
     their decisions. Recorded in the intent log as ``memory.write_approval``.
     Switching it **off** is refused when that record cannot be written."""
     from agents.core.learning.memory_proposals import set_write_approval, write_approval_required

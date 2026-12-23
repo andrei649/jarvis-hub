@@ -11,6 +11,7 @@ Phases:
   7. Save everything to disk (SQLite + JSON + VectorStore)
 """
 
+import hashlib
 import json
 import logging
 import math
@@ -84,6 +85,10 @@ def clear_live_ingestion(pipeline: Optional["IngestionPipeline"] = None) -> dict
         "messages": messages,
         "embedding_entries": clear_process_cache(),
     }
+
+
+class ArchiveChanged(Exception):
+    """The exports are not the ones that were reviewed; nothing was written."""
 
 
 class IngestionPipeline:
@@ -194,10 +199,36 @@ class IngestionPipeline:
             logger.debug("derived provenance record failed", exc_info=True)
             return 0
 
-    def run(self, fb_dir: Optional[str] = None, wa_dir: Optional[str] = None) -> dict:
+    def _parse(self, fb_dir: Optional[str] = None, wa_dir: Optional[str] = None) -> tuple[list, list]:
+        """The Facebook and the WhatsApp messages in the exports, as they are now."""
+        fb_path = Path(fb_dir) if fb_dir else self.data_root / "facebook" / "messages" / "inbox"
+        wa_path = Path(wa_dir) if wa_dir else self.data_root / "whatsapp"
+        return list(self.fb_parser.parse_directory(fb_path)), list(self.wa_parser.parse_directory(wa_path))
+
+    @staticmethod
+    def _digest(messages: list[NormalizedMessage]) -> str:
+        found = hashlib.sha256()
+        for m in messages:
+            found.update(json.dumps([m.source, m.conversation_id, m.sender, m.is_me, m.text, m.timestamp, m.metadata],
+                                    sort_keys=True, default=str).encode() + b"\n")
+        return found.hexdigest()
+
+    def survey(self) -> dict:
+        """H424 — what a run would import, writing nothing: ``{messages, digest}``."""
+        fb_messages, wa_messages = self._parse()
+        return {"messages": len(fb_messages) + len(wa_messages), "digest": self._digest(fb_messages + wa_messages)}
+
+    def run(self, fb_dir: Optional[str] = None, wa_dir: Optional[str] = None, *,
+            expected: Optional[str] = None) -> dict:
+        """Import the exports. *expected* is the :meth:`survey` digest the owner approved:
+        anything else raises :class:`ArchiveChanged` before the first write."""
         logger.info("=" * 50)
         logger.info("Ingestion pipeline started")
         logger.info("=" * 50)
+
+        fb_messages, wa_messages = self._parse(fb_dir, wa_dir)
+        if expected is not None and self._digest(fb_messages + wa_messages) != expected:
+            raise ArchiveChanged
 
         phases = []
         run_id = uuid.uuid4().hex[:12]
@@ -210,16 +241,12 @@ class IngestionPipeline:
         self.my_messages = []
 
         # Phase 1: Parse Facebook
-        fb_path = Path(fb_dir) if fb_dir else self.data_root / "facebook" / "messages" / "inbox"
-        fb_messages = list(self.fb_parser.parse_directory(fb_path))
         self.messages.extend(fb_messages)
         self._record_provenance(fb_messages, source="facebook", phase="parse", run_id=run_id, now=now)
         phases.append({"phase": "facebook", "messages": len(fb_messages)})
         logger.info(f"Phase 1 complete: {len(fb_messages)} Facebook messages")
 
         # Phase 2: Parse WhatsApp
-        wa_path = Path(wa_dir) if wa_dir else self.data_root / "whatsapp"
-        wa_messages = list(self.wa_parser.parse_directory(wa_path))
         self.messages.extend(wa_messages)
         self._record_provenance(wa_messages, source="whatsapp", phase="parse", run_id=run_id, now=now)
         phases.append({"phase": "whatsapp", "messages": len(wa_messages)})
