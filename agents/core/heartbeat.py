@@ -262,8 +262,10 @@ class HeartbeatScheduler:
 
         _, frontmatter, _ = content.split("---", 2)
         import yaml
+
+        from agents.core.yaml_fast import safe_load
         try:
-            config = yaml.safe_load(frontmatter)
+            config = safe_load(frontmatter)
         except yaml.YAMLError as e:
             logger.error(f"Failed to parse {path}: {e}")
             return None

@@ -698,6 +698,15 @@ _init_lock = threading.Lock()
 _wal_set = False
 _wal_path: str | None = None
 _last_good_values: dict[str, dict[tuple[str, str], Any]] = {}
+#: The last whole-store check that passed: which store, its files' identity, and when.
+#: Every value is still read from the store each time. What is not repeated while the files
+#: are the ones that were checked is the integrity check and the decoding of every row: one
+#: chat turn reads dozens of settings, and each of them used to pay for the whole table.
+_verified_store: tuple[str, tuple, float] | None = None
+_VERIFIED_FOR_SECONDS = 2.0
+#: A write in the same clock tick as a check can leave the same file times behind, so files
+#: changed this recently are checked again (the margin covers a coarse file-system clock).
+_SETTLED_AFTER_NS = 50_000_000
 
 
 class SettingsUnreadable(RuntimeError):
@@ -730,10 +739,41 @@ def _read_persisted_values() -> dict[tuple[str, str], Any] | None:
         raise SettingsUnreadable(f"Settings store {DB_PATH} is unreadable") from exc
 
 
+def _store_identity() -> tuple | None:
+    """What tells one state of the store's files from another; None when it cannot be told.
+
+    An empty write-ahead log counts as none: SQLite creates and removes it around a read."""
+    parts = []
+    for path in (DB_PATH, DB_PATH.with_name(DB_PATH.name + "-wal")):
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            parts.append(None)
+            continue
+        except OSError:
+            return None
+        parts.append((st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                     if st.st_size else None)
+    return tuple(parts) if parts[0] else None
+
+
 def _require_readable_store() -> None:
+    """Raise :class:`SettingsUnreadable` unless the whole store reads and decodes."""
+    global _verified_store
+    key, identity, now = _db_path_key(), _store_identity(), time.monotonic()
+    last = _verified_store
+    if (last is not None and identity is not None and last[:2] == (key, identity)
+            and 0 <= now - last[2] < _VERIFIED_FOR_SECONDS):
+        return
+    _verified_store = None
     values = _read_persisted_values()
-    if values is not None:
-        _last_good_values[_db_path_key()] = values
+    if values is None:
+        return
+    _last_good_values[key] = values
+    if identity is not None and identity == _store_identity():
+        newest = max(part[4] for part in identity if part)
+        if time.time_ns() - newest > _SETTLED_AFTER_NS:
+            _verified_store = (key, identity, now)
 
 
 def _recover_value(category: str, key: str, exc: Exception):

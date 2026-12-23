@@ -8,6 +8,7 @@ import logging
 import os
 import time
 import unicodedata
+from functools import lru_cache
 from typing import Optional
 
 from .conversation_clock import CLOCK_UNSET, CompactionClockRefused
@@ -287,6 +288,15 @@ def _wrapped_injection_hits(lines: "list[str]") -> "tuple[list[str], set[int]]":
 
 def _scan_soul_body(body: str, filename: str,
                     line_offset: int = 0, kind: str = "persona") -> "tuple[str, list[str], bool]":
+    """The scan of :func:`_scan_soul_text`, remembered per exact text: the same bytes earn the
+    same verdict, and every agent's header is read again on each start and each edit check."""
+    text, flags, blocked = _scan_soul_text(body, filename, line_offset, kind)
+    return text, list(flags), blocked
+
+
+@lru_cache(maxsize=64)
+def _scan_soul_text(body: str, filename: str,
+                    line_offset: int, kind: str) -> "tuple[str, list[str], bool]":
     """Neutralise injection in a SOUL body. Returns ``(body, flags, blocked)``.
 
     Four passes, in this order:

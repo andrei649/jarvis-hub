@@ -12,6 +12,7 @@ import yaml
 
 from agents.core.config_read_errors import report_unreadable
 from agents.core.paths import data_root  # config.py defines its own data_path() below
+from agents.core.yaml_fast import safe_load
 
 # ── storage location + tunable limits (Q4) ───────────────────────────────────
 # Root directory for on-disk state (JSON stores, SQLite DBs, logs). Override
@@ -91,8 +92,7 @@ class JarvisConfig:
             raise FileNotFoundError(f"Config not found: {target_path}")
 
         try:
-            with open(target_path, "r", encoding="utf-8") as f:
-                data = yaml.safe_load(f)
+            data = safe_load(target_path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise ValueError(f"{target_path.name} must contain a mapping")
             agent_rows = data.get("agents", {})

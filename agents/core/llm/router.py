@@ -4,6 +4,7 @@ Tries LM Studio first (GPU), falls back to Ollama (CPU).
 """
 
 import logging
+import ssl
 import time
 from typing import Optional
 
@@ -12,6 +13,11 @@ from .base import LLMBackend, LMStudioBackend, OllamaBackend
 from .moe_routing import is_reasoning_model
 
 logger = logging.getLogger("jarvis.llm.router")
+
+#: For a probe of a plain-http address, which never starts TLS. Loading the certificate store
+#: costs tens of milliseconds per client and three probes run on every start. It trusts nobody,
+#: so a TLS connection made with it by mistake fails; it never goes unverified.
+_TRUSTS_NOBODY = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
 
 class LLMRouter:
@@ -144,7 +150,8 @@ class LLMRouter:
 
     async def _check(self, url: str) -> bool:
         try:
-            async with httpx.AsyncClient(timeout=3.0) as c:
+            plain = url.lower().startswith("http://")
+            async with httpx.AsyncClient(timeout=3.0, verify=_TRUSTS_NOBODY if plain else True) as c:
                 resp = await c.get(url)
                 return resp.status_code == 200
         except Exception:
