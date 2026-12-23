@@ -14,13 +14,14 @@
 import React, { useState } from 'react';
 import { Row, Tag, actA, arr, mono, note, refusalReason } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { PackageScan, scanBlocks, type Scan } from './package-scan';
 
 export const SKILL_CHANGES_PATH = '/api/skills/proposals';
 export const SKILL_CHANGES_SHOWN = 5;
 
 type Proposal = {
   id?: string; skill?: string; origin?: string; card?: string | null; diff?: string;
-  drifted?: boolean; flags?: string[];
+  drifted?: boolean; flags?: string[]; scan?: Scan | null;
 };
 
 /** Who proposed it, in words: the agent's own tool, the background review or /refine. */
@@ -35,8 +36,8 @@ export function originLabel(origin: unknown): string {
 
 /** A change the hub will refuse whatever the decision (a bundled skill, a rename): it
     offers reject only (review-H318c n-7). */
-export function refusedByHub(p: { flags?: string[] }): boolean {
-  return (p.flags || []).some((f) => /bundled skill|renames the skill/.test(String(f)));
+export function refusedByHub(p: { flags?: string[]; scan?: Scan | null }): boolean {
+  return scanBlocks(p.scan) || (p.flags || []).some((f) => /bundled skill|renames the skill/.test(String(f)));
 }
 
 /** What a decision did, from the decide route's answer, for one proposal. */
@@ -125,6 +126,7 @@ export function SkillChangesInbox({ reply, error, onDecided, demo = false }:
           {!p.card && <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>
             no approval card could be queued for it: reload to try again
           </div>}
+          <PackageScan scan={p.scan} />
           <ChangeDiff text={String(p.diff || '')} />
           {outcome[String(p.id || '')] && <div role="status" style={{ ...note, fontSize: 'var(--n-fs-meta)', marginTop: 4 }}>
             {outcome[String(p.id || '')]}

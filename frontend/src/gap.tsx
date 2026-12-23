@@ -98,6 +98,7 @@ import { PermissionsPanel } from './panels/permissions';
 import { DataHandling } from './panels/data-handling';
 import { CredentialShares } from './panels/credential-shares';
 import { UsagePanel } from './panels/usage';
+import { PackageScan } from './panels/package-scan';
 
 /* Contract §5: `mono` is for identifiers only (ids, paths, code, JSON, model and skill names,
    figures in a column); messages, notes, errors and hints take the kit's `note` (the label
@@ -1544,6 +1545,7 @@ function PendingSkillDetail({ name, onReviewed }) {
           {warnings.length} code warning(s): {[...new Set(warnings.map((w) => w.rule))].join(', ')}
         </div>
       )}
+      {d && <PackageScan scan={d.scan || {}} />}
       {files.map((f) => (
         <div key={f.path} style={{ marginTop: 6 }}>
           <span style={{ ...mono, color: 'var(--accent-light)' }}>{f.path}</span>

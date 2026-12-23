@@ -48,6 +48,11 @@ umbrella; the umbrella is loaded and every reference is read again; only then do
 folders leave. A reference found anywhere on the way puts everything back
 (:func:`blocking`). :mod:`skills.umbrella` undoes an applied one.
 
+The package check (H332). Each staged folder is scored whole (:mod:`skills.package_scan`)
+before anything moves, in the dry run too: a dangerous one refuses the batch, whoever sent
+it, and what was found in the others is in the diffs' ``scan``, on the card and in the
+kernel's payload. A referring skill the check refuses is left out of a migration.
+
 The failing operation's answer teaches: ``failed_op`` (its index, action, skill and file),
 ``hints`` (what to change), and ``file_preview`` (the file as the batch had left it at that
 point, with line numbers, around the place that failed).
@@ -878,6 +883,83 @@ _NOT_EDITABLE = {
 }
 
 
+# ── H332: the package check of what the batch leaves ────────────────────────────────
+
+def _package_of(root: Path, changed: dict[str, bytes] | None = None) -> tuple[list, list[str]]:
+    from . import package_scan
+
+    return package_scan.tree_with(root, changed or {})
+
+
+def _refused_by_scan(target: _Target, refused: Any, ops: list[dict]) -> BatchError:
+    """What the caller learns when the package check stops the batch: the finding, the
+    operation that wrote the file it is in (when one did), and what to do."""
+    if refused.reason != "scan_dangerous":
+        return BatchError("skill_batch_scan_unavailable", f"{target.name!r} could not be put through the package "
+                          "check, so nothing was applied", hints=["try again; nothing changed"])
+    from .package_scan import refusal_text
+
+    report = refused.as_dict()
+    where = next((f["path"] for f in report["findings"] if f["severity"] == "critical"), "")
+    index = next((i for i, op in reversed(list(enumerate(ops)))
+                  if op["name"] == target.name and op.get("file_path", _SKILL_FILE) == where), None)
+    return BatchError("skill_batch_scan_dangerous", f"the package check refuses {target.name!r}: "
+                      f"{refusal_text(report)}. Nothing was applied, and no approval overrides this",
+                      index=index, op=ops[index] if index is not None else {"name": target.name},
+                      hints=["leave that line out (for an installer, link to its page instead) and send the batch "
+                             "again"], extra={"scan": report})
+
+
+def _score(order: list[_Target], ops: list[dict], actor: str, *, dry_run: bool, admitted: list,
+           write_gate: Callable[[dict], str] | None) -> dict[str, dict]:
+    """The package check of every folder the batch would leave, whole, by skill. A dangerous
+    one raises :class:`BatchError`, dry run or not: the refusal is recorded and crosses the
+    ``skill.generation`` gate as a denial. A dry run records nothing else; an apply adds one
+    :class:`package_scan.Admission` per skill to ``admitted``, for the caller to settle."""
+    from agents.core.acquisition.promotion import cross_skill_gate, hub_skill_kernel_gate
+
+    from . import package_scan
+
+    gate = write_gate or hub_skill_kernel_gate("skill.generation", title="Write skills in a batch")
+    reports: dict[str, dict] = {}
+    for target in order:
+        if target.deleted:
+            continue
+
+        def ask(scanned: dict, name: str = target.name) -> str:
+            if scanned["decision"] != package_scan.BLOCK:
+                return ""                      # the batch crosses once, with every verdict (_cross_kernel)
+            return cross_skill_gate(gate, {"kind": "skill.generation", "action": "write", "operation": "batch",
+                                           "agent": actor, "name": name, "requested_by": actor, "risk_tier": 3,
+                                           "reversible": True, "approval_mode": "owner", **scanned})
+
+        try:
+            files, odd = _package_of(target.staged)
+            if dry_run:
+                report = package_scan.review(files, odd=odd)
+                if report["decision"] != package_scan.BLOCK:
+                    reports[target.name] = report
+                    continue
+            admission = package_scan.admit(files, odd=odd, name=target.name, source=f"batch:{actor}",
+                                           trust=package_scan.OWNER_REVIEWED, gate=ask)
+        except package_scan.PackageRefused as exc:
+            raise _refused_by_scan(target, exc, ops) from exc
+        except Exception as exc:
+            logger.warning("skill batch: %s could not be scored", target.name, exc_info=True)
+            raise _refused_by_scan(target, package_scan.PackageRefused("scan_unavailable"), ops) from exc
+        admitted.append((target, admission))
+        reports[target.name] = admission.as_dict()
+    return reports
+
+
+def scan_note(skills: list[dict]) -> str:
+    """The skills of a batch the package check has something serious to say about, for a
+    card's one-line summary (what Telegram and the command line show)."""
+    from .package_scan import noted
+
+    return "; ".join(f"{s.get('name')}: {said}" for s in skills if (said := noted(s.get("scan"))))
+
+
 def _generation_allowed(index: int, op: dict, actor: str) -> None:
     """A create crosses the ``skill.generation`` contract ``generate_skill`` crosses."""
     from .loader import _skill_generation_allowed
@@ -973,6 +1055,8 @@ def _migrate_related(deletes: dict[str, str | None], targets: dict[str, _Target]
                 _check_standing(candidate, loader, None, {"name": name, "action": "patch"})
                 if _has_link(candidate.live):
                     raise BatchError("skill_batch_linked", f"{name!r} contains a link")
+                if not _passes_scan(candidate.live, new_text):
+                    raise BatchError("skill_batch_scan_dangerous", "the package check refuses it")
             except BatchError as exc:
                 blocked[name] = _NOT_EDITABLE.get(exc.reason, exc.detail)
                 continue
@@ -988,6 +1072,15 @@ def _migrate_related(deletes: dict[str, str | None], targets: dict[str, _Target]
         _write(target, _SKILL_FILE, new_text)
         target.migrated_for = sorted(d for d, new in deletes.items()
                                      if new and references.identities(targets[d].skill) & named)
+
+
+def _passes_scan(folder: Path, skill_md: str) -> bool:
+    """H332 — whether ``folder`` with this SKILL.md would pass the package check. One that
+    would not is left as it is, so it does not stop the delete of another skill."""
+    from . import package_scan
+
+    files, odd = _package_of(folder, {_SKILL_FILE: skill_md.encode("utf-8")})
+    return package_scan.review(files, odd=odd)["decision"] != package_scan.BLOCK
 
 
 def _shown_members(members: list[str], may_see: Callable[[str], bool] | None, named: set[str],
@@ -1285,13 +1378,24 @@ def references_pin(report: Any) -> str:
     return hashlib.sha256(json.dumps(report or [], sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
+def _combined(scans: list[tuple[str, Any]]) -> dict:
+    from . import package_scan
+
+    counts = {severity: sum(scan.counts[severity] for _, scan in scans) for severity in scans[0][1].counts}
+    return {"verdict": package_scan.verdict_of(counts), "scanner": package_scan.SCANNER_VERSION, "counts": counts,
+            "packages": {name: scan.summary() for name, scan in scans}}
+
+
 def _cross_kernel(order: list[_Target], deletes: dict[str, str | None], bundle_moves: list[dict], actor: str, *,
-                  delete_gate: Callable[[dict], str] | None, write_gate: Callable[[dict], str] | None) -> None:
+                  delete_gate: Callable[[dict], str] | None, write_gate: Callable[[dict], str] | None,
+                  admitted: list) -> None:
     """Every effect of the batch crosses the action kernel before any folder moves.
 
     A delete takes a skill away from what the hub can run: ``skill.install``, the gate an
     acquired install crosses. Every other write of a skill's bytes (a create, a patch, a
     supporting file, a related_skills migration, a bundle rewrite) is ``skill.generation``.
+    H332: the latter carries the package check of each skill (``scan``: the worst verdict,
+    and each skill's own in ``packages``).
     A DENY, or a gate that fails, refuses the whole batch; a QUEUE is the owner's decision
     this batch already carries (their route, their card). The hub's gate binds the kill
     switch, the autonomy policy and the audit (:func:`kernel.binding.make_action_kernel`
@@ -1315,6 +1419,7 @@ def _cross_kernel(order: list[_Target], deletes: dict[str, str | None], bundle_m
                       "created": created, "changed": changed,
                       "migrated": [t.name for t in order if t.migrated_for],
                       "bundles": [m["slug"] for m in bundle_moves], "requested_by": requested_by,
+                      **({"scan": _combined([(t.name, a.scan) for t, a in admitted])} if admitted else {}),
                       "risk_tier": 3, "reversible": True, "approval_mode": "owner"}))
     for kind, gate, payload in asks:
         refused = cross_skill_gate(gate, payload)
@@ -1440,6 +1545,7 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
     originals: Path | None = None        # H348: the archive copy made first, dropped unless the batch lands
     deletes: dict[str, str | None] = {}
     blocked: dict[str, str] = {}
+    admitted: list = []
     with _BATCH_LOCK:
         try:
             try:
@@ -1483,6 +1589,16 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
                 logger.warning("skill batch: staging failed", exc_info=True)
                 return BatchError("skill_batch_io", f"the batch could not be staged: {exc.strerror or exc}").payload()
             order = list(targets.values())
+            if not dry_run:
+                # Nothing live has changed yet: re-check no skill moved under the staging copy.
+                for target in order:
+                    if target.existing and _fingerprint(target.live) != target.before_fp:
+                        return BatchError("skill_batch_drifted", f"{target.name!r} changed while the batch was "
+                                          "staged; nothing was applied", hints=["try again"]).payload()
+            try:
+                scans = _score(order, ops, actor or "owner", dry_run=dry_run, admitted=admitted, write_gate=write_gate)
+            except BatchError as exc:
+                return exc.payload()
             shown_pin = getattr(getattr(loader, "_usage", None), "is_pinned", None)
             summary = [{"name": t.name, "change": "deleted" if t.deleted else "changed" if t.existing else "created",
                         # H349: the owner decides on this preview, so it says which of the
@@ -1490,6 +1606,7 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
                         **({"pinned": True} if t.existing and callable(shown_pin) and shown_pin(_usage_name(t))
                            else {}),
                         "files": _diffs(t), "lint": _lint(t),
+                        **({"scan": scans[t.name]} if t.name in scans else {}),
                         **({"migrated_for": list(t.migrated_for)} if t.migrated_for else {})} for t in order]
             report: dict[str, Any] = {}
             bundle_moves: list[dict] = []
@@ -1552,13 +1669,14 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
                                          "skills in, so nothing was applied")
                 if refused is not None:
                     return {**refused.payload(), **report}
-            # Nothing live has changed yet: re-check no skill moved under the staging copy.
+            # Again: the package check above can take seconds.
             for target in order:
                 if target.existing and _fingerprint(target.live) != target.before_fp:
                     return BatchError("skill_batch_drifted", f"{target.name!r} changed while the batch was "
                                       "staged; nothing was applied", hints=["try again"]).payload()
             try:
-                _cross_kernel(order, deletes, bundle_moves, actor, delete_gate=delete_gate, write_gate=write_gate)
+                _cross_kernel(order, deletes, bundle_moves, actor, delete_gate=delete_gate, write_gate=write_gate,
+                              admitted=admitted)
             except BatchError as exc:
                 return {**exc.payload(), **report}
             staged_fp = {t.name: _fingerprint(t.staged) for t in order if not t.deleted}
@@ -1693,6 +1811,8 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
                 except BaseException:
                     keep = True               # the hub is stopping mid-swap: the old folders must stay on disk
                     raise
+                for target, admission in admitted:
+                    admission.placed("changed" if target.existing else "created")
                 if held is not None:
                     for target in removed:
                         try:
@@ -1744,6 +1864,8 @@ def run_batch(operations: Any, loader: Any, *, create_root: Path | None = None, 
                     **({"warnings": warnings} if warnings else {})}
         finally:
             record.close()
+            for _, admission in admitted:
+                admission.close()              # settled already when the batch landed
             if not keep:
                 _cleanup(list(targets.values()))
                 if originals is not None:
@@ -1918,5 +2040,5 @@ class SkillBatchStore(JsonStore):
 
 __all__ = [
     "ACTIONS", "ALLOWED_SUBDIRS", "CARD_TOOL", "CONSOLIDATION_ORIGIN", "MAX_OPS", "BatchError", "SkillBatchStore",
-    "blocking", "file_preview", "fingerprints", "normalize", "run_batch", "still_named",
+    "blocking", "file_preview", "fingerprints", "normalize", "run_batch", "scan_note", "still_named",
 ]

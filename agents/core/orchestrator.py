@@ -4465,6 +4465,7 @@ class Orchestrator:
             for k, v in (responses or {}).items()
         }
 
+        # H332: in a thread, because a learned skill is scored before it is written.
         skill_name = await asyncio.to_thread(self._detect_skill_learning, responses, synthesized, intent)
         if skill_name:
             logger.info(f"Learned new skill: {skill_name}")

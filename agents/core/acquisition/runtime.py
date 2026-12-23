@@ -453,7 +453,7 @@ class AcquisitionRuntime:
         from agents.core.paths import data_path
 
         from .generator import CapabilityContract, GenerationError, StrictLocalGenerator
-        from .promotion import PromotionError
+        from .promotion import PromotionError, score_ahead
         from .sandbox_profile import SandboxVerifier
 
         request = self.request_store.get(request_id)
@@ -508,6 +508,7 @@ class AcquisitionRuntime:
             return None
 
         try:
+            await score_ahead(broker, package)
             return broker.propose(package.artifact_id, contract=contract)
         except PromotionError:
             logger.warning("acquisition promotion proposal failed", exc_info=True)

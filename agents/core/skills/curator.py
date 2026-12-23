@@ -20,6 +20,7 @@ the caller gates on ``cognition.review_enabled``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import shutil
 import threading
@@ -68,8 +69,9 @@ class SkillCurator:
                 logger.debug("curator run-store read skipped", exc_info=True)
 
         self._snapshotted.clear()
-        lifecycle = self._lifecycle_pass()
-        proposals = self._proposals_pass(nightly=True)
+        # H332: in a thread, because an approved change is scored before it lands.
+        lifecycle = await asyncio.to_thread(self._lifecycle_pass)
+        proposals = await asyncio.to_thread(self._proposals_pass, nightly=True)
 
         self._last_run = today
         result = {"date": today.isoformat(), "lifecycle": lifecycle,

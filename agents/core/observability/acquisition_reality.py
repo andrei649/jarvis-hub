@@ -62,6 +62,7 @@ async def _run_s2(*, root: Path, image: str) -> dict[str, object]:
         PromotionError,
         PromotionJournal,
         PromotionStore,
+        score_ahead,
     )
     from agents.core.acquisition.quarantine import QuarantineStore
     from agents.core.acquisition.research import GovernedResearch, ResearchStore
@@ -229,6 +230,7 @@ async def _run_s2(*, root: Path, image: str) -> dict[str, object]:
         event_sink=ledger.emit,
     )
 
+    await score_ahead(broker, package)
     kill_switch.engage("global", reason="S2 kernel halt proof")
     kernel_halt_blocked = False
     try:

@@ -215,6 +215,17 @@ def authorize(action: Action,
             _emit_audit(audit, action, decision)
         return decision
 
+    # 1c) A skill package its scan found dangerous (H332) is refused here too: a floor in
+    #     front of the policy, so no autonomy level and no approval turns it into a grant.
+    #     A scan that names no known verdict is refused as well.
+    scan = action.payload.get("scan") if isinstance(action.payload, dict) else None
+    if action.kind in ("skill.install", "skill.generation") and scan is not None and (
+            not isinstance(scan, dict) or scan.get("verdict") not in ("safe", "caution")):
+        decision = Decision(Verdict.DENY, reason="the skill package scan refused it")
+        if not _non_consuming:
+            _emit_audit(audit, action, decision)
+        return decision
+
     # 2) Budget + loop circuit breaker (K3, folds H23.1). Inert unless supplied — a
     #    runaway loop or an over-budget task is halted at the front door before any work.
     if loop_detector is not None and not (

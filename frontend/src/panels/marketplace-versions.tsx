@@ -3,6 +3,7 @@ import { apiGet, apiPost } from '../api/client';
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, refusalReason } from '../panel-kit';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { useRomanian } from './memory-removal';
+import { PackageScan, scanBlocks, type Scan } from './package-scan';
 
 type Revision = {
   revision: string; sha256: string; version: string; published_at: string;
@@ -10,7 +11,7 @@ type Revision = {
   description: string; author: string;
 };
 type Versions = { name: string; current: Revision; archived: Revision[] };
-type Preview = { source_revision: string; installed: boolean; added: string[]; changed: string[]; removed: string[]; unchanged: number; signature_check?: 'verified' | 'integrity_only' | 'unverified' };
+type Preview = { source_revision: string; installed: boolean; added: string[]; changed: string[]; removed: string[]; unchanged: number; signature_check?: 'verified' | 'integrity_only' | 'unverified'; scan?: Scan };
 
 export function MarketplacePanel() {
   const ro = useRomanian();
@@ -60,7 +61,7 @@ export function MarketplacePanel() {
     const mine = sequence.current;
     setBusy(true); setMessage('');
     try {
-      await apiPost(path, body, { admin: true });
+      const answer: any = await apiPost(path, body, { admin: true });
       if (mine !== sequence.current) {
         setBusy(false); setMessageError(false);
         setMessage(t('Action completed while the view refreshed. Review revisions again.', 'Acțiunea s-a încheiat în timpul actualizării. Verificați din nou reviziile.'));
@@ -70,7 +71,9 @@ export function MarketplacePanel() {
       setMessageError(false);
       reload();
       void load(versions.name);
-      setMessage(path.endsWith('/install')
+      setMessage(path.endsWith('/install') && answer?.quarantined === true
+        ? t('Installed and held for your review: it does not run until you approve it in PENDING SKILLS.', 'Instalat și oprit pentru revizuire: nu rulează până nu îl aprobați în PENDING SKILLS.')
+        : path.endsWith('/install')
         ? t('Catalog package installed. Review the current catalog and local files again.', 'Pachetul din catalog a fost instalat. Verificați din nou catalogul și fișierele locale.')
         : path.endsWith('/rollback')
           ? t('Catalog revision restored. Installed files were not changed.', 'Revizia din catalog a fost restaurată. Fișierele instalate nu au fost modificate.')
@@ -94,7 +97,7 @@ export function MarketplacePanel() {
 
   const current = versions?.current;
   const target = versions?.archived.find((revision) => revision.revision === selected);
-  const canInstall = !!(current && preview?.source_revision && !previewError && current.review_status === 'approved' && !busy && !detailLoading);
+  const canInstall = !!(current && preview?.source_revision && !previewError && current.review_status === 'approved' && !scanBlocks(preview.scan) && !busy && !detailLoading);
   const status = (value: string) => {
     if (value === 'approved') return t('approved', 'aprobată');
     if (value === 'rejected') return t('rejected', 'respinsă');
@@ -142,6 +145,7 @@ export function MarketplacePanel() {
           : preview.signature_check === 'integrity_only'
             ? t('Checksum verified. Signer not verified.', 'Suma de control corespunde. Identitatea autorului rămâne neverificată.')
             : t('Signature not verified.', 'Semnătura nu a fost verificată.')}</div>}
+        <PackageScan scan={preview?.scan} />
         <div>{t('Catalog changes do not replace installed files.', 'Modificările din catalog nu înlocuiesc fișierele instalate.')}</div>
         {current.review_status !== 'approved' && <ConfirmAction
           key={`approve-${current.revision}`} tier={RISK_TIER.REVERSIBLE}

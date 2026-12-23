@@ -155,6 +155,9 @@ async def optional_skills_install(body: OptionalSkillInstallBody):
     if not await importer.import_repo_optional(source, name, snapshot.fingerprint):
         if _import_outcome(importer)[0] == "ledger_unavailable":
             return JSONResponse({"status": "refused", "reason": "ledger_unavailable"}, status_code=503)
+        blocked = _scan_refused(importer)
+        if blocked is not None:
+            return JSONResponse({"status": "refused", **blocked[0]}, status_code=blocked[1])
         return JSONResponse({"status": "refused", "reason": "source_changed_or_target_exists"}, status_code=409)
     orch.skills.discover()
     return {"status": "installed_review_required", "name": name, "tier": "optional",
@@ -878,8 +881,45 @@ def _import_not_recorded(skill_name) -> JSONResponse:
                         status_code=503)
 
 
+def _scan_refusal(reason: str, scan: dict | None) -> tuple[dict, int]:
+    """H332 — a package the scan (or the kernel, reading its report) refused: the reason, the
+    findings, and the status. No parameter of any install route gets past it."""
+    from agents.core.skills.package_scan import refusal_text
+
+    found = refusal_text(scan) if scan and scan.get("findings") else "it holds a dangerous line"
+    message = {"scan_dangerous": f"the package check refuses it: {found}. Nothing was installed or changed",
+               "kernel_denied": "the action kernel refused this package; nothing was installed or changed",
+               }.get(reason, "the package could not be checked; nothing was installed or changed")
+    return ({"error": message, "reason": reason, **({"scan": scan} if scan else {})},
+            403 if reason in ("scan_dangerous", "kernel_denied") else 503)
+
+
+def _scan_refused(importer) -> tuple[dict, int] | None:
+    """:func:`_scan_refusal` of this request's import, or None when something else refused it."""
+    from agents.core.skills.package_scan import REFUSALS
+
+    outcome = getattr(importer, "outcome", None)
+    got = outcome() if callable(outcome) else None
+    if getattr(got, "reason", "") not in REFUSALS:
+        return None
+    return _scan_refusal(got.reason, getattr(got, "scan", None))
+
+
+def _scan_result(scan: dict) -> dict:
+    """H332 — what the scan found in a package that was placed, when it found anything, and
+    whether it waits for the owner's review (``PENDING_REVIEW``: it does not run and no
+    model sees it until then)."""
+    if not scan.get("findings"):
+        return {}
+    held = scan.get("decision") == "queue"
+    return {"scan": scan, **({"status": "installed_review_required", "quarantined": True} if held else {})}
+
+
 def _import_refused(importer, skill_name, source) -> JSONResponse:
     """Why an import that wrote nothing was refused."""
+    blocked = _scan_refused(importer)
+    if blocked is not None:
+        return JSONResponse({"ok": False, **blocked[0]}, status_code=blocked[1])
     # The outcome of THIS request's import (a context variable), never the shared
     # importer's last_* attributes, which another request may have overwritten meanwhile.
     reason, refusal = _import_outcome(importer)
@@ -1298,6 +1338,9 @@ async def catalog_install(body: CatalogInstallBody):
     if refused is not None:
         return _catalog_refusal(body.skill, refused)
     if result is None:
+        blocked = _scan_refused(orch.skill_importer)
+        if blocked is not None:
+            return JSONResponse({"ok": False, **blocked[0]}, status_code=blocked[1])
         reason, problems = _import_outcome(orch.skill_importer)
         if reason == "ledger_unavailable":
             return _import_not_recorded(body.skill)
@@ -1417,7 +1460,9 @@ async def marketplace_install_preview(name: str, expected_revision: str = Query(
         from agents.core.skills import install_preview
         def inspect():
             zip_data = orch.marketplace.preview_package(name, expected_revision)
-            return install_preview.preview(orch.marketplace, name, zip_data)
+            # H332: the owner sees the scan, and what an install would do, before the click.
+            return {**install_preview.preview(orch.marketplace, name, zip_data),
+                    "scan": orch.marketplace.review_package(zip_data)}
         return await asyncio.to_thread(inspect)
     except StaleMarketplaceRevision:
         return JSONResponse({"error": "marketplace revision changed"}, status_code=409)
@@ -1430,6 +1475,22 @@ async def marketplace_install_preview(name: str, expected_revision: str = Query(
     except Exception:
         logger.exception("Failed to preview marketplace install")
         return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
+
+
+@router.get("/api/skills/install-scans", dependencies=[Depends(admin_guard)])
+async def skill_install_scans(name: str | None = Query(default=None, max_length=200),
+                              limit: int = Query(default=20, ge=1, le=200)):
+    """H332 — what the package scan said of each skill package and what was decided, newest
+    first, with the signature it carried: what was known at install time. Read-only."""
+    orch = get_orch()
+    if not orch or getattr(orch, "marketplace", None) is None:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    try:
+        rows = await asyncio.to_thread(orch.marketplace.scans.decisions, name=name, limit=limit)
+    except Exception:
+        logger.warning("the skill install scans could not be read", exc_info=True)
+        return JSONResponse({"error": "the install scans could not be read"}, status_code=503)
+    return JSONResponse({"decisions": rows}, headers={"Cache-Control": "no-store"})
 
 
 class RollbackSkillBody(BaseModel):
@@ -1498,14 +1559,17 @@ async def marketplace_install(body: InstallSkillBody):
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
+    from agents.core.skills import package_scan
+
     try:
         reviewed = ({"expected_revision": body.expected_revision, "expected_source": body.expected_source}
                     if body.expected_revision is not None else {})
-        ok, warned = await asyncio.to_thread(_installed, orch.marketplace, orch.marketplace.install_skill,
-                                             body.name, **reviewed)
+        with package_scan.reporting() as scan:
+            ok, warned = await asyncio.to_thread(_installed, orch.marketplace, orch.marketplace.install_skill,
+                                                 body.name, **reviewed)
         if ok:
             orch.skills.discover()
-            return {"ok": True, "installed": body.name, **warned}
+            return {"ok": True, "installed": body.name, **warned, **_scan_result(scan)}
         return JSONResponse({"error": f"Failed to install skill '{body.name}'"}, status_code=500)
     except SkillDocumentInvalid as e:
         # Before the ValueError below: the package was found, its SKILL.md is the problem.
@@ -1528,6 +1592,9 @@ async def marketplace_install(body: InstallSkillBody):
             },
             status_code=403,
         )
+    except package_scan.PackageRefused as exc:
+        payload, status = _scan_refusal(exc.reason, exc.as_dict())
+        return JSONResponse(payload, status_code=status)
     except PermissionError:
         # Blocked by the moderation/signature gate (H12.12). Don't log the
         # caller-supplied name (log-injection); the response echoes it instead.
@@ -1553,16 +1620,23 @@ async def marketplace_install_zip(body: InstallZipBody):
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
+    from agents.core.skills import package_scan
+
     try:
         import base64
         zip_bytes = base64.b64decode(body.zip_base64)
-        ok, warned = await asyncio.to_thread(_installed, orch.marketplace, orch.marketplace.install_from_zip, zip_bytes)
+        with package_scan.reporting() as scan:
+            ok, warned = await asyncio.to_thread(_installed, orch.marketplace, orch.marketplace.install_from_zip,
+                                                 zip_bytes)
         if ok:
             orch.skills.discover()
-            return {"ok": True, **warned}
+            return {"ok": True, **warned, **_scan_result(scan)}
         return JSONResponse({"error": "Failed to install skill from zip"}, status_code=500)
     except SkillDocumentInvalid as e:
         return _invalid_skill_md(e, "the package's SKILL.md is not valid, and nothing was installed")
+    except package_scan.PackageRefused as exc:
+        payload, status = _scan_refusal(exc.reason, exc.as_dict())
+        return JSONResponse(payload, status_code=status)
     except (PermissionError, ValueError):
         # Rejected by the zip-slip guard or the signature gate (H12.12).
         logger.warning("Skill zip install rejected (unsafe path or signature policy)")
@@ -2002,6 +2076,10 @@ async def submit_procedure_revision(body: ProcedureRevisionBody):
     if quarantine.detect_injection_normalized(proposed) or validate_skill_md(proposed.strip()):
         return _procedure_reply({"reason": "unsafe_procedure"}, 422)
     def queue_revision():
+        from agents.core.skills.proposals import scan_change
+
+        if scan_change(orch.skills.skills[surface["skill"]].path, proposed)["decision"] == "block":   # H332
+            return None, "unsafe_procedure"
         rec = store.propose(surface["skill"], surface["current"], proposed, origin="owner_procedure_revision")
         if rec is None:
             return None, "no_change"
@@ -2017,7 +2095,7 @@ async def submit_procedure_revision(body: ProcedureRevisionBody):
         logger.warning("Procedure revision could not be queued", exc_info=True)
         return _procedure_reply({"reason": "review_unavailable"}, 503)
     if error:
-        return _procedure_reply({"reason": error}, 409 if error == "no_change" else 503)
+        return _procedure_reply({"reason": error}, {"no_change": 409, "unsafe_procedure": 422}.get(error, 503))
     return _procedure_reply({"proposal_id": rec["id"], "skill": surface["skill"]}, 202)
 
 
@@ -2064,7 +2142,7 @@ async def approve_generated_skill(name: str, body: ReviewedSkillBody):
                     "message": "approved; it loads on the next normal boot (safe mode)"}
         return {"approved": True, "skill": name}
     if refused:
-        status = (403 if refused == "kernel_denied" else 409 if refused == "reviewed_source_changed"
+        status = (403 if refused in ("kernel_denied", "scan_dangerous") else 409 if refused == "reviewed_source_changed"
                   else 422 if refused == "review_fingerprint_required" else 503)
         return JSONResponse({"error": f"skill '{name}' was not approved", "reason": refused,
                              "skill": name}, status_code=status)
@@ -2336,7 +2414,7 @@ async def skill_proposals(focus: str | None = Query(None, max_length=13)):
         if rec.get("card"):
             cards.append(rec["card"])
         if index < PROPOSALS_SHOWN:
-            out.append(store.describe(rec, loader))
+            out.append(await asyncio.to_thread(store.describe, rec, loader))     # H332: it scores the change
     # Every pending proposal's card is re-bound and named, the page's and the rest's: a
     # console can then hold a card it has no diff for instead of calling it inert
     # (review-H318d m-4).
@@ -2379,6 +2457,10 @@ async def skills_batch(body: SkillBatchBody):
     deleted skill is no longer what the dry run listed. ``dry_run`` answers the diffs
     without changing anything. A refusal is 422 with the failing operation, hints and a
     preview of the file as the batch had it.
+
+    H332: every folder the batch would leave goes through the package check first, whole:
+    ``skills[].scan`` is what it found, and a dangerous one is 422
+    ``skill_batch_scan_dangerous`` with its ``scan``, in a dry run too.
 
     H330: a delete may share the batch with edits to other skills and name the skill that
     absorbs it (``absorbed_into``); the answer's ``references`` say what was migrated to it

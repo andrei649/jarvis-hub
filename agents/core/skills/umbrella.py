@@ -44,6 +44,7 @@ from .batch import (
     _fingerprint,
     blocking,
     run_batch,
+    scan_note,
     still_named,
 )
 
@@ -144,8 +145,12 @@ def record_batch(operations: list[dict], checked: dict, held: list[dict], *, umb
     supersede(batches, queue, record, set(drafted))
     card = None
     if queue is not None:
+        # H332: what the package check found keeps its place when a long summary is cut.
+        said = scan_note(checked.get("skills") or [])
+        found = f"; package check: {said}"[:150] if said else ""
         try:
-            card = batches.queue_card(record["id"], queue, agent="curator", summary=summary[:300])
+            card = batches.queue_card(record["id"], queue, agent="curator",
+                                      summary=summary[:300 - len(found)] + found)
         except Exception:
             logger.warning("skill consolidation card could not be queued", exc_info=True)
     return record, card

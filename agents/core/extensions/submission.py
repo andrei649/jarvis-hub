@@ -512,7 +512,7 @@ def _card(authored: AuthoredExtension, proposal, package, receipt_hash: str, rep
 
 async def submit(acquisition, authored: AuthoredExtension, *, orch, runner=None, clock=time.time) -> dict:
     """Static checks -> quarantine -> sandbox verification -> proposal -> the owner's card."""
-    from agents.core.acquisition.promotion import PromotionError
+    from agents.core.acquisition.promotion import PromotionError, score_ahead
     from agents.core.acquisition.quarantine import QuarantineError
     from agents.core.autonomy import irreversible
 
@@ -539,6 +539,7 @@ async def submit(acquisition, authored: AuthoredExtension, *, orch, runner=None,
                                                 contract=contract)
     if not outcome.verified or outcome.receipt is None:
         raise SubmissionError("verification_failed", outcome.reason)
+    await score_ahead(broker, package)
     try:
         proposal = broker.propose(package.artifact_id, contract=contract, version=authored.manifest.version)
     except PromotionError as exc:

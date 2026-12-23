@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -463,6 +464,23 @@ class PromotionJournal(_EncryptedRows):
             return [row for row in self._load() if row.stage not in {"committed", "rolled_back"}]
 
 
+def _scored_files(package) -> list:
+    """The files of a generated package, as the package scan reads them (H332)."""
+    from agents.core.skills import package_scan
+
+    return package_scan.files_of({"main.py": str(package.code).encode("utf-8", "replace"),
+                                  "test_generated.py": str(package.test_code).encode("utf-8", "replace")})
+
+
+async def score_ahead(broker, package) -> None:
+    """Score a generated package off the event loop and keep the report, so the check inside
+    :meth:`PromotionBroker.propose`, which is not a coroutine, only looks it up (H332)."""
+    from agents.core.skills import package_scan
+
+    await asyncio.to_thread(package_scan.attested_scan, _scored_files(package),
+                            store=getattr(getattr(broker, "marketplace", None), "scans", None))
+
+
 class PromotionBroker:
     def __init__(
         self,
@@ -520,10 +538,17 @@ class PromotionBroker:
             "package_hash": record.package.package_hash,
             "receipt_hash": receipt.receipt_hash,
         }
+        # H332 — the generated package is scored like any other, and the kernel sees the report.
+        from agents.core.skills import package_scan
+
+        scan = package_scan.attested_scan(_scored_files(record.package), store=getattr(self.marketplace, "scans", None))
+        payload["scan"] = scan.summary()
         try:
             decision = str(self.kernel_gate(payload)).lower()
         except Exception as exc:
             raise PromotionError("skill.install kernel gate failed") from exc
+        if scan.verdict == package_scan.DANGEROUS:
+            raise PromotionError("the package scan refused this package")
         if decision == "deny":
             raise PromotionError("skill.install denied by action kernel")
         # Even an accidental kernel GRANT cannot bypass this permanent approval floor.
@@ -584,6 +609,29 @@ class PromotionBroker:
             or not _version_bound(record.package, proposal.version)
         ):
             raise PromotionError("approval receipt recheck detected tamper")
+        # H332 — scored again here, so a card from before the scan existed is covered, and the
+        # decision is kept with the signature the install makes. The kernel saw the proposal.
+        from agents.core.skills import package_scan
+
+        try:
+            admission = await asyncio.to_thread(
+                package_scan.admit, _scored_files(record.package), name=record.package.name, source="acquired",
+                trust=package_scan.OWNER_REVIEWED, crossed=True,
+                store=getattr(self.marketplace, "scans", None))
+        except package_scan.PackageRefused as exc:
+            raise PromotionError("the package scan refused this package") from exc
+        # The loop ran other work meanwhile: the switch and this very approval must still stand.
+        try:
+            self._require_enabled()
+            try:
+                current = self.proposals.get(proposal_id)
+            except PromotionError as exc:
+                raise PromotionStoreUnavailable(str(exc)) from exc
+            if current != proposal:
+                raise PromotionError("approved permanent proposal required")
+        except PromotionError:
+            admission.close()
+            raise
 
         # Every check above declines before anything is written. From here on the
         # install has begun, so ANY error is the install breaking, never a refusal —
@@ -603,6 +651,7 @@ class PromotionBroker:
                 )
             except PackageStoreError as exc:
                 raise PromotionError(str(exc)) from exc
+            admission.placed("installed", signature=json.dumps(asdict(installed.signature), sort_keys=True))
             self.journal.advance(proposal_id, "installed")
             self.marketplace.index_acquired_package(installed.catalog_metadata())
             self._fail("installed")
@@ -621,6 +670,8 @@ class PromotionBroker:
             raise
         except Exception as exc:
             raise PromotionInstallFailed(str(exc)) from exc
+        finally:
+            admission.close()
         return {
             "status": "installed",
             "name": installed.name,

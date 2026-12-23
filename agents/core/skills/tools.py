@@ -69,7 +69,6 @@ names them in ``llm.guest_tools`` (critic note 22).
 
 from __future__ import annotations
 
-import asyncio
 import contextvars
 import hashlib
 import itertools
@@ -89,6 +88,8 @@ from ..code_env import DECLARATION_TTL_SECONDS
 from .batch import ACTIONS as BATCH_ACTIONS
 from .batch import MAX_OPS as BATCH_MAX_OPS
 from .frontmatter import split_frontmatter
+from .package_scan import noted, refusal_text
+from .proposals import scan_change
 from .template_vars import SETTING as TEMPLATE_VARS_SETTING
 from .template_vars import render_skill_body
 from .validate import validate_skill_md
@@ -1265,10 +1266,23 @@ def register_skill_tools(
         return (created, list(getattr(target, "last_generation_problems", None) or []),
                 getattr(target, "last_generation_warnings", None))
 
-    def _spend(today: str) -> None:
-        count = spent.get(today, 0) + 1
-        spent.clear()                  # only today's count is kept
-        spent[today] = count
+    # The calls run in worker threads, so the check of the day's limit and the count are one step.
+    counting = threading.Lock()
+    day_full = f"at most {MAX_PROPOSALS_PER_DAY} skill proposals a day: the owner has enough to review"
+
+    def _take(today: str) -> bool:
+        with counting:
+            count = spent.get(today, 0)
+            if count >= MAX_PROPOSALS_PER_DAY:
+                return False
+            spent.clear()              # only today's count is kept
+            spent[today] = count + 1
+            return True
+
+    def _give_back(today: str) -> None:
+        with counting:
+            if today in spent:
+                spent[today] -= 1
 
     def _origin() -> str:
         if origin is not None:
@@ -1471,7 +1485,9 @@ def register_skill_tools(
                 reply["notice"] = PRUNED_RELOAD_DATA_NOTICE
         return reply
 
-    async def _propose(args: dict) -> dict:
+    # H346, H332: a plain function, which the tool server runs in a worker thread: the package
+    # check, the skill ledger and the new folder take time the event loop does not have.
+    def _propose(args: dict) -> dict:
         unknown = sorted(str(k) for k in args if k not in PROPOSE_SCHEMA["properties"])
         if unknown:
             return _refuse("skill_propose_bad_args", f"skill_propose takes name, content, description, "
@@ -1519,19 +1535,17 @@ def register_skill_tools(
             return _refuse("skill_propose_unavailable", "skill proposals are not available on this hub")
         today = time.strftime("%Y-%m-%d")
         if spent.get(today, 0) >= MAX_PROPOSALS_PER_DAY:
-            return _refuse("skill_propose_limit", f"at most {MAX_PROPOSALS_PER_DAY} skill proposals a day: "
-                                                  "the owner has enough to review")
+            return _refuse("skill_propose_limit", day_full)
         actor = _actor() or "agent"
         if not patch:
-            # H346: off the event loop, for the skill ledger keeps the folder on disk and may
-            # wait for another change. Counted first, so that calls made meanwhile stop at the
-            # day's limit; one that wrote nothing gives its place back.
-            _spend(today)
-            created, problems, warned = await asyncio.to_thread(
-                _generate, target, actor, description.strip(), [s.strip() for s in steps])
+            # H346: the skill ledger keeps the folder on disk and may wait for another change.
+            # Counted first, so that calls made meanwhile stop at the day's limit; one that
+            # wrote nothing gives its place back.
+            if not _take(today):
+                return _refuse("skill_propose_limit", day_full)
+            created, problems, warned = _generate(target, actor, description.strip(), [s.strip() for s in steps])
             if not created:
-                if today in spent:
-                    spent[today] -= 1
+                _give_back(today)
                 if problems:
                     refused = _refuse("skill_propose_invalid", "no new skill was written: its SKILL.md "
                                       "would not be valid: " + "; ".join(str(p) for p in problems))
@@ -1575,9 +1589,19 @@ def register_skill_tools(
                                                        + "; ".join(str(p) for p in problems))
             refused["problems"] = [p.as_dict() for p in problems]
             return refused
+        # H332 — the folder as this text would leave it: a dangerous one never gets a card.
+        scan = scan_change(Path(skill.path), content)
+        if scan["decision"] == "block":
+            refused = _refuse("skill_propose_scan_dangerous", f"the package check refuses it: {refusal_text(scan)}. "
+                              "No approval overrides this")
+            refused["scan"] = scan
+            return refused
         origin_label = f"agent:{actor}"
+        if not _take(today):
+            return _refuse("skill_propose_limit", day_full)
         record = store.propose(skill.name, current_text, content, origin=origin_label)
         if record is None:
+            _give_back(today)
             return _refuse("skill_propose_no_change", "that is the skill's current SKILL.md")
         # One pending change per skill per agent: a newer proposal supersedes the older one
         # rather than queueing beside it (review-H318 m-3).
@@ -1585,20 +1609,21 @@ def register_skill_tools(
         store.supersede_older(record, queue, origin=origin_label)
         if queue is not None:
             try:
+                found = noted(scan)
                 store.queue_card(record["id"], queue, agent=actor,
-                                 summary=f"The agent proposes a change to skill '{skill.name}'")
+                                 summary=f"The agent proposes a change to skill '{skill.name}'"
+                                         + (f" — package check: {found}" if found else ""))
             except Exception:
                 logger.warning("skill_propose: the approval card could not be queued", exc_info=True)
-        _spend(today)
         return {"ok": True, "kind": "patch", "skill": skill.name, "proposal_id": record["id"],
-                "pending": True,
+                "pending": True, "scan": {k: scan[k] for k in ("verdict", "findings", "more")},
                 "detail": "the change replaces the skill when the owner approves it in the Decision Inbox"}
 
     def _propose_batch(args: dict) -> dict:
         """H665 — an ordered batch across several skills, checked now by a dry run against
         staging copies (a failing operation teaches: failed_op, hints, file_preview) and
         recorded for the owner, who applies it whole or not at all by deciding its card."""
-        from .batch import blocking, fingerprints, run_batch
+        from .batch import blocking, fingerprints, run_batch, scan_note
 
         if set(args) != {"operations"}:
             return _refuse("skill_propose_bad_args", "a batch is {operations} alone: name, content, description "
@@ -1631,8 +1656,7 @@ def register_skill_tools(
                         return refused
         today = time.strftime("%Y-%m-%d")
         if spent.get(today, 0) >= MAX_PROPOSALS_PER_DAY:
-            return _refuse("skill_propose_limit", f"at most {MAX_PROPOSALS_PER_DAY} skill proposals a day: "
-                                                  "the owner has enough to review")
+            return _refuse("skill_propose_limit", day_full)
         expect = fingerprints(operations, target) if isinstance(operations, list) else {}
         def _may_see(name: str) -> bool:
             seen = _skill(name)
@@ -1677,6 +1701,8 @@ def register_skill_tools(
         for name, pin in (checked.get("fingerprints") or {}).items():
             expect.setdefault(name, pin)
         references = checked.get("references") or []
+        if not _take(today):
+            return _refuse("skill_propose_limit", day_full)
         record = store.propose(operations, expect=expect, preview=checked["skills"], origin=f"agent:{actor}",
                                references=references, bundle_pins=checked.get("bundle_pins"))
         queue = approvals()
@@ -1687,18 +1713,21 @@ def register_skill_tools(
                 # H349: the owner approves on this card, so it says which of the skills it
                 # changes the owner has pinned (a patch of a pinned skill still goes through).
                 pinned = sorted(s["name"] for s in checked["skills"] if s.get("pinned"))
-                note = f" — pinned by the owner: {', '.join(pinned)}" if pinned else ""
+                # H332: and what the package check found, first: a long list of names is cut, it is not.
+                found = scan_note(checked["skills"])
+                note = (f" — package check: {found}"[:150] if found else "") + (
+                    f" — pinned by the owner: {', '.join(pinned)}"[:150 if not found else 100] if pinned else "")
                 store.queue_card(record["id"], queue, agent=actor,
                                  summary=(f"The agent proposes a batch of {len(operations)} change(s) to "
-                                          f"skills: {names}"[:300 - min(len(note), 150)] + note[:150]))
+                                          f"skills: {names}"[:300 - len(note)] + note))
             except Exception:
                 logger.warning("skill_propose: the batch's approval card could not be queued", exc_info=True)
-        _spend(today)
         reply = {"ok": True, "kind": "batch", "batch_id": record["id"], "pending": True,
                  "skills": [{"name": s["name"], "change": s["change"],
                              **({"pinned": True} if s.get("pinned") else {}),
                              "files": [f"{f['change']} {f['file']}" for f in s["files"]],
                              **({"lint": s["lint"]} if s.get("lint") else {}),
+                             **({"scan": {k: s["scan"][k] for k in ("verdict", "findings", "more")}} if s.get("scan") else {}),
                              **({"migrated_for": s["migrated_for"]} if s.get("migrated_for") else {})}
                             for s in checked["skills"]],
                  "detail": "checked against staging copies; the owner applies it whole, or not at all, from the "

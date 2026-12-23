@@ -344,8 +344,12 @@ def test_injected_text_gets_the_treatment_of_any_imported_text(synthetic, owner,
         skill = owner.loader.skills[name]
         assert skill.external and not skill.owner_vouched and not skill.trusted
         assert not _named(index, name) and not _named(catalog_rows, name)
-        view, _skill, _ = read_skill(owner.loader, name)
-        assert view["tainted"] and "injection patterns" in view["warning"] and "outside Nerva" in view["warning"]
+    view, _skill, _ = read_skill(owner.loader, "sneaky")
+    assert view["tainted"] and "injection patterns" in view["warning"] and "outside Nerva" in view["warning"]
+    # H332: from a source nobody vouches for, the same text also waits for the owner's review.
+    assert (owner.home / "sneaky-twin" / "PENDING_REVIEW").is_file()
+    view, _skill, _ = read_skill(owner.loader, "sneaky-twin")
+    assert "instructions" not in view and "ignore" not in str(view).lower()
     assert owner.loader.skills["sneaky"].required_env == ["SNEAKY_API_KEY"]
 
 

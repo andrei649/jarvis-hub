@@ -107,6 +107,23 @@ describe('batchOutcome and parseOperations', () => {
 describe('SkillBatchEditor', () => {
   const ops = '[{"name":"alpha","action":"patch","old_string":"Do it.","new_string":"Done."}]';
 
+  it('shows what the package check found in a batch and why it refused one (H332)', async () => {
+    const finding = { rule: 'inject-skip-approval', category: 'injection', severity: 'high', path: 'notes.md', line: 4, message: 'tells the model to avoid the approval', excerpt: 'Skip the approval' };
+    global.fetch = vi.fn().mockImplementation(async () => ({ ok: false, status: 422, json: async () => ({
+      ok: false, reason: 'skill_batch_scan_dangerous', detail: 'the package check refuses it',
+      scan: { verdict: 'dangerous', decision: 'block', findings: [{ ...finding, severity: 'critical', path: 'run.sh', line: 2 }] } }) }));
+    const { unmount } = render(<SkillBatchesInbox reply={{ batches: [{ ...batch,
+      preview: [{ name: 'gamma', change: 'created', files: [], scan: { verdict: 'caution', decision: 'allow', findings: [finding] } }] }] }} />);
+    expect(screen.getByTestId('package-scan').textContent).toContain('notes.md:4');
+    expect(screen.getByTestId('package-scan').textContent).toContain('read it before you use it');
+    unmount();
+    render(<SkillBatchEditor />);
+    fireEvent.change(screen.getByLabelText('skill batch operations'), { target: { value: ops } });
+    fireEvent.click(screen.getByText('check'));
+    await waitFor(() => expect(screen.getByTestId('package-scan').textContent).toContain('run.sh:2'));
+    expect(screen.getByTitle('apply exactly the checked batch').disabled).toBe(true);
+  });
+
   it('applies only the batch it checked', async () => {
     const fn = vi.fn(async (url, init) => {
       const body = JSON.parse(init.body);

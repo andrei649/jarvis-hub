@@ -1777,13 +1777,23 @@ class SkillLoader:
         # H330 — writing a skill folder crosses the skill.generation kernel gate before it
         # exists (a halt or the autonomy policy stops it); the CDX-8 quarantine below is
         # the owner's floor, so a QUEUE proceeds to it.
-        refused = self._generation_kernel_refusal(
-            {"action": "generate", "agent": agent_id, "name": skill_name, "command_name": cmd,
-             "quarantined": True, "risk_tier": 1, "reversible": True},
-            title="Generate a skill (quarantined for review)")
-        if refused:
-            logger.warning("Skill generation refused by the action kernel (%s): %s", refused, skill_name)
+        # H332 — the same crossing carries the package scan's report, and a dangerous
+        # document is refused there. The code beside it is this method's fixed template;
+        # approval scores the whole folder.
+        from . import package_scan
+
+        try:
+            admission = package_scan.admit(
+                package_scan.files_of({"SKILL.md": skill_md.encode("utf-8", "replace")}), name=skill_name,
+                source=f"agent:{agent_id}", trust=package_scan.AGENT_CREATED,
+                gate=lambda scanned: self._generation_kernel_refusal(
+                    {"action": "generate", "agent": agent_id, "name": skill_name, "command_name": cmd,
+                     "quarantined": True, "risk_tier": 1, "reversible": True, **scanned},
+                    title="Generate a skill (quarantined for review)"))
+        except package_scan.PackageRefused as exc:
+            logger.warning("Skill generation refused (%s): %s", exc.reason, skill_name)
             return None
+        self._generation_record.callback(admission.close)      # settled below when the folder stands
         # H20.5 / H349 — provenance, decided now and written before the manifest exists: a
         # fresh row with the sticky agent marker and who wrote the skill (``write_origin``:
         # the learning loop and the background review are curated, a skill the model wrote
@@ -1912,6 +1922,7 @@ def register(skill):
                 + (f"source_excerpt_for_review_only={review_excerpt}\n" if review_excerpt else ""),
                 encoding="utf-8",
             )
+        admission.placed()
         self._load_skill(skill_dir)
         from ..code_guidance import scan_tree
 
@@ -1957,7 +1968,7 @@ def register(skill):
         registered = next(
             (
                 skill
-                for skill in self.skills.values()
+                for skill in list(self.skills.values())
                 if Path(getattr(skill, "path", "")).resolve() == skill_dir.resolve()
             ),
             None,
@@ -1995,13 +2006,24 @@ def register(skill):
         # action: it crosses the skill.generation kernel gate (on top of admin_guard and
         # the contract) before anything is signed. A DENY or a failing gate leaves the skill
         # quarantined; a QUEUE is this owner's own decision.
-        refused = self._generation_kernel_refusal(
-            {"action": "approve", "agent": "owner", "name": skill_dir.name, "command_name": name,
-             "requested_by": "owner", "risk_tier": 3, "reversible": True, "approval_mode": "owner"},
-            title="Approve a generated skill (make it executable)")
-        if refused:
+        # H332 — the crossing carries a scan of the folder as it is now: a skill quarantined
+        # before the scan existed, or edited since, is not made executable when it is
+        # dangerous, whatever the owner's review said.
+        from . import package_scan
+
+        try:
+            files, odd = self._reviewable_files(skill_dir)
+            admission = package_scan.admit(
+                files, odd=odd, name=skill_dir.name, source="approval", trust=package_scan.OWNER_REVIEWED,
+                gate=lambda scanned: self._generation_kernel_refusal(
+                    {"action": "approve", "agent": "owner", "name": skill_dir.name, "command_name": name,
+                     "requested_by": "owner", "risk_tier": 3, "reversible": True, "approval_mode": "owner",
+                     **scanned},
+                    title="Approve a generated skill (make it executable)"))
+        except OSError as exc:
+            refused = exc.reason if isinstance(exc, package_scan.PackageRefused) else "reviewed_source_unavailable"
             self.last_approval_refusal = refused
-            logger.warning("Generated skill '%s' not approved: the action kernel said %s", name, refused)
+            logger.warning("Generated skill '%s' not approved: %s", name, refused)
             return False
         try:
             with mutation_ledger.mutation(skill_dir, "approve", actor="owner", approvals=self._approval_store):
@@ -2009,11 +2031,12 @@ def register(skill):
                 if current.fingerprint != expected_fingerprint:
                     self.last_approval_refusal = "reviewed_source_changed"
                     return False
-                signing.sign_skill(skill_dir, snapshot=current)
+                signature = signing.sign_skill(skill_dir, snapshot=current)
                 if signing.source_snapshot(skill_dir).fingerprint != expected_fingerprint:
                     self.last_approval_refusal = "reviewed_source_changed"
                     return False
                 self._approval_store.approve(skill_dir, snapshot=current)
+                admission.placed("approved", signature=signature)
                 legacy_marker.unlink(missing_ok=True)
                 pending_marker.unlink(missing_ok=True)
         except mutation_ledger.SkillLedgerError:
@@ -2022,6 +2045,8 @@ def register(skill):
         except OSError:
             self.last_approval_refusal = "reviewed_source_unavailable"
             return False
+        finally:
+            admission.close()
         self._load_skill(skill_dir)
         if safe_mode.enabled():
             # H275: _load_skill left it out, since it did not ship; it loads on a normal boot.
@@ -2036,6 +2061,15 @@ def register(skill):
     REVIEW_MAX_FILES = 50
     REVIEW_FILE_CHARS = 64 * 1024
     REVIEW_TOTAL_CHARS = 512 * 1024
+
+    @staticmethod
+    def _reviewable_files(skill_dir: Path):
+        """What the package scan reads of a quarantined skill (H332): every file, control
+        files too, except the quarantine note, which approval deletes."""
+        from . import package_scan
+
+        files, odd = package_scan.tree_files(skill_dir)
+        return [item for item in files if item[0] != "PENDING_REVIEW"], odd
 
     def _pending_skill_dir(self, name: str) -> Optional[Path]:
         """The folder of the quarantined skill ``name`` (its registry name or its on-disk
@@ -2087,6 +2121,14 @@ def register(skill):
             note = (skill_dir / "PENDING_REVIEW").read_text(encoding="utf-8", errors="replace")[:4096]
         except OSError:
             note = ""
+        from . import package_scan
+
+        try:
+            scanned, odd = self._reviewable_files(skill_dir)
+            scan = package_scan.review(scanned, odd=odd)
+        except Exception:
+            logger.warning("the package scan of pending skill %s failed", skill_dir.name, exc_info=True)
+            scan = None
         registered = next((n for n, s in self.skills.items() if Path(getattr(s, "path", "")) == skill_dir), None)
         skill = self.skills.get(registered) if registered else None
         return {
@@ -2098,6 +2140,7 @@ def register(skill):
             "files": files,
             "more_files": more,
             "warnings": _code_warnings(skill_dir),
+            "scan": scan,
             "fingerprint": snapshot.fingerprint if snapshot is not None else None,
         }
 

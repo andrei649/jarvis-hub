@@ -166,14 +166,19 @@ function BuildMode({ t }){
   // moderated, H12.12). On success we flip the row to INSTALLED; on failure (404 not
   // in registry / 403 blocked by moderation) we revert and surface an honest tag so
   // the seeded demo skill names that aren't in the live registry don't fake success.
+  // H332: a package the hub holds for review, or its package check refuses, says so.
   const [errIdx,setErrIdx]=uS2(null);
+  const [errText,setErrText]=uS2('');
   const install = i => {
     const s = skills[i];
     if (s.installed || pending != null) return;
     setPending(i); setErrIdx(null);
     installSkill(s.name)
-      .then(() => setSkills(ss=>ss.map((x,j)=>j===i?{...x,installed:true}:x)))
-      .catch(() => setErrIdx(i))
+      .then((answer: any) => {
+        if (answer?.quarantined === true) { setErrText('held for review'); setErrIdx(i); }
+        else setSkills(ss=>ss.map((x,j)=>j===i?{...x,installed:true}:x));
+      })
+      .catch((err: any) => { setErrText(err?.body?.reason === 'scan_dangerous' ? 'refused by the package check' : 'not in registry'); setErrIdx(i); })
       .finally(() => setPending(null));
   };
   const kindColor = k => k==='trigger'?'var(--amber)':k==='plugin'?'var(--accent-light)':k==='agent'?'var(--accent)':'var(--green)';
@@ -199,7 +204,7 @@ function BuildMode({ t }){
           {skills.map((s,i)=>(
             <div className="skill-row" key={i}>
               <div><div className="skn">{s.name}</div><div className="skd">{s.desc}</div>
-                <div className="skmeta"><span className="skby"><Gl id={s.author} size={11}/>{s.author}</span>{s.installed&&<span className="skruns">{s.runs} runs</span>}{errIdx===i&&<span className="skruns" style={{color:'var(--amber)'}}>not in registry</span>}</div></div>
+                <div className="skmeta"><span className="skby"><Gl id={s.author} size={11}/>{s.author}</span>{s.installed&&<span className="skruns">{s.runs} runs</span>}{errIdx===i&&<span className="skruns" style={{color:'var(--amber)'}}>{errText}</span>}</div></div>
               <button className={'skbtn '+(s.installed?'on':'')} disabled={s.installed||pending!=null} onClick={()=>install(i)} title={s.installed?'installed':'install via signed marketplace'}>{s.installed?'INSTALLED':pending===i?'…':'INSTALL'}</button>
             </div>
           ))}

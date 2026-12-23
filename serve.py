@@ -23,6 +23,13 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--nerva-profile-import-worker"]
 
     raise SystemExit(worker_main())
 
+# H332: the same for the process that scores a skill package.
+if __name__ == "__main__" and sys.argv[1:2] == ["--nerva-skill-scan-worker"]:
+    from agents.core.skills.package_scan import _worker as _score_skill_package
+
+    _score_skill_package()
+    raise SystemExit(0)
+
 sys.path.insert(0, str(Path(__file__).parent / "agents"))
 
 SAFE_MODE_SWITCH = "--safe-mode"

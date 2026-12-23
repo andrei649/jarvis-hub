@@ -11,18 +11,22 @@
    H330 — a delete shares the batch with the edits that update what named it, and can name
    the skill that absorbs it (absorbed_into). Beside the diffs, each delete shows what moves
    to that skill (other skills' related_skills, bundle members) and what still names the
-   deleted skill (prose, jobs, the load set, the switches, pending proposals and batches). */
+   deleted skill (prose, jobs, the load set, the switches, pending proposals and batches).
+
+   H332 — above each skill's diffs stands what the package check found in the skill as the
+   batch would leave it; a batch it refuses shows the lines that refuse it. */
 import React, { useState } from 'react';
 /* The kit's words style is imported as noteS: BatchFileDiff has its own `note`. */
 import { Row, Tag, actA, arr, codeS, mono, note as noteS, refusalReason } from '../panel-kit';
 import { ChangeDiff, originLabel } from './skill-changes';
+import { PackageScan, type Scan } from './package-scan';
 import { LABEL } from '../theme/type';
 
 export const SKILL_BATCHES_PATH = '/api/skills/batches';
 export const SKILL_BATCH_PATH = '/api/skills/batch';
 
 type FileChange = { file?: string; change?: string; diff?: string; diff_truncated?: boolean; added_truncated?: boolean };
-type SkillChange = { name?: string; change?: string; files?: FileChange[]; lint?: { field?: string; message?: string }[] };
+type SkillChange = { name?: string; change?: string; files?: FileChange[]; lint?: { field?: string; message?: string }[]; scan?: Scan };
 
 /** What a decision on a batch's card did, from the decide route's answer. */
 export function batchOutcome(reply: any, approved: boolean): string {
@@ -58,6 +62,7 @@ export function BatchLesson({ body }: { body: any }) {
         operation {op.index} · {op.action} · {op.name}{op.file_path ? ` · ${op.file_path}` : ''}
       </div>}
       {arr(body, 'hints').map((h: string, i: number) => <div key={i} style={{ color: 'var(--ink-2)' }}>· {h}</div>)}
+      <PackageScan scan={body.scan} />
       {arr(body, 'rolled_back').length > 0 && <div style={{ color: 'var(--ink-2)' }}>
         put back as they were: {arr(body, 'rolled_back').join(', ')}
       </div>}
@@ -174,6 +179,7 @@ export function BatchDiffs({ skills }: { skills: SkillChange[] }) {
     <div key={`${s.name}-${i}`} data-testid="skill-batch-skill" style={{ marginTop: 4 }}>
       <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{s.name} · {s.change}
         {(s as any).pinned === true && <span style={{ color: 'var(--amber)' }}> · pinned by you</span>}</div>
+      <PackageScan scan={s.scan} />
       {(s.files || []).map((f, j) => <BatchFileDiff key={`${f.file}-${j}`} f={f} />)}
     </div>
   ))}</>;

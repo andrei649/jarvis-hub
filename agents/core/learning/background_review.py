@@ -586,12 +586,13 @@ class BackgroundReviewer:
         # where the owner decides it (it is quarantined or waits for approval either way).
         unclean = scope is not None and getattr(scope, "tainted", True) is not False
         for update in skill_updates:
+            # H332: in a thread, because the text is scored before anything is written or queued.
             if update["kind"] == "new":
                 # H346: the skill's folder is recorded with it, which can wait for another change.
                 if await asyncio.to_thread(self._dispatch_new_skill, update, actions, label, unclean):
                     counts["skills_new"] += 1
             else:
-                if self._dispatch_patch(update, actions, label, unclean):
+                if await asyncio.to_thread(self._dispatch_patch, update, actions, label, unclean):
                     counts["skill_patches"] += 1
 
         result = {"ran": True, "nothing": review["nothing"] and not actions,
@@ -836,6 +837,8 @@ class BackgroundReviewer:
         if self._detect(update["content"]):
             logger.warning("review skill patch blocked (injection-flagged): %s", name)
             return False
+        from ..skills.package_scan import noted, refusal_text
+        from ..skills.proposals import scan_change
         from ..skills.validate import validate_skill_md
 
         problems = validate_skill_md(str(update["content"] or "").strip())
@@ -850,6 +853,12 @@ class BackgroundReviewer:
             logger.debug("could not read current SKILL.md for %s", name, exc_info=True)
             return False
         try:
+            # H332 — the folder as this text would leave it: a dangerous one never gets a card.
+            scan = scan_change(skill.path, update["content"])
+            if scan["decision"] == "block":
+                logger.warning("review skill patch for %s refused by the package check: %s", name, refusal_text(scan))
+                return False
+            found = noted(scan)
             prop = self._proposals.propose(name, current, update["content"],
                                            origin=label)
             if prop is None:
@@ -868,6 +877,7 @@ class BackgroundReviewer:
                         prop["id"], self._approvals, agent=label,
                         summary=(f"/refine proposes a patch to skill '{name}'" if label == "refine"
                                  else f"Background review proposes a patch to skill '{name}'")
+                        + (f" — package check: {found}" if found else "")
                         + (_UNCLEAN if unclean else ""))
                 except Exception:
                     logger.debug("approval request for patch skipped", exc_info=True)

@@ -43,6 +43,9 @@ datas = [
     # Exact-commit, per-file upstream allowlist used by the Hermes importer.
     (os.path.join(ROOT, "agents", "core", "skills", "hermes_pin_v2.json"),
      os.path.join("agents", "core", "skills")),
+    # H332: the shipped skill files whose critical scan findings were reviewed.
+    (os.path.join(ROOT, "agents", "core", "skills", "builtin_scan_reviews.json"),
+     os.path.join("agents", "core", "skills")),
     # First-run template copied to Documents/Nerva/.env by ensure_user_home().
     (os.path.join(ROOT, ".env.example"), "."),
     # Hermes donor pin/license/catalog and standalone bridge entrypoints. The

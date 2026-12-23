@@ -48,6 +48,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from . import package_scan
+
 VENDOR_ROOT = Path(__file__).resolve().parents[2] / "vendor" / "hermes"
 INDEX_NAME = "SKILLS_CATALOG.json"
 INDEX_FORMAT = "nerva-hermes-skills-catalog/1"
@@ -438,6 +440,7 @@ async def install(importer, slug: str, *, root: Path | None = None) -> tuple[boo
     ok = await importer._save_skill(
         clean, INSTALL_SOURCE, skill_md_text=raw.decode("utf-8"), skill_md_bytes=raw,
         provenance=provenance(catalog, entry, files), extra_files=extras,
+        trust=package_scan.BUILTIN,
     )
     return bool(ok), None
 
@@ -724,6 +727,7 @@ async def repair(importer, ident: str, *, force: bool = False, backup_dir: Path 
         entry["slug"], INSTALL_SOURCE, skill_md_text=raw.decode("utf-8"), skill_md_bytes=raw,
         provenance=provenance(catalog, entry, files),
         extra_files={rel: data for rel, data in files.items() if rel != "SKILL.md"},
+        trust=package_scan.BUILTIN,
     )
     if not ok:
         return None, None

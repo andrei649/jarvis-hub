@@ -31,7 +31,7 @@ from agents.core.automation_contracts import (
 from agents.core.paths import data_path
 from agents.core.persistence.migrations import apply_migrations
 
-from . import mutation_ledger, signing
+from . import mutation_ledger, package_scan, signing
 from .loader import (
     EXTERNAL_SOURCE_MARKER,
     OWNER_APPROVED_MARKER,
@@ -182,6 +182,8 @@ class SkillMarketplace:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         # Guard concurrent publish/install from async task runners (H7.4).
         self._lock = threading.RLock()
+        # H332 — the package scans and what each install decided, beside the registry.
+        self.scans = package_scan.ScanStore(self.db_path.with_name("skill_scans.db"))
         # H349 — the folder the last install created (None when it replaced its own
         # earlier install): a new skill, for the usage sidecar.
         self.last_created: Optional[Path] = None
@@ -707,6 +709,8 @@ class SkillMarketplace:
         a skill moderated to 'approved' may be installed — an un-reviewed or
         rejected package is refused.
         """
+        if expected_revision is not None:
+            self._score_ahead(skill_name, expected_revision)
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=60)
         try:
             conn.row_factory = sqlite3.Row
@@ -757,6 +761,16 @@ class SkillMarketplace:
         if installed:
             self._record_history(skill_name, version, "install")
         return installed
+
+    def _score_ahead(self, skill_name: str, expected_revision: str) -> None:
+        """H332: score the package before the guarded install takes the registry's lock, so the
+        install only looks the report up: a scan can take 20 seconds, and the list of packages
+        waits for that lock on the event loop. What is wrong with the package, or with the
+        revision, the install itself finds and says."""
+        try:
+            self.review_package(self.preview_package(skill_name, expected_revision))
+        except Exception:
+            logger.debug("a marketplace package was not scored ahead of its install", exc_info=True)
 
     def preview_package(self, skill_name: str, expected_revision: str) -> bytes:
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
@@ -937,7 +951,11 @@ class SkillMarketplace:
         byte caps (``SKILL_PACKAGE_LIMITS``) — into a private staging dir inside
         skills_dir. The signature gate (JARVIS_REQUIRE_SIGNED_SKILLS) and the
         provenance markers are applied there, and only then is the tree renamed into
-        place. So a rejected package leaves nothing behind, and a rejected *update*
+        place. H332 — so is the package scan (:mod:`agents.core.skills.package_scan`):
+        every staged file is scored first, a dangerous package raises ``PackageRefused``,
+        and one that needs the owner's eyes is placed as ``PENDING_REVIEW``, which the
+        loader neither runs nor shows to a model until it is approved.
+        So a rejected package leaves nothing behind, and a rejected *update*
         no longer deletes the version that was already installed. An accepted
         reinstall replaces the skill directory with exactly the package.
         """
@@ -946,6 +964,7 @@ class SkillMarketplace:
         self.skills_dir.mkdir(parents=True, exist_ok=True)
         self._sweep_abandoned_staging()
         staging = Path(tempfile.mkdtemp(prefix=_STAGING_PREFIX, dir=self.skills_dir))
+        admission = None
         try:
             package = staging / "package"
             # Bytes that are not a readable zip are an ArchiveRejected (a ValueError),
@@ -1010,6 +1029,13 @@ class SkillMarketplace:
                     f"Skill '{skill_name}' rejected: {reason} (JARVIS_REQUIRE_SIGNED_SKILLS)."
                 )
 
+            # H332 — scored as unpacked, before this method writes its own markers into it.
+            files, odd = package_scan.tree_files(package)
+            admission = package_scan.admit(
+                files, odd=odd, name=skill_name, source="marketplace", store=self.scans,
+                trust=self._package_trust(package, staged_sig_dir, trusted, reason),
+                signature=self._signature_line(staged_sig_dir), signature_check=reason)
+
             # Marketplace content remains external after extraction. A package cannot
             # self-grant the separate owner approval used for in-process execution.
             # Written in staging, so the tree never appears in place without them.
@@ -1022,6 +1048,11 @@ class SkillMarketplace:
             for provenance_dir in {package, staged_sig_dir}:
                 (provenance_dir / OWNER_APPROVED_MARKER).unlink(missing_ok=True)
                 (provenance_dir / EXTERNAL_SOURCE_MARKER).write_text(marker, encoding="utf-8")
+                if admission.queued:
+                    if (provenance_dir / "PENDING_REVIEW").is_dir():
+                        raise ValueError("the package uses a reserved name")
+                    (provenance_dir / "PENDING_REVIEW").write_text(
+                        admission.review_note("marketplace"), encoding="utf-8")
 
             self.last_created = None
             if expected_source is not None:
@@ -1034,10 +1065,13 @@ class SkillMarketplace:
             with mutation_ledger.mutation(target_dir, "install", actor="owner", origin="marketplace",
                                           skill=registers_as):
                 self._place(package, target_dir, staging)
+            admission.placed()
             if not existed:
                 self.last_created = target_dir
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+            if admission is not None:
+                admission.close()
 
         from agents.core.code_guidance import scan_tree
 
@@ -1074,6 +1108,35 @@ class SkillMarketplace:
             return "source=marketplace" in marker.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             return False
+
+    @staticmethod
+    def _package_trust(package: Path, signed_dir: Path, valid: bool, reason: str) -> str:
+        """How far the package scan trusts the sender (H332): only the owner's own key counts
+        (an unkeyed digest is one anybody can make), and only when the signature covers the
+        whole package, not a folder inside it."""
+        return (package_scan.TRUSTED if valid and reason == "signed" and signed_dir == package
+                else package_scan.COMMUNITY)
+
+    def review_package(self, zip_bytes: bytes) -> dict:
+        """What the package scan says of this package and what an install would do with it
+        (H332). Reads only: nothing is placed, and no decision is recorded."""
+        from . import install_preview
+
+        with tempfile.TemporaryDirectory(prefix="nerva-scan-") as tmp:
+            package = Path(tmp) / "package"
+            parts, _, _ = install_preview.unpack(zip_bytes, package)
+            signed_dir = package.joinpath(*parts[:-1])
+            files, odd = package_scan.tree_files(package)
+            return package_scan.review(files, odd=odd, store=self.scans, trust=self._package_trust(
+                package, signed_dir, *signing.verify_skill(signed_dir)))
+
+    @staticmethod
+    def _signature_line(package_dir: Path) -> str:
+        """The package's own SKILL.sig line, for the install record ("" when it has none)."""
+        try:
+            return (package_dir / signing.SIG_FILENAME).read_bytes()[:200].decode("utf-8", "replace").strip()
+        except OSError:
+            return ""
 
     @staticmethod
     def _holds_skill(skill_md: Path, name: str) -> bool:
