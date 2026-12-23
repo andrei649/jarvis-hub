@@ -74,6 +74,7 @@ class ProviderFailure:
     status: int | None
     kind: str
     retryable_local: bool = False
+    unsent: bool = False   # the request never reached the provider, so nothing was generated
 
     def message(self) -> str:
         """A line composed from the fields alone (no provider text)."""
@@ -124,6 +125,11 @@ def classify_failure(exc: BaseException | None) -> tuple[int | None, str]:
     """``(status, kind)`` for a failed provider call."""
     if exc is None:
         return None, "error"
+    from .quota import ProviderRateLimited
+
+    if isinstance(exc, ProviderRateLimited):
+        # H373's shared guard refused the send because the provider answered 429 before.
+        return 429, "rate_limited"
     status = provider_http_status(exc)
     if status is None:
         try:
@@ -143,6 +149,34 @@ def classify_failure(exc: BaseException | None) -> tuple[int | None, str]:
     if status in (400, 404, 422) and _MODEL_MISSING.search(_error_text(exc)):
         return status, "model_not_found"
     return status, "not_found" if status == 404 else "rejected"
+
+
+def _never_sent(exc: BaseException | None) -> bool:
+    """The shared 429 guard refused it, or no connection was made."""
+    import httpx
+
+    from .quota import ProviderRateLimited
+
+    return isinstance(exc, (ProviderRateLimited, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+
+
+#: H374 — statuses that say the account or key is refused, whatever the model.
+ACCOUNT_REFUSED_STATUSES: Final = frozenset({401, 402, 403})
+
+
+def moves_chain(failure: ProviderFailure) -> str:
+    """What a failure allows the owner's ordered model list to do (H374).
+
+    ``"model"``: rate limit, overload or no connection; the next row may be tried.
+    ``"provider"``: the key or account was refused; only another provider's row may be.
+    ``""``: anything else. An invalid request fails everywhere, and a request that may
+    still be running (a read timeout, a broken answer) must not be generated twice.
+    """
+    if failure.status in ACCOUNT_REFUSED_STATUSES or failure.kind == "auth":
+        return "provider"
+    if failure.kind == "rate_limited" or (failure.status or 0) >= 500 or failure.unsent:
+        return "model"
+    return ""
 
 
 @contextmanager
@@ -169,6 +203,6 @@ def note_provider_failure(provider: str, model: str | None, exc: BaseException |
             provider=str(provider or "unknown"), model=str(model) if model else None,
             status=status if status is not None else found_status,
             kind=kind if kind in FAILURE_KINDS else found_kind,
-            retryable_local=retryable_local))
+            retryable_local=retryable_local, unsent=_never_sent(exc)))
     except Exception:  # noqa: BLE001 — a note is never worth a failed reply
         logging.getLogger(__name__).debug("provider failure not noted", exc_info=True)

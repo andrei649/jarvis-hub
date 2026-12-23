@@ -39,6 +39,7 @@ from .tool_dialects import (
     gemini_usage,
     GEMINI_FINISH_REASONS,
     gemini_contents,
+    gemini_needs_signature,
     gemini_function_declarations,
     gemini_text,
     gemini_tool_calls,
@@ -120,7 +121,8 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         # Thinking models sign the function calls they make and refuse a replayed call
         # without its signature. The runtime's OpenAI-shaped history has nowhere to carry
         # it, so it is kept here, keyed by call id, bounded, for the life of the backend.
-        self._thought_signatures: dict[str, str] = {}
+        # Per model: a signature one Gemini model made is not valid for another.
+        self._thought_signatures: dict[str, dict[str, str]] = {}
 
     def acquire_lease(self) -> AuthLease:
         """Capture the credential used by one request attempt."""
@@ -425,9 +427,11 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
     ) -> dict[str, Any]:
 
         profile = profile or self.profile
+        actual_model = model or self.model
         system, contents = gemini_contents(
             prepare_profile_messages(profile, messages),
-            thought_signatures=self._thought_signatures)
+            thought_signatures=self._thought_signatures.get(actual_model),
+            signature_required=gemini_needs_signature(actual_model))
 
         payload: dict[str, Any] = {
             "contents": contents,
@@ -455,7 +459,9 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
         content = candidate.get("content")
         parts = content.get("parts") if isinstance(content, dict) else None
         raw_calls, signatures = gemini_tool_calls(parts)
-        remember_thought_signatures(self._thought_signatures, signatures)
+        if signatures:
+            remember_thought_signatures(
+                self._thought_signatures.setdefault(model or self.model, {}), signatures)
         return ToolTurn(
             content=self._finalize_cloud(gemini_text(parts), candidate.get("finishReason"), model),
             usage=usage,

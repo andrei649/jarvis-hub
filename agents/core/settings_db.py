@@ -270,7 +270,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="ollama_url",       value="http://localhost:11434", label="Ollama URL",       kind="text"),
     dict(category="llm",     key="default_model",    value="google/gemma-4-12b",  label="Default local model", kind="model-select"),
     dict(category="llm", key="auxiliary_models", value={}, label="Local auxiliary task models", kind="json"),
-    dict(category="llm", key="local_fallbacks", value=[], label="Ordered local model fallbacks (opt-in; at most 4)", kind="json"),
+    dict(category="llm", key="local_fallbacks", value=[], label="Ordered fallback models, local or cloud (opt-in; at most 4)", kind="json"),
     dict(category="llm",     key="temperature",      value=0.7,                   label="Temperature",        kind="slider"),
     dict(category="llm",     key="max_tokens",       value=0,                     label="Max tokens (0 = auto: use the model's loaded context)", kind="number"),
     dict(category="llm",     key="deep_max_tokens",  value=0,                     label="Deep-slot max tokens (0 = auto)", kind="number"),

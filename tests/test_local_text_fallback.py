@@ -140,7 +140,6 @@ async def test_corrections_arriving_during_failures_reach_each_next_model_once(c
 
 @pytest.mark.parametrize("too_large", [False, True])
 async def test_rejected_retry_does_not_consume_guidance(configure, too_large):
-    from agents.core.conversation_clock import CompactionClockRefused
     from agents.core.steering import steering_scope
     from agents.core.subagents import SteerChannel, SteerMessage
 
@@ -156,9 +155,9 @@ async def test_rejected_retry_does_not_consume_guidance(configure, too_large):
 
     with steering_scope(channel, agent_id="friday"):
         if too_large:
-            with pytest.raises(CompactionClockRefused):
-                await call(answer, setup=lambda a: setattr(a.llm_router._backend, "context_window", lambda m: 512))
-            assert seen == ["first"]
+            result = await call(
+                answer, setup=lambda a: setattr(a.llm_router._backend, "context_window", lambda m: 512))
+            assert seen == ["first"] and is_backend_failure_reply(result.reply)
         else:
             result = await call(answer)
             assert seen == ["first", "second"] and is_backend_failure_reply(result.reply)
@@ -339,9 +338,7 @@ async def test_guard_rechecks_choice_on_physical_dispatch(configure):
     assert seen == ["first"]
 
 
-async def test_shorter_alternate_window_refuses_before_second_dispatch(configure):
-    from agents.core.conversation_clock import CompactionClockRefused
-
+async def test_an_alternate_with_a_shorter_window_is_skipped_and_the_failure_is_reported(configure):
     configure(row("second"))
     seen = []
 
@@ -349,9 +346,9 @@ async def test_shorter_alternate_window_refuses_before_second_dispatch(configure
         seen.append(body["model"])
         return httpx.Response(503)
 
-    with pytest.raises(CompactionClockRefused):
-        await call(answer, setup=lambda a: setattr(a.llm_router._backend, "context_window", lambda m: 32))
-    assert seen == ["first"]
+    result = await call(answer, setup=lambda a: setattr(a.llm_router._backend, "context_window", lambda m: 4))
+    assert seen == ["first"] and is_backend_failure_reply(result.reply)
+    assert [failure.model for failure in result.failures] == ["first"]
 
 
 @pytest.mark.parametrize("path", ["/chat", "/chat/stream"])

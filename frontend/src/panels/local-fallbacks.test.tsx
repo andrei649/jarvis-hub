@@ -125,4 +125,59 @@ describe('local conversation fallbacks', () => {
     release(response(base));
     await waitFor(() => expect(screen.getByRole('region', { name: 'Modele locale de rezervă pentru conversație' }).textContent).toContain('Profil nou'));
   });
+
+  const CLOUD = { provider: 'anthropic', name: 'Anthropic Claude', host: 'api.anthropic.com', models: ['claude-a', 'claude-b'] };
+  const withCloud = (put: (body: any) => any) => {
+    hub(() => ({ ...base, provider: null, origin: null, primary: null, blocked: 'no_local_route' }), put);
+    const plain = global.fetch;
+    global.fetch = vi.fn(async (url: any, init?: any) => String(url).includes('?include_models=true')
+      ? response({ ...base, models: [], cloud: [CLOUD] }) as any : plain(url, init));
+  };
+  const addClaude = async (model: string) => {
+    fireEvent.click(await screen.findByRole('button', { name: 'List cloud providers with a key' }));
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Cloud provider' }), { target: { value: 'anthropic' } });
+    const field = screen.getByLabelText('Cloud model ID') as HTMLInputElement;
+    expect(field.value).toBe('claude-a');
+    fireEvent.change(field, { target: { value: model } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add cloud fallback' }));
+  };
+
+  it('adds a cloud model without a local route, after consent that names its host', async () => {
+    withCloud(body => ({ ...base, revision: NEXT, rows: body.rows }));
+    render(<LocalFallbacks />);
+    await addClaude('claude-b');
+    expect(screen.getByText('claude-b').closest('li')!.textContent).toMatch(/anthropic · api\.anthropic\.com · cloud/);
+    const save = screen.getByRole('button', { name: 'Save fallback order' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: /cloud models in this list \(api\.anthropic\.com\) can receive this conversation/i }));
+    fireEvent.click(save);
+    await waitFor(() => expect(calls.find(c => c.method === 'PUT')?.body).toEqual({
+      revision: REV, acknowledge_context: true, acknowledge_cloud: true,
+      rows: [...base.rows, { provider: 'anthropic', model: 'claude-b', host: 'api.anthropic.com' }] }));
+    expect(await screen.findByText('Fallback order saved.')).toBeTruthy();
+  });
+
+  it('shows what the hub asks about a cloud model and sends the order again only once confirmed', async () => {
+    let refused = false;
+    withCloud(body => {
+      if (body.acknowledge_training) return { ...base, revision: NEXT, rows: body.rows };
+      refused = true;
+      return response({ error: 'selection_guard', detail: 'asks', needs: ['acknowledge_training'], guards: [
+        { guard: 'data_policy', needs: 'acknowledge_training', setting: 'llm.local_fallbacks', provider: 'anthropic',
+          model: 'claude-b', message: 'the vendor may train on your prompts' }] }, 409);
+    });
+    render(<LocalFallbacks />);
+    await addClaude('claude-b');
+    fireEvent.click(screen.getByRole('checkbox', { name: /can receive this conversation/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save fallback order' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(refused).toBe(true);
+    expect(dialog.textContent).toContain('the vendor may train on your prompts');
+    expect(calls.filter(c => c.method === 'PUT')).toHaveLength(1);
+    fireEvent.change(screen.getByPlaceholderText('claude-b'), { target: { value: 'claude-b' } });
+    fireEvent.click(screen.getByRole('button', { name: 'choose it anyway' }));
+    await waitFor(() => expect(calls.filter(c => c.method === 'PUT')).toHaveLength(2));
+    expect(calls.filter(c => c.method === 'PUT')[1].body.acknowledge_training).toBe(true);
+    expect(await screen.findByText('Fallback order saved.')).toBeTruthy();
+  });
 });

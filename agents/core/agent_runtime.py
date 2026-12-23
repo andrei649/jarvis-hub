@@ -859,6 +859,7 @@ class AgentToolRuntime:
         effective_window = effective_window or resolve_effective_window(backend, model)
         if not effective_window.valid:
             return ToolLoopResult(_WINDOW_REPLY, ToolLoopExitReason.WINDOW_INVALID)
+        owner_limit = max_tokens   # 0 is automatic; a fallback model derives its own from this
         if effective_window.tokens is not None and max_tokens <= 0:
             max_tokens = max(1, effective_window.tokens // 4)
         from .llm.provider_replay import ReplayRefused, active_replay, replay_scope
@@ -879,12 +880,15 @@ class AgentToolRuntime:
             effective_window=effective_window,
             before_model_call=before_model_call,
             local_order=local_order,
+            owner_limit=owner_limit,
         )
         # The loop runs in a child task under the deadline, in this explicit copy of the
         # turn's context; whatever recall taint the loop raised there is carried back into
         # the caller's context below, on a normal return and on a deadline alike
         # (Hermes absorption 5a).
-        with replay_scope(enabled=bool(getattr(backend, "supports_provider_replay", False))):
+        # H374: the turn may move to a provider that needs replay after the first round.
+        with replay_scope(enabled=local_order is not None
+                          or bool(getattr(backend, "supports_provider_replay", False))):
             turn_context = contextvars.copy_context()
             try:
                 return await self._await_owned(
@@ -968,6 +972,7 @@ class AgentToolRuntime:
         effective_window: EffectiveWindow | None = None,
         before_model_call: Callable[[], Any] | None = None,
         local_order=None,
+        owner_limit: int = 0,
     ) -> ToolLoopResult:
         from .conversation_clock import active_clock
         inherited_clock = active_clock()
@@ -1167,30 +1172,39 @@ class AgentToolRuntime:
             # H513: every round rechecks revocation after tool/profile awaits.
             # Errors propagate before provider I/O; an unreadable gate never widens.
             from .approval_outcomes import mark_invocation_outcomes_visible
-            from .chat_cloud_history import tool_model_round
+            from .chat_cloud_history import move_tool_turn, tool_model_round
             from .llm.base import is_backend_failure_reply
             from .llm.data_handling import physical_request_scope
-            from .llm.local_fallback import forward_failures
+            from .llm.local_fallback import forward_failures, reply_limit
             from .llm.provider_errors import provider_failure_scope
+            from .llm.provider_replay import drop_replay
             from .turn_usage import model_usage_scope
 
             # Retry generation only. Tool effects, approvals, steering and the deadline stay in this loop.
             latest_steering = steering
             while True:
                 switched = bool(local_order and local_order.index)
-                portable = local_order is not None and _portable_tool_history(messages)
+                portable = local_order is not None and _portable_tool_history(_plain_rows(messages))
                 fresh_rows = []
                 if switched:
                     if not portable:
                         return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.REPLAY_REFUSED)
+                    backend = local_order.backend
                     window = resolve_effective_window(local_order.native, model)
                     if not window.valid:
                         return ToolLoopResult(_WINDOW_REPLY, ToolLoopExitReason.WINDOW_INVALID)
                     status_window = window.authoritative_tokens()
-                    known_window = min(disclosure_window, window.tokens or window_for(model))
-                    disclosure_window = spent["window"] = spent["effective_window"] = known_window
-                    if max_tokens <= 0:
-                        max_tokens = max(1, known_window // 4)
+                    # The new model's own window and reply room; the tool offer keeps the
+                    # smallest window seen, so a tool the transcript names stays reachable.
+                    known_window = spent["window"] = spent["effective_window"] = (
+                        window.tokens or window_for(model))
+                    max_tokens = reply_limit(owner_limit, window.tokens if owner_limit <= 0 else known_window)
+                    if known_window < disclosure_window:
+                        disclosure_window = known_window
+                        tools, gated_tools, untrusted_tools, disclosure = await asyncio.to_thread(
+                            contextvars.copy_context().run, self._disclose, metadata, disclosure_window)
+                        await self._emit_disclosure(event_sink, agent_id, disclosure, "model_changed")
+                        trajectory.note_tools(tools)
                     schema_tokens = estimate_tokens(json.dumps([tool.as_openai() for tool in tools]))
                     retry_steering = prepare_steering_rows(agent_id)
                     if retry_steering.rows[:len(latest_steering.rows)] == latest_steering.rows:
@@ -1198,13 +1212,14 @@ class AgentToolRuntime:
                         messages.extend(fresh_rows)
                         latest_steering = retry_steering
                     request_budget = self._context_budget(model, max_tokens, known_window)
-                    if estimate_tokens(json.dumps(messages, ensure_ascii=False)) + schema_tokens > request_budget:
+                    if _transcript_tokens(messages, images=images_supported) + schema_tokens > request_budget:
                         return ToolLoopResult(_CONTEXT_REPLY, ToolLoopExitReason.CONTEXT_REFUSED)
 
-                    def check_payload(payload, limit=request_budget):
+                    def check_payload(payload, limit=request_budget, cloud=local_order.cloud):
                         from .llm.data_handling import DataHandlingRefused
-                        if (not _portable_tool_history(payload["messages"])
-                                or estimate_tokens(json.dumps(payload, ensure_ascii=False)) > limit):
+                        # A cloud adapter rewrites the rows; the plain rows were checked above.
+                        if ((not cloud and not _portable_tool_history(payload["messages"]))
+                                or _payload_tokens(payload) > limit):
                             raise DataHandlingRefused("local fallback cannot carry this tool request")
 
                     physical = local_order.dispatch(status_window, check_tool_payload=check_payload)
@@ -1265,8 +1280,10 @@ class AgentToolRuntime:
                     turn.finish_reason != PROVIDER_REJECTED_FINISH
                     and (turn.content or "").strip()
                     and not is_backend_failure_reply(turn.content.lstrip())))
-                if local_order is not None and model_succeeded:
-                    latest_steering.acknowledge()
+                if local_order is not None:
+                    local_order.received(turn, model_succeeded)
+                    if model_succeeded:
+                        latest_steering.acknowledge()
                 if fresh_rows:
                     await self._emit(event_sink, {
                         "event": "tool_loop_steered",
@@ -1275,11 +1292,19 @@ class AgentToolRuntime:
                     })
                 if local_order is None:
                     break
+                fits = partial(
+                    self._fallback_fits, agent_id=agent_id, system=system, metadata=metadata, tools=tools,
+                    offer_window=disclosure_window, owner_limit=owner_limit, staged=len(latest_steering.rows))
                 if (turn.tool_calls or turn.provider_replay is not None or not portable
-                        or not local_order.advance(turn.content, failures, usage_sink)):
+                        or not local_order.advance(turn.content, failures, usage_sink, messages, fits)):
                     forward_failures(failures)
                     break
-                model = local_order.model
+                drop_replay(messages)
+                move_tool_turn(local_order.cloud_dispatch)
+                model, backend = local_order.model, local_order.backend
+                images_supported = _tool_result_images_supported(backend)
+                if not images_supported:
+                    _detach_all_images(messages, "the model changed")
                 rebuilt = with_pruned_skill_notice(
                     self._guided_system(system, model=model, agent_id=agent_id,
                                         metadata=metadata, backend=backend), messages)
@@ -1362,8 +1387,7 @@ class AgentToolRuntime:
             exec_calls = (tuple(unwrap_call(call, disclosure) for call in bounded_calls)
                           if disclosure is not None else tuple(bounded_calls))
             if local_order is not None:
-                if switched:
-                    local_order.guard()
+                local_order.before_tools()
                 # Provider IDs can change on retry. Compare the resolved tool and parsed arguments.
                 # H411: a repeat dropped above still counts here, so a replacement model that
                 # sends one action twice in a batch still has the whole batch refused.
@@ -1567,6 +1591,34 @@ class AgentToolRuntime:
             "the safety limit.",
             ToolLoopExitReason.ITERATION_LIMIT,
         )
+
+    def _fallback_fits(self, target, rows, *, agent_id, system, metadata, tools, offer_window, owner_limit,
+                       staged) -> bool:
+        """Whether *target*'s window holds this round's transcript; if not, its row is skipped (H374).
+
+        Measured as the target would be asked: with the reply limit and the tool offer of its
+        own window. *tools* is the offer made for *offer_window*. *staged* steering rows are in
+        the transcript already; later ones join the next request.
+        """
+        from .llm.local_fallback import reply_limit
+        from .skills.tools import with_pruned_skill_notice
+        from .steering import prepare_steering_rows
+
+        window = resolve_effective_window(target.native, target.model)
+        if not window.valid:
+            return False
+        known = window.tokens or window_for(target.model)
+        if known < offer_window:
+            tools = self._disclose(metadata, known)[0]
+        instructions = with_pruned_skill_notice(
+            self._guided_system(system, model=target.model, agent_id=agent_id,
+                                metadata=metadata, backend=target.backend), rows)
+        rows = [{**rows[0], "content": instructions}, *rows[1:], *prepare_steering_rows(agent_id).rows[staged:]]
+        needed = (_transcript_tokens(rows, images=_tool_result_images_supported(target.backend))
+                  + estimate_tokens(json.dumps([tool.as_openai() for tool in tools])))
+        # The provider's own wire shape adds a little to every row.
+        needed += needed // 20 + _WIRE_ROW_TOKENS * len(rows)
+        return needed <= self._context_budget(target.model, reply_limit(owner_limit, known), known)
 
     def _context_budget(self, model: str, max_tokens: int, effective_window: int | None = None) -> int:
         """Tokens the transcript may occupy before the next model turn."""
@@ -2821,6 +2873,38 @@ def _attached_images(messages: Iterable[Mapping[str, Any]]) -> int:
 def _portable_tool_history(messages):
     return all(not row.get("images") and "_provider_replay" not in row
                and isinstance(row.get("content"), (str, type(None))) for row in messages)
+
+
+#: What a provider's own wire shape may add to one transcript row, in tokens.
+_WIRE_ROW_TOKENS = 16
+
+
+def _plain_rows(messages):
+    """The transcript another provider can read: no opaque replay data, no image parts."""
+    return [{key: value for key, value in row.items() if key not in {"_provider_replay", "images"}}
+            for row in messages]
+
+
+def _transcript_tokens(messages, *, images):
+    """Tokens of the whole transcript as another provider gets it (H374)."""
+    return (estimate_tokens(json.dumps(_plain_rows(messages), ensure_ascii=False))
+            + (_IMAGE_TOKEN_COST * _attached_images(messages) if images else 0))
+
+
+def _payload_tokens(payload):
+    """A wire payload's tokens, an image counted at its token cost, not by its base64."""
+    images = 0
+
+    def trim(value):
+        nonlocal images
+        if isinstance(value, dict):
+            if value.get("type") == "base64" and isinstance(value.get("data"), str):
+                images += 1
+                return {**value, "data": ""}
+            return {key: trim(item) for key, item in value.items()}
+        return [trim(item) for item in value] if isinstance(value, list) else value
+
+    return estimate_tokens(json.dumps(trim(payload), ensure_ascii=False)) + _IMAGE_TOKEN_COST * images
 
 
 def _window_estimate(messages: list[dict[str, Any]]) -> int:

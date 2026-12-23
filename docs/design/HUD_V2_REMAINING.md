@@ -67,7 +67,7 @@ Owners can [branch a retained chat and move a conversation](../hermes-preview.md
 
 Owners can [browse by source and recorded tool calls](../hermes-preview.md#browse-by-source-and-recorded-calls) in desktop Sessions and the terminal. The optional owner page projection leaves the recent guest and native mobile lists unchanged. Mobile remains frozen.
 
-Owners can [order local conversation alternatives](../DAILY_USE_P0.md#try-another-model-on-the-same-local-server) in desktop Model Setup or the CLI. GET and PUT `/api/admin/local-fallbacks` review and replace the profile list. Native mobile remains frozen.
+Owners can [order fallback models, local or cloud](../model-fallbacks.md#order-the-fallback-models) in desktop Model Setup or the CLI. GET and PUT `/api/admin/local-fallbacks` review and replace the profile list. Native mobile remains frozen.
 
 The [local task model menu](../DAILY_USE_P0.md#choose-the-local-model-for-a-side-task) is available in desktop Model Setup and the CLI. The admin editor changes one reviewed task at a time through GET and PUT `/api/admin/task-models`. Network Monitor identifies recorded attempts by task when available. The chat model stays separate. Native mobile remains frozen.
 

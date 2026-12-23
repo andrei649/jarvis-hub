@@ -104,15 +104,10 @@ class TurnCompaction:
         known_window = type(window_tokens) is int and window_tokens > 0
         if not self.enabled and not known_window:
             return
-        from .context_compressor import window_for
         from .conversation_clock import CONTEXT_REFUSED_REPLY, CompactionClockRefused
-        from .llm.tokenizer import estimate_tokens
 
-        capacity = window_tokens if known_window else window_for(model)
-        reserve = max_tokens if type(max_tokens) is int and max_tokens > 0 else 0
-        ceiling = min(int(capacity * 0.85), capacity - reserve)
-        charged = max((len(prompt) + len(system)) // 4,
-                      estimate_tokens(prompt) + estimate_tokens(system))
+        charged, ceiling, capacity = request_room(
+            prompt=prompt, system=system, model=model, window_tokens=window_tokens, max_tokens=max_tokens)
         if not self.enabled and charged >= max(1, int(capacity * 0.6)):
             self.warn_blocked("disabled", tokens=charged,
                               threshold=max(1, int(capacity * 0.6)))
@@ -120,6 +115,19 @@ class TurnCompaction:
             if self.enabled:
                 self.warn_blocked("hard_window", tokens=charged, threshold=ceiling)
             raise CompactionClockRefused(CONTEXT_REFUSED_REPLY)
+
+
+def request_room(*, prompt: str, system: str, model: str,
+                 window_tokens: int | None, max_tokens: int) -> tuple[int, int, int]:
+    """``(charged, ceiling, capacity)`` tokens: a request fits while charged <= ceiling."""
+    from .context_compressor import window_for
+    from .llm.tokenizer import estimate_tokens
+
+    capacity = window_tokens if type(window_tokens) is int and window_tokens > 0 else window_for(model)
+    reserve = max_tokens if type(max_tokens) is int and max_tokens > 0 else 0
+    charged = max((len(prompt) + len(system)) // 4,
+                  estimate_tokens(prompt) + estimate_tokens(system))
+    return charged, min(int(capacity * 0.85), capacity - reserve), capacity
 
 
 @contextmanager

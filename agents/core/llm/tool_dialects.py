@@ -71,6 +71,10 @@ _GEMINI_NUMBER_KEYS = (
     "maxProperties",
 )
 _GEMINI_THOUGHT_SIGNATURE_LIMIT = 256
+#: The value Google documents for a replayed call this model did not make, for instance a
+#: trace moved from another model (ai.google.dev, thought signatures, read 2026-12-24).
+GEMINI_FOREIGN_CALL_SIGNATURE = "skip_thought_signature_validator"
+_GEMINI_WITHOUT_SIGNATURES = re.compile(r"gemini-[12](?![0-9])")
 
 
 # ── shared ───────────────────────────────────────────────────────────────────
@@ -454,6 +458,12 @@ def anthropic_tool_calls(blocks: Any) -> list[Any]:
 # ── Gemini generateContent ───────────────────────────────────────────────────
 
 
+def gemini_needs_signature(model: str) -> bool:
+    """Gemini 3 and later answer 400 when the first call of a replayed step has no signature."""
+    name = str(model or "").strip().lower().rsplit("/", 1)[-1]
+    return name.startswith("gemini-") and _GEMINI_WITHOUT_SIGNATURES.match(name) is None
+
+
 #: Gemini has no `$ref`, so references are expanded in place. A schema can name a
 #: definition from many places (a DAG that fans out) or chain references without end;
 #: these bound the expansion so a pathological third-party schema degrades to `{}`
@@ -760,6 +770,7 @@ def gemini_contents(
     messages: Sequence[Mapping[str, Any]],
     *,
     thought_signatures: Mapping[str, str] | None = None,
+    signature_required: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     """OpenAI history → (system text, `contents`).
 
@@ -768,6 +779,8 @@ def gemini_contents(
     call without it). Tool results become `functionResponse` parts on a `user` turn, named after
     the call they answer; a JSON-object result is passed structured, anything else is wrapped.
     Ids are echoed only when Gemini minted them — a synthetic id means the API never saw one.
+    With *signature_required*, a step whose first call has no known signature (another model
+    made it) carries the documented placeholder; Gemini itself signs only the first call.
     """
     signatures = thought_signatures or {}
     system_parts: list[str] = []
@@ -786,7 +799,7 @@ def gemini_contents(
             parts: list[dict[str, Any]] = []
             if text.strip():
                 parts.append({"text": text})
-            for call_id, name, arguments in _replayed_calls(message):
+            for position, (call_id, name, arguments) in enumerate(_replayed_calls(message)):
                 if call_id:
                     names[call_id] = name
                 function_call: dict[str, Any] = {"name": name, "args": arguments}
@@ -796,6 +809,8 @@ def gemini_contents(
                 signature = signatures.get(call_id)
                 if isinstance(signature, str) and signature:
                     part["thoughtSignature"] = signature
+                elif signature_required and position == 0:
+                    part["thoughtSignature"] = GEMINI_FOREIGN_CALL_SIGNATURE
                 parts.append(part)
             if parts:
                 contents.append({"role": "model", "parts": parts})

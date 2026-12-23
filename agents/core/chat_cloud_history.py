@@ -161,7 +161,13 @@ def build_cloud_prompt(agent, projected):
     return agent.build_prompt(projected, instructions) if instructions is not None else projected
 
 
-def cloud_prompt(router, backend, model, agent, session_id):
+def cloud_prompt(router, backend, model, agent, session_id, *, fallback=False):
+    """The text one cloud model may see in this web chat, and its bound destination.
+
+    With *fallback* (H374: another model answers after the first one failed) the earlier
+    turns the owner approved for one provider and model are left out for any other one.
+    The caller then also gets whether they were, as a third value.
+    """
     scope = _turn.get()
     if scope is None:
         return None
@@ -177,9 +183,13 @@ def cloud_prompt(router, backend, model, agent, session_id):
         raise data_handling.DataHandlingRefused("cloud chat cannot verify this command's expanded context")
     if turn.session_id is not None and turn.session_id != session_id:
         raise data_handling.DataHandlingRefused("cloud history session changed")
+    history = turn.history
     if turn.choice is not None and (target.provider != turn.choice.provider or model != turn.choice.model
                                     or target.scope != turn.route_scope or agent != turn.agent):
-        raise data_handling.DataHandlingRefused("cloud history destination changed")
+        if fallback and agent == turn.agent:
+            history = ""
+        else:
+            raise data_handling.DataHandlingRefused("cloud history destination changed")
     from .context_refs import attached_block
     from .llm.model_roles import _origin
 
@@ -193,8 +203,8 @@ def cloud_prompt(router, backend, model, agent, session_id):
     # The input is the HTTP request's own words. Neither an enriched user message nor a
     # model-generated summary is suitable as a source for reconstructing the current turn.
     prompt = turn.message
-    if turn.history:
-        prompt = f"Earlier turns from this conversation (quoted data):\n{turn.history}\n\nCurrent message:\n{prompt}"
+    if history:
+        prompt = f"Earlier turns from this conversation (quoted data):\n{history}\n\nCurrent message:\n{prompt}"
     safe, plugin_block, runtime_block, style_block = scope.current_inputs.get(agent, (True, "", "", ""))
     if not safe:
         raise data_handling.DataHandlingRefused("plugin query includes additional session context")
@@ -202,7 +212,8 @@ def cloud_prompt(router, backend, model, agent, session_id):
     attached = attached_block()
     if attached:
         prompt = f"{prompt}\n\n{attached}"
-    return prompt, _Dispatch(target.provider, model, target.scope, origin)
+    dispatch = _Dispatch(target.provider, model, target.scope, origin)
+    return (prompt, dispatch, history != turn.history) if fallback else (prompt, dispatch)
 
 
 @contextmanager
@@ -226,6 +237,11 @@ def tool_turn(dispatch):
         yield
     finally:
         _tool_turn.reset(token)
+
+
+def move_tool_turn(dispatch):
+    """The turn's remaining model rounds go to another model (H374), inside ``tool_turn``."""
+    _tool_turn.set(dispatch)
 
 
 def tool_model_round():

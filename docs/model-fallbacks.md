@@ -1,0 +1,100 @@
+# Choose a cloud model and an order of fallback models
+
+## Choose a model
+
+`nerva model` lists the models the running hub can use: local ones, custom
+endpoints, signed packages, and the built-in cloud providers that have a key on
+the hub. Providers without a key are named on their own line.
+
+```bash
+nerva model            # list
+nerva model --pick     # choose one
+```
+
+A built-in provider also has a row marked `(type a model ID)`. Gemini, xAI and
+OpenAI Responses accept only the listed models. The command shows the
+destination host and the provider's data policy, and writes only after you type
+`accept`. If the model is expensive, has no known price, or its vendor may train
+on your prompts, the hub says so and asks a second time. The choice applies from
+the next turn.
+
+Gemini and Claude each keep their own model setting. Every other built-in
+provider uses the compatible route, which replaces an active custom endpoint or
+signed package there. The ChatGPT plan is chosen in the HUD, where its account is
+connected.
+
+## Order the fallback models
+
+The list holds up to four rows and is empty at first. After a rate limit, an
+overload, a server error, a refused key or a failed connection, the next row
+continues the same reply. Tools that already ran are not run again.
+
+```bash
+nerva config fallbacks list
+nerva config fallbacks add anthropic claude-haiku-4-5 --accept-cloud
+nerva config fallbacks add ollama http://localhost:11434 qwen3:8b
+nerva config fallbacks move 2 1
+nerva config fallbacks remove 1
+nerva config fallbacks edit      # several changes, one confirmation
+nerva config fallbacks clear
+```
+
+The desktop has the same list under Model Setup, Local conversation fallbacks.
+
+Each row is checked again when it is needed. A row is skipped, and the reply's
+notice says why, when:
+
+- the agent only uses local models, `JARVIS_STRICT_LOCAL` is on, the turn holds
+  private memory, or `llm.cloud_fallback` is `never` (cloud rows);
+- the model is not approved for the agent, or a managed policy pins another one;
+- the daily spend cap is reached (cloud rows);
+- the provider has no key, refused its key earlier in the turn, or now answers
+  from another host than the one you accepted;
+- the turn uses tools and the model cannot;
+- the conversation does not fit the model's context window. If the window is not
+  known, Nerva assumes one for the model family. A reply limit you set is lowered
+  to a quarter of a smaller window, and an automatic limit is taken from the
+  fallback model's own window;
+- a local model already ran a tool or wrote a draft in this turn (cloud rows);
+- an earlier model already called tools in this turn, and the row is an xAI model
+  or a Gemini 3 model behind a gateway such as OpenRouter. Those cannot continue
+  another model's tool calls. Gemini 3 with its own key can.
+
+A web chat sends a cloud fallback the current message, not the earlier turns. If
+you allowed earlier turns for one cloud model, that permission does not carry
+over to another. Every other channel, Telegram included, sends a cloud fallback
+the same prompt the first model got, earlier turns included. A local fallback
+gets the whole conversation. A fallback model that cannot read images from tool
+results gets their text description.
+
+When a specialist answers, or several agents do, one more model call joins the
+answers into a single reply. That call uses the same list. A web chat joins
+answers with local rows only, and a cloud row never joins an answer that a local
+model wrote. When no model can join them, each answer is shown as it was given
+and a notice says so.
+
+Background jobs, scheduled reflection, kanban workers and sub-agents use the same
+list, so a cloud row can turn a free local job into a paid one. A sub-agent that a
+web chat starts uses local rows only.
+
+Each request has its own row in the Network Monitor. The security audit log
+records which provider and model answered, after which failures. In a turn, a
+background job or a sub-agent, each model that answered or asked for a tool is
+counted at its own price. A cloud model's rounds count toward the daily cap even
+when a local model finishes the work, or when the work is stopped halfway. When a
+provider reports no usage, the cost of its answer is estimated. A request that was
+stopped before the provider sent its usage is not counted.
+
+The list is not used when:
+
+- the reply already started;
+- the provider rejected the request itself (HTTP 400, 404 or 413);
+- the provider took too long to answer, or dropped the connection without an
+  answer. The request may still be running there, so it is not sent twice;
+- a job or a caller pinned the model or chose a reasoning level;
+- a managed policy pins the model that failed;
+- the agent is Howard, which keeps its own local route;
+- the opt-in `memory.context_compression` prepares the turn;
+- the call is a helper task, such as naming a conversation.
+
+A custom endpoint, a signed package or the ChatGPT plan cannot be a fallback row.

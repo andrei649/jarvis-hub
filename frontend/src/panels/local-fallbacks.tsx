@@ -2,17 +2,31 @@ import React, { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPut } from '../api/client';
 import { readDemoMode } from '../demo-mode';
 import { mono } from '../panel-kit';
+import { useSelectionGuard, type GuardFlags } from '../selection-guard';
 import { useRomanian } from './memory-removal';
 
 const PATH = '/api/admin/local-fallbacks';
-type Row = { provider: string; origin: string; model: string };
+type LocalRow = { provider: string; origin: string; model: string };
+/* H374 — a cloud model; `host` is the destination the owner accepts. */
+type CloudRow = { provider: string; model: string; host: string };
+type Row = LocalRow | CloudRow;
+type CloudProvider = { provider: string; name: string; host: string; models: string[] };
 type View = { profile: string; scope: string; provider: 'lm-studio' | 'ollama' | null; origin: string | null;
   primary: string | null; primary_row?: string | null; managed: boolean; blocked: null | 'no_local_route' | 'residency_manager' | 'pinned_primary';
   revision: string; rows: Row[] };
 const modelId = (value: unknown): value is string => typeof value === 'string' && value.length > 0
   && value.length <= 256 && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
-const sameRows = (a: Row[], b: Row[]) => a.length === b.length && a.every((r, i) =>
-  r.provider === b[i].provider && r.origin === b[i].origin && r.model === b[i].model);
+const isCloud = (row: Row): row is CloudRow => 'host' in row;
+const place = (row: Row) => isCloud(row) ? row.host : row.origin;
+const sameRow = (a: Row, b: Row) => a.provider === b.provider && isCloud(a) === isCloud(b)
+  && place(a) === place(b) && a.model === b.model;
+const sameRows = (a: Row[], b: Row[]) => a.length === b.length && a.every((r, i) => sameRow(r, b[i]));
+const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+const validRow = (row: any) => !!row && modelId(row.model) && ('host' in row
+  ? text(row.provider) && text(row.host) && !('origin' in row)
+  : (row.provider === 'lm-studio' || row.provider === 'ollama') && text(row.origin));
+const validCloud = (value: unknown): value is CloudProvider[] => Array.isArray(value) && value.every(p =>
+  p && text(p.provider) && text(p.name) && text(p.host) && Array.isArray(p.models) && p.models.every(modelId));
 
 function validView(value: unknown): value is View {
   if (!value || typeof value !== 'object') return false;
@@ -24,9 +38,7 @@ function validView(value: unknown): value is View {
     && (v.primary === null || modelId(v.primary)) && typeof v.managed === 'boolean'
     && (v.blocked === null || ['no_local_route', 'residency_manager', 'pinned_primary'].includes(v.blocked ?? ''))
     && typeof v.revision === 'string' && /^[a-f0-9]{64}$/.test(v.revision)
-    && Array.isArray(v.rows) && v.rows.length <= 4 && v.rows.every(row => row &&
-      (row.provider === 'lm-studio' || row.provider === 'ollama') && typeof row.origin === 'string'
-      && row.origin.length > 0 && modelId(row.model));
+    && Array.isArray(v.rows) && v.rows.length <= 4 && v.rows.every(validRow);
 }
 
 export function LocalFallbackSettings() {
@@ -49,6 +61,10 @@ export function LocalFallbacks() {
   const [rows, setRows] = useState<Row[]>([]);
   const [models, setModels] = useState<string[] | null>(null);
   const [selected, setSelected] = useState('');
+  const [cloud, setCloud] = useState<CloudProvider[] | null>(null);
+  const [cloudProvider, setCloudProvider] = useState('');
+  const [cloudModel, setCloudModel] = useState('');
+  const guard = useSelectionGuard();
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -59,6 +75,7 @@ export function LocalFallbacks() {
   const load = async () => {
     const ticket = ++sequence.current;
     setBusy(true); setView(null); setRows([]); setModels(null); setSelected(''); setConsent(false);
+    setCloud(null); setCloudProvider(''); setCloudModel(''); guard.cancel();
     setError(''); setConflict(false); setSaved(false);
     try {
       const answer = await apiGet<unknown>(PATH, { admin: true });
@@ -74,7 +91,26 @@ export function LocalFallbacks() {
   };
   useEffect(() => { void load(); return () => { sequence.current++; }; }, []);
 
-  const edit = (next: Row[]) => { setRows(next); setConsent(false); setSaved(false); setSelected(''); };
+  const edit = (next: Row[]) => { setRows(next); setConsent(false); setSaved(false); setSelected(''); guard.cancel(); };
+  const listCloud = async () => {
+    if (!view || view.managed || busy || conflict) return;
+    const ticket = ++sequence.current;
+    setBusy(true); setError(''); setCloud(null); setCloudProvider(''); setCloudModel('');
+    try {
+      const answer = await apiGet<View & { cloud?: unknown }>(PATH + '?include_models=true', { admin: true });
+      if (ticket !== sequence.current) return;
+      if (answer.revision !== view.revision) {
+        setConflict(true);
+        setError(t('Fallbacks changed. Reload and review before saving again.', 'Modelele de rezervă s-au schimbat. Reîncarcă și verifică înainte de o nouă salvare.'));
+        return;
+      }
+      if (!validCloud(answer.cloud)) throw new Error('invalid cloud provider list');
+      setCloud(answer.cloud);
+    } catch {
+      if (ticket === sequence.current) setError(t('Could not list cloud providers. Try again.',
+        'Lista furnizorilor cloud nu este disponibilă. Încearcă din nou.'));
+    } finally { if (ticket === sequence.current) setBusy(false); }
+  };
   const listModels = async () => {
     if (!view?.provider || !view.origin || view.managed || view.blocked || busy || conflict) return;
     const ticket = ++sequence.current;
@@ -94,13 +130,14 @@ export function LocalFallbacks() {
         'Lista modelelor locale nu este disponibilă. Reîncarcă lista pentru a încerca din nou.'));
     } finally { if (ticket === sequence.current) setBusy(false); }
   };
-  const save = async () => {
+  const save = async (flags: GuardFlags = {}) => {
     if (!view || view.managed || busy || conflict || sameRows(rows, view.rows) || (rows.length > 0 && !consent)) return;
     const ticket = ++sequence.current;
     const wanted = rows.map(row => ({ ...row }));
     setBusy(true); setError(''); setSaved(false);
     try {
-      const answer = await apiPut<unknown>(PATH, { revision: view.revision, rows: wanted, acknowledge_context: rows.length > 0 && consent },
+      const answer = await apiPut<unknown>(PATH, { revision: view.revision, rows: wanted, acknowledge_context: rows.length > 0 && consent,
+        ...(wanted.some(isCloud) ? { acknowledge_cloud: consent } : {}), ...flags },
         { admin: true, conflictIsExpected: true });
       if (ticket !== sequence.current) return;
       if (!validView(answer) || !sameRows(answer.rows, wanted) || answer.revision === view.revision)
@@ -108,17 +145,24 @@ export function LocalFallbacks() {
       setView(answer); setRows(answer.rows); setConsent(false); setSaved(true); setModels(null);
     } catch (reason: any) {
       if (ticket !== sequence.current) return;
+      guard.catchGuard(save, failed)(reason);
+    } finally { if (ticket === sequence.current) setBusy(false); }
+  };
+  const failed = (reason: any) => {
       setConflict(true);
       setError(reason?.status === 409
         ? t('Fallbacks changed. Reload and review before saving again.', 'Modelele de rezervă s-au schimbat. Reîncarcă și verifică înainte de o nouă salvare.')
         : reason?.status === 422
           ? t('Invalid fallback order. Reload and review before saving again.', 'Ordinea modelelor de rezervă este invalidă. Reîncarcă și verifică înainte de o nouă salvare.')
           : t('Save result could not be verified. Reload and review before saving again.', 'Rezultatul salvării nu a putut fi verificat. Reîncarcă și verifică înainte de o nouă salvare.'));
-    } finally { if (ticket === sequence.current) setBusy(false); }
   };
   const routeReady = !!view?.provider && !!view.origin && !view.blocked;
   const choices = models?.filter(id => !rows.some(row => row.provider === view?.provider
-    && row.origin === view?.origin && row.model === id)) ?? [];
+    && place(row) === view?.origin && row.model === id)) ?? [];
+  const chosen = cloud?.find(p => p.provider === cloudProvider);
+  const cloudChoice: CloudRow | null = chosen && modelId(cloudModel.trim())
+    ? { provider: chosen.provider, model: cloudModel.trim(), host: chosen.host } : null;
+  const hasCloud = rows.some(isCloud);
   const blockedText = view?.blocked === 'no_local_route'
     ? t('No local conversation route is active.', 'Nu există o rută locală activă pentru conversație.')
     : view?.blocked === 'residency_manager'
@@ -128,8 +172,8 @@ export function LocalFallbacks() {
 
   return <section id="local-fallbacks" aria-label={t('Local conversation fallbacks', 'Modele locale de rezervă pentru conversație')}
     style={{ borderTop: '1px solid var(--panel-line)', marginTop: 10, paddingTop: 8 }}>
-    <p>{t('Set an ordered list of local alternatives. Saving does not activate a model; actual use depends on eligibility.',
-      'Stabilește o listă ordonată de alternative locale. Salvarea nu activează un model; folosirea depinde de eligibilitate.')}</p>
+    <p>{t('Set an ordered list of alternatives, local or cloud. The next one continues a reply after a rate limit, an overload, a refused key or a failed connection. Saving does not activate a model; actual use depends on eligibility.',
+      'Stabilește o listă ordonată de alternative, locale sau cloud. Următoarea continuă răspunsul după o limită de cereri, o supraîncărcare, o cheie refuzată sau o conexiune eșuată. Salvarea nu activează un model; folosirea depinde de eligibilitate.')}</p>
     <button type="button" className="tool-btn" onClick={() => void load()} disabled={busy}>
       {t('Reload local fallbacks', 'Reîncarcă modelele de rezervă')}
     </button>
@@ -142,9 +186,10 @@ export function LocalFallbacks() {
       {blockedText && <p role="status">{blockedText} {t('Saved entries can still be removed.', 'Intrările salvate pot fi totuși eliminate.')}</p>}
       {view.managed && <p role="status">{t('Managed profile: fallback order is read only.', 'Profil administrat: ordinea modelelor de rezervă este doar pentru citire.')}</p>}
       <ol style={{ paddingLeft: 24, overflowWrap: 'anywhere' }}>
-        {rows.map((row, index) => <li key={`${row.provider}:${row.origin}:${row.model}`} style={{ marginBottom: 8 }}>
-          <strong style={mono}>{row.model}</strong> · {row.provider} · <span style={mono}>{row.origin}</span>
-          {row.provider !== view.provider || row.origin !== view.origin
+        {rows.map((row, index) => <li key={`${row.provider}:${place(row)}:${row.model}`} style={{ marginBottom: 8 }}>
+          <strong style={mono}>{row.model}</strong> · {row.provider} · <span style={mono}>{place(row)}</span>
+          {isCloud(row) ? <span> · {t('cloud', 'cloud')}</span>
+            : row.provider !== view.provider || row.origin !== view.origin
             ? <span> · {t('different local route; skipped on this route', 'altă rută locală; omis pe ruta curentă')}</span>
             : row.model === view.primary_row
               ? <span> · {t('primary model; skipped', 'model principal; omis')}</span> : null}
@@ -182,18 +227,47 @@ export function LocalFallbacks() {
             {t('Add fallback', 'Adaugă model de rezervă')}
           </button>}
         </div>}
+        {rows.length < 4 && <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 6, maxWidth: 480, marginTop: 6 }}>
+          <button type="button" className="tool-btn" disabled={busy || conflict} onClick={() => void listCloud()}>
+            {t('List cloud providers with a key', 'Listează furnizorii cloud cu cheie')}
+          </button>
+          {cloud && cloud.length === 0 && <p>{t('No cloud provider has a key on this hub.', 'Niciun furnizor cloud nu are cheie pe acest hub.')}</p>}
+          {cloud && cloud.length > 0 && <>
+            <label>{t('Cloud provider', 'Furnizor cloud')}
+              <select value={cloudProvider} disabled={busy || conflict} style={{ display: 'block', width: '100%', maxWidth: '100%' }}
+                onChange={event => { setCloudProvider(event.target.value);
+                  setCloudModel(cloud.find(p => p.provider === event.target.value)?.models[0] ?? ''); }}>
+                <option value="">{t('Choose a provider', 'Alege un furnizor')}</option>
+                {cloud.map(p => <option key={p.provider} value={p.provider}>{p.name} ({p.host})</option>)}
+              </select>
+            </label>
+            {chosen && <label>{t('Cloud model ID', 'ID-ul modelului cloud')}
+              <input value={cloudModel} list="cloud-fallback-models" maxLength={256} disabled={busy || conflict}
+                onChange={event => setCloudModel(event.target.value)} style={{ display: 'block', width: '100%', maxWidth: '100%' }} />
+              <datalist id="cloud-fallback-models">{chosen.models.map(id => <option key={id} value={id} />)}</datalist>
+            </label>}
+            <button type="button" className="tool-btn"
+              disabled={busy || conflict || !cloudChoice || rows.some(row => sameRow(row, cloudChoice))}
+              onClick={() => { if (cloudChoice) edit([...rows, cloudChoice]); }}>
+              {t('Add cloud fallback', 'Adaugă model cloud de rezervă')}
+            </button>
+          </>}
+        </div>}
         {rows.length > 0 && <button type="button" className="tool-btn" disabled={busy || conflict} onClick={() => edit([])}>
           {t('Clear all fallbacks', 'Șterge toate modelele de rezervă')}
         </button>}
         {rows.length > 0 && !sameRows(rows, view.rows) && <label style={{ display: 'block', marginTop: 10 }}>
           <input type="checkbox" checked={consent} disabled={busy || conflict} onChange={event => setConsent(event.target.checked)} />{' '}
-          {t('I understand that a local alternative can receive this conversation and earlier tool results. It stays on this local server. No cloud or other server is contacted by this fallback list.',
+          {hasCloud ? t(`I understand that the cloud models in this list (${[...new Set(rows.filter(isCloud).map(row => row.host))].join(', ')}) can receive this conversation and earlier tool results when an earlier model fails, and may charge for them. Agents that only use local models never reach them.`,
+            `Înțeleg că modelele cloud din listă (${[...new Set(rows.filter(isCloud).map(row => row.host))].join(', ')}) pot primi această conversație și rezultate anterioare ale instrumentelor când un model anterior eșuează și pot costa bani. Agenții care folosesc doar modele locale nu ajung la ele.`)
+            : t('I understand that a local alternative can receive this conversation and earlier tool results. It stays on this local server. No cloud or other server is contacted by this fallback list.',
             'Înțeleg că un model local alternativ poate primi această conversație și rezultate anterioare ale instrumentelor. Lista rămâne pe acest server local. Nu contactează cloudul sau alt server.')}
         </label>}
         <button type="button" className="tool-btn" style={{ marginTop: 8 }}
           disabled={busy || conflict || sameRows(rows, view.rows) || (rows.length > 0 && !consent)} onClick={() => void save()}>
           {t('Save fallback order', 'Salvează ordinea modelelor de rezervă')}
         </button>
+        {guard.view}
       </>}
       {saved && <p role="status">{t('Fallback order saved.', 'Ordinea modelelor de rezervă a fost salvată.')}</p>}
     </>}

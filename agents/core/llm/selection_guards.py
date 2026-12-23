@@ -408,6 +408,17 @@ def choices_from_settings(category: str, values: dict, current: Callable[[str], 
         # An empty provider routes the compatible slot to Gemini's own model setting.
         if isinstance(provider, str) and provider and isinstance(model, str) and model.strip():
             choices.append(Choice("llm.compatible_model", provider, model.strip()))
+    if isinstance(values.get("local_fallbacks"), list):
+        # H374: a cloud model added to the fallback list is chosen like a primary model.
+        # Rows already saved (a reorder, a removal) are not asked about again.
+        from .fallback_settings import fallback_problem, is_cloud_row
+
+        rows = values["local_fallbacks"]
+        if not fallback_problem(rows):
+            saved = current("local_fallbacks")
+            saved = saved if isinstance(saved, list) else []
+            choices += [Choice("llm.local_fallbacks", row["provider"], row["model"])
+                        for row in rows if is_cloud_row(row) and row not in saved]
     if values.get("openrouter_data_collection") == "allow":
         choices.append(Choice("llm.openrouter_data_collection", "openrouter", "", route="data_collection=allow"))
     return choices

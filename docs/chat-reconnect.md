@@ -107,7 +107,7 @@ While a text reply is running in Chat, type a short correction and choose
 queues guidance for the active turn. A request already in flight cannot
 change. The confirmation means the hub accepted the message.
 
-If the model fails before showing text and an [allowed local alternative](DAILY_USE_P0.md#try-another-model-on-the-same-local-server)
+If the model fails before showing text and an [allowed fallback model](model-fallbacks.md#order-the-fallback-models)
 can retry, Nerva includes pending corrections in order. Each request can
 take up to 32. The replacement must have room for the updated request.
 In a tool loop, earlier tool results stay in the conversation. Guidance

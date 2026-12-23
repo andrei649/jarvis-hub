@@ -78,6 +78,12 @@ def _error_marker(exc: BaseException | None, *, stream: bool = False,
     return f"[{prefix}: {reason}]"
 
 
+#: H374 — the HTTP status an ``error`` event stands for when it ends a stream that already
+#: answered 200. Anthropic reports an overload this way.
+_STREAM_ERROR_STATUS = {"overloaded_error": 529, "rate_limit_error": 429, "authentication_error": 401,
+                        "permission_error": 403, "api_error": 500, "timeout_error": 504}
+
+
 #: H297 — the statuses of a request the provider refused as invalid
 #: (``invalid_request_error``, ``request_too_large``): the only failures the tool loop
 #: answers by resending without the images the request carried.
@@ -443,6 +449,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
             stop_reason = None
             rg = RepetitionStreamGuard()   # H393: never paint a loop live
             raw_usage = {}
+            refused_status = None
             started = completed = usage_failed = final_output = errored = False
             stream_key = self._active_key()
             try:
@@ -463,6 +470,9 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                                 event_type = data.get("type", "")
                                 if "error" in data or event_type == "error":
                                     usage_failed = True
+                                    error = data.get("error")
+                                    kind = error.get("type") if isinstance(error, dict) else None
+                                    refused_status = _STREAM_ERROR_STATUS.get(kind) if isinstance(kind, str) else None
                                 if event_type == "message_start":
                                     started = True
                                     raw = (data.get("message") or {}).get("usage")
@@ -503,6 +513,13 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                             except json.JSONDecodeError:
                                 usage_failed = True
                                 continue
+                if refused_status is not None and not full:
+                    # No text arrived: this is a failed call, not an empty answer.
+                    errored = True
+                    full = f"[Claude API stream error: HTTP {refused_status}]"
+                    note_provider_failure("anthropic", model, status=refused_status,
+                                          kind=("rate_limited" if refused_status == 429 else
+                                                "auth" if refused_status in (401, 403) else "server_error"))
             except ProviderRateLimited as e:
                 usage_failed = True
                 errored = True

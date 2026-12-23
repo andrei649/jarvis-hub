@@ -344,6 +344,11 @@ def reset_turn_principal(token) -> None:
     _turn_principal.reset(token)
 
 
+def turn_meter() -> dict | None:
+    """This turn's own meter maps, None outside a turn. A nested turn has other ones."""
+    return _TURN_METER_MAPS.get()
+
+
 def current_principal() -> Principal:
     """The principal bound to this turn; nobody in particular when none was bound."""
     return _turn_principal.get() or Principal()
@@ -528,6 +533,34 @@ def _billable_from_usage(usage) -> tuple[int, int, int] | None:
         return None
     billable_input = usage.input_tokens + usage.cache_read + usage.cache_write
     return billable_input, usage.output_tokens, usage.cache_read
+
+
+def _billable_calls(calls, prompt_tokens: int, reply_tokens: int) -> tuple[int, int, bool]:
+    """H374: input and output tokens of one model's share of a turn, and whether the
+    provider counted them. Without complete counts the known ones are a lower bound."""
+    reported = _billable_from_usage(calls.usage)
+    if reported is not None:
+        return reported[0], reported[1], True
+    usage = calls.usage
+    known_in = usage.input_tokens + usage.cache_read + usage.cache_write if usage is not None else 0
+    known_out = usage.output_tokens if usage is not None else 0
+    return (max(calls.sent or prompt_tokens, known_in),
+            max(known_out + calls.unreported, reply_tokens), False)
+
+
+def _unmetered_call(inputs: int, outputs: int) -> dict:
+    """A call the ledger did not take: a call without a known price, not a free one."""
+    return {"model": "", "locality": "unknown", "input_tokens": inputs, "output_tokens": outputs,
+            "cost_usd": 0.0, "priced": False}
+
+
+def _joined_metered(earlier: dict | None, last: dict) -> dict:
+    """Two metered calls as one: their sums, under the last one's model."""
+    if earlier is None:
+        return last
+    return {**last, **{key: earlier[key] + last[key] for key in ("input_tokens", "output_tokens")},
+            "cost_usd": round(earlier["cost_usd"] + last["cost_usd"], 6),
+            "priced": earlier["priced"] and last["priced"]}
 
 
 def _owner_hook_turn_started(text, channel, session_id) -> dict:
@@ -3720,7 +3753,8 @@ class Orchestrator:
         inner_origin = current_action_origin()
         try:
             await Orchestrator._guard_media_history(self, getattr(self, "session_id", None) or "default")
-            responses = await self._call_agents_parallel([agent_id], prompt, {}, {})
+            with Orchestrator._own_bill(self, prompt, channel):
+                responses = await self._call_agents_parallel([agent_id], prompt, {}, {})
             inner_origin = current_action_origin()
         except CompactionClockRefused:
             return CONTEXT_REFUSED_REPLY, CONTEXT_REFUSED_REPLY
@@ -3862,6 +3896,96 @@ class Orchestrator:
         # previous dict keeps seeing the previous dict — the semantics a plain attribute
         # had.
         self._meter_store()["_last_reported_usage"] = dict(value or {})
+
+    @property
+    def _last_model_calls(self) -> dict:
+        """H374: ``{agent_id: [ModelCalls]}``, what this turn's runs used and no cost row
+        holds yet. Added to by every run, so an agent that ran twice is billed twice."""
+        return self._meter_store().setdefault("_last_model_calls", {})
+
+    @_last_model_calls.setter
+    def _last_model_calls(self, value) -> None:
+        self._meter_store()["_last_model_calls"] = dict(value or {})
+
+    @property
+    def _last_merge_calls(self) -> list:
+        """H374: the models that joined this turn's answers."""
+        return self._meter_store().setdefault("_last_merge_calls", [])
+
+    @_last_merge_calls.setter
+    def _last_merge_calls(self, value) -> None:
+        self._meter_store()["_last_merge_calls"] = list(value or ())
+
+    def _note_model_calls(self, agent_id: str, answer, model: str, route_name: str, usage, reply=None,
+                          *, endpoint=None) -> None:
+        """One run of an agent ended, with *reply* or with an error: keep what each model it
+        used did, for the turn's bill."""
+        from .llm.local_fallback import ModelCalls
+
+        rows = answer.billed(route_name) if answer is not None else [
+            ModelCalls(model, route_name, usage, endpoint=endpoint)]
+        last = rows[-1]
+        if isinstance(reply, str) and reply.strip() and not is_failed_turn_reply(agent_id, reply.lstrip()):
+            last.answered = True
+            if _billable_from_usage(last.usage) is None:
+                known = last.usage.output_tokens if last.usage is not None else 0
+                last.unreported = max(last.unreported, estimate_tokens(reply) - known)
+        # Without a turn's own maps nothing settles the bill, so only the latest run is kept.
+        earlier = self._last_model_calls.get(agent_id, []) if turn_meter() is not None else []
+        self._last_model_calls[agent_id] = [*earlier, *rows]
+
+    def _settle_bill(self, text: str, purpose: str = "turn") -> None:
+        """Write the cost rows nobody wrote: of a turn that was cancelled or refused before its
+        interactions were recorded, and of a completion that records none. Money already
+        spent counts toward the daily cap however the turn ended."""
+        from .cost_tracker import route_bills_nothing
+
+        maps = turn_meter() or {}
+        runs = list(maps.pop("_last_model_calls", {}).items())
+        if merged := maps.pop("_last_merge_calls", None):
+            runs.append(("jarvis", merged))
+        try:
+            for agent_id, rows in runs:
+                paid = [row for row in rows if not route_bills_nothing(row.route)
+                        and (row.answered or (row.usage is not None and row.usage.reported))]
+                if paid:
+                    Orchestrator._record_model_calls(self, agent_id, paid, estimate_tokens(text), 0, purpose)
+        except Exception:
+            logger.warning("cost record of an unrecorded turn skipped", exc_info=True)
+
+    @contextmanager
+    def _own_bill(self, text: str, purpose: str):
+        """A completion outside the conversation pipeline: meter maps and cost rows of its own."""
+        from .turn_usage import separately_billed_run
+
+        token = _TURN_METER_MAPS.set({})
+        try:
+            with separately_billed_run():
+                try:
+                    yield
+                finally:
+                    Orchestrator._settle_bill(self, text, purpose)
+        finally:
+            _TURN_METER_MAPS.reset(token)
+
+    def _record_model_calls(self, agent_id: str, rows, prompt_tokens: int, reply_tokens: int,
+                            purpose: str = "turn") -> dict | None:
+        """One ledger row per model, each priced as itself (H374). Returns them as one call,
+        named after the model that finished; it has a known price only when every row has."""
+        from agents.core import cost_tracker
+
+        # A background completion that no turn bound to a session belongs to none.
+        session = ("" if purpose != "turn" and _active_session.get() is _SESSION_UNSET
+                   else Orchestrator._review_key(getattr(self, "session_id", None)))
+        metered = None
+        for index, row in enumerate(rows, 1):
+            inputs, outputs, counted = _billable_calls(
+                row, prompt_tokens, reply_tokens if index == len(rows) else 0)
+            metered = _joined_metered(metered, cost_tracker.record(
+                agent_id, inputs, outputs, model=row.model or cost_tracker.UNPRICED_MODEL,
+                provider_usage=counted, route=row.route or "", endpoint=row.endpoint,
+                session_id=session, purpose=purpose) or _unmetered_call(inputs, outputs))
+        return metered
 
     async def _guard_foreign_turn(self, sid: str) -> None:
         """Check server-owned lineage before even a direct command reads history."""
@@ -4020,6 +4144,7 @@ class Orchestrator:
             skill_bundles.reset_turn(bundle_token)
             reset_carry_turn(carry_token)
             reset_action_origin(origin_token)
+            Orchestrator._settle_bill(self, text)   # H374: paid calls of a turn that ended early
             _TURN_METER_MAPS.reset(meter_token)
             project_context.reset(project_token)
             titles = _TURN_TITLE.get()
@@ -4214,9 +4339,15 @@ class Orchestrator:
             logger.info(f"Handoff detected: {handoff_target}")
             if set(responses) == {"jarvis"}:   # its words are not in the merged reply
                 session_runtime.note_no_answer()
+            # The second call rebuilds the per-agent maps; the agent that handed over still
+            # used a model, and its route and counts stay with it.
+            kept = {name: dict(getattr(self, name)) for name in (
+                "_last_models", "_last_endpoints", "_last_routes", "_last_reported_usage")}
             handoff_responses = await self._call_agents_parallel(
                 [handoff_target], text, response_context, plugin_data
             )
+            for name, before in kept.items():
+                setattr(self, name, {**before, **getattr(self, name)})
             responses.update(handoff_responses)
 
         was_synthesized = len(responses) > 1 or "jarvis" not in responses
@@ -4390,6 +4521,7 @@ class Orchestrator:
             skill_bundles.reset_turn(bundle_token)
             reset_carry_turn(carry_token)
             reset_action_origin(origin_token)
+            Orchestrator._settle_bill(self, text)   # H374: paid calls of a turn that ended early
             _TURN_METER_MAPS.reset(meter_token)
             project_context.reset(project_token)
             titles = _TURN_TITLE.get()
@@ -4640,6 +4772,7 @@ class Orchestrator:
                 # Tokens served from a Gemini context cache this turn (0 unless a
                 # cache binding is actually acquired below).
                 cached_tok = 0
+                uncached_prompt = None   # H374: a fallback model has no use for the cached tail
                 try:
                     if prepared is not None:
                         prepared.check(self.llm_router, agent_id, prepared.prompt, self.session_id)
@@ -4728,6 +4861,7 @@ class Orchestrator:
                             )
                             if cache_binding is not None:
                                 request_binding = cache_binding
+                                uncached_prompt = prompt
                                 tail_history = "\n".join(
                                     history_parts[cache_binding.cached_prefix_count :]
                                 )
@@ -4849,22 +4983,29 @@ class Orchestrator:
                             agent_id=getattr(agent, "id", None) or agent_id,
                             context_window=(effective_window.authoritative_tokens()
                                             if effective_window is not None else None)):
-                        response = await agent.generate_response(
-                            backend=guarded_backend,
-                            effective_window=effective_window,
-                            model=model,
-                            prompt=prompt,
-                            system=system_prompt,
-                            max_tokens=eff_max_tokens,
-                            temperature=temperature,
-                            on_token=on_token,
-                            wall_seconds=wall_seconds,
-                            usage_sink=_meter,
-                            session_id=self.session_id,
-                            clock_snapshot=prompt_clock.get(),
-                            **({"prepared_route": prepared, "cached_input_tokens": cached_tok}
-                               if prepared is not None else {}),
-                        )
+                        try:
+                            response = await agent.generate_response(
+                                backend=guarded_backend,
+                                effective_window=effective_window,
+                                model=model,
+                                prompt=prompt,
+                                system=system_prompt,
+                                max_tokens=eff_max_tokens,
+                                temperature=temperature,
+                                on_token=on_token,
+                                wall_seconds=wall_seconds,
+                                usage_sink=_meter,
+                                session_id=self.session_id,
+                                clock_snapshot=prompt_clock.get(),
+                                **({"prepared_route": prepared, "cached_input_tokens": cached_tok}
+                                   if prepared is not None else {}),
+                                **({"uncached_prompt": uncached_prompt} if uncached_prompt is not None else {}),
+                            )
+                        except BaseException:
+                            self._note_model_calls(agent_id, alternatives.get(agent_id), model, route_name,
+                                                   self._last_reported_usage.get(agent_id),
+                                                   endpoint=endpoint_meter(backend))
+                            raise
                 synthesized = response
                 record_agent_observation(
                     agent_id, 'answered' if isinstance(response, str) and response.strip()
@@ -4874,10 +5015,19 @@ class Orchestrator:
                 # is the thing that ran — not the agent's configured model, which no
                 # agents.yaml entry sets and which therefore reads as a local id for
                 # every agent on every route.
-                self._last_models[agent_id] = alternatives.get(agent_id, model or "")
-                # A local model that answered instead is not the endpoint's call.
-                self._last_endpoints[agent_id] = (None if agent_id in alternatives
-                                                  else endpoint_meter(backend))
+                self._last_models[agent_id] = model or ""
+                self._last_endpoints[agent_id] = endpoint_meter(backend)
+                self._note_model_calls(agent_id, alternatives.get(agent_id), model, route_name,
+                                       self._last_reported_usage.get(agent_id), response,
+                                       endpoint=endpoint_meter(backend))
+                if agent_id in alternatives:
+                    # H374: label the turn by the fallback model that served it; every
+                    # model is billed for its own calls.
+                    route_name = self._last_routes[agent_id] = alternatives[agent_id].route
+                    self._last_models[agent_id] = alternatives[agent_id].model
+                    # Another model that answered instead is not the endpoint's call.
+                    self._last_endpoints[agent_id] = None
+                    prompt, cached_tok = uncached_prompt or prompt, 0
                 self._last_latencies[agent_id] = (time.perf_counter() - t_s0) * 1000
                 # DRA-24: the real size of the request that just went out. With a cache
                 # bound, `prompt` was rebuilt from tail history only and the system
@@ -4913,6 +5063,7 @@ class Orchestrator:
             primary_floor = self._last_timeout_floor.get(agent_id)
             primary_cached = self._last_cached_tokens.get(agent_id, 0)
             primary_prompt = self._last_prompt_tokens.get(agent_id, 0)
+            primary_usage = self._last_reported_usage.get(agent_id)
             if plan is not None:
                 secondary_responses = await self._call_agents_parallel_prepared(
                     secondaries, text, intent.context, plugin_data, prepared_plan=plan)
@@ -4920,11 +5071,11 @@ class Orchestrator:
                 secondary_responses = await self._call_agents_parallel(
                     secondaries, text, intent.context, plugin_data
                 )
-            # _call_agents_parallel rebuilds all five per-agent maps — re-insert the
+            # _call_agents_parallel rebuilds the per-agent maps — re-insert the
             # primary so _record_interactions scores it with its real route, its real
-            # model and the real size of the request it streamed. Secondaries stay on
-            # the fallback estimate: that path bills them uncached, which is what they
-            # are.
+            # model, what its provider reported and the real size of the request it
+            # streamed. Secondaries stay on the fallback estimate: that path bills them
+            # uncached, which is what they are.
             self._last_routes[agent_id] = primary_route
             self._last_models[agent_id] = primary_model
             self._last_endpoints[agent_id] = primary_endpoint
@@ -4933,6 +5084,8 @@ class Orchestrator:
                 self._last_timeout_floor[agent_id] = primary_floor
             self._last_cached_tokens[agent_id] = primary_cached
             self._last_prompt_tokens[agent_id] = primary_prompt
+            if primary_usage is not None:
+                self._last_reported_usage[agent_id] = primary_usage
             responses = {agent_id: synthesized, **secondary_responses}
             try:
                 synthesized = await self._synthesize(responses, intent)
@@ -7632,6 +7785,7 @@ class Orchestrator:
         from .llm.usage_context import observer_scope
 
         reported_usage = {}
+        fallback_routes: dict[str, str] = {}   # H374: the route that really served an agent
 
         async def _run_agent(agent_id: str) -> tuple[str, str, float, str]:
             prepared = plan.routes[agent_id] if plan is not None else None
@@ -7690,15 +7844,23 @@ class Orchestrator:
                 with fallback_models() as alternatives, observer_scope(meter):
                     from .restart_runtime import runtime_for
 
-                    resp = await asyncio.wait_for(
-                        runtime_for(self).bind_child_operation(
-                            lambda: self.agents[agent_id].process(enriched_text, agent_context,
-                            **({"prepared": prepared} if prepared is not None else {}))),
-                        timeout=seconds,
-                    )
-                if agent_id in alternatives:
-                    self._last_models[agent_id] = alternatives[agent_id]
-                    self._last_endpoints[agent_id] = None
+                    resp = None
+                    try:
+                        resp = await asyncio.wait_for(
+                            runtime_for(self).bind_child_operation(
+                                lambda: self.agents[agent_id].process(enriched_text, agent_context,
+                                **({"prepared": prepared} if prepared is not None else {}))),
+                            timeout=seconds,
+                        )
+                    finally:   # a turn that ran out of time or failed still used these models
+                        if agent_id in alternatives:
+                            self._last_models[agent_id] = alternatives[agent_id].model
+                            self._last_endpoints[agent_id] = None
+                            fallback_routes[agent_id] = alternatives[agent_id].route
+                        self._note_model_calls(
+                            agent_id, alternatives.get(agent_id), self._last_models[agent_id], route_name,
+                            reported_usage.get(agent_id), resp,
+                            endpoint=endpoint_meter(timeout_backend) if route_name else None)
                 if isinstance(resp, str) and resp.strip():
                     if (resp in (LOCAL_SELECTION_UNAVAILABLE_REPLY, CLOUD_SELECTION_UNAVAILABLE_REPLY)
                             or resp.startswith(f"[{agent_id} no LLM backend]")):
@@ -7785,7 +7947,8 @@ class Orchestrator:
         for agent_id, resp, latency, _origin in results_list:
             results[agent_id] = resp
             self._last_latencies[agent_id] = latency
-            route = plan.routes[agent_id].route if plan is not None else self._route_for_agent(agent_id, text)
+            route = fallback_routes.get(agent_id) or (
+                plan.routes[agent_id].route if plan is not None else self._route_for_agent(agent_id, text))
             if route:
                 self._last_routes[agent_id] = route
         return results
@@ -7828,7 +7991,21 @@ class Orchestrator:
                 if aid != "jarvis" and response:
                     responses[aid] = f"{response}\n\n{block}"
                     break
-        return await jarvis.synthesize(responses, intent, in_character=in_character)
+        from .cost_tracker import _route_locality
+        from .llm.fallback_settings import local_fallbacks
+        from .llm.local_fallback import merge_meter
+
+        # H374: a cloud row may not join what a local model wrote. A route nobody recorded
+        # counts as local.
+        routes = getattr(self, "_last_routes", {})
+        local_work = bool(local_fallbacks()) and any(
+            _route_locality(routes.get(aid, "")) != "cloud" for aid, reply in responses.items() if reply)
+        with merge_meter() as calls:
+            try:
+                return await jarvis.synthesize(responses, intent, in_character=in_character,
+                                               **({"local_work": True} if local_work else {}))
+            finally:
+                self._last_merge_calls = calls
 
     async def run_heartbeat(self, agent_id: str) -> Optional[str]:
         # 0.62: a system profile with background_autonomy=False (gaming/multimedia)
@@ -8062,29 +8239,37 @@ class Orchestrator:
                 try:
                     from agents.core import cost_tracker
                     routed_model = getattr(self, "_last_models", {}).get(agent_id) or ""
-                    metered = cost_tracker.record(
-                        agent_id,
-                        metadata["input_tokens"],
-                        metadata["output_tokens"],
-                        model=routed_model or cost_tracker.UNPRICED_MODEL,
-                        provider_usage=reported is not None,
-                        endpoint=getattr(self, "_last_endpoints", {}).get(agent_id),
-                        # The route decides whether money moved; the id cannot. A paid
-                        # OpenRouter id like "deepseek/deepseek-chat" reads exactly like
-                        # an Ollama tag, and pricing the local families on the string
-                        # alone metered a whole provider class at a measured $0.00.
-                        route=agent_route or "",
-                        # H403: the conversation this turn served, under the key its
-                        # background review records under, so what a session cost —
-                        # reviews included — is one row.
-                        session_id=Orchestrator._review_key(getattr(self, "session_id", None)), purpose="turn",
-                    )
+                    served = getattr(self, "_last_model_calls", {}).pop(agent_id, None)
+                    if served:
+                        # H374: several models may have served this agent; a free one that
+                        # finished must not hide what a paid one cost, nor the other way round.
+                        metered = self._record_model_calls(
+                            agent_id, served,
+                            getattr(self, "_last_prompt_tokens", {}).get(agent_id) or estimate_tokens(text),
+                            estimate_tokens(resp))
+                    else:
+                        metered = cost_tracker.record(
+                            agent_id,
+                            metadata["input_tokens"],
+                            metadata["output_tokens"],
+                            model=routed_model or cost_tracker.UNPRICED_MODEL,
+                            provider_usage=reported is not None,
+                            endpoint=getattr(self, "_last_endpoints", {}).get(agent_id),
+                            # The route decides whether money moved; the id cannot. A paid
+                            # OpenRouter id like "deepseek/deepseek-chat" reads exactly like
+                            # an Ollama tag, and pricing the local families on the string
+                            # alone metered a whole provider class at a measured $0.00.
+                            route=agent_route or "",
+                            # H403: the conversation this turn served, under the key its
+                            # background review records under, so what a session cost —
+                            # reviews included — is one row.
+                            session_id=Orchestrator._review_key(getattr(self, "session_id", None)), purpose="turn",
+                        )
                 except Exception:
                     logger.debug("cost record skipped", exc_info=True)
                 # A call the ledger did not take is a call without a known price, not a free one.
-                self._last_metered_calls[agent_id] = metered = metered or {
-                    "model": "", "locality": "unknown", "input_tokens": metadata["input_tokens"],
-                    "output_tokens": metadata["output_tokens"], "cost_usd": 0.0, "priced": False}
+                self._last_metered_calls[agent_id] = metered = metered or _unmetered_call(
+                    metadata["input_tokens"], metadata["output_tokens"])
                 # H10.17: append to the per-agent run-history timeline.
                 if getattr(self, "run_history", None) is not None:
                     try:
@@ -8108,6 +8293,20 @@ class Orchestrator:
                         old_cfg = dict(agent.config)
                         old_cfg["tier"] = target
                         agent.config = old_cfg
+
+        # H374: a cloud model that joined the answers is a paid call of this turn too.
+        try:
+            merged, self._last_merge_calls = getattr(self, "_last_merge_calls", ()), []
+            if merged:
+                joined = self._record_model_calls(
+                    "jarvis", merged, estimate_tokens(text), estimate_tokens(synthesized))
+                # What a page says the turn cost includes it.
+                own = self._last_metered_calls.get("jarvis")
+                self._last_metered_calls["jarvis"] = (
+                    {**_joined_metered(own, joined), "model": own["model"], "locality": own["locality"]}
+                    if own else joined)
+        except Exception:
+            logger.debug("cost record of the joined answer skipped", exc_info=True)
 
         # Auto-promotion: only when learning.auto_promote is ON (default OFF).
         if self.get_setting("learning.auto_promote", False):

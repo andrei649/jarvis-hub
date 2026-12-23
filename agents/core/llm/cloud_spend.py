@@ -55,6 +55,11 @@ def _reason(router) -> str:
     return ""
 
 
+def blocked(router) -> str:
+    """Why the cap holds cloud requests, or empty; for a caller that reports it itself."""
+    return _reason(router)
+
+
 def refusal(router) -> str:
     from agents.core.turn_notices import record_turn_notice
 

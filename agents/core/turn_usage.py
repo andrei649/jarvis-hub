@@ -36,6 +36,7 @@ _MAX_PROVIDER = 71
 _MODEL_NAME = re.compile(r"\A[\x21-\x7e]{1,256}\Z")
 _CURRENT: ContextVar[TurnUsage | None] = ContextVar("turn_usage_collector", default=None)
 _MODEL: ContextVar[_Generation | None] = ContextVar("turn_usage_model", default=None)
+_SHARE: ContextVar[_Share | None] = ContextVar("turn_usage_share", default=None)
 
 
 def _identity(value: Any, limit: int) -> str | None:
@@ -243,6 +244,14 @@ def physical_transport_entry(request: Any) -> _TransportEntry:
     return _TransportEntry(_owner(), request, time.monotonic())
 
 
+@dataclass(slots=True)
+class _Share:
+    """The priced cost of a run inside the turn that has cost rows of its own."""
+
+    collector: TurnUsage
+    cost_usd: float = 0.0
+
+
 class TurnUsage:
     """One request's mutable accounting state; snapshots are immutable copies."""
 
@@ -266,6 +275,7 @@ class TurnUsage:
         self._reply_calls: list[dict[str, str]] | None = None
         self._reply_usage: dict | None = None
         self._cache_reads: int | None = 0
+        self._in_ledger_usd = 0.0
 
     def claim_session(self, session_id: str) -> bool:
         """One collector may attribute one turn in one session."""
@@ -500,20 +510,23 @@ class TurnUsage:
                       + cache_read * rate) / 1_000_000
             self._add_cost(pair, amount)
 
-    @staticmethod
-    def _add_cost(pair: _Pair, amount: float) -> None:
+    def _add_cost(self, pair: _Pair, amount: float) -> None:
         if not math.isfinite(amount) or not 0 <= amount <= _MAX_COST:
             pair.unknown_cost = True
             return
         pair.estimated_cost_usd += amount
+        share = _SHARE.get()
+        if share is not None and share.collector is self:
+            share.cost_usd += amount
         pair.priced = True
         if pair.estimated_cost_usd > _MAX_COST:
             pair.unknown_cost = True
 
     def known_cost_usd(self) -> float:
-        """Admission can count earlier priced requests even while another is pending."""
+        """Admission can count earlier priced requests even while another is pending.
+        What a nested run already wrote to the daily ledger is not counted again."""
         with self._lock:
-            return sum(pair.estimated_cost_usd for pair in self._pairs.values())
+            return max(0.0, sum(pair.estimated_cost_usd for pair in self._pairs.values()) - self._in_ledger_usd)
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -596,6 +609,28 @@ def turn_usage_scope(*, on_progress: Callable[[dict], None] | None = None):
 
 def current_turn_usage() -> TurnUsage | None:
     return _CURRENT.get()
+
+
+@contextmanager
+def separately_billed_run():
+    """A run that writes its own cost rows before this scope ends (H374).
+
+    Inside an open turn its calls stay on the turn's receipt, but once the rows are written
+    the spend cap reads them from the ledger only. Outside a turn it gets a collector of its
+    own, so that its earlier rounds count toward the cap while it runs."""
+    collector = _CURRENT.get()
+    if collector is None or collector._closed:
+        with turn_usage_scope():
+            yield
+        return
+    share = _Share(collector)
+    token = _SHARE.set(share)
+    try:
+        yield
+    finally:
+        _SHARE.reset(token)
+        with collector._lock:
+            collector._in_ledger_usd += share.cost_usd
 
 
 @contextmanager

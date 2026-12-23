@@ -602,7 +602,11 @@ export async function postReconnectStream(path: '/chat/stream', body: unknown, o
 
 export async function apiPut<T = unknown>(path: string, body?: unknown, opts?: { admin?: boolean; conflictIsExpected?: boolean; timeoutMs?: number }): Promise<T> {
   const res = await request('PUT', path, body, opts);
-  if (res.status === 409 && opts?.conflictIsExpected) throw Object.assign(new Error('Revision changed'), {status:409});
+  if (res.status === 409 && opts?.conflictIsExpected) {
+    // The refusal body says whether this is a changed revision or a question for the owner.
+    const refusal = await res.json().catch(() => undefined);
+    throw Object.assign(new Error('Revision changed'), {status:409, body: refusal});
+  }
   if (!res.ok) await failMutation('PUT', path, res);
   return res.json() as Promise<T>;
 }

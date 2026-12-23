@@ -1017,7 +1017,7 @@ class Agent:
                                 temperature, on_token=None, wall_seconds=None,
                                 usage_sink=None, session_id=None, effective_window=None,
                                 clock_snapshot=CLOCK_UNSET, prepared_route=None,
-                                cached_input_tokens=0) -> str:
+                                cached_input_tokens=0, uncached_prompt=None) -> str:
         import asyncio
         from contextlib import nullcontext
 
@@ -1126,7 +1126,7 @@ class Agent:
 
             sink = capture_h391_usage
         from . import trajectory  # H652: the whole turn, kept for training export (opt-in)
-        from .llm.local_fallback import fallback_models
+        from .llm.local_fallback import fallback_models, record_answer
         from .session_runtime import answering, note_answer
         with (fallback_models() as alternatives,
               clock_scope(manager, snapshot), session_scope(sid), observer_scope(sink) as observer,
@@ -1144,7 +1144,11 @@ class Agent:
                     compaction=compaction if compaction is not None and compaction.session_id == sid else None,
                     **({"recoverable_ollama": recoverable_ollama} if recoverable_ollama else {}),
                     **({"deadline": deadline} if deadline is not None else {}),
+                    **({"uncached_prompt": uncached_prompt} if uncached_prompt is not None else {}),
                 )
+            if getattr(self, "id", None) in alternatives:
+                # H374: the audit log names the provider and model that really answered.
+                await asyncio.to_thread(record_answer, self.id, alternatives[self.id], response)
             if egress_scrubber is not None and raw_on_token is not None:
                 flushed_tail = egress_scrubber.flush()
                 if flushed_tail:
@@ -1221,6 +1225,7 @@ class Agent:
         compaction=None,
         recoverable_ollama=None,
         deadline=None,
+        uncached_prompt=None,
     ) -> str:
         """Generate through the optional tool loop or the legacy backend path.
 
@@ -1243,6 +1248,8 @@ class Agent:
         from .llm.job_selection import selected_window
         from .llm.request_context import current_session
         projection = None
+        # A fallback model may see this text; a cached prompt is only the uncached tail.
+        full_prompt = prompt if uncached_prompt is None else uncached_prompt
         if web_turn_active():
             projection = cloud_prompt(getattr(self, "llm_router", None), backend, model, self.id, current_session())
         dispatch = None
@@ -1291,9 +1298,10 @@ class Agent:
             check = getattr(getattr(self, "llm_router", None), "check_data_handling", None)
             if callable(check):
                 budget["before_model_call"] = lambda: check(backend, model)
-            from .llm.local_fallback import local_order
+            from .llm.local_fallback import model_order
 
-            order = local_order(self, backend, model) if prepared_route is None and projection is None else None
+            order = (model_order(self, backend, model, prompt=prompt, full_prompt=full_prompt, dispatch=dispatch)
+                     if prepared_route is None else None)
             if order is not None:
                 budget["local_order"] = order
             try:
@@ -1311,7 +1319,7 @@ class Agent:
                     )
             finally:
                 if order is not None:
-                    order.active = False
+                    await order.aclose()
             if on_token is not None and (response or "").strip():
                 emitted = on_token(response)
                 if inspect.isawaitable(emitted):
@@ -1327,13 +1335,13 @@ class Agent:
         agent_id = getattr(self, "id", "")
         steering = None
 
-        def stage_prompt():
+        def stage_prompt(text=prompt):
             nonlocal steering
             # Rebuild from the original so a retry includes new guidance without duplicating the prefix.
             steering = prepare_steering_rows(agent_id)
             if not steering.rows:
-                return prompt
-            return "\n\n".join([prompt, *(row["content"] for row in steering.rows)])
+                return text
+            return "\n\n".join([text, *(row["content"] for row in steering.rows)])
 
         final_prompt = stage_prompt()
         check_final_request(final_prompt)
@@ -1361,13 +1369,16 @@ class Agent:
                     wire_model, send, guard, deadline, wall_seconds=turn_wall)
             return await send()
 
-        with text_usage_scope(usage_sink):
-            if prepared_route is None and projection is None:
-                from .llm.local_fallback import plain_text
+        order = None
+        if prepared_route is None:
+            from .llm.local_fallback import model_order, plain_text
 
+            order = model_order(self, backend, model, prompt=prompt, full_prompt=full_prompt, dispatch=dispatch)
+        with text_usage_scope(usage_sink if order is None else order.metered(usage_sink)):
+            if prepared_route is None:
                 response = await plain_text(
                     self, backend, model, stage_prompt, system, max_tokens, temperature,
-                    primary, on_token if streaming else None, compaction, deadline,
+                    primary, on_token if streaming else None, compaction, deadline, order,
                 )
             else:
                 response = await primary(on_token)
@@ -1554,8 +1565,31 @@ class Agent:
             return set()
         return {a for a, resp in responses.items() if a in LOCAL_ONLY_AGENTS and resp}
 
+    def _join_answers(self, responses: dict[str, str]) -> str:
+        """The agents' answers side by side, without a model."""
+        return " | ".join(f"[{agent_id}]: {self._strip_control_tokens(resp)}"
+                          for agent_id, resp in responses.items() if agent_id != "jarvis" and resp)
+
+    def _unjoined(self, responses: dict[str, str], reply: str) -> str:
+        """What to say when no model could join the answers: the answers themselves, or
+        *reply*, the merge model's own failure, when there is none."""
+        from .orchestrator import is_failed_turn_reply
+        from .turn_notices import record_turn_notice
+
+        joined = self._join_answers({agent_id: resp for agent_id, resp in responses.items()
+                                     if isinstance(resp, str) and not is_failed_turn_reply(agent_id, resp)})
+        if not joined:
+            return reply
+        record_turn_notice("answers_not_joined", "No model was available to join the answers, "
+                                                 "so each answer is shown as it was given.")
+        return joined
+
     @hard_local_synthesis
-    async def synthesize(self, responses: dict[str, str], intent, in_character: bool = False) -> str:
+    async def synthesize(self, responses: dict[str, str], intent, in_character: bool = False,
+                         local_work: bool = False) -> str:
+        """Merge the agents' answers into one reply. When the model that merges fails, the
+        owner's fallback list applies (H374); *local_work* keeps its cloud rows away from an
+        answer that a local model wrote."""
         jarvis_only = all(k == "jarvis" for k in responses)
         if jarvis_only:
             return responses.get("jarvis", "Done, sir.")
@@ -1567,11 +1601,7 @@ class Agent:
                 agent_reports += f"\n{agent_id}: {clean}"
 
         if not agent_reports.strip() or not self.llm_router:
-            parts = []
-            for agent_id, resp in responses.items():
-                if agent_id != "jarvis" and resp:
-                    parts.append(f"[{agent_id}]: {self._strip_control_tokens(resp)}")
-            return " | ".join(parts) if parts else "Done, sir."
+            return self._join_answers(responses) or "Done, sir."
 
         model = self.config.get("model", "google/gemma-4-31b-a4b")
         system_prompt = self.system_prompt()
@@ -1657,6 +1687,7 @@ class Agent:
             manager = getattr(self.llm_router, "model_manager", None)
             residency = manager.using(model) if (manager is not None and route_name.startswith("local")) else _NullCtx()
 
+            base_prompt = system_prompt
             system_prompt = self.model_system_prompt(backend, model, system_prompt, allow_tools=False)
             async with residency:
                 await self._ensure_resident(route_name, model)
@@ -1667,26 +1698,76 @@ class Agent:
                 from .llm.data_handling import physical_request_scope
                 guard = (lambda: check(backend, model, route_name)) if callable(check) else None
                 from .turn_usage import model_usage_scope
-                with model_usage_scope(model=model, route=route_name, primary=False,
-                                       agent_id=self.id), physical_request_scope(guard):
-                    response = await backend.generate(
-                        model=model,
-                        prompt=prompt,
-                        system=system_prompt,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                    )
+
+                async def merge(_on_token=None):
+                    with model_usage_scope(model=model, route=route_name, primary=False,
+                                           agent_id=self.id), physical_request_scope(guard):
+                        return await backend.generate(
+                            model=model,
+                            prompt=prompt,
+                            system=system_prompt,
+                            max_tokens=max_tokens,
+                            temperature=temperature,
+                        )
+
+                response = await self._merge_in_order(
+                    merge, backend, model, route_name, prompt, base_prompt, max_tokens, temperature,
+                    local_work or bool(strict_local))
+            from .llm.base import is_backend_failure_reply
+            if isinstance(response, str) and (not response.strip() or is_backend_failure_reply(response.lstrip())):
+                return self._unjoined(responses, response)
             return response
         except (LocalBackendUnavailableError, RuntimeError, AttributeError):
             # The deterministic join: no model call, so nothing can egress. AttributeError
             # joins the list for SEC-B1 — a router with no `local_backend` at all must end
             # up here rather than falling back to select_backend, which is the cloud-
             # eligible path this whole floor exists to avoid.
-            parts = []
-            for agent_id, resp in responses.items():
-                if agent_id != "jarvis" and resp:
-                    parts.append(f"[{agent_id}]: {self._strip_control_tokens(resp)}")
-            return " | ".join(parts) if parts else "Done, sir."
+            return self._join_answers(responses) or "Done, sir."
+
+    async def _merge_in_order(self, merge, backend, model, route_name, prompt, system,
+                              max_tokens, temperature, local_work) -> str:
+        """Run the merge, then the owner's list if its model fails, and hand the paid calls
+        to the turn's bill."""
+        import asyncio
+
+        from .cost_tracker import route_bills_nothing
+        from .llm.base import is_backend_failure_reply
+        from .llm.custom_endpoint_options import endpoint_meter
+        from .llm.local_fallback import (
+            ModelCalls,
+            fallback_models,
+            model_order,
+            plain_text,
+            record_answer,
+            report_merge,
+        )
+        from .llm.tokenizer import estimate_tokens
+        from .llm.usage_context import text_usage_scope
+
+        order = model_order(self, backend, model, prompt=prompt, merge=True, local_work=local_work)
+        only = ModelCalls(model, route_name, endpoint=endpoint_meter(backend))
+        finished = False
+        with fallback_models() as served:
+            try:
+                with text_usage_scope(only.add if order is None else order.metered(None)):
+                    response = await plain_text(
+                        self, backend, model, lambda text=prompt: text, system, max_tokens, temperature,
+                        merge, None, None, None, order)
+                finished = True
+                if getattr(self, "id", None) in served:
+                    await asyncio.to_thread(record_answer, self.id, served[self.id], response)
+                return response
+            finally:
+                answer = served.get(getattr(self, "id", None))
+                rows = answer.billed(route_name) if answer else [only if order is None else order.calls[0]]
+                rows[0].sent = rows[0].sent or estimate_tokens(prompt) + estimate_tokens(system)
+                if finished and isinstance(response, str) and not is_backend_failure_reply(response.lstrip()):
+                    rows[-1].answered = True
+                if not finished:   # refused before it was sent, or stopped: only what was counted
+                    rows = [row for row in rows if row.usage is not None and row.usage.reported]
+                # A merge on this computer costs nothing and was never a row of its own.
+                if any(not route_bills_nothing(row.route) for row in rows):
+                    report_merge(rows)
 
     def _strip_control_tokens(self, text: str) -> str:
         import re

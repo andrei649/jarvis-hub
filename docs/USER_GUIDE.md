@@ -102,6 +102,8 @@ services (Tavily, Exa, Brave Search, Parallel), the cloud model providers that t
 - **Search services from Hermes** (Exa, Brave Search, Parallel) answer only when chosen
   ("Use", or `NERVA_WEB_BACKEND` in `.env`); automatic search never picks or falls back to them.
 - **Test** asks that one provider or search service whether the key works, in plain words.
+- For a second and third choice when a model is rate limited or down, see
+  [model fallbacks](model-fallbacks.md).
 - **Use** picks the search service or the cloud model provider (with its model). If the
   choice needs your acknowledgement (data handling not verified, no known price), one card
   shows the facts and "I understand, use it" records your consent in the audit log.

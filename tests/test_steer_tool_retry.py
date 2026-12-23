@@ -15,7 +15,11 @@ FAILURE = "⚠️ The local LM Studio model hit an error and couldn't answer."
 
 
 class LocalOrder:
-    def __init__(self, *, window=16000):
+    cloud = False
+    cloud_dispatch = None
+
+    def __init__(self, backend, *, window=16000):
+        self.backend = backend
         self.native = SimpleNamespace(context_window=lambda model: window)
         self.index = 0
 
@@ -23,7 +27,7 @@ class LocalOrder:
     def model(self):
         return ("first", "second", "third")[self.index]
 
-    def advance(self, reply, failures, usage_sink):
+    def advance(self, reply, failures, usage_sink, messages=None, fits=None):
         if self.index == 2 or not is_backend_failure_reply(reply):
             return False
         self.index += 1
@@ -33,7 +37,10 @@ class LocalOrder:
     def dispatch(self, status_window, *, check_tool_payload):
         yield
 
-    def guard(self):
+    def received(self, turn, answered):
+        pass
+
+    def before_tools(self):
         pass
 
 
@@ -65,11 +72,12 @@ async def test_corrections_arriving_during_failed_tool_round_reach_each_alternat
                                 finish_reason="tool_calls")
             return ToolTurn(content="done", finish_reason="stop")
 
+    backend = Backend()
     with steering_scope(channel, agent_id="jarvis"):
         result = await runtime.run(
-            agent_id="jarvis", backend=Backend(), model="first", prompt="synthetic",
+            agent_id="jarvis", backend=backend, model="first", prompt="synthetic",
             system="AUTHORITY", max_tokens=64, temperature=0,
-            local_order=LocalOrder(), event_sink=events.append,
+            local_order=LocalOrder(backend), event_sink=events.append,
         )
 
     assert result == "done" and len(requests) == 5
@@ -98,11 +106,12 @@ async def test_rejected_alternate_keeps_new_correction_pending():
             channel.push(SteerMessage("child", "keep this correction"))
             return ToolTurn(content=FAILURE, finish_reason="stop")
 
+    backend = Backend()
     with steering_scope(channel, agent_id="jarvis"):
         await runtime.run(
-            agent_id="jarvis", backend=Backend(), model="first", prompt="synthetic",
+            agent_id="jarvis", backend=backend, model="first", prompt="synthetic",
             system="AUTHORITY", max_tokens=64, temperature=0,
-            local_order=LocalOrder(window=100),
+            local_order=LocalOrder(backend, window=100),
         )
 
     assert len(requests) == 1 and channel.pending == 2 and channel.delivered == []
@@ -123,11 +132,12 @@ async def test_exhausted_alternates_leave_staged_corrections_pending():
                 channel.push(SteerMessage("child", "late correction"))
             return ToolTurn(content=FAILURE, finish_reason="stop")
 
+    backend = Backend()
     with steering_scope(channel, agent_id="jarvis"):
         result = await runtime.run(
-            agent_id="jarvis", backend=Backend(), model="first", prompt="synthetic",
+            agent_id="jarvis", backend=backend, model="first", prompt="synthetic",
             system="AUTHORITY", max_tokens=64, temperature=0,
-            local_order=LocalOrder(),
+            local_order=LocalOrder(backend),
         )
 
     assert result == FAILURE and [r["model"] for r in requests] == ["first", "second", "third"]

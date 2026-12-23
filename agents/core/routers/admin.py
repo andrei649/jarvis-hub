@@ -55,7 +55,14 @@ from agents.core.web_helpers import mask_secret, nocache_json, read_bounded_body
 logger = logging.getLogger("jarvis.web")
 
 # Settings-DB functions are leaf imports (no edge back into web.py).
-from agents.core.settings_db import get_all, get_category, put_category, route_only_problems, validate_category
+from agents.core.settings_db import (
+    get_all,
+    get_category,
+    get_value,
+    put_category,
+    route_only_problems,
+    validate_category,
+)
 from agents.core.security.types import SecurityEvent, SecurityEventType
 from agents.core.security.token_store import SCOPES, get_token_store
 
@@ -334,11 +341,30 @@ async def _reviewed_model_write(request, schema, apply, read, key, section, inva
     return await read(request)
 
 
+def _confirm_choices(values, *, confirm_expensive, acknowledge_training, surface, current):
+    """Run the model-selection guards (H378) for a reviewed write: None, or the refusal."""
+    from agents.core.llm import selection_guards as sg
+
+    try:
+        findings = sg.enforce(sg.choices_from_settings("llm", values, current),
+                              confirm_expensive=confirm_expensive, acknowledge_training=acknowledge_training)
+        sg.record(findings, surface)
+    except sg.SelectionRefused as refused:
+        return nocache_json(refused.payload(), status_code=409)
+    except sg.ConsentNotRecorded as exc:
+        return nocache_json({"error": "consent_not_recorded", "detail": str(exc)}, status_code=503)
+    return None
+
+
 class FallbackEdit(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     rows: list[dict[str, str]] = Field(max_length=4)
     acknowledge_context: bool
+    # H374: needed when a cloud model is added to the list.
+    acknowledge_cloud: bool = False
+    confirm_expensive: bool = False
+    acknowledge_training: bool = False
 
 
 def _fallback_view(identity):
@@ -389,7 +415,7 @@ def _saved_selectors(view):
     from agents.core.llm.fallback_settings import wire_model
 
     return {wire_model(row["provider"], row["model"]): row["model"] for row in view["rows"]
-            if row["provider"] == view["provider"] and row["origin"] == view["origin"]}
+            if "origin" in row and row["provider"] == view["provider"] and row["origin"] == view["origin"]}
 
 
 async def _fallback_catalog(view):
@@ -414,8 +440,40 @@ async def _fallback_catalog(view):
     return list(choices.values())
 
 
+def _cloud_fallback_catalog():
+    """Cloud providers with a key on this hub, for a fallback row. No provider is contacted."""
+    from agents.core.llm.fallback_settings import cloud_fallback_providers, provider_host
+    from agents.core.llm.providers import provider_catalog
+
+    known = cloud_fallback_providers()
+    rows = []
+    for item in provider_catalog():
+        host = provider_host(item["id"]) if item["id"] in known and item["configured"] else ""
+        if host:
+            models = [m for m in dict.fromkeys(_known_models(item)) if m]
+            rows.append({"provider": item["id"], "name": item["display_name"], "host": host, "models": models})
+    return rows
+
+
+def _known_models(item):
+    """The provider's declared models and the one already chosen for it, offline."""
+    setting = {"gemini": "gemini_model", "anthropic": "claude_model"}.get(item["id"])
+    chosen = get_value("llm", setting) if setting else (
+        get_value("llm", "compatible_model") if get_value("llm", "compatible_provider") == item["id"] else "")
+    from agents.core.llm.fallback_settings import fixed_models
+
+    offered = fixed_models(item["id"])
+    models = (chosen, *(item["fallback_models"] if offered is None else offered))
+    return [m for m in models if _displayable_model(m) and (offered is None or m in offered)]
+
+
 def _edit_fallbacks(identity, edit):
-    from agents.core.llm.fallback_settings import fallback_problem, wire_model
+    from agents.core.llm.fallback_settings import (
+        fallback_problem,
+        is_cloud_row,
+        provider_host,
+        wire_model,
+    )
 
     view = _fallback_view(identity)
     if view["managed"] or edit.revision != view["revision"]:
@@ -429,6 +487,12 @@ def _edit_fallbacks(identity, edit):
         if row in view["rows"]:
             continue
         provider = row["provider"]
+        if is_cloud_row(row):
+            # The owner accepts one destination; the hub must still send there.
+            if (not edit.acknowledge_cloud or not _displayable_model(row["model"])
+                    or row["host"] != provider_host(provider)):
+                return invalid
+            continue
         if (view["blocked"] or provider != view["provider"] or row["origin"] != view["origin"]
                 or not _displayable_model(row["model"])
                 or wire_model(provider, row["model"]) == wire_model(provider, view["primary"])):
@@ -436,6 +500,11 @@ def _edit_fallbacks(identity, edit):
     values = {"local_fallbacks": rows}
     if validate_category("llm", values) or route_only_problems("llm", values):
         return invalid
+    refused = _confirm_choices(values, confirm_expensive=edit.confirm_expensive,
+                               acknowledge_training=edit.acknowledge_training, surface="fallbacks",
+                               current=lambda key: view["rows"])
+    if refused is not None:
+        return refused
     if put_category("llm", values) != (1, []):
         return nocache_json({"error": "review_local_fallbacks"}, status_code=409)
     return None
@@ -443,12 +512,14 @@ def _edit_fallbacks(identity, edit):
 
 @router.get("/api/admin/local-fallbacks", dependencies=[Depends(admin_guard)])
 async def admin_local_fallbacks(request: Request, include_models: bool = False):
-    """Review the saved order. Only an explicit catalog request lists local models."""
+    """Review the saved order. Only an explicit catalog request lists local models and
+    the cloud providers that have a key."""
     identity = getattr(request.app.state, "runtime_profile", (None, None))
     try:
         view = await asyncio.to_thread(_fallback_view, identity)
         if include_models:
             view["models"] = await _fallback_catalog(view)
+            view["cloud"] = [] if view["managed"] else await asyncio.to_thread(_cloud_fallback_catalog)
     except (ValueError, RuntimeError, OSError, sqlite3.Error):
         return nocache_json({"error": "local_fallbacks_unavailable"}, status_code=503)
     return nocache_json(view)
