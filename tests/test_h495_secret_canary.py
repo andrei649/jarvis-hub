@@ -117,11 +117,15 @@ def _intent_log(tmp_path: Path) -> IntentLog:
 
 
 @pytest.fixture
-def known_redactor():
-    """Install a known-secret redactor for one test, and put back what was there."""
-    before = outbound_safety._known_redactor
-    yield outbound_safety.install_known_secret_redactor
-    outbound_safety.install_known_secret_redactor(before)
+def known_redactor(monkeypatch):
+    """Install a known-secret redactor for one test, and put back what was there.
+
+    The redactor and its stream attestation go back as a pair. Reinstalling the redactor
+    alone drops the attestation, and the outbound gate then holds every streamed reply
+    until its end for whatever test runs next in the same process."""
+    for name in ("_known_redactor", "_known_stream_attestation"):
+        monkeypatch.setattr(outbound_safety, name, getattr(outbound_safety, name))
+    return outbound_safety.install_known_secret_redactor
 
 
 @pytest.fixture
