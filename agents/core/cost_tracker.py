@@ -543,8 +543,13 @@ def _price_for(model: str, route: str = "") -> dict | None:
 def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
                      model: str = UNPRICED_MODEL, route: str = "", *,
                      session_id: str = "", purpose: str = "",
-                     provider_usage: bool | None = None):
+                     provider_usage: bool | None = None,
+                     endpoint: tuple[str, dict | None] | None = None):
     """Record token usage for an agent, pricing each call at its own model.
+
+    ``endpoint`` is ``(identity, declared price)`` for a call an owner's named endpoint
+    answered. Two of them may serve one model name, so the row names the endpoint, and the
+    price is the declared one or unknown: a vendor's list says nothing about them.
 
     H403: a call made for a conversation also names it — ``session_id`` with the
     ``purpose`` it served ("turn" when unsaid; "background_review" for the per-turn
@@ -569,6 +574,8 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
     """
     with _lock:
         _load_unlocked()
+        if endpoint is not None:
+            model = f"{endpoint[0]}/{model}"
         entry = _usage[agent_name]
         if entry["calls"] and not entry.get("models"):
             # The pre-model rollup named only its last model. Preserve that
@@ -582,7 +589,7 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
         entry["output_tokens"] += output_tokens
         entry["calls"] += 1
         entry["model"] = model
-        price = _price_for(model, route)
+        price = _price_for(model, route) if endpoint is None else endpoint[1]
         if price is None:
             logger.debug("unpriced model %r (route %r) — counted in tokens, not dollars",
                          model, route)
@@ -644,7 +651,8 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
 def record(agent_name: str, input_tokens: int, output_tokens: int,
            model: str = UNPRICED_MODEL, route: str = "", *,
            session_id: str = "", purpose: str = "",
-           provider_usage: bool | None = None):
+           provider_usage: bool | None = None,
+           endpoint: tuple[str, dict | None] | None = None):
     """Record one call after refreshing the shared ledger. Failures leave chat usable."""
     with _lock:
         try:
@@ -652,7 +660,7 @@ def record(agent_name: str, input_tokens: int, output_tokens: int,
                 _current_unlocked()
                 _record_unlocked(agent_name, input_tokens, output_tokens, model, route,
                                  session_id=session_id, purpose=purpose,
-                                 provider_usage=provider_usage)
+                                 provider_usage=provider_usage, endpoint=endpoint)
         except (CostMeterUnavailable, StoreLockError):
             _state["failed"] = True
             logger.warning("cost meter unavailable for recorded call")

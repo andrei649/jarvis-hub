@@ -7511,7 +7511,7 @@ def _validated_turn_usage(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict) or value.get("schema") != "nerva.turn.usage.v1":
         return None
     usage_bases = {"measured_zero", "provider_complete", "unknown"}
-    cost_bases = {"measured_zero", "local_zero", "price_table", "unknown"}
+    cost_bases = {"measured_zero", "local_zero", "price_table", "owner_price", "unknown"}
 
     def count(item: Any, limit: int) -> bool:
         return item is None or (type(item) is int and 0 <= item <= limit)
@@ -7525,6 +7525,11 @@ def _validated_turn_usage(value: Any) -> dict[str, Any] | None:
                                 and re.fullmatch(r"[A-Za-z0-9._/+:-]+", item) is not None
                                 and "://" not in item)
 
+    def model_name(item: Any) -> bool:
+        # The hub's rule: turn_usage.shown_model.
+        return item is None or (isinstance(item, str) and "//" not in item
+                                and re.fullmatch(r"[\x21-\x7e]{1,256}", item) is not None)
+
     def row(item: Any) -> bool:
         if not isinstance(item, dict):
             return False
@@ -7536,7 +7541,7 @@ def _validated_turn_usage(value: Any) -> dict[str, Any] | None:
         usage, basis = item.get("usage_basis"), item.get("cost_basis")
         if not (count(calls, 1_000_000) and count(inp, 1_000_000_000_000)
                 and count(out, 1_000_000_000_000) and cost(amount)
-                and identity(item.get("model"), 120) and identity(item.get("provider"), 64)
+                and model_name(item.get("model")) and identity(item.get("provider"), 71)
                 and isinstance(usage, str) and usage in usage_bases
                 and isinstance(basis, str) and basis in cost_bases):
             return False
@@ -7551,7 +7556,7 @@ def _validated_turn_usage(value: Any) -> dict[str, Any] | None:
             return amount is None
         if basis == "local_zero":
             return usage == "provider_complete" and amount == 0
-        if basis == "price_table":
+        if basis in {"price_table", "owner_price"}:
             return usage == "provider_complete" and amount is not None
         return False
 

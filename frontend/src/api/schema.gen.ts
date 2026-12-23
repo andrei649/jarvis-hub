@@ -19241,6 +19241,20 @@ export interface components {
                 [key: string]: string;
             } | null;
         };
+        /**
+         * ChangeBody
+         * @description One change at a time: a new display name, or the whole set of options.
+         */
+        ChangeBody: {
+            /** Name */
+            name?: string | null;
+            /** Options */
+            options?: {
+                [key: string]: unknown;
+            } | null;
+            /** Expected Revision */
+            expected_revision: number;
+        };
         /** ChannelReplyBody */
         ChannelReplyBody: {
             /** Text */
@@ -19646,6 +19660,10 @@ export interface components {
              * @default false
              */
             grant_destination: boolean;
+            /** Options */
+            options?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** CreateCardBody */
         CreateCardBody: {
@@ -21841,13 +21859,6 @@ export interface components {
             /** Project Id */
             project_id?: string | null;
         };
-        /** RenameBody */
-        RenameBody: {
-            /** Name */
-            name: string;
-            /** Expected Revision */
-            expected_revision: number;
-        };
         /** RenameSessionRequest */
         RenameSessionRequest: {
             /** Title */
@@ -23001,7 +23012,7 @@ export interface components {
              * Cost Basis
              * @enum {string}
              */
-            cost_basis: "price_table" | "local_zero" | "measured_zero" | "unknown";
+            cost_basis: "price_table" | "owner_price" | "local_zero" | "measured_zero" | "unknown";
         };
         /** UninstallSkillBody */
         UninstallSkillBody: {
@@ -37353,7 +37364,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["RenameBody"];
+                "application/json": components["schemas"]["ChangeBody"];
             };
         };
         responses: {

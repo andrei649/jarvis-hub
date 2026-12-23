@@ -118,6 +118,10 @@ async def get_model_tiers():
 
     def classify_tier(model: str) -> str:
         m = (model or "").lower()
+        if m.startswith("custom:"):
+            # The meter names a named endpoint as "custom:<key>/<model>"; the key is the
+            # owner's word for a machine and says nothing about the model.
+            m = m.partition("/")[2]
         if not m or m == cost_tracker.UNPRICED_MODEL:
             # The router could not name what ran. It is not a tier — putting it in
             # "standard" would claim a mid-priced cloud turn we never measured, which

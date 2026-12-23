@@ -43,7 +43,7 @@ from collections.abc import Callable
 from typing import Any, Optional
 
 from ..log_safe import log_safe
-from .base import LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
+from .base import ENDPOINT_FAILURE_PREFIX, LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
 from .egress import llm_async_client
 from .provider_errors import note_provider_failure
 from .provider_routing import SETTINGS_KEYS, build_provider_block
@@ -151,6 +151,16 @@ class OpenRouterBackend(LLMBackend):
         else:
             self.client = client or llm_async_client(self.profile.id, base_url=base_url,
                                                      timeout=120.0)
+
+    @property
+    def _shown_name(self) -> str:
+        return "OpenRouter" if self.profile.id == "openrouter" else self.profile.id
+
+    @property
+    def _failure_reply(self) -> str:
+        """What a failed call answers. This class serves every compatible profile, so the
+        marker names the one that was called: OpenRouter only when it was OpenRouter."""
+        return _ERROR if self.profile.id == "openrouter" else f"{ENDPOINT_FAILURE_PREFIX}{self.profile.id}]"
 
     def _send_client(self):
         custom = getattr(self, '_custom_endpoint_runtime', None)
@@ -288,7 +298,7 @@ class OpenRouterBackend(LLMBackend):
         try:
             block = await self._provider_block_now()
         except _RoutingUnavailable:
-            return _ERROR
+            return self._failure_reply
 
         prepared = await self._shape_async(payload, block)
         try:
@@ -310,9 +320,9 @@ class OpenRouterBackend(LLMBackend):
         except ProviderHookRuntimeError:
             raise
         except Exception as e:
-            logger.warning("OpenRouter generate failed: %s", e)
+            logger.warning("%s generate failed: %s", self._shown_name, e)
             note_provider_failure(self.profile.id, model, e)
-            return _ERROR
+            return self._failure_reply
 
     async def generate_stream(
         self, model: str, prompt: str, system: str = "",
@@ -337,7 +347,7 @@ class OpenRouterBackend(LLMBackend):
         try:
             block = await self._provider_block_now()
         except _RoutingUnavailable:
-            return _ERROR
+            return self._failure_reply
         prepared = await self._shape_async(payload, block)
         filter_ = ThinkingStreamFilter()
         repeat = RepetitionStreamGuard()
@@ -418,9 +428,9 @@ class OpenRouterBackend(LLMBackend):
         except ProviderHookRuntimeError:
             raise
         except Exception as exc:
-            logger.warning("OpenRouter stream failed: %s", log_safe(exc, 200))
+            logger.warning("%s stream failed: %s", self._shown_name, log_safe(exc, 200))
             note_provider_failure(self.profile.id, model, exc)
-            return _ERROR
+            return self._failure_reply
 
     async def generate_tool_turn(
         self,
@@ -444,7 +454,7 @@ class OpenRouterBackend(LLMBackend):
         try:
             block = await self._provider_block_now()
         except _RoutingUnavailable:
-            return ToolTurn(content=_ERROR)
+            return ToolTurn(content=self._failure_reply)
         prepared = await self._shape_async(payload, block)
         try:
             if isinstance(self.profile, AdmittedProviderProfile):
@@ -470,9 +480,9 @@ class OpenRouterBackend(LLMBackend):
         except ProviderHookRuntimeError:
             raise
         except Exception as e:
-            logger.warning("OpenRouter tool turn failed: %s", e)
+            logger.warning("%s tool turn failed: %s", self._shown_name, e)
             note_provider_failure(self.profile.id, model, e)
-            return ToolTurn(content=_ERROR)
+            return ToolTurn(content=self._failure_reply)
 
 
 def parse_model_command(text: str) -> Optional[dict]:

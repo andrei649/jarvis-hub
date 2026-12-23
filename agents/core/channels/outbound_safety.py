@@ -236,6 +236,11 @@ KNOWN_PROVIDERS = {name.lower(): name for name in (
 )}
 
 
+#: The marker of a compatible backend (``llm.base.ENDPOINT_FAILURE_PREFIX``). It names a
+#: profile id, whose own grammar is the only thing this accepts.
+_ENDPOINT_ERROR = re.compile(r"\A\s*\[Endpoint error: (?P<id>[a-z0-9][a-z0-9._:-]{0,127})\]\s*\Z")
+
+
 def _provider_error_parts(text: str) -> tuple[str, str] | None:
     """Return a whole marker's provider and at most 4000 detail characters.
 
@@ -277,14 +282,19 @@ def _provider_error_parts(text: str) -> tuple[str, str] | None:
 
 def map_provider_error(text: str) -> str | None:
     """One user-safe sentence for a reply that is only a provider failure marker, or
-    None when *text* is not one. Only a known provider's name and the status code are
-    read; the sentence still passes the secret masking."""
-    parts = _provider_error_parts(text)
-    if parts is None:
-        return None
-    who, detail = parts
-    named = KNOWN_PROVIDERS.get(" ".join(who.split()).lower())
-    who = f"The model provider {named}" if named else "The model provider"
+    None when *text* is not one. Only a known provider's name or an endpoint's id, and
+    the status code, are read; the sentence still passes the secret masking."""
+    endpoint = _ENDPOINT_ERROR.match(text or "")
+    if endpoint is not None:
+        named, detail = endpoint.group("id"), ""
+        who = f"Your endpoint {named}" if named.startswith("custom:") else f"The model provider {named}"
+    else:
+        parts = _provider_error_parts(text)
+        if parts is None:
+            return None
+        who, detail = parts
+        named = KNOWN_PROVIDERS.get(" ".join(who.split()).lower())
+        who = f"The model provider {named}" if named else "The model provider"
     status_match = _STATUS.search(detail)
     status = int(status_match.group("code")) if status_match else None
     what = "could not answer (the request failed or the provider was unreachable)"

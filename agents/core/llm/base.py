@@ -218,6 +218,9 @@ NO_VISIBLE_ANSWER_REPLY = (
 )
 
 
+#: A compatible backend's failure marker: this, the profile id that was called, then ``]``.
+ENDPOINT_FAILURE_PREFIX = "[Endpoint error: "
+
 #: H681 — the exact replies a backend answers a failed call with. ``is_degraded_reply``
 #: reads any text opening with "[" or "⚠️" as degraded, which is right for scoring a
 #: generation but wrong for a caller that must tell a failed call from an answer that
@@ -230,7 +233,7 @@ BACKEND_FAILURE_PREFIXES = (
     "⚠️ The model spent its whole answer budget thinking",
     "⚠️ The model finished without a visible answer",
     "[Claude API error", "[Claude API stream error", "[OpenRouter error]", "[Gemini error",
-    "[OpenAI Responses error", "[xAI Responses error", "[VLM error]",
+    "[OpenAI Responses error", "[xAI Responses error", "[VLM error]", ENDPOINT_FAILURE_PREFIX,
 )
 _NO_BACKEND_MARKER = re.compile(r"\[[^\]\n]{1,80} no LLM backend\]")
 

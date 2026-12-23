@@ -31,6 +31,7 @@ from .llm.base import (
     is_backend_failure_reply, is_degraded_reply,
 )
 from .llm.auth_rotation import AuthLease
+from .llm.custom_endpoint_options import endpoint_meter
 from .llm.gemini import GeminiBackend
 from .llm.providers.admitted_profiles import AdmittedProviderProfile
 from .llm.hybrid_router import HybridRouter, LocalBackendUnavailableError
@@ -3635,6 +3636,17 @@ class Orchestrator:
         self._meter_store()["_last_latencies"] = dict(value or {})
 
     @property
+    def _last_endpoints(self) -> dict:
+        """Which named owner endpoint answered for each agent, with its declared price.
+        Two endpoints may serve one model name, so ``_last_models`` alone cannot tell the
+        cost meter who bills for a call."""
+        return self._meter_store().setdefault("_last_endpoints", {})
+
+    @_last_endpoints.setter
+    def _last_endpoints(self, value) -> None:
+        self._meter_store()["_last_endpoints"] = dict(value or {})
+
+    @property
     def _last_cached_tokens(self) -> dict:
         return self._meter_store().setdefault("_last_cached_tokens", {})
 
@@ -4334,6 +4346,7 @@ class Orchestrator:
         # an absent entry must read as "we do not know what ran", never as last turn's
         # model. `_record_interactions` meters an absent entry as unpriced.
         self._last_models = {}
+        self._last_endpoints = {}
         # DRA-24: the per-turn cost inputs. `_record_interactions` used to write a
         # literal cached_tokens=0 / cache_hit=False on every turn and price the input at
         # `estimate_tokens(text)` — the user's raw words only. That under-reported what a
@@ -4623,6 +4636,9 @@ class Orchestrator:
                 # agents.yaml entry sets and which therefore reads as a local id for
                 # every agent on every route.
                 self._last_models[agent_id] = alternatives.get(agent_id, model or "")
+                # A local model that answered instead is not the endpoint's call.
+                self._last_endpoints[agent_id] = (None if agent_id in alternatives
+                                                  else endpoint_meter(backend))
                 self._last_latencies[agent_id] = (time.perf_counter() - t_s0) * 1000
                 # DRA-24: the real size of the request that just went out. With a cache
                 # bound, `prompt` was rebuilt from tail history only and the system
@@ -4653,6 +4669,7 @@ class Orchestrator:
         if secondaries:
             primary_route = route_name or ""
             primary_model = self._last_models.get(agent_id, "")
+            primary_endpoint = self._last_endpoints.get(agent_id)
             primary_latency = self._last_latencies.get(agent_id, 0.0)
             primary_floor = self._last_timeout_floor.get(agent_id)
             primary_cached = self._last_cached_tokens.get(agent_id, 0)
@@ -4671,6 +4688,7 @@ class Orchestrator:
             # are.
             self._last_routes[agent_id] = primary_route
             self._last_models[agent_id] = primary_model
+            self._last_endpoints[agent_id] = primary_endpoint
             self._last_latencies[agent_id] = primary_latency
             if primary_floor is not None:
                 self._last_timeout_floor[agent_id] = primary_floor
@@ -6459,6 +6477,7 @@ class Orchestrator:
             turn_tools.begin()
             intent = await self.router.classify_deterministic(question, self.agents)
             self._last_models = {agent_id: model}
+            self._last_endpoints = {}
             self._last_routes = {agent_id: route_name}
             self._last_latencies = {agent_id: max(0.0, latency)}
             self._last_cached_tokens = {}
@@ -7211,6 +7230,7 @@ class Orchestrator:
         # reached an agent leaves the map empty — `_record_interactions` then meters
         # that agent as unpriced instead of at some other turn's model.
         self._last_models = {}
+        self._last_endpoints = {}
 
         from .llm.local_fallback import fallback_models
         from .llm.usage_context import observer_scope
@@ -7255,6 +7275,7 @@ class Orchestrator:
             # "unknowable", the same signal `_route_for_agent` reports; leaving the
             # entry blank makes the meter say unpriced rather than free.
             self._last_models[agent_id] = model if route_name else ""
+            self._last_endpoints[agent_id] = endpoint_meter(timeout_backend) if route_name else None
             # A per-agent copy: the tool loop reads its wall clock from here, and the
             # shared turn context must not carry one agent's budget into another's.
             agent_context = prompt_context
@@ -7281,6 +7302,7 @@ class Orchestrator:
                     )
                 if agent_id in alternatives:
                     self._last_models[agent_id] = alternatives[agent_id]
+                    self._last_endpoints[agent_id] = None
                 if isinstance(resp, str) and resp.strip():
                     if (resp in (LOCAL_SELECTION_UNAVAILABLE_REPLY, CLOUD_SELECTION_UNAVAILABLE_REPLY)
                             or resp.startswith(f"[{agent_id} no LLM backend]")):
@@ -7639,6 +7661,7 @@ class Orchestrator:
                         metadata["output_tokens"],
                         model=routed_model or cost_tracker.UNPRICED_MODEL,
                         provider_usage=reported is not None,
+                        endpoint=getattr(self, "_last_endpoints", {}).get(agent_id),
                         # The route decides whether money moved; the id cannot. A paid
                         # OpenRouter id like "deepseek/deepseek-chat" reads exactly like
                         # an Ollama tag, and pricing the local families on the string

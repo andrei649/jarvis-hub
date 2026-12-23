@@ -98,11 +98,14 @@ whether the turn completed.
 | `cost_basis: measured_zero` | The observed command invoked no generation. |
 | `cost_basis: local_zero` | Complete counters and positive local route/provider evidence; no metered provider cost. |
 | `cost_basis: price_table` | Estimate from the exact model's repository rates, dated by `price_verified_at`. |
+| `cost_basis: owner_price` | Estimate from the rates the owner declared for a named endpoint. No date: nobody checked them against a price list. |
 | `cost_basis: unknown` | No trustworthy complete estimate; `estimated_cost_usd` is null. |
 
 Repository rates are estimates, not invoices. Unsupported cache-write premiums,
 known Gemini Pro contexts above 200,000 input tokens, unknown models and ambiguous
-model identity do not receive a numeric estimate. A model name that resembles a
+model identity do not receive a numeric estimate. A named endpoint (`custom:<key>`) is priced only by the
+rates its owner declared, never by its model name, and one total never mixes declared rates with
+repository rates. A model name that resembles a
 local model cannot establish zero cost on a remote route.
 
 `provider` identifies the HTTP backend adapter and `model` the selected model

@@ -29,7 +29,7 @@ def test_model_calls_require_complete_bounded_physical_breakdown():
                    {"breakdown": usage["breakdown"] * 2}):
         assert model_calls_from_snapshot({**usage, **change}) is None
     for row in ({"provider": None}, {"model": ""}, {"api_calls": 0},
-                {"api_calls": 1.0}, {"provider": "x" * 65}, {"model": "x" * 121}):
+                {"api_calls": 1.0}, {"provider": "x" * 72}, {"model": "x" * 257}):
         assert model_calls_from_snapshot({**usage, "breakdown": [{**usage["breakdown"][0], **row},
                                                        usage["breakdown"][1]]}) is None
     assert model_calls_from_snapshot({**usage, "breakdown": usage["breakdown"] * 5,

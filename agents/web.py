@@ -1457,7 +1457,7 @@ class TurnUsageDetail(TypedDict):
     output_tokens: int | None
     estimated_cost_usd: float | None
     usage_basis: Literal['provider_complete', 'measured_zero', 'unknown']
-    cost_basis: Literal['price_table', 'local_zero', 'measured_zero', 'unknown']
+    cost_basis: Literal['price_table', 'owner_price', 'local_zero', 'measured_zero', 'unknown']
 
 
 class TurnOutcome(TypedDict):
@@ -1675,7 +1675,8 @@ def _selected_turn_outcome(orchestrator, measured: dict | None, *, usage: dict |
             if (('context_detail' in fields or 'context_pct' in fields)
                     and type(usage) is dict
                     and usage.get('usage_basis') in ('provider_complete', 'measured_zero', 'unknown')
-                    and usage.get('cost_basis') in ('price_table', 'local_zero', 'measured_zero', 'unknown')):
+                    and usage.get('cost_basis') in ('price_table', 'owner_price', 'local_zero',
+                                                    'measured_zero', 'unknown')):
                 complete = usage['usage_basis'] in ('provider_complete', 'measured_zero')
                 counts = [usage.get(key) for key in ('input_tokens', 'output_tokens')]
                 counts_ok = complete and all(type(value) is int and 0 <= value <= 1_000_000_000_000
@@ -1683,7 +1684,7 @@ def _selected_turn_outcome(orchestrator, measured: dict | None, *, usage: dict |
                 cost = usage.get('estimated_cost_usd')
                 cost_ok = (counts_ok and usage['cost_basis'] != 'unknown'
                            and type(cost) in (int, float) and 0 <= cost <= 1_000_000_000
-                           and (usage['cost_basis'] == 'price_table' or cost == 0))
+                           and (usage['cost_basis'] in ('price_table', 'owner_price') or cost == 0))
                 result['usage_detail'] = {
                     'input_tokens': counts[0] if counts_ok else None,
                     'output_tokens': counts[1] if counts_ok else None,

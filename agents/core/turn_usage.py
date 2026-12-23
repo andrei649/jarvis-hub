@@ -27,7 +27,13 @@ _MAX_BREAKDOWN = 16
 _MAX_PAIRS = 64
 _MAX_PENDING = 64
 _MAX_SEEN_USAGE = 128
+#: The owner declared this endpoint's rates; no vendor list was consulted, so no check date.
+OWNER_PRICE = "owner_price"
 _IDENTITY = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/+\-]*\Z")
+#: ``custom:`` plus the longest endpoint key (64).
+_MAX_PROVIDER = 71
+#: What a server may call its model: ``name@quant``, ``@vendor/name`` or the path of a file.
+_MODEL_NAME = re.compile(r"\A[\x21-\x7e]{1,256}\Z")
 _CURRENT: ContextVar[TurnUsage | None] = ContextVar("turn_usage_collector", default=None)
 _MODEL: ContextVar[_Generation | None] = ContextVar("turn_usage_model", default=None)
 
@@ -38,6 +44,12 @@ def _identity(value: Any, limit: int) -> str | None:
     return value if _IDENTITY.fullmatch(value) and "//" not in value else None
 
 
+def shown_model(value: Any) -> str | None:
+    """A model name a receipt can repeat. ``//`` is left out: it would be an address, which
+    can hold a user name and a password."""
+    return value if isinstance(value, str) and _MODEL_NAME.fullmatch(value) and "//" not in value else None
+
+
 def validated_model_calls(value: Any) -> list[dict[str, str]] | None:
     if not isinstance(value, list) or not 1 <= len(value) <= 8:
         return None
@@ -46,7 +58,7 @@ def validated_model_calls(value: Any) -> list[dict[str, str]] | None:
     for row in value:
         if not isinstance(row, dict) or set(row) != {"provider", "model"}:
             return None
-        provider, model = _identity(row["provider"], 64), _identity(row["model"], 120)
+        provider, model = _identity(row["provider"], _MAX_PROVIDER), shown_model(row["model"])
         if provider is None or model is None or (provider, model) in seen:
             return None
         seen.add((provider, model))
@@ -78,6 +90,9 @@ def validated_reply_usage(value: Any) -> dict | None:
         return None
     elif basis == "local_zero":
         if cost != 0 or verified is not None:
+            return None
+    elif basis == OWNER_PRICE:
+        if verified is not None:
             return None
     elif basis == "price_table":
         try:
@@ -143,13 +158,13 @@ def _wire_model(request: Any) -> str | None:
     """Use the physical request's model selector, never a final UI label."""
     path = getattr(getattr(request, "url", None), "path", "")
     if ":generateContent" in path or ":streamGenerateContent" in path:
-        return _identity(path.rsplit("/models/", 1)[-1].split(":", 1)[0], 120)
+        return shown_model(path.rsplit("/models/", 1)[-1].split(":", 1)[0])
     try:
         body = request.content
         if len(body) > 1_000_000:
             return None
         payload = json.loads(body)
-        return _identity(payload.get("model"), 120) if isinstance(payload, dict) else None
+        return shown_model(payload.get("model")) if isinstance(payload, dict) else None
     except (AttributeError, RuntimeError, TypeError, ValueError, UnicodeError):
         return None
 
@@ -192,6 +207,15 @@ class _Pair:
     local_only: bool = True
     priced: bool = False
 
+    @property
+    def named_endpoint(self) -> bool:
+        """An owner's endpoint: its model name does not say who bills for it, or how much."""
+        return (self.provider or "").startswith("custom:")
+
+    @property
+    def cost_basis(self) -> str:
+        return "local_zero" if self.local_only else OWNER_PRICE if self.named_endpoint else "price_table"
+
 
 @dataclass(slots=True)
 class _Pending:
@@ -201,6 +225,7 @@ class _Pending:
     context_window: int | None
     primary: bool
     status_key: tuple | None
+    price: dict | None = None
 
 
 @dataclass(slots=True)
@@ -332,7 +357,7 @@ class TurnUsage:
     def _dispatch(self, provider: str | None, model: str | None, route: str,
                   request: Any, owner: object, context_window: int | None = None,
                   primary: bool = True, agent_id: str | None = None,
-                  started: float | None = None) -> None:
+                  started: float | None = None, price: dict | None = None) -> None:
         with self._lock:
             if self._closed:
                 return
@@ -370,7 +395,7 @@ class TurnUsage:
                           else None)
             self._pending[owner] = _Pending(pair, local, time.monotonic() if started is None else started,
                                             context_window,
-                                            primary, status_key)
+                                            primary, status_key, price)
             if self._status_scope is not None and status_key is None:
                 from .status_cache_epoch import EPOCHS
 
@@ -449,6 +474,15 @@ class TurnUsage:
                 return
             if attempt.local:
                 return
+            if pair.named_endpoint:
+                # Every input token at the declared rate: the owner gave no cache discount.
+                # The price belongs to the endpoint, so it also holds when the model is not shown.
+                if attempt.price is None:
+                    pair.unknown_cost = True
+                    return
+                self._add_cost(pair, ((inputs + cache_read + cache_write) * attempt.price["input"]
+                                      + outputs * attempt.price["output"]) / 1_000_000)
+                return
             if pair.provider == "chatgpt-plan" or pair.model is None or cache_write or (
                     pair.model.startswith("gemini-") and "pro" in pair.model
                     and inputs + cache_read + cache_write > 200_000):
@@ -464,13 +498,17 @@ class TurnUsage:
             rate = price.get("cached") or 0
             amount = (inputs * price["input"] + outputs * price["output"]
                       + cache_read * rate) / 1_000_000
-            if not math.isfinite(amount) or not 0 <= amount <= _MAX_COST:
-                pair.unknown_cost = True
-                return
-            pair.estimated_cost_usd += amount
-            pair.priced = True
-            if pair.estimated_cost_usd > _MAX_COST:
-                pair.unknown_cost = True
+            self._add_cost(pair, amount)
+
+    @staticmethod
+    def _add_cost(pair: _Pair, amount: float) -> None:
+        if not math.isfinite(amount) or not 0 <= amount <= _MAX_COST:
+            pair.unknown_cost = True
+            return
+        pair.estimated_cost_usd += amount
+        pair.priced = True
+        if pair.estimated_cost_usd > _MAX_COST:
+            pair.unknown_cost = True
 
     def known_cost_usd(self) -> float:
         """Admission can count earlier priced requests even while another is pending."""
@@ -483,15 +521,16 @@ class TurnUsage:
             pending = {id(item.pair) for item in self._pending.values()}
             bad_usage = self._unattributed or any(
                 pair.unknown_usage or id(pair) in pending for pair in pairs)
-            bad_cost = bad_usage or any(pair.unknown_cost for pair in pairs)
+            bases = {pair.cost_basis for pair in pairs} - {"local_zero"}
+            # One total cannot say it rests on both a vendor's list and the owner's own
+            # rate; the breakdown still prices each pair.
+            bad_cost = bad_usage or len(bases) > 1 or any(pair.unknown_cost for pair in pairs)
             bad_calls = self._unattributed
             if not pairs and not bad_calls:
                 usage_basis = cost_basis = "measured_zero"
             else:
                 usage_basis = "unknown" if bad_usage else "provider_complete"
-                cost_basis = ("unknown" if bad_cost else
-                              "local_zero" if all(pair.local_only for pair in pairs) else
-                              "price_table")
+                cost_basis = "unknown" if bad_cost else next(iter(bases), "local_zero")
             breakdown = []
             for pair in pairs[:_MAX_BREAKDOWN]:
                 pair_bad_usage = pair.unknown_usage or id(pair) in pending
@@ -504,8 +543,7 @@ class TurnUsage:
                     "estimated_cost_usd": None if pair_bad_cost else
                     (0.0 if pair.local_only else round(pair.estimated_cost_usd, 10)),
                     "usage_basis": "unknown" if pair_bad_usage else "provider_complete",
-                    "cost_basis": ("unknown" if pair_bad_cost else
-                                   "local_zero" if pair.local_only else "price_table"),
+                    "cost_basis": "unknown" if pair_bad_cost else pair.cost_basis,
                 })
             one = pairs[0] if len(pairs) == 1 and not bad_calls else None
             result = {
@@ -567,7 +605,7 @@ def model_usage_scope(*, model: str, route: str = "", context_window: int | None
     collector = _CURRENT.get()
     parent = _MODEL.get()
     selected_route = route or (parent.route if parent is not None and parent.active else "")
-    generation = _Generation(collector, _identity(model, 120), selected_route,
+    generation = _Generation(collector, shown_model(model), selected_route,
                              context_window if type(context_window) is int
                              and 0 < context_window <= _MAX_TOKENS else None,
                              primary,
@@ -616,8 +654,10 @@ def detached_turn_usage():
 
 
 def record_dispatch(provider: str, request: Any, *,
-                    entry: _TransportEntry | None = None) -> None:
-    """Observe accepted inference and refuse confident totals for unknown POSTs."""
+                    entry: _TransportEntry | None = None, price: dict | None = None) -> None:
+    """Observe accepted inference and refuse confident totals for unknown POSTs.
+
+    ``price`` is what the owner declared for a named endpoint (USD per million tokens)."""
     collector, generation = _CURRENT.get(), _MODEL.get()
     if collector is None or getattr(request, "method", "").upper() != "POST":
         return
@@ -648,11 +688,11 @@ def record_dispatch(provider: str, request: Any, *,
             started = entry.started
         else:
             started = float("nan")  # A mismatched bridge cannot publish a rate.
-    collector._dispatch(_identity(provider, 64), selected_model,
+    collector._dispatch(_identity(provider, _MAX_PROVIDER), selected_model,
                         generation.route if generation is not None else "",
                         request, _owner(), generation.context_window if generation is not None else None,
                         generation.primary if generation is not None else False,
-                        generation.agent_id if generation is not None else None, started)
+                        generation.agent_id if generation is not None else None, started, price)
 
 
 def invalidate_current_cache_epoch() -> None:

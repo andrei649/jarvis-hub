@@ -15,11 +15,15 @@ from urllib.parse import urlsplit
 from agents.core import settings_db
 from agents.core.security.ssrf import _safe_for_mode
 
+from . import custom_endpoint_options as options_shape
 from .providers import DATA_POLICIES, selection_gates
 
 _KEY = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
 _MODEL = re.compile(r"[\x21-\x7e]{1,256}\Z")
 _PROOF = re.compile(r"[0-9a-f]{64}\Z")
+_SELECT = ("SELECT e.key,e.name,e.base_url,e.model,e.auth_type,e.data_policy,e.revision,"
+           "e.config_revision,e.admission_proof,COALESCE(o.options_json,'') FROM custom_endpoints e "
+           "LEFT JOIN custom_endpoint_options o ON o.endpoint_key=e.key")
 
 
 class CustomEndpointInvalid(RuntimeError):
@@ -41,10 +45,15 @@ class CustomEndpoint:
     revision: int
     config_revision: int
     admission_proof: str = ''
+    options: str = ''                     # canonical text, see custom_endpoint_options
 
     @property
     def identity(self) -> str:
         return f"custom:{self.key}"
+
+    @property
+    def price(self) -> dict | None:
+        return options_shape.price(options_shape.load(self.options))
 
     @property
     def destination_class(self) -> str:
@@ -95,9 +104,7 @@ def resolve_custom_provider_alias(alias: str) -> CustomEndpoint | None:
                            (alias.casefold(),)).fetchone()
         if row is None:
             return None
-        endpoint = conn.execute('SELECT * FROM custom_endpoints WHERE key=?',
-                                (row[0],)).fetchone()
-        return _endpoint(endpoint) if endpoint is not None else None
+        return read_row(conn, row[0])
     return _with_read(read)
 
 
@@ -154,11 +161,20 @@ def _validate(key, name, base_url, model, auth_type, data_policy) -> str:
     return kind
 
 
+def require_shown_model(model: str) -> None:
+    """Refuse a new endpoint whose model a reply receipt could not name."""
+    from agents.core.turn_usage import shown_model
+
+    if shown_model(model) is None:
+        raise options_shape.EndpointOptionRefused('model', 'holds_a_double_slash')
+
+
 def _endpoint(row) -> CustomEndpoint:
     try:
         item = CustomEndpoint(*tuple(row))
         _validate(item.key, item.name, item.base_url, item.model,
                   item.auth_type, item.data_policy)
+        options_shape.load(item.options)
         if (type(item.revision) is not int or item.revision < 1
                 or type(item.config_revision) is not int or item.config_revision < 1
                 or item.config_revision > item.revision
@@ -168,6 +184,18 @@ def _endpoint(row) -> CustomEndpoint:
         return item
     except (TypeError, ValueError, CustomEndpointInvalid) as exc:
         raise CustomEndpointInvalid("endpoint metadata unreadable") from exc
+
+
+def read_row(conn, key) -> CustomEndpoint | None:
+    row = conn.execute(_SELECT + " WHERE e.key=?", (key,)).fetchone()
+    return _endpoint(row) if row is not None else None
+
+
+def _write_options(conn, key: str, options: str) -> None:
+    conn.execute("DELETE FROM custom_endpoint_options WHERE endpoint_key=?", (key,))
+    if options:
+        conn.execute("INSERT INTO custom_endpoint_options (endpoint_key,options_json) VALUES (?,?)",
+                     (key, options))
 
 
 def _choice(conn) -> CustomChoice:
@@ -227,19 +255,19 @@ def read_router_choice() -> CustomChoice:
 
 
 def read_endpoint(key: str) -> CustomEndpoint | None:
-    def read(conn):
-        row = conn.execute("SELECT key,name,base_url,model,auth_type,data_policy,revision,config_revision,admission_proof "
-                           "FROM custom_endpoints WHERE key=?", (key,)).fetchone()
-        return _endpoint(row) if row else None
-    return _with_read(read)
+    return _with_read(lambda conn: read_row(conn, key))
+
+
+def read_rows(conn) -> list[CustomEndpoint]:
+    return [_endpoint(row) for row in conn.execute(_SELECT + " ORDER BY e.key").fetchall()]
+
+
+def read_option_texts(conn) -> list[str]:
+    return [row[0] for row in conn.execute("SELECT options_json FROM custom_endpoint_options")]
 
 
 def list_endpoints() -> list[CustomEndpoint]:
-    def read(conn):
-        rows = conn.execute("SELECT key,name,base_url,model,auth_type,data_policy,revision,config_revision,admission_proof "
-                            "FROM custom_endpoints ORDER BY key").fetchall()
-        return [_endpoint(row) for row in rows]
-    return _with_read(read)
+    return _with_read(read_rows)
 
 
 def read_active_endpoint() -> CustomEndpoint | None:
@@ -247,11 +275,9 @@ def read_active_endpoint() -> CustomEndpoint | None:
         choice = _choice(conn)
         if choice.active_key is None:
             return None
-        row = conn.execute("SELECT key,name,base_url,model,auth_type,data_policy,revision,config_revision,admission_proof "
-                           "FROM custom_endpoints WHERE key=?", (choice.active_key,)).fetchone()
-        if row is None:
+        endpoint = read_row(conn, choice.active_key)
+        if endpoint is None:
             raise CustomEndpointInvalid("active endpoint missing")
-        endpoint = _endpoint(row)
         if endpoint.config_revision != choice.config_revision:
             raise CustomEndpointInvalid("active endpoint changed")
         return endpoint
@@ -259,8 +285,10 @@ def read_active_endpoint() -> CustomEndpoint | None:
 
 
 def create_endpoint(key: str, name: str, base_url: str, model: str,
-                    auth_type: str, data_policy: str, *, admission_proof: str = '') -> CustomEndpoint:
+                    auth_type: str, data_policy: str, *, admission_proof: str = '',
+                    options: str = '') -> CustomEndpoint:
     _validate(key, name, base_url, model, auth_type, data_policy)
+    options_shape.load(options)
     if type(admission_proof) is not str or admission_proof and not _PROOF.fullmatch(admission_proof):
         raise CustomEndpointInvalid('invalid admission metadata')
     with selection_gates.exclusive(settings_db.DB_PATH, signed=True):
@@ -272,6 +300,7 @@ def create_endpoint(key: str, name: str, base_url: str, model: str,
                     conn.execute("INSERT INTO custom_endpoints VALUES (?,?,?,?,?,?,1,1,?)",
                                  (key, name, base_url, model, auth_type, data_policy,
                                   admission_proof))
+                    _write_options(conn, key, options)
                     for alias in (key, name):
                         conn.execute('INSERT OR IGNORE INTO custom_endpoint_aliases '
                                      '(alias_key,alias,endpoint_key) VALUES (?,?,?)',
@@ -282,7 +311,7 @@ def create_endpoint(key: str, name: str, base_url: str, model: str,
                             raise CustomEndpointInvalid('endpoint alias already exists')
                 except Exception as exc:
                     raise CustomEndpointInvalid("endpoint key already exists or store unavailable") from exc
-            return _endpoint(conn.execute("SELECT * FROM custom_endpoints WHERE key=?", (key,)).fetchone())
+            return read_row(conn, key)
         finally:
             conn.close()
 
@@ -293,10 +322,9 @@ def rename_endpoint(key: str, name: str, *, expected_revision: int) -> CustomEnd
         conn = settings_db.get_conn()
         try:
             with conn:
-                row = conn.execute("SELECT * FROM custom_endpoints WHERE key=?", (key,)).fetchone()
-                if row is None:
+                current = read_row(conn, key)
+                if current is None:
                     raise CustomEndpointInvalid("endpoint missing")
-                current = _endpoint(row)
                 _validate(key, name, current.base_url, current.model,
                           current.auth_type, current.data_policy)
                 if current.revision != expected_revision:
@@ -310,7 +338,33 @@ def rename_endpoint(key: str, name: str, *, expected_revision: int) -> CustomEnd
                              (name.casefold(), name, key))
                 conn.execute("UPDATE custom_endpoints SET name=?,revision=revision+1 WHERE key=?",
                              (name, key))
-            return _endpoint(conn.execute("SELECT * FROM custom_endpoints WHERE key=?", (key,)).fetchone())
+            return read_row(conn, key)
+        finally:
+            conn.close()
+
+
+def configure_endpoint(key: str, options: str, *, expected_revision: int,
+                       admission_proof: str) -> CustomEndpoint:
+    """Replace one endpoint's options. ``config_revision`` moves, so no earlier activation
+    or creation proof covers the new options."""
+    options_shape.load(options)
+    if type(admission_proof) is not str or not _PROOF.fullmatch(admission_proof):
+        raise CustomEndpointInvalid('invalid admission metadata')
+    with selection_gates.exclusive(settings_db.DB_PATH, signed=True):
+        settings_db._ensure_init()
+        conn = settings_db.get_conn()
+        try:
+            with conn:
+                current = read_row(conn, key)
+                if current is None:
+                    raise CustomEndpointInvalid("endpoint missing")
+                if current.revision != expected_revision:
+                    raise CustomEndpointConflict("endpoint revision changed")
+                _write_options(conn, key, options)
+                conn.execute("UPDATE custom_endpoints SET revision=revision+1,"
+                             "config_revision=config_revision+1,admission_proof=? WHERE key=?",
+                             (admission_proof, key))
+            return read_row(conn, key)
         finally:
             conn.close()
 
@@ -333,10 +387,9 @@ def activate_endpoint(key: str, *, expected_revision: int,
                 before = _choice(conn)
                 if before.epoch != expected_choice_epoch:
                     raise CustomEndpointConflict("effective provider choice changed")
-                row = conn.execute("SELECT * FROM custom_endpoints WHERE key=?", (key,)).fetchone()
-                if row is None:
+                endpoint = read_row(conn, key)
+                if endpoint is None:
                     raise CustomEndpointInvalid("endpoint missing")
-                endpoint = _endpoint(row)
                 if endpoint.revision != expected_revision:
                     raise CustomEndpointConflict("endpoint revision changed")
                 conn.execute("UPDATE signed_provider_selection SET revision=revision+1,"
@@ -390,10 +443,9 @@ def delete_endpoint(key: str, *, expected_revision: int) -> None:
         conn = settings_db.get_conn()
         try:
             with conn:
-                row = conn.execute("SELECT * FROM custom_endpoints WHERE key=?", (key,)).fetchone()
-                if row is None:
+                endpoint = read_row(conn, key)
+                if endpoint is None:
                     raise CustomEndpointInvalid("endpoint missing")
-                endpoint = _endpoint(row)
                 if endpoint.revision != expected_revision:
                     raise CustomEndpointConflict("endpoint revision changed")
                 active = conn.execute("SELECT active_key FROM custom_endpoint_choice WHERE singleton=1").fetchone()
@@ -405,6 +457,7 @@ def delete_endpoint(key: str, *, expected_revision: int) -> None:
                                  "unknown_price_ack=0,data_policy_ack=0 WHERE singleton=1")
                     conn.execute("UPDATE provider_choice_epoch SET epoch=epoch+1 WHERE singleton=1")
                 conn.execute('DELETE FROM custom_endpoint_aliases WHERE endpoint_key=?', (key,))
+                _write_options(conn, key, '')
                 conn.execute("DELETE FROM custom_endpoints WHERE key=?", (key,))
         finally:
             conn.close()

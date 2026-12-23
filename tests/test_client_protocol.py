@@ -104,7 +104,8 @@ def test_openapi_schemas_media_and_handler_gaps_are_honest():
         "input_tokens", "output_tokens", "estimated_cost_usd", "usage_basis", "cost_basis",
     }
     assert detail["usage_basis"]["enum"] == ["provider_complete", "measured_zero", "unknown"]
-    assert detail["cost_basis"]["enum"] == ["price_table", "local_zero", "measured_zero", "unknown"]
+    assert detail["cost_basis"]["enum"] == ["price_table", "owner_price", "local_zero",
+                                               "measured_zero", "unknown"]
     for field in ("input_tokens", "output_tokens"):
         assert detail[field]["anyOf"] == [{"type": "integer"}, {"type": "null"}]
     assert detail["estimated_cost_usd"]["anyOf"] == [{"type": "number"}, {"type": "null"}]

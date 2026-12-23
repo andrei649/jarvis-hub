@@ -752,6 +752,8 @@ Browser accessibility readiness (2026-10-09): the HUD Admin EstopCard exposes it
 
 The owner desktop HUD has Console → Admin → Custom Endpoints and the CLI has `nerva provider custom`. Ten admin-only routes under `/api/admin/llm/custom-endpoints` manage named entries, activation/clear, validation and endpoint credentials. Native mobile has no corresponding configuration or secret-entry surface; this remains owner desktop administration. The generated desktop route manifest includes the new panel, with floating chat routes unchanged. Local source/frontend tests do not establish a native GUI, physical-device or live endpoint result.
 
+Endpoint options and prices, and the cost of a reply at the owner's own price (H276, H633): mobile: frozen, 2026-11-25.
+
 ## Governed fresh-profile browser sessions (2026-10-29)
 
 As of 2026-11-22, Windows can host owner-approved Chrome actions and recover

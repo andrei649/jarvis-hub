@@ -162,6 +162,10 @@ CREATE TABLE IF NOT EXISTS custom_endpoint_aliases (
     alias TEXT NOT NULL,
     endpoint_key TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS custom_endpoint_options (
+    endpoint_key TEXT PRIMARY KEY,
+    options_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS custom_endpoint_choice (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     revision INTEGER NOT NULL CHECK(revision>=0),

@@ -6,7 +6,7 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_validator
 
 from agents.core.app_state import get_orch
 from agents.core.web_helpers import nocache_json
@@ -39,12 +39,21 @@ class CreateBody(BaseModel):
     auth_type: StrictStr
     data_policy: StrictStr
     grant_destination: StrictBool = False
+    options: dict | None = None
 
 
-class RenameBody(BaseModel):
+class ChangeBody(BaseModel):
+    """One change at a time: a new display name, or the whole set of options."""
     model_config = ConfigDict(extra='forbid', strict=True)
-    name: StrictStr = Field(min_length=1, max_length=100)
+    name: StrictStr | None = Field(default=None, min_length=1, max_length=100)
+    options: dict | None = None
     expected_revision: int = Field(ge=1)
+
+    @model_validator(mode='after')
+    def _one_change(self):
+        if (self.name is None) == (self.options is None):
+            raise ValueError('one change per request')
+        return self
 
 
 class ActivateBody(BaseModel):
@@ -122,12 +131,13 @@ async def _refresh(request):
 
 async def _call(request, method, kwargs, *, refresh=False):
     from agents.core.llm import selection_guards
+    from agents.core.llm.custom_endpoint_options import EndpointOptionRefused
     from agents.core.llm.custom_endpoints import CustomEndpointConflict, CustomEndpointInvalid
     from agents.core.llm.providers.packages import ProviderPackageError
     from agents.core.llm.providers.selection_gates import SelectionBusy, SelectionUnavailable
     from agents.core.managed_scope import check_llm_write
 
-    if method in {'create', 'rename', 'activate', 'clear', 'delete', 'credential_mutation'}:
+    if method in {'create', 'rename', 'configure', 'activate', 'clear', 'delete', 'credential_mutation'}:
         # G1 — managed mode refuses every change; a pinned model choice refuses (de)activation
         check_llm_write(selection=method in {'activate', 'clear', 'delete'})
     try:
@@ -156,6 +166,9 @@ async def _call(request, method, kwargs, *, refresh=False):
     except selection_guards.SelectionRefused as exc:
         needs = sorted(set(exc.missing))
         return nocache_json({'error': 'selection_guard', 'needs': needs}, status_code=409)
+    except EndpointOptionRefused as exc:
+        return nocache_json({'error': 'custom_endpoint_option_refused', 'field': exc.field,
+                             'reason': exc.reason}, status_code=422)
     except (CustomEndpointInvalid, ProviderPackageError, ValueError, TypeError, KeyError, OSError):
         return nocache_json({'error': 'custom_endpoint_refused'}, status_code=409)
 
@@ -171,8 +184,9 @@ async def create_custom(body: CreateBody, request: Request):
 
 
 @router.put('/api/admin/llm/custom-endpoints/{key}', dependencies=[Depends(admin_guard)])
-async def rename_custom(key: str, body: RenameBody, request: Request):
-    return await _call(request, 'rename', {'key': key, **body.model_dump()}, refresh=True)
+async def rename_custom(key: str, body: ChangeBody, request: Request):
+    method = 'rename' if body.options is None else 'configure'
+    return await _call(request, method, {'key': key, **body.model_dump(exclude_none=True)}, refresh=True)
 
 
 @router.put('/api/admin/llm/custom-endpoints/{key}/activate', dependencies=[Depends(admin_guard)])

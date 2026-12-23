@@ -1,4 +1,4 @@
-export { modelCalls, type ModelCall } from '../../mobile/src/api/modelCallProvenance';
+export { modelCalls, shownModel, type ModelCall } from '../../mobile/src/api/modelCallProvenance';
 
 export type ReplyUsage = {
   api_calls: number;
@@ -6,7 +6,7 @@ export type ReplyUsage = {
   output_tokens: number | null;
   cache_read_tokens: number | null;
   estimated_cost_usd: number | null;
-  cost_basis: 'price_table' | 'local_zero' | 'unknown';
+  cost_basis: 'price_table' | 'owner_price' | 'local_zero' | 'unknown';
   price_verified_at: string | null;
 };
 
@@ -21,10 +21,12 @@ export function replyUsage(value: unknown): ReplyUsage | undefined {
     if (u.output_tokens !== null || u.cache_read_tokens !== null || u.cost_basis !== 'unknown') return;
   } else if (!count(u.input_tokens) || !count(u.output_tokens)
     || (u.cache_read_tokens !== null && (!count(u.cache_read_tokens) || u.cache_read_tokens > u.input_tokens))) return;
-  if (u.cost_basis === 'price_table') {
+  if (u.cost_basis === 'price_table' || u.cost_basis === 'owner_price') {
     const cost = u.estimated_cost_usd;
-    if (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0 || cost > 1e9
-      || typeof u.price_verified_at !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(u.price_verified_at)) return;
+    if (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0 || cost > 1e9) return;
+    // The owner's own rate has no check date; a price table always names one.
+    if (u.cost_basis === 'owner_price' ? u.price_verified_at !== null
+      : typeof u.price_verified_at !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(u.price_verified_at)) return;
   } else if (u.price_verified_at !== null || !(u.cost_basis === 'unknown' && u.estimated_cost_usd === null
     || u.cost_basis === 'local_zero' && u.estimated_cost_usd === 0)) return;
   return u;

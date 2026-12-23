@@ -1,6 +1,6 @@
 import React from 'react';
 import type { PowerState } from './power-chip';
-import type { ReplyUsage } from './model-call-provenance';
+import { shownModel, type ReplyUsage } from './model-call-provenance';
 
 export type TurnOutcome = {
   latency_ms?: number;
@@ -17,7 +17,7 @@ export type TurnOutcome = {
     input_tokens: number | null; output_tokens: number | null;
     estimated_cost_usd: number | null;
     usage_basis: 'provider_complete' | 'measured_zero' | 'unknown';
-    cost_basis: 'price_table' | 'local_zero' | 'measured_zero' | 'unknown';
+    cost_basis: 'price_table' | 'owner_price' | 'local_zero' | 'measured_zero' | 'unknown';
   };
   title?: string;
   battery?: true;
@@ -148,8 +148,7 @@ export function turnOutcome(value: unknown): TurnOutcome | null {
     result.latency_ms = value.latency_ms;
   if (count(value.duration_ms)) result.duration_ms = value.duration_ms;
   if (count(value.prompt_elapsed_ms)) result.prompt_elapsed_ms = value.prompt_elapsed_ms;
-  if (typeof value.model === 'string' && value.model.length <= 120
-      && /^[A-Za-z0-9][A-Za-z0-9._:/+\-]*$/.test(value.model)) result.model = value.model;
+  if (shownModel(value.model)) result.model = value.model;
   if (object(value.context_detail) && count(value.context_detail.prompt_tokens)
       && count(value.context_detail.window_tokens) && value.context_detail.window_tokens > 0
       && value.context_detail.prompt_tokens <= value.context_detail.window_tokens)
@@ -171,8 +170,8 @@ export function turnOutcome(value: unknown): TurnOutcome | null {
         && ['provider_complete', 'measured_zero'].includes(String(usage.usage_basis)));
     const costOkay = (usage.estimated_cost_usd === null && usage.cost_basis === 'unknown')
       || (finitePositive(usage.estimated_cost_usd) && usage.estimated_cost_usd <= 1_000_000_000
-        && ['price_table', 'local_zero', 'measured_zero'].includes(String(usage.cost_basis))
-        && (usage.cost_basis === 'price_table' || usage.estimated_cost_usd === 0));
+        && ['price_table', 'owner_price', 'local_zero', 'measured_zero'].includes(String(usage.cost_basis))
+        && (usage.cost_basis === 'price_table' || usage.cost_basis === 'owner_price' || usage.estimated_cost_usd === 0));
     if (countsOkay && costOkay) result.usage_detail = usage as TurnOutcome['usage_detail'];
   }
   if (typeof value.title === 'string' && value.title.trim() && value.title.length <= 200)
@@ -251,6 +250,8 @@ export function StatusStrip({ outcome, power, receipt }: {
       {' · '}{outcome.usage_detail.estimated_cost_usd === null ? 'cost unknown'
         : outcome.usage_detail.cost_basis === 'price_table'
           ? `$${outcome.usage_detail.estimated_cost_usd.toFixed(6)} estimated (price table)`
+          : outcome.usage_detail.cost_basis === 'owner_price'
+          ? `$${outcome.usage_detail.estimated_cost_usd.toFixed(6)} estimated (your price for this endpoint)`
           : outcome.usage_detail.cost_basis === 'local_zero' ? '$0 local route' : '$0 no model calls'}
     </output>}
     {outcome.cache_hit !== undefined && <output aria-label="Prompt cache hit"

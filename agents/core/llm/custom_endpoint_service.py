@@ -16,6 +16,7 @@ from agents.core.kernel import Action, Decision, Verdict, kernel_enabled
 from agents.core.security.types import SecurityEvent, SecurityEventType
 
 from . import custom_endpoint_consent as consent
+from . import custom_endpoint_options as options_shape
 from . import custom_endpoints as metadata
 from . import selection_guards
 from .custom_endpoint_credentials import CustomCredentialBinding, CustomCredentialStore
@@ -61,13 +62,35 @@ class CustomEndpointService:
             return {'configured': False, 'generation': 0}
         return self._credentials().status(self._binding(endpoint))
 
+    def _refuse_stored_keys(self, conn, options):
+        """Options are kept in plain text, so no endpoint's stored key may be in them."""
+        if not options_shape.carries_text(options):
+            return
+        vault = self._credentials()
+        for endpoint in metadata.read_rows(conn):
+            if endpoint.auth_type == 'none':
+                continue
+            binding = self._binding(endpoint)
+            status = vault.status(binding)
+            if status['configured']:
+                options_shape.refuse_key(options, vault.read(binding, status['generation']))
+
+    @staticmethod
+    def _refuse_key_in_options(conn, value):
+        for text in metadata.read_option_texts(conn):
+            try:
+                options_shape.refuse_key(text, value)
+            except ValueError as exc:
+                if getattr(exc, 'reason', '') == 'holds_a_credential':
+                    raise
+                # A row nobody could have stored here never runs; it must not lock the vault.
+
     @staticmethod
     def _current(conn, key):
-        row = conn.execute('SELECT key,name,base_url,model,auth_type,data_policy,revision,config_revision,admission_proof '
-                           'FROM custom_endpoints WHERE key=?', (key,)).fetchone()
-        if row is None:
+        endpoint = metadata.read_row(conn, key)
+        if endpoint is None:
             raise metadata.CustomEndpointInvalid('endpoint missing')
-        return metadata._endpoint(row)
+        return endpoint
 
     def _authorize(self, endpoint, *, operation, actor, choice_epoch, generation,
                    unknown_price_ack=False, data_policy_ack=False, grant_destination=False):
@@ -93,7 +116,8 @@ class CustomEndpointService:
             [self.home, endpoint.key, endpoint.base_url, endpoint.model,
              endpoint.auth_type, endpoint.data_policy, endpoint.config_revision,
              choice_epoch, generation, operation, unknown_price_ack,
-             data_policy_ack, grant_destination], separators=(',', ':')).encode()).hexdigest()
+             data_policy_ack, grant_destination, options_shape.digest(endpoint.options)],
+            separators=(',', ':')).encode()).hexdigest()
         action = Action(kind='provider.custom_endpoint', agent='jarvis',
             title='Owner named compatible endpoint', origin=current_action_origin(),
             scope='provider:' + endpoint.identity,
@@ -106,6 +130,7 @@ class CustomEndpointService:
                      'choice_epoch': choice_epoch, 'credential_generation': generation,
                      'unknown_price_ack': unknown_price_ack, 'data_policy_ack': data_policy_ack,
                      'grant_destination': grant_destination,
+                     'options_sha256': options_shape.digest(endpoint.options),
                      'risk_tier': 3, 'irreversible': True})
         token = consent._RECEIPT.set((self, action, actor, threading.get_ident()))
         try:
@@ -141,7 +166,7 @@ class CustomEndpointService:
                                         data_policy_ack=data_policy_ack, capability=capability)
                 finally:
                     consent._AUDITED.reset(audited)
-            if operation == 'create':
+            if operation in {'create', 'configure'}:
                 audited = consent._AUDITED.set(action)
                 try:
                     capability = consent._issue_creation(self, actor, action, decision,
@@ -169,7 +194,8 @@ class CustomEndpointService:
                 'destination_class': endpoint.destination_class,
                 'revision': endpoint.revision, 'config_revision': endpoint.config_revision,
                 'active': active, 'credential_configured': configured,
-                'credential_generation': generation}
+                'credential_generation': generation,
+                'options': options_shape.public(options_shape.load(endpoint.options))}
 
     def list(self, *, actor):
         self._owner(actor)
@@ -242,6 +268,7 @@ class CustomEndpointService:
                      'config_revision': 0, 'choice_epoch': epoch,
                      'credential_generation': 0, 'unknown_price_ack': False,
                      'data_policy_ack': False, 'grant_destination': False,
+                     'options_sha256': '',
                      'risk_tier': 3, 'irreversible': True})
         token = consent._RECEIPT.set((self, action, actor, threading.get_ident()))
         try:
@@ -292,11 +319,13 @@ class CustomEndpointService:
                 conn.close()
 
     def create(self, key, name, base_url, model, auth_type, data_policy, *, actor,
-               grant_destination=False):
+               grant_destination=False, options=None):
         self._owner(actor)
         metadata._validate(key, name, base_url, model, auth_type, data_policy)
+        metadata.require_shown_model(model)
+        options = options_shape.canonical(options)
         proposed = metadata.CustomEndpoint(key, name, base_url, model,
-                                           auth_type, data_policy, 1, 1)
+                                           auth_type, data_policy, 1, 1, options=options)
         with selection_gates.exclusive(settings_db.DB_PATH, signed=True):
             settings_db._ensure_init()
             conn = settings_db.get_conn()
@@ -304,14 +333,50 @@ class CustomEndpointService:
                 epoch = metadata._choice(conn).epoch
                 if conn.execute('SELECT 1 FROM custom_endpoints WHERE key=?', (key,)).fetchone():
                     raise metadata.CustomEndpointInvalid('endpoint key already exists')
+                self._refuse_stored_keys(conn, options)
                 proof = self._authorize(proposed, operation='create', actor=actor,
                                         choice_epoch=epoch, generation=0,
                                         grant_destination=grant_destination)
                 self._owner(actor)
                 created = metadata.create_endpoint(key, name, base_url, model,
                                                    auth_type, data_policy,
-                                                   admission_proof=proof)
+                                                   admission_proof=proof, options=options)
                 return self._public(created)
+            finally:
+                conn.close()
+
+    def configure(self, key, options, *, expected_revision, actor):
+        """Replace an endpoint's options. An active one is released: the owner activates the
+        new configuration, as after a changed credential."""
+        from dataclasses import replace
+
+        self._owner(actor)
+        options = options_shape.canonical(options)
+        with selection_gates.exclusive(settings_db.DB_PATH, signed=True):
+            settings_db._ensure_init()
+            conn = settings_db.get_conn()
+            try:
+                endpoint = self._current(conn, key)
+                choice = metadata._choice(conn)
+                if endpoint.revision != expected_revision:
+                    raise metadata.CustomEndpointConflict('endpoint revision changed')
+                status = self._credential_status(endpoint)
+                if endpoint.options == options:
+                    return self._public(endpoint, active=choice.active_key == key,
+                                        generation=status['generation'],
+                                        configured=status['configured'])
+                self._refuse_stored_keys(conn, options)
+                proposed = replace(endpoint, options=options,
+                                   config_revision=endpoint.config_revision + 1)
+                proof = self._authorize(proposed, operation='configure', actor=actor,
+                                        choice_epoch=choice.epoch, generation=status['generation'])
+                self._owner(actor)
+                if choice.active_key == key:
+                    metadata.clear_endpoint_choice(expected_choice_epoch=choice.epoch)
+                saved = metadata.configure_endpoint(key, options, admission_proof=proof,
+                                                    expected_revision=expected_revision)
+                return self._public(saved, generation=status['generation'],
+                                    configured=status['configured'])
             finally:
                 conn.close()
 
@@ -327,6 +392,9 @@ class CustomEndpointService:
                 choice = metadata._choice(conn)
                 if endpoint.revision != expected_revision or choice.epoch != expected_choice_epoch:
                     raise metadata.CustomEndpointConflict('custom endpoint choice changed')
+                if endpoint.data_policy != 'local':
+                    # Added before such names were refused: the web chat could not send to it.
+                    metadata.require_shown_model(endpoint.model)
                 credential = self._credential_status(endpoint)
                 if endpoint.auth_type != 'none' and not credential['configured']:
                     raise ProviderPackageError('custom credential unavailable')
@@ -464,6 +532,8 @@ class CustomEndpointService:
                 endpoint = self._current(conn, key)
                 if endpoint.auth_type == 'none':
                     raise ProviderPackageError('endpoint does not accept credentials')
+                if value is not None:
+                    self._refuse_key_in_options(conn, value)
                 choice = metadata._choice(conn)
                 vault = self._credentials()
                 binding = self._binding(endpoint)

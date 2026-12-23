@@ -4,7 +4,10 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import logging
+import re
 import weakref
+from bisect import bisect_right
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -16,12 +19,34 @@ from agents.core.security.ssrf import _safe_for_mode, resolve_and_validate
 from agents.core.turn_usage import physical_transport_entry, record_dispatch
 
 from .. import custom_endpoint_consent as consent
+from .. import custom_endpoint_options as options_shape
 from .. import custom_endpoints as metadata
 from ..egress import _record, is_custom_request, llm_async_client, mark_custom_request
 from . import selection_gates
 from .packages import ProviderPackageError
 
 _VALIDATION_SCOPE: ContextVar[object | None] = ContextVar('custom_validation_scope', default=None)
+_ENDPOINT_IO: ContextVar[bool] = ContextVar('custom_endpoint_io', default=False)
+
+
+class _EndpointWireLines(logging.Filter):
+    """At DEBUG the HTTP library logs an answer's headers and broken lines as they arrived. The
+    endpoint may repeat its key there, so its lines are left out; other clients keep theirs."""
+
+    def filter(self, record):
+        return not _ENDPOINT_IO.get()
+
+
+logging.getLogger('httpcore.http11').addFilter(_EndpointWireLines())
+
+
+@contextmanager
+def _endpoint_io():
+    token = _ENDPOINT_IO.set(True)
+    try:
+        yield
+    finally:
+        _ENDPOINT_IO.reset(token)
 
 
 @contextmanager
@@ -76,6 +101,7 @@ class CustomEndpointRuntime:
                 or endpoint.model != self.endpoint.model
                 or endpoint.auth_type != self.endpoint.auth_type
                 or endpoint.data_policy != self.endpoint.data_policy
+                or endpoint.options != self.endpoint.options
                 or endpoint.config_revision != self.endpoint.config_revision
                 or not consent.verify(self.service.root, self.service.home,
                                       endpoint, choice)):
@@ -111,7 +137,7 @@ class CustomEndpointRuntime:
         return ['custom-endpoint-owner-v1', self.service.home, e.key, e.base_url,
                 e.model, e.auth_type, e.data_policy, e.config_revision,
                 c.epoch, c.credential_generation, c.unknown_price_ack,
-                c.data_policy_ack]
+                c.data_policy_ack, *([options_shape.digest(e.options)] if e.options else [])]
 
     async def resolve_address(self):
         endpoint = self.endpoint
@@ -150,6 +176,8 @@ class CustomEndpointRuntime:
                        logical.path == endpoint.path.rstrip('/') + '/models')
         if not allowed:
             raise ProviderPackageError('custom request path refused')
+        options = options_shape.load(self.endpoint.options)
+        content = request.content
         if not validation:
             try:
                 body = json.loads(request.content)
@@ -158,6 +186,11 @@ class CustomEndpointRuntime:
             except (ValueError, TypeError, httpx.RequestNotRead) as exc:
                 raise ProviderPackageError('custom request model refused') from exc
         headers = httpx.Headers(request.headers)
+        if not validation and options.get('extra_body'):
+            # What this request asked for itself wins over the endpoint's standing options.
+            content = json.dumps({**options['extra_body'], **body}, separators=(',', ':'),
+                                 allow_nan=False).encode()
+            headers.pop('content-length', None)
         if any(name in headers for name in ('authorization', 'x-api-key', 'cookie')):
             raise ProviderPackageError('custom request carried ambient credential')
         if self.endpoint.auth_type == 'none':
@@ -169,6 +202,9 @@ class CustomEndpointRuntime:
             headers['Authorization'] = 'Bearer ' + key
         else:
             headers['x-api-key'] = key
+        headers.update(options.get('extra_headers', {}))
+        # Plain bytes only: the answer is searched for the key before anything reads it.
+        headers['Accept-Encoding'] = 'identity'
         authority = f'[{logical.host}]' if ':' in logical.host else logical.host
         if logical.port not in (None, 80 if logical.scheme == 'http' else 443):
             authority += ':' + str(logical.port)
@@ -177,22 +213,114 @@ class CustomEndpointRuntime:
                       if k not in {'nerva.custom', 'nerva.admitted'}}
         extensions['sni_hostname'] = logical.host
         return httpx.Request(request.method, logical.copy_with(host=address),
-                             headers=headers, content=request.content,
+                             headers=headers, content=content,
                              extensions=extensions)
 
 
+KEY_WITHHELD = b'[endpoint key withheld]'
+#: One character as JSON, a URL or HTML may write it: "/" is also "\\/", "\\u002F", "%2F" and
+#: "&#x2F;". Each text quoted inside another adds a layer of backslashes; fifteen are four layers.
+_WRITTEN = re.compile(
+    rb'\\{1,15}u([0-9a-fA-F]{4})|\\{0,15}%([0-9a-fA-F]{2})'
+    rb'|\\{0,15}&#(?:[xX]([0-9a-fA-F]{1,6})|([0-9]{1,7}));|\\{1,15}([^\\])', re.DOTALL)
+#: The beginning of one of those, where a chunk ends.
+_CUT_SHORT = re.compile(
+    rb'(?:\\{1,15}(?:u[0-9a-fA-F]{0,3})?|\\{0,15}(?:%[0-9a-fA-F]?|&(?:#(?:[xX][0-9a-fA-F]{0,6}|[0-9]{0,7}))?))\Z')
+
+
+def _plainly(data):
+    """*data* with each character written plainly, and a function from a place in that text to
+    the place in *data* where the same character starts."""
+    plain, marks, at = bytearray(), [(0, 0)], 0
+    for found in _WRITTEN.finditer(data):
+        plain += data[at:found.start()]
+        marks.append((len(plain), found.start()))
+        json_hex, url_hex, html_hex, html_number, itself = found.groups()
+        code = (itself[0] if itself else int(html_number) if html_number
+                else int(json_hex or url_hex or html_hex, 16))
+        plain.append(min(code, 255))
+        at = found.end()
+        marks.append((len(plain), at))
+    plain += data[at:]
+
+    def place(position):
+        start, offset = marks[bisect_right(marks, (position, len(data))) - 1]
+        return offset + position - start
+
+    return bytes(plain), place
+
+
+class _KeyFilter:
+    """Replace the endpoint's own key in its answer, however an encoder writes its characters and
+    also when it is split across chunks: a server that echoes its request must not put the key
+    in a reply, a log or the history.
+    A placeholder or very short key is left alone: it would also match ordinary text."""
+
+    def __init__(self, key):
+        written = key.encode() if key and options_shape.searchable(key) else b''
+        self._keys = {written, _plainly(written)[0].rstrip(b'\\')} - {b''}
+        self._tail = b''
+
+    def feed(self, chunk):
+        if not self._keys:
+            return chunk
+        data = self._tail + chunk
+        plain, place = _plainly(data)
+        out, sent, seen = bytearray(), 0, 0
+        while (found := self._find(plain, seen)) is not None:
+            start, seen = found
+            out += data[sent:place(start)] + KEY_WITHHELD
+            sent = place(seen)
+        rest = data[sent:]
+        cut = _CUT_SHORT.search(rest)
+        plain, place = _plainly(rest[:cut.start()] if cut else rest)
+        ready = place(len(plain) - max(self._started(plain, key) for key in self._keys))
+        self._tail = rest[ready:]
+        return bytes(out) + rest[:ready]
+
+    def _find(self, plain, start):
+        found = [(at, at + len(key)) for key in self._keys if (at := plain.find(key, start)) >= 0]
+        return min(found, default=None)
+
+    @staticmethod
+    def _started(plain, key):
+        """How many final characters could be the start of *key*; only those wait."""
+        return next((size for size in range(min(len(key) - 1, len(plain)), 0, -1)
+                     if plain.endswith(key[:size])), 0)
+
+    def flush(self):
+        tail, self._tail = self._tail, b''
+        return tail
+
+
 class _CustomBody(httpx.AsyncByteStream):
-    def __init__(self, inner, pool, lease):
+    def __init__(self, inner, pool, lease, key=''):
         self.inner, self.pool, self.lease = inner, pool, lease
+        self._filter = _KeyFilter(key)
         self.closed = False
         self._closing = None
 
     async def __aiter__(self):
         try:
-            async for chunk in self.inner:
-                yield chunk
+            chunks = aiter(self.inner)
+            while (chunk := await self._next(chunks)) is not None:
+                safe = self._filter.feed(chunk)
+                if safe:
+                    yield safe
+            rest = self._filter.flush()
+            if rest:
+                yield rest
         finally:
             await self.aclose()
+
+    @staticmethod
+    async def _next(chunks):
+        try:
+            with _endpoint_io():
+                return await anext(chunks, None)
+        except httpx.TransportError as exc:
+            # The library quotes the broken line, which may hold the key.
+            raise type(exc)('custom endpoint answer broke off') from None
 
     async def aclose(self):
         if self._closing is None:
@@ -290,23 +418,31 @@ class CustomEndpointTransport(httpx.AsyncBaseTransport):
             entered = True
             entry = physical_transport_entry(wire)
             try:
-                response = await pool.handle_async_request(wire)
+                with _endpoint_io():
+                    response = await pool.handle_async_request(wire)
             finally:
                 for name in ('authorization', 'x-api-key'):
                     wire.headers.pop(name, None)
+            price = runtime.endpoint.price
             if response.status_code >= 300:
                 status = response.status_code
                 await response.aclose()
                 _record(runtime.profile.id, wire, allowed=True,
                         reason='custom endpoint refused status; request possibly sent')
-                record_dispatch(runtime.profile.id, wire, entry=entry)
+                record_dispatch(runtime.profile.id, wire, entry=entry, price=price)
                 accounted = True
                 return httpx.Response(status, content=b'{"error":"custom_request_failed"}',
                                       headers={'content-type': 'application/json'}, request=request)
-            response.stream = _CustomBody(response.stream, pool if pool is not self.inner else None, lease)
+            if response.headers.get('content-encoding', 'identity').strip().lower() != 'identity':
+                raise ProviderPackageError('custom endpoint sent an encoding it was not offered')
+            for name in [name for name, value in response.headers.items() if key and key in value]:
+                del response.headers[name]
+            response.extensions.pop('reason_phrase', None)  # the server's words, logged by httpx
+            response.stream = _CustomBody(response.stream, pool if pool is not self.inner else None,
+                                          lease, key)
             self._streams.add(response.stream)
             _record(runtime.profile.id, wire, allowed=True)
-            record_dispatch(runtime.profile.id, wire, entry=entry)
+            record_dispatch(runtime.profile.id, wire, entry=entry, price=price)
             handed = accounted = True
             return response
         except BaseException as exc:
@@ -321,7 +457,8 @@ class CustomEndpointTransport(httpx.AsyncBaseTransport):
             if isinstance(exc, httpx.TimeoutException):
                 raise type(exc)('custom endpoint timeout', request=request) from exc
             if isinstance(exc, httpx.TransportError):
-                raise httpx.ConnectError('custom endpoint transport failed', request=request) from exc
+                # Without the cause: the library quotes the broken line, which may hold the key.
+                raise httpx.ConnectError('custom endpoint transport failed', request=request) from None
             raise ProviderPackageError('custom physical request refused') from exc
         finally:
             if not handed:
