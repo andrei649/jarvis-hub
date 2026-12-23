@@ -287,6 +287,8 @@ For H462 and H463, [scheduled grading tests](../tests/test_h464d_company_run_gra
 
 As of December 23 the preview has specific progress notes for **109 of the 220 P0 requirements**. A note can cover a single workflow. Keep the original counts above until each complete requirement has been reassessed.
 
+Each requirement is now being taken up against its whole acceptance sentence. The [closure record](research/2026-12-23-hermes-closure.md) lists the closed ones with the test that shows it, the ones that keep an open part and the ones that wait for the owner. Where the record and a note below disagree, the record is newer.
+
 The table groups each requirement by its original backlog family. A zero means this preview has no new result listed for that family. Existing capabilities still count in the audit.
 
 | Backlog family | P0 at review | With new evidence | IDs and trials |

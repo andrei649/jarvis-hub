@@ -32,6 +32,8 @@ Start with **SW-01**. The [roadmap](docs/WORKSHOP_ROADMAP.md) defines when to sw
 
 Each HM item owns the matching rows in the [697 checks](docs/research/2026-12-08-hermes-audit.csv), [upstream changes](docs/research/2026-12-08-hermes-changes.csv) and [documentation index](docs/research/2026-12-08-hermes-pages.csv). Filter by backlog ID. Run the stated check first. Build the missing behavior only when the check fails. Record a revision and a regression or a reason for deferral per distinct outcome. A passing example alone cannot close a family. Deduplicate overlapping checks and use the smallest applicable slice for each SW trial.
 
+The [closure record](docs/research/2026-12-23-hermes-closure.md) counts, per family, the requirements that are closed since the audit, with the test that shows each one. `python scripts/hermes_closure.py open --family HM-04` prints what is left of a family and `show H061` prints one requirement. A row moves to closed only when a test demonstrates every clause of its acceptance sentence.
+
 P0 supplies the trial, P1 improves everyday coverage and P2 serves specialized workflows. Only the selected SW scenarios gate switching. Held items require a separate scope decision. Reference pages supply context. Compare pages prompt review and can be resolved as already covered or irrelevant with reasons. The older HX numbers identify the same topics.
 
 ### P0 · Daily reliability
