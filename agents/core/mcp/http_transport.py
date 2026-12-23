@@ -47,6 +47,8 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
+
 from agents.core.env_config import env_flag
 from agents.core.http_client import (
     PluginEgressError,
@@ -373,6 +375,42 @@ def _match_response(messages: Any, req_id: int) -> dict | None:
     return None
 
 
+def whole_words(text: Any, limit: int = 1000) -> str:
+    """*text* cut to *limit* at a space: half a key at the cut would escape the masking."""
+    text = str(text or "")
+    if len(text) <= limit:
+        return text
+    head, space, _ = text[:limit].rpartition(" ")
+    return head if space else ""
+
+
+def _failure_of(exc: BaseException) -> str:
+    """A stable word for a request that got no usable reply: never the exception's text,
+    which can hold the address with its query. The causes are walked because httpx wraps
+    the socket's and OpenSSL's own errors."""
+    text = str(exc)
+    if isinstance(exc, PluginEgressError):
+        return "dns_failed" if "DNS" in text else "egress_blocked"
+    seen: BaseException | None = exc
+    for _ in range(6):
+        if seen is None:
+            break
+        if isinstance(seen, ssl.SSLCertVerificationError):
+            return "tls_untrusted"
+        if isinstance(seen, ssl.SSLError):
+            return "tls_failed"
+        seen = seen.__cause__ or seen.__context__
+    if "CERTIFICATE_VERIFY_FAILED" in text:
+        return "tls_untrusted"
+    if "Circuit breaker open" in text:
+        return "circuit_open"
+    if isinstance(exc, (httpx.ConnectError, ConnectionError)):
+        return "unreachable"
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return "timeout"
+    return "connection_lost"
+
+
 class StreamableHttpTransport:
     """One MCP endpoint over Streamable HTTP. Drive it with ``request``/``notify``.
 
@@ -406,6 +444,11 @@ class StreamableHttpTransport:
         self.initialized = False
         #: The last HTTP status the endpoint answered (G9: a 401 asks for sign-in).
         self.last_status: int | None = None
+        #: Why the last request got no usable reply (:func:`_failure_of`), or None: what
+        #: tells a wrong address from a peer that is down (``manage.explain``).
+        self.last_failure: str | None = None
+        #: The endpoint's own words when it refused ``initialize`` (untrusted text).
+        self.refusal: str | None = None
         self._next_id = 0
         self._lock = asyncio.Lock()
         #: H553 — answers a request the server sends inside a response stream (sampling,
@@ -460,13 +503,21 @@ class StreamableHttpTransport:
         """Settle the protocol with the endpoint (:func:`protocol.negotiate`)."""
         self.initialized = False
         self.protocol_version = None
+        self.refusal = None
         caps = dict(capabilities or {})
+        failure: str | None = None
 
         async def handshake(version: str) -> dict:
+            nonlocal failure
             self.session_id = None                      # a refused handshake opened none
-            return await self.request("initialize", {
+            reply = await self.request("initialize", {
                 "protocolVersion": version, "capabilities": caps,
                 "clientInfo": dict(CLIENT_INFO)})
+            failure = self.last_failure
+            if isinstance(reply.get("error"), dict):
+                failure = failure or "refused_handshake"
+                self.refusal = whole_words(reply["error"].get("message"))
+            return reply
 
         async def discover(version: str) -> dict:
             self.session_id = None                      # a stateless server has no sessions
@@ -476,7 +527,11 @@ class StreamableHttpTransport:
         try:
             agreed = await protocol.negotiate(mode, handshake=handshake, discover=discover)
         except protocol.NegotiationError as exc:
+            # What the handshake met, not what a discovery after it did. No shared version is
+            # the whole reason: nothing lies under it.
+            self.last_failure = failure if exc.reason == "handshake_failed" else None
             raise MCPTransportError(exc.reason) from None
+        self.refusal = None
         self.protocol_version = agreed.version
         info = agreed.result.get("serverInfo")
         self.server_info = dict(info) if isinstance(info, dict) else (protocol.server_info(agreed) or {})
@@ -500,22 +555,31 @@ class StreamableHttpTransport:
             req_id = self._next_id
             body = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
             deadline = _Deadline(self.timeout)
+            self.last_failure = None
             try:
                 reply = await deadline.run(self._post(body, req_id, max_bytes=max_bytes,
                                                       deadline=deadline, headers=headers,
                                                       on_send=on_send))
+                if not reply and self.last_failure is None:
+                    self.last_failure = "not_mcp"
                 if self.initialized and protocol.agreement_in_doubt(self.last_status, reply.get("error")):
                     # Agree again before the next use if it ended. This request is not resent.
+                    failure = self.last_failure
                     self.initialized = await self._still_agreed(params)
+                    self.last_failure = failure
                 return reply
-            except MCPTransportError:
+            except MCPTransportError as exc:
+                self.last_failure = exc.reason
                 raise
             except PluginEgressError as exc:
+                self.last_failure = _failure_of(exc)
                 raise MCPTransportError("egress_blocked", str(exc)) from exc
             except TimeoutError:
+                self.last_failure = "timeout"
                 logger.warning("MCP HTTP request timed out (server=%s method=%s)", self.name, method)
                 return {}
             except Exception as exc:  # network / decode — degrade like the stdio path
+                self.last_failure = _failure_of(exc)
                 logger.warning(
                     "MCP HTTP request failed (server=%s method=%s type=%s)",
                     self.name, method, type(exc).__name__,
@@ -556,6 +620,18 @@ class StreamableHttpTransport:
     async def _post(self, body: dict, req_id: int | None, *, max_bytes: int | None = None,
                     deadline: _Deadline | None = None, headers: dict | None = None,
                     on_send: Callable[[], None] | None = None) -> dict:
+        """One POST. A 401 is raised here, after the response is closed: the endpoint did
+        answer, so it must not count against the circuit breaker (five refused sign-ins
+        would open it and read as an outage)."""
+        reply = await self._exchange(body, req_id, max_bytes=max_bytes, deadline=deadline,
+                                     headers=headers, on_send=on_send)
+        if isinstance(reply, MCPUnauthorized):
+            raise reply
+        return reply
+
+    async def _exchange(self, body: dict, req_id: int | None, *, max_bytes: int | None = None,
+                        deadline: _Deadline | None = None, headers: dict | None = None,
+                        on_send: Callable[[], None] | None = None) -> dict | MCPUnauthorized:
         payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
         sent = self._request_headers(body, headers)
 
@@ -579,14 +655,16 @@ class StreamableHttpTransport:
                 self.session_id = None
                 self.initialized = False
                 self.protocol_version = None
+                self.last_failure = "session_expired"
                 return {}
             self.last_status = status
             if status == 401:
-                # G9: the server wants (another) sign-in. Raised with the credential this
+                # G9: the server wants (another) sign-in. Answered with the credential this
                 # request carried, so a refresh replaces exactly the token that was refused.
-                raise MCPUnauthorized(next((v for k, v in sent.items() if k.lower() == "authorization"), ""))
+                return MCPUnauthorized(next((v for k, v in sent.items() if k.lower() == "authorization"), ""))
             if status not in _ACCEPTED_STATUSES:
                 logger.warning("MCP HTTP %s returned status %s", self.name, status)
+                self.last_failure = f"http_status:{status}"
                 return await self._refusal(response, status, req_id)
             if req_id is None or status in (202, 204):
                 return {}
@@ -599,6 +677,7 @@ class StreamableHttpTransport:
                 messages = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
                 logger.warning("MCP HTTP %s returned a non-JSON body", self.name)
+                self.last_failure = "not_json"
                 return {}
             return _match_response(messages, req_id) or {}
 

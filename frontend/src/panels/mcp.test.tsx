@@ -319,3 +319,145 @@ describe('MCP panel', () => {
   });
 });
 
+describe('managing one MCP server', () => {
+  const ROW = { name: 'remote', transport: 'streamable-http', url: 'https://mcp.example.test/mcp', connected: false,
+    health: { connected: true }, auth: 'api_key', key_header: 'Authorization', secrets: [{ name: 'API_KEY', set: true }],
+    trust: 'read-only', tools: [], options: { timeout: 20 }, revision: 'rev-1' };
+  const FAILURE = { class: 'outage', reason: 'handshake_failed', detail: 'http_status:503',
+    message: 'The server is there but cannot serve now (HTTP 503).', fix: 'Try again later.' };
+  const withRow = (row, more) => hub((url, method, body) => (more && more(url, method, body))
+    || (url.endsWith('/api/admin/mcp') && method === 'GET' ? { status: 200, body: { servers: [row] } } : base(url, method)));
+  const sent = (calls, method, tail) => calls.find((c) => c.method === method && c.url.endsWith(tail));
+
+  it('tells a sign-in, a settings and an outage problem apart, with what to do', async () => {
+    const make = (name, kind) => ({ ...ROW, name, health: { connected: false }, failure: { ...FAILURE, class: kind, message: `why ${name}` } });
+    hub((url, method) => url.endsWith('/api/admin/mcp') ? { status: 200, body: { servers: [make('a', 'auth'), make('b', 'configuration'), make('c', 'outage')] } } : base(url, method));
+    render(<McpPanel />);
+    expect(await screen.findByText('sign-in problem')).toBeTruthy();
+    expect(screen.getByText('settings problem')).toBeTruthy();
+    expect(screen.getByText('server unavailable')).toBeTruthy();
+    expect(screen.getByText(/why b Try again later/)).toBeTruthy();
+  });
+
+  it('never says connected when the connect failed', async () => {
+    withRow({ ...ROW, health: { connected: false } }, (url) => url.endsWith('/remote/connect') && { status: 200, body: { ok: false, error: 'connect_failed', failure: FAILURE } });
+    render(<McpPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'connect' }));
+    expect(await screen.findByText(/not done · The server is there but cannot serve now/)).toBeTruthy();
+    expect(screen.queryByText('connected')).toBeNull();
+  });
+
+  it('reconnects, and reads the tools again saying what changed', async () => {
+    const calls = withRow(ROW, (url) => url.endsWith('/refresh') && { status: 200, body: { ok: true, added: ['count'], removed: [], changed: ['send'] } }
+      || url.endsWith('/connect') && { status: 200, body: { ok: true } });
+    render(<McpPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'refresh tools of remote' }));
+    expect(await screen.findByText('tools read again · added: count · changed: send')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'reconnect' }));
+    await waitFor(() => expect(sent(calls, 'POST', '/remote/connect')).toBeTruthy());
+  });
+
+  it('tests an edit first, then saves only what changed, on the revision it was opened on', async () => {
+    const calls = withRow(ROW, (url, method) => url.endsWith('/remote/probe') && { status: 200, body: { ok: false, failure: FAILURE, tools: [], tools_count: 0, output: [] } }
+      || method === 'PATCH' && { status: 200, body: { ok: true, message: "'remote' saved and connected again" } });
+    render(<McpPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'edit remote' }));
+    const form = within(screen.getByRole('region', { name: 'edit remote' }));
+    expect(form.getByRole('button', { name: 'save' }).disabled).toBe(true);
+    fireEvent.change(form.getByLabelText('Timeout (s)'), { target: { value: '45' } });
+    fireEvent.click(form.getByRole('button', { name: 'test' }));
+    expect(await form.findByText('server unavailable')).toBeTruthy();
+    expect(sent(calls, 'POST', '/remote/probe').body).toEqual({ timeout: 45 });
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+    fireEvent.click(form.getByRole('button', { name: 'save' }));
+    expect(await screen.findByText("'remote' saved and connected again")).toBeTruthy();
+    expect(sent(calls, 'PATCH', '/remote').body).toEqual({ timeout: 45, revision: 'rev-1' });
+    expect(screen.queryByRole('region', { name: 'edit remote' })).toBeNull();
+  });
+
+  it('warns that another address ends the sign-in and keeps the key only when asked', async () => {
+    const calls = withRow(ROW, (url, method) => method === 'PATCH' && { status: 409, body: { error: 'changed_elsewhere', message: 'this server changed since you opened it; read it again' } });
+    render(<McpPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'edit remote' }));
+    const form = within(screen.getByRole('region', { name: 'edit remote' }));
+    fireEvent.change(form.getByLabelText('Address'), { target: { value: 'https://mcp.example.test/v2/mcp' } });
+    expect(form.queryByText(/point somewhere else/)).toBeNull();
+    fireEvent.change(form.getByLabelText('Address'), { target: { value: 'https://other.example.test/mcp' } });
+    expect(form.getByText(/point somewhere else/)).toBeTruthy();
+    fireEvent.click(form.getByRole('button', { name: 'save' }));
+    expect(await form.findByText(/not saved · this server changed since you opened it/)).toBeTruthy();
+    expect(sent(calls, 'PATCH', '/remote').body).toEqual({ url: 'https://other.example.test/mcp', revision: 'rev-1' });
+    fireEvent.click(form.getByLabelText(/give API_KEY to the new address too/));
+    fireEvent.click(form.getByRole('button', { name: 'save' }));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH')[1]?.body.keep_secrets).toBe(true));
+  });
+
+  it('adds a server with its key in a password field, after a test', async () => {
+    const calls = withRow(ROW, (url, method) => url.endsWith('/api/admin/mcp/probe') && { status: 200, body: { ok: true, failure: null, tools_count: 1, output: [], tools: [{ name: 'look', read_only: true, offered: true }] } }
+      || method === 'POST' && url.endsWith('/api/admin/mcp') && { status: 200, body: { ok: true, message: 'added' } });
+    render(<McpPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'add a server' }));
+    const form = within(screen.getByRole('region', { name: 'add an MCP server' }));
+    fireEvent.change(form.getByLabelText('Name'), { target: { value: 'fresh' } });
+    fireEvent.change(form.getByLabelText('Address'), { target: { value: 'https://new.example.test/mcp' } });
+    fireEvent.change(form.getByLabelText('Sign-in'), { target: { value: 'api_key' } });
+    expect(form.getByLabelText('Key').type).toBe('password');
+    fireEvent.change(form.getByLabelText('Key'), { target: { value: 'typed-key-1' } });
+    fireEvent.click(form.getByRole('button', { name: 'test' }));
+    expect(await form.findByText(/it connects: 1 tool\./)).toBeTruthy();
+    fireEvent.click(form.getByRole('button', { name: 'add' }));
+    expect(await screen.findByText('added')).toBeTruthy();
+    const body = { name: 'fresh', transport: 'streamable-http', url: 'https://new.example.test/mcp', auth: 'api_key', trust: 'read-only', secrets: { API_KEY: 'typed-key-1' } };
+    expect(sent(calls, 'POST', '/api/admin/mcp/probe').body).toEqual(body);
+    expect(sent(calls, 'POST', '/api/admin/mcp').body).toEqual(body);
+  });
+
+  it('shows the log with the class of each failure and the masked output', async () => {
+    withRow(ROW, (url) => url.endsWith('/remote/log') && { status: 200, body: { events: [{ at: 1, event: 'failed', count: 3, failure: FAILURE }, { at: 2, event: 'connected', count: 1 }], output: ['cannot use [REDACTED]'] } });
+    render(<McpPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'log of remote' }));
+    const log = within(await screen.findByRole('region', { name: 'log of remote' }));
+    expect(await log.findByText('cannot use [REDACTED]')).toBeTruthy();
+    expect(log.getByText('server unavailable')).toBeTruthy();
+    expect(log.getAllByRole('listitem')[1].textContent).toContain('×3');
+  });
+
+  it('revokes only after a confirmation, and deletes the keys only when ticked', async () => {
+    const calls = withRow(ROW, (url) => url.endsWith('/remote/revoke') && { status: 200, body: { ok: true, message: "'remote' disconnected; its access is revoked" } });
+    render(<McpPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'revoke access of remote' }));
+    expect(calls.some((c) => c.url.endsWith('/revoke'))).toBe(false);
+    fireEvent.click(screen.getByLabelText(/also delete its stored secrets/));
+    fireEvent.click(screen.getByRole('button', { name: 'revoke access' }));
+    expect(await screen.findByText(/its access is revoked/)).toBeTruthy();
+    expect(sent(calls, 'POST', '/remote/revoke').body).toEqual({ credentials: true });
+  });
+
+  it('shows what a revoke, a removal and a sign-out could not end, in the words of the hub', async () => {
+    const left = 'its sign-in could not be deleted and can still be used';
+    const row = { ...ROW, oauth: { signed_in: true, as_host: 'auth.example.test' } };
+    const calls = withRow(row, (url, method) => {
+      if (url.endsWith('/remote/revoke')) return { status: 200, body: { ok: false, incomplete: ['signed_out'], message: `not all revoked: ${left}` } };
+      if (url.endsWith('/remote/oauth') && method === 'DELETE') return { status: 503, body: { ok: false, error: 'sign_out_failed', message: `disconnected, but ${left}` } };
+      return url.endsWith('/remote') && method === 'DELETE' && { status: 200, body: { ok: false, removed: false, incomplete: ['signed_out'], message: `not removed: ${left}` } };
+    });
+    render(<McpPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'sign out' }));
+    expect(await screen.findByText(`not signed out · disconnected, but ${left}`)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'revoke access of remote' }));
+    fireEvent.click(screen.getByRole('button', { name: 'revoke access' }));
+    expect(await screen.findByText(`not all revoked: ${left}`)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'remove' }));
+    expect(await screen.findByText(`not removed: ${left}`)).toBeTruthy();
+    expect(calls.filter((c) => c.method === 'DELETE').length).toBe(2);
+  });
+
+  it('says after a sign-out what the hub said, not that the vendor ended it', async () => {
+    withRow({ ...ROW, oauth: { signed_in: true, as_host: 'auth.example.test' } }, (url, method) => url.endsWith('/remote/oauth') && method === 'DELETE'
+      && { status: 200, body: { ok: true, oauth_revoked: false, message: "'remote' signed out. The server did not confirm that it ended it" } });
+    render(<McpPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'sign out' }));
+    expect(await screen.findByText(/did not confirm/)).toBeTruthy();
+    expect(screen.queryByText(/tokens revoked/)).toBeNull();
+  });
+});

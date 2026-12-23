@@ -29,6 +29,8 @@ _FIELDS = frozenset({
     "max_lifetime_seconds", "supports_parallel_tool_calls", "ssl_verify", "client_cert",
     "client_key", "max_chat_spend_usd", "tool_costs", "require_tool_consent",
     "protocol",
+    # H150 - which grant of the owner's the server runs under (an id, never an authority)
+    "grant_id",
 })
 
 

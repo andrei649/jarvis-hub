@@ -446,6 +446,16 @@ def test_remove_revokes_tokens(hub):
     assert not oc.has_tokens("remote")
 
 
+def test_an_approval_given_under_one_sign_in_does_not_hold_under_the_next(hub):
+    _add_http(hub)
+    _sign_in(hub)
+    srv = hub.orch.mcp.servers["remote"]
+    assert asyncio.run(srv.connect()) is True
+    card = srv.card_class(srv.tools[0])
+    _sign_in(hub)                                  # another account, without a sign-out between
+    assert srv.card_class(srv.tools[0]) != card and hub.saved[-1][0]["grant_id"] == srv.grant_id
+
+
 def test_state_mismatch_foreign_binding_and_replay_are_refused(hub):
     _add_http(hub)
     start = hub.client.post("/api/admin/mcp/remote/oauth/start", json={"redirect": "hub"}, headers=_HDR).json()

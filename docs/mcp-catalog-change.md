@@ -25,8 +25,10 @@ synthetic. The test contacts no account or external service.
 The changed schema keeps the tool name and description but adds an optional
 `scope` argument. That changes the raw definition digest. A release for the old
 malicious definition cannot release the new one. For ToolRPC writes, the card's
-existing `class` field carries the reviewed digest. Execution derives it again
-from the current server listing. The bridge also passes the digest to Nerva's
+existing `class` field carries a digest of the reviewed definition, the server's
+address or command, and its grant id, which an edit, a revoke, a sign-in, a
+sign-out or a remove-and-add-again changes. Execution derives it again from the
+current server. The bridge also passes the digest to Nerva's
 last outbound dispatch check, so a reconnect between the card check and the
 send cannot reuse the old approval.
 

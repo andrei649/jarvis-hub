@@ -28,12 +28,15 @@ class HubError(Exception):
     """The hub answered with an error status."""
 
     def __init__(self, status: int, reason: str, *, usage: Any = None,
-                 runtime_stops: Any = None, code: str = "") -> None:
+                 runtime_stops: Any = None, code: str = "", message: str | None = None) -> None:
         super().__init__(f"HTTP {status}: {reason}")
         self.status = status
         self.reason = reason
         #: The hub's machine-readable reason ("local_edits"), or "" when it gave none.
         self.code = code
+        #: The reply's own sentence beside its code. Kept out of repr/str; a verb that knows
+        #: its route writes one there prints it.
+        self.message = message
         # Only bounded, known telemetry crosses the error object. The response
         # body can contain private prompts and must never enter repr/str.
         self.usage = usage
@@ -242,8 +245,8 @@ class HubClient:
             with self.open_request(request, timeout=self._timeout if timeout is None else timeout) as response:
                 raw = response.read()
         except urllib.error.HTTPError as exc:
-            reason, usage, stops, code = _error_details(exc)
-            raise HubError(exc.code, reason, usage=usage, runtime_stops=stops, code=code) from None
+            reason, usage, stops, code, message = _error_details(exc)
+            raise HubError(exc.code, reason, usage=usage, runtime_stops=stops, code=code, message=message) from None
         except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException, ValueError) as exc:
             # HTTPException: a reply cut off mid-body (IncompleteRead) or a garbled
             # status line is the hub being unreachable, not a crash in the verb; a
@@ -270,8 +273,8 @@ class HubClient:
         try:
             response = self.open_request(request, timeout=self._timeout if timeout is None else timeout)
         except urllib.error.HTTPError as exc:
-            reason, usage, stops, code = _error_details(exc)
-            raise HubError(exc.code, reason, usage=usage, runtime_stops=stops, code=code) from None
+            reason, usage, stops, code, message = _error_details(exc)
+            raise HubError(exc.code, reason, usage=usage, runtime_stops=stops, code=code, message=message) from None
         except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException, ValueError) as exc:
             raise HubUnavailable(self.base_url, str(getattr(exc, "reason", exc))) from None
         with response:
@@ -332,6 +335,8 @@ def _error_reason(exc: urllib.error.HTTPError) -> str:
 
 
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
+#: One HTTP error read: the reason, its usage and stops, its code, and the hub's sentence.
+_Details = tuple[str, dict[str, Any] | None, list[str] | None, str, str | None]
 
 
 def _error_code(payload: dict[str, Any]) -> str:
@@ -343,23 +348,25 @@ def _error_code(payload: dict[str, Any]) -> str:
     return ""
 
 
-def _error_details(exc: urllib.error.HTTPError) -> tuple[str, dict[str, Any] | None, list[str] | None, str]:
+def _error_details(exc: urllib.error.HTTPError) -> _Details:
     fallback = exc.reason if isinstance(exc.reason, str) else str(exc.code)
     try:
         raw = exc.read(65_537)
         if len(raw) > 65_536:
-            return fallback, None, None, ""
+            return fallback, None, None, "", None
         payload = json.loads(raw.decode("utf-8", errors="replace"))
     except Exception:
-        return fallback, None, None, ""
+        return fallback, None, None, "", None
     if isinstance(payload, dict):
         usage = _bounded_usage(payload.get("usage"))
         stops = _bounded_stops(payload.get("runtime_stops"))
         code = _error_code(payload)
+        said = payload.get("message")
+        said = said[:900] if isinstance(said, str) and said else None
         for key in ("detail", "error", "reason", "message"):
             value = payload.get(key)
             if isinstance(value, str) and value:
-                return value, usage, stops, code
+                return value, usage, stops, code, said
         # FastAPI's validation answer: the first reason, never the rejected input.
         detail = payload.get("detail")
         if isinstance(detail, list) and detail and isinstance(detail[0], dict):
@@ -368,9 +375,9 @@ def _error_details(exc: urllib.error.HTTPError) -> tuple[str, dict[str, Any] | N
             field = str(loc[-1]) if isinstance(loc, (list, tuple)) and loc else ""
             if isinstance(msg, str) and msg:
                 msg = msg.removeprefix("Value error, ")
-                return (f"{field}: {msg}" if field and field != "body" else msg)[:200], usage, stops, code
-        return fallback, usage, stops, code
-    return fallback, None, None, ""
+                return (f"{field}: {msg}" if field and field != "body" else msg)[:200], usage, stops, code, said
+        return fallback, usage, stops, code, said
+    return fallback, None, None, "", None
 
 
 _USAGE_FIELDS = frozenset({

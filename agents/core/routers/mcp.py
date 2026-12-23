@@ -163,6 +163,11 @@ async def admin_mcp_list():
             # H556 — connection health (state, retries, last error, next retry) and the
             # H553 sampling/elicitation counters; H553 — the owner's settings for both.
             "health": _health_of(srv),
+            # H029 — what keeps it down, told apart (auth, configuration, outage …), and the
+            # revision an edit names so it cannot overwrite a newer one.
+            "failure": _safe_call(lambda s=srv: _failure_row(s)),
+            "revision": _safe_call(lambda s=srv: _revision(s)),
+            "key_header": _safe_call(lambda s=srv: _key_header(s)),
             "sampling": _config_of(srv, "sampling"),
             "elicitation": _config_of(srv, "elicitation"),
             # G9 — how it signs in, where it came from, and which of its secrets are set
@@ -269,8 +274,14 @@ class MCPServerConfig(BaseModel):
     sampling: Optional[str] = None
     #: H553 — may this server ask the owner for input (always as an approval card).
     elicitation: Optional[bool] = None
-    #: G9 — ``oauth``: an HTTP server that needs a sign-in before it connects.
+    #: G9 — ``oauth``: an HTTP server that needs a sign-in before it connects; ``api_key``:
+    #: one that takes a key in a header (``key_header``, default ``Authorization: Bearer``).
     auth: Optional[str] = None
+    key_header: Optional[str] = Field(default=None, max_length=64)
+    #: H029 — secrets by name, for the encrypted store (never the config): a local server
+    #: gets each in its environment, a remote one with ``api_key`` takes ``API_KEY``. In an
+    #: edit, null removes one.
+    secrets: Optional[dict[str, Optional[str]]] = None
     #: G9 / H550 — a pre-registered OAuth client for a server without dynamic registration:
     #: ``client_id``, ``scope`` and ``client_secret`` only. The secret goes to the encrypted
     #: store (``mcp.secret.<name>.OAUTH_CLIENT_SECRET``); the config keeps a reference.
@@ -299,6 +310,20 @@ class MCPServerConfig(BaseModel):
     ssl_verify: Optional[bool | str] = None
     client_cert: Optional[str | list[str]] = None
     client_key: Optional[str] = None
+
+
+class MCPServerEdit(MCPServerConfig):
+    """An edit: only the fields sent change. ``name`` is the path's and cannot change."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: Optional[str] = None
+    trust: Optional[str] = None
+    transport: Optional[str] = None
+    #: The ``revision`` the owner's screen showed; a server changed since is not overwritten.
+    revision: Optional[str] = Field(default=None, max_length=64)
+    #: The program or the web address changed: hand it the stored secrets anyway. Off by
+    #: default, and never for an OAuth sign-in.
+    keep_secrets: bool = False
 
 
 class ElicitationAnswer(BaseModel):
@@ -359,32 +384,71 @@ async def admin_mcp_add(req: MCPServerConfig):
     refusal = _safe_mode_refusal() or _held_refusal(req.name) or await _managed_refusal()
     if refusal is not None:
         return refusal
-    from core.mcp.client import TRUST_TIERS, MCPServer, normalize_trust, tool_patterns_over_bounds
+    if req.name in orch.mcp.servers:
+        return JSONResponse({"error": f"MCP server '{req.name}' already exists"}, status_code=409)
+    try:
+        srv, values, _dropped = _checked_server(req)
+    except _ConfigRefused as exc:
+        return exc.response
+    if values:
+        import asyncio
 
-    # stdio is the only transport MCPServer.connect() actually speaks. Accepting
-    # an "sse" config used to register + persist a server that could never
+        from agents.core.mcp.catalog import store_secrets
+        try:
+            await asyncio.to_thread(store_secrets, req.name, values)
+        except Exception:
+            return JSONResponse({"error": "secret_store_unavailable"}, status_code=503)
+    _register_server(orch, srv)
+    _audit(orch, "mcp.add", f"the owner added the MCP server {req.name}",
+           {"server": req.name, "transport": srv.transport, "command": srv.command, "url": srv.url,
+            "trust": srv.trust, "secret_names": sorted(values)})
+    return {"ok": True, "server": req.name, "message": f"MCP server '{req.name}' added"}
+
+
+class _ConfigRefused(Exception):
+    """A server configuration that is not taken, as the answer the caller gives."""
+
+    def __init__(self, error: str, message: str = "", *, status: int = 400, **more):
+        super().__init__(error)
+        self.response = JSONResponse({"error": error, **more, **({"message": message} if message else {})},
+                                     status_code=status)
+
+
+def _checked_server(req, held=None):
+    """The one check of a server the owner typed, for an add, an edit and a test connection:
+    ``(server, secret values to store, secret names to delete)``, or :class:`_ConfigRefused`.
+    *held* is the server an edit starts from. Nothing is saved, stored or started here."""
+    from core.mcp.client import (
+        OPTION_KEYS,
+        TRUST_TIERS,
+        MCPServer,
+        normalize_trust,
+        operational_options,
+        tls_options_refusal,
+        tool_patterns_over_bounds,
+    )
+    from core.mcp.host_requests import SAMPLING_MODES, normalize_sampling_mode
+    from core.mcp.http_transport import normalize_transport, validate_mcp_url
+
+    from agents.core.mcp import manage
+    from agents.core.mcp.catalog import NAME_RE
+
+    # Accepting an "sse" config used to register + persist a server that could never
     # connect, so the admin list showed a permanently dead row. Reject it here,
     # before anything is written (DRA-25).
-    from core.mcp.http_transport import normalize_transport, validate_mcp_url
     transport = normalize_transport((req.transport or "stdio").strip().lower())
     if transport not in ("stdio", "streamable-http"):
-        return JSONResponse(
-            {"error": "unsupported_transport", "transport": req.transport,
-             "supported": ["stdio", "streamable-http"]},
-            status_code=400,
-        )
+        raise _ConfigRefused("unsupported_transport", transport=req.transport,
+                             supported=["stdio", "streamable-http"])
     if transport == "streamable-http":
         # G9: the client speaks Streamable HTTP (still armed by JARVIS_MCP_HTTP_CLIENT at
         # connect). The URL is checked here so a bad one is never saved.
         problem = validate_mcp_url(req.url)
         if problem:
-            return JSONResponse({"error": "invalid_url", "reason": problem}, status_code=400)
+            raise _ConfigRefused("invalid_url", reason=problem)
     trust = normalize_trust(getattr(req, "trust", "read-only"))
     if trust is None:
-        return JSONResponse(
-            {"error": "invalid_trust", "trust": req.trust, "supported": list(TRUST_TIERS)},
-            status_code=400,
-        )
+        raise _ConfigRefused("invalid_trust", trust=req.trust, supported=list(TRUST_TIERS))
     for field in ("tools_allow", "tools_deny"):
         patterns = getattr(req, field, None)
         # Over the 64-pattern / 128-char bounds is refused, not trimmed: a trimmed
@@ -394,37 +458,40 @@ async def admin_mcp_add(req: MCPServerConfig):
             or not all(isinstance(p, str) and p.strip() for p in patterns)
             or tool_patterns_over_bounds(patterns)
         ):
-            return JSONResponse({"error": "invalid_tool_filter", "field": field}, status_code=400)
-    from core.mcp.host_requests import SAMPLING_MODES, normalize_sampling_mode
+            raise _ConfigRefused("invalid_tool_filter", field=field)
     sampling = normalize_sampling_mode(getattr(req, "sampling", None))
     if sampling is None:
-        return JSONResponse(
-            {"error": "invalid_sampling", "sampling": req.sampling, "supported": list(SAMPLING_MODES)},
-            status_code=400,
-        )
-    from agents.core.mcp.catalog import NAME_RE
+        raise _ConfigRefused("invalid_sampling", sampling=req.sampling, supported=list(SAMPLING_MODES))
     if not isinstance(req.name, str) or not NAME_RE.match(req.name):
-        return JSONResponse({"error": "invalid_name",
-                             "message": "a server name is letters, digits, - and _ (at most 64)"},
-                            status_code=400)
-    if req.name in orch.mcp.servers:
-        return JSONResponse({"error": f"MCP server '{req.name}' already exists"}, status_code=409)
+        raise _ConfigRefused("invalid_name", "a server name is letters, digits, - and _ (at most 64)")
     auth = getattr(req, "auth", None)
-    if auth not in (None, "none", "oauth"):
-        return JSONResponse({"error": "invalid_auth", "supported": ["none", "oauth"]}, status_code=400)
+    if auth not in (None, "none", "oauth", "api_key") or (auth == "api_key" and transport != "streamable-http"
+                                                          and held is None):
+        raise _ConfigRefused("invalid_auth", supported=["none", "oauth", "api_key"])
     oauth_pins, oauth_secret = _oauth_overrides(getattr(req, "oauth", None))
     if oauth_pins is None or (oauth_pins and transport != "streamable-http"):
-        return JSONResponse({"error": "invalid_oauth",
-                             "message": "oauth takes client_id, scope and client_secret, for an HTTP server"},
-                            status_code=400)
-    from core.mcp.client import OPTION_KEYS, operational_options, tls_options_refusal
-
+        raise _ConfigRefused("invalid_oauth",
+                             "oauth takes client_id, scope and client_secret, for an HTTP server")
     raw_options = {key: getattr(req, key, None) for key in sorted(OPTION_KEYS)}
     options, bad_option = operational_options(raw_options, strict=True)
     bad_option = bad_option or tls_options_refusal(transport, raw_options)
     if bad_option:
-        return JSONResponse({"error": "invalid_option", "option": bad_option.split(":", 1)[-1]},
-                            status_code=400)
+        raise _ConfigRefused("invalid_option", option=bad_option.split(":", 1)[-1])
+    same_kind = held is not None and held.transport == transport
+    # The client of a sign-in the server no longer uses goes with it.
+    keeps_pins = same_kind and getattr(req, "oauth", None) is None and (auth or "none") in (held.auth, "oauth")
+    pins = oauth_pins or (dict(held.oauth) if keeps_pins else {})
+    try:
+        secret_env, secret_headers, values, dropped = manage.secret_plan(
+            transport, auth, getattr(req, "secrets", None), getattr(req, "key_header", None),
+            env_names=held.secret_env if same_kind else None,
+            headers=held.secret_headers if same_kind else None, oauth=pins)
+    except manage.SecretPlanError as exc:
+        raise _ConfigRefused("invalid_secret", str(exc)) from None
+    if secret_headers and manage.sends_in_clear(req.url):
+        raise _ConfigRefused("insecure_url", "a key is sent over https only, except to an address on your own network")
+    if oauth_secret:
+        values["OAUTH_CLIENT_SECRET"] = oauth_secret
     srv = MCPServer(
         name=req.name,
         options=options,
@@ -438,27 +505,32 @@ async def admin_mcp_add(req: MCPServerConfig):
         trust=trust,
         tools_allow=getattr(req, "tools_allow", None),
         tools_deny=getattr(req, "tools_deny", None),
-        sampling={"mode": sampling},
-        elicitation=getattr(req, "elicitation", None),
+        sampling={**(held.sampling.to_config() if held is not None else {}), "mode": sampling},
+        elicitation=_elicitation(req, held),
         auth=auth if transport == "streamable-http" else None,
-        oauth=oauth_pins or None,
+        oauth=pins or None,
+        secret_env=secret_env,
+        secret_headers=secret_headers,
+        # What the owner's edit does not type but the server keeps.
+        cwd=held.cwd if same_kind else None,
+        env=dict(held.env) if same_kind else None,
+        origin=dict(held.origin) if held is not None else None,
+        accepted_definitions=dict(held.accepted_definitions) if held is not None else None,
     )
     refused = srv.config_findings()
     if refused:
         # H555: a launch shape the validator refuses is never saved (and never spawned).
-        return JSONResponse({"error": "config_refused", "findings": refused,
-                             "message": "this server configuration matches a refused shape"},
-                            status_code=400)
-    if oauth_secret:
-        import asyncio
+        raise _ConfigRefused("config_refused", "this server configuration matches a refused shape",
+                             findings=refused)
+    return srv, values, dropped
 
-        from agents.core.mcp.catalog import store_secrets
-        try:
-            await asyncio.to_thread(store_secrets, req.name, {"OAUTH_CLIENT_SECRET": oauth_secret})
-        except Exception:
-            return JSONResponse({"error": "secret_store_unavailable"}, status_code=503)
-    _register_server(orch, srv)
-    return {"ok": True, "server": req.name, "message": f"MCP server '{req.name}' added"}
+
+def _elicitation(req, held):
+    wanted = getattr(req, "elicitation", None)
+    if held is None:
+        return wanted
+    kept = held.elicitation.to_config()
+    return kept if wanted is None else {**kept, "enabled": wanted}
 
 
 def _oauth_overrides(raw) -> tuple[Optional[dict], Optional[str]]:
@@ -481,6 +553,10 @@ def _oauth_overrides(raw) -> tuple[Optional[dict], Optional[str]]:
 
 def _register_server(orch, srv) -> None:
     """The one place a new server joins the live manager and the saved list."""
+    from agents.core.mcp.client import new_grant_id
+
+    # H150: a name used before starts clean, whatever was approved for its predecessor.
+    srv.grant_id = new_grant_id()
     if callable(getattr(type(orch.mcp), "register", None)):
         orch.mcp.register(srv)          # host services + reconnect policy (H553/H556)
     else:
@@ -500,19 +576,43 @@ async def admin_mcp_remove(name: str):
         return refusal
     if name not in orch.mcp.servers:
         return JSONResponse({"error": f"MCP server '{name}' not found"}, status_code=404)
-    if callable(getattr(type(orch.mcp), "remove_server", None)):
-        # Closed in every state — connected, connecting, waiting to reconnect — so no
-        # child is left running outside the manager (H556).
-        await orch.mcp.remove_server(name)
-    else:
+    if name in _CHANGING:
+        return _busy(name)
+    _CHANGING.add(name)
+    try:
         srv = orch.mcp.servers[name]
         await srv.close()
-        del orch.mcp.servers[name]
-    # Persist to settings DB
-    _web()._save_mcp_config()
-    # G9: its stored secrets go, and its OAuth tokens are revoked and deleted.
-    cleanup = await _forget_credentials(name)
-    return {"ok": True, "server": name, "message": f"MCP server '{name}' removed", **cleanup}
+        # G9: its stored secrets go, and its OAuth tokens are revoked and deleted. Before the
+        # server does: what could not be deleted would wait for the next server of this name,
+        # and nothing in the list would be left to try again with.
+        cleanup = await _forget_credentials(name)
+        cleanup["shares_withdrawn"] = await _withdraw_shares(orch, name)
+        incomplete = _incomplete(cleanup)
+        removed = not incomplete
+        if not removed:
+            srv.new_grant()
+        elif callable(getattr(type(orch.mcp), "remove_server", None)):
+            # Closed in every state — connected, connecting, waiting to reconnect — so no
+            # child is left running outside the manager (H556).
+            await orch.mcp.remove_server(name)
+        else:
+            orch.mcp.servers.pop(name, None)
+        if not _save_config():
+            incomplete.append("settings")
+    finally:
+        _CHANGING.discard(name)
+    _audit(orch, "mcp.remove", f"the owner removed the MCP server {name}" if removed else
+           f"the owner asked to remove the MCP server {name}; it was kept", {"server": name, **cleanup,
+                                                                              "incomplete": incomplete})
+    if not incomplete:
+        message = f"MCP server '{name}' removed" + _vendor_note(cleanup)
+    elif removed:
+        message = f"MCP server '{name}' removed, but {_left(cleanup, incomplete)}"
+    else:
+        message = (f"MCP server '{name}' disconnected but not removed: {_left(cleanup, incomplete)}. "
+                   "Check that the hub can write its data folder, then remove it again")
+    return {"ok": not incomplete, "server": name, "message": message, "removed": removed,
+            "incomplete": incomplete, **cleanup}
 
 
 @router.post("/api/admin/mcp/{name}/connect", dependencies=[Depends(admin_guard)])
@@ -543,6 +643,7 @@ async def admin_mcp_connect(name: str):
         if not connected:
             body["error"] = "connect_failed"
             body["reason"] = getattr(srv, "last_error", None)
+            body["failure"] = _safe_call(lambda: _connect_failure(srv))
         return body
     except Exception:
         from core.log_safe import log_safe
@@ -590,8 +691,6 @@ async def admin_mcp_elicitation_answer(card_id: str, body: ElicitationAnswer):
     return result
 
 
-# ── G9: the MCP catalog, install, and sign-in (H549, H550, H692) ───────────────
-
 async def _same_origin(request: Request) -> None:
     """A catalog install or a sign-in starts a third-party program or mints a credential.
     The admin guard trusts loopback on a default install, so a page the owner visits could
@@ -599,7 +698,7 @@ async def _same_origin(request: Request) -> None:
     allow-list decides) and a request the browser marks cross-site is refused."""
     if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
         raise HTTPException(status_code=403, detail="this change must come from Nerva's own page")
-    if request.method == "POST":
+    if request.method in ("POST", "PATCH"):
         kind = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         if kind != "application/json":
             raise HTTPException(status_code=415, detail="expected application/json")
@@ -607,6 +706,405 @@ async def _same_origin(request: Request) -> None:
 
 _WRITE = [Depends(admin_guard), Depends(_same_origin)]
 
+
+# ── H029 / H150 / H205: test, edit, refresh, read failures, revoke ─────────────
+
+#: Names an edit or a revoke is changing now. A second one is refused, not queued: it was
+#: decided on what the first is replacing.
+_CHANGING: set[str] = set()
+
+
+def _busy(name: str) -> JSONResponse:
+    return JSONResponse({"error": "busy", "message": f"MCP server '{name}' is being changed; try again"},
+                        status_code=409)
+
+
+def _save_config() -> bool:
+    """Save the server list; False when it could not be written, so the next hub start would
+    bring back what is saved now, an ended grant included."""
+    try:
+        _web()._save_mcp_config()
+        return True
+    except Exception:
+        logger.warning("MCP: the server list could not be saved", exc_info=True)
+        return False
+
+
+def _incomplete(done: dict) -> list[str]:
+    """What an end of access did not end: a part that failed is None (or, signed_out, False)."""
+    return [k for k in ("shares_withdrawn", "secrets_removed", "signed_out")
+            if k in done and (done[k] is None or done[k] is False)]
+
+
+def _left(done: dict, incomplete: list[str]) -> str:
+    signed = ("its sign-in could not be deleted here, though its server has ended it"
+              if done.get("oauth_revoked") is True else
+              "its sign-in could not be deleted and can still be used")
+    words = {"shares_withdrawn": "the guests' use of it could not be ended",
+             "secrets_removed": "its stored secrets could not be deleted", "signed_out": signed,
+             "settings": "the change could not be saved, so the next start of the hub undoes it"}
+    return "; ".join(words[k] for k in incomplete)
+
+
+def _vendor_note(done: dict) -> str:
+    """What the owner has to know after a sign-out the authorization server did not confirm."""
+    if not done.get("oauth_held") or done.get("oauth_revoked") is True:
+        return ""
+    return (". Its sign-in is deleted here, but the server that issued it did not confirm that it "
+            "ended it: end the access in your account there too")
+
+
+def _connect_failure(srv) -> Optional[dict]:
+    from agents.core.mcp import manage
+
+    unset = manage.unset_secrets(srv)
+    return manage.explain(srv.last_error or "connect_failed", srv.failure_detail, unset=unset)
+
+
+def _failure_row(srv) -> Optional[dict]:
+    from agents.core.mcp import manage
+
+    return manage.failure_of(srv)
+
+
+def _key_header(srv) -> Optional[str]:
+    from agents.core.mcp import manage
+
+    return manage.key_header(srv)
+
+
+def _revision(srv) -> str:
+    from agents.core.mcp.client import _saved_row
+    from agents.core.mcp.saved_reload import config_digest
+
+    return config_digest(_saved_row(srv))[:16]
+
+
+def _owned_server(name: str):
+    """``(orch, server, None)`` for a saved server of the owner's, or ``(orch, None, refusal)``."""
+    orch = get_orch()
+    if not orch:
+        return None, None, JSONResponse({"error": "not initialized"}, status_code=503)
+    srv = orch.mcp.servers.get(name)
+    if srv is None:
+        return orch, None, JSONResponse({"error": f"MCP server '{name}' not found"}, status_code=404)
+    if getattr(srv, "session_scope", None):
+        return orch, None, JSONResponse(
+            {"error": "session_server",
+             "message": "an editor handed this server over for one conversation; change it there"},
+            status_code=409)
+    return orch, srv, None
+
+
+def _edited(srv, body: MCPServerEdit):
+    """``(config, new server, values, dropped)``: the saved server with the edit's fields over it."""
+    from agents.core.mcp.client import OPTION_KEYS
+    from agents.core.mcp.http_transport import normalize_transport
+
+    sent = {f: getattr(body, f) for f in body.model_fields_set
+            if f not in ("name", "revision", "keep_secrets")}
+    if body.name not in (None, srv.name):
+        raise _ConfigRefused("name_fixed", "a server's name cannot change; add it again under the new name")
+    base = {"name": srv.name, "transport": srv.transport, "command": srv.command, "url": srv.url,
+            "trust": srv.trust, "tools_allow": srv.tools_allow, "tools_deny": srv.tools_deny or None,
+            "sampling": srv.sampling.mode, "auth": srv.auth,
+            **{k: v for k, v in srv.options.items() if k in OPTION_KEYS}}
+    for field in ("trust", "transport"):
+        if field in sent and sent[field] is None:
+            sent.pop(field)
+    if "client_cert" in sent:
+        base.pop("client_key", None)
+    if normalize_transport(sent.get("transport", srv.transport)) != srv.transport:
+        # The other transport's fields mean nothing here.
+        for field in ("command", "url", "auth", "ssl_verify", "client_cert", "client_key"):
+            base.pop(field, None)
+    config = MCPServerConfig(**{**base, **sent})
+    new, values, dropped = _checked_server(config, held=srv)
+    if not (new.command or new.url):
+        raise _ConfigRefused("missing_target", "a local server needs a command, a remote one an address")
+    return new, values, dropped
+
+
+def _changed_fields(old, new) -> list[str]:
+    from agents.core.mcp.client import _saved_row
+
+    before, after = _saved_row(old), _saved_row(new)
+    return sorted(k for k in {*before, *after} - {"grant_id"} if before.get(k) != after.get(k))
+
+
+async def _withdraw_shares(orch, name: str) -> Optional[int]:
+    """End the guests' use of a server; None when the ledger could not be changed."""
+    import asyncio
+
+    from agents.core.mcp import manage
+
+    try:
+        return await asyncio.to_thread(manage.withdraw_shares, name, audit=getattr(orch, "audit", None))
+    except Exception:
+        logger.warning("MCP: guest shares of a server could not be withdrawn", exc_info=True)
+        return None
+
+
+class MCPProbe(MCPServerConfig):
+    model_config = ConfigDict(extra="forbid")
+
+
+async def _probe(orch, srv, source) -> JSONResponse:
+    from agents.core.mcp import manage
+
+    srv.secret_source = source
+    stop = _safe_call(lambda: orch.mcp._halted(srv.name))
+    result = await manage.probe(srv, stop=stop if isinstance(stop, str) else None)
+    if result is None:
+        return JSONResponse({"error": "busy", "message": "two tests are running; try again in a moment"},
+                            status_code=429)
+    _audit(orch, "mcp.probe", f"the owner tested a connection to the MCP server {srv.name}",
+           {"server": srv.name, "transport": srv.transport, "command": srv.command, "url": srv.url,
+            "ok": result["ok"], "class": (result["failure"] or {}).get("class")})
+    return nocache_json(result)
+
+
+@router.post("/api/admin/mcp/probe", dependencies=_WRITE)
+async def admin_mcp_probe(body: MCPProbe):
+    """Test a server before adding it: connect, list its tools, close. Nothing is saved, no
+    tool is called, and typed secrets stay in memory. A local server's program does run."""
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    refusal = _safe_mode_refusal() or _held_refusal(body.name) or await _managed_refusal()
+    if refusal is not None:
+        return refusal
+    if body.name in orch.mcp.servers:
+        return JSONResponse({"error": f"MCP server '{body.name}' already exists",
+                             "message": "test the saved server, or an edit of it"}, status_code=409)
+    try:
+        srv, values, _dropped = _checked_server(body)
+    except _ConfigRefused as exc:
+        return exc.response
+    srv.stored_sign_in = False
+    return await _probe(orch, srv, values.get)
+
+
+@router.post("/api/admin/mcp/{name}/probe", dependencies=_WRITE)
+async def admin_mcp_probe_saved(name: str, body: MCPServerEdit):
+    """Test a saved server beside its live connection, or an edit of it before it is saved.
+    An edit that points elsewhere is tested without the stored secrets and sign-in, and one
+    that changes how the server signs in without the old sign-in: as it would be saved."""
+    from agents.core.mcp import manage
+    from agents.core.mcp.catalog import read_secret
+
+    orch, saved, refusal = _owned_server(name)
+    refusal = refusal or _safe_mode_refusal() or await _managed_refusal()
+    if refusal is not None:
+        return refusal
+    try:
+        srv, values, dropped = _edited(saved, body)
+    except _ConfigRefused as exc:
+        return exc.response
+    moved = manage.target_of(saved) != manage.target_of(srv)
+    stored = body.keep_secrets or not moved
+    srv.stored_sign_in = not moved and not manage.leaves_sign_in(saved, srv)
+
+    def source(secret: str) -> Optional[str]:
+        if secret in values:
+            return values[secret]
+        return read_secret(name, secret) if stored and secret not in dropped else None
+
+    return await _probe(orch, srv, source)
+
+
+@router.patch("/api/admin/mcp/{name}", dependencies=_WRITE)
+async def admin_mcp_edit(name: str, body: MCPServerEdit):
+    """Change a saved server. Every edit ends the runtime consents and the approval cards
+    given before it. When the program or the web origin changes, the released definitions,
+    the OAuth sign-in and the guests' shares end too, and the stored secrets are deleted
+    (unless ``keep_secrets``). On the same origin the sign-in ends when ``auth`` changes to
+    something else. A server that was wanted up is connected again."""
+    import asyncio
+
+    from agents.core.mcp import manage
+    from agents.core.mcp.catalog import delete_secrets, secret_refs
+    from agents.core.mcp.client import new_grant_id
+
+    orch, old, refusal = _owned_server(name)
+    refusal = refusal or _safe_mode_refusal() or _held_refusal(name) or await _managed_refusal()
+    if refusal is not None:
+        return refusal
+    if name in _CHANGING:
+        return _busy(name)
+    if body.revision is not None and body.revision != _revision(old):
+        return JSONResponse({"error": "changed_elsewhere", "revision": _revision(old),
+                             "message": "this server changed since you opened it; read it again"},
+                            status_code=409)
+    try:
+        new, values, dropped = _edited(old, body)
+    except _ConfigRefused as exc:
+        return exc.response
+    moved = manage.target_of(old) != manage.target_of(new)
+    if moved:
+        # A release names a definition of the peer that was there before, and the catalog
+        # vouched for that peer only.
+        new.accepted_definitions = {}
+        if new.origin:
+            new.origin = {"kind": "edited", "catalog": None, "from": old.origin.get("catalog")}
+    changed = _changed_fields(old, new)
+    if not changed and not values and not dropped:
+        return {"ok": True, "server": name, "changed": [], "message": "nothing changed", "revision": _revision(old)}
+    new.grant_id = new_grant_id()
+    _CHANGING.add(name)
+    try:
+        ended: dict = {}
+        if not _save_config():
+            # Tried before anything is stored: a new key saved beside the old address would be
+            # sent there after the next start.
+            return JSONResponse({"error": "not_saved", "message":
+                                 "not saved: the hub's settings cannot be written; nothing changed"}, status_code=503)
+        if moved:
+            ended["shares_withdrawn"] = await _withdraw_shares(orch, name)
+            if ended["shares_withdrawn"] is None:
+                return JSONResponse({"error": "shares_unavailable", "message":
+                                     "not saved: the guests' use of this server could not be ended"},
+                                    status_code=503)
+        held = {*new.secret_env, *secret_refs(new.secret_headers), *secret_refs(new.oauth)}
+        orphans = [n for n in {*old.secret_env, *secret_refs(old.secret_headers), *secret_refs(old.oauth),
+                               *dropped} if n not in held or n in dropped]
+        try:
+            ended.update(await _swap_access(old, new, values, moved=moved,
+                                            drop=None if moved and not body.keep_secrets else orphans))
+        except Exception as exc:
+            logger.warning("MCP edit: the store refused a change (type=%s)", type(exc).__name__)
+            return JSONResponse({"error": "secret_store_unavailable", "message":
+                                 "not saved: the hub's secret store could not be changed. The stored secrets and "
+                                 "the sign-in are as they were" + ("; the guests' use of this server has ended"
+                                                                   if ended.get("shares_withdrawn") else "")},
+                                status_code=503)
+        was_wanted = bool(old.wanted)
+        if not await orch.mcp.replace_server(old, new):
+            if name not in orch.mcp.servers:
+                await asyncio.to_thread(delete_secrets, name)
+            return JSONResponse({"error": "changed_elsewhere",
+                                 "message": "this server changed while the edit was applied; its stored secrets "
+                                            "or sign-in may have changed already; read it again"},
+                                status_code=409)
+        saved = _save_config()
+    finally:
+        _CHANGING.discard(name)
+    audited = _audit(orch, "mcp.edit", f"the owner edited the MCP server {name}",
+                     {"server": name, "changed": changed, "moved": moved, "transport": new.transport,
+                      "command": new.command, "url": new.url, "secret_names": sorted(values), "saved": saved, **ended})
+    connected = bool(await orch.mcp.connect_server(name)) if was_wanted else None
+    return nocache_json({
+        "ok": saved, "server": name, "changed": changed, "moved": moved, "secrets_stored": sorted(values),
+        "secrets_removed": sorted(dropped), **ended, "audited": audited, "revision": _revision(new),
+        "connected": connected, "tools_count": len(new.tools),
+        "failure": _connect_failure(new) if connected is False else None,
+        "message": (f"'{name}' " + ("saved" if saved else "changed, but " + _left(ended, ["settings"]))
+                    + ("" if connected is None else " and connected again" if connected and saved
+                       else "; it connected again" if connected else "; it did not connect") + _vendor_note(ended)),
+    })
+
+
+async def _swap_access(old, new, values: dict, *, moved: bool, drop: Optional[list]) -> dict:
+    """What an edit does to the store, in one write: the old secrets in *drop* (None: all) go,
+    *values* are stored, and the sign-in goes when it no longer belongs to the server. When
+    the write fails this raises, and the store and the sign-in are what they were."""
+    import asyncio
+
+    from agents.core.mcp import manage, oauth_client
+    from agents.core.mcp.catalog import change_secrets
+
+    def change(records=()) -> int:
+        return change_secrets(old.name, values, drop=drop, also=records)
+
+    out: dict = {}
+    if (oauth_client.can_sign_in(old) and (moved or manage.leaves_sign_in(old, new))):
+        # On the same address the issuer pin stays: it is the same server.
+        done = await oauth_client.sign_out(old.name, forget=moved, change=change)
+        out = {"oauth_revoked": done.get("revoked"), "oauth_held": done.get("held")}
+        removed = done.get("removed")
+    else:
+        removed = await asyncio.to_thread(change)
+    if moved:
+        out["old_secrets_removed"] = removed
+    return out
+
+
+@router.post("/api/admin/mcp/{name}/refresh", dependencies=_WRITE)
+async def admin_mcp_refresh(name: str):
+    """Read a connected server's tool list again. Consent stays only for unchanged tools."""
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    if name not in orch.mcp.servers:
+        return JSONResponse({"error": f"MCP server '{name}' not found"}, status_code=404)
+    from agents.core.mcp import manage
+
+    srv = orch.mcp.servers[name]
+    done = await orch.mcp.refresh_tools(name)
+    ok = done["status"] == "refreshed"
+    failure = None
+    if not ok:
+        failure = (_connect_failure(srv) if done["status"] == "failed"
+                   else manage.explain(done.get("reason") or done["status"]))
+    return nocache_json({**done, "ok": ok, "server": name, "tools_count": len(srv.tools), "failure": failure})
+
+
+@router.get("/api/admin/mcp/{name}/log", dependencies=[Depends(admin_guard)])
+async def admin_mcp_log(name: str):
+    """One server's failures: each with its class and what to do, the refused calls, and the
+    end of a local server's own error output. Secrets are masked; the log is in memory only."""
+    import asyncio
+
+    from agents.core.mcp import manage
+
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    srv = orch.mcp.servers.get(name)
+    if srv is None:
+        return JSONResponse({"error": f"MCP server '{name}' not found"}, status_code=404)
+    return nocache_json(await asyncio.to_thread(manage.server_log, srv))
+
+
+class MCPRevoke(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    #: Also delete its stored secrets and sign out (revoking the tokens at the server).
+    credentials: bool = False
+
+
+@router.post("/api/admin/mcp/{name}/revoke", dependencies=_WRITE)
+async def admin_mcp_revoke(name: str, body: MCPRevoke):
+    """End everything this server was given, and keep its settings: it is disconnected, its
+    consents and released definitions are cleared, the guests' shares are withdrawn, and an
+    approval card given before this cannot run after it, a reconnect included."""
+    orch, srv, refusal = _owned_server(name)
+    refusal = refusal or _safe_mode_refusal() or _held_refusal(name) or await _managed_refusal()
+    if refusal is not None:
+        return refusal
+    if name in _CHANGING:
+        return _busy(name)
+    _CHANGING.add(name)
+    try:
+        await srv.close()
+        srv.new_grant()
+        saved = _save_config()
+        out: dict = {"shares_withdrawn": await _withdraw_shares(orch, name)}
+        if body.credentials:
+            out.update(await _forget_credentials(name))
+    finally:
+        _CHANGING.discard(name)
+    incomplete = [*_incomplete(out), *([] if saved else ["settings"])]
+    audited = _audit(orch, "mcp.revoke", f"the owner revoked the access of the MCP server {name}",
+                     {"server": name, "credentials": body.credentials, **out, "incomplete": incomplete})
+    return nocache_json({"ok": not incomplete, "server": name, **out, "incomplete": incomplete, "audited": audited,
+                         "message": (f"'{name}' disconnected; its access is revoked{_vendor_note(out)}"
+                                     if not incomplete else
+                                     f"'{name}' disconnected, but not all of its access is revoked: "
+                                     f"{_left(out, incomplete)}. Check that the hub can write its data folder, "
+                                     "then revoke again")})
+
+
+# ── G9: the MCP catalog, install, and sign-in (H549, H550, H692) ───────────────
 
 class MCPConsentGrantBody(BaseModel):
     definition_digest: str = Field(..., pattern=r"^[a-f0-9]{64}$")
@@ -684,6 +1182,8 @@ def _g9_row(srv) -> dict:
 
 
 async def _forget_credentials(name: str) -> dict:
+    """Delete everything stored for a server. A part that failed is None (``secrets_removed``)
+    or False (``signed_out``); ``oauth_revoked`` is only what the authorization server said."""
     import asyncio
 
     from agents.core.mcp import oauth_client
@@ -698,11 +1198,14 @@ async def _forget_credentials(name: str) -> dict:
     if oauth_client._SERVER_RE.match(name or ""):
         try:
             result = await oauth_client.sign_out(name, forget=True)
-            out["oauth_revoked"] = result.get("revoked")
+            out.update(signed_out=True, oauth_revoked=result.get("revoked"), oauth_held=result.get("held"))
         except Exception as exc:
-            logger.warning("MCP OAuth sign-out on remove failed (type=%s)", type(exc).__name__)
-            out["oauth_revoked"] = None
+            logger.warning("MCP OAuth sign-out failed (type=%s)", type(exc).__name__)
+            out.update(signed_out=False, oauth_revoked=getattr(exc, "revoked", None))
     return out
+
+
+_ADMIN_ACTIONS = frozenset({"mcp.add", "mcp.edit", "mcp.probe", "mcp.remove", "mcp.revoke"})
 
 
 def _audit(orch, action: str, why: str, metadata: dict) -> bool:
@@ -710,7 +1213,7 @@ def _audit(orch, action: str, why: str, metadata: dict) -> bool:
     if not callable(getattr(audit, "record", None)):
         return False
     try:
-        audit.record(actor="owner", action=action, why=why, cause="mcp.catalog", metadata=metadata)
+        audit.record(actor="owner", action=action, why=why, cause="mcp.admin" if action in _ADMIN_ACTIONS else "mcp.catalog", metadata=metadata)
         return True
     except Exception:
         logger.warning("MCP %s intent projection failed", action, exc_info=True)
@@ -999,12 +1502,21 @@ async def admin_mcp_oauth_relay(name: str, body: OAuthRelay):
                                              error=body.error, iss=body.iss)
     except oauth_client.OAuthError as exc:
         return _oauth_error(exc)
-    audited = audit_sign_in(orch, result, via="relay")
+    audited = signed_in(orch, result, via="relay")
     return nocache_json({"ok": True, **result, "audited": audited})
 
 
-def audit_sign_in(orch, result: dict, *, via: str) -> bool:
-    """One intent row per acquired credential (never the token)."""
+def signed_in(orch, result: dict, *, via: str) -> bool:
+    """After a sign-in: what was allowed under the account before it ends, and one intent row
+    is written (never the token). False when the row was not."""
+    from agents.core.mcp.client import new_grant_id
+
+    srv = (getattr(getattr(orch, "mcp", None), "servers", None) or {}).get(result.get("server"))
+    if srv is not None:
+        srv.revoke_consent()
+        srv.grant_id = new_grant_id()
+        with suppress(Exception):
+            _web()._save_mcp_config()
     return _audit(orch, "mcp.oauth.sign_in",
                   f"the owner signed in to the MCP server {result.get('server')} "
                   f"({result.get('issuer')}) via the {via} callback",
@@ -1025,18 +1537,36 @@ async def admin_mcp_oauth_sign_out(name: str):
     srv, refusal = _http_server(orch, name)
     if refusal is not None:
         return refusal
+    failed = None
     try:
         result = await oauth_client.sign_out(name)
+    except oauth_client.SignOutFailed as exc:
+        # Still disconnected below: the owner asked for this account's use to end.
+        failed, result = exc, {"revoked": exc.revoked}
     except oauth_client.OAuthError as exc:
         return _oauth_error(exc)
     with suppress(Exception):
         await srv.close()
+    # A card approved under this account must not run under the next one that signs in.
+    from agents.core.mcp.client import new_grant_id
+
+    srv.grant_id = new_grant_id()
+    saved = _save_config()
     if callable(getattr(srv, "record_audit_event", None)):
         with suppress(Exception):
             srv.record_audit_event("oauth", "account_revoked", f"revoked={bool(result.get('revoked'))}")
     audited = _audit(orch, "mcp.oauth.sign_out", f"the owner signed out of the MCP server {name}",
-                     {"server": name, "revoked": result.get("revoked")})
-    return nocache_json({"ok": True, "server": name, **result, "audited": audited})
+                     {"server": name, "revoked": result.get("revoked"), "signed_out": failed is None})
+    done = {"signed_out": failed is None, "oauth_revoked": result.get("revoked"), "oauth_held": result.get("held")}
+    incomplete = [*_incomplete(done), *([] if saved else ["settings"])]
+    reply = {"ok": not incomplete, "server": name, **result, "signed_out": failed is None,
+             "incomplete": incomplete, "audited": audited}
+    if incomplete:
+        return JSONResponse({**reply, "error": failed.reason if failed else "not_saved", "message":
+                             f"'{name}' disconnected, but {_left(done, incomplete)}. Check that the hub can write "
+                             "its data folder, then sign out again"}, status_code=503)
+    return nocache_json({**reply, "message": f"'{name}' signed out; its tokens are deleted" if not _vendor_note(done)
+                         else f"'{name}' signed out{_vendor_note(done)}"})
 
 
 

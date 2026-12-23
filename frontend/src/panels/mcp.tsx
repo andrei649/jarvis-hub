@@ -1,7 +1,9 @@
 /* MCP servers — the owner's servers, the reviewed catalog, install and sign-in (G9).
 
    - Servers (`GET /api/admin/mcp`): each one's transport and agreed MCP version, how it signs in, which of its
-     secrets are set (names only), connect / disconnect / remove, and for an HTTP server the
+     secrets are set (names only), what keeps it down (a sign-in, a settings or an outage
+     problem), add / test / edit / connect / refresh tools / log / revoke / remove (the
+     forms are in ./mcp-manage), and for an HTTP server the
      OAuth sign-in (`…/{name}/oauth/start`, `DELETE …/{name}/oauth`).
    - Catalog (`GET /api/admin/mcp/catalog?q=`): the Hermes manifests Nerva vendored as data
      and re-checks against MANIFEST.json, with a search.
@@ -24,6 +26,7 @@ import { apiDelete, apiGet, apiPost } from '../api/client';
 /* The kit's words style is imported as noteS: McpPanel's status line is a `note` state. */
 import { Card, Tag, inpS, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { FailureNote, RevokeCard, ServerForm, ServerLog, said } from './mcp-manage';
 
 export const MCP_PATH = '/api/admin/mcp';
 export const CATALOG_PATH = '/api/admin/mcp/catalog';
@@ -41,11 +44,6 @@ type Plan = {
 type Request = { name: string; link_config?: string };
 
 const fail = (err: any) => refusalReason(err, String(err?.status || 'error'));
-/* H493 — why a local server that needs a key does not start, and the two ways on. */
-const RAW_KEY = 'raw_credential_refused';
-const connectReason = (reason: any) => (reason === RAW_KEY
-  ? 'it would hold a real key. Bind the key to its service in security.credential_bindings (with base_env=; a key written in the command must first move to a variable), or add the server to security.raw_key_servers, then connect again'
-  : String(reason || 'connect_failed'));
 
 /** The deep link's request, read once from the address: `?install=` or `?link=&config=`. */
 export function deepLinkRequest(search: string): Request | null {
@@ -186,8 +184,8 @@ function SignIn({ name, oauth, onChanged }: { name: string; oauth: any; onChange
     return () => clearInterval(t);
   }, [start, name]);  // eslint-disable-line react-hooks/exhaustive-deps
   const signOut = () => apiDelete(`/api/admin/mcp/${encodeURIComponent(name)}/oauth`, { admin: true })
-    .then(() => { setMsg('signed out · tokens revoked and deleted'); onChanged(); })
-    .catch((err: any) => setMsg(`not signed out · ${fail(err)}`));
+    .then((r: any) => { setMsg(String(r?.message || 'signed out')); onChanged(); })
+    .catch((err: any) => { setMsg(`not signed out · ${said(err)}`); onChanged(); });
   return (
     <div style={{ fontSize: 'var(--n-fs-meta)', marginTop: 4 }}>
       {oauth?.signed_in
@@ -342,17 +340,24 @@ export function McpPanel() {
     return ids.map((id: string) => ({ id, server: 'mcp', fields: [], required: [] }));
   }, [servers.d]);
   const reloadAll = () => { servers.reload(); catalog.reload(); };
-  const act = (p: Promise<any>, done: string) => p.then((r) => {
-    // A connect that failed answers 200 with connected: false and the reason.
-    setNote(r?.connected === false && r?.ok === false ? `not connected · ${connectReason(r.reason || r.error)}` : (r?.message || done));
-    reloadAll();
-  })
+  const [open, setOpen] = useState<{ name: string; view: 'edit' | 'log' | 'revoke' } | null>(null);
+  const [adding, setAdding] = useState(false);
+  const toggle = (name: string, view: 'edit' | 'log' | 'revoke') =>
+    setOpen((now) => (now?.name === name && now.view === view ? null : { name, view }));
+  const finish = (m: string) => { setOpen(null); setAdding(false); setNote(m); reloadAll(); };
+  /* The hub answers a failed connect or refresh with 200 and `ok: false`. */
+  const outcome = (r: any, done: string) => (r?.ok === false && !r.incomplete
+    ? `not done · ${r.failure ? `${r.failure.message} ${r.failure.fix}` : r.message || r.reason || r.error || 'the hub gave no reason'}`
+    : r?.message || done);
+  const act = (p: Promise<any>, done: string) => p.then((r) => { setNote(outcome(r, done)); reloadAll(); })
     .catch((err: any) => {
       if (err?.status === 409 && ['definition_changed', 'unlisted_tool'].includes(err?.body?.error)) {
         setNote('The tool changed. Review the refreshed listing before granting access.');
         reloadAll();
-      } else setNote(`not done · ${fail(err)}`);
+      } else setNote(`not done · ${said(err)}`);
     });
+  const refreshed = (r: any) => (r?.ok === false ? r : { ...r, message: `tools read again · ${['added', 'removed', 'changed']
+    .map((k) => (r?.[k]?.length ? `${k}: ${r[k].join(', ')}` : '')).filter(Boolean).join(' · ') || 'no change'}` });
   const commit = useMemo(() => String((catalog.d as any)?.commit || '').slice(0, 8), [catalog.d]);
 
   return (
@@ -369,6 +374,8 @@ export function McpPanel() {
       )}
       {installing && <InstallCard request={installing} onCancel={() => setInstalling(null)}
         onDone={(m) => { setInstalling(null); setNote(m); reloadAll(); }} />}
+      {adding ? <ServerForm onDone={finish} onCancel={() => setAdding(false)} />
+        : <button className="tool-btn" style={{ marginTop: 4 }} onClick={() => setAdding(true)}>add a server</button>}
       <ul aria-label="your MCP servers" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
         {rows.map((s) => {
           const sid = (consentSessionIds[s.name] || '').trim();
@@ -383,14 +390,22 @@ export function McpPanel() {
               {s.protocol?.version && <Tag>{`MCP ${s.protocol.version}`}</Tag>}
               <span style={{ ...mono, color: 'var(--ink-2)', overflowWrap: 'anywhere' }}>{s.url || s.command}</span>
               <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
-                <button className="tool-btn" onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/connect`, {}, { admin: true }), 'connected')}>connect</button>
+                <button className="tool-btn" onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/connect`, {}, { admin: true, timeoutMs: 660_000 }), 'connected')}>{s.connected || s.health?.connected ? 'reconnect' : 'connect'}</button>
                 <button className="tool-btn" onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/disconnect`, {}, { admin: true }), 'disconnected')}>disconnect</button>
                 <button className="tool-btn" onClick={() => void act(apiDelete(`/api/admin/mcp/${encodeURIComponent(s.name)}`, { admin: true }), 'removed')}>remove</button>
               </span>
             </div>
-            {!(s.connected || s.health?.connected) && s.health?.last_error === RAW_KEY && (
-              <p style={{ color: 'var(--amber)', margin: '4px 0 0' }}>not started · {connectReason(RAW_KEY)}</p>
-            )}
+            <FailureNote failure={s.failure} />
+            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+              {(s.connected || s.health?.connected) && <button className="tool-btn" aria-label={`refresh tools of ${s.name}`}
+                onClick={() => void act(apiPost(`/api/admin/mcp/${encodeURIComponent(s.name)}/refresh`, {}, { admin: true, timeoutMs: 660_000 }).then(refreshed), 'tools read again')}>refresh tools</button>}
+              {s.conversation_only !== true && <button className="tool-btn" aria-label={`edit ${s.name}`} aria-expanded={open?.name === s.name && open?.view === 'edit'} onClick={() => toggle(s.name, 'edit')}>edit or test</button>}
+              <button className="tool-btn" aria-label={`log of ${s.name}`} aria-expanded={open?.name === s.name && open?.view === 'log'} onClick={() => toggle(s.name, 'log')}>log</button>
+              {s.conversation_only !== true && <button className="tool-btn" aria-label={`revoke access of ${s.name}`} aria-expanded={open?.name === s.name && open?.view === 'revoke'} onClick={() => toggle(s.name, 'revoke')}>revoke…</button>}
+            </div>
+            {open?.name === s.name && open?.view === 'edit' && <ServerForm key={s.revision} server={s} onDone={finish} onCancel={() => setOpen(null)} />}
+            {open?.name === s.name && open?.view === 'log' && <ServerLog name={s.name} />}
+            {open?.name === s.name && open?.view === 'revoke' && <RevokeCard name={s.name} onDone={finish} onCancel={() => setOpen(null)} />}
             {Array.isArray(s.tools) && (
               <details style={{ overflowWrap: 'anywhere', marginTop: 6 }}>
                 <summary style={{ cursor: 'pointer' }}>{s.tools.length} {s.tools.length === 1 ? 'tool' : 'tools'}</summary>

@@ -60,7 +60,7 @@ def _fingerprint(row: dict[str, Any]) -> str:
     return json.dumps(
         [bool(row.get("gated")), row.get("description") or "", row.get("input_schema"),
          row.get("qualified_name"), row.get("session_scope"), row.get("parallel_safe") is True,
-         row.get("definition_digest")],
+         row.get("definition_digest"), row.get("grant_id")],
         sort_keys=True, default=str,
     )
 
@@ -131,16 +131,23 @@ class MCPModelBridge:
             digest = self._current_digest(server, tool)
             if digest != expected_digest:
                 raise ValueError("MCP definition changed or unavailable")
-            return {"class": digest}
+            manager = self._manager()
+            # H150: the card names the definition, the peer and the owner's grant, so one
+            # approved before an edit, a revoke or a re-add cannot run after it.
+            return {"class": manager.servers[server].card_class(manager.find_tool(tool, server=server))}
 
         return classify
 
     def _handler(self, name: str, server: str = "", session_scope: Any = None,
-                 expected_digest: str | None = None):
+                 expected_digest: str | None = None, grant_id: str | None = None):
         async def handler(args: dict) -> Any:
             manager = self._manager()
             if manager is None:
                 raise MCPBridgeError("mcp_unavailable")
+            srv = (getattr(manager, "servers", None) or {}).get(server)
+            if srv is not None and (getattr(srv, "grant_id", "") or None) != grant_id:
+                # Edited, revoked or re-added since this tool was offered.
+                raise MCPBridgeError("mcp_access_changed")
             if not session_scope:
                 # H496: an owner-configured server connects with the owner's OAuth token
                 # and secrets; a guest turn reaches it only when the owner shared it. A
@@ -209,7 +216,7 @@ class MCPModelBridge:
                     self._rpc.register_tool(
                         name,
                         self._handler(name, str(row.get("server") or ""), row.get("session_scope"),
-                                      row["definition_digest"]),
+                                      row["definition_digest"], row.get("grant_id")),
                         gated=gated,
                         **({"classifier": self._classifier(str(row["server"]), str(row["tool"]),
                                                         str(row["definition_digest"]))}

@@ -139,3 +139,43 @@ def test_fallback_tamper_detected(tmp_path):
     body[-1] = "A" if body[-1] != "A" else "B"
     with pytest.raises(SecretStoreError):
         store._fallback_decrypt("".join(body).encode("ascii"))
+
+
+def test_an_update_is_one_write_and_a_failed_one_changes_nothing(tmp_path, monkeypatch):
+    path = tmp_path / "s.enc"
+    store = SecretStore(path, key="k")
+    store.set("old", "one")
+    store.set("other", "two")
+
+    def full(self, target):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "replace", full)
+        for change in (lambda: store.update({"new": "three"}, ["old"]), lambda: store.delete("old"),
+                       lambda: store.set("new", "three")):
+            with pytest.raises(OSError):
+                change()
+            # The store in memory says what the file still holds.
+            assert store.names() == ["old", "other"] and store.get("old") == "one"
+    assert store.update({"new": "three"}, ["old", "absent"]) == ["old"]
+    assert SecretStore(path, key="k").names() == ["new", "other"]
+
+
+def test_a_file_that_cannot_be_read_is_neither_emptied_nor_reported_as_deleted_from(tmp_path, monkeypatch):
+    path = tmp_path / "s.enc"
+    store = SecretStore(path, key="k")
+    store.set("held", "one")
+    real = Path.read_text
+
+    def locked(self, *a, **kw):
+        if self == path:
+            raise PermissionError(13, "in use")
+        return real(self, *a, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_text", locked)
+        for change in (lambda: store.delete("held"), lambda: store.set("new", "two")):
+            with pytest.raises(PermissionError):
+                change()
+    assert store.get("held") == "one"

@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import random
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -40,6 +41,10 @@ STATE_DISCONNECTED = "disconnected"
 STATE_REFUSED = "refused"
 #: H556 - stopped on purpose (idle or lifetime recycling); reconnected on its next use.
 STATE_RECYCLED = "recycled"
+
+
+#: How many connection events one server's record keeps, in memory.
+HISTORY = 50
 
 
 @dataclass(frozen=True)
@@ -80,8 +85,23 @@ class ServerHealth:
     reconnects: int = 0
     failures: list[float] = field(default_factory=list)
     counters: dict[str, int] = field(default_factory=dict)
+    #: What lay under the last failure (``http_status:403``, ``exited:1``): a stable word the
+    #: connect sets before it records the outcome. ``manage.explain`` reads both.
+    detail: str | None = None
+    #: The newest :data:`HISTORY` changes (connected, failed, stopped), reasons only.
+    history: deque = field(default_factory=lambda: deque(maxlen=HISTORY))
 
     # ── transitions ──────────────────────────────────────────────────────
+
+    def note(self, event: str, reason: str = "", *, now: float | None = None) -> None:
+        """Keep one event; the same one again only moves its time and its count."""
+        at = time.time() if now is None else now
+        last = self.history[-1] if self.history else None
+        detail = (self.detail or "") if reason else ""
+        if last and (last["event"], last["reason"], last["detail"]) == (event, reason, detail):
+            last["at"], last["count"] = at, last["count"] + 1
+            return
+        self.history.append({"at": at, "event": event, "reason": reason, "detail": detail, "count": 1})
 
     def begin(self, now: float | None = None) -> None:
         self.state = STATE_CONNECTING
@@ -93,6 +113,8 @@ class ServerHealth:
         if self.consecutive_failures or self.state in (STATE_BACKOFF, STATE_OPEN, STATE_PARKED):
             self.reconnects += 1
         self.state = STATE_CONNECTED
+        self.detail = None
+        self.note("connected", now=now)
         # ``consecutive_failures`` is NOT reset here: a connect only proves itself by
         # staying up for the breaker window (:meth:`lost`). A server that connects and
         # dies again and again therefore keeps counting and parks after max_retries.
@@ -111,6 +133,7 @@ class ServerHealth:
         now = time.time() if now is None else now
         p = self.policy
         self.last_error = str(reason or "connect_failed")[:200]
+        self.note("failed", self.last_error, now=now)
         self.consecutive_failures += 1
         self.failures = [t for t in self.failures if t > now - p.breaker_window] + [now]
         if self.consecutive_failures > p.max_retries:
@@ -153,12 +176,15 @@ class ServerHealth:
     def refused(self, reason: str) -> None:
         """A configuration refusal (unsafe command, transport off): retrying cannot help."""
         self.last_error = str(reason or "refused")[:200]
+        self.note("refused", self.last_error)
         self.state = STATE_REFUSED
         self.next_retry_at = None
         self.breaker_open_until = None
 
     def stopped(self) -> None:
         """The owner disconnected or removed the server: no retries are scheduled."""
+        if self.state not in (STATE_IDLE, STATE_DISCONNECTED):
+            self.note("disconnected")
         self.state = STATE_DISCONNECTED
         self.next_retry_at = None
         self.breaker_open_until = None

@@ -600,9 +600,7 @@ def secret_name(server: str, var: str) -> str:
 
 
 def store_secrets(server: str, values: dict[str, str]) -> list[str]:
-    store = _store()
-    for var, value in values.items():
-        store.set(secret_name(server, var), value)
+    change_secrets(server, values, drop=[])
     return sorted(values)
 
 
@@ -616,37 +614,53 @@ def read_secret(server: str, var: str) -> str | None:
         return None
 
 
-def delete_secrets(server: str) -> int:
+def delete_secrets(server: str, names: list[str] | None = None) -> int:
+    """Delete *server*'s stored secrets: all of them, or only *names*. Raises when the store
+    could not be read or written: they are then all still there."""
+    return change_secrets(server, {}, drop=names)
+
+
+def change_secrets(server: str, values: dict[str, str], *, drop: list[str] | None, also=()) -> int:
+    """One write to the store: delete *server*'s secrets named in *drop* (None: all of them)
+    and the records *also*, and store *values*. All of it or, when it raises, none of it.
+    Returns how many of the server's secrets were deleted."""
     store = _store()
     prefix = f"{SECRET_PREFIX}{server}."
-    removed = 0
-    for name in list(store.names()):
-        # Exactly this server's names: ``<prefix><NAME>`` with no further dot.
-        if name.startswith(prefix) and ENV_NAME_RE.match(name[len(prefix):]) and store.delete(name):
-            removed += 1
-    return removed
+    # Exactly this server's names: ``<prefix><NAME>`` with no further dot.
+    going = {name for name in store.names()
+             if name.startswith(prefix) and ENV_NAME_RE.match(name[len(prefix):])
+             and (drop is None or name[len(prefix):] in drop)}
+    gone = store.update({secret_name(server, var): value for var, value in values.items()}, [*going, *also])
+    return len(going.intersection(gone))
 
 
-def secret_env_values(server: str, names: list[str]) -> dict[str, str]:
-    """The stored values of *names* for a spawn; a missing one is left out (the server then
+def secret_refs(templates: dict | None) -> list[str]:
+    """The secret names a server's templates (``Bearer ${NAME}``) refer to, in order."""
+    return list(dict.fromkeys(n for t in (templates or {}).values() for n in _ENV_REF_RE.findall(str(t))))
+
+
+def secret_env_values(server: str, names: list[str], *, read=None) -> dict[str, str]:
+    """The values of *names* (stored, or from *read*: name → value) for a spawn; a missing one is left out (the server then
     fails as it would without the variable, and the admin list says which is unset)."""
     out = {}
     for var in names or []:
-        value = read_secret(server, var)
+        value = read(var) if read else read_secret(server, var)
         if value:
             out[var] = value
     return out
 
 
-def render_secret_headers(server: str, templates: dict[str, str]) -> dict[str, str] | None:
-    """Header templates (``Bearer ${NAME}``) filled from the store; None when one is unset."""
+def render_secret_headers(server: str, templates: dict[str, str], *, read=None) -> dict[str, str] | None:
+    """Header templates (``Bearer ${NAME}``) filled from the store (or by *read*, name → value);
+    None when one is unset."""
+    read = read or (lambda name: read_secret(server, name))
     out = {}
     for header, template in (templates or {}).items():
         missing = False
 
         def fill(match: re.Match) -> str:
             nonlocal missing
-            value = read_secret(server, match.group(1))
+            value = read(match.group(1))
             if not value:
                 missing = True
                 return ""

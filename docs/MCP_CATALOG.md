@@ -9,14 +9,87 @@ different machines).
 ## Where
 
 - **HUD:** Console → Interop → **MCP Servers** (`/v2/console/mcp`). Your servers, each with its
-  transport, how it signs in, which of its secrets are set (names only), connect, disconnect,
-  remove, sign in and sign out; below, the catalog with a search.
+  transport, how it signs in, which of its secrets are set (names only) and what keeps it down;
+  add, test, edit, connect, refresh tools, log, revoke, disconnect, remove, sign in and sign
+  out; below, the catalog with a search.
 - **CLI:** `nerva mcp catalog [--search Q]`, `nerva mcp install <name> [--as NAME] [--input K=V]
-  [--yes]`, `nerva mcp login <server> [--port N] [--no-browser]`. All need the admin token.
+  [--yes]`, `nerva mcp login <server> [--port N] [--no-browser]`, and the verbs under
+  "Managing a server" below. All need the admin token.
 - **Routes (admin):** `GET /api/admin/mcp/catalog?q=`, `POST /api/admin/mcp/catalog/preview`,
   `POST /api/admin/mcp/catalog/install`, `GET|DELETE /api/admin/mcp/{name}/oauth`,
   `POST /api/admin/mcp/{name}/oauth/start`, `POST /api/admin/mcp/{name}/oauth/callback` (relay).
   The browser returns to `GET /api/oauth/mcp/callback` (no token on a redirect; see below).
+
+## Managing a server
+
+The HUD panel and `nerva mcp` use the same routes.
+
+| What | HUD | CLI | Route |
+| --- | --- | --- | --- |
+| Test before saving | add a server → test | `add … --test` | `POST /api/admin/mcp/probe` |
+| Test a saved server, or an edit of it | edit or test → test | `test NAME`, `edit … --test` | `POST /api/admin/mcp/{name}/probe` |
+| Add | add a server | `add NAME --url U` or `--command C` | `POST /api/admin/mcp` |
+| Edit | edit or test → save | `edit NAME …` (alias `configure`) | `PATCH /api/admin/mcp/{name}` |
+| Connect again | reconnect | `connect NAME` (alias `reconnect`) | `POST …/{name}/connect` |
+| Read the tool list again | refresh tools | `refresh NAME` | `POST …/{name}/refresh` |
+| Failures | log | `logs NAME`, `list` | `GET …/{name}/log` |
+| End its access | revoke… | `revoke NAME [--credentials]` | `POST …/{name}/revoke` |
+
+**A test** connects, lists the tools and closes. Nothing is saved, no tool is called and a typed
+secret is not stored. A local server's program does start on the hub. At most two tests run at
+once. The emergency stop, the kill switch, safe mode and managed configuration refuse it, for a
+saved server too, changed or not.
+
+**A failure has a class**, in the panel, the CLI and the reply (`failure.class`):
+
+- `auth`: the server refused the sign-in or the key (401, 403), a sign-in expired, or a key is
+  not set. Sign in or type the key again.
+- `configuration`: the address, the command or a Nerva setting is wrong (404, a redirect, a page
+  that is not MCP, an untrusted certificate, a program that is missing or ends at once).
+- `outage`: the settings may be right, the server does not answer (nothing listens, no DNS
+  answer, a timeout, 429, 5xx). Nerva keeps trying a server you connected.
+- `incompatible`: it answers with an MCP version or a tool list Nerva cannot use.
+- `stopped`: the emergency stop, the kill switch, or you disconnected it.
+
+`nerva mcp connect` and `test` exit 1 on a failure and print the class first.
+
+**The log** holds the last 50 connection events since the hub started, the refused calls, and the
+last lines a local server wrote to its error output, or a remote one's words when it refused the
+connection. The values that connection was given (secrets, environment, headers, tokens, and hub
+variables you let through with `JARVIS_MCP_STDIO_ALLOWED_ENV`) and every known key format are
+masked, also after the key was deleted, replaced or signed out. With
+`JARVIS_MCP_STDIO_ENV_BASELINE=0` a local server gets the hub's whole environment, and every value
+in it is masked except the ones the baseline would have passed on (`PATH`, `HOME` and the like).
+Log and values are kept in memory only, until the next connect. A value of fewer than four
+characters is not masked, and a program that prints its key in another encoding is not caught.
+
+**An edit** changes only the fields sent. It carries the `revision` the form was opened on; a
+server changed since answers 409 `changed_elsewhere`. When the web origin, the command or the
+working folder changes, the stored secrets are deleted (unless you tick "give … to the new
+address too", `keep_secrets`), and the OAuth sign-in, the released tool definitions and the
+guests' shares always end. On the same address, changing how the server signs in from OAuth to a
+key or to nothing signs out and drops its OAuth client settings. A connected server is connected
+again. A key is accepted for a plain `http` address only on your own network.
+
+**What ends a grant.** Each server runs under a random grant id, which an edit, a revoke, a
+sign-in, a sign-out and a remove-and-add-again change. An approval card names it, so a card approved before
+the change cannot run after it, even when the tool did not change. Revoke also disconnects the
+server and clears consents, released definitions and guest shares; `--credentials` deletes the
+stored secrets and signs out too. A request already sent cannot be taken back.
+
+When a part of that cannot be done (a full disk, say), the answer is `ok: false`, the command exits
+1 and `incomplete` names what is left: `signed_out` (the sign-in is still stored and can still be
+used), `secrets_removed`, `shares_withdrawn`, or `settings` (the change was not saved, so the next
+start of the hub undoes it). The server is disconnected all the same; repeat the command once the
+hub can write its data folder. A server whose secrets, sign-in or shares could not be removed stays in the
+list, so its removal can be repeated. An edit whose secrets cannot be stored is not saved, and
+leaves the stored secrets and the sign-in as they were. When the sign-in was deleted here but its
+issuer did not confirm that it ended it, the message says so: end the access in your account there.
+
+**Secrets** of a server you add by hand: `secrets: {NAME: value}` (a null removes one in an edit).
+A local server gets them in its environment; a remote one with `auth: api_key` takes `API_KEY` in
+`key_header` (default `Authorization: Bearer`). The CLI asks for each `--secret NAME`; a value on
+the command line is refused.
 
 ## The catalog
 
@@ -171,7 +244,7 @@ anywhere itself, so the callback is not an open redirect.
 
 ## Limits
 
-- No probe and tool checklist right after install: connect, then narrow tools with the trust tier
+- No tool checklist right after install: connect or test, then narrow tools with the trust tier
   and filters.
 - No `nerva://` link registered with the operating system; install links are HUD addresses.
 - No Client ID Metadata Document identity, no pinned loopback ports for a first-login exact match,

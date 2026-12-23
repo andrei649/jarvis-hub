@@ -31,7 +31,7 @@ LOGIN_TIMEOUT = 300
 
 
 def register_parser(verbs) -> None:
-    mcp = verbs.add_parser("mcp", help="MCP servers: browse the catalog, install, sign in (admin)")
+    mcp = verbs.add_parser("mcp", help="MCP servers: add, test, edit, connect, read failures, revoke, install (admin)")
     actions = mcp.add_subparsers(dest="mcp_action", required=True, metavar="action")
     catalog = actions.add_parser("catalog", help="list the reviewed MCP servers the hub can install")
     catalog.add_argument("--search", "-q", default="", help="words in the name, description or hosts")
@@ -47,6 +47,9 @@ def register_parser(verbs) -> None:
     login.add_argument("server", help="the server's name on the hub")
     login.add_argument("--port", type=int, default=0, help="loopback port for the browser's return (0: any)")
     login.add_argument("--no-browser", action="store_true", help="print the address instead of opening it")
+    from .mcp_manage import register_actions
+
+    register_actions(actions)
 
 
 def _inputs(pairs: list[str]) -> dict[str, str]:
@@ -94,6 +97,10 @@ def run(ns: argparse.Namespace, ctx) -> int:
         return _install(ns, ctx, client)
     if action == "login":
         return _login(ns, ctx, client)
+    from . import mcp_manage
+
+    if action in mcp_manage.ACTIONS:
+        return mcp_manage.run(ns, ctx)
     raise argparse.ArgumentTypeError("unknown mcp action")
 
 

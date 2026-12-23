@@ -144,7 +144,7 @@ async def mcp_oauth_callback(request: Request, code: str = "", state: str = "", 
     return, not on a cross-site sub-request). State and binding are checked in constant time,
     once, before anything is redeemed. The page never redirects: it says what happened."""
     from agents.core.mcp import oauth_client
-    from agents.core.routers.mcp import _cookie_name, audit_sign_in
+    from agents.core.routers.mcp import _cookie_name, signed_in
 
     state = (state or "")[:200]
     cookie = _cookie_name(state) if state else ""
@@ -163,7 +163,7 @@ async def mcp_oauth_callback(request: Request, code: str = "", state: str = "", 
         }.get(exc.reason, f"Sign-in failed: {exc.message}.")
         response = HTMLResponse(_CALLBACK_PAGE.format(html.escape(page)), status_code=exc.status)
     else:
-        audit_sign_in(get_orch(), result, via="hub")
+        signed_in(get_orch(), result, via="hub")
         # FP: the only dynamic value (the server name) is html.escape()d; the rule does not
         # recognise the stdlib escaper as a sanitizer (it expects Django's).
         # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format

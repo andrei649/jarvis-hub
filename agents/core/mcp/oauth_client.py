@@ -106,6 +106,12 @@ _LOCKS: dict[str, asyncio.Lock] = {}
 _REJECTED: set[str] = set()
 
 
+def _lock(server: str) -> asyncio.Lock:
+    """Held by whatever writes or deletes *server*'s tokens, so that a refresh or a code
+    exchange in flight cannot store a token after a sign-out deleted them."""
+    return _LOCKS.setdefault(server, asyncio.Lock())
+
+
 def _http_factory(server: str):
     from agents.core.http_client import PluginTimeouts
     from agents.core.mcp.http_transport import _MCPHTTPClient
@@ -438,6 +444,18 @@ def has_tokens(server: str) -> bool:
     return bool(_read(server, "access") or _read(server, "refresh"))
 
 
+def uses_sign_in(srv: Any) -> bool:
+    """Whether *srv* connects with an OAuth sign-in: it asks for one, or one is held for it
+    that is its own (a test of other settings does not borrow the saved server's)."""
+    return getattr(srv, "auth", "none") == "oauth" or bool(
+        getattr(srv, "stored_sign_in", True) and _SERVER_RE.match(srv.name or "") and has_tokens(srv.name))
+
+
+def can_sign_in(srv: Any) -> bool:
+    """Whether an OAuth sign-in can be stored for *srv* (a remote server with a usable name)."""
+    return srv.transport == "streamable-http" and bool(_SERVER_RE.match(srv.name or ""))
+
+
 # ── client identity ──────────────────────────────────────────────────────────
 
 def _pinned_value(server: str, value: Any) -> str | None:
@@ -618,7 +636,14 @@ async def complete(state: str, code: str, binding: str, *, server: str | None = 
         raise OAuthError("binding_mismatch", "this sign-in was not started from your session", status=403)
     if server is not None and server != flow.server:
         raise OAuthError("server_mismatch", "this sign-in belongs to another server", status=403)
-    _FLOWS.pop(flow.state, None)
+    async with _lock(flow.server):
+        if _FLOWS.pop(flow.state, None) is None:
+            # A sign-out (or the same callback again) came first.
+            raise OAuthError("unknown_state", "this sign-in is unknown or expired; start it again")
+        return await _redeem(flow, code, error, iss)
+
+
+async def _redeem(flow: Flow, code: str, error: str | None, iss: str | None) -> dict:
     # RFC 9207: a response naming another issuer is refused always; one naming none is refused
     # when the authorization server said it names itself.
     if iss is not None and iss.rstrip("/") != flow.issuer:
@@ -704,8 +729,7 @@ async def access_token(server: str, server_url: str, *, rejected: str | None = N
         return None, "oauth_required"
     if meta.get("resource_origin") != origin_of(server_url):
         return None, "token_origin_mismatch"
-    lock = _LOCKS.setdefault(server, asyncio.Lock())
-    async with lock:
+    async with _lock(server):
         meta = _read_json(server, "meta")
         token = _read(server, "access")
         expires_at = meta.get("expires_at")
@@ -780,14 +804,13 @@ async def connect_headers(srv) -> tuple[dict, str | None]:
     if templates:
         from agents.core.mcp.catalog import render_secret_headers
 
-        rendered = render_secret_headers(srv.name, templates)
+        rendered = render_secret_headers(srv.name, templates, read=getattr(srv, "secret_value", None))
         if rendered is None:
             return headers, "secret_missing"
         headers.update(rendered)
-    wants = getattr(srv, "auth", "none") == "oauth"
-    if not wants and not (_SERVER_RE.match(srv.name or "") and has_tokens(srv.name)):
+    if not uses_sign_in(srv):
         return headers, None
-    if not _SERVER_RE.match(srv.name or ""):
+    if not getattr(srv, "stored_sign_in", True) or not _SERVER_RE.match(srv.name or ""):
         return headers, "oauth_required"
     token, reason = await access_token(srv.name, srv.url, pins=getattr(srv, "oauth", None) or {})
     if token is None:
@@ -822,47 +845,86 @@ def status(server: str) -> dict:
     }
 
 
-async def sign_out(server: str, *, revoke: bool = True, forget: bool = False) -> dict:
-    """Revoke (RFC 7009, best effort) and delete every OAuth record of *server*. The issuer
-    pin stays unless *forget* (the server is being removed). Under the e-stop nothing is sent:
-    the tokens are deleted here and revocation is skipped (``revoked: "skipped_estop"``)."""
-    cancel(server)
+class SignOutFailed(OAuthError):
+    """The tokens could not be deleted from the store. ``revoked`` is what the authorization
+    server answered, as in :func:`sign_out`."""
+
+    def __init__(self, revoked: bool | str | None) -> None:
+        super().__init__("sign_out_failed", "the sign-in could not be deleted from the hub's secret store", status=503)
+        self.revoked = revoked
+
+
+async def sign_out(server: str, *, revoke: bool = True, forget: bool = False,
+                   change: Callable[[list[str]], Any] | None = None) -> dict:
+    """Delete every OAuth record of *server* and revoke its tokens (RFC 7009, best effort).
+    The issuer pin stays unless *forget* (the server is being removed). Under the e-stop
+    nothing is sent: the tokens are deleted here and revocation is skipped (``revoked:
+    "skipped_estop"``). ``held`` says whether there was a token to end.
+
+    When the store refuses the delete the tokens are revoked all the same, and
+    :class:`SignOutFailed` is raised: they are still stored. An edit passes *change*, which
+    deletes the given records in the same write as its own; when that fails its error is
+    raised with nothing deleted and nothing revoked."""
     _check_server(server)
-    meta = _read_json(server, "meta")
-    revoked = None
-    endpoint = meta.get("revocation_endpoint")
+    if change is None:
+        cancel(server)
+    async with _lock(server):
+        meta = _read_json(server, "meta")
+        tokens = {kind: _read(server, kind) for kind in ("refresh", "access")}
+        store = _store()
+        held = any(_name(server, kind) in store for kind in tokens)
+        records = [_name(server, part) for part in ("access", "refresh", "meta", "client", "issuer_pin")
+                   if forget or part != "issuer_pin"]
+        failed: Exception | None = None
+        removed: Any = 0
+        try:
+            if change is not None:
+                removed = await asyncio.to_thread(change, records)
+            else:
+                removed = len(await asyncio.to_thread(store.update, {}, records))
+        except Exception as exc:
+            if change is not None:
+                raise
+            failed = exc
+        cancel(server)
+        revoked = await _revoke(server, meta, tokens) if revoke else None
+        if failed is not None:
+            logger.warning("MCP OAuth sign-out: the store refused the delete (server=%s type=%s)",
+                           server, type(failed).__name__)
+            raise SignOutFailed(revoked) from failed
+        _REJECTED.discard(server)
+    return {"revoked": revoked, "removed": removed, "held": held}
+
+
+async def _revoke(server: str, meta: dict, tokens: dict[str, str | None]) -> bool | str | None:
+    """Ask the authorization server to end *tokens*: True when it confirmed one, False when it
+    did not, None when it names no address to ask (or one that is refused)."""
     from agents.core import estop
 
-    allowed = bool(endpoint) and endpoint_problem(
-        endpoint, server_url=str(meta.get("server_url") or meta.get("resource") or ""),
-        hub_origin=meta.get("hub_origin")) is None and _on_issuer(endpoint, str(meta.get("issuer") or ""))
-    if revoke and endpoint and estop.is_engaged():
-        revoked = "skipped_estop"
-    elif revoke and allowed:
-        revoked = False
-        client = HTTP_FACTORY(server)
-        try:
-            for kind in ("refresh", "access"):
-                token = _read(server, kind)
-                if not token:
-                    continue
-                form = {"token": token, "token_type_hint": f"{kind}_token",
-                        "client_id": meta.get("client_id") or ""}
-                status_code, _ = await _post_form(client, endpoint, form)
-                revoked = revoked or status_code == 200
-        except Exception as exc:
-            logger.warning("MCP OAuth revocation failed (server=%s type=%s)", server, type(exc).__name__)
-        finally:
-            await client.close()
-    store = _store()
-    removed = 0
-    keep = set() if forget else {_name(server, "issuer_pin")}
-    for part in ("access", "refresh", "meta", "client", "issuer_pin"):
-        name = _name(server, part)
-        if name not in keep and store.delete(name):
-            removed += 1
-    _REJECTED.discard(server)
-    return {"revoked": revoked, "removed": removed}
+    endpoint = meta.get("revocation_endpoint")
+    if not endpoint:
+        return None
+    if estop.is_engaged():
+        return "skipped_estop"
+    if endpoint_problem(endpoint, server_url=str(meta.get("server_url") or meta.get("resource") or ""),
+                        hub_origin=meta.get("hub_origin")) is not None \
+            or not _on_issuer(endpoint, str(meta.get("issuer") or "")):
+        return None
+    revoked = False
+    client = HTTP_FACTORY(server)
+    try:
+        for kind, token in tokens.items():
+            if not token:
+                continue
+            form = {"token": token, "token_type_hint": f"{kind}_token",
+                    "client_id": meta.get("client_id") or ""}
+            status_code, _ = await _post_form(client, endpoint, form)
+            revoked = revoked or status_code == 200
+    except Exception as exc:
+        logger.warning("MCP OAuth revocation failed (server=%s type=%s)", server, type(exc).__name__)
+    finally:
+        await client.close()
+    return revoked
 
 
 def _redirect_pin(pins: dict) -> str | None:

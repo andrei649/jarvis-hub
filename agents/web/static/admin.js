@@ -893,7 +893,7 @@ function MCPPage({ onToast }) {
   const removeServer = (name) => {
     if (!confirm(_t('mcp.remove_confirm')+name+'?')) return;
     afetch(`/api/admin/mcp/${encodeURIComponent(name)}`, {method:'DELETE'})
-      .then(r=>r.json()).then(()=>{ onToast(_t('mcp.remove_success')); fetchServers(); })
+      .then(r=>r.json()).then(d=>{ onToast(d.ok ? _t('mcp.remove_success') : _t('admin.error_prefix')+(d.message||d.error)); fetchServers(); })
       .catch(e=>onToast(_t('admin.error_prefix')+e.message));
   };
 

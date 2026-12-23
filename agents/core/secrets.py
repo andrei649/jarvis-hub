@@ -98,6 +98,7 @@ class SecretStore:
         self._key_b64 = self._resolve_key(key)
         self._cache: dict[str, str] = {}
         self._loaded = False
+        self._read_error: Optional[OSError] = None
 
     # ── key management ────────────────────────────────────────────
     def _salt_path(self) -> Path:
@@ -274,17 +275,19 @@ class SecretStore:
         if self._loaded and stamp == getattr(self, "_loaded_stamp", None):
             return self._cache
         self._loaded_stamp = stamp
+        self._read_error = None
         if self.path.exists():
             try:
                 self._cache = json.loads(self.path.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError) as e:
+                self._read_error = e if isinstance(e, OSError) else None
                 # FP: logs the exception, not any stored secret; the rule matches the message text.
                 # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
                 logger.warning("Secret store unreadable (%s); starting empty", e)
                 self._cache = {}
         else:
             self._cache = {}
-        self._loaded = True
+        self._loaded = self._read_error is None    # a file that could not be read is tried again
         return self._cache
 
     def _flush(self) -> None:
@@ -328,9 +331,17 @@ class SecretStore:
         with _KEY_MATERIAL_LOCK:
             self._loaded = False          # discard the cache; another writer may have won
             store = self._load()
+            if self._read_error is not None:
+                # What the file holds is unknown: a delete that found nothing would be
+                # reported as done, and a write would drop every other secret.
+                raise self._read_error
             changed = apply(store)
             if changed:
-                self._flush()
+                try:
+                    self._flush()
+                except BaseException:
+                    self._loaded = False  # the file still holds what it held before
+                    raise
             return changed
 
     # ── public API ────────────────────────────────────────────────
@@ -355,6 +366,20 @@ class SecretStore:
             return store.pop(name, None) is not None
 
         return self._mutate(_apply)
+
+    def update(self, values: dict[str, str], drop) -> list[str]:
+        """Delete the names in *drop* and store *values* in one write: all of it, or none
+        of it when the write fails. Returns the names that were deleted."""
+        tokens = {name: self._encrypt(value) for name, value in values.items()}
+        gone: list[str] = []
+
+        def _apply(store):
+            gone.extend(name for name in dict.fromkeys(drop) if store.pop(name, None) is not None)
+            store.update(tokens)
+            return bool(gone or tokens)
+
+        self._mutate(_apply)
+        return gone
 
     def names(self) -> list[str]:
         return sorted(self._load().keys())

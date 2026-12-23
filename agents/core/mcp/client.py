@@ -54,6 +54,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import shlex
 import threading
 import time
@@ -97,8 +98,15 @@ from agents.core.mcp.http_transport import (
     tls_context,
     transport_allowed,
     validate_mcp_url,
+    whole_words,
 )
-from agents.core.mcp.resilience import STATE_RECYCLED, ReconnectPolicy, ServerHealth, halted
+from agents.core.mcp.resilience import (
+    STATE_CONNECTED,
+    STATE_RECYCLED,
+    ReconnectPolicy,
+    ServerHealth,
+    halted,
+)
 from agents.core.mcp.resources import (
     UTILITY_OPS,
     ResourceError,
@@ -116,6 +124,7 @@ from agents.core.mcp.schema_normalize import (
     mcp_provider_name,
     normalize_mcp_input_schema,
 )
+from agents.core.resilience import get_circuit_breaker
 from agents.core.security.credential_boundary import RAW_REFUSED, argument_keys
 
 logger = logging.getLogger("jarvis.mcp")
@@ -531,6 +540,35 @@ def active_tool_call_contract() -> ContractTemplate:
     return MCP_TOOL_CALL_CONTRACT_HTTP if http_client_enabled() else MCP_TOOL_CALL_CONTRACT
 
 
+_GRANT_RE = re.compile(r"^[0-9a-f]{16,64}$")
+#: How much of a child's error output is kept for the owner to read.
+STDERR_TAIL_BYTES = 8 * 1024
+
+
+def new_grant_id() -> str:
+    """A random id for one grant of the owner's (:attr:`MCPServer.grant_id`)."""
+    return secrets.token_hex(12)
+
+
+class PeerOutput:
+    """What one connection's peer said about itself, unmasked and in memory only: the end of
+    a child's error output, or an endpoint's words when it refused ``initialize``. Read it
+    through ``manage.output_tail``. It keeps the values the peer was *given* as well: the
+    text outlives a revoke, a sign-out or a renewed token, and the store then no longer
+    says what to mask."""
+
+    def __init__(self) -> None:
+        self.tail = b""
+        self.given: frozenset[str] = frozenset()
+
+    def add(self, chunk: bytes) -> None:
+        self.tail = (self.tail + chunk)[-STDERR_TAIL_BYTES:]
+
+    def gave(self, *values: object) -> None:
+        # A new set each time: the log is read on another thread (and written on one only).
+        self.given = self.given | {str(v) for v in values if v}
+
+
 def _is_server_request(msg: dict) -> bool:
     """A JSON-RPC request *from* the server: a method and an id, no result or error."""
     return ("method" in msg and "id" in msg and msg.get("id") is not None
@@ -707,6 +745,7 @@ class MCPServer:
         origin: dict | None = None,
         accepted_definitions: dict[str, str] | None = None,
         options: dict | None = None,
+        grant_id: str | None = None,
     ):
         """
         ``transport`` is normalised (``"HTTP"`` → ``streamable-http``); an unknown
@@ -752,11 +791,19 @@ class MCPServer:
         self.auth = str(auth or "none")
         self.secret_env = [str(n) for n in (secret_env or []) if isinstance(n, str)]
         self.secret_headers = {str(k): str(v) for k, v in dict(secret_headers or {}).items()}
+        self.secret_source: Callable[[str], str | None] | None = None
+        #: False for a server under test whose saved sign-in would not be its own.
+        self.stored_sign_in = True
         self.oauth = dict(oauth or {})
         self.origin = dict(origin or {})
         #: H555 — the owner's releases of quarantined tool definitions: tool name → the
         #: sha256 of the exact definition released (a changed definition is quarantined again).
         self.accepted_definitions: dict[str, str] = clean_accepted_definitions(accepted_definitions)
+        #: H150 — which grant of the owner's this server runs under: a random id set when it
+        #: is added, and changed by an edit, a revoke or a sign-out. It is in the class of
+        #: every approval card (:meth:`card_class`), so a card approved before that change
+        #: cannot run after it, even on a tool whose definition stayed the same.
+        self.grant_id: str = grant_id if isinstance(grant_id, str) and _GRANT_RE.match(grant_id) else ""
         #: G11 (H545) — the editor conversation this server was handed for, or None for a
         #: configured server. A scoped server's tools are offered to that conversation's
         #: turns only, and it is never written to the saved server list (:meth:`MCPManager.to_config`).
@@ -828,6 +875,12 @@ class MCPServer:
         self._http_factory = http_transport_factory or StreamableHttpTransport
         #: Stable reason for the last refused/failed ``connect()`` (None = fine).
         self.last_error: str | None = None
+        #: What lay under it (``http_status:403``, ``exited:1``, ``unreachable``): the word
+        #: that tells a wrong setting from a refused sign-in from a peer that is down.
+        self.failure_detail: str | None = None
+        #: Replaced by every connect, so text and the values to mask in it stay together.
+        self.output = PeerOutput()
+        self._refresh_lock = asyncio.Lock()
         # Serialize stdio round-trips and match responses by JSON-RPC id so
         # concurrent (or previously timed-out) calls can't read each other's
         # replies off the shared pipe.
@@ -840,6 +893,29 @@ class MCPServer:
     def in_use(self) -> bool:
         """Is a request under way? Then the supervisor neither stops nor pings the server."""
         return self._io_lock.locked() or self._unfinished > 0
+
+    def secret_value(self, name: str) -> str | None:
+        """One of this server's secrets, from the encrypted store. A server under test reads
+        :attr:`secret_source` instead: values the owner typed and has not saved."""
+        if self.secret_source is not None:
+            return self.secret_source(name)
+        from agents.core.mcp.catalog import read_secret
+
+        return read_secret(self.name, name)
+
+    def card_class(self, tool: "MCPTool") -> str:
+        """What an approval card for *tool* is bound to: the exact definition the owner
+        read, the peer it runs on and the grant it runs under."""
+        return hashlib.sha256(json.dumps(
+            [tool.definition_digest, self.grant_id, self.transport, self.command, self.url, self.cwd],
+            ensure_ascii=True, default=str).encode("utf-8")).hexdigest()
+
+    def new_grant(self) -> None:
+        """End everything the owner allowed on this server so far: the runtime consents, the
+        released definitions, and (through :meth:`card_class`) every approval card."""
+        self.revoke_consent()
+        self.accepted_definitions = {}
+        self.grant_id = new_grant_id()
 
     def _halted(self, *, include_estop: bool = True) -> str | None:
         kill = self.host.kill_switch() if self.host is not None else None
@@ -885,6 +961,8 @@ class MCPServer:
 
     async def _connect_guarded(self) -> bool:
         self.health.begin()
+        self.failure_detail = None
+        self.output = PeerOutput()
         started = time.monotonic()
         try:
             ok = bool(await asyncio.wait_for(self._connect_impl(), timeout=self.connect_timeout))
@@ -899,11 +977,13 @@ class MCPServer:
         except Exception as exc:
             logger.warning("MCP connect failed (%s): %s", self.name, type(exc).__name__)
             self.last_error = "connect_error"
+            self.failure_detail = self._spawn_failure(exc)
             await self._teardown()
             ok = False
         if not ok and (self._proc is not None or self._http is not None):
             # A failed handshake must not leave its transport live.
             await self._teardown()
+        self.health.detail = None if ok else self.failure_detail
         if ok:
             self.health.succeeded(connect_ms=(time.monotonic() - started) * 1000.0)
         elif _permanent_refusal(self.last_error):
@@ -911,6 +991,39 @@ class MCPServer:
         else:
             self.health.failed(self.last_error or "connect_failed")
         return ok
+
+    def _spawn_failure(self, exc: Exception) -> str | None:
+        if self.transport != TRANSPORT_STDIO or not isinstance(exc, OSError):
+            return None
+        if self.cwd and not os.path.isdir(self.cwd):
+            return "cwd_missing"
+        if isinstance(exc, FileNotFoundError):
+            return "command_not_found"
+        return "command_not_executable" if isinstance(exc, PermissionError) else "spawn_failed"
+
+    def _keep_refusal(self, said: object) -> None:
+        """The server's own words when it refuses ``initialize``, kept with its output."""
+        words = whole_words(said)
+        if words:
+            self.output.add(b"\ninitialize refused: " + words.encode("utf-8", "replace") + b"\n")
+
+    async def _handshake_detail(self, resp: object) -> str:
+        """Why a stdio ``initialize`` got no result: the server refused it, its program
+        ended (with which code), or it stayed silent."""
+        if isinstance(resp, dict) and isinstance(resp.get("error"), dict):
+            self._keep_refusal(resp["error"].get("message"))
+            return "refused_handshake"
+        proc = self._proc
+        if proc is None:
+            return "no_answer"
+        if getattr(proc.stdout, "at_eof", lambda: False)():
+            # Its output closed: give the exit code and the last error lines a moment.
+            with suppress(TimeoutError):
+                await asyncio.wait_for(proc.wait(), 1.0)
+            if self._stderr_task is not None:
+                await asyncio.wait({self._stderr_task}, timeout=0.5)
+        code = proc.returncode
+        return f"exited:{code}" if isinstance(code, int) else "no_answer"
 
     async def _connect_impl(self):
         self.last_error = None
@@ -996,9 +1109,15 @@ class MCPServer:
             return False
         self._replace_tools([])
         self.utility_tools = []
+        from agents.core.mcp.catalog import secret_refs
         from agents.core.mcp.oauth_client import connect_headers
 
         headers, refusal = await connect_headers(self)
+        self.output.gave(*(self.secret_value(n) for n in secret_refs(self.secret_headers)))
+        for value in headers.values():
+            # A header is ``Bearer <key>``: the key alone is what a peer repeats.
+            scheme, _, key = str(value).partition(" ")
+            self.output.gave(key, None if scheme.lower() in ("bearer", "basic", "token") else value)
         if refusal:
             self.last_error = refusal
             return False
@@ -1040,12 +1159,15 @@ class MCPServer:
         except MCPTransportError as exc:
             logger.warning("MCP HTTP connect refused (%s): %s", self.name, exc.reason)
             self.last_error = exc.reason
+            self.failure_detail = getattr(self._http, "last_failure", None) or None
+            self._keep_refusal(getattr(self._http, "refusal", None))
             if isinstance(exc, MCPUnauthorized):
                 # G9: the server wants (another) sign-in. A held token is refreshed on the
                 # next connect; with none, the owner signs in from the MCP panel.
-                from agents.core.mcp.oauth_client import mark_rejected
+                from agents.core.mcp.oauth_client import mark_rejected, uses_sign_in
 
-                mark_rejected(self.name)
+                if uses_sign_in(self):
+                    mark_rejected(self.name)
             # Leave the allocated transport attached: _connect_guarded detects the
             # failed new connection and closes it, including any pooled HTTP client.
             return False
@@ -1135,9 +1257,12 @@ class MCPServer:
             # G9: the server's own secrets, read from the encrypted store at spawn time.
             from agents.core.mcp.catalog import secret_env_values
 
-            overrides.update(secret_env_values(self.name, self.secret_env))
+            overrides.update(secret_env_values(self.name, self.secret_env, read=self.secret_value))
+        self.output.gave(*overrides.values())
         if stdio_env_baseline_enabled():
             env = stdio_env_baseline(None, overrides)
+            passed = stdio_env_extra_allowed()
+            self.output.gave(*(v for k, v in env.items() if canonical(k.upper()) in passed))
             # The default drops variables, so it must not drop them silently: a
             # server that stops working because it relied on an inherited credential
             # otherwise reports a bare auth error with nothing pointing back here.
@@ -1166,6 +1291,10 @@ class MCPServer:
                         self.name, ", ".join(readable),
                     )
             return env
+        # The child gets the hub's whole environment: the log masks what the baseline would have
+        # withheld (its plumbing, such as PATH and HOME, stays readable).
+        plain = stdio_env_baseline(None, include_extra=False)
+        self.output.gave(*(v for k, v in os.environ.items() if plain.get(k) != v))
         if not overrides:
             return None
         merged = os.environ.copy()
@@ -1280,13 +1409,16 @@ class MCPServer:
         """Settle the protocol on the pipe, then read the catalog."""
         self._clear_agreement()
         caps = self.client_capabilities()
+        answer: dict = {}
 
         async def handshake(version: str) -> dict:
-            return await self._send({"jsonrpc": "2.0", "method": "initialize", "id": 1, "params": {
+            nonlocal answer
+            answer = await self._send({"jsonrpc": "2.0", "method": "initialize", "id": 1, "params": {
                 "protocolVersion": version,
                 "capabilities": caps,
                 "clientInfo": dict(CLIENT_INFO),
             }})
+            return answer
 
         async def discover(version: str) -> dict:
             return await protocol.probe(self._send({
@@ -1297,6 +1429,10 @@ class MCPServer:
             agreed = await protocol.negotiate(self.protocol_mode, handshake=handshake, discover=discover)
         except protocol.NegotiationError as exc:
             self.last_error = exc.reason
+            if exc.reason == "handshake_failed":
+                self.failure_detail = await self._handshake_detail(answer)
+            elif isinstance(answer.get("error"), dict):
+                self._keep_refusal(answer["error"].get("message"))
             return False
         self._record_agreement(agreed, caps)
         if agreed.era == protocol.ERA_HANDSHAKE:
@@ -1319,6 +1455,8 @@ class MCPServer:
         if stream is None or not hasattr(stream, "read"):
             return
 
+        output = self.output
+
         async def drain() -> None:
             # Read in chunks, not lines: one line longer than the reader's limit would
             # raise and end the drain, and the child would block on a full pipe again.
@@ -1329,6 +1467,7 @@ class MCPServer:
                     if not chunk:
                         return
                     self.health.bump("stderr_bytes", len(chunk))
+                    output.add(chunk)
                     if logged < 200:
                         logged += 1
                         logger.debug("MCP %s stderr: %s", self.name,
@@ -1455,7 +1594,32 @@ class MCPServer:
             self.tools = listed
             self.tools_hidden, self.tools_unusable = hidden, unusable
 
-    async def _list_tools(self) -> bool:
+    async def refresh_tools(self) -> bool:
+        """List the tools again on the live connection. Consent stays only for a tool whose
+        definition did not change. A server that no longer answers the listing keeps no
+        tools and is handed to the supervisor to reconnect."""
+        async with self._refresh_lock:
+            if not self.is_connected():
+                self.last_error = "not_connected"
+                return False
+            link = (self._proc, self._http)
+            self.failure_detail = None
+            if await self._list_tools(link=link):
+                self.last_error = None
+                return True
+            if (self._proc, self._http) != link:
+                return False
+            self.health.detail = self.failure_detail
+            self.health.lost("tool_discovery_failed")
+            await self._teardown()
+            return False
+
+    async def _list_tools(self, link: tuple | None = None) -> bool:
+        """Discover the tools. *link* is the connection a refresh started on: an answer
+        that arrives after a reconnect replaced it changes nothing."""
+        def moved() -> bool:
+            return link is not None and (self._proc, self._http) != link
+
         # Some older peers offer tools without advertising the capability.
         async def page(method, params):
             reply = await self.request(method, params)
@@ -1502,6 +1666,8 @@ class MCPServer:
                     continue
                 seen_names.add(tool.name)
                 listed.append(tool)
+            if moved():
+                return False
             # A listing replaces the previous one (H557): appending made every reconnect
             # (or a tools/list refresh) duplicate each tool.
             self._replace_tools(listed, hidden=len(hidden), unusable=len(unusable))
@@ -1509,7 +1675,11 @@ class MCPServer:
             if hidden:
                 logger.info("MCP server %s: %d tool(s) hidden by the owner's filter", self.name, len(hidden))
             return True
-        except ResourceError:
+        except ResourceError as exc:
+            if moved():
+                return False
+            if not self.failure_detail:
+                self.failure_detail = getattr(self._http, "last_failure", None) or f"listing:{exc.reason}"
             self._replace_tools([])
             self.utility_tools = []
             self.last_error = "tool_discovery_failed"
@@ -1890,7 +2060,10 @@ class MCPServer:
                          **({"on_send": lambda: _delivered(True)} if _DELIVERY.get() else {}),
                          **({"headers": headers} if headers else {})}
                 try:
-                    return await http.request(method, msg.get("params") or {}, max_bytes=cap, **extra)
+                    reply = await http.request(method, msg.get("params") or {}, max_bytes=cap, **extra)
+                    if not reply:
+                        self._note_http_failure(http, "no_answer")
+                    return reply
                 except MCPUnauthorized as exc:
                     # G9: the token expired mid-session. A 401 means the server did not act,
                     # so the one retry with the refreshed token cannot run anything twice.
@@ -1905,6 +2078,7 @@ class MCPServer:
                     return await http.request(method, msg.get("params") or {}, max_bytes=cap, **extra)
             except MCPTransportError as exc:
                 logger.warning("MCP HTTP call refused (%s): %s", self.name, exc.reason)
+                self._note_http_failure(http, exc.reason)
                 return {"error": {"code": -32000, "message": exc.reason}}
         if not self._proc or self._proc.stdin.is_closing():
             logger.warning(f"MCP server {self.name} not connected")
@@ -1912,13 +2086,28 @@ class MCPServer:
         limit = STDIO_LINE_LIMIT if msg.get("method") in _CONTENT_METHODS else STDIO_CALL_LINE_LIMIT
         return await self._send_stdio(msg, limit, guard)
 
+    def _note_http_failure(self, http: Any, reason: str) -> None:
+        """A live HTTP session that stopped answering: written to the owner's log. One whose
+        endpoint cannot be dialled is no longer connected (nothing was sent), so the
+        supervisor reconnects it; the call itself is never repeated."""
+        detail = getattr(http, "last_failure", None) or None
+        if self._http is not http or self.health.state != STATE_CONNECTED:
+            return
+        self.health.detail = detail
+        if detail in ("unreachable", "dns_failed"):
+            self.last_error, self.failure_detail = "transport_lost", detail
+            http.initialized = False
+            self.health.lost("transport_lost")
+        elif detail != "session_expired":
+            self.health.note("call_failed", reason)
+
     async def _renew_bearer(self, sent: str) -> bool:
         """G9 — refresh this server's OAuth token after a 401 (one refresh per server at a
         time, shared with every other caller) and put it on the live transport."""
         from agents.core.mcp import oauth_client
 
         http = self._http
-        if http is None or (self.auth != "oauth" and not oauth_client.has_tokens(self.name)):
+        if http is None or not oauth_client.uses_sign_in(self):
             return False
         refused = sent[7:] if sent.startswith("Bearer ") else ""
         token, _reason = await oauth_client.access_token(self.name, self.url, rejected=refused,
@@ -1927,6 +2116,7 @@ class MCPServer:
             return False
         for key in [k for k in http.headers if k.lower() == "authorization"]:
             http.headers.pop(key)
+        self.output.gave(token)
         http.headers["Authorization"] = f"Bearer {token}"
         return True
 
@@ -2149,6 +2339,7 @@ def _saved_row(srv: MCPServer) -> dict:
     return {
         "name": srv.name, "transport": srv.transport, "command": srv.command,
         "url": srv.url, "cwd": srv.cwd, "trust": srv.trust,
+        **({"grant_id": srv.grant_id} if srv.grant_id else {}),
         "tools_allow": srv.tools_allow, "tools_deny": srv.tools_deny,
         "sampling": srv.sampling.to_config(), "elicitation": srv.elicitation.to_config(),
         **({"auth": srv.auth} if srv.auth != "none" else {}),
@@ -2295,6 +2486,7 @@ class MCPManager:
                 **({"utility": True} if tool.utility else {}),
                 # G11 (H545): only for a server an editor handed over for one conversation.
                 **({"session_scope": srv.session_scope} if srv.session_scope else {}),
+                **({"grant_id": srv.grant_id} if srv.grant_id else {}),
             })
         return rows
 
@@ -2341,6 +2533,41 @@ class MCPManager:
         await srv.close()
         return True
 
+    async def replace_server(self, old: MCPServer, new: MCPServer) -> bool:
+        """The owner edited a server: *new* answers to its name from here on and *old* is
+        closed in every state, a connect in flight included. False when *old* is no longer
+        the server of that name (another edit or a remove came first)."""
+        if self.servers.get(old.name) is not old or old.name in self._saved_closing:
+            return False
+        new.health.history.extend(old.health.history)
+        new.health.note("edited")
+        with old._spend_lock:
+            # What a chat already spent still counts against the ceiling.
+            new._chat_spend_units = dict(old._chat_spend_units)
+        self.register(new)
+        await old.close()
+        return True
+
+    async def refresh_tools(self, name: str) -> dict:
+        """List one connected server's tools again, without reconnecting it."""
+        srv = self.servers.get(name)
+        if srv is None:
+            return {"status": "not_found"}
+        stop = self._halted(name)
+        if stop:
+            return {"status": "halted", "reason": stop}
+        if not srv.is_connected():
+            return {"status": "not_connected"}
+        before = _reload_tool_snapshot(srv)
+        ok = await srv.refresh_tools()
+        after = _reload_tool_snapshot(srv)
+        old, now = set(before), set(after)
+        return {"status": "refreshed" if ok else "failed",
+                "added": sorted(_reload_tool_label(k) for k in now - old),
+                "removed": sorted(_reload_tool_label(k) for k in old - now),
+                "changed": sorted(_reload_tool_label(k) for k in old & now if before[k] != after[k]),
+                "unchanged": sum(before[k] == after[k] for k in old & now)}
+
     async def connect_all(self, names=None) -> dict[str, bool]:
         """Connect every server (or *names*) at once, at most :attr:`connect_concurrency`
         in flight. Each connect has its own deadline (``connect_timeout``), so one hung
@@ -2360,6 +2587,10 @@ class MCPManager:
         if srv is None:
             return False
         srv.wanted = True                                # only the owner sets this
+        if srv.transport == TRANSPORT_STREAMABLE_HTTP:
+            # The owner asks now: a breaker left open by earlier failures must not answer
+            # in the endpoint's place.
+            get_circuit_breaker(f"http_client:mcp:{name}").record_success()
         return await self._connect_one(srv, asyncio.Semaphore(1))
 
     async def reload_wanted(self) -> dict:
@@ -2951,6 +3182,8 @@ def _g9_fields(cfg: dict) -> dict:
     oauth = cfg.get("oauth")
     if isinstance(oauth, dict):
         out["oauth"] = {k: v for k, v in oauth.items() if isinstance(k, str) and isinstance(v, (str, int))}
+    if isinstance(cfg.get("grant_id"), str):
+        out["grant_id"] = cfg["grant_id"]
     accepted = clean_accepted_definitions(cfg.get("accepted_definitions"))
     if accepted:
         out["accepted_definitions"] = accepted
