@@ -10601,7 +10601,8 @@ export interface paths {
         put?: never;
         /**
          * Moa Run Preset
-         * @description Execute one governed MoA committee synthesis turn and return answer + quorum telemetry.
+         * @description Ask one preset once, outside any conversation: the answer, what each model did and cost, what
+         *     each advisor said and where the answer says they differ.
          */
         post: operations["moa_run_preset_api_llm_moa_run_post"];
         delete?: never;
@@ -14238,9 +14239,13 @@ export interface paths {
          *     `audited` is reported back rather than assumed. A reply into a live conversation is
          *     a different action (`channel.reply`, KERNEL) and does not come through here.
          *
-         *     ``receipt`` says how it ended, on a 422 too: ``state`` (``sent``, ``already_sent``, ``silent``,
+         *     ``receipt`` says how the words ended, on a 422 too: ``state`` (``sent``, ``already_sent``, ``silent``,
          *     ``failed``, ``partial``, ``held``, or ``unknown``: it may have arrived), the platform's ids of
          *     the messages it confirmed, and the end of the chat's number.
+         *
+         *     ``attachments`` (H480) go only to the owner's private chat, after the file policy of
+         *     ``media_delivery`` and, when it is on, the Action Kernel. One that may not leave sends
+         *     nothing (422). 502: the channel did not take everything; the reason says what arrived.
          */
         post: operations["channels_send_api_channels_send_post"];
         delete?: never;
@@ -23302,7 +23307,10 @@ export interface components {
         ChannelSendBody: {
             /** Channel */
             channel: string;
-            /** Text */
+            /**
+             * Text
+             * @default
+             */
             text: string;
             /**
              * Subject
@@ -23319,6 +23327,8 @@ export interface components {
              * @default
              */
             key: string;
+            /** Attachments */
+            attachments?: string[];
         };
         /** ChatAttachment */
         ChatAttachment: {
@@ -25591,6 +25601,21 @@ export interface components {
              * @default 0.6
              */
             temperature: number;
+            /**
+             * Local Only
+             * @default false
+             */
+            local_only: boolean;
+            /**
+             * Proposer Max Tokens
+             * @default 0
+             */
+            proposer_max_tokens: number;
+            /**
+             * Redact Proposals
+             * @default false
+             */
+            redact_proposals: boolean;
         };
         /** MoARunBody */
         MoARunBody: {

@@ -161,7 +161,7 @@ async def moa_run_preset(body: MoARunBody):
     try:
         backend, model_id, route = llm_router.resolve_moa_preset(body.agent, body.preset)
         own_bill = getattr(orch, "_own_bill", None)          # its models' cost rows, as a turn writes them
-        with own_bill(body.prompt, "turn") if callable(own_bill) else nullcontext():
+        async with own_bill(body.prompt, "turn") if callable(own_bill) else nullcontext():
             answer, run = await backend.convene(body.prompt, body.system, body.max_tokens)
     except MoAConfigError as exc:
         return nocache_json({"error": "invalid_moa_preset", "detail": str(exc)}, status_code=422)

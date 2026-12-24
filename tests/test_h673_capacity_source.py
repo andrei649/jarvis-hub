@@ -348,7 +348,7 @@ def test_a_mixture_none_of_whose_models_gives_a_window_is_an_estimate():
 
     unknown, known = mixture(None, None), mixture(16_384, 65_536)
     assert unknown.capacity("moa:any").estimated and unknown.authoritative_tokens() is None
-    assert unknown.tokens == 32_768, "it still bounds the request, as before"
+    assert unknown.tokens == 32_768 - 32_768 // 4, "it still bounds the request, less the proposals' quarter (H599)"
     assert (known.capacity("moa:any").source, known.authoritative_tokens()) == ("provider", 16_384)
 
 
