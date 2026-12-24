@@ -292,6 +292,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="reasoning_effort", value="",                    label="Cloud reasoning effort (empty = ask for nothing; clamped to what each model accepts)", kind="select", opts=["", *REASONING_EFFORT_LADDER]),
     dict(category="llm", key="platform_toolsets", value={}, label="Scheduled model toolset defaults by platform", kind="json"),
     dict(category="llm", key="ollama_num_ctx", value=0, label="Ollama context tokens (0 = probe model parameters)", kind="number"),
+    # H634: a local model whose window is smaller is refused when it is chosen (llm/local_fitness.py).
+    dict(category="llm", key="min_context_tokens", value=16_384, label="Smallest context a local model may be chosen with (tokens, 2048 or more)", kind="number"),
     dict(category="llm", key="gemini_effort_declarations", value="", label='Gemini effort vocabularies: JSON {"exact-model": ["low", "high"]}', kind="text"),
     dict(category="llm", key="compatible_provider", value="", label="Compatible cloud provider (empty = Gemini)", kind="select", opts=["", "openrouter", "openai-compatible", "deepinfra", "openai-responses", "chatgpt-plan", "xai", *ADOPTED_MODEL_PROVIDER_IDS]),
     # H583 — which upstream provider may serve an OpenRouter request (sent as its
@@ -1996,6 +1998,10 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             low, high = _LIFECYCLE_INT_BOUNDS[(cat, key)]
             if type(value) is not int or not low <= value <= high:
                 err = f"{key}: expected a whole number between {low} and {high}"
+        if err is None and (cat, key) == ("llm", "min_context_tokens"):
+            from .llm.local_fitness import MAX_FLOOR, TASK_FLOOR
+            if type(value) is not int or not TASK_FLOOR <= value <= MAX_FLOOR:
+                err = f"min_context_tokens: expected a whole number between {TASK_FLOOR} and {MAX_FLOOR}"
         if err is None and (cat, key) == ("llm", "cost_confirm_usd_per_mtok") and value < 0:
             err = "cost_confirm_usd_per_mtok: a price in USD per million tokens, 0 or more"
         if err is None and (cat, key) in (("voice", "tts_command"), ("voice", "stt_command")):

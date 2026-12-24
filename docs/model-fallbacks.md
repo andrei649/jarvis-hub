@@ -9,6 +9,7 @@ the hub. Providers without a key are named on their own line.
 ```bash
 nerva model            # list
 nerva model --pick     # choose one
+nerva model --measure MODEL   # check a local model: context, memory, speed
 ```
 
 A built-in provider also has a row marked `(type a model ID)`. Gemini, xAI and

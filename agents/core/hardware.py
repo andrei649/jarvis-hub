@@ -96,6 +96,9 @@ def _probe_nvidia() -> dict | None:
                     "load_pct": int(float(parts[3])),
                     "measured": True,
                 }
+                totals = [line.split(",")[-2].strip() for line in stdout.strip().splitlines() if line.count(",") >= 3]
+                if len(totals) > 1:             # one model can be spread over every card
+                    out["vram_all_cards_mb"] = sum(int(float(total)) for total in totals)
         else:
             return None
     return out

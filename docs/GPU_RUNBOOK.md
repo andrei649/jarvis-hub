@@ -197,9 +197,12 @@ tool calls need. For another base model, pull the library model of that family.
 
 ```powershell
 & $py -m agents.cli config set llm.backend_type ollama
-& $py -m agents.cli config set llm.default_model jarvis-agentic:latest
 & $py -m agents.cli config set llm.ollama_num_ctx $maxTokens
+& $py -m agents.cli config set llm.default_model jarvis-agentic:latest
 ```
+
+Nerva refuses a context under 16,384 tokens. If you had to lower `$maxTokens`, lower
+[the minimum](local-models.md#why-nerva-refuses-a-model) first.
 
 Restart the hub. Every turn that Nerva answers with its default local model now uses `jarvis-agentic`. Write
 the name with `:latest`: that is how Ollama lists it, and for a name that is not in the list the hub takes the

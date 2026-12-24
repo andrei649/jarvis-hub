@@ -520,6 +520,7 @@ async def _guard_subagent_models(items, body):
     409 naming what is not cleared, 503 when a required consent row could not be written,
     None to go on. A spawn that names no model is never asked (the setting it falls back
     to was guarded when it was stored)."""
+    from agents.core.llm import local_fitness
     from agents.core.llm import selection_guards as sg
 
     choices, seen = [], set()
@@ -530,6 +531,7 @@ async def _guard_subagent_models(items, body):
                 choices.append(choice)
     if not choices:
         return None
+    await local_fitness.prepare(choices)
     try:
         findings = sg.enforce(choices, confirm_expensive=body.confirm_expensive,
                               acknowledge_training=body.acknowledge_training)

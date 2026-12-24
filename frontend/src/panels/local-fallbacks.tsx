@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPut } from '../api/client';
 import { readDemoMode } from '../demo-mode';
-import { mono } from '../panel-kit';
+import { localModelRefusal, mono } from '../panel-kit';
 import { useSelectionGuard, type GuardFlags } from '../selection-guard';
 import { useRomanian } from './memory-removal';
 
@@ -149,6 +149,8 @@ export function LocalFallbacks() {
     } finally { if (ticket === sequence.current) setBusy(false); }
   };
   const failed = (reason: any) => {
+      const unsafe = localModelRefusal(reason);       // H634: the order stays editable
+      if (unsafe) { setError(unsafe); return; }
       setConflict(true);
       setError(reason?.status === 409
         ? t('Fallbacks changed. Reload and review before saving again.', 'Modelele de rezervă s-au schimbat. Reîncarcă și verifică înainte de o nouă salvare.')

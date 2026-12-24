@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPut } from '../api/client';
 import { readDemoMode } from '../demo-mode';
-import { mono } from '../panel-kit';
+import { localModelRefusal, mono } from '../panel-kit';
 
 const PATH = '/api/admin/task-models';
 const TASKS = ['session_title', 'query_rewrite', 'review', 'compression', 'acquisition_capability', 'acquisition_draft', 'soul_description', 'oneshot'] as const;
@@ -133,7 +133,9 @@ export function TaskModels() {
       setView(answer); setDraft(''); setSaved(true);
     } catch (reason: any) {
       if (ticket !== sequence.current) return;
-      if (reason?.status === 409) {
+      const unsafe = localModelRefusal(reason);       // H634: another model can be typed at once
+      if (unsafe) setError(unsafe);
+      else if (reason?.status === 409) {
         setConflict(true);
         setError(t('Choices changed. Reload and review before saving again.', 'Alegerile s-au schimbat. Reîncărcați și verificați înainte de a salva din nou.'));
       } else {

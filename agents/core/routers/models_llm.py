@@ -33,6 +33,7 @@ from core.settings_db import defer_model_epoch_invalidation, get_value, put_cate
 
 from agents.core.app_state import get_orch
 from agents.core.env_config import env_flag
+from agents.core.llm import local_fitness
 from agents.core.llm.local_model_inventory import invalidate_local_model_inventory_cache
 from agents.core.routers import key_pools
 from agents.core.routers._deps import admin_guard, user_guard
@@ -131,7 +132,44 @@ async def models_local_list():
             reg.ingest_listing(catalog)
         except Exception:
             logger.debug("model_info ingest_listing failed", exc_info=True)
+    try:
+        await local_fitness.annotate(catalog)       # H634: each model with what was measured of it
+    except Exception:
+        logger.warning("the local model measurements could not be read", exc_info=True)
     return nocache_json(catalog)
+
+
+class LocalModelMeasure(BaseModel):
+    model: str = Field(..., min_length=1, max_length=256)
+    provider: Literal["lm-studio", "ollama"]
+
+
+@router.get("/api/models/local/measure", dependencies=[Depends(admin_guard)])
+async def models_local_measure_state():
+    """H634: the measurement that runs now or ran last on this hub; null before the first."""
+    return nocache_json({"run": local_fitness.MEASURER.state,
+                         "minimum_tokens": await asyncio.to_thread(local_fitness.floor_tokens)})
+
+
+@router.post("/api/models/local/measure", dependencies=[Depends(admin_guard)])
+async def models_local_measure(body: LocalModelMeasure):
+    """H634: measure one installed local model on this computer: the context that really works,
+    the memory it takes and its speed. It sends made-up text to that model only, loads the model
+    (which can unload another) and keeps the computer busy for minutes. One at a time."""
+    router_ = getattr(get_orch(), "llm_router", None)
+    if router_ is None:
+        return nocache_json({"error": "not initialized"}, status_code=503)
+    if not local_fitness.MEASURER.start(body.provider, body.model, router_):
+        return nocache_json({"error": "measurement_running", "detail": "Another model is being measured. "
+                             "Wait for it or stop it."}, status_code=409)
+    return nocache_json({"run": local_fitness.MEASURER.state}, status_code=202)
+
+
+@router.delete("/api/models/local/measure", dependencies=[Depends(admin_guard)])
+async def models_local_measure_stop():
+    """H634: stop the running measurement. Nothing is saved from it."""
+    stopped = await local_fitness.MEASURER.cancel()
+    return nocache_json({"stopped": stopped, "run": local_fitness.MEASURER.state})
 
 
 @router.get("/api/models/info", dependencies=[Depends(admin_guard)])
@@ -352,6 +390,13 @@ async def _switch_local_model_locked(
         from . import admin
 
         return await admin._managed_refusal(exc, "llm")
+    # H634: the model in use now is not refused, only a change to an unsafe one.
+    if (target_provider, model_id) != (current_provider, previous_model):
+        unsafe = await local_fitness.refusal(target_provider, model_id, router=router_)
+        if unsafe is not None:
+            return nocache_json({"error": "local_model_unsafe", "detail": local_fitness.refusal_text(model_id, unsafe),
+                                 "reason": unsafe["code"], "remedy": unsafe["remedy"], "model": model_id,
+                                 "provider": target_provider}, status_code=409)
     if target_provider != current_provider:
         if target_provider not in {"lm-studio", "ollama"}:
             return nocache_json(

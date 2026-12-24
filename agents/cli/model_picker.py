@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+import time
 from urllib.parse import quote, urlsplit
 
 from agents.model_details import clean_details
@@ -14,6 +15,8 @@ SIGNED = "/api/admin/llm/provider-selection"
 BUILTIN = "/api/admin/llm/builtin-models"
 POLICIES = ("local", "no-training", "trains-on-inputs", "unknown")
 RUNTIME = "/api/status/runtime"
+MEASURE = "/api/models/local/measure"
+POLL_SECONDS = 2.0
 
 
 def _label(value):
@@ -84,6 +87,9 @@ def _catalog(client):
                 details = clean_details(row.get("details"))
                 if details:
                     item["details"] = details
+                fitness = _fitness(row.get("fitness"))
+                if fitness:
+                    item["fitness"] = fitness
             if kind != "local":
                 item.update(host=_label(row["host"]), data_policy=_label(row["data_policy"]))
                 if item["data_policy"] not in POLICIES:
@@ -147,6 +153,74 @@ def _builtin(client, unavailable):
     if compatible is not None:
         compatible = _label(compatible["provider"]) + "/" + _label(compatible["model"])
     return choices, setup, compatible
+
+
+def _plain(text):
+    return "".join(char if char.isprintable() else " " for char in str(text))[:600]
+
+
+def _fitness(value):
+    """What the hub says it measured of a local model; None from a hub that measures nothing."""
+    if not isinstance(value, dict) or value.get("verdict") not in ("ok", "unsafe", "unknown"):
+        return None
+    said = value.get("explanation")
+    return {"verdict": value["verdict"], "reason": _plain(value.get("reason") or ""),
+            "remedy": _plain(value.get("remedy") or ""),
+            "explanation": [_plain(line) for line in said[:8]] if isinstance(said, list) else []}
+
+
+def _fitness_lines(fitness):
+    head = {"ok": "Measured", "unsafe": "Not safe to choose", "unknown": "Not measured"}[fitness["verdict"]]
+    yield f"{head}: {fitness['reason']}." + (f" {fitness['remedy']}." if fitness["remedy"] else "")
+    yield from fitness["explanation"]
+
+
+def _measure(client, wanted, ctx):
+    """Start one measurement, follow it, and print what it found. Ctrl+C stops it on the hub."""
+    from .nerva import EXIT_FAILED, EXIT_OK
+
+    def rows():
+        listed = client.get("/api/models/local").get("models") or []
+        return [row for row in listed if isinstance(row, dict) and row.get("provider") in ("lm-studio", "ollama")
+                and row.get("available") is not False]
+
+    server, separator, name = wanted.partition(":")
+    exact = separator and server in ("lm-studio", "ollama")
+    found = [row for row in rows() if (row["provider"], row["id"]) == (server, name) or not exact and row["id"] == wanted]
+    if len(found) != 1:
+        ctx.err.write(f"{_plain(wanted)} is on both servers. Write ollama:NAME or lm-studio:NAME.\n" if found
+                      else f"No local model is named {_plain(wanted)}. nerva model lists them.\n")
+        return EXIT_FAILED
+    server, name = found[0]["provider"], found[0]["id"]
+    ctx.say(f"Measuring {_plain(name)} on the hub's computer. It can take minutes. Ctrl+C stops it.")
+    run = client.request("POST", MEASURE, {"provider": server, "model": name})["run"]
+    started, shown = run["started_at"], None
+    try:
+        while run["status"] == "running":
+            step = (run["step"], run.get("tokens"))
+            if step != shown:
+                shown = step
+                ctx.say("Timing a short answer." if step[0] == "speed" else f"Filling {int(step[1] or 0):,} tokens of context.")
+            time.sleep(POLL_SECONDS)
+            run = client.get(MEASURE)["run"]
+            if run is None or run["started_at"] != started:
+                ctx.err.write("Another measurement took its place, or the hub started again. Run nerva model to see "
+                              "what is saved.\n")
+                return EXIT_FAILED
+    except KeyboardInterrupt:
+        client.request("DELETE", MEASURE)
+        ctx.err.write("Stopped. Nothing was saved.\n")
+        return EXIT_FAILED
+    if run["status"] != "done":
+        ctx.err.write(f"Not measured: {_plain(run.get('detail') or run['status'])}.\n")
+        return EXIT_FAILED
+    row = next((row for row in rows() if (row["provider"], row["id"]) == (server, name)), {})
+    fitness = _fitness(row.get("fitness"))
+    if fitness is None:
+        raise ValueError("the measurement is missing from the list")
+    for line in _fitness_lines(fitness):
+        ctx.say(line)
+    return EXIT_OK
 
 
 def _details_line(details):
@@ -254,6 +328,8 @@ def run(ns, ctx):
         if address.scheme not in ("http", "https") or not address.hostname:
             raise ValueError("invalid hub")
         host = _label(address.scheme + "://" + address.netloc.rpartition("@")[2])
+        if ns.measure:
+            return _measure(client, ns.measure, ctx)
         choices, unavailable, setup, compatible = _catalog(client)
         if ns.json:
             ctx.dump(
@@ -292,6 +368,9 @@ def run(ns, ctx):
             )
             if item.get("details"):
                 ctx.say("   " + _details_line(item["details"]))
+            if item.get("fitness"):
+                for line in _fitness_lines(item["fitness"]):
+                    ctx.say("   " + line)
         if not ns.pick or not choices:
             return EXIT_OK
         if ctx.inp is None:
@@ -341,6 +420,9 @@ def run(ns, ctx):
     except HubError as exc:
         if exc.status in (401, 403) and not writing:
             raise
+        if exc.status == 409 and (ns.measure or writing and item["kind"] == "local"):
+            ctx.err.write(_plain(exc.reason) + "\n")       # H634: why, and what to do instead
+            return EXIT_FAILED
         ctx.err.write(f"Hub request failed (HTTP {exc.status}).\n")
     except (AttributeError, KeyError, TypeError, ValueError):
         ctx.err.write("Could not verify the hub response. Check the running version.\n")

@@ -325,6 +325,9 @@ def build_parser() -> argparse.ArgumentParser:
     mode = model.add_mutually_exclusive_group()
     mode.add_argument("--pick", action="store_true", help="review and select one model interactively")
     mode.add_argument("--json", action="store_true", help="list choices as JSON without changing anything")
+    mode.add_argument("--measure", metavar="MODEL", help="measure an installed local model on the hub's computer: the "
+                      "context that works, memory and speed (minutes; it loads the model). Write ollama:NAME or "
+                      "lm-studio:NAME when both servers have it")
     from .mcp_catalog import register_parser as configure_mcp_catalog
     configure_mcp_catalog(verbs)
     from .rooms import register_parser as configure_rooms
@@ -3147,11 +3150,16 @@ def _write_setting_locked(settings: Any, name: str, category: str, key: str, val
 
     choices = guards.choices_from_settings(category, {key: value}, current)
     if choices:
+        from agents.core.llm.local_fitness import prepare_sync
+
+        prepare_sync(choices)
         try:
             findings = guards.enforce(choices, confirm_expensive=getattr(ns, "confirm_expensive", False),
                                       acknowledge_training=getattr(ns, "acknowledge_training", False))
         except guards.SelectionRefused as refused:
             lines = [f"{name}: {finding.message}" for finding in refused.findings]
+            if not refused.missing:                 # H634: nothing to confirm
+                return [*lines, f"{name}: not changed"]
             flags = " ".join("--" + need.replace("_", "-") for need in refused.missing)
             lines.append(f"{name}: not changed — rerun with {flags} to choose it anyway")
             return lines

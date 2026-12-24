@@ -92,6 +92,11 @@ async def choose_model(orch: Any, target: str, scope: str, *, command: str = "/m
             raise runtime.RuntimeChoiceError(
                 f"There is no model named {name[:80]} {where}. Installed: {known}. A cloud model is "
                 "named with its provider, as in gemini:<model>. Nothing changed.")
+        from .llm import local_fitness
+
+        unsafe = await local_fitness.refusal(hosts[0], name, router=router)       # H634
+        if unsafe is not None:
+            raise runtime.RuntimeChoiceError(f"{local_fitness.refusal_text(name, unsafe)} Nothing changed.")
         return {"provider": hosts[0], "model": name}
     if scope == "global":
         raise runtime.RuntimeChoiceError(

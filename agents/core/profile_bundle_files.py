@@ -82,7 +82,7 @@ _RUN_TIME: dict[str, tuple[str, ...]] = {
                  "job_runs job_script_attempts job_suggestions job_ticks scheduler_results")),
     "its caches and marks of a running hub": (
         "cache", "embedding_cache", "mcp_cache", "audio", "skills_prompt_index.json", "vault_os_index.sqlite",
-        "verified_vault_fts.sqlite", "idempotency.db", "mcp_sampling_budget.json", "resource_pressure.json",
+        "verified_vault_fts.sqlite", "local_model_fitness.json", "idempotency.db", "mcp_sampling_budget.json", "resource_pressure.json",
         "mcp_children.json", "mcp_discovery.lock", "boot-refusal.json", "hub.lock", "hub.endpoint.json",
         "runtime.pid", "install_id", "install_id.lock", "kill_switch.json", "ESTOP", "subagents/SPAWN_PAUSED",
         "autonomy/jobs.db.scheduler-owner*", "kanban/kanban/current", "vault/vault.lock"),

@@ -107,12 +107,13 @@ import { ReleaseAdvisories } from './panels/release-advisories';
 import { UsagePanel } from './panels/usage';
 import { PackageScan } from './panels/package-scan';
 import { ProjectSkills } from './panels/skill-projects';
+import { FitnessFacts, FitnessTag, MeasurementLine, readFitness, useMeasurement } from './panels/local-fitness';
 
 /* Contract §5: `mono` is for identifiers only (ids, paths, code, JSON, model and skill names,
    figures in a column); messages, notes, errors and hints take the kit's `note` (the label
    step in the interface face). It is imported as `noteS` because fourteen panels below keep a
    local `note` of their own, which would shadow the style. */
-import { useApi, arr, mono, note as noteS, asLive, PanelChip, Card, State, Row, Tag, Btn, act, actA, refusalReason, notDone, SaidLine, type Said, inpS, taS, codeS, Json } from './panel-kit';
+import { useApi, arr, mono, note as noteS, asLive, PanelChip, Card, State, Row, Tag, Btn, act, actA, localModelRefusal, refusalReason, notDone, SaidLine, type Said, inpS, taS, codeS, Json } from './panel-kit';
 /* IDENT: an identifier inside a label (a room id), mono in its own case and spacing whatever
    the label voice does to the words around it. */
 import { IDENT, LABEL, MONO } from './theme/type';
@@ -3358,6 +3359,7 @@ export function LMStudioPanel() {
   const reported = (value) => typeof value === 'boolean'
     ? (value ? (ro ? 'da' : 'yes') : (ro ? 'nu' : 'no')) : unknown;
   const [note, setNote] = useState('');
+  const measurement = useMeasurement(reload);
   const say = (r) => { setNote(typeof r === 'object' ? (r.detail || r.status || (r.ok ? 'ok' : JSON.stringify(r).slice(0, 60))) : String(r)); reload(); };
   const runAction = (label, path, id, provider = '') => {
     const action = ro ? ({configure: 'Selectare', load: 'Încărcare', unload: 'Eliberare'}[label] || label) : label;
@@ -3365,7 +3367,8 @@ export function LMStudioPanel() {
     const body = provider ? { model: id, provider } : { model: id };
     apiPost(path, body, { admin: true }).then(say).catch((err) => {
       const status = Number(err?.status);
-      setNote(`${action} ${ro ? 'a eșuat' : 'failed'}${Number.isFinite(status) ? ` · HTTP ${status}` : ''}`.slice(0, 80));
+      setNote(localModelRefusal(err)
+        || `${action} ${ro ? 'a eșuat' : 'failed'}${Number.isFinite(status) ? ` · HTTP ${status}` : ''}`.slice(0, 80));
       reload();
     });
   };
@@ -3397,6 +3400,7 @@ export function LMStudioPanel() {
         : status.includes('unknown') ? 'var(--amber)'
           : 'var(--ink-2)';
       const controls = m.controls || {};
+      const fitness = readFitness(m.fitness);
       const details = m.details && typeof m.details === 'object' && !Array.isArray(m.details) ? m.details : {};
       const facts = [
         [ro ? 'Context încărcat (tokeni)' : 'Loaded context (runtime)', count(details.context_tokens)],
@@ -3414,12 +3418,18 @@ export function LMStudioPanel() {
         <Tag>{provider}</Tag>
         <Tag c={statusColor}>{statusLabel}</Tag>
         {m.configured === true && <Tag c="var(--accent-light)">{ro ? 'implicit' : 'configured'}</Tag>}
+        <FitnessTag fitness={fitness} ro={ro} />
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
           {controls.can_configure === true && m.configured !== true && <button
             className="tool-btn"
             title={ro ? `Alege ${key} ca model implicit` : `configure ${key}`}
             onClick={() => runAction('configure', '/api/models/local/switch', id, provider)}
           >{ro ? 'Alege ca implicit' : 'set default'}</button>}
+          {fitness && m.available !== false && <button
+            className="tool-btn" disabled={measurement.running}
+            title={ro ? `Măsoară ${key} pe acest calculator: durează minute și încarcă modelul` : `measure ${key} on this computer: it takes minutes and loads the model`}
+            onClick={() => measurement.start(provider, id)}
+          >{ro ? 'Măsoară' : 'measure'}</button>}
           {lmStudioLifecycle && controls.can_load === true && <button
             className="tool-btn"
             title={ro ? `Încarcă ${key}` : `load ${key}`}
@@ -3438,9 +3448,11 @@ export function LMStudioPanel() {
             {ro ? 'ID exact al modelului' : 'Exact model ID'}: {id}
           </div>
           {facts.map(([label, value]) => <div key={label} style={{ ...noteS, color: 'var(--ink-2)' }}>{label}: {value}</div>)}
+          <FitnessFacts fitness={fitness} ro={ro} />
         </details>
       </div>;
     })}
+    <MeasurementLine run={measurement.run} error={measurement.error} stop={measurement.stop} ro={ro} />
     {note && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>{note}</div>}
     {vlmD && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: vlmD.configured ? 'var(--ink-2)' : 'var(--ink-2)', marginTop: 6 }}>
       VLM · {vlmD.configured

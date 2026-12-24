@@ -181,6 +181,13 @@ export const act = (p, body, then?, onErr?) => apiPost(p, body)
 export const actA = (p, body, then, onErr?) => apiPost(p, body, { admin: true })
   .then(then || (() => {}))
   .catch((err) => { if (onErr) onErr(err); });
+/** H634 — the hub's words for a local model it refuses (409 `local_model_unsafe`): why, and the way
+ *  out. There is nothing to confirm. Empty for any other failure. */
+export function localModelRefusal(err: any): string {
+  const body = err && err.body;
+  return err?.status === 409 && body?.error === 'local_model_unsafe' && typeof body.detail === 'string' ? body.detail : '';
+}
+
 /* DRA-52 / DRA-36 / DRA-38 residual, call-site half. `failMutation` now reads the error
    body and attaches it to the thrown error, so the backend's OWN refusal reason is finally
    reachable — but every call site still rendered `refused · 400` or, worse,
@@ -201,6 +208,8 @@ export const actA = (p, body, then, onErr?) => apiPost(p, body, { admin: true })
    front of operators as the explanation of why their spawn was refused. */
 export function refusalReason(err: any, fallback = ''): string {
   const body = err && err.body;
+  const unsafe = localModelRefusal(err);
+  if (unsafe) return unsafe;
   if (body && typeof body === 'object') {
     for (const key of ['error', 'reason'] as const) {
       const v = (body as any)[key];

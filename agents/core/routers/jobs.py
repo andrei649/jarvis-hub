@@ -82,11 +82,13 @@ async def _guard_pin(options: Any, body, before: Any = None) -> JSONResponse | N
     job already has. The response to send instead (409 / 503), or None to go on."""
     import asyncio
 
+    from agents.core.llm import local_fitness
     from agents.core.llm import selection_guards as sg
 
     choices = sg.choices_from_job(options)
     if not choices or choices == sg.choices_from_job(before):
         return None
+    await local_fitness.prepare(choices)
     try:
         findings = sg.enforce(choices, confirm_expensive=body.confirm_expensive,
                               acknowledge_training=body.acknowledge_training)

@@ -178,6 +178,8 @@ async def _probe_providers(lm_url: str, ollama_url: str) -> dict[str, dict[str, 
             "residency_ok": running is not None,
             "resident_ids": set(loaded),
             "details": _ollama_details(installed, loaded),
+            "digests": {name: row["digest"] for name, row in installed.items()
+                        if isinstance(row.get("digest"), str) and len(row["digest"]) <= 128},
         },
     }
 
@@ -326,6 +328,19 @@ def _controls(
     }
 
 
+def provider_urls(router: Any) -> dict[str, str]:
+    """The two servers *router* talks to, or their usual addresses without one."""
+    return {"lm-studio": _url(router, "lm_studio_url", _DEFAULT_LM_STUDIO_URL),
+            "ollama": _url(router, "ollama_url", _DEFAULT_OLLAMA_URL)}
+
+
+async def raw_provider_facts(router: Any, *, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
+    """What both servers report, before routing or controls (H634). Read only."""
+    urls = provider_urls(router)
+    return await _raw_provider_snapshot(lm_url=urls["lm-studio"], ollama_url=urls["ollama"],
+                                        force_refresh=force_refresh)
+
+
 async def get_local_model_inventory(
     *,
     router: Any = None,
@@ -339,13 +354,7 @@ async def get_local_model_inventory(
     if controller is None:
         controller = getattr(orch, "lmstudio", None) if orch is not None else None
 
-    lm_url = _url(router, "lm_studio_url", _DEFAULT_LM_STUDIO_URL)
-    ollama_url = _url(router, "ollama_url", _DEFAULT_OLLAMA_URL)
-    raw_by_provider = await _raw_provider_snapshot(
-        lm_url=lm_url,
-        ollama_url=ollama_url,
-        force_refresh=force_refresh,
-    )
+    raw_by_provider = await raw_provider_facts(router, force_refresh=force_refresh)
 
     providers = [
         _provider_projection(name, raw_by_provider[name]) for name in sorted(raw_by_provider)

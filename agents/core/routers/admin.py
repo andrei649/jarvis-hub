@@ -279,6 +279,10 @@ def _edit_task_model(identity, edit):
     values = {"auxiliary_models": saved}
     if validate_category("llm", values) or route_only_problems("llm", values):
         return nocache_json({"error": "invalid_task_model"}, status_code=422)
+    refused = _confirm_choices(values, confirm_expensive=False, acknowledge_training=False, surface="task models",
+                               current=lambda key: get_value("llm", key))
+    if refused is not None:
+        return refused
     if put_category("llm", values) != (1, []):
         return nocache_json({"error": "review_task_models"}, status_code=409)
     return None
@@ -335,10 +339,13 @@ async def _reviewed_model_write(request, schema, apply, read, key, section, inva
 
 def _confirm_choices(values, *, confirm_expensive, acknowledge_training, surface, current):
     """Run the model-selection guards (H378) for a reviewed write: None, or the refusal."""
+    from agents.core.llm import local_fitness
     from agents.core.llm import selection_guards as sg
 
+    choices = sg.choices_from_settings("llm", values, current)
+    local_fitness.prepare_sync(choices)
     try:
-        findings = sg.enforce(sg.choices_from_settings("llm", values, current),
+        findings = sg.enforce(choices,
                               confirm_expensive=confirm_expensive, acknowledge_training=acknowledge_training)
         sg.record(findings, surface)
     except sg.SelectionRefused as refused:
@@ -858,6 +865,7 @@ async def _guard_selection(changes: dict, *, confirm_expensive: bool,
     and consent rows already written), or the response to send instead: 409 naming what
     is not cleared, 503 when a required consent row could not be written."""
     from agents.core import settings_db
+    from agents.core.llm import local_fitness
     from agents.core.llm import selection_guards as sg
 
     def current(category, key):
@@ -871,6 +879,7 @@ async def _guard_selection(changes: dict, *, confirm_expensive: bool,
     choices = sg.choices_from_changes(changes, current)
     if not choices:
         return []
+    await local_fitness.prepare(choices)
     try:
         findings = sg.enforce(choices, confirm_expensive=confirm_expensive, acknowledge_training=acknowledge_training)
     except sg.SelectionRefused as refused:
@@ -1070,6 +1079,7 @@ async def admin_import_settings(request: Request):
     ``confirm_expensive`` / ``acknowledge_training`` (literal true) clear them, and a dry run
     lists what they would ask."""
     from agents.core import settings_db
+    from agents.core.llm import local_fitness
     from agents.core.llm import selection_guards as sg
 
     refused = _refuse_cross_site_write(request)
@@ -1106,6 +1116,7 @@ async def admin_import_settings(request: Request):
     gated = (await _retention_gate(changes))[0]
     if dry_run:
         choices = sg.choices_from_changes(changes, settings_db.get_value)
+        await local_fitness.prepare(choices)
         return nocache_json({"dry_run": True, "count": len(preview), "changes": preview,
                              "guards": [f.as_dict() for f in sg.evaluate(choices)],
                              "retention_needs_approval": gated, "managed": managed, **kept})

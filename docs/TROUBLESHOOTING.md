@@ -164,7 +164,8 @@ this order — the first ones are the most common and the cheapest to rule out:
 3. **Is the context window truncated?** On Ollama, a model without a `num_ctx` parameter
    runs at the server's small default and silently drops the start of the conversation:
    set `nerva config set llm.ollama_num_ctx 32768`. On LM Studio the context length is
-   chosen when the model is loaded — reload it with a larger one.
+   chosen when the model is loaded — reload it with a larger one. `nerva model --measure MODEL`
+   fills the window and says how much of it [really works](local-models.md).
 4. **Is the fixed prompt eating the window?** `nerva prompt-size --window 8192` (use your
    model's window) compares what a fresh turn costs before anyone speaks against the
    window. A floor near the window leaves no room for the conversation.
@@ -329,6 +330,8 @@ setting is right — trust `runtime_resolves` then. And a wrong `llm.*_url` show
 
 | Failure mode | What you see | Fix |
 |---|---|---|
+| a local model cannot be chosen | "MODEL is not safe to choose: …" (`local_model_unsafe`) | the message names the reason and the way out: a longer context, a smaller model, or the size that was measured to work. See [why Nerva refuses a model](local-models.md#why-nerva-refuses-a-model) |
+| a measurement ends without a result | "Not measured: …" | the message names it: not enough free memory for this context, a server that stopped or counts no tokens, or a model that changed meanwhile. Free memory or lower the context, then measure again |
 | no server on the default ports | `runtimes` = `no_local_runtime` | start Ollama or LM Studio; if one runs on a custom port, check `runtime_resolves` instead |
 | the probe itself broke | `ollama=probe_error:…` / `lm_studio=probe_error:…` (the exception's name) | a local firewall or proxy intercepts loopback; re-run, then check `runtime_resolves` |
 
