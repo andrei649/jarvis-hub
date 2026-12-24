@@ -14,6 +14,7 @@ function originOf(s: any): React.ReactNode {
   if (s.conversation_only === true) return 'handed over by an editor for one conversation';
   if (o.kind === 'link') return 'a link, not the reviewed catalog';
   if (o.kind === 'edited') return `edited here to another target${o.from ? `; first installed from catalog entry ${o.from}` : ''}`;
+  if (!o.catalog && s.imported) return `imported from ${s.imported}`;
   if (!o.catalog) return 'added by the owner';
   if (!o.commit) return `catalog entry ${o.catalog}, commit not recorded`;
   return <>catalog entry {o.catalog}, pinned at commit <span style={mono} title={o.commit}>{String(o.commit).slice(0, 12)}</span></>;

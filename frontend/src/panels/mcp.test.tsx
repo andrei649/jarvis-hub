@@ -104,6 +104,9 @@ describe('MCP panel', () => {
     const line = async (name) => (await screen.findByText(name, { selector: 'b' })).closest('li').textContent;
     expect(await line('notes')).toMatch(/imported from hermes.*not connected.*stays off, also after a restart, until you connect it/s);
     expect(await line('own')).not.toContain('import');
+    const origin = (name) => screen.getByLabelText(`about ${name}`).querySelector('dd').textContent;
+    expect(origin('notes')).toBe('imported from hermes');
+    expect(origin('own')).toBe('added by the owner');
   });
 
   it('shows beside each server where it is from, its scopes, account, health, price and revocation (D08)', async () => {
