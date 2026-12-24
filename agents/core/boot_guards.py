@@ -16,7 +16,8 @@ memory graph or a task queue. ``POSTURE_FLAGS`` (H274) enumerates every boolean 
 that changes the safety posture, with its declared default and its safe position; each
 one whose default is *not* its safe position is parse-critical, because an unreadable
 value falls back to that default (``env_config.truthy``) and would leave the wider
-posture. ``docs/FLAGS.md`` documents the risk of each, and
+posture. ``POSTURE_VALUES`` does the same for the settings that are lists, numbers or modes:
+one whose reader would skip what it cannot read and by that allow more refuses the start too. ``docs/FLAGS.md`` documents the risk of each, and
 ``tests/test_h274_posture_flags.py`` holds the list to the code's read sites.
 
 A fourth guard (Hermes absorption 5b) is the front door: an inbound channel that is
@@ -125,6 +126,8 @@ POSTURE_FLAGS: tuple[PostureFlag, ...] = (
     PostureFlag("JARVIS_STRICT_MODELS", True, True,
                 "off only warns when routing picks a model outside an agent's approved list"),
     PostureFlag("JARVIS_LOG_REDACTION", True, True, "off writes secrets that reach a log line unmasked"),
+    PostureFlag("TELEGRAM_GROUP_REQUIRE_MENTION", True, True,
+                "off lets anybody the bot hears in a group start a turn without addressing it"),
     PostureFlag("JARVIS_LSP_REQUIRE_SANDBOX", True, True, "off starts language servers without the sandbox"),
     PostureFlag("JARVIS_MCP_STDIO_ENV_BASELINE", True, True,
                 "off hands every stdio MCP server the hub's whole environment, keys included"),
@@ -143,6 +146,8 @@ POSTURE_FLAGS: tuple[PostureFlag, ...] = (
     PostureFlag("JARVIS_METRICS_ALLOW_ANY_HOST", False, False, "on answers /metrics under any Host name"),
     PostureFlag("JARVIS_CHANNEL_OPEN", False, False,
                 "on lets a chat bot with no allowlist and pairing off answer anyone"),
+    PostureFlag("TELEGRAM_GROUP_OBSERVE", False, False,
+                "on records what people in a group say to each other as context"),
     PostureFlag("JARVIS_A2A_ENABLED", False, False, "on opens the agent-to-agent endpoint"),
     PostureFlag("JARVIS_ROOM_PEERS", False, False, "on accepts room members who live on other machines"),
     PostureFlag("JARVIS_ROOM_PEERS_ALLOW_HTTP", False, False, "on talks to room peers over plain HTTP"),
@@ -193,6 +198,116 @@ POSTURE_FLAGS: tuple[PostureFlag, ...] = (
     PostureFlag("NERVA_CODEX_IMAGE_OAUTH_ENABLED", False, False,
                 "on sends image prompts to the Codex image service with your OAuth token"),
 )
+
+
+class PostureValue(NamedTuple):
+    """One posture setting that is not an on/off switch: a list, a number, a mode (H274)."""
+
+    name: str       # the canonical spelling, as in PostureFlag
+    default: str    # what unset or blank means, in a few words
+    malformed: str  # REFUSES, NARROWS or KEEPS_DEFAULT
+    risk: str       # what the setting widens, or protects, in a few words
+
+
+#: What a value Nerva cannot read does, for each :class:`PostureValue`.
+REFUSES = "refuses to start"
+NARROWS = "allows less"
+KEEPS_DEFAULT = "keeps the default"
+
+#: H274 — every environment setting that changes the posture and is not an on/off switch.
+#: Data only, like ``POSTURE_FLAGS``. A setting whose own reader would skip what it cannot
+#: read, and by that allow *more* than the owner wrote, has a check in ``_VALUE_CHECKS`` or a
+#: guard of its own and stops the start (``REFUSES``); the others already end in the
+#: narrower or the shipped position. ``tests/test_h274_posture_values.py`` runs each one's real reader
+#: over garbage, and holds ``docs/FLAGS.md`` and the variable registry to this list.
+POSTURE_VALUES: tuple[PostureValue, ...] = (
+    # Limits and block lists: skipping what cannot be read would lift them.
+    PostureValue("JARVIS_WEB_BLOCKED_DOMAINS", "nothing blocked", REFUSES,
+                 "an entry that names no host blocks nothing, so the site stays reachable"),
+    PostureValue("JARVIS_SCANNER_EXTRA_PATTERNS", "built-in patterns only", REFUSES,
+                 "a pattern that is dropped leaves your own secret format unmasked"),
+    PostureValue("JARVIS_LSP_DISABLED", "none disabled", REFUSES,
+                 "an unknown server id leaves the language server you meant running"),
+    PostureValue("JARVIS_CHANNEL_SEND_RATE", "no cap", REFUSES,
+                 "without the cap an outbound channel message flood is not held back"),
+    PostureValue("JARVIS_CHANNEL_SEND_RATES", "the global cap", REFUSES,
+                 "a skipped entry leaves that channel without its own cap"),
+    PostureValue("JARVIS_BUDGET_MAX_TOKENS", "no cap", REFUSES, "without the cap a run may spend any number of tokens"),
+    PostureValue("JARVIS_BUDGET_MAX_WALL_SECONDS", "no cap", REFUSES, "without the cap a run may last any time"),
+    PostureValue("JARVIS_BUDGET_MAX_DEPTH", "no cap", REFUSES, "without the cap sub-agents may nest to any depth"),
+    PostureValue("JARVIS_CSP", "the built-in policy", REFUSES,
+                 "a browser ignores a policy it cannot read, so the HUD would run without one"),
+    PostureValue("JARVIS_FILE_WRITE_ROOTS", "writes follow the file roots", REFUSES,
+                 "a list that names no folder would let the file tools write wherever they may read"),
+    PostureValue("TELEGRAM_ALLOWED_CHAT_IDS", "any group the bot is in", REFUSES,
+                 "a list that names no chat would let the bot answer in every group"),
+    PostureValue("TELEGRAM_GROUP_ALLOWED_USER_IDS", "every paired or listed sender", REFUSES,
+                 "a list that names nobody would let the bot hear every known sender in a group"),
+    PostureValue("JARVIS_TASK_MEDIATION", "off", REFUSES,
+                 "off runs queued tasks without the signed record that shows tampering"),
+    # What the network edge trusts.
+    PostureValue("JARVIS_TRUSTED_PROXIES", "no proxy", REFUSES,
+                 "a listed peer decides which client address Nerva believes"),
+    PostureValue("JARVIS_ALLOWED_HOSTS", "loopback, IP addresses and the bind host", REFUSES,
+                 "a listed name is reachable from any page that resolves it to this machine"),
+    PostureValue("JARVIS_CA_BUNDLE", "the system's certificates", REFUSES,
+                 "every authority in the file can vouch for any server Nerva talks to"),
+    PostureValue("JARVIS_HOST", "127.0.0.1", REFUSES,
+                 "an address other than loopback puts the hub on the network"),
+    PostureValue("JARVIS_TRUSTED_PROXY", "off", NARROWS,
+                 "the older on/off form: on believes the client address a proxy on this machine names"),
+    PostureValue("JARVIS_CORS_ORIGINS", "same origin only", NARROWS,
+                 "a listed site can call the hub from a browser that is signed in"),
+    PostureValue("JARVIS_TLS_INSECURE_TARGETS", "none", NARROWS,
+                 "a named model server is talked to without checking its certificate"),
+    PostureValue("JARVIS_RATE_LIMIT", "120 a minute", KEEPS_DEFAULT,
+                 "0 lifts the limit that slows down guessing a sign-in from the network"),
+    # Where the tools may reach.
+    PostureValue("JARVIS_FILE_ROOTS", "the workspace folder", NARROWS,
+                 "each folder is readable to the model, and writable after approval"),
+    PostureValue("JARVIS_FILE_BROWSER_DIRS", "the user's document folders", NARROWS,
+                 "each folder is open to the HUD file browser"),
+    PostureValue("JARVIS_TERMINAL_LOCAL_ROOTS", "the workspace folder", REFUSES,
+                 "each folder is a place approved commands may run in, and a relative one would be read "
+                 "against the folder the hub was started from"),
+    PostureValue("JARVIS_TERMINAL_SSH_HOSTS", "none", NARROWS, "each entry is a machine approved commands may run on"),
+    PostureValue("JARVIS_TERMINAL_SSH_KNOWN_HOSTS", "no host trusted", NARROWS,
+                 "each key in the file is a machine Nerva accepts as genuine"),
+    PostureValue("JARVIS_BROWSER_ALLOWED_DOMAINS", "none, so the browser operator is off", NARROWS,
+                 "each site is open to the browser operator"),
+    PostureValue("JARVIS_MEDIA_ROOTS", "none", NARROWS, "each folder is playable by the media director"),
+    PostureValue("JARVIS_MEDIA_URL_ALLOWLIST", "none", NARROWS, "each site is one media may be streamed from"),
+    PostureValue("JARVIS_MEDIA_DELIVERY_DIRS", "the hub's own output folders", NARROWS,
+                 "files in each folder can be sent out through a chat channel"),
+    PostureValue("JARVIS_OS_VAULT_INCLUDE", "the whole vault", NARROWS, "each folder is indexed for the /os interface"),
+    PostureValue("JARVIS_OS_VAULT_EXCLUDE", "nothing left out", NARROWS,
+                 "a folder left out of the list is indexed for the /os interface"),
+    # Who may do what.
+    PostureValue("TELEGRAM_ALLOWED_USER_IDS", "nobody, so pairing decides", NARROWS,
+                 "each id is answered as you, without pairing"),
+    PostureValue("JARVIS_PLUGIN_GRANTS", "none", NARROWS,
+                 "each pair lets an agent use a plugin that writes outside the machine"),
+    PostureValue("JARVIS_MCP_STDIO_ALLOWED_ENV", "none", NARROWS,
+                 "each name hands that host variable to every stdio MCP server"),
+    PostureValue("JARVIS_ACP_MCP_TRUST", "read-only", KEEPS_DEFAULT,
+                 "full offers the changing tools of a server an editor brings, as approval cards"),
+    PostureValue("JARVIS_SMART_APPROVAL_DENY", "none", NARROWS,
+                 "each pattern is a command no reviewer may let through"),
+    PostureValue("JARVIS_SMART_APPROVAL_POLICY", "none", NARROWS,
+                 "the text is trusted by the model that may approve commands for you"),
+    PostureValue("JARVIS_SMART_DENIAL_BREAKER_THRESHOLD", "3", KEEPS_DEFAULT,
+                 "0 stops the warning after repeated refusals"),
+    PostureValue("JARVIS_MCP_SAMPLING_DAILY_TOKENS", "20000", KEEPS_DEFAULT,
+                 "more lets MCP servers spend more of your model's time"),
+    PostureValue("JARVIS_WEB_PROVIDER_TIER", "any", NARROWS, "any lets a search go to a paid provider"),
+    PostureValue("JARVIS_WEB_RESCUE", "on when the provider is chosen for you", NARROWS,
+                 "on sends a failed search to a second provider"),
+    PostureValue("JARVIS_MANAGED", "not managed", NARROWS,
+                 "set, the configuration can only be changed by whoever manages the machine"),
+)
+
+#: name -> its entry; the refusal text quotes the entry's risk.
+_VALUE_BY_NAME = {value.name: value for value in POSTURE_VALUES}
 
 #: name -> its entry; the refusal text quotes the entry's risk.
 _POSTURE_BY_NAME = {flag.name: flag for flag in POSTURE_FLAGS}
@@ -318,16 +433,20 @@ def _bool_flag_malformed(env: Mapping[str, str], name: str) -> bool:
     return raw is not None and str(raw).strip() != "" and not is_recognized_bool(raw)
 
 
-def _unparseable_bool_flags(env: Mapping[str, str], names: tuple[str, ...]) -> None:
-    """Raise the shared refusal for every flag in *names* that is set but unparseable."""
+def _spelled(env: Mapping[str, str], name: str) -> str:
+    """*name* as the operator spelled it (RB-2), so the line to fix can be found: the NERVA_
+    key itself in a caller's mapping, else what the fold recorded."""
     from agents.core.env_alias import supplied_name
     from agents.core.env_config import resolve_spellings
 
+    used = resolve_spellings(env, name)[1] or name
+    return used if used != name else supplied_name(name, env)
+
+
+def _unparseable_bool_flags(env: Mapping[str, str], names: tuple[str, ...]) -> None:
+    """Raise the shared refusal for every flag in *names* that is set but unparseable."""
     def spelled(name: str) -> str:
-        # named as the operator spelled it (RB-2), so the line to fix can be found: the
-        # NERVA_ key itself in a caller's mapping, else what the fold recorded
-        used = resolve_spellings(env, name)[1] or name
-        return used if used != name else supplied_name(name, env)
+        return _spelled(env, name)
 
     bad = [name for name in names if _bool_flag_malformed(env, name)]
     if bad:
@@ -346,6 +465,152 @@ def _unparseable_bool_flags(env: Mapping[str, str], names: tuple[str, ...]) -> N
             "posture nobody chose — so this fails closed instead."
             + ("\n" + "\n".join(costs) if costs else "")
         )
+
+
+def _entries(raw: str) -> list[str]:
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def _bad_entries(raw: str, usable: Callable[[str], object]) -> str | None:
+    """Which entries of a comma list *usable* rejects, by position (a value is never echoed)."""
+    bad = [str(at) for at, entry in enumerate(_entries(raw), start=1) if not usable(entry)]
+    if bad:
+        return f"entry {', '.join(bad[:8])} cannot be read"
+    return None if _entries(raw) else "it has no entry"
+
+
+def _names_something(raw: str) -> str | None:
+    return None if _entries(raw) else "it has no entry"
+
+
+def _folders_problem(raw: str) -> str | None:
+    from pathlib import Path
+
+    # A relative folder would be read against wherever the hub was started: its own code, usually.
+    def absolute(entry: str) -> bool:
+        try:
+            return Path(entry).expanduser().is_absolute()
+        except RuntimeError:                       # "~nobody": there is no such home folder
+            return False
+
+    problem = _bad_entries(raw, absolute)
+    return f"{problem}; write absolute folders, separated by commas" if problem else None
+
+
+def _blocked_domains_problem(raw: str) -> str | None:
+    from agents.core.security.website_policy import blocklist_entry_usable
+
+    return _bad_entries(raw, blocklist_entry_usable)
+
+
+def _patterns_problem(raw: str) -> str | None:
+    import json
+    import re
+
+    try:
+        patterns = json.loads(raw)
+    except ValueError:
+        return "it is not JSON"
+    if not isinstance(patterns, dict):
+        return "it is not a JSON object of name and pattern"
+    for at, (name, pattern) in enumerate(patterns.items(), start=1):
+        try:
+            if not name or not isinstance(pattern, str) or not pattern:
+                raise ValueError
+            re.compile(pattern, re.IGNORECASE)
+        except (ValueError, re.error, RecursionError, OverflowError):
+            return f"pattern {at} is not a regular expression"
+    return None
+
+
+def _lsp_ids_problem(raw: str) -> str | None:
+    from agents.core.codeintel.lsp.registry import BY_ID
+
+    problem = _bad_entries(raw, lambda entry: entry in BY_ID)
+    return f"{problem}; the ids are {', '.join(sorted(BY_ID))}" if problem else None
+
+
+def _whole_number_problem(raw: str) -> str | None:
+    try:
+        return None if int(raw) >= 0 else "it is below zero"
+    except ValueError:
+        return "it is not a whole number"
+
+
+def _seconds_problem(raw: str) -> str | None:
+    import math
+
+    try:
+        value = float(raw)
+    except ValueError:
+        return "it is not a number"
+    return None if math.isfinite(value) and value >= 0 else "it is not a number of seconds"
+
+
+def _rates_problem(raw: str) -> str | None:
+    def usable(entry: str) -> bool:
+        channel, _, rate = entry.partition(":")
+        return bool(channel.strip()) and _whole_number_problem(rate.strip()) is None
+
+    problem = _bad_entries(raw, usable)
+    return f"{problem}; write channel:number, for example telegram:20" if problem else None
+
+
+#: The directives of the Content Security Policy standard; a browser skips any other name.
+_CSP_DIRECTIVES = frozenset({
+    "default-src", "script-src", "script-src-elem", "script-src-attr", "style-src", "style-src-elem",
+    "style-src-attr", "img-src", "font-src", "connect-src", "media-src", "object-src", "frame-src",
+    "child-src", "worker-src", "manifest-src", "prefetch-src", "fenced-frame-src", "base-uri", "sandbox",
+    "form-action", "frame-ancestors", "navigate-to", "report-uri", "report-to", "require-trusted-types-for",
+    "trusted-types", "upgrade-insecure-requests", "block-all-mixed-content",
+})
+
+
+def _csp_problem(raw: str) -> str | None:
+    if not raw.isascii() or not raw.isprintable():
+        return "it holds characters a header cannot carry"
+    parts = [part.split() for part in raw.split(";") if part.strip()]
+    if not parts:
+        return "it has no directive"
+    bad = [str(at) for at, part in enumerate(parts, start=1) if part[0].lower() not in _CSP_DIRECTIVES]
+    return f"directive {', '.join(bad[:8])} is not a Content-Security-Policy directive" if bad else None
+
+
+#: H274 — the settings whose own reader skips what it cannot read and would by that allow
+#: more than the owner wrote: raw value -> what is wrong with it, or None. Each runs only on
+#: a value that is set and not blank. The other ``REFUSES`` entries have guards of their own
+#: (the mediation mode, the proxy and host lists, the certificate file, the bind).
+_VALUE_CHECKS: dict[str, Callable[[str], str | None]] = {
+    "JARVIS_WEB_BLOCKED_DOMAINS": _blocked_domains_problem,
+    "JARVIS_SCANNER_EXTRA_PATTERNS": _patterns_problem,
+    "JARVIS_LSP_DISABLED": _lsp_ids_problem,
+    "JARVIS_CHANNEL_SEND_RATE": _whole_number_problem,
+    "JARVIS_CHANNEL_SEND_RATES": _rates_problem,
+    "JARVIS_BUDGET_MAX_TOKENS": _whole_number_problem,
+    "JARVIS_BUDGET_MAX_WALL_SECONDS": _seconds_problem,
+    "JARVIS_BUDGET_MAX_DEPTH": _whole_number_problem,
+    "JARVIS_CSP": _csp_problem,
+    "JARVIS_FILE_WRITE_ROOTS": _folders_problem,
+    "JARVIS_TERMINAL_LOCAL_ROOTS": _folders_problem,
+    "TELEGRAM_ALLOWED_CHAT_IDS": _names_something,
+    "TELEGRAM_GROUP_ALLOWED_USER_IDS": _names_something,
+}
+
+
+def _unreadable_values(env: Mapping[str, str]) -> None:
+    """Refuse the start over every ``_VALUE_CHECKS`` setting whose value cannot be read."""
+    lines = []
+    for name, check in _VALUE_CHECKS.items():
+        raw = str(_get(env, name) or "").strip()
+        problem = check(raw) if raw else None
+        if problem:
+            entry = _VALUE_BY_NAME[name]
+            lines.append(f"  - {_spelled(env, name)}: {problem}. Unset means {entry.default}; {entry.risk}.")
+    if lines:
+        raise _refuse(
+            "Refusing to start: a value that limits what Nerva may do cannot be read.\n"
+            + "\n".join(lines)
+            + "\nStarting would drop the limit you wrote. Correct the value, or remove the variable.")
 
 
 def assert_parseable_posture_flags(environ: Mapping[str, str] | None = None) -> None:
@@ -376,6 +641,7 @@ def assert_parseable_posture_flags(environ: Mapping[str, str] | None = None) -> 
     # says so, by name and once per variable (the load has usually said it already).
     warn_root_paths(root_paths(env), "the environment the hub starts with")
     _unparseable_bool_flags(env, _PARSE_CRITICAL_BOOL_FLAGS)
+    _unreadable_values(env)                    # H274: the limits that are not on/off switches
     # Same rule, non-boolean flag: JARVIS_TASK_MEDIATION selects the B7 tamper-evidence
     # posture (off|hold|enforce) and its default, `off`, is the UNPROTECTED position — so
     # `JARVIS_TASK_MEDIATION=enfroce` must stop the boot, not quietly disable mediation.

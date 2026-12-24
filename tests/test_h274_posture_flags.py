@@ -72,6 +72,7 @@ NOT_POSTURE = {
     "JARVIS_OS_PROJECT_INDEX": "indexes the owner's project register for Jarvis OS",
     "JARVIS_OS_REPOSITORY_DOCS": "shows the hub's own docs in Jarvis OS",
     "JARVIS_PLAYWRIGHT_HEADLESS": "shows or hides the browser window",
+    "JARVIS_PROVENANCE": "keeps a local record of where each remembered item came from",
     "JARVIS_REALITY_HARNESS": "test lane: lets the reality harness run its live cases",
     "JARVIS_ROOM_AWARE_VOICE": "routes voice replies to the room that spoke",
     "JARVIS_SELF_RESTART": "set and cleared by the hub itself around a self-restart",
@@ -243,6 +244,7 @@ def test_garbage_in_a_flag_whose_default_is_safe_reads_as_the_safe_position(clea
     from agents.core import a2a, app_state
     from agents.core.autonomy.smart_approvals import smart_policy
     from agents.core.channels import pairing
+    from agents.core.channels.group_policy import GroupPolicy
     from agents.core.codeintel.lsp import confine
     from agents.core.http_client import strict_egress_enabled
     from agents.core.kernel.flags import kernel_enabled
@@ -257,6 +259,8 @@ def test_garbage_in_a_flag_whose_default_is_safe_reads_as_the_safe_position(clea
         "JARVIS_STRICT_MODELS": (HybridRouter._models_strict, True),
         "JARVIS_LSP_REQUIRE_SANDBOX": (confine.require_sandbox, True),
         "JARVIS_MCP_STDIO_ENV_BASELINE": (stdio_env_baseline_enabled, True),
+        "TELEGRAM_GROUP_REQUIRE_MENTION": (lambda: GroupPolicy.from_env().require_mention, True),
+        "TELEGRAM_GROUP_OBSERVE": (lambda: GroupPolicy.from_env().observe_mode, False),
         "JARVIS_CHANNEL_PAIRING": (pairing.pairing_enabled, True),
         "JARVIS_CHANNEL_OPEN": (pairing.channel_open_acknowledged, False),
         "DEV_MODE": (app_state.dev_mode, False),
@@ -408,11 +412,27 @@ def _canonical(name: str) -> str:
     return other if other and name.startswith("NERVA_") else name
 
 
+def _wrappers(module: _Module) -> set[str]:
+    """Functions of this module that hand their first parameter to ``truthy`` (a reader that
+    takes the raw value, such as the Telegram group policy's ``_flag``)."""
+    found = set()
+    for node in ast.walk(module.tree):
+        if not isinstance(node, ast.FunctionDef) or not node.args.args:
+            continue
+        first = node.args.args[0].arg
+        for call in ast.walk(node):
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "truthy"
+                    and call.args and isinstance(call.args[0], ast.Name) and call.args[0].id == first):
+                found.add(node.name)
+    return found
+
+
 @cache
 def _boolean_reads():
     """``(name, default, site)`` for every boolean environment read in the runtime, and the
-    sites whose name could not be resolved. Two shapes are reads: ``env_flag(NAME, d)`` and
-    ``truthy(<mapping>.get(NAME) | _get(<mapping>, NAME), d)`` — the one parser either way."""
+    sites whose name could not be resolved. Three shapes are reads: ``env_flag(NAME, d)``,
+    ``truthy(<mapping>.get(NAME) | _get(<mapping>, NAME), d)`` and the same over a local
+    function that passes its first parameter to ``truthy`` — the one parser every way."""
     reads, unresolved = [], []
     for path in _runtime_files():
         # Only a file that can hold a read is parsed (the modules its names come from are
@@ -422,6 +442,7 @@ def _boolean_reads():
             continue
         module = _module(path)
         rel = path.relative_to(repo_root).as_posix()
+        parsers = {"truthy"} | (_wrappers(module) if "truthy(" in text else set())
         for node in ast.walk(module.tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -431,7 +452,7 @@ def _boolean_reads():
             if called == "env_flag" and node.args and rel != "agents/core/env_config.py":
                 names = _resolve(module, node.args[0])
                 default = _constant_default(node, False)
-            elif called == "truthy" and node.args and isinstance(node.args[0], ast.Call):
+            elif called in parsers and node.args and isinstance(node.args[0], ast.Call):
                 inner = node.args[0]
                 inner_name = inner.func.attr if isinstance(inner.func, ast.Attribute) else (
                     inner.func.id if isinstance(inner.func, ast.Name) else None)
@@ -465,6 +486,7 @@ def test_the_scan_sees_every_shape_of_read():
         ("JARVIS_COMPANY_MODE", "agents/core/autonomy/worker.py"),                  # re-exported constant
         ("JARVIS_PLUGIN_LEAST_PRIVILEGE", "agents/core/plugin_gate.py"),            # loop over names
         ("JARVIS_SMART_APPROVALS", "agents/core/autonomy/smart_approvals.py"),      # truthy(env.get(..))
+        ("TELEGRAM_GROUP_OBSERVE", "agents/core/channels/group_policy.py"),         # a local wrapper
         ("JARVIS_CHANNEL_PAIRING", "agents/core/boot_guards.py"),                   # truthy(_get(env, ..))
     ):
         assert expected in found, expected
@@ -513,7 +535,8 @@ _DOC_HEADING = "## Safety-posture flags: what a value Nerva cannot read does (H2
 def _doc_rows() -> dict[str, list[str]]:
     text = (repo_root / "docs" / "FLAGS.md").read_text(encoding="utf-8")
     assert _DOC_HEADING in text, "docs/FLAGS.md lost its posture table"
-    section = text.split(_DOC_HEADING, 1)[1].split("\n## ", 1)[0]
+    # the on/off table; the settings that are not switches have their own, under a ### heading
+    section = text.split(_DOC_HEADING, 1)[1].split("\n## ", 1)[0].split("\n### ", 1)[0]
     rows = {}
     for line in section.splitlines():
         if line.startswith("| `"):

@@ -559,7 +559,7 @@ async def _authorize_user(request: Request):
 # must not shut out the owner who shares it, so a right one passes after any number of
 # wrong ones, and only a long token keeps guessing hopeless. WebSocket upgrades are not
 # limited. Fixed 60s window; JARVIS_RATE_LIMIT=0 disables it.
-RATE_LIMIT_PER_MIN = env_int("JARVIS_RATE_LIMIT", 120)
+RATE_LIMIT_PER_MIN = env_int("JARVIS_RATE_LIMIT", 120, minimum=0)  # H274: -5 is not "off"
 _RATE_WINDOW = 60.0
 _RATE_MAX_IPS = 4096
 _rate_hits: dict[str, list[float]] = {}
@@ -1321,7 +1321,8 @@ _DEFAULT_CSP = (
     "connect-src 'self' ws: wss:; "
     "object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
 )
-_CSP_POLICY = os.environ.get("JARVIS_CSP", _DEFAULT_CSP)
+# Blank means unset (H274): an empty header would be no policy at all.
+_CSP_POLICY = (os.environ.get("JARVIS_CSP") or "").strip() or _DEFAULT_CSP
 _CSP_ENABLED = not env_flag("JARVIS_DISABLE_CSP")
 
 

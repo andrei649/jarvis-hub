@@ -229,6 +229,21 @@ def _owner_rules() -> tuple[bool, tuple[str, ...]]:
         return result
 
 
+def _env_rule(item: str) -> str:
+    item = item.strip()                        # ".evil.com" and "*.evil.com" both mean evil.com
+    return _rule(item.lstrip("*.") if item.startswith(("*.", ".")) else item)
+
+
+def blocklist_entry_usable(item: str) -> bool:
+    """Whether one ``JARVIS_WEB_BLOCKED_DOMAINS`` entry blocks something here (H274: the boot
+    refuses a list with an entry this reader would skip)."""
+    try:
+        rule = _env_rule(item)
+    except WebsitePolicyError:
+        return False
+    return any(char.isalnum() for char in rule)      # "???" names no site
+
+
 def _env_rules() -> tuple[str, ...]:
     rules = []
     # Through env_config, like web_providers._blocked_entries reads the same variable, so the
@@ -237,7 +252,7 @@ def _env_rules() -> tuple[str, ...]:
         if not item.strip():
             continue
         try:
-            rules.append(_rule(item.lstrip("*.") if item.startswith("*.") else item))
+            rules.append(_env_rule(item))
         except WebsitePolicyError:
             logger.warning("Ignoring unusable legacy website blocklist entry")
     return tuple(dict.fromkeys(rules))

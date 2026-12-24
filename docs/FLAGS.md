@@ -1880,6 +1880,7 @@ install.
   starts in a workspace the owner has not trusted. `0` turns the diagnostics and the start
   route off; status and install requests still answer.
 - **`JARVIS_LSP_DISABLED`** — empty. Comma-separated server ids (`gopls,clangd`) never started.
+  An id Nerva does not know refuses the start and lists the ids (H274).
 - **`JARVIS_LSP_TOOLS_DIR`** — default `<data root>/tools/lsp`: where approved installs land
   (`npm/`, `venv/<id>/`, `go/bin`) and each server's private state directory.
 - **`JARVIS_LSP_IDLE_SECONDS`** — default **600** (minimum 30): a server unused this long is killed.
@@ -2120,9 +2121,9 @@ tasks, the scout or the gatherer); a gate refusal is never rescued. `JARVIS_WEB_
 `web_search` rows and from the rows direct `search()` callers (the gatherer, research, the scout) get; entries may be written as a host, URL,
 `host:port`, unicode or punycode, or an IP in any spelling (`167838211`, `0xa010203` and
 `::ffff:10.1.2.3` all match `10.1.2.3`); it is a list of host names and addresses, not patterns. An
-entry naming no host (a typo) blocks nothing: it is logged as a warning and flagged by the
-verification command. Commands, hooks, local MCP servers and agent code are held to the list too
-(`security.child_network_open` above). **Cost of ON:** a named paid backend sends your queries to that vendor; rescue sends a
+entry naming no host (`???`) would block nothing, so the hub refuses to start until it is corrected
+(H274); the verification command flags it too. Commands, hooks, local MCP servers and agent code are
+held to the list too (`security.child_network_open` above). **Cost of ON:** a named paid backend sends your queries to that vendor; rescue sends a
 failed query to a second configured provider. **Revert:** unset the variable.
 
 ## Decision table
@@ -2864,6 +2865,7 @@ unreadable value whichever way it points.
 | `JARVIS_STRICT_EGRESS` | Off relaxes the outbound host checks on plugin and model traffic (`JARVIS_HARDENED` forces it on) | on | on | stays on |
 | `JARVIS_STRICT_MODELS` | Off only warns when routing picks a model outside an agent's approved list | on | on | stays on |
 | `JARVIS_LOG_REDACTION` | Off writes secrets that reach a log line unmasked | on | on | stays on |
+| `TELEGRAM_GROUP_REQUIRE_MENTION` | Off lets anybody the bot hears in a group start a turn without addressing it | on | on | stays on |
 | `JARVIS_LSP_REQUIRE_SANDBOX` | Off starts language servers without the sandbox | on | on | stays on |
 | `JARVIS_MCP_STDIO_ENV_BASELINE` | Off hands every stdio MCP server the hub's whole environment, keys included | on | on | stays on |
 | `JARVIS_HOOKS` | On runs the owner's event hooks, commands included | on | off | refuses to start |
@@ -2875,6 +2877,7 @@ unreadable value whichever way it points.
 | `JARVIS_DISABLE_CSP` | On serves the HUD without its Content-Security-Policy | off | off | stays off |
 | `JARVIS_METRICS_ALLOW_ANY_HOST` | On answers `/metrics` under any Host name | off | off | stays off |
 | `JARVIS_CHANNEL_OPEN` | On lets a chat bot with no allowlist and pairing off answer anyone | off | off | refuses to start |
+| `TELEGRAM_GROUP_OBSERVE` | On records what people in a group say to each other as context | off | off | stays off |
 | `JARVIS_A2A_ENABLED` | On opens the agent-to-agent endpoint | off | off | stays off |
 | `JARVIS_ROOM_PEERS` | On accepts room members who live on other machines | off | off | stays off |
 | `JARVIS_ROOM_PEERS_ALLOW_HTTP` | On talks to room peers over plain HTTP | off | off | stays off |
@@ -2923,7 +2926,83 @@ This table is the last section on purpose. Where `.env.example` says nothing abo
 the sections above keep their descriptions, and this table's second column is used only for a
 flag nothing else describes.
 
-Not covered here: the posture knobs that are not on/off switches have their own refusals at
-start. These are `JARVIS_TASK_MEDIATION`, `JARVIS_TRUSTED_PROXIES`, `JARVIS_ALLOWED_HOSTS` and
-the CA variables. Runtime settings such as `security.*` and `llm.*` live in the settings
-store, not the environment.
+### Lists, numbers and modes
+
+These settings change the posture too, but are not on/off switches. The last column says what a
+value Nerva cannot read does:
+
+- **refuses to start**: reading on would drop a limit you wrote (a blocked site, a rate cap, a
+  pattern to mask) or trust something nobody named. The refusal names the variable as you
+  spelled it, never its value. It says which entry is wrong when there are several, and exits with status 78.
+  Correct the value or remove the variable.
+- **allows less**: the unreadable entry, or the whole list, grants nothing. The tool it opens
+  stays closed or answers with a refusal.
+- **keeps the default**: the shipped value applies.
+
+| Setting | What is at stake | Unset | A value Nerva cannot read |
+|---|---|---|---|
+| **`JARVIS_WEB_BLOCKED_DOMAINS`** | An entry that names no host blocks nothing, so the site stays reachable | Nothing blocked | refuses to start |
+| **`JARVIS_SCANNER_EXTRA_PATTERNS`** | A pattern that is dropped leaves your own secret format unmasked | Built-in patterns only | refuses to start |
+| **`JARVIS_LSP_DISABLED`** | An unknown server id leaves the language server you meant running | None disabled | refuses to start |
+| **`JARVIS_CHANNEL_SEND_RATE`** | Without the cap an outbound channel message flood is not held back | No cap | refuses to start |
+| **`JARVIS_CHANNEL_SEND_RATES`** | A skipped entry leaves that channel without its own cap | The global cap | refuses to start |
+| **`JARVIS_BUDGET_MAX_TOKENS`** | Without the cap a run may spend any number of tokens | No cap | refuses to start |
+| **`JARVIS_BUDGET_MAX_WALL_SECONDS`** | Without the cap a run may last any time | No cap | refuses to start |
+| **`JARVIS_BUDGET_MAX_DEPTH`** | Without the cap sub-agents may nest to any depth | No cap | refuses to start |
+| **`JARVIS_CSP`** | A browser ignores a policy it cannot read, so the HUD would run without one | The built-in policy | refuses to start |
+| **`JARVIS_FILE_WRITE_ROOTS`** | A list that names no folder would let the file tools write wherever they may read | Writes follow the file roots | refuses to start |
+| **`TELEGRAM_ALLOWED_CHAT_IDS`** | A list that names no chat would let the bot answer in every group | Any group the bot is in | refuses to start |
+| **`TELEGRAM_GROUP_ALLOWED_USER_IDS`** | A list that names nobody would let the bot hear every known sender in a group | Every paired or listed sender | refuses to start |
+| **`JARVIS_TASK_MEDIATION`** | Off runs queued tasks without the signed record that shows tampering | Off | refuses to start |
+| **`JARVIS_TRUSTED_PROXIES`** | A listed peer decides which client address Nerva believes | No proxy | refuses to start |
+| **`JARVIS_ALLOWED_HOSTS`** | A listed name is reachable from any page that resolves it to this machine | Loopback, IP addresses and the bind host | refuses to start |
+| **`JARVIS_CA_BUNDLE`** | Every authority in the file can vouch for any server Nerva talks to | The system's certificates | refuses to start |
+| **`JARVIS_HOST`** | An address other than loopback puts the hub on the network | 127.0.0.1 | refuses to start |
+| **`JARVIS_TRUSTED_PROXY`** | The older on/off form: on believes the client address a proxy on this machine names | Off | allows less |
+| **`JARVIS_CORS_ORIGINS`** | A listed site can call the hub from a browser that is signed in | Same origin only | allows less |
+| **`JARVIS_TLS_INSECURE_TARGETS`** | A named model server is talked to without checking its certificate | None | allows less |
+| **`JARVIS_RATE_LIMIT`** | 0 lifts the limit that slows down guessing a sign-in from the network | 120 a minute | keeps the default |
+| **`JARVIS_FILE_ROOTS`** | Each folder is readable to the model, and writable after approval | The workspace folder | allows less |
+| **`JARVIS_FILE_BROWSER_DIRS`** | Each folder is open to the HUD file browser | The user's document folders | allows less |
+| **`JARVIS_TERMINAL_LOCAL_ROOTS`** | Each folder is a place approved commands may run in, and a relative one would be read against the folder the hub was started from | The workspace folder | refuses to start |
+| **`JARVIS_TERMINAL_SSH_HOSTS`** | Each entry is a machine approved commands may run on | None | allows less |
+| **`JARVIS_TERMINAL_SSH_KNOWN_HOSTS`** | Each key in the file is a machine Nerva accepts as genuine | No host trusted | allows less |
+| **`JARVIS_BROWSER_ALLOWED_DOMAINS`** | Each site is open to the browser operator | None, so the browser operator is off | allows less |
+| **`JARVIS_MEDIA_ROOTS`** | Each folder is playable by the media director | None | allows less |
+| **`JARVIS_MEDIA_URL_ALLOWLIST`** | Each site is one media may be streamed from | None | allows less |
+| **`JARVIS_MEDIA_DELIVERY_DIRS`** | Files in each folder can be sent out through a chat channel | The hub's own output folders | allows less |
+| **`JARVIS_OS_VAULT_INCLUDE`** | Each folder is indexed for the /os interface | The whole vault | allows less |
+| **`JARVIS_OS_VAULT_EXCLUDE`** | A folder left out of the list is indexed for the /os interface | Nothing left out | allows less |
+| **`TELEGRAM_ALLOWED_USER_IDS`** | Each id is answered as you, without pairing | Nobody, so pairing decides | allows less |
+| **`JARVIS_PLUGIN_GRANTS`** | Each pair lets an agent use a plugin that writes outside the machine | None | allows less |
+| **`JARVIS_MCP_STDIO_ALLOWED_ENV`** | Each name hands that host variable to every stdio MCP server | None | allows less |
+| **`JARVIS_ACP_MCP_TRUST`** | Full offers the changing tools of a server an editor brings, as approval cards | Read-only | keeps the default |
+| **`JARVIS_SMART_APPROVAL_DENY`** | Each pattern is a command no reviewer may let through | None | allows less |
+| **`JARVIS_SMART_APPROVAL_POLICY`** | The text is trusted by the model that may approve commands for you | None | allows less |
+| **`JARVIS_SMART_DENIAL_BREAKER_THRESHOLD`** | 0 stops the warning after repeated refusals | 3 | keeps the default |
+| **`JARVIS_MCP_SAMPLING_DAILY_TOKENS`** | More lets MCP servers spend more of your model's time | 20000 | keeps the default |
+| **`JARVIS_WEB_PROVIDER_TIER`** | Any lets a search go to a paid provider | Any | allows less |
+| **`JARVIS_WEB_RESCUE`** | On sends a failed search to a second provider | On when the provider is chosen for you | allows less |
+| **`JARVIS_MANAGED`** | Set, the configuration can only be changed by whoever manages the machine | Not managed | allows less |
+
+A folder that does not exist is not a mistake Nerva can tell from a disk that is not mounted
+yet, so it is not refused: nothing can be reached under it. In the same way an entry that reads
+correctly but is not what you meant (`exmaple.com`) blocks `exmaple.com`. The other CA variables
+(`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `SSL_CERT_DIR`) are checked at start
+like `JARVIS_CA_BUNDLE`.
+
+The list is in code as `boot_guards.POSTURE_VALUES`. `tests/test_h274_posture_values.py` gives
+each one's real reader values it cannot read, and fails when this table and the list disagree
+or when a variable whose name says it limits, allows or trusts something is in neither list.
+
+### Switches Nerva does not have
+
+There is no variable that skips approvals, approves an event hook without its card
+(`docs/HOOKS.md`) or lets the file tools write outside their roots. A `file_patch` whose old text
+is no longer in the file is refused, and nothing turns that off. Project rule files
+(`AGENTS.md`, `CLAUDE.md`, `.cursorrules`) are left out with the setting
+`llm.project_context_files`, not with a variable.
+
+Runtime settings such as `security.*` and `llm.*` live in the settings store, not the
+environment. Each is checked when it is written, and a value of the wrong type or outside its
+choices is refused with 422 and changes nothing.
