@@ -9,7 +9,8 @@ Two surfaces:
   an OAuth-protected HTTP server (``agents/core/mcp/oauth_client.py``); the browser's
   callback lands on ``/api/oauth/mcp/callback`` (``routers/oauth.py``) or is relayed here.
 - **Server mode** (H10.5) + **OAuth resource server** (H16.1): `/api/mcp/server` status,
-  `/.well-known/oauth-protected-resource`, `/api/mcp/token`, and `/api/mcp/server/rpc` (the
+  `/.well-known/oauth-protected-resource`, `/api/mcp/token`, `/api/mcp/tokens` (the issued
+  tokens, and taking them back: H618), and `/api/mcp/server/rpc` (the
   JSON-RPC HTTP transport — disabled by default, with the #294 HF-1 transport-auth gate).
 
 The stateful / app-coupled machinery STAYS in web.py and is reached at request time via
@@ -30,7 +31,7 @@ from contextlib import suppress
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from agents.core.app_state import get_orch
@@ -1069,7 +1070,7 @@ async def mcp_protected_resource_metadata(request: Request):
 #: The scopes ``POST /api/mcp/token`` may mint (G10 review m1).
 MCP_TOKEN_SCOPES = ("mcp", "mcp:owner")
 #: Lifetime caps: an owner token (approvals, conversations) 30 days, any other 90 days.
-#: There is no per-token revocation yet; rotating ``mcp.oauth_secret`` voids every token.
+#: ``DELETE /api/mcp/tokens/{token_id}`` takes one back sooner.
 MCP_OWNER_TOKEN_MAX_TTL = 30 * 24 * 3600
 MCP_TOKEN_MAX_TTL = 90 * 24 * 3600
 
@@ -1114,8 +1115,13 @@ async def mcp_issue_token(req: Request):
         return JSONResponse({"error": f"ttl must be at most {cap} seconds"
                                       + (" for an mcp:owner token" if owner_token else "")},
                             status_code=400)
-    token = _web()._get_mcp_rs().issue_token(
-        subject=subject, resource=resource, scopes=scopes, ttl=ttl)
+    from agents.core.mcp.token_registry import TokenRecordError
+
+    rs = _web()._get_mcp_rs()
+    try:
+        token = rs.issue_token(subject=subject, resource=resource, scopes=scopes, ttl=ttl)
+    except TokenRecordError as exc:
+        return _token_record_refusal(exc)
     # Signing succeeded; audit delivery is best-effort and cannot hold the token. An
     # owner token opens approvals and conversations: it is recorded at the admin tier.
     with suppress(Exception):
@@ -1123,8 +1129,69 @@ async def mcp_issue_token(req: Request):
             "token_issued", tier="admin" if owner_token else "user", reason="issue", count=1,
             revoke_env=False, surface="mcp",
         )
-    return nocache_json({"ok": True, "token": token, "resource": resource, "scopes": scopes,
-                         "expires_in": ttl})
+    return nocache_json({"ok": True, "token": token, "token_id": rs.token_id(token),
+                         "resource": resource, "scopes": scopes, "expires_in": ttl})
+
+
+def _token_record_refusal(exc) -> JSONResponse:
+    return nocache_json({"error": exc.reason},
+                        status_code=409 if exc.reason == "too_many_tokens" else 503)
+
+
+def _audit_token_revocation(count: int) -> None:
+    with suppress(Exception):
+        submit_auth_event("token_revoked", tier="user", reason="revoke", count=count,
+                          revoke_env=False, surface="mcp")
+
+
+@router.get("/api/mcp/tokens", dependencies=[Depends(admin_guard)])
+async def mcp_list_tokens():
+    """H618 — the live tokens this hub issued to MCP clients: id, client, scopes and times,
+    never the token."""
+    from agents.core.mcp.token_registry import TokenRecordError
+
+    if not get_orch():
+        return nocache_json({"error": "not initialized"}, status_code=503)
+    rs = _web()._get_mcp_rs()
+    try:
+        rows = rs.record.rows(key=rs.key_id) if rs.record is not None else []
+    except TokenRecordError as exc:
+        return _token_record_refusal(exc)
+    return nocache_json({"tokens": rows})
+
+
+@router.delete("/api/mcp/tokens", dependencies=_WRITE)
+async def mcp_revoke_all_tokens():
+    """H618 — refuse every token issued so far, from the next request on."""
+    from agents.core.mcp.token_registry import TokenRecordError
+
+    if not get_orch():
+        return nocache_json({"error": "not initialized"}, status_code=503)
+    rs = _web()._get_mcp_rs()
+    try:
+        count = rs.record.revoke_all(key=rs.key_id) if rs.record is not None else 0
+    except TokenRecordError as exc:
+        return _token_record_refusal(exc)
+    _audit_token_revocation(count)
+    return nocache_json({"ok": True, "revoked": count})
+
+
+@router.delete("/api/mcp/tokens/{token_id}", dependencies=_WRITE)
+async def mcp_revoke_token(token_id: str):
+    """H618 — refuse one issued token, from its next request on."""
+    from agents.core.mcp.token_registry import TokenRecordError
+
+    if not get_orch():
+        return nocache_json({"error": "not initialized"}, status_code=503)
+    record = _web()._get_mcp_rs().record
+    try:
+        known = record is not None and record.revoke(token_id)
+    except TokenRecordError as exc:
+        return _token_record_refusal(exc)
+    if not known:
+        return nocache_json({"error": "unknown_token"}, status_code=404)
+    _audit_token_revocation(1)
+    return nocache_json({"ok": True, "revoked": 1})
 
 
 @router.post("/api/mcp/server/rpc")
@@ -1212,8 +1279,15 @@ async def mcp_server_rpc(message: dict, request: Request):
         request.headers.get("x-user-token") or request.headers.get("x-admin-token")
     )
     _audit_mcp_auth(request, success=True, reason=success_reason)
+    from agents.core.mcp.protocol import HANDSHAKE_VERSIONS, UNSUPPORTED_PROTOCOL_VERSION
+    version = request.headers.get("mcp-protocol-version")
+    if version is not None and version not in HANDSHAKE_VERSIONS:
+        # H618: said as the spec says it, so a newer client can choose a version of these.
+        return nocache_json({"jsonrpc": "2.0", "id": message.get("id"), "error": {
+            "code": UNSUPPORTED_PROTOCOL_VERSION, "message": "Unsupported protocol version",
+            "data": {"supported": list(HANDSHAKE_VERSIONS), "requested": version[:64]}}}, status_code=400)
     from agents.core.mcp.inbox_tools import transport_owner
     with transport_owner(owner):
         response = await w._build_mcp_server().handle(message, identity=identity)
     # JSON-RPC notifications produce no response body.
-    return nocache_json(response if response is not None else {"ok": True})
+    return nocache_json(response) if response is not None else Response(status_code=202)

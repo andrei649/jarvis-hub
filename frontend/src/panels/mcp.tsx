@@ -13,6 +13,8 @@
    - Deep link: `/v2/console/mcp?install=<catalog name>` (or `?link=<name>&config=<base64>`
      for a vendor's server, at most 32 KB) opens the install card. It is inert: it only fills
      the card the owner then reads and confirms.
+   - Client tokens (`GET /api/mcp/tokens`): the tokens this hub issued to MCP clients that
+     connect to it, each with a revoke button, and revoke all (H618).
    - Sign-in: the browser opens the server's sign-in page and returns to the hub's callback.
      When the browser cannot reach the hub's address, the owner pastes the address the
      browser ended on; the panel relays its code and state with the start's binding (H692).
@@ -25,6 +27,7 @@ import { LABEL } from '../theme/type';
 
 export const MCP_PATH = '/api/admin/mcp';
 export const CATALOG_PATH = '/api/admin/mcp/catalog';
+export const TOKENS_PATH = '/api/mcp/tokens';
 
 type Plan = {
   name: string; origin: 'catalog' | 'link'; catalog_name: string | null; commit: string | null;
@@ -289,6 +292,39 @@ function ElicitationForm({ card, onAnswered }: { card: any; onAnswered: (msg: st
   );
 }
 
+/** The tokens MCP clients use to reach this hub, and taking them back (H618). */
+export function ClientTokens() {
+  const tokens = useApi(TOKENS_PATH, true, true);
+  const [note, setNote] = useState<string | null>(null);
+  const rows: { id: string; subject: string; scopes: string[]; expires_at: number }[] =
+    Array.isArray((tokens.d as any)?.tokens) ? (tokens.d as any).tokens : [];
+  const revoke = (path: string, done: string) => apiDelete(path, { admin: true })
+    .then(() => { setNote(done); tokens.reload(); })
+    .catch((err: any) => setNote(`not revoked · ${fail(err)}`));
+  return (
+    <section aria-labelledby="mcp-client-tokens" style={{ marginTop: 10, fontSize: 'var(--n-fs-meta)' }}>
+      <h3 id="mcp-client-tokens" style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', margin: '0 0 4px' }}>Client tokens</h3>
+      <p>Tokens this hub issued to MCP clients that connect to it. A revoked token stops working on its next request.</p>
+      {tokens.e && <div role="status" style={{ color: 'var(--amber)' }}>not loaded · {String(tokens.e)}</div>}
+      {note && <div role="status" style={{ color: 'var(--ink-2)' }}>{note}</div>}
+      {tokens.d && rows.length === 0 && <p>No live tokens on record.</p>}
+      <ul aria-label="tokens issued to MCP clients" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+        {rows.map((t) => (
+          <li key={t.id} style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', padding: '3px 0' }}>
+            <bdi style={{ overflowWrap: 'anywhere' }}>{t.subject}</bdi>
+            {t.scopes.map((scope) => <Tag key={scope}>{scope}</Tag>)}
+            <span>until {new Date(t.expires_at * 1000).toLocaleString()}</span>
+            <button className="tool-btn" style={{ marginLeft: 'auto' }} aria-label={`Revoke the token of ${t.subject}`}
+              onClick={() => void revoke(`${TOKENS_PATH}/${encodeURIComponent(t.id)}`, `revoked the token of ${t.subject}`)}>revoke</button>
+          </li>
+        ))}
+      </ul>
+      {(tokens.d || tokens.e) && <button className="tool-btn"
+        onClick={() => void revoke(TOKENS_PATH, 'revoked every client token')}>revoke all client tokens</button>}
+    </section>
+  );
+}
+
 export function McpPanel() {
   const servers = useApi(MCP_PATH, true, true);
   const [q, setQ] = useState('');
@@ -472,6 +508,7 @@ export function McpPanel() {
           </li>
         ))}
       </ul>
+      <ClientTokens />
     </Card>
   );
 }

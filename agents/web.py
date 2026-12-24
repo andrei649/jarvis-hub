@@ -3423,9 +3423,9 @@ def _get_mcp_rs():
     """Process-stable MCP resource server (HMAC secret from settings or generated)."""
     global _mcp_rs
     if _mcp_rs is None:
-        from agents.core.mcp.oauth import MCPResourceServer
+        from agents.core.mcp.oauth import MCPResourceServer, issued_tokens
         secret = orch.get_setting("mcp.oauth_secret", "") if orch else ""
-        _mcp_rs = MCPResourceServer(secret=secret or None)
+        _mcp_rs = MCPResourceServer(secret=secret or None, record=issued_tokens())
     return _mcp_rs
 
 

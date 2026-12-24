@@ -37,7 +37,7 @@ _KINDS = {
 }
 _MCP_SURFACE_KINDS = {
     SecurityEventType.AUTH_SUCCESS, SecurityEventType.AUTH_FAILURE,
-    SecurityEventType.TOKEN_ISSUED,
+    SecurityEventType.TOKEN_ISSUED, SecurityEventType.TOKEN_REVOKED,
 }
 _REASONS = {
     "credential", "admin_credential", "local_bypass", "missing", "invalid",

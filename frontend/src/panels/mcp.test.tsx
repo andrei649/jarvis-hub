@@ -153,6 +153,29 @@ describe('MCP panel', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  it('lists the tokens issued to MCP clients and revokes one or all of them (H618)', async () => {
+    let tokens = [
+      { id: 'aa11', subject: 'laptop', scopes: ['mcp'], issued_at: 1, expires_at: 4102444800 },
+      { id: 'bb22', subject: 'desk', scopes: ['mcp', 'mcp:owner'], issued_at: 1, expires_at: 4102444800 },
+    ];
+    const calls = hub((url, method) => {
+      if (!url.includes('/api/mcp/tokens')) return base(url, method);
+      if (method !== 'DELETE') return { status: 200, body: { tokens } };
+      if (url.endsWith('/bb22')) { tokens = tokens.slice(0, 1); return { status: 200, body: { ok: true, revoked: 1 } }; }
+      return { status: 503, body: { error: 'record_unwritable' } };
+    });
+    render(<McpPanel />);
+    const list = await screen.findByRole('list', { name: 'tokens issued to MCP clients' });
+    fireEvent.click(await within(list).findByRole('button', { name: 'Revoke the token of desk' }));
+    expect(await screen.findByText('revoked the token of desk')).toBeTruthy();
+    await waitFor(() => expect(within(list).queryByText('desk')).toBeNull());
+    expect(within(list).getByText('laptop')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'revoke all client tokens' }));
+    expect(await screen.findByText(/not revoked · /)).toBeTruthy();   // a refusal is not shown as done
+    expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.url.replace(/^https?:\/\/[^/]+/, '')))
+      .toEqual(['/api/mcp/tokens/bb22', '/api/mcp/tokens']);
+  });
+
   it('starts the sign-in and relays a pasted return address with the binding', async () => {
     let relayed = null;
     hub((url, method, body) => {

@@ -13,6 +13,9 @@ For a strictly-local deployment with no external IdP, this also self-issues
 HMAC-signed tokens (constant-time verified) so the RS is usable and testable
 end-to-end; in a federated setup the same `validate()` accepts tokens minted by
 an external authorization server (swap the verification backend).
+
+Each self-issued token has an id (``jti``). With a :class:`TokenRegistry` the server records
+the ids it issues and accepts only those, so the owner can take one token back (H618).
 """
 
 from __future__ import annotations
@@ -24,6 +27,8 @@ import json
 import secrets
 import time
 from typing import Optional
+
+from agents.core.mcp.token_registry import TokenRegistry, issued_tokens  # noqa: F401 - web.py reads both here
 
 
 def _b64u(raw: bytes) -> str:
@@ -49,16 +54,28 @@ def protected_resource_metadata(resource: str, auth_servers: list[str],
 class MCPResourceServer:
     """OAuth 2.1 resource server for MCP — issues (local) and validates tokens."""
 
-    def __init__(self, secret: Optional[str] = None, issuer: str = "jarvis-mcp") -> None:
+    def __init__(self, secret: Optional[str] = None, issuer: str = "jarvis-mcp", *,
+                 record: Optional[TokenRegistry] = None) -> None:
         self._secret = (secret or secrets.token_urlsafe(32)).encode("utf-8")
         self.issuer = issuer
+        #: Which issued tokens are still good; None = signature and expiry alone decide.
+        self.record = record
+
+    @property
+    def key_id(self) -> str:
+        """Names the signing secret without revealing it: a token recorded under another one
+        is void already."""
+        return hmac.new(self._secret, b"nerva-mcp-key-id", hashlib.sha256).hexdigest()[:16]
 
     # ── local (self-issued) tokens ───────────────────────────────────────────
 
     def issue_token(self, subject: str, resource: str, scopes: list[str],
                     ttl: int = 3600) -> str:
+        """Sign a token, and record it when there is a record: a token that cannot be recorded
+        is not handed out (:class:`TokenRecordError`)."""
         now = int(time.time())
         payload = {
+            "jti": secrets.token_hex(8),
             "iss": self.issuer,
             "sub": subject,
             "aud": resource,         # RFC 8707 audience binding
@@ -67,8 +84,16 @@ class MCPResourceServer:
             "iat": now,
             "exp": now + int(ttl),
         }
+        if self.record is not None:
+            self.record.add(payload["jti"], key=self.key_id, subject=subject, scopes=list(scopes or []),
+                            issued_at=now, expires_at=payload["exp"])
         body = _b64u(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
         return f"{body}.{self._sign(body)}"
+
+    @staticmethod
+    def token_id(token: str) -> str:
+        """The id in a token this server just signed."""
+        return str(json.loads(_ub64u(token.split(".")[0]))["jti"])
 
     def _sign(self, body: str) -> str:
         return _b64u(hmac.new(self._secret, body.encode("ascii"), hashlib.sha256).digest())
@@ -94,6 +119,8 @@ class MCPResourceServer:
             return {"ok": False, "error": "invalid payload"}
         if int(claims.get("exp", 0)) < int(time.time()):
             return {"ok": False, "error": "token expired"}
+        if self.record is not None and not self.record.admits(claims.get("jti"), issued_at=claims.get("iat")):
+            return {"ok": False, "error": "token revoked"}
         # RFC 8707: the token must be bound to THIS resource.
         if resource not in (claims.get("aud"), claims.get("resource")):
             return {"ok": False, "error": "resource/audience mismatch (RFC 8707)"}

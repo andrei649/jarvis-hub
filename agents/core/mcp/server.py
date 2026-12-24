@@ -27,6 +27,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
+from agents.core.mcp.protocol import HANDSHAKE_VERSIONS
 from agents.core.mcp.route_tools import (
     ROUTE_TOOL_PREFIX,
     MutatingIdentityError,
@@ -38,7 +39,7 @@ from agents.core.mcp.route_tools import (
 if TYPE_CHECKING:
     from agents.core.mcp.inbox_tools import InboxTools
 
-PROTOCOL_VERSION = "2025-11-25"
+PROTOCOL_VERSION = HANDSHAKE_VERSIONS[-1]
 SERVER_NAME = "jarvis-hub"
 SERVER_VERSION = "1.0"
 
@@ -392,7 +393,9 @@ class JarvisMCPServer:
 
         if method == "initialize":
             return self._ok(msg_id, {
-                "protocolVersion": PROTOCOL_VERSION,
+                # H618: the revision the client asked for when this server speaks it.
+                "protocolVersion": asked if (asked := params.get("protocolVersion")) in HANDSHAKE_VERSIONS
+                else PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
             })

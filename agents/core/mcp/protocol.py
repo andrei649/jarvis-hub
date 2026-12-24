@@ -305,8 +305,11 @@ _RESERVED_NAMES = frozenset({"progresstoken", "traceparent", "tracestate", "bagg
 
 def reserved_meta_key(key: object) -> bool:
     """Is this ``_meta`` key the protocol's own (``io.modelcontextprotocol/…``,
-    ``dev.mcp/…``, ``modelcontextprotocol.io/…``, trace context) rather than a vendor's?"""
-    text = str(key).lower()
+    ``dev.mcp/…``, ``modelcontextprotocol.io/…``, trace context) rather than a vendor's? Judged
+    as it reads once cleaned: a hidden character does not make it another key."""
+    from agents.core.mcp.resources import plain_key
+
+    text = plain_key(key).lower()
     prefix, slash, _name = text.partition("/")
     if not slash:
         return text in _RESERVED_NAMES

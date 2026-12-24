@@ -283,12 +283,13 @@ def test_surface_is_exact_literal_only_and_existing_events_omit_it(rig):
     rows = rig.audit.query(limit=100)
     previews = [json.loads(row.content_preview) for row in rows]
     assert len(previews) == 10
-    assert sum(item.get("surface") == "mcp" for item in previews) == 3
+    assert sum(item.get("surface") == "mcp" for item in previews) == 4
     issued = [json.loads(row.content_preview) for row in rows
               if row.event_type.value == "token_issued"]
     assert sum(item.get("surface") == "mcp" for item in issued) == 2
-    assert all("surface" not in item for item in previews
-               if item["reason"] in ("rotate", "revoke"))
+    # H618: MCP tokens can be revoked, so a revocation names the surface too; none are rotated.
+    assert [item.get("surface") for item in previews if item["reason"] == "revoke"] == ["mcp"]
+    assert all("surface" not in item for item in previews if item["reason"] == "rotate")
     assert rig.audit.verify_chain() == (True, None)
     stored = rig.audit._db_path.read_bytes()
     for secret in (b"queued-token-secret", b"queued-payload-secret", b"direct-token-secret"):

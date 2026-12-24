@@ -1,4 +1,4 @@
-# Outbound MCP version negotiation
+# MCP version negotiation, metadata and access
 
 MCP has two kinds of protocol, and Nerva speaks both on stdio and Streamable HTTP:
 
@@ -42,6 +42,20 @@ Each request repeats its version, method and target in `MCP-Protocol-Version`, `
 None of this enables the deprecated HTTP+SSE transport, loosens the owner-controlled HTTP flag or alters tool trust and approval checks.
 
 Protocol basis: [MCP 2025-11-25 lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) and [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic).
+
+## Metadata a server attaches
+
+A tool result, a resource and a prompt can carry `_meta`. The keys a server's vendor adds (`com.example/trace`) reach the caller; the protocol's own (`io.modelcontextprotocol/...`, trace context) are left out. A key is judged as it reads once hidden characters are gone. The text is cleaned and scanned like everything else a server sends, and one result keeps at most 16,000 characters of it: an object that does not fit is dropped whole and the result says `meta_omitted`.
+
+## When a client connects to this hub
+
+Nerva's own MCP server answers `initialize` in the revision the client asked for, or offers `2025-11-25` when it does not speak that one. A request that names a revision it does not speak in `MCP-Protocol-Version`, `2026-07-28` included, gets HTTP 400 with the revisions it does, so a newer client can fall back to the handshake.
+
+With `mcp.oauth_required` on, a client needs a token from `POST /api/mcp/token` (owner only). The answer carries a `token_id`. **MCP servers > Client tokens** lists the live ones and takes back one or all; over HTTP that is `GET /api/mcp/tokens`, `DELETE /api/mcp/tokens/{token_id}` and `DELETE /api/mcp/tokens`. A revoked token is refused from its next request on, also after a restart.
+
+The hub keeps the id, client name, scopes and times of each token in `security/mcp_tokens.json` under its data folder, never the token. If that file is lost or damaged, every token with an id is refused; revoke all, then issue new ones. At most 256 can be live at once.
+
+A token issued before tokens had ids is the exception. It keeps working until it expires or until you revoke all, and if the file is lost after that, one that has not expired is accepted again. To void them for good, change `mcp.oauth_secret` and restart the hub; that voids every token.
 
 See the [independent consent trial](mcp-independent-consent.md) and [catalog change trial](mcp-catalog-change.md). Review runtime grants after reconnect. A refreshed credential cannot move a queued request to a replacement connection.
 
