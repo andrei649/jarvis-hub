@@ -1132,6 +1132,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         finally:
             queue.close()
     elif kind == "memory.forget":
+        import asyncio
         from types import SimpleNamespace
 
         from agents.core.kernel import binding
@@ -1141,8 +1142,8 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         monkeypatch.setattr(binding, "make_action_kernel", lambda orch: spy)
         orch = SimpleNamespace(decay=DecayMemory(path=None))
         orch.decay.add("review")
-        _, plan = removal.request(orch, "review", None)
-        code, _ = removal.request(orch, "review", plan["review"])
+        _, plan = asyncio.run(removal.request(orch, "review", None))
+        code, _ = asyncio.run(removal.request(orch, "review", plan["review"]))
         assert code in (403, 503)  # Denied or no approval queue. Neither may remove anything.
         assert orch.decay.ranking()
     elif kind == "settings.voice_command":
