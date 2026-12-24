@@ -258,13 +258,67 @@ def test_a_provider_key_leaves_env_without_a_plain_copy(root, ring, tmp_path, mo
     assert integration_keys.apply_stored() == ["OPENROUTER_API_KEY"] and os.environ["OPENROUTER_API_KEY"] == KEY
 
 
+@pytest.fixture
+def files(tmp_path, monkeypatch):
+    """Writes the two ``.env`` files of this hub: the checkout's and the user's."""
+    from agents.core import env_provenance
+
+    both = {"checkout": tmp_path / "checkout.env", "user": tmp_path / "user.env"}
+    layers = [(env_provenance.REPO_ENV, "the checkout's .env", both["checkout"]), (env_provenance.USER_ENV, "the user's .env", both["user"])]
+    monkeypatch.setattr(env_provenance, "hub_env_files", lambda environ: layers)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    def write(**texts: str) -> dict[str, Path]:
+        for name, text in texts.items():
+            both[name].write_bytes(text.encode())
+        return both
+
+    return write
+
+
+@pytest.mark.parametrize("line", ["export OPENROUTER_API_KEY='{key}'  # {key}\n", "OPENROUTER_API_KEY=older\nOPENROUTER_API_KEY={key}\n",
+                                  "# OPENROUTER_API_KEY={key}\nOPENROUTER_API_KEY={key}\n", "OPENROUTER_API_KEY={key}\r\n"])
+def test_no_line_of_any_env_file_keeps_the_moved_key(root, ring, files, line):
+    env = files(user="A=1\n" + line.format(key=KEY) + "B=2\n", checkout=f"C=3\n#mine since May: {KEY}, paid\n")
+    code, said, _ = nerva("secrets", "move", "OPENROUTER_API_KEY")
+    assert code == 0 and "moved out of the user's .env" in said
+    left = {name: path.read_text(encoding="utf-8") for name, path in env.items()}
+    assert KEY not in "".join(left.values()) and left["user"].startswith("A=1\n") and left["user"].endswith("B=2\n")
+    assert left["checkout"] == "C=3\n#mine since May: (moved), paid\n"
+
+
+def test_a_copy_under_another_name_is_named_and_not_called_done(root, ring, files):
+    files(user=f"OPENROUTER_API_KEY={KEY}\n", checkout=f"OPENROUTER_API_KEYS=another,{KEY}\n")
+    code, said, warned = nerva("secrets", "move", "OPENROUTER_API_KEY")
+    assert "OPENROUTER_API_KEY: moved out of" in said
+    assert code == 1 and "OPENROUTER_API_KEYS in the checkout's .env still holds the same key in plain text" in warned
+    assert KEY not in said + warned
+
+
+def test_two_names_with_one_key_both_move(root, ring, files):
+    env = files(user=f"OPENROUTER_API_KEY={KEY}\nOPENAI_API_KEY={KEY}\n")
+    code, _, warned = nerva("secrets", "move", "--all")
+    assert code == 0 and "still holds" not in warned and env["user"].read_text() == ""
+
+
+def test_a_key_that_another_line_refers_to_stays_until_that_line_is_changed(root, ring, files):
+    text = f"OPENROUTER_API_KEY={KEY}\nMY_TOOL=${{OPENROUTER_API_KEY:-none}}\n"
+    env = files(user=text)
+    code, _, said = nerva("secrets", "move", "OPENROUTER_API_KEY")
+    assert code == 1 and "MY_TOOL" in said and "Nothing was changed" in said and env["user"].read_text() == text
+    from agents.core import integration_keys
+
+    assert integration_keys.apply_stored() == []
+
+
 @pytest.mark.timeout(330)
 def test_a_running_hub_uses_a_provider_key_that_no_file_holds_in_plain_text(tmp_path, monkeypatch):
     ring = Ring(tmp_path / "ring")
     monkeypatch.setenv("PATH", f"{ring.folder}{os.pathsep}{os.environ['PATH']}")
     with TelegramSink(tmp_path, also="openrouter.ai") as sink, rehearsal(tmp_path, seconds=310) as hub:
         env = hub.data / ".env"
-        env.write_text(env.read_text(encoding="utf-8") + sink.settings(token="1:rehearsal") + f"OPENROUTER_API_KEY={KEY}\n",
+        env.write_text(env.read_text(encoding="utf-8") + sink.settings(token="1:rehearsal")
+                       + f"# OPENROUTER_API_KEY={KEY}\nOPENROUTER_API_KEY={KEY}\n",
                        encoding="utf-8")
 
         def check() -> tuple[str, set]:
@@ -284,7 +338,7 @@ def test_a_running_hub_uses_a_provider_key_that_no_file_holds_in_plain_text(tmp_
         state = hub.json("PUT", "/api/admin/stored-secrets/key-place", {"place": "keychain", "keychain": "secret-service"})
         assert state["key"]["place"] == "keychain" and state["key"]["problem"] == ""
         state = hub.json("POST", "/api/admin/stored-secrets/move", {"name": "OPENROUTER_API_KEY"})
-        assert "OPENROUTER_API_KEY" not in state["in_plain_text"]
+        assert "OPENROUTER_API_KEY" not in state["in_plain_text"] and state["still_in"] == []
         assert check()[0] == "hub"                                            # (no second request within a minute)
 
         # A restart, and nothing on the disk that opens the store or is the key.

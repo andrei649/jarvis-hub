@@ -173,7 +173,9 @@ nerva secrets move
 nerva secrets move OPENROUTER_API_KEY
 ```
 
-The key is stored and read back first; then its line leaves the file and the rest of the file stays as it is. The hub
+The key is stored and read back first; then its line leaves the file, and a copy of the key in a comment there becomes `(moved)`.
+The rest of the file stays as it is. When another line holds the same key, the answer names that line, and the command ends with
+exit code 1. When another line is made with the key (`${OPENROUTER_API_KEY}`), nothing moves until you change that line. The hub
 goes on with the same key. An older copy of the file, in a backup or a synced folder, still has it: if such a copy left your
 computer, replace the key at its provider. A variable that lists several keys (`OPENROUTER_API_KEYS`) stays: give those to the
 provider's pool with `nerva auth add`.

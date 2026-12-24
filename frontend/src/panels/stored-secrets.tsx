@@ -28,9 +28,10 @@ export function StoredSecrets({ onChanged }: { onChanged?: () => void }) {
   const [plain, setPlain] = useState(false);
   const state = d as State | null;
   const send = (call: Promise<any>, said: string) => {
+    const left = (out: any) => ((out?.still_in || []) as { text: string }[]).map((line) => ` · ${line.text}`).join('');
     setBusy(true);
     setMsg(null);
-    call.then(() => { setMsg(said); setPlain(false); reload(); onChanged?.(); })
+    call.then((out: any) => { setMsg(said + left(out)); setPlain(false); reload(); onChanged?.(); })
       .catch((err: any) => setMsg(`not changed · ${why(err).replace(/^not changed: /, '')}`))
       .finally(() => setBusy(false));
   };

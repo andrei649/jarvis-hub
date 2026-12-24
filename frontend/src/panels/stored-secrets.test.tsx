@@ -72,4 +72,13 @@ describe('The key to your stored secrets', () => {
     expect(await screen.findByText(/is a link to another file/)).toBeTruthy();
     expect(calls).toEqual([['POST', '/api/admin/stored-secrets/move', { name: 'OPENROUTER_API_KEY' }]]);
   });
+
+  it('names a line that still holds the moved key', async () => {
+    hub([{ key: key(), in_plain_text: ['OPENROUTER_API_KEY'] },
+      { key: key(), in_plain_text: [], still_in: [{ name: 'OPENROUTER_API_KEYS', file: '.env',
+        text: 'OPENROUTER_API_KEYS in .env still holds the same key in plain text' }] }]);
+    render(<StoredSecrets />);
+    fireEvent.click(await screen.findByLabelText('move OPENROUTER_API_KEY into the encrypted store'));
+    expect(await screen.findByText(/OPENROUTER_API_KEYS in \.env still holds the same key in plain text/)).toBeTruthy();
+  });
 });

@@ -7,6 +7,7 @@ shown in the terminal alone (``nerva secrets keychain recovery-key``).
 * ``PUT  /api/admin/stored-secrets/key-place`` — ``{"place": "keychain", "keychain": NAME}``, or ``{"place": "file",
   "plain_text": true}``: the key back in a file, where it is stored in plain text.
 * ``POST /api/admin/stored-secrets/move`` — ``{"name"}``: that key out of ``.env`` and into the encrypted store.
+  ``still_in`` names the other lines of ``.env`` that hold the same key.
 """
 
 from __future__ import annotations

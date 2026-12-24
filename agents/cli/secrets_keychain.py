@@ -116,7 +116,7 @@ def _move(ns: argparse.Namespace, ctx) -> int:
         ctx.err.write("These keys are stored in plain text in .env. Name them, or use --all, to move them into the encrypted store\n"
                       if found else "no key is stored in plain text in .env\n")
         return 0
-    failed = False
+    failed, moved, still = False, set(), []
     for name in dict.fromkeys([*ns.names, *(found if ns.all else ())]):
         try:
             done = owner_config.move_into_store(owner_config.resolve(name), environ=ctx.environ, audit=_audit_log(), surface="cli")
@@ -125,6 +125,11 @@ def _move(ns: argparse.Namespace, ctx) -> int:
             failed = True
             continue
         ctx.out.write(f"{done['name']}: moved out of {' and '.join(done['taken_out_of'])} into {done['stored_in']}\n")
+        moved.add(done["name"])
+        still += done["still_in"]
+    for text in dict.fromkeys(line["text"] for line in still if line["name"] not in moved):
+        ctx.err.write(f"{text}\n")
+        failed = True
     ctx.err.write("A running hub goes on with the same keys. An older copy of the .env file, in a backup or a synced\n"
                   "folder, still has them in plain text: replace a key at its provider if such a copy left this computer\n")
     return 1 if failed else 0
