@@ -15,6 +15,7 @@ import inspect
 import io
 import itertools
 import math
+import os
 import re
 import subprocess  # nosec B404
 from collections.abc import Callable, Mapping, Sequence
@@ -434,12 +435,34 @@ class WindowsDesktopDriver:
         key = raw_key.strip().lower()
         if not _APP_KEY_RE.fullmatch(key):
             return {"ok": False, "reason": "invalid_app_key"}
-        argv = self._app_launchers.get(key)
-        if argv is None:
-            return {"ok": False, "reason": "app_not_allowlisted"}
+        refused = self.launch_refusal(key)
+        if refused is not None:
+            return {"ok": False, **refused}
+        from agents.core.desktop_launchers import not_started_detail
+        from agents.core.environments import scrub_child_env
+
         # argv comes from the owner configuration; request-provided arguments never enter it.
-        await _call_host(subprocess.Popen, list(argv), shell=False)
+        # The program starts without the hub's keys, and a console program in its own window
+        # rather than in the hub's.
+        try:
+            await _call_host(
+                subprocess.Popen, list(self._app_launchers[key]), shell=False,
+                env=scrub_child_env(os.environ),
+                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+            )
+        except OSError:
+            return {"ok": False, "reason": "app_launch_failed", "detail": not_started_detail(key)}
         return {"ok": True, "action": "launch", "app": key}
+
+    def launch_refusal(self, app: str) -> dict | None:
+        """``{"reason", ...}`` when this driver has no program for *app*, else None."""
+        if app in self._app_launchers:
+            return None
+        from agents.core.desktop_launchers import APPS, NOT_SET, not_set_detail
+
+        if app in APPS:
+            return {"reason": NOT_SET, "detail": not_set_detail(app)}
+        return {"reason": "app_not_allowlisted"}
 
     async def _accessibility_snapshot(self) -> tuple[list[tuple[dict, Any]], bool]:
         backend = await self._ensure_backend()

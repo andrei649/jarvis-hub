@@ -726,6 +726,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="retention", key="min_interval_hours",   value=24,    label="Run the data lifecycle sweep at most every (hours, 1-720)", kind="number"),
     dict(category="retention", key="vacuum_after_prune",   value=True,  label="Compact a database (VACUUM) after a prune deleted rows from it", kind="toggle"),
     dict(category="retention", key="min_vacuum_interval_days", value=30, label="Compact the databases at most every (days, 0-365; 0 = after every deleting sweep)", kind="number"),
+    # T-0.25 — the program each allowlisted app key opens on Windows (agents/core/desktop_launchers.py).
+    dict(category="desktop", key="app_launchers", value={}, label="Program each app key opens on Windows — JSON {\"editor\": [\"C:\\\\full\\\\path\\\\program.exe\", \"fixed argument\"]}; every launch still needs approval", kind="json"),
     # pets — H214 / H238 / H590 companion mascot, Hatch-a-Pet generator, and desktop/HUD overlay.
     dict(category="pets", key="enabled", value=True, label="Enable Nerva Petdex companion", kind="toggle"),
     dict(category="pets", key="active_id", value="spark-owl", label="Active companion species ID", kind="text"),
@@ -1658,6 +1660,7 @@ LITERAL: dict[tuple[str, str], str] = {
     ("skills", "template_vars"): "literal text a skill body names as ${name} (H340); never an environment variable",
     ("commands", "quick_commands"): ("shell commands: a ${VAR} in one is the shell's, and the approval "
                                      "shows the command as it is stored"),
+    ("desktop", "app_launchers"): "the exact program and arguments a launch starts",
     ("mcp", "servers"): ("an MCP server's environment is the stdio allow-list's (JARVIS_MCP_STDIO_ALLOWED_ENV); "
                          "a reference in its command would put a variable the list withholds on the child's argv"),
     ("autonomy", "owner_chat_id"): _OWNER_BINDING,
@@ -1844,6 +1847,10 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             from .quick_commands import configuration_problem
 
             err = configuration_problem(value)
+        if err is None and (cat, key) == ("desktop", "app_launchers"):
+            from .desktop_launchers import configuration_problem as _launchers_problem
+
+            err = _launchers_problem(value)
         if err is None and (cat, key) == ("commands", "user_allowed_commands"):
             from .slash_access import configuration_problem as access_problem
 

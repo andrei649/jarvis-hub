@@ -155,9 +155,11 @@ def _adapter(platform: str):
         def _windows(*, locator=None):
             from agents.core.desktop_drivers.base import DriverUnavailable
             from agents.core.desktop_host import DesktopHostDisabled, WindowsDesktopDriver
+            from agents.core.desktop_launchers import configured
 
             try:
-                return WindowsDesktopDriver.from_env(local_vlm_locator=locator)
+                return WindowsDesktopDriver.from_env(
+                    local_vlm_locator=locator, app_launchers=configured())
             except DesktopHostDisabled:
                 raise DriverUnavailable("desktop_host_disabled") from None
 

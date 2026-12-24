@@ -224,6 +224,21 @@ def desktop_host_enabled() -> bool:
     return env_flag("JARVIS_DESKTOP_HOST") and env_flag("JARVIS_DESKTOP_ISOLATED")
 
 
+def desktop_launch_refusal(steps) -> dict | None:
+    """Why a launch among *steps* could not start here, before anyone is asked to approve it.
+
+    ``{"reason", "detail"}`` from the driver this host would run (Windows: no program is set
+    for the app), or None. The approved run asks again, with the setting as it is then.
+    """
+    apps = [step["args"]["app"] for step in steps if step["action"] == "launch"]
+    if not apps or not desktop_host_enabled():
+        return None
+    refusal = getattr(driver_for_host().driver, "launch_refusal", None)
+    if not callable(refusal):
+        return None
+    return next((refused for refused in map(refusal, apps) if refused is not None), None)
+
+
 def build_desktop_runtime(orch, *, authorizer=None, context=None):
     """Bind the driver THIS host can actually run to the live Action Kernel.
 

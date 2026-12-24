@@ -320,6 +320,9 @@ function DesktopOutcomeRegion({ value }: { value: DesktopOutcomeView | null }) {
   return (
     <div role={outcome === 'unknown' ? 'alert' : 'status'} aria-label="desktop outcome" style={{ marginTop: 8 }}>
       <div style={{ ...note, color: outcome === 'executed' ? 'var(--green)' : outcome === 'unknown' ? 'var(--red)' : 'var(--amber)' }}>{headline}</div>
+      {(outcome === 'blocked' || outcome === 'failed') && result.detail && (
+        <div style={{ ...note, color: 'var(--ink-2)', marginTop: 4 }}>{result.detail}</div>
+      )}
       {outcome === 'unknown' && (
         <>
           <div role="note" aria-label="submission error detail" style={{ ...note, color: 'var(--ink-2)', marginTop: 4 }}>

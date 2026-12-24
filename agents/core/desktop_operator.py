@@ -29,6 +29,7 @@ logger = logging.getLogger("jarvis.desktop_operator")
 _MAX_DESKTOP_STEPS = 100
 _MAX_ACTION_CHARS = 64
 _MAX_ARG_CHARS = 512
+_MAX_DETAIL_CHARS = 300
 _MAX_TYPE_CHARS = 20_000
 _MAX_OBSERVATION_ELEMENTS = 200
 _MAX_OBSERVATION_TEXT = 20_000
@@ -417,11 +418,15 @@ class GovernedDesktop:
                     reason = res.get("reason") if isinstance(res, Mapping) else None
                     if not isinstance(reason, str) or not reason:
                         reason = "invalid_result"
-                    ran.append({
+                    failed = {
                         "action": action,
                         "status": "failed",
                         "reason": reason,
-                    })
+                    }
+                    detail = res.get("detail") if isinstance(res, Mapping) else None
+                    if isinstance(detail, str) and detail:
+                        failed["detail"] = detail[:_MAX_DETAIL_CHARS]
+                    ran.append(failed)
                     continue
             else:
                 res = await self._driver.perform(action, args)

@@ -258,6 +258,7 @@ _MACHINE = frozenset().union(
     _names("security", "sandbox_temp_dir"),
     _names("memory", "vector_backend"),
     _names("channels", "config"),
+    _names("desktop", "app_launchers"),
     _names("plugins", "twilio_account_sid twilio_from_number notion_database_id tuya_device_id gecko_csv_path "
                       "gecko_tx_csv_path stark_ga4_property_id"),
     _names("skills", "import_source"),

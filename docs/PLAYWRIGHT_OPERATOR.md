@@ -139,6 +139,32 @@ no driver, the reason says which of these it is:
 - `desktop_driver_failed`: the driver could not be built. This is a fault to report, not a library
   to install; the hub log names the kind of error.
 
+### Which program a launch opens
+
+You choose it, in the admin setting `desktop.app_launchers` (Console → Admin → Settings, or
+`nerva config set desktop.app_launchers`). It maps an app key of the desktop allowlist (`browser`,
+`calendar`, `editor`, `files`, `mail`, `music`, `notes`, `settings`, `terminal`) to a list: the
+program's full path, then its fixed arguments. Backslashes are doubled, as JSON needs:
+
+```json
+{
+  "editor": ["C:\\Program Files\\Editor\\editor.exe", "--new-window"],
+  "settings": ["C:\\Windows\\explorer.exe", "ms-settings:"]
+}
+```
+
+- The program is a path on a drive of this computer that ends in `.exe`. A bare name, a network
+  share and a `.bat` or `.cmd` file are refused when you save; Windows opens batch files in a
+  command shell. `${NAME}` is left as written, never replaced by an environment variable.
+- The setting is empty until you fill it in. A launch with no program set is refused with
+  `desktop_app_launchers_not_set` and a sentence that names the setting, before any card is raised.
+- A launch still waits for your approval. The card names the app key, and the program that starts is
+  the one set at the moment the approved step runs, so a change takes effect without a restart.
+- The program starts without the hub's keys in its environment. When Windows cannot start it, the
+  step says `app_launch_failed`.
+- The map stays on this computer: a profile bundle leaves it out. A settings export carries it, and
+  only an admin can import one.
+
 To use the driver from your own code, construct and inject it only behind the governed Action
 Kernel path:
 
@@ -163,9 +189,8 @@ no cloud VLM client in the driver.
 `screenshot` step can be sent to `/api/desktop/run` or `desktop_run` exactly as it was returned. A
 launch always waits for your approval. A screenshot runs at once from the route and waits for
 approval from the tool, which puts every call on a card. Volume, brightness, media keys, screen lock, display sleep and
-screen recording are answered with `no desktop driver performs ... yet`. The hub does not pass
-`app_launchers` to its own driver yet, so an approved launch ends in `app_not_allowlisted` on
-Windows and in `unsupported_action` on macOS and Linux.
+screen recording are answered with `no desktop driver performs ... yet`. An approved launch opens the
+program set for its key on Windows, and ends in `unsupported_action` on macOS and Linux.
 
 Accessibility output, typed text, local grounding output, and screenshot bytes are capped.
 Screenshots are byte-checked before base64 encoding. Optional imports and backend startup are

@@ -491,7 +491,9 @@ TOOL_RPC_CALL_CONTRACT = _tool_rpc_call_contract_template()
 class ToolRPCValidationError(ValueError):
     """Bounded public denial raised by a tool-specific argument preflight."""
 
-    def __init__(self, reason: str = "validation_failed") -> None:
+    def __init__(self, reason: str = "validation_failed", *, detail: str = "") -> None:
+        #: One sentence beside the code, for a refusal the owner can act on.
+        self.detail = str(detail or "")[:300]
         normalized = str(reason or "validation_failed")
         if (
             len(normalized) > 80
@@ -1280,6 +1282,7 @@ class ToolRPCServer:
                 "status": "failed",
                 "reason": denial["reason"],
                 "tool": name,
+                **({"detail": denial["detail"]} if "detail" in denial else {}),
             }
         # H506 — bind the approval to the class. The labels are re-derived here from
         # the args that are actually about to run, and must match the class the card
@@ -1528,7 +1531,8 @@ class ToolRPCServer:
         try:
             sanitized = preflight(dict(args))
         except ToolRPCValidationError as exc:
-            return None, {"ok": False, "reason": exc.reason, "tool": name}
+            return None, {"ok": False, "reason": exc.reason, "tool": name,
+                          **({"detail": exc.detail} if exc.detail else {})}
         except Exception:
             logger.warning("tool-rpc preflight failed: %s", name, exc_info=True)
             return None, {"ok": False, "reason": "validation_failed", "tool": name}

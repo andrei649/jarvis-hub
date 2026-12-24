@@ -710,6 +710,9 @@ describe('OperatorPanel governed desktop', () => {
   it.each([
     ['queued', { ok: false, reason: 'approval_required', task_id: 'task-9' }, /Queued.*task-9.*Decision Inbox/i],
     ['blocked', { ok: false, reason: 'desktop_host_disabled', ran: [] }, /Blocked.*desktop_host_disabled/i],
+    ['launcher setting to fill in', { ok: false, reason: 'desktop_app_launchers_not_set',
+      detail: 'No program is set for editor. Name it in the admin setting desktop.app_launchers.' },
+      /Blocked.*desktop_app_launchers_not_set.*admin setting desktop\.app_launchers/i],
     ['failed', { ok: false, reason: 'host_crashed', ran: [] }, /Failed.*host_crashed/i],
     ['executed', { ok: true, ran: [{ action: 'read', status: 'ran', result: { text: 'safe result' } }] }, /Executed/i],
   ] as const)('renders the %s outcome distinctly', async (_label, response, expected) => {

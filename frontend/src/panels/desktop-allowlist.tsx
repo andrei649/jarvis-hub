@@ -92,7 +92,7 @@ export function DesktopAllowlistPanel() {
       <State e={e} loading={loading} n={d ? total : 0} />
       {d && (
         <>
-          <Head k="apps" note="launch keys — the host resolves a key to a vetted launcher; the pack never emits a binary path." />
+          <Head k="apps" note="launch keys — on Windows a key opens the program you set for it in the admin setting desktop.app_launchers; the pack never emits a path." />
           {has('apps')
             ? apps.map((a, i) => (
               <Row key={a || i}><span style={{ ...mono, color: 'var(--accent-light)' }}>{a}</span></Row>

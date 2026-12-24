@@ -1178,10 +1178,16 @@ class AutonomyCoordinator:
             )
 
         def _desktop_preflight(args):
+            from .routers.multimodal import desktop_launch_refusal
+
             try:
-                return validate_desktop_run_args(args)
+                proposal = validate_desktop_run_args(args)
             except DesktopProposalError as exc:
                 raise ToolRPCValidationError(exc.reason) from None
+            refused = desktop_launch_refusal(proposal["steps"])
+            if refused is not None:
+                raise ToolRPCValidationError(refused["reason"], detail=refused.get("detail", ""))
+            return proposal
 
         server.register_tool(
             "desktop_run",
