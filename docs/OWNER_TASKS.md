@@ -968,13 +968,10 @@ Unblocks: together with a passed soak, the pull request that makes both switches
         `CodeQL`, `sandbox-isolation`, `frontend`, `hud-v2-build`,
         `openapi-types`, `e2e`, `server-boot`, `analyze`, `drift` — *except the four below, which
         came back on 2026-09-02.*
-  - [ ] **Mark the four re-gated PR checks required (CTO D1, 2026-09-02 —
-        [decision doc](decisions/2026-09-02-cto-ci-posture-and-1.0-freeze.md)):**
-        `test (ubuntu-latest)` (ruff + pytest + the tracked-test-count drift step), `hud-v2-build`
-        (committed-bundle staleness), the security-scans lanes (`Secret scan (gitleaks)`,
-        `SAST (semgrep)`, `Dependency audit (pip-audit)`, `SAST (bandit — blocking gate)`) and the
-        lockfile-drift lane (`in-sync`). Until you list them they are advisory only — and
-        `pr-auto-merge.yml` merges any non-draft PR GitHub reports CLEAN, hourly, with no review.
+  - [x] ~~Mark the four PR checks required (CTO D1, 2026-09-02).~~ **Superseded: there is nothing to do.** What
+        may merge is decided by `.github/workflows/pr-auto-merge.yml` with `selfdev-policy.json`, whatever
+        branch protection marks as required (`AGENTS.md`, the merge rules), and no blocking gate is to come
+        back on your decision. If one of the four was marked required since, remove it with the others above.
   - [ ] Turn off **Require review from Code Owners** and any required-approvals count
         (CODEOWNERS was deleted). If you answer yes to DRA-60 in [the decision table](#step-decisions), leave
         this item alone. An agent strikes it.
