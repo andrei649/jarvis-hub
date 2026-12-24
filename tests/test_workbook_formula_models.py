@@ -366,6 +366,41 @@ def test_a_result_that_rested_on_a_number_replaced_by_text_is_not_shown_as_curre
         ("1/(1+A1)", None), ("B1*2", None), ("D2+1", "5")]
 
 
+def _with_sheet(data: bytes, *changes: tuple[str, str]) -> bytes:
+    """*data* as another program may have stored it: each text in the first sheet's XML replaced."""
+    packed = BytesIO()
+    with ZipFile(BytesIO(data)) as package, ZipFile(packed, "w") as out:
+        for name in package.namelist():
+            content = package.read(name).decode("utf-8")
+            if name == "xl/worksheets/sheet1.xml":
+                for old, new in changes:
+                    assert old in content
+                    content = content.replace(old, new)
+            out.writestr(name, content)
+    return packed.getvalue()
+
+
+def test_an_edit_leaves_no_old_result_that_rests_on_the_edited_cell():
+    # F1 is a TRUE switch, which Nerva does not read as a number: B1, C1 and D1 are the spreadsheet app's own results.
+    data = _with_sheet(
+        create_xlsx([["100", "=A1*F1", "=B1+1", "=F1+1", "=A1+1", "1"]], allow_safe_formulas=True),
+        ('<c r="F1"><v>1</v></c>', '<c r="F1" t="b"><v>1</v></c>'))
+    cells = _cells(edit_office(data, "xlsx", "A1", "200"))["Sheet1"]
+    assert [cells[at].value for at in ("B1", "C1", "D1", "E1")] == [None, None, "2", "201"]
+    # A model with a circular reference, as Excel stores it with iterative calculation on.
+    data = _with_sheet(create_xlsx([["100", "=A1-C1", "=B1*0.25", "7"]], allow_safe_formulas=True),
+                       ("<f>A1-C1</f>", "<f>A1-C1</f><v>80</v>"), ("<f>B1*0.25</f>", "<f>B1*0.25</f><v>20</v>"))
+    assert [_cells(edit_office(data, "xlsx", "A1", "200"))["Sheet1"][at].value for at in ("B1", "C1")] == [None, None]
+    assert [_cells(edit_office(data, "xlsx", "D1", "8"))["Sheet1"][at].value for at in ("B1", "C1")] == ["80", "20"]
+    # More cells to read than Nerva does at once: 1500 running totals the app had worked out.
+    rows = "".join(f'<row r="{at}"><c r="A{at}"><v>1</v></c><c r="B{at}"><f>SUM(A$1:A{at})</f><v>{at}</v></c></row>'
+                   for at in range(1, 1501))
+    data = _with_sheet(create_xlsx([["1"]], allow_safe_formulas=True), ('<row r="1"><c r="A1"><v>1</v></c></row>', rows))
+    cells = _cells(edit_office(data, "xlsx", "A1", "5"))["Sheet1"]
+    assert cells["B2"].value == "6"
+    assert all(cells[f"B{at}"].value in (None, str(at + 4)) for at in range(1, 1501))
+
+
 def test_a_circular_or_very_long_calculation_is_left_to_the_spreadsheet_app():
     cells = _cells(create_xlsx([["=B1+1", "=A1+1", "=A1"], ["1", "2", "=SUM(A2:B2)"]], allow_safe_formulas=True))["Sheet1"]
     assert [(cells[at].formula, cells[at].value) for at in ("A1", "B1", "C1")] == [("B1+1", None), ("A1+1", None), ("A1", None)]

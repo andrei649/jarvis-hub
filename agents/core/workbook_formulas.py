@@ -46,10 +46,7 @@ class FormulaError(ValueError):
 
 
 class NotCalculated(Exception):
-    """The value is left for the spreadsheet app: a cycle, too much work, or text it converts.
-
-    The argument, if any, is the cell that holds the text.
-    """
+    """The value is left for the spreadsheet app: a cycle, too much work, or text it converts."""
 
 
 class OpaqueText(str):
@@ -422,7 +419,7 @@ class _Workbook:
             if isinstance(value, str):
                 # Excel converts text such as "10%" or a date here; leave that to it.
                 if isinstance(value, OpaqueText) or any(char.isdigit() for char in value):
-                    raise NotCalculated((node.sheet or home, *node.first))
+                    raise NotCalculated
                 raise FormulaError("#VALUE!")
             return value or 0.0
         if isinstance(node, Signed):
@@ -529,3 +526,28 @@ def calculate(cells: Mapping[Cell, Value], formulas: Mapping[Cell, Node]) -> dic
                 path.add(key)
                 stack += [cell for cell in book.waiting(key) if cell not in path]
     return book.results
+
+
+def dependents(formulas: Mapping[Cell, Node], changed: Cell) -> set[Cell]:
+    """The formula cells that read *changed*, directly or through others.
+
+    Every formula cell when there are too many links to follow.
+    """
+    areas = {key: [(ref.sheet or key[0], ref.first, ref.last) for ref in _references(node)]
+             for key, node in formulas.items()}
+    found: set[Cell] = set()
+    queue = [changed]
+    checks = 0
+    while queue:
+        sheet, column, row = queue.pop()
+        checks += len(areas)
+        if checks > _MAX_CELL_READS:
+            return set(formulas)
+        readers = [key for key, read in areas.items() if any(
+            sheet == title and min(c0, c1) <= column <= max(c0, c1) and min(r0, r1) <= row <= max(r0, r1)
+            for title, (c0, r0), (c1, r1) in read)]
+        for key in readers:
+            del areas[key]
+        found.update(readers)
+        queue += readers
+    return found
