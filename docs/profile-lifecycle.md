@@ -97,6 +97,8 @@ nerva -p house rooms replicate ROOM_ID < page.json
 nerva -p house rooms promote ROOM_ID --confirm
 ```
 
+One page holds at most 100 log entries, a message or a tool call each. For a longer room repeat the first two commands before you promote, with `--after-seq N` on `log-page`, where `N` is the `last_seq` that `replicate` answered, until a page has no `entries`.
+
 `promote` answers with a `fencing_proof`. Save that object as `proof.json` and give it to the old owner with `nerva -p demo rooms demote ROOM_ID < proof.json`. From then on the old owner refuses new messages in that room. The new owner refuses the old owner's later log pages at once.
 
 ## Open another profile from the desktop

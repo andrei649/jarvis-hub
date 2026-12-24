@@ -289,9 +289,24 @@ def test_a_chat_outside_a_room_writes_nothing_into_one(hub):
     ({"note": "x"}, {"private": True, "text": "from my notes"}, room_tool_log.PRIVATE_SUMMARY),
     ({"note": "x"}, object(), "object"),
     ({"note": "x"}, {"ok": False, "reason": "Ana Pop is away"}, '{"reason": "Ana Pop is away"}'),
+    # The same words in the escapes a tool's own text form gives them.
+    ({"name": "Иван"}, 'Result: ' + json.dumps({"for": "Иван"}), 'Result: {"for": "[argument]"}'),
+    ({"city": "Ștefan"}, "in " + json.dumps(json.dumps("Ștefan 😀")), 'in "\\"[argument] 😀\\""'),
+    ({"text": "hi\nthere"}, "sent: hi\\nthere", "sent: [argument]"),
+    ({"name": "José"}, "for Jos&eacute; &#74;os&#xe9;", "for [argument]"),
+    ({"name": "Marta"}, "Mar\u200bta, Mar\u00adta left", "[argument] left"),
+    ({"amount": 1500}, "sent 1,500.00 and 1 500 lei", "sent [argument].00 and [argument] lei"),
+    ({"amount": "12.500"}, {"sent": 12500, "of": 13500}, '{"sent": "[argument]", "of": 13500}'),
+    ({"note": "x"}, "is pass%77ord%3Dhunter2hunter2", "is [REDACTED:password_assignment]"),
 ])
 def test_a_summary_has_no_word_of_the_arguments_and_no_key_in_any_shape(asked, answer, shown):
     assert room_tool_log.summary("t", room_tool_log._Asked(asked), {"ok": True, "tool": "t", "result": answer}) == shown
+
+
+@pytest.mark.parametrize("tool", ["session_search", "search_memory", "memory_search"])
+def test_what_a_search_of_other_conversations_found_is_not_copied_into_the_room(tool):
+    found = {"ok": True, "tool": tool, "result": {"hits": [{"text": "said in another chat"}]}}
+    assert room_tool_log.summary(tool, room_tool_log._Asked({"query": "x"}), found) == room_tool_log.PRIVATE_SUMMARY
 
 
 def test_a_key_the_reading_limit_cuts_in_half_is_not_shown():
@@ -359,6 +374,20 @@ def test_tool_rows_never_push_the_conversation_out_and_a_malformed_one_is_only_c
     assert s.history("far")[0] | {"ts": 0} == {
         "role": "tool", "agent": "x", "child": "", "tool": "", "outcome": "", "text": "", "ts": 0,
         "seq": 1, "epoch": 1}
+
+
+def test_a_history_limit_counts_what_was_said_and_not_the_tool_calls_between(tmp_path):
+    s = RoomStore(tmp_path / "r.json", host_id="a")
+    rid = s.create("R")["id"]
+    for n in range(4):
+        s.add_message(rid, "user", f"q{n}")
+        for _ in range(room_tool_log.MAX_CALLS_PER_TURN):
+            s.add_tool_result(rid, agent="friday", child="", tool="t", outcome="ok", summary="s")
+        s.add_message(rid, "assistant", f"a{n}")
+    said = [row["text"] for row in s.history(rid) if row["role"] != "tool"]
+    assert said == ["q0", "a0", "q1", "a1", "q2", "a2", "q3", "a3"]
+    last = s.history(rid, limit=2)
+    assert [last[0]["text"], last[-1]["text"], len(last)] == ["q3", "a3", room_tool_log.MAX_CALLS_PER_TURN + 2]
 
 
 def test_a_room_handed_to_another_host_during_a_turn_takes_no_more_of_it(tmp_path):

@@ -389,11 +389,14 @@ class RoomStore(JsonStore):
             return dict(row)
 
     def history(self, room_id: str, limit: int = 50) -> list[dict]:
+        """The last *limit* messages with the tool calls between them, which do not count."""
         with self._lock:
             room = self._rooms.get(room_id)
             if room is None:
                 return []
-            return list(room["history"])[-max(1, limit):]
+            rows = room["history"]
+            said = [at for at, row in enumerate(rows) if row.get("role") != "tool"]
+            return list(rows if len(said) <= limit else rows[said[-max(1, limit)]:])
 
     # ── H657 replication, promotion & fencing ────────────────────────────────
 

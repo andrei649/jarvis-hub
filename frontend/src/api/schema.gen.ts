@@ -3147,7 +3147,7 @@ export interface paths {
         put?: never;
         /**
          * Creative Export Packs
-         * @description Per-platform export-pack specs (dimensions/format/caption-kind) — never rendered media.
+         * @description Per-platform export packs: the specs, or with an approved `cut` the rendered, measured files.
          */
         post: operations["creative_export_packs_api_creative_export_packs_post"];
         delete?: never;
@@ -22181,6 +22181,11 @@ export interface components {
             title: string;
             /** Targets */
             targets?: string[];
+            /**
+             * Cut
+             * @default
+             */
+            cut: string;
         };
         /** ExportResearchToWorkshopBody */
         ExportResearchToWorkshopBody: {
@@ -22935,6 +22940,8 @@ export interface components {
             secrets?: {
                 [key: string]: string | null;
             } | null;
+            /** Env */
+            env?: unknown | null;
             /** Oauth */
             oauth?: {
                 [key: string]: string;
@@ -23015,6 +23022,8 @@ export interface components {
             secrets?: {
                 [key: string]: string | null;
             } | null;
+            /** Env */
+            env?: unknown | null;
             /** Oauth */
             oauth?: {
                 [key: string]: string;
@@ -23084,6 +23093,8 @@ export interface components {
             secrets?: {
                 [key: string]: string | null;
             } | null;
+            /** Env */
+            env?: unknown | null;
             /** Oauth */
             oauth?: {
                 [key: string]: string;

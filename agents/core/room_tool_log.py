@@ -9,14 +9,17 @@ child completes after the reply.
 
 A tool often repeats its arguments in its answer ("no booking for <name>"). The summary
 therefore loses every word it shares with the arguments of any call the turn made so far,
-its children's included (:func:`summary`), after the credential masks the audit log uses. A re-worded or re-encoded argument cannot be told apart
-from the answer; unbroken runs of 24 letters and digits or more, which is what a longer
-encoded one looks like, are dropped for that reason.
+its children's included (:func:`summary`), after the credential masks the audit log uses.
+The escapes of JSON, web addresses and HTML are read first (:func:`_plain`). An argument put
+in other words or encoded in another way cannot be told apart from the answer; unbroken runs
+of 24 letters and digits or more, which is what a longer encoded one looks like, are dropped
+for that reason.
 """
 
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import re
@@ -48,10 +51,16 @@ _ARGUMENT_LEAVES = 2000
 
 _WORD = re.compile(r"[^\W_]+")
 _DIGITS = re.compile(r"\d(?:[\s().+/-]{0,2}\d){5,}")
+#: A number written in groups: 1,500 or 1 500 for 1500.
+_GROUPED = re.compile(r"(?<!\d)\d{1,3}(?:[,.'’ \u00a0\u202f]\d{3})+(?!\d)")
+_JSON_ESCAPE = re.compile(r"\\+u([0-9a-fA-F]{4})")
+_HTML_ESCAPE = re.compile(r"&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,30});")
 _ENCODED_RUN = re.compile(r"[A-Za-z0-9+=]{24,}")
 _REPEATED = re.compile(re.escape(ARGUMENT) + r"(?:(?:[^\w\[\]]|_){0,3}" + re.escape(ARGUMENT) + ")+")
 _CODE = re.compile(r"[a-z0-9_]{1,64}")
 _TOOL = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
+#: Their answers are pieces of other conversations (``chat_cloud_history`` holds the same three back).
+_CONVERSATION_TOOLS = frozenset({"session_search", "search_memory", "memory_search"})
 
 
 class _Unchecked(Exception):
@@ -61,6 +70,23 @@ class _Unchecked(Exception):
 def _fold(text: str) -> str:
     """*text* without case and accents: a service often answers "Bucuresti" for "București"."""
     return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).casefold()
+
+
+def _plain(text: str) -> str:
+    """*text* as a reader sees it: without the escapes of JSON, web addresses and HTML, and
+    without the characters that show nothing. Both an argument and a key can hide in them."""
+    if "\\" in text:
+        text = _JSON_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+        text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")   # an emoji is two escapes
+    if "%" in text:
+        text = unquote(text)
+    if "&" in text:
+        text = _HTML_ESCAPE.sub(lambda m: html.unescape(m.group()), text)
+    return unicodedata.normalize("NFC", "".join(c for c in text if unicodedata.category(c) != "Cf"))
+
+
+def _digits(text: str) -> str:
+    return re.sub(r"\D", "", text)
 
 
 def _dense(word: str) -> bool:
@@ -87,9 +113,10 @@ class _Asked:
         if self._chars > _ARGUMENT_CHARS:
             raise _Unchecked
         words = {word for leaf in leaves for word in _WORD.findall(_fold(leaf))}
+        words |= {_digits(number) for leaf in leaves for number in _GROUPED.findall(leaf)}
         self.words |= words
         self.text += " ".join(["", *map(_fold, leaves)])
-        self.digits += " ".join(["", *(re.sub(r"\D", "", leaf) for leaf in leaves)])
+        self.digits += " ".join(["", *map(_digits, leaves)])
         self.long |= {word for word in words if len(word) >= (2 if _dense(word) else 6)}
         self.lengths = sorted({len(word) for word in self.long})
 
@@ -107,8 +134,8 @@ class _Asked:
         elif value is not None and not isinstance(value, bool):
             text = unicodedata.normalize("NFC", str(value))
             leaves.append(text)
-            if "%" in text and unquote(text) != text:
-                leaves.append(unquote(text))
+            if _plain(text) != text:
+                leaves.append(_plain(text))
 
     def _holds(self, word: str) -> bool:
         word = _fold(word)
@@ -117,12 +144,15 @@ class _Asked:
         return any(word[at:at + size] in self.long
                    for size in self.lengths for at in range(len(word) - size + 1))
 
+    def _mask_word(self, found: re.Match[str]) -> str:
+        word = found.group()
+        escaped = found.string[:found.start()].endswith("\\")     # the "n" of a written-out line break
+        return ARGUMENT if self._holds(word) or (escaped and self._holds(word[1:])) else word
+
     def mask(self, text: str) -> str:
-        text = unicodedata.normalize("NFC", text)
-        if "%" in text:
-            text = unquote(text)
-        text = _DIGITS.sub(lambda m: ARGUMENT if re.sub(r"\D", "", m.group()) in self.digits else m.group(), text)
-        text = _WORD.sub(lambda m: ARGUMENT if self._holds(m.group()) else m.group(), text)
+        text = _DIGITS.sub(lambda m: ARGUMENT if _digits(m.group()) in self.digits else m.group(), text)
+        text = _GROUPED.sub(lambda m: ARGUMENT if _digits(m.group()) in self.words else m.group(), text)
+        text = _WORD.sub(self._mask_word, text)
         text = text.replace(f"[{ARGUMENT}]", ARGUMENT)     # a mask of a mask, when "argument" was asked
         return _REPEATED.sub(ARGUMENT, _ENCODED_RUN.sub(ENCODED, text))
 
@@ -140,14 +170,14 @@ def _cut(value: Any, left: list[int], depth: int = 0) -> Any:
         room = max(0, left[0])
         left[0] -= len(value)
         if len(value) <= room:
-            return value
+            return _plain(value)
         # Half a key matches no mask: the run the cut falls in goes too.
-        return re.sub(r"\S*\Z", "", value[:room])
+        return _plain(re.sub(r"\S*\Z", "", value[:room]))
     if isinstance(value, (Mapping, list, tuple)):
         if depth >= _READ_DEPTH or left[0] <= 0:
             return "…"
         if isinstance(value, Mapping):
-            return {str(key)[:80]: _cut(item, left, depth + 1) for key, item in list(value.items())[:_READ_ITEMS]}
+            return {_plain(str(key)[:80]): _cut(item, left, depth + 1) for key, item in list(value.items())[:_READ_ITEMS]}
         return [_cut(item, left, depth + 1) for item in value[:_READ_ITEMS]]
     if value is None or isinstance(value, (bool, int, float)):
         return value
@@ -172,7 +202,8 @@ def _is_private(tool: str, result: Any) -> bool:
     from .memory.second_brain import SECOND_BRAIN_TOOLS
 
     inner = result.get("result") if isinstance(result, Mapping) else None
-    return tool in SECOND_BRAIN_TOOLS or (isinstance(inner, Mapping) and inner.get("private") is True)
+    return (tool in SECOND_BRAIN_TOOLS or tool in _CONVERSATION_TOOLS
+            or (isinstance(inner, Mapping) and inner.get("private") is True))
 
 
 def _said(result: Mapping[str, Any]) -> dict[str, Any]:
