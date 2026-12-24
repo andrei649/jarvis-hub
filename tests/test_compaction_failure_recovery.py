@@ -181,3 +181,26 @@ async def test_older_user_messages_beyond_the_limit_are_cut_and_counted_not_sile
     assert len(begun) > len(whole) and shown.count("[message shortened]") == len(begun) - len(whole)
     left_out = 11 - len(begun)
     assert left_out > 0 and f"[{left_out} older user messages left out for length]" in shown
+
+
+@pytest.mark.parametrize("case", ["switched on late", "a message never answered"])
+async def test_a_rolling_view_catches_up_with_the_older_turns_it_has_not_folded(hub, case):  # noqa: F811
+    """The setting is switched on in a conversation that is already long, or the hub stopped
+    once before it answered: the next reply folds everything older, not one exchange of it."""
+    late = case == "switched on late"
+    hub.orch.memory.conversation.persist = True
+    hub.on(context_compression=True, compression_micro_compact=not late, compression_max_tokens=2000)
+    await hub.orch.memory.new_session("conv-1")
+    talk = _Talk(hub, answer=lambda n: _prose(f"REPLY-{n}") + f"END-{n}")
+    asks = [f"ASK-{n}: move the {n} o'clock call. LAST-{n}" for n in range(1, 13)]
+    for n, text in enumerate(asks, 1):
+        if n == 9 and late:
+            hub.on(context_compression=True, compression_micro_compact=True, compression_max_tokens=2000)
+        elif n == 6 and not late:
+            await hub.orch.memory.add_turn("conv-1", "user", "Is anyone there, LOST-1?")
+        shown = await talk.turn(text)
+        if n >= 10:
+            assert all(earlier in shown for earlier in asks[:n - 1]), "the user's messages, word for word"
+            assert late or shown.count("LOST-1") == 1
+            assert n - 1 in _marks(shown, "END") and 1 not in _marks(shown, "END")
+            assert len(shown) // 4 < 2000

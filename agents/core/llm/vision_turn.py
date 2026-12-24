@@ -64,7 +64,7 @@ async def prepare_selected_image_turn(
     # Orchestrator's session is request-local. Restore both context variables even
     # when prompt construction or route selection raises.
     from agents.core import session_runtime
-    from agents.core.orchestrator import _active_session, _session_is_shared
+    from agents.core.orchestrator import Orchestrator, _active_session, _session_is_shared
     from agents.core.skills.tools import bind_carry_preview, reset_carry_turn
 
     session_token = _active_session.set(session_id)
@@ -84,16 +84,16 @@ async def prepare_selected_image_turn(
         with session_runtime.peek(orch, channel="web", session=session_id) as choices:
             choices.stamps = False
             rows = await orch.memory.get_history(session_id, last_n=prior_turns) if prior_turns else []
-            history = "\n".join(render_turn(row, tainted=origin.tainted) for row in rows)
+            # As in any other turn, a request asked before and never answered is there once (D44).
+            history = Orchestrator._without_current_message(
+                orch, "\n".join(render_turn(row, tainted=origin.tainted) for row in rows), question)
             intent = await orch.router.classify_deterministic(question, orch.agents)
             runtime = orch._runtime_state_block() + orch._language_block() + orch._data_grounding_block({})
             turn_text = await orch._build_agent_turn_text(
                 agent_id, question, history=history, runtime_block=runtime, freeze_core=False
             )
             prompt = orch._build_agent_prompt(orch.agents[agent_id], turn_text, intent.context)
-            checkpoint = orch.checkpoints.load(agent_id, session_id)
-            if checkpoint:
-                prompt = f"[RESUMED FROM CHECKPOINT]\n{checkpoint['prompt']}\n---\n{prompt}"
+            prompt = Orchestrator._resumed_prompt(orch.checkpoints.load(agent_id, session_id), question, prompt)
             try:
                 backend, model, route = orch.llm_router.select_backend(agent_id, prompt)
             except LocalBackendUnavailableError as exc:

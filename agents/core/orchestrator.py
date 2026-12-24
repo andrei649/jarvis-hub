@@ -7000,8 +7000,7 @@ class Orchestrator:
                     or _digest(turns[-1]) != append_receipt.tail_digest):
                 return False
             if (document.get("rewound") is True or document.get("foreign_history")
-                    or len(turns) < 4 or len(turns) % 2
-                    or (len(turns) // 2) % cadence):
+                    or len(turns) < 4 or (len(turns) // 2) % cadence):
                 return False
             # A session at memory.max_turns drops its oldest turn on the next append, so a
             # view committed now never loads: every turn bumped the clock, counted a
@@ -7011,15 +7010,19 @@ class Orchestrator:
                 return False
             if any(type(turn) is not dict or turn.get("media") for turn in turns):
                 return False
-            if any(turns[i].get("role") != "user" or turns[i + 1].get("role") != "assistant"
-                   for i in range(0, len(turns), 2)):
+            # A message may have had no reply (the hub stopped): only the last exchange is a pair.
+            if (turns[-2].get("role") != "user"
+                    or any(turn.get("role") not in ("user", "assistant") for turn in turns)):
                 return False
             previous = await asyncio.to_thread(cp.load_micro_view, sid)
             protected = self.get_setting("memory.compression_keep_first", 0)
             protected = protected if type(protected) is int and protected >= 0 else 0
             protected += protected % 2
-            covered = (previous["covered_count"] + 2 if previous else protected + 2)
-            if covered > len(turns) - 2:
+            # Everything before the last exchange, not one exchange at a time: a view that starts
+            # late, or was lost to another compaction, would never reach the recent turns.
+            folded = previous["covered_count"] if previous else protected
+            covered = (len(turns) - 2) // 2 * 2
+            if covered < folded + 2:
                 return False
             threshold = self.get_setting("memory.compression_micro_defrag_threshold_tokens", 2000)
             local = (self._compression_summarizer()
@@ -7027,7 +7030,7 @@ class Orchestrator:
             # Only replies are folded: the prompt takes the user's messages from the history.
             summary = ContextCompressor().micro_summary(
                 turns[protected:covered], prior=previous["summary"] if previous else "",
-                new_turns=turns[covered - 2:covered],
+                new_turns=turns[folded:covered],
                 defrag_threshold_tokens=threshold, keep_prior=local is not None,
             )
             summary_tier = "local-digest"
@@ -7038,7 +7041,7 @@ class Orchestrator:
 
                     source = ContextCompressor(structured=True)
                     prompt = source._summarizer_input(
-                        turns[covered - 2:covered], previous["summary"] if previous else "")
+                        turns[folded:covered], previous["summary"] if previous else "")
                     try:
                         candidate = await asyncio.wait_for(
                             local(prompt), timeout=hold_seconds(self.get_setting(HOLD_SETTING, 10)))
@@ -8060,8 +8063,11 @@ class Orchestrator:
     @staticmethod
     def _resumed_prompt(checkpoint: Optional[dict], text: str, prompt: str) -> str:
         """*prompt* after the one an interrupted turn left behind, unless that turn was asked
-        the same thing: then *prompt* already holds the request and its history."""
-        if not checkpoint or f"{text}\nRespond as " in checkpoint["prompt"]:
+        the same thing: then *prompt* already holds the request and its history. The request
+        is the whole last message of a prompt, with or without the time it was sent (H076)."""
+        same = (r"(?:User said: |\nUser: |\n\n)" + re.escape(text)
+                + r"(?:\n\n\[This message was sent: [^\]\n]*\])?\nRespond as ")
+        if not checkpoint or re.search(same, checkpoint["prompt"]):
             return prompt
         return f"[RESUMED FROM CHECKPOINT]\n{checkpoint['prompt']}\n---\n{prompt}"
 

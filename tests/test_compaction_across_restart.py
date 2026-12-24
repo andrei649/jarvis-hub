@@ -160,12 +160,14 @@ async def test_the_next_prompt_after_a_compacted_tool_turn_is_the_same_after_a_r
         orch.checkpoints.close()
 
 
-@pytest.mark.parametrize(("asked_on", "asked_again_on"), [("/chat", "/chat"), ("/chat", "/chat/stream")])
+@pytest.mark.parametrize(("asked_on", "asked_again_on", "stamps"), [
+    ("/chat", "/chat", False), ("/chat", "/chat/stream", False), ("/chat", "/chat/stream", True)])
 async def test_a_request_sent_again_after_the_hub_died_in_its_compacted_tool_turn_is_there_once(
-        hub, monkeypatch, tmp_path, asked_on, asked_again_on):  # noqa: F811
+        hub, monkeypatch, tmp_path, asked_on, asked_again_on, stamps):  # noqa: F811
     hub.orch.llm_router._claude_available = hub.orch.llm_router._cloud_available = False
     settings_db.put_category("memory", {"context_compression": True, "compression_max_tokens": 1500,
-                                        "context_window": 10, "recall_enabled": True, "session_titles": False})
+                                        "context_window": 10, "recall_enabled": True, "session_titles": False,
+                                        "message_timestamps": stamps})
     room = {"tokens": 5200}
     for backend in hub.clients:
         backend.supports_tools = True

@@ -229,13 +229,16 @@ the next summary starts again from the turns in the window.
 
 ### Keep your own words, fold the older replies
 
-`memory.compression_micro_compact` folds one older exchange after each reply. Only the older
-replies become a summary. Your own older messages stay in the request word for word, newest
+`memory.compression_micro_compact` folds, after each reply, the exchanges before the last one.
+Only the older replies become a summary. Your own older messages stay in the request word for word, newest
 first, in the room that the summary and the recent turns leave: at least an eighth and at most
 half of the compression budget (`memory.compression_max_tokens`, or less for a model with a
-small window). A message
-that does not fit is cut to its first 160 characters and marked `[message shortened]`. The
-summary says how many had no room even for that. Results of tools are not saved with a
+small window). A message that does not fit is cut to its first 160 characters and marked
+`[message shortened]`. The summary says how many had no room even for that. This holds while
+the conversation has fewer than `memory.max_turns` saved turns; at that limit the oldest turn
+goes with every new one, and the request is made from the `memory.context_window` again. With
+`memory.compression_micro_every_n_turns` above 1, the exchanges between two folds can be
+summarised together with your messages when they do not fit. Results of tools are not saved with a
 conversation, so there are none to fold here; inside a running turn the older ones are cut and
 the latest are kept.
 
