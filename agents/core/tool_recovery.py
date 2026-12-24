@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from weakref import WeakValueDictionary
 
+from .persistence.shared_file import reading
 from .turn_notices import record_turn_notice
 
 active_capture = ContextVar("interrupted_reply", default=None)
@@ -121,10 +122,10 @@ def for_questions(cp, sid, instance, questions, queue):
     def read():
         from .session_continuation import history_identity
 
-        with cp._lock:
-            if history_identity(cp._conn, sid)[0] != instance:
+        with reading(cp) as conn:
+            if history_identity(conn, sid)[0] != instance:
                 return []
-            return [tuple(row) for row in cp._conn.execute(
+            return [tuple(row) for row in conn.execute(
                 """SELECT question,tool,read_only,origin,task_id,attempt FROM session_tool_attempts
                    WHERE session_id=? AND instance=? ORDER BY rowid""", (sid, instance))
                     if row[0] in questions]

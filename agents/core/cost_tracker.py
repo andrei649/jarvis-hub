@@ -30,6 +30,7 @@ import tempfile
 import threading
 import time
 from collections import defaultdict
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -202,6 +203,102 @@ class CostMeterUnavailable(ValueError):
 
     def __init__(self):
         super().__init__("cost_meter_unavailable")
+
+
+#: H426 — calls whose rows are on their way into the ledger, per bill, as rows of a day's report.
+#: The turn that made them is over, or about to be, and the daily limit already counts them.
+_awaited: dict[object, list[dict]] = {}
+#: Today's report as last read or written here: what :func:`limit_report` needs of it.
+_known: dict | None = None
+#: How long the daily limit waits for a ledger in use when nothing is known of today yet.
+LIMIT_WAIT = 0.25
+
+
+def expect(rows: list[dict]) -> object:
+    """Count *rows* (arguments of :func:`record`) as spent until each has landed (:func:`landing`)."""
+    waiting = []
+    for row in rows:
+        model, route, endpoint = row.get("model", UNPRICED_MODEL), row.get("route", ""), row.get("endpoint")
+        cost, priced = _quote(row["input_tokens"], row["output_tokens"], model, route, endpoint, row.get("requests", ()))
+        waiting.append({"route": str(route or ""), "model": _row_model(model, endpoint),
+                        "locality": _route_locality(route), "calls": 1, "cost_usd": cost,
+                        "unpriced_calls": int(not priced)})
+    ticket = object()
+    _awaited[ticket] = waiting
+    return ticket
+
+
+@contextmanager
+def landing(ticket: object = None):
+    """The next row of *ticket* is recorded in the body: a reader of the ledger sees it either
+    there or on its way, not both."""
+    with _lock:
+        try:
+            yield
+        finally:
+            if rows := _awaited.get(ticket):
+                rows.pop(0)
+
+
+def arrived(ticket: object) -> None:
+    """Nothing of this bill is on its way any more."""
+    _awaited.pop(ticket, None)
+
+
+def limit_report() -> dict:
+    """:func:`daily_report` of today for the daily limit, with the bills on their way into the
+    ledger counted as if they were there. While the ledger is in use (a slow disk may keep it so)
+    what was last seen of today stands for it, so the event loop does not wait. Raises
+    ``CostMeterUnavailable`` when there is nothing for today."""
+    waiting = _on_their_way()                   # read first: a row that lands in between counts twice, never not at all
+    known = _known
+    fresh = known is not None and known["today"] == _today() and not _state["failed"]
+    if _lock.acquire(timeout=0 if fresh else LIMIT_WAIT):
+        try:
+            waiting, report = _on_their_way(), daily_report()
+        finally:
+            _lock.release()
+    elif fresh:
+        report = known
+    else:
+        raise CostMeterUnavailable()
+    return _with_waiting(report, waiting) if waiting else report
+
+
+def _on_their_way() -> list[dict]:
+    return [row for rows in list(_awaited.values()) for row in list(rows)]
+
+
+def _with_waiting(report: dict, waiting: list[dict]) -> dict:
+    report = {**report, "today_usd": report["today_usd"] + sum(row["cost_usd"] for row in waiting),
+              "today_unpriced_calls": report["today_unpriced_calls"] + sum(row["unpriced_calls"] for row in waiting)}
+    if "rows" in report:
+        rows = {(row["route"], row["model"], row["locality"]): dict(row) for row in report["rows"]}
+        for row in waiting:
+            slot = rows.setdefault((row["route"], row["model"], row["locality"]),
+                                   {**row, "calls": 0, "cost_usd": 0.0, "unpriced_calls": 0})
+            for name in ("calls", "cost_usd", "unpriced_calls"):
+                slot[name] += row[name]
+        report["rows"] = list(rows.values())
+    return report
+
+
+def _remember_unlocked() -> None:
+    global _known
+    today = _today()
+    rows = []
+    for key, slot in _daily_rows.get(today, {}).items():
+        route, model, locality = json.loads(key)
+        rows.append({"route": route, "model": model, "locality": locality,
+                     **{name: slot[name] for name in ("calls", "cost_usd", "unpriced_calls")}})
+    _known = {"today": today, "today_usd": round(_daily.get(today, 0.0), 6),
+              "today_unpriced_calls": sum(row["unpriced_calls"] for row in rows), "rows": rows}
+
+
+def _row_model(model: str, endpoint) -> str:
+    """The model as a row names it: with the owner's endpoint that answered, where one did."""
+    named = endpoint is not None and not isinstance(endpoint, str)
+    return f"{endpoint[0]}/{model}" if named else str(model or UNPRICED_MODEL)
 
 
 def _store_path() -> Path:
@@ -442,6 +539,7 @@ def daily_report(day: str | None = None) -> dict:
                 if detailed > total + 0.000001:
                     raise CostMeterUnavailable()
                 unpriced = sum(slot["unpriced_calls"] for slot in _daily_rows.get(today, {}).values())
+                _remember_unlocked()
                 return {"today": today, "today_usd": round(_daily.get(today, 0.0), 6),
                         "today_unpriced_calls": unpriced,
                         "day": selected, "days": days,
@@ -611,6 +709,17 @@ def _cost_of(price_of_size, input_tokens: int, output_tokens: int, requests) -> 
     return cost, known
 
 
+def _quote(input_tokens: int, output_tokens: int, model: str, route: str, endpoint, requests) -> tuple[float, bool]:
+    """What one call costs, and whether that is the whole price."""
+    provider = endpoint if isinstance(endpoint, str) else ""
+    named = None if isinstance(endpoint, str) else endpoint
+    if named is not None:
+        model = f"{named[0]}/{model}"
+    return _cost_of(
+        (lambda size: _price_for(model, route, provider, size)) if named is None else (lambda _size: named[1]),
+        input_tokens, output_tokens, requests)
+
+
 def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
                      model: str = UNPRICED_MODEL, route: str = "", *,
                      session_id: str = "", purpose: str = "",
@@ -654,10 +763,10 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
     """
     with _lock:
         _load_unlocked()
-        provider = endpoint if isinstance(endpoint, str) else ""
-        named = None if isinstance(endpoint, str) else endpoint
-        if named is not None:
-            model = f"{named[0]}/{model}"
+        # What is known of a call that is only partly priced still counts toward the daily limit.
+        call_cost, priced = _quote(input_tokens, output_tokens, model, route, endpoint, requests)
+        if endpoint is not None and not isinstance(endpoint, str):
+            model = f"{endpoint[0]}/{model}"
         entry = _usage[agent_name]
         if entry["calls"] and not entry.get("models"):
             # The pre-model rollup named only its last model. Preserve that
@@ -672,10 +781,6 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
         entry["calls"] += 1
         entry["model"] = model
         cached = [sum((*item, 0, 0)[place] for item in requests) for place in (2, 3)]
-        # What is known of a call that is only partly priced still counts toward the daily limit.
-        call_cost, priced = _cost_of(
-            (lambda size: _price_for(model, route, provider, size)) if named is None else (lambda _size: named[1]),
-            input_tokens, output_tokens, requests)
         if not priced:
             logger.debug("model %r (route %r) has no known price for this call", model, route)
             entry["unpriced_calls"] += 1
@@ -731,6 +836,7 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
         _record_session_unlocked(session_id, purpose, input_tokens, output_tokens, call_cost,
                                  priced=priced)
         _save_unlocked()
+        _remember_unlocked()
         return {"model": model, "locality": locality, "input_tokens": input_tokens,
                 "output_tokens": output_tokens, "cost_usd": call_cost, "priced": priced}
 
@@ -1004,12 +1110,15 @@ def apm_summary() -> dict:
 
 def reset():
     """Reset all counters (for testing)."""
+    global _known
     with _lock:
         _usage.clear()
         _daily.clear()
         _daily_rows.clear()
         _daily_unmeasured.clear()
         _sessions.clear()
+        _awaited.clear()
+        _known = None
         _state["failed"] = False
         _state["reset"] = True
         _state["reset_stamp"] = _store_stamp()

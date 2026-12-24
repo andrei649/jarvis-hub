@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 
 from .memory import earlier_turns, persistence
 from .memory.manager import RewindRefused
+from .persistence.shared_file import reading
 from .security.scanner import SecretScanner
 from .session_continuation import (
     MAX_TURNS,
@@ -48,8 +49,8 @@ async def read_transcript(orch, session_id, *, references=False, transfer=False,
             from .session_read_state import read_state_locked
 
             cp = orch.checkpoints
-            with cp._lock:
-                state = read_state_locked(cp._conn, session_id, expected[1], history)
+            with reading(cp) as conn:
+                state = read_state_locked(conn, session_id, expected[1], history)
             return _encode({**json.loads(raw), **state})
         return raw
 
@@ -65,8 +66,8 @@ async def _leased(orch, session_id, **lease):
         cp = orch.checkpoints
         if cp._conn is None:
             raise ContinuationRefused("continuation_unavailable", 503)
-        with cp._lock:
-            expected = identity(cp._conn, session_id)
+        with reading(cp) as conn:
+            expected = identity(conn, session_id)
             if expected is None:
                 raise ContinuationRefused("session_not_found", 404)
         yield expected
@@ -183,10 +184,10 @@ async def read_page_rows(orch, session_id, *, max_wait):
             async with orch.memory._lock:
                 orch.memory._ensure_rewind_ready(session_id, activate=False)
             history = await load_for_paging(orch, session_id)
-            with cp._lock:
-                if identity(cp._conn, session_id) != expected:
+            with reading(cp) as conn:
+                if identity(conn, session_id) != expected:
                     raise ContinuationRefused("history_identity_changed")
-                foreign = status_locked(cp._conn, session_id).tainted
+                foreign = status_locked(conn, session_id).tainted
             history, _first = await asyncio.to_thread(whole_history, orch, session_id, expected[1], history)
             await asyncio.to_thread(_lineage, orch, session_id, foreign, history)
         except (RewindRefused, ForeignHistoryRefused) as exc:
@@ -217,8 +218,8 @@ async def reviewed_transcript(orch, session_id, *, references=False, transfer=Fa
             history = await orch.memory.get_history(session_id)
         except RewindRefused as exc:
             raise ContinuationRefused("invalid_history") from exc
-        with cp._lock:
-            if identity(cp._conn, session_id) != expected:
+        with reading(cp) as conn:
+            if identity(conn, session_id) != expected:
                 raise ContinuationRefused("history_identity_changed")
         if not isinstance(history, list):
             raise ContinuationRefused("invalid_history")
@@ -226,8 +227,8 @@ async def reviewed_transcript(orch, session_id, *, references=False, transfer=Fa
             raise ContinuationRefused("transcript_too_large", 413)
         from .foreign_history import ForeignHistoryRefused, status_locked
         try:
-            with cp._lock:
-                foreign = status_locked(cp._conn, session_id).tainted
+            with reading(cp) as conn:
+                foreign = status_locked(conn, session_id).tainted
             whole, first = await asyncio.to_thread(whole_history, orch, session_id, expected[1], history)
             await asyncio.to_thread(_lineage, orch, session_id, foreign, whole)
         except ForeignHistoryRefused as exc:
@@ -259,12 +260,12 @@ async def reviewed_transcript(orch, session_id, *, references=False, transfer=Fa
                 row["interrupted_reply"]["text"] = scanner.redact(row["interrupted_reply"]["text"])
             if references and can_reference:
                 row["reference_revision"] = _revision(expected, session_id, row)
-        with cp._lock:
-            if identity(cp._conn, session_id) != expected:
+        with reading(cp) as conn:
+            if identity(conn, session_id) != expected:
                 raise ContinuationRefused("history_identity_changed")
             if transfer:
                 from .session_import import placement_fields
-                row = cp._conn.execute("SELECT metadata FROM sessions WHERE id=?", (session_id,)).fetchone()
+                row = conn.execute("SELECT metadata FROM sessions WHERE id=?", (session_id,)).fetchone()
                 placement = placement_fields(json.loads(row[0] or "{}"))
                 if placement["title"]:
                     placement["title"] = scanner.redact(placement["title"])

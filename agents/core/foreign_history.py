@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
 
+from .persistence.shared_file import reading
 from .validation import is_valid_session_id
 
 SOURCES = frozenset({"claude", "codex", "hermes", "nerva"})
@@ -96,7 +97,7 @@ def status(checkpoints, sid: str) -> Origin:
     if conn is None:
         raise ForeignHistoryRefused()
     try:
-        with checkpoints._lock:
+        with reading(checkpoints) as conn:
             return status_locked(conn, sid)
     except (sqlite3.Error, ValueError, TypeError, UnicodeError) as exc:
         raise ForeignHistoryRefused() from exc

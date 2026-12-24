@@ -98,6 +98,7 @@ from . import session_access  # H435: who may read a kept conversation
 from . import session_runtime  # H076: the model, effort and voice chosen for a turn
 from . import turn_runtime  # H061: who owns a running turn, the cap, what idle chats keep
 from . import agent_overrides  # H260: each agent's own model and on/off switch
+from .persistence.shared_file import reading  # H426
 from .plugin_manager import PluginManager  # CLN-2: owns the live-plugin registry + I/O
 from .learning.loop import LearningLoop
 from .skills.loader import SkillLoader
@@ -463,8 +464,8 @@ _TURN_METER_MAPS: contextvars.ContextVar = contextvars.ContextVar(
 #: H413: the turn's deferred session-title upgrade, started once its reply is final
 #: (Hermes titles after the first response, so the title call never competes with it).
 _TURN_TITLE: contextvars.ContextVar = contextvars.ContextVar("jarvis_turn_title", default=None)
-#: The session whose title was made from this turn's question ("" when none was).
-_TURN_NAMED: contextvars.ContextVar = contextvars.ContextVar("jarvis_turn_named", default="")
+#: ``(session, the queued write)`` of a title made from this turn's question, else None.
+_TURN_NAMED: contextvars.ContextVar = contextvars.ContextVar("jarvis_turn_named", default=None)
 _TURN_CHAT_OUTCOMES: contextvars.ContextVar = contextvars.ContextVar("jarvis_chat_outcomes", default=None)
 
 _active_session: contextvars.ContextVar = contextvars.ContextVar(
@@ -2221,7 +2222,7 @@ class Orchestrator:
             manager = getattr(self, "checkpoints", None)
             conn = getattr(manager, "_conn", None)
             if conn is not None:
-                with manager._lock:
+                with reading(manager) as conn:
                     for table in ("session_continuations", "session_imports"):
                         try:
                             row = conn.execute(f"SELECT 1 FROM {table} WHERE session_id=?",  # nosec B608 - fixed table names
@@ -2262,7 +2263,7 @@ class Orchestrator:
             manager = getattr(self, "checkpoints", None)
             conn = getattr(manager, "_conn", None)
             if conn is not None:
-                with manager._lock:
+                with reading(manager) as conn:
                     for table in ("session_imports",):
                         try:
                             row = conn.execute(f"SELECT 1 FROM {table} WHERE session_id=?",  # nosec B608 - fixed table names
@@ -2611,6 +2612,9 @@ class Orchestrator:
         reopen = getattr(getattr(self, "memory", None), "reopen_embeddings", None)
         if reopen is not None:
             reopen()
+        from .memory.persist_lane import LANE
+
+        LANE.reopen()
         prior_lifecycle = self.__dict__.get("_channel_lifecycle")
         if prior_lifecycle is not None and prior_lifecycle.closed:
             # Reopen the persisted route index; retain transcript/session IDs.
@@ -2704,33 +2708,77 @@ class Orchestrator:
         # Close all active plugins gracefully (CLN-2: owned by PluginManager), within a
         # budget (H677).
         await bounded(self.plugin_manager.close_all(), CLOSE_STEP_BUDGET, "plugin close")
-        # H428 — turn embeddings are written in the background: give the queue a
-        # bounded chance to land before the backends close, and say what it dropped.
-        memory = getattr(self, "memory", None)
-        flush = getattr(memory, "flush_embeddings", None)
-        drain = getattr(memory, "drain_embeddings", None)
-        if drain is not None:
-            # H426 — the memory manager's own drain: it closes the queue first (nothing
-            # queued later is written after it) and counts what it dropped.
-            from agents.core.lifecycle_budget import MEMORY_DRAIN_BUDGET
-
-            try:
-                await drain(MEMORY_DRAIN_BUDGET)
-            except Exception as e:
-                logger.warning(f"Error draining turn embeddings: {e}")
-        elif flush is not None:
-            try:
-                await asyncio.wait_for(flush(), timeout=5.0)
-            except asyncio.TimeoutError:
-                # Nothing still queued may write after the backends close: the rest is
-                # dropped (a write already inside the store may still complete).
-                discard = getattr(memory, "discard_pending_embeddings", None)
-                if discard is not None:
-                    discard()
-                logger.warning("shutdown: queued turn embeddings did not land within 5s; the rest are dropped")
-            except Exception as e:
-                logger.warning(f"Error flushing turn embeddings: {e}")
+        await self.drain_writes()
         logger.info("Channels stopped")
+
+    @staticmethod
+    async def _flush_embeddings_or_drop(memory) -> dict:
+        """The drain of a memory that has no ``drain_embeddings`` of its own."""
+        try:
+            await asyncio.wait_for(memory.flush_embeddings(), timeout=5.0)
+        except asyncio.TimeoutError:
+            # Nothing still queued may write after the backends close: the rest is
+            # dropped (a write already inside the store may still complete).
+            discard = getattr(memory, "discard_pending_embeddings", None)
+            if discard is not None:
+                discard()
+            logger.warning("shutdown: queued turn embeddings did not land within 5s; the rest are dropped")
+            return {"status": "timed_out"}
+        return {"status": "drained"}
+
+    async def drain_writes(self) -> dict:
+        """H426 — the stop's drain: chat messages, what finished turns leave behind and queued
+        recall entries (H428) get ``MEMORY_DRAIN_BUDGET`` seconds, all at the same time. What was
+        not confirmed by then is counted and named by how much it matters: a message that is not
+        in its transcript, a record derived from a turn, an entry only recall misses."""
+        from . import after_turn
+        from .lifecycle_budget import MEMORY_DRAIN_BUDGET
+        from .memory.persist_lane import LANE
+
+        memory = getattr(self, "memory", None)
+        again = getattr(getattr(memory, "conversation", None), "save_again", None)
+        if callable(again):
+            again()                                 # what an earlier save could not write
+        names = ["transcript", "after_turn", "bills"]
+        drains = [LANE.drain(MEMORY_DRAIN_BUDGET), after_turn.queue_of(self).drain(MEMORY_DRAIN_BUDGET),
+                  after_turn.bills_of(self).drain(MEMORY_DRAIN_BUDGET)]
+        embeddings = getattr(memory, "drain_embeddings", None)
+        if embeddings is not None:
+            # It closes the queue first: nothing queued later is written after it.
+            names.append("recall")
+            drains.append(embeddings(MEMORY_DRAIN_BUDGET))
+        elif getattr(memory, "flush_embeddings", None) is not None:
+            names.append("recall")
+            drains.append(self._flush_embeddings_or_drop(memory))
+        report = {}
+        for name, result in zip(names, await asyncio.gather(*drains, return_exceptions=True), strict=True):
+            if isinstance(result, BaseException):
+                logger.warning("shutdown: the %s writes could not be drained: %s", name, result)
+                result = {"error": type(result).__name__}
+            report[name] = result
+        unsaved = getattr(getattr(memory, "conversation", None), "unsaved", ())
+        report["transcript"]["unsaved_conversations"] = len(unsaved)
+        self.shutdown_drain_report = report
+        chat, records = report["transcript"], report["after_turn"]
+        if chat.get("abandoned"):
+            logger.error("shutdown: %d chat message(s) in %d conversation(s) were not confirmed on disk within "
+                         "%.1fs; a write already under way may still complete",
+                         chat["abandoned"], chat["conversations"], MEMORY_DRAIN_BUDGET)
+        if unsaved:
+            logger.error("shutdown: %d conversation(s) hold messages that the disk refused", len(unsaved))
+        elif chat.get("queued") and not chat.get("abandoned"):
+            logger.info("shutdown: all %d queued chat message(s) are on disk", chat["queued"])
+        if records.get("abandoned"):
+            logger.warning("shutdown: the records of %d finished turn(s) were not completed within %.1fs "
+                           "(checkpoint, audit line, learned names); their messages are not affected",
+                           records["abandoned"], MEMORY_DRAIN_BUDGET)
+        if chat.get("notes"):
+            logger.warning("shutdown: %d small record(s) about a conversation (who wrote, its title) were not "
+                           "completed within %.1fs", chat["notes"], MEMORY_DRAIN_BUDGET)
+        if report["bills"].get("abandoned"):
+            logger.error("shutdown: what %d turn(s) cost was not confirmed in the cost record within %.1fs; "
+                         "today's total there may be too low", report["bills"]["abandoned"], MEMORY_DRAIN_BUDGET)
+        return report
 
     async def channel_handler(self, text: str, channel: str = "voice", **kwargs) -> Optional[str]:
         """Admit ingress before pending-input interception or conversation changes."""
@@ -3478,6 +3526,9 @@ class Orchestrator:
             async with self.turn_lease(base) as acquired:
                 if not acquired:
                     return turn_runtime.refusal_reply(TURN_BUSY_REPLY)
+                from .after_turn import settled
+
+                await settled(self, base)       # H426: what is left, copied or undone is on disk first
                 if change.kind == "open":
                     return await Orchestrator._open_direct_session(self, base, change)
                 return await Orchestrator._replace_direct_session(self, base, change)
@@ -3578,7 +3629,7 @@ class Orchestrator:
             await Orchestrator._note_turn_message(self, text, channel)   # H379
             await self.memory.add_turn(self.session_id, "user", text, channel=channel,
                                        **({"contributors": []} if isinstance(self.memory, MemoryManager) else {}))
-            own_messages.note_others(self.__dict__.get("checkpoints"), self.session_id)
+            own_messages.note_others_later(self.__dict__.get("checkpoints"), self.session_id)
             return None
         async with self.turn_lease() as acquired:
             if not acquired:
@@ -4162,8 +4213,9 @@ class Orchestrator:
         inner_origin = current_action_origin()
         try:
             await Orchestrator._guard_media_history(self, getattr(self, "session_id", None) or "default")
-            with session_runtime.surface_scope(channel), Orchestrator._own_bill(self, prompt, channel):
-                responses = await self._call_agents_parallel([agent_id], prompt, {}, {})
+            with session_runtime.surface_scope(channel):
+                async with Orchestrator._own_bill(self, prompt, channel):
+                    responses = await self._call_agents_parallel([agent_id], prompt, {}, {})
             inner_origin = current_action_origin()
         except CompactionClockRefused:
             return CONTEXT_REFUSED_REPLY, CONTEXT_REFUSED_REPLY
@@ -4344,59 +4396,126 @@ class Orchestrator:
         earlier = self._last_model_calls.get(agent_id, []) if turn_meter() is not None else []
         self._last_model_calls[agent_id] = [*earlier, *rows]
 
-    def _settle_bill(self, text: str, purpose: str = "turn") -> None:
-        """Write the cost rows nobody wrote: of a turn that was cancelled or refused before its
-        interactions were recorded, and of a completion that records none. Money already
-        spent counts toward the daily cap however the turn ended."""
+    def _unbilled_rows(self, text: str, purpose: str = "turn") -> dict[str, list[dict]]:
+        """Take the cost rows nobody wrote off this turn: of one that was cancelled or refused
+        before its answer, and of a completion that records none. Money already spent counts
+        toward the daily cap however the turn ended."""
         from .cost_tracker import route_bills_nothing
 
         maps = turn_meter() or {}
         runs = list(maps.pop("_last_model_calls", {}).items())
         if merged := maps.pop("_last_merge_calls", None):
             runs.append(("jarvis", merged))
+        bill: dict[str, list[dict]] = {}
         try:
             for agent_id, rows in runs:
                 paid = [row for row in rows if not route_bills_nothing(row.route)
                         and (row.answered or (row.usage is not None and row.usage.reported))]
                 if paid:
-                    Orchestrator._record_model_calls(self, agent_id, paid, estimate_tokens(text), 0, purpose)
+                    bill.setdefault(agent_id, []).extend(Orchestrator._model_call_rows(
+                        self, agent_id, paid, estimate_tokens(text), 0, purpose))
         except Exception:
             logger.warning("cost record of an unrecorded turn skipped", exc_info=True)
+        return bill
 
-    @contextmanager
-    def _own_bill(self, text: str, purpose: str):
+    def _queue_bill(self, bill: dict, metered: dict | None = None) -> "asyncio.Task | None":
+        """H426: write a bill's rows into the cost ledger off the turn, behind no save and no other
+        record: only bills wait for bills. The daily limit counts them from this moment. *metered*
+        is given each part as it was metered."""
+        if not bill:
+            return None
+        from agents.core import cost_tracker
+
+        from . import after_turn
+
+        written = {} if metered is None else metered
+        ticket = cost_tracker.expect([row for rows in bill.values() for row in rows if "unanswered" not in row])
+
+        def write():
+            try:
+                for name, rows in bill.items():
+                    written[name] = Orchestrator._write_call_rows(rows, ticket)
+            finally:
+                cost_tracker.arrived(ticket)
+
+        return after_turn.bills_of(self).submit(self.session_id, [("cost", lambda: asyncio.to_thread(write))])
+
+    @asynccontextmanager
+    async def _own_bill(self, text: str, purpose: str):
         """A completion outside the conversation pipeline: meter maps and cost rows of its own."""
+        from . import after_turn
         from .turn_usage import separately_billed_run
 
-        token = _TURN_METER_MAPS.set({})
+        token, bill = _TURN_METER_MAPS.set({}), None
         try:
             with separately_billed_run():
                 try:
                     yield
                 finally:
-                    Orchestrator._settle_bill(self, text, purpose)
+                    bill = Orchestrator._queue_bill(self, Orchestrator._unbilled_rows(self, text, purpose))
         finally:
             _TURN_METER_MAPS.reset(token)
+            await after_turn.moment(bill)
 
     def _record_model_calls(self, agent_id: str, rows, prompt_tokens: int, reply_tokens: int,
                             purpose: str = "turn") -> dict | None:
         """One ledger row per model, each priced as itself (H374). Returns them as one call,
         named after the model that finished; it has a known price only when every row has."""
+        return Orchestrator._write_call_rows(
+            Orchestrator._model_call_rows(self, agent_id, rows, prompt_tokens, reply_tokens, purpose))
+
+    def _model_call_rows(self, agent_id: str, rows, prompt_tokens: int, reply_tokens: int,
+                         purpose: str = "turn") -> list[dict]:
+        """:meth:`_record_model_calls`, not written yet: the arguments of ``cost_tracker.record``."""
         from agents.core import cost_tracker
 
         # A background completion that no turn bound to a session belongs to none.
         session = ("" if purpose != "turn" and _active_session.get() is _SESSION_UNSET
                    else Orchestrator._review_key(getattr(self, "session_id", None)))
-        metered = None
+        bill = []
         for index, row in enumerate(rows, 1):
             inputs, outputs, counted = _billable_calls(
                 row, prompt_tokens, reply_tokens if index == len(rows) else 0)
-            metered = _joined_metered(metered, cost_tracker.record(
-                agent_id, inputs, outputs, model=row.model or cost_tracker.UNPRICED_MODEL,
-                provider_usage=counted, route=row.route or "", endpoint=row.endpoint,
-                requests=getattr(row.usage, "each", ()),
-                session_id=session, purpose=purpose) or _unmetered_call(inputs, outputs))
-        return metered
+            bill.append({"agent_name": agent_id, "input_tokens": inputs, "output_tokens": outputs,
+                         "model": row.model or cost_tracker.UNPRICED_MODEL, "provider_usage": counted,
+                         "route": row.route or "", "endpoint": row.endpoint,
+                         "requests": getattr(row.usage, "each", ()), "session_id": session, "purpose": purpose})
+        return bill
+
+    @staticmethod
+    def _write_call_rows(rows: list[dict], ticket: object = None) -> dict | None:
+        """Write one answer's rows; the call as it was metered, None without one. *ticket* is the
+        one they were expected under."""
+        from agents.core import cost_tracker
+
+        metered = nothing = None
+        for row in rows:
+            given = dict(row)
+            if "unanswered" in given:           # H370: made in ``_answer_rows``
+                nothing = Orchestrator._write_unanswered(given)
+                continue
+            agent, inputs, outputs = (given.pop(key) for key in ("agent_name", "input_tokens", "output_tokens"))
+            try:
+                with cost_tracker.landing(ticket):
+                    taken = cost_tracker.record(agent, inputs, outputs, **given)
+            except Exception:
+                logger.debug("cost record skipped", exc_info=True)
+                taken = None
+            metered = _joined_metered(metered, taken or _unmetered_call(inputs, outputs))
+        return metered or nothing
+
+    @staticmethod
+    def _write_unanswered(row: dict) -> dict:
+        """Count cloud calls without an answer; one the daily limit held was never made."""
+        from agents.core import cost_tracker
+
+        if not row["held"]:
+            try:
+                cost_tracker.record_unmeasured(row["agent_name"], purpose=row["purpose"], calls=row["unanswered"],
+                                               session_id=row["session_id"])
+            except Exception:
+                logger.debug("record of an unanswered call skipped", exc_info=True)
+        return {**_unmetered_call(0, 0), "model": row["model"], "locality": "cloud", "priced": row["held"]}
 
     async def _guard_foreign_turn(self, sid: str) -> None:
         """Check server-owned lineage before even a direct command reads history."""
@@ -4575,7 +4694,8 @@ class Orchestrator:
             skill_bundles.reset_turn(bundle_token)
             reset_carry_turn(carry_token)
             reset_action_origin(origin_token)
-            Orchestrator._settle_bill(self, text)   # H374: paid calls of a turn that ended early
+            # H374: paid calls of a turn that ended early
+            bill = Orchestrator._queue_bill(self, Orchestrator._unbilled_rows(self, text))
             _TURN_METER_MAPS.reset(meter_token)
             project_context.reset(project_token)
             project_skills.reset_turn(project_skills_token)
@@ -4589,6 +4709,9 @@ class Orchestrator:
                     await Orchestrator._note_turn_taint(self, session_id, taint_reason)
                 elif read_unproven:
                     await Orchestrator._note_turn_taint(self, session_id, RECALLED_UNPROVEN)
+                from . import after_turn
+
+                await after_turn.moment(bill)
             finally:
                 turn_tools.end()
 
@@ -5641,7 +5764,7 @@ class Orchestrator:
         from . import session_titles
         from .action_origin import INBOUND_ACTION_ORIGIN, INTERNAL_TURN_CHANNELS
 
-        _TURN_NAMED.set("")
+        _TURN_NAMED.set(None)
         try:
             if str(channel or "").strip().lower() in INTERNAL_TURN_CHANNELS:
                 return
@@ -5653,12 +5776,12 @@ class Orchestrator:
             session = str(getattr(self, "session_id", "") or "")
             if manager is None or not session or self.get_setting(session_titles.SETTING, True) is False:
                 return
-            if manager.session_title(session).get("title"):
+            if session_titles.on_its_way(manager, session) or manager.session_title(session).get("title"):
                 return
             title = session_titles.instant_title(text)
-            if not title or not manager.set_session_title(session, title, session_titles.FIRST_WORDS):
+            if not title:
                 return
-            _TURN_NAMED.set(session)
+            _TURN_NAMED.set((session, session_titles.set_later(manager, session, title)))   # H426
             generate = None if session_access.public_session(session) else self._session_titler()
         except Exception:
             logger.warning("session title skipped", exc_info=True)
@@ -5696,6 +5819,8 @@ class Orchestrator:
         """The local model's name replaces the first-words title, and only that one."""
         from . import session_titles
 
+        if not await session_titles.replaceable(manager, session):      # H426: written by now, or lost
+            return False
         title = await session_titles.model_title(text, generate)
         if not title:
             return False
@@ -6203,9 +6328,9 @@ class Orchestrator:
         with no speaker is the hub's own, unless another person's request started it."""
         checkpoints = self.__dict__.get("checkpoints")
         if _turn_is_guest() or (_turn_principal.get() is None and own_messages.requested_by_another()):
-            own_messages.note_others(checkpoints, self.session_id)
+            own_messages.note_others_later(checkpoints, self.session_id)
         elif current_principal().admin is True and isinstance(text, str):
-            own_messages.note(checkpoints, self.session_id, text)
+            own_messages.note_later(checkpoints, self.session_id, text)
 
     def _begin_chat_outcomes(self):
         """Freeze authoritative observations only after accepting a real user turn."""
@@ -7210,8 +7335,11 @@ class Orchestrator:
     async def _open_turn_title(self, contributors: list[str] | None) -> None:
         """Record that a title made from this turn's question may be shown, once the reply
         says that no strictly local agent took part."""
-        named = _TURN_NAMED.get()
-        if named and named == str(self.session_id or "") and local_hold.open_contributors(contributors):
+        from . import session_titles
+
+        named, written = _TURN_NAMED.get() or ("", None)
+        if (named and named == str(self.session_id or "") and local_hold.open_contributors(contributors)
+                and await session_titles.taken(written)):
             await asyncio.to_thread(self.checkpoints.open_session_title, named)
 
     async def _complete_llm_turn(
@@ -7297,48 +7425,45 @@ class Orchestrator:
         if contributors is not None and isinstance(self.memory, MemoryManager):
             turn_fields["contributors"] = contributors
         turn_fields.update(Orchestrator._exchange_mark(self, local_hold.answer))
+        # H426: the money is written down first, and waits for nobody's save.
+        metered, bill, billing = {}, None, turn_meter()
+        if billing is not None:
+            due = Orchestrator._turn_bill(self, text, responses, synthesized, route_name)
+            due.update({f"{name} (no answer)": rows for name, rows in Orchestrator._unbilled_rows(self, text).items()})
+            bill = Orchestrator._queue_bill(self, due, metered)
+            billing["_turn_bill"] = metered
         append_receipt = await self.memory.add_turn(
             self.session_id, "assistant", synthesized, agent_id=responder_id, **turn_fields)
         local_hold.note_reply(contributors)
         # H495: the conversation masked its copy; so does everything kept or logged from here
         # on (the plan, the checkpoint, the traces, the lessons). The caller still has the reply.
         text, synthesized, responses = await asyncio.to_thread(scrub_record, (text, synthesized, responses))
-        await Orchestrator._open_turn_title(self, contributors)
+        conversation = getattr(self.memory, "conversation", None)
+        busy = getattr(conversation, "saving", None)
+        saving = callable(busy) and busy(self.session_id) is True
         state = _TURN_CHAT_OUTCOMES.get()
-        if state is not None and not failed:
+        if state is not None and not failed and not saving:
             state["persisted"] = True
-        from .plan_commands import finish_plan_turn
-
-        # H668: no-op unless /plan; a failed plan turn clears its mark and saves nothing.
-        await finish_plan_turn(str(self.session_id or ""), synthesized, failed=failed)
         await self._maybe_micro_compact(
             synthesized, responder_id=responder_id, append_receipt=append_receipt)
-        await self._maybe_checkpoint()
-        await asyncio.to_thread(self._log_session, text, intent, responses, synthesized)
-        await asyncio.to_thread(
-            self._record_interactions, text, responses, synthesized, route_name, channel
-        )
-        event = SecurityEvent(
-            event_type=SecurityEventType.LLM_CALL,
-            timestamp=time.time(),
-            findings=[],
-            # SEC-071: redact BEFORE the 100-char cap — truncating first can
-            # split a key so no scanner pattern matches the remainder.
-            content_preview=self.audit.preview(synthesized, 100),
-            action_taken=action_taken,
-        )
-        await asyncio.to_thread(self.audit.log, event)
-        self._nudge_persona_after_turn(responder_id, synthesized)
-        await self._record_living_memory_after_turn(
-            user_text=text,
-            assistant_text=synthesized,
-            responder_id=responder_id,
-            channel=channel,
-        )
-        self._update_cognition(
-            text, intent, plugin_data, synthesized,
-            t_classify, t_route, t_plugin, t_synthesize,
-        )
+        from . import after_turn
+        from .memory import persist_lane
+
+        steps = Orchestrator._turn_records(
+            self, text=text, intent=intent, plugin_data=plugin_data, responses=responses,
+            synthesized=synthesized, responder_id=responder_id, route_name=route_name, channel=channel,
+            action_taken=action_taken, contributors=contributors, failed=failed,
+            timings=(t_classify, t_route, t_plugin, t_synthesize), bill=bill)
+        queue = after_turn.queue_of(self)
+        records = queue.submit(
+            self.session_id, steps,
+            first=functools.partial(conversation.settled, self.session_id, None) if saving else None)
+        # H426: on an ordinary disk they are in place when the reply is handed over.
+        awaited = set() if saving or queue.behind() else {records}
+        if bill is not None and not after_turn.bills_of(self).behind():
+            awaited.add(bill)
+        if awaited:
+            await asyncio.wait(awaited, timeout=persist_lane.SAVE_GRACE)
         # H20 learning loop: fire-and-forget per-turn review (default-off, gated
         # inside — cognition.review_enabled + cadence/daily budget). Never blocks
         # the turn; never raises into the seam. H675: bounded by every agent that
@@ -7346,6 +7471,57 @@ class Orchestrator:
         answered = (responder_id, *(responses if isinstance(responses, dict) else ()))
         self._spawn_background_review(text, synthesized, channel, agents=answered)
         self._spawn_fact_extraction(text, synthesized, channel)
+
+    def _turn_records(self, *, text, intent, plugin_data, responses, synthesized, responder_id, route_name,
+                      channel, action_taken, contributors, failed, timings, bill=None) -> list:
+        """H426 — what a finished turn leaves in the hub's stores, as ordered steps for
+        ``after_turn``. They may run when the turn is over, so what belongs to the turn alone (its
+        session, its plan mark, its meters) is handed to them here. *bill* is its queued bill."""
+        from .plan_commands import finish_plan_turn, give_plan_turn, take_plan_turn
+
+        sid, plan = self.session_id, take_plan_turn()
+        meters = None if turn_meter() is None else dict(turn_meter())
+
+        def hand_over():
+            _active_session.set(sid)
+            if meters is not None:
+                _TURN_METER_MAPS.set(meters)
+
+        async def save_plan():
+            # H668: no-op unless /plan; a failed plan turn clears its mark and saves nothing.
+            give_plan_turn(plan)
+            await finish_plan_turn(str(sid or ""), synthesized, failed=failed)
+
+        def audit():
+            event = SecurityEvent(
+                event_type=SecurityEventType.LLM_CALL,
+                timestamp=time.time(),
+                findings=[],
+                # SEC-071: redact BEFORE the 100-char cap — truncating first can
+                # split a key so no scanner pattern matches the remainder.
+                content_preview=self.audit.preview(synthesized, 100),
+                action_taken=action_taken,
+            )
+            return asyncio.to_thread(self.audit.log, event)
+
+        async def interactions():
+            if bill is not None:            # what the turn cost is part of what is recorded
+                await asyncio.wait({bill})
+            await asyncio.to_thread(self._record_interactions, text, responses, synthesized, route_name, channel)
+
+        return [
+            ("turn", hand_over),
+            ("title", lambda: Orchestrator._open_turn_title(self, contributors)),
+            ("plan", save_plan),
+            ("checkpoint", lambda: self._maybe_checkpoint()),
+            ("log", lambda: asyncio.to_thread(self._log_session, text, intent, responses, synthesized)),
+            ("interactions", interactions),
+            ("audit", audit),
+            ("persona", lambda: self._nudge_persona_after_turn(responder_id, synthesized)),
+            ("living memory", lambda: self._record_living_memory_after_turn(
+                user_text=text, assistant_text=synthesized, responder_id=responder_id, channel=channel)),
+            ("trace", lambda: self._update_cognition(text, intent, plugin_data, synthesized, *timings)),
+        ]
 
     async def complete_selected_image_turn(
         self, *, session_id: str, agent_id: str, question: str, answer: str,
@@ -8648,6 +8824,112 @@ class Orchestrator:
         if updater is not None and not keeps_its_own_data(self.memory.graph):
             updater.redraw()                     # H432: the default map starts empty, the timeline does not
 
+    def _answer_tokens(self, agent_id: str, resp: str, text: str) -> tuple:
+        """``(usage, what of it can be billed or None, input, output, cached tokens)`` of one answer."""
+        cached_prefix = getattr(self, "_last_cached_tokens", {}).get(agent_id, 0)
+        # H363: a provider that told us what the turn cost outranks every
+        # estimate below. Before this the meter had no way to hear it — the
+        # Anthropic client never read `usage` and Gemini's is dropped in
+        # `_extract_text` — so `cached` was a rate no cloud route could earn.
+        observed = getattr(self, "_last_reported_usage", {}).get(agent_id)
+        reported = _billable_from_usage(observed)
+        incomplete = getattr(observed, "counts_complete", None) is False
+        if reported is not None:
+            input_tokens, output_tokens = reported[:2]
+        else:
+            input_tokens = (getattr(self, "_last_prompt_tokens", {}).get(agent_id)
+                            or estimate_tokens(text))
+            output_tokens = estimate_tokens(resp)
+            if incomplete:
+                known_input = sum(getattr(observed, key, 0) for key in
+                                  ("input_tokens", "cache_read", "cache_write"))
+                input_tokens = max(input_tokens, known_input)
+                output_tokens = max(output_tokens, observed.output_tokens)
+        cached_tokens = (reported[2] if reported is not None
+                         else 0 if incomplete else cached_prefix)
+        return observed, reported, input_tokens, output_tokens, cached_tokens
+
+    def _turn_bill(self, text: str, responses: dict, synthesized: str, route_name: str = "") -> dict[str, list[dict]]:
+        """The cost rows of a finished turn, not written yet: ``{agent: rows}``, and under ``""`` those
+        of the models that joined the answers. Takes the calls off the turn."""
+        bill: dict[str, list[dict]] = {}
+        for agent_id, resp in responses.items():
+            if agent_id not in self.agents or not resp:
+                continue
+            try:
+                bill[agent_id] = Orchestrator._answer_rows(self, agent_id, resp, text, route_name)
+            except Exception:
+                logger.debug("cost record skipped", exc_info=True)
+        # H374: a cloud model that joined the answers is a paid call of this turn too.
+        try:
+            merged, self._last_merge_calls = getattr(self, "_last_merge_calls", ()), []
+            if merged:
+                bill[""] = Orchestrator._model_call_rows(
+                    self, "jarvis", merged, estimate_tokens(text), estimate_tokens(synthesized))
+        except Exception:
+            logger.debug("cost record of the joined answer skipped", exc_info=True)
+        return bill
+
+    def _answer_rows(self, agent_id: str, resp: str, text: str, route_name: str) -> list[dict]:
+        # ADV-078: feed the cost meter. GET /api/cost, /api/analytics/cost and
+        # /api/admin/apm all read cost_tracker and NOTHING wrote to it, so every
+        # one of them rendered a confident 0.00 forever. This is the natural
+        # producer: `_answer_tokens` has the counts.
+        #
+        # 2026-09-18: the model came from the wrong place. This used to pass
+        # `configured_model or agent_route or "default"`, and `AgentConfig.model`
+        # defaults to DEFAULT_AGENT_MODEL while not one of the 18 agents in
+        # agents/_system/agents.yaml declares a `model` — so the first term was
+        # ALWAYS truthy, the two fallbacks were dead code, and every cloud turn
+        # priced at the local rate of $0.00. The meter was fed and still read
+        # zero. `agent_route` would not have saved it either: it is a route NAME
+        # ("cloud", "cloud-flash"), which matches no price row, and pricing one
+        # through the model table landed on the $3/$15 default — 4x over the real
+        # Flash rate. `_last_models` carries the id the router actually bound.
+        #
+        # When the router could not tell us, we say so: UNPRICED_MODEL counts the
+        # tokens and keeps the dollars out, because an honest "unknown" beats a
+        # confident wrong figure. A local route still prices at a measured zero.
+        from agents.core import cost_tracker
+
+        served = getattr(self, "_last_model_calls", {}).pop(agent_id, None) or ()
+        failed = _is_failed_agent_reply(agent_id, resp)
+        unanswered = [row for row in served if failed and _uncounted_cloud_call(row)]
+        bill = []
+        if unanswered:
+            # H370: a cloud call that failed or was held gets no invented price. What it may
+            # have cost is set aside per request (``llm/cloud_ledger``).
+            served = [row for row in served if row not in unanswered]
+            bill.append({"agent_name": agent_id, "unanswered": len(unanswered), "model": unanswered[-1].model,
+                         "held": resp.startswith(DailyLimitRefused.PREFIX), "purpose": "turn",
+                         "session_id": Orchestrator._review_key(getattr(self, "session_id", None))})
+        if served:
+            # H374: several models may have served this agent; a free one that
+            # finished must not hide what a paid one cost, nor the other way round.
+            bill.extend(Orchestrator._model_call_rows(
+                self, agent_id, served,
+                getattr(self, "_last_prompt_tokens", {}).get(agent_id) or estimate_tokens(text),
+                estimate_tokens(resp)))
+        if bill:
+            return bill
+        observed, reported, inputs, outputs, _cached = Orchestrator._answer_tokens(self, agent_id, resp, text)
+        return [{
+            "agent_name": agent_id, "input_tokens": inputs, "output_tokens": outputs,
+            "model": getattr(self, "_last_models", {}).get(agent_id) or cost_tracker.UNPRICED_MODEL,
+            "provider_usage": reported is not None,
+            "endpoint": getattr(self, "_last_endpoints", {}).get(agent_id),
+            "requests": getattr(observed, "each", ()),
+            # The route decides whether money moved; the id cannot. A paid
+            # OpenRouter id like "deepseek/deepseek-chat" reads exactly like
+            # an Ollama tag, and pricing the local families on the string
+            # alone metered a whole provider class at a measured $0.00.
+            "route": getattr(self, "_last_routes", {}).get(agent_id) or route_name or "",
+            # H403: the conversation this turn served, under the key its
+            # background review records under, so what a session cost —
+            # reviews included — is one row.
+            "session_id": Orchestrator._review_key(getattr(self, "session_id", None)), "purpose": "turn",
+        }]
+
     def _record_interactions(self, text: str, responses: dict, synthesized: str, route_name: str = "", channel: str = "web"):
         # G12 review: a turn that is not the owner's own word (a guest, an inbound channel,
         # an untrusted read — H443's predicate), or that runs in a conversation such text
@@ -8663,6 +8945,10 @@ class Orchestrator:
             if hold_turn_index(self, text_for_memory, str(getattr(self, "session_id", "") or ""),
                                tainted=untrusted) or untrusted:
                 text_for_memory = ""
+        bill = (turn_meter() or {}).pop("_turn_bill", None)
+        if bill is None:                # not a turn of the pipeline: nobody has billed it
+            bill = {name: Orchestrator._write_call_rows(rows)
+                    for name, rows in Orchestrator._turn_bill(self, text, responses, synthesized, route_name).items()}
         self._last_metered_calls = {}
         # H8.1b: index named entities from the user's turn (best-effort, offline).
         if getattr(self, "entities", None) is not None and text_for_memory:
@@ -8690,27 +8976,7 @@ class Orchestrator:
                 # Prefer THIS agent's route over the turn-level scalar, which is computed
                 # from target_agents[0] and is only right for the primary responder.
                 agent_route = getattr(self, "_last_routes", {}).get(agent_id) or route_name
-                cached_prefix = getattr(self, "_last_cached_tokens", {}).get(agent_id, 0)
-                # H363: a provider that told us what the turn cost outranks every
-                # estimate below. Before this the meter had no way to hear it — the
-                # Anthropic client never read `usage` and Gemini's is dropped in
-                # `_extract_text` — so `cached` was a rate no cloud route could earn.
-                observed = getattr(self, "_last_reported_usage", {}).get(agent_id)
-                reported = _billable_from_usage(observed)
-                incomplete = getattr(observed, "counts_complete", None) is False
-                if reported is not None:
-                    input_tokens, output_tokens = reported[:2]
-                else:
-                    input_tokens = (getattr(self, "_last_prompt_tokens", {}).get(agent_id)
-                                    or estimate_tokens(text))
-                    output_tokens = estimate_tokens(resp)
-                    if incomplete:
-                        known_input = sum(getattr(observed, key, 0) for key in
-                                          ("input_tokens", "cache_read", "cache_write"))
-                        input_tokens = max(input_tokens, known_input)
-                        output_tokens = max(output_tokens, observed.output_tokens)
-                cached_tokens = (reported[2] if reported is not None
-                                 else 0 if incomplete else cached_prefix)
+                reported, input_tokens, output_tokens, cached_tokens = Orchestrator._answer_tokens(self, agent_id, resp, text)[1:]
                 metadata = {
                     # CDX-2: record the real origin (web/telegram/voice/
                     # autonomy/…) instead of always "web", so the %-local/cloud
@@ -8748,70 +9014,8 @@ class Orchestrator:
                     output_length=len(resp),
                     model=configured_model,
                 )
-                # ADV-078: feed the cost meter. GET /api/cost, /api/analytics/cost and
-                # /api/admin/apm all read cost_tracker and NOTHING wrote to it, so every
-                # one of them rendered a confident 0.00 forever. This is the natural
-                # producer: the token counts are already in `metadata` above.
-                #
-                # 2026-09-18: the model came from the wrong place. This used to pass
-                # `configured_model or agent_route or "default"`, and `AgentConfig.model`
-                # defaults to DEFAULT_AGENT_MODEL while not one of the 18 agents in
-                # agents/_system/agents.yaml declares a `model` — so the first term was
-                # ALWAYS truthy, the two fallbacks were dead code, and every cloud turn
-                # priced at the local rate of $0.00. The meter was fed and still read
-                # zero. `agent_route` would not have saved it either: it is a route NAME
-                # ("cloud", "cloud-flash"), which matches no price row, and pricing one
-                # through the model table landed on the $3/$15 default — 4x over the real
-                # Flash rate. `_last_models` carries the id the router actually bound.
-                #
-                # When the router could not tell us, we say so: UNPRICED_MODEL counts the
-                # tokens and keeps the dollars out, because an honest "unknown" beats a
-                # confident wrong figure. A local route still prices at a measured zero.
-                metered = None
-                try:
-                    from agents.core import cost_tracker
-                    routed_model = getattr(self, "_last_models", {}).get(agent_id) or ""
-                    served = getattr(self, "_last_model_calls", {}).pop(agent_id, None)
-                    unanswered = [row for row in served or () if not success and _uncounted_cloud_call(row)]
-                    if unanswered:
-                        # H370: a cloud call that failed or was held gets no invented price. What it may
-                        # have cost is set aside per request (``llm/cloud_ledger``).
-                        served = [row for row in served if row not in unanswered]
-                        if not resp.startswith(DailyLimitRefused.PREFIX):
-                            cost_tracker.record_unmeasured(
-                                agent_id, purpose="turn", calls=len(unanswered),
-                                session_id=Orchestrator._review_key(getattr(self, "session_id", None)))
-                    if unanswered and not served:
-                        metered = {**_unmetered_call(0, 0), "model": unanswered[-1].model, "locality": "cloud",
-                                   "priced": resp.startswith(DailyLimitRefused.PREFIX)}
-                    elif served:
-                        # H374: several models may have served this agent; a free one that
-                        # finished must not hide what a paid one cost, nor the other way round.
-                        metered = self._record_model_calls(
-                            agent_id, served,
-                            getattr(self, "_last_prompt_tokens", {}).get(agent_id) or estimate_tokens(text),
-                            estimate_tokens(resp))
-                    else:
-                        metered = cost_tracker.record(
-                            agent_id,
-                            metadata["input_tokens"],
-                            metadata["output_tokens"],
-                            model=routed_model or cost_tracker.UNPRICED_MODEL,
-                            provider_usage=reported is not None,
-                            endpoint=getattr(self, "_last_endpoints", {}).get(agent_id),
-                            requests=getattr(observed, "each", ()),
-                            # The route decides whether money moved; the id cannot. A paid
-                            # OpenRouter id like "deepseek/deepseek-chat" reads exactly like
-                            # an Ollama tag, and pricing the local families on the string
-                            # alone metered a whole provider class at a measured $0.00.
-                            route=agent_route or "",
-                            # H403: the conversation this turn served, under the key its
-                            # background review records under, so what a session cost —
-                            # reviews included — is one row.
-                            session_id=Orchestrator._review_key(getattr(self, "session_id", None)), purpose="turn",
-                        )
-                except Exception:
-                    logger.debug("cost record skipped", exc_info=True)
+                # H426: a turn wrote its bill before this (``_queue_bill``); this only reads it.
+                metered = bill.get(agent_id)
                 # A call the ledger did not take is a call without a known price, not a free one.
                 self._last_metered_calls[agent_id] = metered = metered or _unmetered_call(
                     metadata["input_tokens"], metadata["output_tokens"])
@@ -8840,18 +9044,12 @@ class Orchestrator:
                         agent.config = old_cfg
 
         # H374: a cloud model that joined the answers is a paid call of this turn too.
-        try:
-            merged, self._last_merge_calls = getattr(self, "_last_merge_calls", ()), []
-            if merged:
-                joined = self._record_model_calls(
-                    "jarvis", merged, estimate_tokens(text), estimate_tokens(synthesized))
-                # What a page says the turn cost includes it.
-                own = self._last_metered_calls.get("jarvis")
-                self._last_metered_calls["jarvis"] = (
-                    {**_joined_metered(own, joined), "model": own["model"], "locality": own["locality"]}
-                    if own else joined)
-        except Exception:
-            logger.debug("cost record of the joined answer skipped", exc_info=True)
+        if joined := bill.get(""):
+            # What a page says the turn cost includes it.
+            own = self._last_metered_calls.get("jarvis")
+            self._last_metered_calls["jarvis"] = (
+                {**_joined_metered(own, joined), "model": own["model"], "locality": own["locality"]}
+                if own else joined)
 
         # Auto-promotion: only when learning.auto_promote is ON (default OFF).
         if self.get_setting("learning.auto_promote", False):
@@ -8969,10 +9167,33 @@ class Orchestrator:
         extensions are told the old one ended and the new one began — ids only, in
         that order, and after the checkpoint is safely on disk.
         """
-        from .extensions.events import EXTENSION_EVENTS
+        # H426: one boundary at a time. The conversation that ends is closed behind its last
+        # turn's records, and only then does the next one begin.
+        async with self.__dict__.setdefault("_session_boundary", asyncio.Lock()):
+            return await Orchestrator._cross_session_boundary(self, session_id)
 
-        await self._flush_checkpoint()
+    async def _cross_session_boundary(self, session_id: str | None) -> str:
+        from . import after_turn
+        from .extensions.events import EXTENSION_EVENTS
+        from .memory.persist_lane import SETTLE_BUDGET
+
         previous = self.session_id
+        ending = getattr(self, "_session_id_default", None) or previous
+
+        async def close():
+            if (getattr(self, "_session_id_default", None) or previous) == ending:
+                await self._flush_checkpoint()
+            else:           # it took too long to wait for: the hub is on the next one by now
+                await asyncio.to_thread(self.checkpoints.save, self, ending)
+
+        conversation = getattr(self.memory, "conversation", None)
+        saved = getattr(conversation, "settled", None)
+        closing = after_turn.queue_of(self).submit(
+            previous, [("closing checkpoint", close)],
+            first=functools.partial(saved, previous, None) if previous and callable(saved) else None)
+        await asyncio.wait({closing}, timeout=SETTLE_BUDGET)
+        if not closing.done():
+            logger.warning("the conversation that ends is still being saved; the new one starts without waiting longer")
         if session_id is not None:
             from .memory.persistence import load_memory_snapshot, memory_dir
             from .validation import is_valid_session_id
@@ -8986,7 +9207,7 @@ class Orchestrator:
         capture_created_session(sid, current_instance(getattr(self, "checkpoints", None), sid))
         conversation = getattr(self.memory, "conversation", None)
         if session_id is not None and getattr(conversation, "persist", False):
-            conversation._save_snapshot(sid)
+            await asyncio.to_thread(conversation._save_snapshot, sid)
             snapshot = load_memory_snapshot(sid)
             if snapshot.get("session_id") != sid or snapshot.get("turns") != []:
                 raise OSError("new session transcript could not be saved")

@@ -169,6 +169,7 @@ async def run_turn(orch, sid, state, principal, *, may_send=None, heading=""):
     """One local turn. On Telegram its reply is sent to the chat, unless *may_send* says the
     owner cancelled it in the meantime."""
     from . import chat_cloud_history
+    from .after_turn import settled
     from .kernel.unattended import through_door
     from .llm import local_turn
     from .llm.base import BANK_FIGURES_REPLIES
@@ -193,6 +194,7 @@ async def run_turn(orch, sid, state, principal, *, may_send=None, heading=""):
               through_door("heartbeat")):      # H676
             reply = await orch.handle_input(prompt, channel=channel, session_id=sid, agent_override=agent)
             expected = local_turn.kept_reply(reply)
+            await settled(orch, sid)            # H426: only a save that landed counts below
     finally:
         reset_turn_notices(notice_token)
         reset_turn_principal(token)

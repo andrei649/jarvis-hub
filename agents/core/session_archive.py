@@ -587,6 +587,9 @@ async def delete_session(session_id: str, *, checkpoints: Any, memory: Any = Non
     async with contextlib.AsyncExitStack() as held:
         for lock in _memory_locks(memory):
             await held.enter_async_context(lock)
+        settled = getattr(getattr(memory, "conversation", memory), "settled", None)
+        if callable(settled) and not await settled(session_id):      # H426: what is deleted is what was saved
+            raise SessionDeleteError("session_busy")
         def read() -> dict:
             return collect(session_id, checkpoints=checkpoints, todos=todos, notes=notes, archive_root=archive_root,
                            outcomes_queue=outcomes_queue, session_instance=instance)
@@ -665,6 +668,7 @@ async def delete_session(session_id: str, *, checkpoints: Any, memory: Any = Non
                      getattr(conversation, "_leaving", None)):
             if isinstance(live, dict):
                 live.pop(session_id, None)
+        getattr(conversation, "_unsaved", set()).discard(session_id)
         removed["todo"] = bool(todos.forget(session_id)) if todos is not None else False
         removed["note"] = bool(notes.clear(session_id)) if notes is not None else False
     if outcome_cleanup_error is not None:
@@ -711,6 +715,10 @@ async def delete_leased(orch: Any, session_id: str, *, live: Iterable[str] | Non
         raise SessionDeleteError("active_session")
     async with orch.turn_lease(session_id) as acquired:
         if not acquired:
+            raise SessionDeleteError("session_busy")
+        from agents.core.after_turn import settled
+
+        if not await settled(orch, session_id):      # H426: a late write would bring it back
             raise SessionDeleteError("session_busy")
         if still_eligible is not None and not await asyncio.to_thread(still_eligible):
             raise SessionDeleteError("no_longer_expired")

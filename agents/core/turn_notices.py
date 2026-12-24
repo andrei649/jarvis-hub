@@ -108,6 +108,16 @@ def record_history_save_failure(exc: BaseException | None) -> bool:
     return True
 
 
+def record_history_save_pending() -> bool:
+    """H426: the turn ended before the disk took it. The save goes on; a save that has already
+    failed is the stronger line."""
+    sink = _turn_notices.get()
+    if sink is None or any(n["code"] in ("history_disk_full", "history_save_unconfirmed") for n in sink):
+        return False
+    return record_turn_notice(
+        "history_save_pending", "The disk is slow: this exchange is shown before it is saved. Nerva is still saving it.")
+
+
 class FootedReply(str):
     """A channel reply with the turn's system lines under it (H674 ``ℹ`` notices, H430
     ``🧠`` recall lines), kept apart from the reply they sit under.
@@ -140,4 +150,5 @@ def spoken_text(message: object) -> str:
 
 
 __all__ = ["FootedReply", "drop_turn_notice", "has_turn_notice", "is_disk_full", "open_turn_notices",
-           "record_history_save_failure", "record_turn_notice", "reset_turn_notices", "spoken_text", "watch_saved_reply", "record_saved_reply"]
+           "record_history_save_failure", "record_history_save_pending", "record_turn_notice",
+           "reset_turn_notices", "spoken_text", "watch_saved_reply", "record_saved_reply"]

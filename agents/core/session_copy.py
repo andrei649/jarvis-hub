@@ -230,6 +230,9 @@ async def copy_turns(orch, source: str, target: str, turns: list[dict]) -> None:
                        [turn["content"] for turn in turns if turn.get("role") == "user"][-own_messages.KEEP:])
     if turns:
         await _carry_interrupted(orch, source, turns, target)
+        from .after_turn import settled
+
+        await settled(orch, target)     # H426: its files are read and dated next
 
 
 def _automatic(meta: dict) -> str | None:

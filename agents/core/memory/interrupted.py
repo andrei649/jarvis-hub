@@ -17,10 +17,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from .. import tool_recovery
+from ..persistence.shared_file import reading
 from ..security.store_scrub import scrub_stored_text
 from ..session_continuation import history_identity
 from ..turn_notices import record_turn_notice
-from . import persistence
+from . import persist_lane, persistence
 
 _active = tool_recovery.active_capture
 SETTING = "channels.keep_interrupted_replies"
@@ -126,6 +127,7 @@ def writer_for(sid, instance, role, channel):
         return None
     if role == "user" and channel == draft.channel and draft.writer is None:
         draft.writer = asyncio.current_task()
+        draft.starting = True               # until its save has marked it (H426: maybe after the reply began)
         return draft
     if role == "assistant" and draft.question and draft.writer is asyncio.current_task():
         return draft
@@ -148,9 +150,14 @@ class Capture:
         self.held = ""
         self.next_write = 0.0
         self.later: asyncio.Task | None = None
-        self.closed = self.failed = self.clipped = False
+        self.closed = self.failed = self.clipped = self.stopping = False
+        self.starting = self.cut = False
         self.lock = asyncio.Lock()
-        self.io = threading.RLock()         # a write goes on in its thread after a Stop cancelled the turn
+        #: One write at a time; it goes on in its thread after a Stop cancelled the turn. Only a
+        #: thread waits for it (H426: the disk may take its time), never the event loop.
+        self.io = threading.RLock()
+        self.words = threading.Lock()       # the text that waits (``held``): held for a moment
+        self.writing: asyncio.Task | None = None
 
     def __enter__(self):
         self.token = _active.set(self)
@@ -159,11 +166,16 @@ class Capture:
     def __exit__(self, *_):
         if self.later is not None:
             self.later.cancel()
-        with self.io:
-            self._keep_rest()
+        # H426: a question still on its way to disk is marked there if its turn was cut off, and
+        # what was said last is written behind it: the loop waits for neither.
+        with self.words:
+            self.cut = self.starting and not self.closed
+            rest = self.text and bool(self.question) and not self.closed and not self.failed
             self.closed = True
+            _open.discard((self.sid, self.instance, self.question))
+        if rest:
+            persist_lane.LANE.submit(persistence.lane_key(self.sid), lambda _newest: self._keep_end(), message=False)
         self.writer = None
-        _open.discard((self.sid, self.instance, self.question))
         _active.reset(self.token)
 
     async def ended(self):
@@ -172,14 +184,16 @@ class Capture:
         self.closed = True
         if not self.question or self.answer in ("expected", "saved") or (self.answer == "failed" and self.size):
             return
-        try:
-            await asyncio.to_thread(self._forget)
-        except Exception:
-            _log.warning("Could not take back the mark of a finished turn")
+        lane = persist_lane.LANE
+        await lane.ended(lane.submit(persistence.lane_key(self.sid), lambda _newest: self._forget(), message=False),
+                         0 if lane.behind() else persist_lane.SAVE_GRACE)
 
     def _forget(self):
-        with self.cp._lock, self.cp._conn as db:
-            self._retire(db)
+        try:
+            with self.cp._lock, self.cp._conn as db:
+                self._retire(db)
+        except Exception:
+            _log.warning("Could not take back the mark of a finished turn")
 
     def _retire(self, db):
         key = (self.sid, self.instance, self.question)
@@ -187,6 +201,12 @@ class Capture:
         if not self.asked:
             db.execute("DELETE FROM session_tool_attempts WHERE session_id=? AND instance=? AND question=? "
                        "AND task_id IS NULL", key)
+
+    def queued(self, row):
+        """H426: *row* is on its way to disk. The turn may end before it is there, and must not
+        take the question's mark back for an answer that nothing has saved yet."""
+        if row["role"] == "assistant":
+            self.answer = "expected" if _answered(row) else "failed"
 
     def before_save(self, row):
         if _answered(row):
@@ -239,7 +259,7 @@ class Capture:
         key = _key(row)
         with self.cp._lock, self.cp._conn as db:
             db.execute("BEGIN IMMEDIATE")
-            if (self.closed or not self.instance or history_identity(db, self.sid)[0] != self.instance
+            if ((self.closed and not self.cut) or not self.instance or history_identity(db, self.sid)[0] != self.instance
                     or not self._durable(row)):
                 return
             db.execute("INSERT INTO session_reply_fragments VALUES (?,?,?,0,'',0,NULL)",
@@ -252,10 +272,12 @@ class Capture:
                        (self.sid, self.sid, _KEEP_TEXT))
             db.execute(f"DELETE FROM session_reply_fragments WHERE {older}",  # nosec B608 - fixed text
                        (self.sid, self.sid, _KEEP_MARKS))
-        with self.io:
-            self.question = key
-            if not self.closed:
+        with self.words:
+            self.question, over = key, self.closed
+            if not over:
                 _open.add((self.sid, self.instance, key))
+        if over and self.cut and self.text:
+            self._keep_end()                    # its turn is over: only this keeps what it had said
 
     def expect(self, row):
         # If the hub exits between snapshot publication and cleanup, only this exact answer wins.
@@ -270,33 +292,57 @@ class Capture:
                 self._retire(db)
                 self.answer = "saved"
 
+    def _busy(self):
+        return self.writing is not None and not self.writing.done()
+
     def _checked(self):
+        """What may be written now; the rest waits on. Read outside ``words``: a long one takes a while."""
+        with self.words:
+            held, self.held = self.held, ""
+        ready, rest = self._ready(held)
+        with self.words:
+            self.held = rest + self.held
+        return scrub_stored_text(ready)
+
+    @staticmethod
+    def _ready(held):
         """H495: what of the reply may be kept now, its credentials masked. The text arrives in
         pieces, so a word that may be the start of a credential waits for the rest of it: the
         fragment of a reply cut off there ends before that word."""
-        cut = len(self.held)
-        word = _HALF_WORD.search(self.held)
+        if len(held) > _LONGEST:                # nothing this long is still about to become one
+            return held, ""
+        cut = len(held)
+        word = _HALF_WORD.search(held)
         if word:
             cut = word.start()
-        for name in _NAMES_IT.finditer(self.held):
-            rest = self.held[name.start():]
+        for name in _NAMES_IT.finditer(held):
+            rest = held[name.start():]
             if len(rest.split()) <= 4 or rest.count('"') % 2:
                 cut = min(cut, name.start())
                 break
-        block = self.held.rfind("-----BEGIN ")
-        if block >= 0 and "-----END " not in self.held[block:]:
+        block = held.rfind("-----BEGIN ")
+        if block >= 0 and "-----END " not in held[block:]:
             cut = min(cut, block)
-        if len(self.held) > _LONGEST:           # nothing this long is still about to become one
-            cut = len(self.held)
-        ready, self.held = self.held[:cut], self.held[cut:]
-        return scrub_stored_text(ready)
+        return held[:cut], held[cut:]
 
     def _keep_rest(self):
         """The reply stopped here: what was waiting is kept too, but for a last word that may be
         the first half of a credential."""
-        if not self.held or not self.question or self.closed or self.failed or self.clipped:
+        if not self.closed:
+            self._keep_end()
+
+    def _keep_end(self):
+        """:meth:`_keep_rest` for a turn that is over. On a thread."""
+        with self.io:
+            self._write_end()
+
+    def _write_end(self):
+        if not self.question or self.failed or self.clipped:
             return
-        rest, self.held = self.held, ""
+        with self.words:
+            rest, self.held = self.held, ""
+        if not rest:
+            return
         word = _HALF_WORD.search(rest)
         try:
             self._write(scrub_stored_text(rest[:word.start()] if word and len(word.group()) >= 8 else rest))
@@ -308,6 +354,18 @@ class Capture:
             text = "" if self.closed else self._checked()
             if text:
                 self._write(text)
+
+    async def _off_turn(self, write):
+        """H426: run *write* on a thread and give it a moment, not more: the words that follow
+        are shown whether the disk answers or not. One is under way at a time."""
+        self.writing = asyncio.create_task(asyncio.to_thread(self._try, write))
+        await asyncio.wait({self.writing}, timeout=persist_lane.SAVE_GRACE)
+
+    def _try(self, write):
+        try:
+            write()
+        except Exception:
+            self.failed = True
 
     def _stop_here(self):
         """The words that follow may hold what is kept nowhere: the copy ends before them."""
@@ -344,20 +402,24 @@ class Capture:
         async with self.lock:
             if not self.text or self.closed or self.clipped:
                 return
+            if self.starting and not self.question and not self.failed and not _kept_nowhere():
+                with self.words:
+                    self.held += text       # written once the question it answers is marked
+                return
             if self.question and not self.failed:
-                try:
-                    if _kept_nowhere():
-                        await asyncio.to_thread(self._stop_here)
-                        return
-                    with self.io:
+                if self.stopping:
+                    return
+                if _kept_nowhere():
+                    self.stopping = True
+                    await self._off_turn(self._stop_here)
+                else:
+                    with self.words:
                         self.held += text
-                    if time.monotonic() >= self.next_write or len(self.held) >= 4096:
+                    if (time.monotonic() >= self.next_write or len(self.held) >= 4096) and not self._busy():
                         self.next_write = time.monotonic() + _WRITE_EVERY
-                        await asyncio.to_thread(self._append)
+                        await self._off_turn(self._append)
                     elif self.later is None:        # also when the model says nothing more for a while
                         self.later = asyncio.create_task(self._write_later())
-                except Exception:
-                    self.failed = True
             if self.failed or not self.question:
                 self.failed = True
                 if self.asked:
@@ -367,10 +429,7 @@ class Capture:
     async def _write_later(self):
         await asyncio.sleep(_WRITE_EVERY)
         self.later = None
-        try:
-            await asyncio.to_thread(self._append)
-        except Exception:
-            self.failed = True
+        await asyncio.to_thread(self._try, self._append)
 
 
 def _kept_nowhere():
@@ -403,14 +462,16 @@ async def for_display(cp, sid, instance, rows, *, queue=None):
             _log.warning("Could not read local tool outcomes")
             outcomes = {}
         # Read fragments after any wait on the approval queue. The owner can erase either copy.
-        with cp._lock:
-            if history_identity(cp._conn, sid)[0] != instance:
+        with reading(cp) as conn:
+            if history_identity(conn, sid)[0] != instance:
                 return [], {}
-            saved = cp._conn.execute(
+            saved = conn.execute(
                 "SELECT question,body,clipped,answer FROM session_reply_fragments "
                 "WHERE session_id=? AND instance=? ORDER BY part", (sid, instance)).fetchall()
             return saved, outcomes
 
+    # H426: what the last turn left is on its way behind that turn's messages.
+    await persist_lane.LANE.settled(persistence.lane_key(sid), 2.0)
     try:
         saved_rows, outcomes = await asyncio.to_thread(read)
         if not saved_rows and not outcomes:

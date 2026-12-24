@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
+from .persistence.shared_file import reading
 from .session_access import GUEST_ROWS_SQL, STRANGERS_SQL
 from .validation import is_valid_session_id
 
@@ -40,7 +41,7 @@ def _rows(checkpoints, *, native_only: bool = False, guest_only: bool = False) -
     if conn is None:
         raise SessionSelectionError("store_unavailable", 503)
     try:
-        with checkpoints._lock:
+        with reading(checkpoints) as conn:
             cursor = conn.execute(   # three fixed statements; nothing is interpolated
                 _GUEST_ROWS if guest_only else _NATIVE_ROWS_SQL if native_only else _ALL_ROWS_SQL)
             values = cursor.fetchall()

@@ -21,11 +21,12 @@ from pathlib import Path
 from typing import Optional
 
 from ..action_origin import INBOUND_ACTION_ORIGIN, origin_for_channel
+from ..persistence.shared_file import reading
 from ..security import taint
 from ..security.store_scrub import scrub_stored_text
 from ..turn_runtime import TurnAbandoned, run_abandoned
 from . import earlier_turns, persistence
-from .conversation import ConversationMemory, UnverifiedRewind
+from .conversation import ConversationMemory, PendingTurn, UnverifiedRewind
 from .graph import KnowledgeGraph, create_graph, keeps_its_own_data
 from .graph_edits import BACKEND, NATIVE, STAND_IN, GraphEdits
 from .provider_check import KEPT
@@ -358,8 +359,8 @@ class MemoryManager:
         from ..session_continuation import rewind_head
 
         try:
-            with cp._lock:
-                head = rewind_head(cp._conn, sid)
+            with reading(cp) as conn:
+                head = rewind_head(conn, sid)
         except Exception as exc:
             raise RewindRefused("conversation rewind head unavailable") from exc
         if head is None:
@@ -391,7 +392,7 @@ class MemoryManager:
                 return None
             if hasattr(self, '_checkpoint_mgr') and self._checkpoint_mgr:
                 metadata = {"startup_placeholder": True} if startup_placeholder else None
-                self._checkpoint_mgr.create_session_record(sid, metadata=metadata)
+                await asyncio.to_thread(self._checkpoint_mgr.create_session_record, sid, metadata=metadata)
                 self._bind_history_instance(sid)
             return sid
 
@@ -409,6 +410,8 @@ class MemoryManager:
                 self.conversation.current_session_id = before
 
     async def resume_session(self, session_id: str) -> bool:
+        if session_id not in self.conversation.sessions:
+            await self.conversation.settled(session_id)      # H426: it is loaded from its file
         async with self._lock, self._selection():
             if session_id in getattr(self.conversation, "evicted", ()):
                 await self.conversation.reload_evicted(session_id)
@@ -446,7 +449,7 @@ class MemoryManager:
                 self._check_rewind_head_before_append(session_id)
             return resumed
 
-    def _open_record(self, sid):
+    async def _open_record(self, sid):
         """H435: a conversation a door starts by simply speaking in it (an API key's) gets its
         row before its first message is stored, as every other one does. Without the row the
         stored messages carried no identity, and no search or reader could vouch for them."""
@@ -455,7 +458,7 @@ class MemoryManager:
                 or sid in self.conversation.instances or self.conversation.sessions.get(sid)):
             return
         if not (persistence.memory_dir() / f"{sid}.json").exists():
-            manager.create_session_record(sid)
+            await asyncio.to_thread(manager.create_session_record, sid)
 
     def _bind_history_instance(self, sid):
         manager = getattr(self, '_checkpoint_mgr', None)
@@ -463,8 +466,8 @@ class MemoryManager:
             return
         from ..session_continuation import ContinuationRefused, history_identity
         try:
-            with manager._lock:
-                instance, legacy = history_identity(manager._conn, sid)
+            with reading(manager) as conn:
+                instance, legacy = history_identity(conn, sid)
         except ContinuationRefused:
             return  # Existing ordinary session semantics remain; explicit continuation refuses.
         known = self.conversation.instances.get(sid)
@@ -476,10 +479,14 @@ class MemoryManager:
         cp = getattr(self, "_checkpoint_mgr", None)
         if cp is None or cp._conn is None:
             return
+        if self.conversation.saving(sid):
+            # H426: this process checked the head and is writing the messages after it; each of
+            # those writes compares the head itself (``save_memory``) and refuses another's.
+            return
         from ..session_continuation import rewind_head
 
-        with cp._lock:
-            head = rewind_head(cp._conn, sid)
+        with reading(cp) as conn:
+            head = rewind_head(conn, sid)
         if head is None:
             if sid in self.conversation.rewound_sessions:
                 raise RewindRefused("conversation rewind head unavailable")
@@ -515,12 +522,12 @@ class MemoryManager:
             if manager is not None and manager._conn is not None:
                 from ..foreign_history import ForeignHistoryRefused, status_locked
                 from ..session_continuation import ContinuationRefused
-                with manager._lock:
-                    continued = manager._conn.execute(
+                with reading(manager) as conn:
+                    continued = conn.execute(
                         "SELECT 1 FROM session_continuations WHERE session_id=?", (session_id,)
                     ).fetchone()
                     try:
-                        imported = status_locked(manager._conn, session_id).tainted
+                        imported = status_locked(conn, session_id).tainted
                     except ForeignHistoryRefused as exc:
                         raise ContinuationRefused(exc.reason, exc.status) from exc
                 if continued is not None or imported:
@@ -532,16 +539,13 @@ class MemoryManager:
                     from ..session_continuation import _load_locked
                     async with self.conversation._lock:
                         _load_locked(SimpleNamespace(memory=self, checkpoints=manager), session_id)
-            self._open_record(session_id)
+            await self._open_record(session_id)
             self._bind_history_instance(session_id)
             self._check_rewind_head_before_append(session_id)
-            if manager is not None:
-                # H435: who is behind this message, known before its text is stored.
-                from ..session_access import record
-                await asyncio.to_thread(record, manager, session_id, channel)
             if tool_activity is not None and (role != "assistant" or imported or _EMBED_UNTRUSTED.get() or _turn_untrusted()
                     or session_id in self.conversation.foreign_origins):
                 tool_activity = None
+            appended = recorded_by_now = None
             try:
                 # H443: the channel rides along to the write guard.
                 extra = {"channel": channel} if channel else {}
@@ -549,29 +553,46 @@ class MemoryManager:
                     extra["contributors"] = contributors
                 if exchange is not None:
                     extra["exchange"] = exchange
-                if tools or media is not None or model_calls or tool_activity is not None:
-                    append_receipt = await self.conversation.add_turn(
-                        session_id, role, content, agent_id,
-                        **({"tools": tools} if tools else {}),
-                        **({"media": media} if media is not None else {}),
-                        **({"model_calls": model_calls} if model_calls else {}),
-                        **({"reply_usage": reply_usage} if model_calls and reply_usage and not imported else {}),
-                        **({"tool_activity": tool_activity} if tool_activity is not None else {}), **extra)
-                else:
-                    append_receipt = await self.conversation.add_turn(
-                        session_id, role, content, agent_id, **extra)
-            except persistence.RewindPersistenceError as exc:
-                if exc.inconsistent:
-                    self._quarantine_rewind(session_id)
-                if imported:
-                    raise
-                raise RewindRefused("conversation rewind append not persisted") from exc
+                if manager is not None:
+                    # H435: who is behind this message, recorded just before its text is. H426: on
+                    # the save lane, and the session's row follows the text there.
+                    from ..session_access import on_its_way, record
 
-            if hasattr(self, '_checkpoint_mgr') and self._checkpoint_mgr:
-                turn_count = len(self.conversation.sessions.get(session_id, []))
-                self._checkpoint_mgr.update_session(session_id, turn_count=turn_count)
-                if role == "user" and channel == "telegram":
-                    self._checkpoint_mgr.note_telegram(session_id)   # D45
+                    recorded_by_now = on_its_way(manager, session_id)
+
+                    def placed():
+                        record(manager, session_id, channel)
+
+                    extra["before_save"] = placed
+                    turn_count = min(len(self.conversation.sessions.get(session_id, [])) + 1,
+                                     self.conversation.max_turns)
+
+                    def recorded():
+                        manager.update_session(session_id, turn_count=turn_count)
+                        if role == "user" and channel == "telegram":
+                            manager.note_telegram(session_id)   # D45
+
+                    extra["after_save"] = recorded
+                appended = await self.conversation.append_turn(
+                    session_id, role, content, agent_id,
+                    **({"tools": tools} if tools else {}),
+                    **({"media": media} if media is not None else {}),
+                    **({"model_calls": model_calls} if model_calls else {}),
+                    **({"reply_usage": reply_usage} if model_calls and reply_usage and not imported else {}),
+                    **({"tool_activity": tool_activity} if tool_activity is not None else {}), **extra)
+            except persistence.RewindPersistenceError as exc:
+                raise self._append_refused(session_id, exc, imported) from exc
+            finally:
+                if recorded_by_now is not None:
+                    if isinstance(appended, PendingTurn):
+                        appended.save.future.add_done_callback(lambda _done: recorded_by_now())
+                    else:
+                        recorded_by_now()
+        # H426: outside the lock, so a disk that is slow for one conversation holds no other.
+        try:
+            append_receipt = await self.conversation.confirm_turn(appended)
+        except persistence.RewindPersistenceError as exc:
+            raise self._append_refused(session_id, exc, imported) from exc
 
         # Long-term recall: embed the turn into the vector store so it can be
         # retrieved later via fused recall. Opt-in (MEMORY_EMBED_TURNS) and never
@@ -606,6 +627,11 @@ class MemoryManager:
             self._queue_turn_embedding(content, metadata)
         return append_receipt
 
+    def _append_refused(self, session_id: str, exc, imported: bool) -> Exception:
+        if exc.inconsistent:
+            self._quarantine_rewind(session_id)
+        return exc if imported else RewindRefused("conversation rewind append not persisted")
+
     async def prepare_rollback_rewind(self, session_id: str, expected_instance_id: str,
                                       expected_clock) -> RollbackRewindTicket:
         """Pin the current last user exchange before an authorized file restore.
@@ -616,20 +642,23 @@ class MemoryManager:
         """
         from ..session_continuation import ContinuationStore, history_identity
 
+        await self.conversation.settled(session_id)      # H426: what is undone is on disk first
         async with self._lock, self.conversation._lock:
             cp = getattr(self, "_checkpoint_mgr", None)
             if (cp is None or cp._conn is None or not self.conversation.persist
                     or session_id in self._rewind_inconsistent
                     or type(expected_instance_id) is not str or not expected_instance_id):
                 raise RewindRefused("conversation rewind unavailable")
+            if self.conversation.saving(session_id):
+                raise RewindRefused("conversation is still being saved")
             self._ensure_rewind_ready(session_id)
             current_clock = cp.clock_snapshot(session_id)
             if (current_clock is None or current_clock != expected_clock
                     or current_clock.instance_id != expected_instance_id):
                 raise RewindRefused("conversation clock changed")
-            with cp._lock:
+            with reading(cp) as conn:
                 try:
-                    instance, _legacy = history_identity(cp._conn, session_id)
+                    instance, _legacy = history_identity(conn, session_id)
                 except Exception as exc:
                     raise RewindRefused("conversation identity changed") from exc
             turns = self.conversation.sessions.get(session_id)

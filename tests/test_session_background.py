@@ -260,7 +260,9 @@ async def test_cancelling_a_pending_append_cannot_overwrite_the_next_turn(monkey
         first.cancel()
         second = asyncio.create_task(memory.add_turn(SID, "user", "second"))
         await asyncio.sleep(0)
-        assert memory._lock.locked() and not first.done() and not second.done()
+        # H426: the wait is not held under the conversation's lock any more; the save lane keeps
+        # the order, and the second message does not reach the disk before the first.
+        assert not memory._lock.locked() and not second.done() and writes == []
     finally:
         release.set()
         await asyncio.gather(first, *([second] if second else []), return_exceptions=True)

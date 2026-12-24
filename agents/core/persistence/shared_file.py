@@ -42,3 +42,17 @@ def use_wal(conn: sqlite3.Connection, wait: float) -> None:
             if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
                 raise
             time.sleep(0.02)
+
+
+@contextmanager
+def reading(store) -> Iterator[sqlite3.Connection]:
+    """H426: the connection for what a turn only looks up in *store* (the checkpoint store). It
+    does not wait for a write there that the disk has not taken yet: it sees the last committed
+    state. The body must not write, and must not take ``_lock`` or a second reading."""
+    own = getattr(type(store), "_reading", None)
+    if own is not None:
+        with own(store) as conn:
+            yield conn
+        return
+    with store._lock:                   # a stand-in with one connection
+        yield store._conn

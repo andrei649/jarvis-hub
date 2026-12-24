@@ -44,12 +44,26 @@ async def user_guard(request: Request):
     same_profile(request)
     # H064: read only when the route runs a turn that names no speaker of its own.
     own_messages.request_by_owner.set(lambda: _web()._web_principal(request).admin)
+    await _conversation_saved(request)
     return admitted
 
 
 async def admin_guard(request: Request):
     await _web()._admin_guard(request)
     same_profile(request)
+    await _conversation_saved(request)
+
+
+async def _conversation_saved(request: Request) -> None:
+    """H426: a request about one conversation reads and changes it as the last reply left it,
+    also while the disk is slow: it waits a moment for that conversation's own saves. In the
+    guards, after them, so that it holds for every guarded route that names a conversation."""
+    from agents.core.memory import persist_lane, persistence
+    from agents.core.validation import is_valid_session_id
+
+    session_id = (getattr(request, "path_params", None) or {}).get("session_id")
+    if is_valid_session_id(session_id):
+        await persist_lane.LANE.settled(persistence.lane_key(session_id), 2.0)
 
 
 def same_profile(request: Request) -> None:

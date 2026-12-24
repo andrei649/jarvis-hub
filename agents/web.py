@@ -2200,11 +2200,10 @@ def _session_instance(session_id):
 def _instance_state(session_id, expected_instance) -> str:
     if expected_instance is None:
         return "current"
+    from agents.core.persistence.shared_file import reading
     from agents.core.session_continuation import identity
 
-    checkpoints = orch.checkpoints
-    with checkpoints._lock:
-        conn = checkpoints._conn
+    with reading(orch.checkpoints) as conn:
         if conn is None:
             return "replaced"
         if conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
@@ -2228,14 +2227,15 @@ def _pin_sourced_destination(req: ChatRequest, request: Request) -> ChatRequest:
         raise HTTPException(status_code=403, detail="board_reference_owner_required")
     if (req.history_reference is None and not req.board_references and not req.workshop_source) or req.session_id is not None:
         return req
+    from agents.core.persistence.shared_file import reading
     from agents.core.session_continuation import identity
     from agents.core.validation import is_valid_session_id
     sid = getattr(orch, "session_id", None)
     cp = getattr(orch, "checkpoints", None)
     if not is_valid_session_id(sid) or cp is None or cp._conn is None:
         raise HTTPException(status_code=409, detail="history_destination_unavailable")
-    with cp._lock:
-        if identity(cp._conn, sid) is None:
+    with reading(cp) as conn:
+        if identity(conn, sid) is None:
             raise HTTPException(status_code=409, detail="history_destination_unavailable")
     return req.model_copy(update={"session_id": sid})
 

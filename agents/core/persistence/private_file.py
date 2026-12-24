@@ -186,6 +186,18 @@ def harden_private_file(target: Path | str) -> None:
         kernel.CloseHandle(handle)
 
 
+def replace_file(stage: Path, target: Path) -> None:
+    """Put the finished *stage* in place of *target* in one step."""
+    for attempt in range(10):
+        try:
+            os.replace(stage, target)
+            return
+        except PermissionError as error:
+            if os.name != "nt" or error.winerror not in (5, 32) or attempt == 9:
+                raise
+            time.sleep(0.01)
+
+
 def atomic_private_write(target: Path, write, *, exclusive: bool = False) -> None:
     """Keep a verified private file open while writing, then publish it atomically."""
     stage, handle = _allocate(target)
@@ -200,13 +212,6 @@ def atomic_private_write(target: Path, write, *, exclusive: bool = False) -> Non
             else:
                 os.link(stage, target)  # POSIX rename would overwrite it.
         else:
-            for attempt in range(10):
-                try:
-                    os.replace(stage, target)
-                    break
-                except PermissionError as error:
-                    if os.name != "nt" or error.winerror not in (5, 32) or attempt == 9:
-                        raise
-                    time.sleep(0.01)
+            replace_file(stage, target)
     finally:
         stage.unlink(missing_ok=True)

@@ -118,7 +118,7 @@ class ChannelSessionLifecycle:
         placeholder = {"startup_placeholder": True} if unlisted and conversation is not None else {}
         selected = await self.orch.memory.new_session(key, **placeholder)
         if persistent:
-            conversation._save_snapshot(selected)
+            await asyncio.to_thread(conversation._save_snapshot, selected)
             if not self._existing_empty_snapshot(selected):
                 raise SessionResetError("New transcript could not be saved")
         return selected

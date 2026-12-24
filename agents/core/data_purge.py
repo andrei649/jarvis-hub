@@ -650,6 +650,11 @@ async def clear_live_memory(orch) -> tuple[list[str], list[str]]:
 
 
 async def _clear_live_stores(orch, mem, cleared: list[str], _note_failure) -> None:
+    from agents.core.after_turn import settled
+
+    # H426: a write already under way ends before the files go, or the forget says so.
+    if mem is not None and not await settled(orch, timeout=STORE_LOCK_WAIT_S):
+        _note_failure("conversation being saved", TimeoutError("a chat was still being written"))
     if mem is not None and hasattr(mem, "clear"):
         try:
             await mem.clear()
@@ -824,6 +829,14 @@ def _forget_in_flight(orch, mem, *, erasing: bool) -> None:
     """
     if mem is not None and hasattr(mem, "discard_pending_embeddings"):
         mem.discard_pending_embeddings()
+    if mem is not None:
+        # H426: nor is a message, or what a finished turn leaves behind, that is still queued.
+        from agents.core.memory.persist_lane import LANE
+
+        LANE.drop()
+        queue = getattr(orch, "__dict__", {}).get("_after_turn")
+        if queue is not None:
+            queue.discard()
     if hasattr(orch, "_recall_purged"):
         orch._recall_purged(erasing=erasing)
 

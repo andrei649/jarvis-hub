@@ -38,11 +38,13 @@ from __future__ import annotations
 import logging
 import secrets
 import sqlite3
-from collections.abc import AsyncIterator, Collection, Iterator
+from collections.abc import AsyncIterator, Callable, Collection, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from .persistence.shared_file import reading
 
 logger = logging.getLogger("jarvis.session_access")
 
@@ -182,8 +184,26 @@ def _older_text(db: sqlite3.Connection, session_id: str) -> int:
         return int(row[0])
     from .memory.persistence import load_memory_snapshot
 
-    turns = load_memory_snapshot(session_id).get("turns")
+    turns = load_memory_snapshot(session_id, as_written=True).get("turns")   # not what is queued behind this
     return len(turns) if isinstance(turns, list) else 0
+
+
+def unplaced(checkpoints: Any) -> frozenset[str]:
+    """The conversations held back from guests whatever their rows say: somebody who is not one
+    wrote there, and the record of it failed or is still on its way to the disk."""
+    kept = getattr(checkpoints, "__dict__", {})
+    return frozenset((*tuple(kept.get("_unrecorded_speakers", ())), *tuple(kept.get("_speakers_on_the_way", ()))))
+
+
+def on_its_way(checkpoints: Any, session_id: str) -> Callable[[], None]:
+    """H426: the turn in flight writes into *session_id* and :func:`record` will say so a moment
+    later, just before the message is saved. Until the returned function is called, nobody
+    is let in by the rows that were there before."""
+    if _speaker() == HOUSE_GUEST:
+        return lambda: None
+    waiting = checkpoints.__dict__.setdefault("_speakers_on_the_way", [])
+    waiting.append(session_id)
+    return lambda: waiting.remove(session_id)
 
 
 def record(checkpoints: Any, session_id: str, channel: str | None, *, speaker: str | None = None,
@@ -226,7 +246,7 @@ def speakers(checkpoints: Any, session_ids: list[str]) -> dict[str, list[dict]]:
     if conn is None:
         return out
     try:
-        with checkpoints._lock:
+        with reading(checkpoints) as conn:
             for sid in session_ids:
                 out[sid] = [dict(zip(("surface", "speaker", "messages", "last_at"), row, strict=True))
                             for row in conn.execute(
@@ -241,10 +261,10 @@ def speakers(checkpoints: Any, session_ids: list[str]) -> dict[str, list[dict]]:
 def guest_may_read(checkpoints: Any, session_id: str) -> bool:
     """Whether a person on the user token may read *session_id*. Blocking; fails closed."""
     conn = getattr(checkpoints, "_conn", None)
-    if conn is None or not session_id or session_id in checkpoints.__dict__.get("_unrecorded_speakers", ()):
+    if conn is None or not session_id or session_id in unplaced(checkpoints):
         return False
     try:
-        with checkpoints._lock:
+        with reading(checkpoints) as conn:
             return conn.execute("SELECT 1 FROM sessions WHERE id=? AND " + GUEST_ROWS_SQL,  # nosec B608 - fixed text
                                 (session_id,)).fetchone() is not None
     except sqlite3.Error:
@@ -259,10 +279,10 @@ def shut_out(checkpoints: Any, session_id: str) -> bool:
     conn = getattr(checkpoints, "_conn", None)
     if conn is None or not session_id:
         return False                             # nothing is kept here
-    if session_id in checkpoints.__dict__.get("_unrecorded_speakers", ()):
+    if session_id in unplaced(checkpoints):
         return True
     try:
-        with checkpoints._lock:
+        with reading(checkpoints) as conn:
             return conn.execute(
                 "SELECT 1 FROM sessions WHERE id=:sid AND NOT " + GUEST_ROWS_SQL + " AND (turn_count > 0 "  # nosec B608 - fixed text
                 "OR id IN (SELECT session_id FROM session_speakers) OR id IN (SELECT session_id FROM session_imports))",
@@ -396,7 +416,7 @@ def strangers_only(checkpoints: Any, session_id: str) -> bool:
     if conn is None:
         return False                             # nothing is recorded on this hub at all
     try:
-        with checkpoints._lock:
+        with reading(checkpoints) as conn:
             return conn.execute("SELECT 1 FROM sessions WHERE id=? AND " + STRANGERS_SQL,  # nosec B608 - fixed text
                                 (session_id,)).fetchone() is not None
     except sqlite3.Error:
@@ -409,7 +429,7 @@ def newest_own(checkpoints: Any) -> list[str]:
     conn = getattr(checkpoints, "_conn", None)
     if conn is None:
         return []
-    with checkpoints._lock:
+    with reading(checkpoints) as conn:
         return [row[0] for row in conn.execute(
             "SELECT id FROM sessions WHERE turn_count > 0 AND id NOT IN (SELECT session_id FROM session_imports) "  # nosec B608 - fixed text
             "AND NOT " + STRANGERS_SQL + " ORDER BY COALESCE(ended_at, started_at) DESC, id DESC LIMIT 5")]
@@ -420,7 +440,7 @@ def idle_public(checkpoints: Any, now: datetime) -> list[str]:
     conn = getattr(checkpoints, "_conn", None)
     if conn is None:
         return []
-    with checkpoints._lock:
+    with reading(checkpoints) as conn:
         public = {row[0] for row in conn.execute("SELECT id FROM sessions WHERE " + PUBLIC_ROWS_SQL)}  # nosec B608
     return [sid for sid in checkpoints.stale_sessions(
         (now - timedelta(days=PUBLIC_IDLE_DAYS)).isoformat(), limit=100_000) if sid in public] if public else []
@@ -428,9 +448,9 @@ def idle_public(checkpoints: Any, now: datetime) -> list[str]:
 
 def _newest_guest_session(orch: Any) -> str | None:
     cp = orch.checkpoints
-    with cp._lock:
-        held = cp.__dict__.get("_unrecorded_speakers", ())
-        rows = cp._conn.execute(
+    with reading(cp) as conn:
+        held = unplaced(cp)
+        rows = conn.execute(
             "SELECT id FROM sessions WHERE json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END, "  # nosec B608 - fixed text
             "'$.archived_at') IS NULL AND id NOT LIKE 'ch\\_%' ESCAPE '\\' AND " + GUEST_ROWS_SQL
             + " ORDER BY COALESCE(ended_at, started_at) DESC, id DESC LIMIT 5").fetchall()
@@ -498,9 +518,11 @@ async def _guest_session(orch: Any) -> str:
 
 async def open_session(orch: Any, sid: str, channel: str, speaker: str) -> None:
     """Start an empty kept conversation that belongs to *speaker* from its first moment."""
+    import asyncio
+
     await orch.memory.new_session(sid, startup_placeholder=True, select=False)
-    orch.memory.conversation._save_snapshot(sid)
-    record(orch.checkpoints, sid, channel, speaker=speaker, messages=0)
+    await asyncio.to_thread(orch.memory.conversation._save_snapshot, sid)
+    await asyncio.to_thread(record, orch.checkpoints, sid, channel, speaker=speaker, messages=0)
 
 
 def public_door(channel: str) -> bool:

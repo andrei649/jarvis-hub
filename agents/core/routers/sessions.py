@@ -62,6 +62,7 @@ from agents.core import chat_cloud_history, session_filter, session_prune
 from agents.core.app_state import get_orch
 from agents.core.commands import Principal
 from agents.core.memory.session_search import CURSOR_PATTERN, MAX_AROUND_TURN
+from agents.core.persistence.shared_file import reading
 from agents.core.routers._component import component_unavailable
 from agents.core.routers._deps import admin_guard, owner_web_principal, user_guard
 from agents.core.validation import is_valid_session_id
@@ -809,7 +810,7 @@ def _presence_state(orch, session_id: str) -> tuple[str, str | None]:
         conn = getattr(checkpoints, "_conn", None)
         if conn is None:
             return "unknown", None
-        with checkpoints._lock:
+        with reading(checkpoints) as conn:
             row = conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone()
             current = identity(conn, session_id) if row else None
         if row:
@@ -1281,8 +1282,8 @@ async def view_session(session_id: str, req: Request, expected_session_instance:
         async with contextlib.nullcontext(True) if writing else orch.turn_lease(session_id) as acquired:
             if not acquired:
                 raise ContinuationRefused("source_busy")
-            with cp._lock:
-                expected = identity(cp._conn, session_id)
+            with reading(cp) as conn:
+                expected = identity(conn, session_id)
             if expected is None or expected[1] != instance:
                 raise ContinuationRefused("session_replaced")
             # A cold rewind must validate its durable head before prepare_session sees it.
@@ -1295,8 +1296,8 @@ async def view_session(session_id: str, req: Request, expected_session_instance:
             if current_instance(cp, session_id) != instance:
                 raise ContinuationRefused("session_replaced")
             await http_owner_guard(cp, session_id, req)
-            with cp._lock:
-                if identity(cp._conn, session_id) != expected:
+            with reading(cp) as conn:
+                if identity(conn, session_id) != expected:
                     raise ContinuationRefused("session_replaced")
             return JSONResponse({"session": session_id, "session_instance": instance,
                                  "turns": shown}, headers=_NO_STORE)

@@ -271,7 +271,7 @@ async def test_a_delete_backs_up_every_trace_first_then_removes_them(cp, stores,
 
     assert [item["content"] for item in record["todo"]["todos"]] == ["x"] and record["note"] == "call the bank"
     assert_private_file(backup)
-    assert got["removed"]["rows"] == {"checkpoints": 1, "session_clock": 0, "session_continuations": 0,
+    assert got["removed"]["rows"] == {"checkpoints": 1, "session_clock": 1, "session_continuations": 0,
                                       "session_history_instances": 1, "session_history_rewinds": 0,
                                       "session_imports": 0, "session_heartbeats": 1, "session_speakers": 0,
                                       "sessions": 1}

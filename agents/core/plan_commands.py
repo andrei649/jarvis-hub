@@ -170,6 +170,18 @@ def _without_end_notes(reply: str) -> str:
     return text
 
 
+def take_plan_turn() -> _PlanTurn | None:
+    """The running turn's plan mark, taken off it: its reply is saved after the turn (H426), and
+    the next turn of the same context must not find the mark still set."""
+    marked = _plan_turn.get()
+    _plan_turn.set(None)
+    return marked
+
+
+def give_plan_turn(marked: _PlanTurn | None) -> None:
+    _plan_turn.set(marked)
+
+
 async def finish_plan_turn(session_id: str, reply: str, *, failed: bool = False) -> str | None:
     """Save the plan turn's reply where the prompt said; the saved path, or None.
 

@@ -11,13 +11,14 @@ import re
 import sqlite3
 import threading
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Optional
 
 from agents.core.paths import data_path
-from agents.core.persistence.shared_file import one_writer, use_wal
+from agents.core.persistence.shared_file import one_writer, reading, use_wal
 from agents.core.security.store_seal import SealedConnection, seal_earlier
-from agents.core.session_access import PUBLIC_ROWS_SQL
+from agents.core.session_access import PUBLIC_ROWS_SQL, unplaced
 
 logger = logging.getLogger("jarvis.checkpoint")
 
@@ -153,6 +154,9 @@ class CheckpointManager:
         self._conn: Optional[sqlite3.Connection] = None
         # Guard concurrent access when called via asyncio.to_thread (H7.2)
         self._lock = threading.Lock()
+        #: H426 — a second connection that only reads (``reading``), and the one it belongs to.
+        self._read_lock = threading.Lock()
+        self._reader: tuple[sqlite3.Connection, sqlite3.Connection | None] | None = None
 
     def initialize(self):
         # check_same_thread=False: save/load run via asyncio.to_thread (H7.2),
@@ -270,13 +274,14 @@ class CheckpointManager:
             "CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at)"
         )
 
-    def save(self, orchestrator) -> bool:
+    def save(self, orchestrator, session_id: str | None = None) -> bool:
+        """*session_id*: the conversation that ends, when the hub may be on the next one already."""
         if not self._conn:
             return False
         try:
             # H435: the conversation the hub is on, never the one of the turn that happened to
             # trigger the save: a restart would put the owner's HUD on a visitor's.
-            sid = getattr(orchestrator, "_session_id_default", None)
+            sid = session_id or getattr(orchestrator, "_session_id_default", None)
             sid = sid if isinstance(sid, str) and sid else orchestrator.session_id
             state = {
                 "session_id": sid,
@@ -301,8 +306,8 @@ class CheckpointManager:
         if not self._conn:
             return None
         try:
-            with self._lock:
-                cursor = self._conn.execute(
+            with reading(self) as conn:
+                cursor = conn.execute(
                     "SELECT state, data FROM checkpoints WHERE agent_id=? AND session_id=?",
                     (agent_id, session_id),
                 )
@@ -317,8 +322,8 @@ class CheckpointManager:
         if not self._conn:
             return False
         try:
-            with self._lock:
-                cursor = self._conn.execute(
+            with reading(self) as conn:
+                cursor = conn.execute(
                     "SELECT data FROM checkpoints WHERE agent_id='orchestrator' ORDER BY rowid DESC LIMIT 1"
                 )
                 row = cursor.fetchone()
@@ -389,8 +394,8 @@ class CheckpointManager:
         if not self._conn:
             return {}
         try:
-            with self._lock:
-                cursor = self._conn.execute(
+            with reading(self) as conn:
+                cursor = conn.execute(
                     "SELECT * FROM agent_stats WHERE agent_id=?", (agent_id,)
                 )
                 columns = [d[0] for d in cursor.description]
@@ -405,8 +410,8 @@ class CheckpointManager:
         if not self._conn:
             return {}
         try:
-            with self._lock:
-                cursor = self._conn.execute("SELECT * FROM agent_stats")
+            with reading(self) as conn:
+                cursor = conn.execute("SELECT * FROM agent_stats")
                 columns = [d[0] for d in cursor.description]
                 rows = cursor.fetchall()
             return {row[0]: dict(zip(columns, row)) for row in rows}
@@ -418,12 +423,16 @@ class CheckpointManager:
         if not self._conn:
             return
         try:
+            with reading(self) as conn:         # asked for on every turn, needed on the first
+                if conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone():
+                    return
             with self._lock:
                 self._conn.execute("""
                     INSERT OR IGNORE INTO sessions (id, agent_id, started_at, turn_count, metadata)
                     VALUES (?, ?, ?, 0, ?)
                 """, (session_id, agent_id, datetime.now(timezone.utc).isoformat(),
                       json.dumps(metadata or {}, ensure_ascii=False)))
+                self._seed_clock_locked(session_id)
                 self._conn.commit()
         except Exception as e:
             logger.warning(f"Failed to create session record: {e}")
@@ -435,8 +444,8 @@ class CheckpointManager:
         if not self._conn:
             return empty
         try:
-            with self._lock:
-                row = self._conn.execute("SELECT metadata FROM sessions WHERE id=?", (session_id,)).fetchone()
+            with reading(self) as conn:
+                row = conn.execute("SELECT metadata FROM sessions WHERE id=?", (session_id,)).fetchone()
             meta = json.loads(row[0] or "{}") if row else {}
         except Exception:
             return empty
@@ -624,21 +633,22 @@ class CheckpointManager:
             meta["title"] = renamed
             self._write_title_locked(member, meta)
 
-    def _lineage_locked(self, session_id: str) -> list[str]:
+    def _lineage_locked(self, session_id: str, conn=None) -> list[str]:
         """The conversation ``session_id`` belongs to: its lineage's root, then every
         continuation, each after the session it continues (oldest first where that leaves
-        a choice). ``[]`` for a session with no row. Lock held.
+        a choice). ``[]`` for a session with no row. Lock held, or *conn* a reading's own.
 
         Third review: the order follows the parent links, not ``created_at`` alone — a
         clock that stepped back between a chat and its continuation must not put the
         child first (a whole-conversation delete walks this list backwards and a parent's
         delete is refused while a child exists)."""
-        if self._conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
+        conn = conn or self._conn
+        if conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
             return []
-        row = self._conn.execute("SELECT root_id FROM session_continuations WHERE session_id=?",
+        row = conn.execute("SELECT root_id FROM session_continuations WHERE session_id=?",
                                  (session_id,)).fetchone()
         root = row[0] if row else session_id
-        links = self._conn.execute(
+        links = conn.execute(
             "SELECT session_id, parent_id FROM session_continuations WHERE root_id=? ORDER BY created_at, rowid",
             (root,)).fetchall()
         known = {member for member, _parent in links}
@@ -660,7 +670,7 @@ class CheckpointManager:
         members.extend(m for late in waiting.values() for m in late if m not in placed)   # a loop: never written here
         if session_id != root and session_id not in known:
             members.append(session_id)
-        has_root = self._conn.execute("SELECT 1 FROM sessions WHERE id=?", (root,)).fetchone() is not None
+        has_root = conn.execute("SELECT 1 FROM sessions WHERE id=?", (root,)).fetchone() is not None
         return ([root] if has_root else []) + members
 
     def lineage_members(self, session_id: str) -> list[str]:
@@ -671,21 +681,22 @@ class CheckpointManager:
         if not self._conn or not isinstance(session_id, str):
             return []
         try:
-            with self._lock:
-                return self._lineage_locked(session_id)
+            with reading(self) as conn:
+                return self._lineage_locked(session_id, conn)
         except Exception as e:
             logger.warning(f"Failed to read session lineage: {e}")
             return []
 
-    def _lineage_size_locked(self, session_id: str) -> int:
+    def _lineage_size_locked(self, session_id: str, conn=None) -> int:
         """How many sessions ``_lineage_locked`` would name, by two index counts."""
-        if self._conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
+        conn = conn or self._conn
+        if conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
             return 0
-        row = self._conn.execute("SELECT root_id FROM session_continuations WHERE session_id=?",
+        row = conn.execute("SELECT root_id FROM session_continuations WHERE session_id=?",
                                  (session_id,)).fetchone()
         root = row[0] if row else session_id
-        size = self._conn.execute("SELECT COUNT(*) FROM session_continuations WHERE root_id=?", (root,)).fetchone()[0]
-        return size + (self._conn.execute("SELECT 1 FROM sessions WHERE id=?", (root,)).fetchone() is not None)
+        size = conn.execute("SELECT COUNT(*) FROM session_continuations WHERE root_id=?", (root,)).fetchone()[0]
+        return size + (conn.execute("SELECT 1 FROM sessions WHERE id=?", (root,)).fetchone() is not None)
 
     def lineage_others(self, session_ids) -> dict[str, int]:
         """H440 review — for each of ``session_ids`` that belongs to a continued
@@ -696,8 +707,8 @@ class CheckpointManager:
         if not self._conn or not ids:
             return {}
         try:
-            with self._lock:
-                sizes = {sid: self._lineage_size_locked(sid) - 1 for sid in ids}
+            with reading(self) as conn:
+                sizes = {sid: self._lineage_size_locked(sid, conn) - 1 for sid in ids}
         except Exception as e:
             logger.warning(f"Failed to read session lineage: {e}")
             return {}
@@ -711,8 +722,8 @@ class CheckpointManager:
         if not self._conn or not ids:
             return set()
         try:
-            with self._lock:
-                return {sid for sid in ids if self._conn.execute(
+            with reading(self) as conn:
+                return {sid for sid in ids if conn.execute(
                     "SELECT 1 FROM session_continuations WHERE parent_id=? LIMIT 1", (sid,)).fetchone()}
         except Exception as e:
             logger.warning(f"Failed to read session lineage: {e}")
@@ -799,8 +810,8 @@ class CheckpointManager:
         """H218 — one session's row, or None."""
         if not self._conn:
             return None
-        with self._lock:
-            cursor = self._conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,))
+        with reading(self) as conn:
+            cursor = conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,))
             columns = [d[0] for d in cursor.description]
             row = cursor.fetchone()
         return dict(zip(columns, row)) if row else None
@@ -895,8 +906,8 @@ class CheckpointManager:
         is back in its list. One the owner archived by hand stays where the owner put it."""
         if not self._conn:
             return None
-        with self._lock:
-            row = self._conn.execute(
+        with reading(self) as conn:
+            row = conn.execute(
                 "SELECT 1 FROM sessions WHERE id=? AND json_valid(metadata) "
                 "AND json_extract(metadata, '$.archived_reason')='auto_idle'", (session_id,)).fetchone()
         return self.unarchive(session_id) if row else False
@@ -921,9 +932,9 @@ class CheckpointManager:
         conversation — no member of its lineage is pinned or was active since ``before``."""
         if not self._conn:
             return []
-        with self._lock:
-            rows = self._conn.execute(self._STALE_SQL, (before,)).fetchall()
-            blocked = {r[0] for r in self._conn.execute(self._STALE_BLOCKED_SQL, (before,)).fetchall()}
+        with reading(self) as conn:
+            rows = conn.execute(self._STALE_SQL, (before,)).fetchall()
+            blocked = {r[0] for r in conn.execute(self._STALE_BLOCKED_SQL, (before,)).fetchall()}
         return [sid for sid, root in rows if root not in blocked][:max(0, limit)]
 
     def active_session_count(self, since: str) -> int | None:
@@ -935,8 +946,8 @@ class CheckpointManager:
         if not self._conn:
             return None
         try:
-            with self._lock:
-                row = self._conn.execute(
+            with reading(self) as conn:
+                row = conn.execute(
                     f"SELECT COUNT(*) FROM sessions WHERE {self._ARCHIVED_SQL} IS NULL"  # nosec B608 - fixed SQL fragments
                     f" AND {self._ACTIVITY_SQL} >= ? AND {self._LISTED_SQL} AND NOT {PUBLIC_ROWS_SQL}",
                     (since,)).fetchone()
@@ -972,13 +983,13 @@ class CheckpointManager:
         continuation does not put the parent first."""
         if not self._conn:
             return []
-        with self._lock:
-            rows = self._conn.execute(self._EXPIRED_SQL, (self._grace_cutoff(archived_before), before)).fetchall()
+        with reading(self) as conn:
+            rows = conn.execute(self._EXPIRED_SQL, (self._grace_cutoff(archived_before), before)).fetchall()
             if not rows:
                 return []
-            blocked = {r[0] for r in self._conn.execute(self._EXPIRED_BLOCKED_SQL, (before,)).fetchall()}
+            blocked = {r[0] for r in conn.execute(self._EXPIRED_BLOCKED_SQL, (before,)).fetchall()}
             rows = [row for row in rows if row[1] not in blocked]
-            parents = (dict(self._conn.execute("SELECT session_id, parent_id FROM session_continuations").fetchall())
+            parents = (dict(conn.execute("SELECT session_id, parent_id FROM session_continuations").fetchall())
                        if any(row[2] for row in rows) else {})
         depths: dict[str, int] = {}
 
@@ -1006,8 +1017,8 @@ class CheckpointManager:
         (``delete_session_rows(expired=…)``)."""
         if not self._conn:
             return False
-        with self._lock:
-            row = self._conn.execute(
+        with reading(self) as conn:
+            row = conn.execute(
                 self._IS_EXPIRED_SQL,
                 (session_id, self._grace_cutoff(archived_before), before, before, before)).fetchone()
         return row is not None
@@ -1017,8 +1028,8 @@ class CheckpointManager:
         """H262 — every session id this store has a row for."""
         if not self._conn:
             return set()
-        with self._lock:
-            return {r[0] for r in self._conn.execute("SELECT id FROM sessions").fetchall()}
+        with reading(self) as conn:
+            return {r[0] for r in conn.execute("SELECT id FROM sessions").fetchall()}
 
     # ── H262 — the maintenance state rows ────────────────────────
     def claim_sweep(self, name: str, now: float, min_interval_s: float) -> bool | None:
@@ -1050,8 +1061,8 @@ class CheckpointManager:
         if not self._conn:
             return None
         try:
-            with self._lock:
-                row = self._conn.execute("SELECT last_run_at, value FROM maintenance_state WHERE name=?",
+            with reading(self) as conn:
+                row = conn.execute("SELECT last_run_at, value FROM maintenance_state WHERE name=?",
                                          (name,)).fetchone()
         except sqlite3.Error:
             return None
@@ -1329,41 +1340,61 @@ class CheckpointManager:
         """Read the durable birth date; old/missing rows remain unknown."""
         if not self._conn:
             return None
-        with self._lock:
-            row = self._conn.execute(
+        with reading(self) as conn:
+            row = conn.execute(
                 "SELECT started_at FROM sessions WHERE id=?", (session_id,)
             ).fetchone()
         return row[0] if row else None
 
     def clock_snapshot(self, session_id: str):
         """Read/seed an immutable clock from an existing durable session birth."""
-        from .conversation_clock import ClockSnapshot, parse_started_at
         if not self._conn:
             return None
         try:
+            with reading(self) as conn:         # H426: seeded with its session, so only read here
+                seeded, snapshot = self._clock_of(conn, session_id)
+            if seeded:
+                return snapshot
             with self._lock, self._conn:
-                from .session_continuation import identity
-                current = identity(self._conn, session_id)
-                if current is None:
-                    return None
-                birth, instance = current
-                self._conn.execute(
-                    "INSERT INTO session_clock(session_id, birth_at, rebuilt_at, instance_id) VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT(session_id) DO UPDATE SET birth_at=excluded.birth_at, "
-                    "rebuilt_at=excluded.rebuilt_at, revision=0, compaction_sha256='', instance_id=excluded.instance_id "
-                    "WHERE session_clock.birth_at != excluded.birth_at OR session_clock.instance_id != excluded.instance_id",
-                    (session_id, birth.isoformat(), birth.isoformat(), instance),
-                )
-                revision, rebuilt = self._conn.execute(
-                    "SELECT revision, rebuilt_at FROM session_clock WHERE session_id=?", (session_id,),
-                ).fetchone()
-                rebuilt = parse_started_at(rebuilt)
-                if rebuilt is None or type(revision) is not int or revision < 0:
-                    return None
-                return ClockSnapshot(session_id, birth, rebuilt, revision, instance)
+                self._seed_clock_locked(session_id)
+                return self._clock_of(self._conn, session_id)[1]
         except Exception:
             logger.warning("session clock unavailable", exc_info=True)
             return None
+
+    @staticmethod
+    def _clock_of(conn, session_id: str) -> tuple:
+        """``(whether nothing has to be seeded, the snapshot or None)``."""
+        from .conversation_clock import ClockSnapshot, parse_started_at
+        from .session_continuation import identity
+
+        current = identity(conn, session_id)
+        if current is None:
+            return True, None
+        birth, instance = current
+        row = conn.execute("SELECT revision, rebuilt_at, birth_at, instance_id FROM session_clock WHERE session_id=?",
+                           (session_id,)).fetchone()
+        if row is None or row[2:] != (birth.isoformat(), instance):
+            return False, None
+        revision, rebuilt = row[0], parse_started_at(row[1])
+        if rebuilt is None or type(revision) is not int or revision < 0:
+            return True, None
+        return True, ClockSnapshot(session_id, birth, rebuilt, revision, instance)
+
+    def _seed_clock_locked(self, session_id: str) -> None:
+        from .session_continuation import identity
+
+        current = identity(self._conn, session_id)
+        if current is None:
+            return
+        birth, instance = current
+        self._conn.execute(
+            "INSERT INTO session_clock(session_id, birth_at, rebuilt_at, instance_id) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(session_id) DO UPDATE SET birth_at=excluded.birth_at, "
+            "rebuilt_at=excluded.rebuilt_at, revision=0, compaction_sha256='', instance_id=excluded.instance_id "
+            "WHERE session_clock.birth_at != excluded.birth_at OR session_clock.instance_id != excluded.instance_id",
+            (session_id, birth.isoformat(), birth.isoformat(), instance),
+        )
 
     def commit_clock(self, snapshot, compaction: str, *, now=None):
         """CAS accepted compaction identity and clock together; no async publication gap."""
@@ -1429,7 +1460,7 @@ class CheckpointManager:
                 params.append(summary)
             params.append(session_id)
             with self._lock:
-                self._conn.execute(f"UPDATE sessions SET {', '.join(updates)} WHERE id=?", params)
+                self._conn.execute(f"UPDATE sessions SET {', '.join(updates)} WHERE id=?", params)  # nosec B608 - fixed columns
                 self._conn.commit()
         except Exception as e:
             logger.warning(f"Failed to update session: {e}")
@@ -1494,14 +1525,14 @@ class CheckpointManager:
         if not self._conn:
             return []
         try:
-            with self._lock:
-                cursor = self._conn.execute(self._sessions_sql(
+            with reading(self) as conn:
+                cursor = conn.execute(self._sessions_sql(
                     archived=archived, native_only=native_only, hide_continuations=hide_continuations,
                     guest_only=guest_only, visitors=visitors), (limit,))
                 columns = [d[0] for d in cursor.description]
                 rows = cursor.fetchall()
             # H435: a session whose speaker could not be recorded is the owner's until proven otherwise
-            held = self.__dict__.get("_unrecorded_speakers", ()) if guest_only else ()
+            held = unplaced(self) if guest_only else ()
             # ``title_key`` is the store's own lookup column, never part of a row's shape
             return [{name: value for name, value in zip(columns, row) if name != "title_key"} for row in rows
                     if row[0] not in held]
@@ -1565,8 +1596,8 @@ class CheckpointManager:
                f"FROM sessions WHERE {' AND '.join(clauses)} "
                "ORDER BY started_at DESC, id DESC LIMIT ?")  # nosec B608 - fixed clauses only; values are bound
         params.append(limit + 1)
-        with self._lock:
-            cursor = self._conn.execute(sql, params)
+        with reading(self) as conn:
+            cursor = conn.execute(sql, params)
             columns = [d[0] for d in cursor.description]
             rows = cursor.fetchall()
         has_more = len(rows) > limit
@@ -1579,10 +1610,10 @@ class CheckpointManager:
         if not self._conn:
             return {"status": "unavailable"}
         try:
-            with self._lock:
-                cp_count = self._conn.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0]
-                agent_count = self._conn.execute("SELECT COUNT(*) FROM agent_stats").fetchone()[0]
-                session_count = self._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            with reading(self) as conn:
+                cp_count = conn.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0]
+                agent_count = conn.execute("SELECT COUNT(*) FROM agent_stats").fetchone()[0]
+                session_count = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
             return {
                 "status": "active",
                 "checkpoints": cp_count,
@@ -1592,7 +1623,57 @@ class CheckpointManager:
         except Exception:
             return {"status": "error"}
 
+    @contextmanager
+    def _reading(self):
+        if self._lock.acquire(blocking=False):
+            try:
+                if getattr(self._conn, "in_transaction", False):    # begun here and not committed yet: ours to see
+                    yield self._conn
+                    return
+            finally:
+                self._lock.release()
+        with self._read_lock:
+            conn = self._read_only()
+            if conn is not None:
+                conn.execute("BEGIN")           # one state of the file for all the body asks
+                try:
+                    yield conn
+                finally:
+                    conn.rollback()
+                return
+        with self._lock:                        # the file is not in WAL mode: a read waits its turn
+            yield self._conn
+
+    def _read_only(self) -> sqlite3.Connection | None:
+        """The reading connection beside today's ``_conn``, or None when there can be none."""
+        if self._reader is not None and self._reader[0] is self._conn:
+            return self._reader[1]
+        self._close_reader()
+        if type(self._conn) is not SealedConnection:
+            return None
+        conn = None
+        try:
+            conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=self.BUSY_TIMEOUT_S,
+                                   factory=SealedConnection)
+            conn.execute("PRAGMA query_only=ON")
+            if conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+                self._reader = (self._conn, conn)
+                return conn
+        except sqlite3.Error:
+            logger.warning("the checkpoint store has no second reader; reads wait for its writes", exc_info=True)
+        if conn is not None:
+            conn.close()
+        self._reader = (self._conn, None)
+        return None
+
+    def _close_reader(self) -> None:
+        reader, self._reader = self._reader, None
+        if reader is not None and reader[1] is not None:
+            reader[1].close()
+
     def close(self):
+        with self._read_lock:
+            self._close_reader()
         if self._conn:
             self._conn.close()
             self._conn = None

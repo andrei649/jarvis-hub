@@ -16,6 +16,7 @@ from .memory.conversation import (
 )
 from .memory.local_hold import exchange_of, validated_contributors
 from .memory.session_index import MAX_INDEX_SNAPSHOT_BYTES
+from .persistence.shared_file import reading
 from .session_document import PROJECT_ID_RE
 from .validation import is_valid_session_id
 
@@ -104,8 +105,8 @@ def current_instance(checkpoints, sid):
     """Read the durable instance without creating a clock or changing selection."""
     if checkpoints is None or getattr(checkpoints, "_conn", None) is None or not sid:
         return None
-    with checkpoints._lock:
-        current = identity(checkpoints._conn, sid)
+    with reading(checkpoints) as conn:
+        current = identity(conn, sid)
     return current[1] if current else None
 
 
@@ -536,14 +537,14 @@ def _load_locked(orch, sid, *, saved_only=False):
             orch.memory._ensure_rewind_ready(sid, activate=False)
         except RewindRefused as exc:
             raise ContinuationRefused("invalid_history") from exc
-    with orch.checkpoints._lock:
-        instance, legacy = history_identity(orch.checkpoints._conn, sid)
-        head = rewind_head(orch.checkpoints._conn, sid)
-        origin = status_locked(orch.checkpoints._conn, sid)
+    with reading(orch.checkpoints) as conn:
+        instance, legacy = history_identity(conn, sid)
+        head = rewind_head(conn, sid)
+        origin = status_locked(conn, sid)
         # H443: whether this history came from elsewhere (an import), as opposed to the
         # conversation's own snapshot reloaded after a restart or a continuation (which
         # carries its source's standing from create_continuation on).
-        lineage = orch.checkpoints._conn.execute(
+        lineage = conn.execute(
             "SELECT 1 FROM session_imports WHERE session_id=?", (sid,)).fetchone() is not None
     if head is not None and head[0] != instance:
         raise ContinuationRefused("history_identity_changed")
@@ -554,8 +555,8 @@ def _load_locked(orch, sid, *, saved_only=False):
                     "session_id": sid, "turns": [], "instance_id": instance, "revision": 0,
                 }):
             return False
-        with orch.checkpoints._lock:
-            row = orch.checkpoints._conn.execute(
+        with reading(orch.checkpoints) as conn:
+            row = conn.execute(
                 "SELECT turn_count FROM sessions WHERE id=? AND instance_id=? AND NOT EXISTS "
                 "(SELECT 1 FROM session_continuations WHERE session_id=?)", (sid, instance, sid)
             ).fetchone()
@@ -570,7 +571,8 @@ def _load_locked(orch, sid, *, saved_only=False):
         turns = [turn.to_dict() for turn in conversation.sessions[sid]]
         if origin.tainted:
             validate_turn_lineage(orch.checkpoints, sid, turns)
-        if head is not None:
+        saving = getattr(conversation, "saving", None)
+        if head is not None and not (callable(saving) and saving(sid)):     # H426: its saves compare the head
             try:
                 document, digest = persistence.read_snapshot_for_rewind(sid)
             except (OSError, ValueError, TypeError, json.JSONDecodeError):
@@ -738,8 +740,8 @@ def _check_addressable(orch, sid):
         raise ContinuationRefused(EDITOR_SESSION_CLOSED, 410)
     if orch.checkpoints._conn is None:
         raise ContinuationRefused("continuation_unavailable", 503)
-    with orch.checkpoints._lock:
-        if identity(orch.checkpoints._conn, sid) is None:
+    with reading(orch.checkpoints) as conn:
+        if identity(conn, sid) is None:
             raise ContinuationRefused("session_not_found", 404)
 
 
@@ -819,6 +821,9 @@ async def create_continuation(orch, source, request, *, child_id=None):
     async with orch.turn_lease(source) as acquired:
         if not acquired:
             raise ContinuationRefused("source_busy")
+        from .after_turn import settled
+
+        await settled(orch, source)         # H426: the copy starts from what is on disk
         # H443: the copy's standing is recorded before the copy exists, so a hub that stops
         # in between never leaves an unclean conversation's copy reading as unproven. A
         # reason for a copy that was then refused names no conversation.
@@ -857,7 +862,7 @@ def _session_exists(orch, sid):
     conn = getattr(orch.checkpoints, "_conn", None)
     if conn is None:
         return False
-    with orch.checkpoints._lock:
+    with reading(orch.checkpoints) as conn:
         return identity(conn, sid) is not None
 
 
@@ -880,11 +885,12 @@ async def prepare_continuation_turn(orch, sid):
     manager = getattr(orch, "checkpoints", None)
     if manager is None or getattr(manager, "_conn", None) is None:
         return
-    with manager._lock:
-        continued = manager._conn.execute(
+    from .foreign_history import status_locked
+
+    with reading(manager) as conn:
+        continued = conn.execute(
             "SELECT 1 FROM session_continuations WHERE session_id=?", (sid,)
         ).fetchone()
-        from .foreign_history import status_locked
-        foreign = status_locked(manager._conn, sid).tainted
+        foreign = status_locked(conn, sid).tainted
     if continued is not None or foreign:
         await prepare_session(orch, sid)

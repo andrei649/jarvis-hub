@@ -30,6 +30,8 @@ from contextlib import aclosing, suppress
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 
+from .persistence.shared_file import reading
+
 GRACE = 1800
 GRACE_SETTING = "channels.web_detached_seconds"
 MAX_GRACE = 3600
@@ -109,8 +111,8 @@ class Binding:
         from .session_continuation import identity
 
         cp = self.orch.checkpoints
-        with cp._lock:
-            return identity(cp._conn, session) if cp._conn is not None else None
+        with reading(cp) as conn:
+            return identity(conn, session) if conn is not None else None
 
     def pin_transition(self, session, expected_instance):
         current = self.instance(session)

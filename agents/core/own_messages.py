@@ -19,6 +19,8 @@ import time
 from collections.abc import Callable
 from contextvars import ContextVar
 
+from .persistence.shared_file import reading
+
 logger = logging.getLogger("jarvis.own_messages")
 
 #: Per conversation: more than ``/undo`` can take back at once.
@@ -59,6 +61,39 @@ def _digest(session_id: str, text: str) -> str:
     return hashlib.sha256(f"{session_id}\0{kept}".encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def _on_the_way(checkpoints) -> list[tuple[str, frozenset]]:
+    return checkpoints.__dict__.setdefault("_own_on_the_way", [])
+
+
+def _later(checkpoints, session_id: str, digests, write) -> None:
+    """H426: *write* behind the message it is about, on the thread that saves it, so the turn does
+    not wait for the disk. Until it has run, :func:`holds` and :func:`others` answer from here."""
+    from .memory.persist_lane import LANE
+    from .memory.persistence import lane_key
+
+    waiting, entry = _on_the_way(checkpoints), (session_id, frozenset(digests))
+    waiting.append(entry)
+    save = LANE.submit(lane_key(session_id), lambda _newest: write(), message=False)
+    save.future.add_done_callback(lambda _done: waiting.remove(entry))
+
+
+def _awaited(checkpoints, session_id: str, digest: str) -> bool:
+    return any(sid == session_id and digest in digests for sid, digests in tuple(_on_the_way(checkpoints)))
+
+
+def note_later(checkpoints, session_id: str, *texts: str) -> None:
+    """:func:`note` for the message of a turn in flight."""
+    if getattr(checkpoints, "_conn", None) is not None and texts:
+        _later(checkpoints, session_id, [_digest(session_id, text) for text in texts],
+               lambda: note(checkpoints, session_id, *texts))
+
+
+def note_others_later(checkpoints, session_id: str) -> None:
+    """:func:`note_others` for the message of a turn in flight."""
+    if getattr(checkpoints, "_conn", None) is not None:
+        _later(checkpoints, session_id, [OTHERS], lambda: note_others(checkpoints, session_id))
+
+
 def note(checkpoints, session_id: str, *texts: str) -> None:
     """Record *texts* as the owner's. Best effort: one that is not recorded is not retried."""
     conn = getattr(checkpoints, "_conn", None)
@@ -82,9 +117,12 @@ def holds(checkpoints, session_id: str, text: str) -> bool:
     if conn is None:
         return False
     try:
-        with checkpoints._lock:
+        digest = _digest(session_id, text)
+        if _awaited(checkpoints, session_id, digest):
+            return True
+        with reading(checkpoints) as conn:
             return conn.execute("SELECT 1 FROM session_own_messages WHERE session_id=? AND digest=?",
-                                (session_id, _digest(session_id, text))).fetchone() is not None
+                                (session_id, digest)).fetchone() is not None
     except Exception:
         logger.warning("the owner's messages could not be read", exc_info=True)
         return False
@@ -114,7 +152,9 @@ def others(checkpoints, session_id: str) -> bool:
     if conn is None:
         return True
     try:
-        with checkpoints._lock:
+        if _awaited(checkpoints, session_id, OTHERS):
+            return True
+        with reading(checkpoints) as conn:
             return conn.execute("SELECT 1 FROM session_own_messages WHERE session_id=? AND digest=?",
                                 (session_id, OTHERS)).fetchone() is not None
     except Exception:

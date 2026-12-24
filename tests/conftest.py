@@ -183,6 +183,20 @@ def _disable_user_guard():
             web.app.dependency_overrides.pop(_ru, None)
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _a_turn_waits_for_its_save():
+    """H426: a turn ends without its save once the disk has not answered for a quarter of a
+    second. A suite on a loaded machine can be that slow, and most tests read the files a turn
+    wrote as soon as it returns, so here the turn waits longer. What the short wait is for
+    (tests/test_h426_off_turn_persistence.py) puts the product's own value back."""
+    from agents.core.memory import persist_lane
+
+    shipped = persist_lane.SAVE_GRACE
+    persist_lane.SAVE_GRACE = 20.0
+    yield
+    persist_lane.SAVE_GRACE = shipped
+
+
 @pytest.fixture(autouse=True)
 def _isolate_gpu_probe_cache():
     """Keep one test's fabricated GPU probe out of the next one.

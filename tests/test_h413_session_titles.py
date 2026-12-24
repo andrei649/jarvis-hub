@@ -327,6 +327,13 @@ def _orch(checkpoints, gen, **settings):
     return orch
 
 
+def _written():
+    """H426: the first-words title is written on the thread that saves the message it names."""
+    from agents.core.memory.persist_lane import LANE
+
+    assert LANE.settled_blocking(None, 20)
+
+
 async def _drain(orch):
     tasks = list(getattr(orch, "_title_tasks", ()))
     if tasks:
@@ -337,6 +344,7 @@ async def test_a_first_message_titles_the_session_then_the_model_names_it():
     cp, gen = _Checkpoints(), _Gen()
     orch = _orch(cp, gen)
     orch._title_session("Plan the Brasov trip for next weekend")
+    _written()
     assert cp.titles["s-1"] == {"title": "Plan the Brasov trip for next weekend", "source": "first_words"}
     await _drain(orch)
     assert cp.titles["s-1"] == {"title": "Brasov trip planning", "source": "model"}
@@ -354,6 +362,7 @@ async def test_cancelling_the_upgrade_keeps_the_instant_title():
     cp = _Checkpoints()
     orch = _orch(cp, slow_generate)
     orch._title_session("Plan the trip")
+    _written()
     assert cp.titles["s-1"] == {"title": "Plan the trip", "source": "first_words"}
     (task,) = orch._title_tasks
     await started.wait()
@@ -396,6 +405,7 @@ async def test_no_local_titler_keeps_the_first_words_title():
     orch = _orch(cp, None)
     orch._title_session("Plan the trip")
     assert not getattr(orch, "_title_tasks", None)  # nothing started, not even a doomed task
+    _written()
     await _drain(orch)
     assert cp.titles["s-1"] == {"title": "Plan the trip", "source": "first_words"}
     assert not getattr(orch, "_title_tasks", None)
@@ -483,6 +493,7 @@ def test_without_a_running_loop_the_instant_title_still_lands(monkeypatch):
     monkeypatch.setattr(asyncio, "create_task", observe_create_task)
     try:
         orch._title_session("Plan the trip")      # outside any event loop: no upgrade task
+        _written()
         assert cp.titles["s-1"] == {"title": "Plan the trip", "source": "first_words"}
         assert gen.calls == [] and not getattr(orch, "_title_tasks", None)
         assert all(inspect.getcoroutinestate(coroutine) == inspect.CORO_CLOSED

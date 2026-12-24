@@ -965,6 +965,9 @@ UPKEEP = {"locked", "refresh_for_prompt", "reload", "sync_from_disk", "adopt_wit
           "fill"}                                                              # H432: a text that is there gets its vector
 #: Looked at, and not a memory store: ``file: receiver``. Explicit, so a new use is decided.
 NOT_MEMORY = {
+    "agents/core/orchestrator.py: cost_tracker",                          # what a call cost (H426: written off the turn)
+    "agents/core/own_messages.py: waiting",                               # the marks still on their way to the disk (H426)
+    "agents/core/session_access.py: waiting",                             # and who is speaking
     "agents/core/memory/providers.py: row['owes']",                       # the deletions a service still owes
     "agents/core/acquisition/research.py: self.store",
     "agents/core/ambient/memory.py: decay",                                # asks whether it can add

@@ -204,8 +204,11 @@ def test_the_manager_passes_the_tools_down(tmp_path, monkeypatch):
         sessions = {}
         instances = {}
 
-        async def add_turn(self, *args, **kwargs):
+        async def append_turn(self, *args, **kwargs):
             calls.append((args, kwargs))
+
+        async def confirm_turn(self, _appended):        # H426: the save's moment, outside the lock
+            return None
 
     manager.conversation = Conv()
     manager._lock = asyncio.Lock()
@@ -320,7 +323,7 @@ def test_the_post_llm_seam_stores_the_turns_tools():
     async def stop(*a, **k):
         raise RuntimeError("stop after the turn is stored")
 
-    orch._maybe_checkpoint = stop
+    orch._maybe_micro_compact = stop      # in the turn, right behind the save
 
     async def run(tools):
         turn_tools.begin()

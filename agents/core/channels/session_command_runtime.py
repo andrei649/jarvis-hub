@@ -111,6 +111,7 @@ class SessionCommandRuntime:
                       if callable(judge) and current_principal().admin is not True else None)
             return EphemeralReply(denied.reply if denied is not None
                                   else "Only the current owner can confirm this conversation change.")
+        from ..after_turn import settled
         from ..orchestrator import TURN_BUSY_REPLY
         from ..turn_runtime import refusal_reply
 
@@ -126,6 +127,7 @@ class SessionCommandRuntime:
                 if not self._route_current(service, source, delivery, base,
                                            state.generation, actual, shared):
                     return EphemeralReply("Conversation or authority changed; nothing was applied.")
+                await settled(self.orch, actual)      # H426: what is left or undone is on disk first
                 conversation = getattr(self.orch.memory, "conversation", None)
                 if conversation is None:
                     raise RewindRefused("conversation history unavailable")

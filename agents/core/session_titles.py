@@ -441,3 +441,39 @@ __all__ = [
     "title_fields",
     "id_shaped", "initialize_title_index", "lineage_stem", "sync_title_keys", "title_key", "title_prompt", "title_rows", "with_suffix",
 ]
+
+
+# ── H426: written behind the message it names ────────────────────────────────
+
+
+def set_later(manager, session_id: str, title: str):
+    """The first-words title of the turn in flight, written on the thread that saves its message.
+    Returns that write: its result is whether the title was taken."""
+    from .memory.persist_lane import LANE
+    from .memory.persistence import lane_key
+
+    waiting = manager.__dict__.setdefault("_titles_on_the_way", {})
+    for sid in [sid for sid, save in waiting.items() if save.future.done()][:-64]:
+        del waiting[sid]
+    save = waiting[session_id] = LANE.submit(
+        lane_key(session_id), lambda _newest: manager.set_session_title(session_id, title, FIRST_WORDS), message=False)
+    return save
+
+
+def on_its_way(manager, session_id: str) -> bool:
+    save = getattr(manager, "__dict__", {}).get("_titles_on_the_way", {}).get(session_id)
+    return save is not None and not save.future.done()
+
+
+async def taken(save) -> bool:
+    """Whether the title of :func:`set_later` is the conversation's now; waits a few seconds for it."""
+    from .memory.persist_lane import LANE, SETTLE_BUDGET
+
+    return (await LANE.ended(save, SETTLE_BUDGET) and save.future.exception() is None
+            and save.future.result() is True)
+
+
+async def replaceable(manager, session_id: str) -> bool:
+    """Whether the model's title may replace the last first-words title, or none was queued."""
+    save = getattr(manager, "__dict__", {}).get("_titles_on_the_way", {}).pop(session_id, None)
+    return save is None or await taken(save)

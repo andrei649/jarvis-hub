@@ -887,6 +887,7 @@ async def test_a_reply_cut_off_keeps_no_part_of_a_credential(tmp_path, monkeypat
             for piece in ("Your se", "rvice uses ", KEY[:12], KEY[12:30], KEY[30:], " and the pass", "word is ",
                           PLAIN[:9], PLAIN[9:], " there. The next one is sk-ant-Zq", "9Wal"):
                 await draft.push(piece)
+        assert await memory.conversation.settled("cut")         # H426: its end is written behind the message
         text = "".join(row[0] for row in checkpoints._conn.execute(
             "SELECT body FROM session_reply_fragments ORDER BY part"))
     finally:

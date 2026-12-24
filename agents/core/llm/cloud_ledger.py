@@ -149,7 +149,7 @@ def _create(conn) -> None:
     # What the cost meter already had when this file was made: those requests have no row here.
     from agents.core import cost_tracker
 
-    report = cost_tracker.daily_report()
+    report = cost_tracker.limit_report()         # H426: with the bills still on their way into it
     before = {json.dumps([row["route"], row["model"], row["locality"]]): [row["cost_usd"], row["unpriced_calls"], row["calls"]]
               for row in report.get("rows", ()) if row["locality"] != "local"}
     conn.execute("INSERT INTO days (day, before) VALUES (?, ?)", (cost_tracker._today(), json.dumps(before)))
@@ -342,7 +342,8 @@ def _meter() -> tuple[dict, str, float]:
     from agents.core.turn_usage import current_turn_usage
 
     turn = current_turn_usage()
-    return cost_tracker.daily_report(), cost_tracker._today(), 0.0 if turn is None else turn.known_cost_usd()
+    # H426: bills still being written count too, and a cost record in use is not waited for.
+    return cost_tracker.limit_report(), cost_tracker._today(), 0.0 if turn is None else turn.known_cost_usd()
 
 
 def standing() -> dict:

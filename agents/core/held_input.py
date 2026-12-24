@@ -32,6 +32,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from .persistence.shared_file import reading
 from .security.store_seal import SealUnavailable, unopened
 
 logger = logging.getLogger("jarvis.held_input")
@@ -161,8 +162,8 @@ def unfinished(orch: Any, session: str | None) -> bool:
     cp = _store(orch)
     if cp is None or not session:
         return False
-    with cp._lock:
-        return cp._conn.execute(
+    with reading(cp) as conn:
+        return conn.execute(
             "SELECT EXISTS(SELECT 1 FROM held_pauses WHERE session_id=?) OR EXISTS(SELECT 1 FROM held_inputs "
             "WHERE session_id=? AND state IN ('held','sent'))", (session, session)).fetchone()[0] == 1
 
@@ -172,8 +173,8 @@ def elsewhere(orch: Any, session: str | None, scope: str | None) -> list[tuple[s
     cp = _store(orch)
     if cp is None or not scope:
         return []
-    with cp._lock:
-        return cp._conn.execute(
+    with reading(cp) as conn:
+        return conn.execute(
             "SELECT session_id,COUNT(*) FROM held_inputs WHERE scope=? AND state='held' AND session_id<>? "
             "GROUP BY session_id ORDER BY MAX(created_at) DESC LIMIT 5", (scope, str(session or ""))).fetchall()
 
@@ -273,8 +274,8 @@ def paused(orch: Any, session: str | None, scope: str | None) -> bool:
     cp = _store(orch)
     if cp is None or not scope:
         return False
-    with cp._lock:
-        return _paused(cp._conn, session, scope)
+    with reading(cp) as conn:
+        return _paused(conn, session, scope)
 
 
 def _paused(db: sqlite3.Connection, session: str, scope: str) -> bool:
@@ -341,10 +342,10 @@ def seen(orch: Any, scope: str | None, request_id: str | None, text: str) -> Rec
     cp = _store(orch)
     if cp is None or not scope or not request_id:
         return None
-    with cp._lock:
-        row = cp._conn.execute(f"SELECT {_ROW} FROM held_inputs WHERE scope=? AND request_id=?",  # nosec B608 - fixed columns
+    with reading(cp) as conn:
+        row = conn.execute(f"SELECT {_ROW} FROM held_inputs WHERE scope=? AND request_id=?",  # nosec B608 - fixed columns
                                (scope, _key(request_id, text))).fetchone()
-        return _receipt(cp._conn, row) if row else None
+        return _receipt(conn, row) if row else None
 
 
 def hold(orch: Any, session: str | None, scope: str | None, text: str, *, agent: str = "", surface: str,
@@ -418,8 +419,8 @@ def find(orch: Any, session: str | None, scope: str | None, *, ident: str | None
     if cp is None or not scope or (ident is None) == (number is None):
         return None
     key, value = ("id", ident) if ident is not None else ("number", number)
-    with cp._lock:
-        row = cp._conn.execute(f"SELECT id,number,text,agent,options,state FROM held_inputs "  # nosec B608 - fixed column names
+    with reading(cp) as conn:
+        row = conn.execute(f"SELECT id,number,text,agent,options,state FROM held_inputs "  # nosec B608 - fixed column names
                                f"WHERE session_id=? AND scope=? AND {key}=?", (str(session or ""), scope, value)).fetchone()
     if row is None:
         return None
@@ -498,8 +499,8 @@ def listing(orch: Any, session: str | None, scope: str | None) -> dict:
     cp = _store(orch)
     if cp is None or not scope:
         return out
-    with cp._lock:
-        rows = cp._conn.execute(
+    with reading(cp) as conn:
+        rows = conn.execute(
             "SELECT id,number,text,agent,surface,state,created_at FROM held_inputs WHERE session_id=? AND scope=? "
             "AND (state='held' OR (state='sent' AND run<>?)) ORDER BY number", (session, scope, RUN)).fetchall()
     out["items"] = [{"id": r[0], "number": r[1], "text": r[2], "agent": r[3], "surface": r[4],
