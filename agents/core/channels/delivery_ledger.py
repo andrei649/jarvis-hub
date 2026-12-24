@@ -11,30 +11,39 @@ the manager writes one row and moves it through honest checkpoints:
     failed       the platform refused it, or it never left (connection refused, no chat id)
     partial      the platform took some parts and refused the rest
     unknown      the call may or may not have reached the platform (a read timeout, a crash
-                 between "attempting" and the answer); the owner is told, nothing is resent
+                 between "attempting" and the answer); not sent again while this process runs
     skipped      not sent because the target is registered dead, or a duplicate of a
                  delivery that already went out (``delivery_key``)
 
-**A crash never automatically resends.** At startup,
+**A reply that was cut off is sent again after the restart.** At startup,
 :meth:`ReliabilityStore.recover` closes the rows a dead process left open: ``pending``
 becomes ``failed`` (provably never sent) and ``attempting`` becomes ``unknown`` (it may
-have arrived). A caller that passes ``delivery_key`` gets idempotency on top: a second
-send with the same key is suppressed while an earlier one is sent, in flight or unknown;
-it may try again only after a definite failure, at most ``MAX_ATTEMPTS`` times within
-the 24-hour key window. Keyed callers must use ``attempting_checked()`` and withhold
-transport on a failed claim; the old ``attempting()`` remains a best-effort unkeyed API.
-Keyed callers include the restart notice, Telegram attachments (per chat, turn and file)
-and governed ``channel.reply`` tasks, whose key ``ChannelReplyBroker`` derives from the
-queue task, so the worker running the same task again (also after a restart) is
-recognised. A reply a dead hub was still delivering is not run again on that window: at the
-next start ``channel_reply.recover_interrupted`` reads its rows whatever their age
-(:meth:`ReliabilityStore.key_states`). The text of an ordinary turn reply is still sent unkeyed.
+have arrived). When the row is a *reply* (a message of a chat's turn, or one the hub made for
+a chat by itself, such as a loop's answer), its text was kept beside the row in ``outbox``, and
+:mod:`.redelivery` sends that text again once the channel works: a ``pending`` one as it was,
+one that may have arrived with a line that says it may be a duplicate. Without a restart only
+a failure in :data:`TRANSIENT` is sent again. The turn is never run again.
 
-**No message bodies.** A row keeps the channel, the target (the chat id the reply was
-addressed to — the same identity ``channel_inbox`` already keeps), the length, the caller's
-``delivery_key`` if any and the failure kind — nothing derived from the text. Redelivering a
-lost reply would need its text, so Nerva does not redeliver; it tells the owner instead
-(``GET /api/channels/deliveries``, admin).
+``outbox`` holds the text encrypted with the hub's at-rest key, for ``REPLY_KEEP_S`` at most.
+It is deleted with the write that settles the row as sent, when the platform refused the
+message for good, after ``MAX_ATTEMPTS`` tries, when the chat's conversation is deleted, and it
+is left out of a backup. Without the key the reply is still sent, but nothing is kept.
+
+**Every row has a key** (``turn_key``). A second send with the same key is suppressed while an
+earlier one is sent, in flight or unknown; it may try again only after a definite failure, at
+most ``MAX_ATTEMPTS`` times within the 24-hour key window. A caller that passes its own
+``delivery_key`` gets more: it must use ``attempting_checked()`` and withhold transport on a
+failed claim, while a message with an automatic key (``auto``) goes out even when the ledger
+cannot be written. Callers with their own key are the restart notice, Telegram attachments (per
+chat, turn and file) and governed ``channel.reply`` tasks, whose key ``ChannelReplyBroker``
+derives from the queue task, so the worker running the same task again (also after a restart)
+is recognised. A governed reply a dead hub was still delivering is not run again on that
+window, and its text is never kept here: at the next start ``channel_reply.recover_interrupted``
+reads its rows whatever their age (:meth:`ReliabilityStore.key_states`).
+
+**No message bodies in a receipt.** A row keeps the channel, the target (the chat id the reply
+was addressed to: the same identity ``channel_inbox`` already keeps), the length, the key and
+the failure kind, nothing derived from the text (``GET /api/channels/deliveries``, admin).
 
 **Which process left a row open.** Each process has a random boot id. At startup a row in
 ``pending``/``attempting`` from another boot is closed when its pid is gone, when its pid is
@@ -42,12 +51,15 @@ this very process (a container restarts the hub as the same PID every time), or 
 not moved for ``STALE_OPEN_S``; a row of another live process (a second hub on the same data
 root) is left to that process.
 
-What has a receipt: replies and notices that go through ``ChannelManager.send`` and
-``send_channel_reply``, plus manager approval/prompt-card and text-prompt sends.
-Cards retain their native acknowledgment as the return value, while the ledger
-stores metadata only; supplied idempotency keys are refused for those APIs because
-the ledger cannot recover a native receipt for a duplicate. Adapters called
-directly and streamed drafts still have no durable receipt here.
+What has a receipt: every ``send`` of a channel adapter, whoever calls it (``ChannelManager``
+or the adapter directly), a reply Telegram shows while it is written (one row from its first
+frame to its final text), a file, decision cards, and the manager's approval and prompt cards.
+Owner-once and reusable-consent cards and the prompt for a rejection's reason are kept by what
+offered them, under its own single-use id, and have none here. A
+scheduled job's message has its receipt with the job instead (``autonomy.jobs_delivery``), and
+the owner decides there about an uncertain one. Prompt cards retain their native
+acknowledgment as the return value; supplied idempotency keys are refused for them because
+the ledger cannot recover a native receipt for a duplicate.
 
 **Dead targets.** A chat the platform says is gone for good — Telegram's 403 (bot blocked,
 kicked, user deactivated) or a chat-level "chat not found" — is registered, and later sends
@@ -57,12 +69,12 @@ inbound message from that chat, clears it; the owner can clear it too.
 
 Retention: seven days for ordinary receipts. Up to 500 recent non-skipped keyed
 attempts are protected for the 24-hour idempotency window, in addition to the
-ordinary 500-row pruning allowance and open rows. When protected capacity is full,
-new keyed claims are refused instead of evicting evidence. Unkeyed sends retain
-best-effort ledger behavior; keyed callers must fail closed on ledger failure.
+ordinary 500-row pruning allowance, open rows and rows whose text is kept. When protected
+capacity is full, new claims under a caller's own key are refused instead of evicting
+evidence; an automatic key takes no part in it, so it can never silence a chat.
 
 Shape adapted from Hermes ``gateway/delivery_ledger.py`` and ``gateway/dead_targets.py``
-(MIT, reference only); Nerva keeps no bodies and never auto-redelivers.
+(MIT, reference only).
 """
 
 from __future__ import annotations
@@ -91,6 +103,9 @@ MAX_ROWS = 500
 #: Never evict recent keyed evidence to make room for another keyed send.
 MAX_PROTECTED_KEYED_ROWS = MAX_ROWS
 MAX_TARGET = 128
+#: How long the text of a reply that did not arrive is kept, and of how many at once.
+REPLY_KEEP_S = 24 * 3600
+MAX_KEPT_REPLIES = 500
 #: An open row that has not moved for this long belongs to no live send.
 STALE_OPEN_S = 3600
 # WAL promotion can report BUSY immediately during concurrent first opens, even
@@ -112,6 +127,14 @@ STATES = (STATE_PENDING, STATE_ATTEMPTING, STATE_SENT, STATE_FAILED, STATE_PARTI
 #: States a delivery_key may not send over again (sent, in flight, or maybe delivered).
 _BLOCKING = (STATE_PENDING, STATE_ATTEMPTING, STATE_SENT, STATE_PARTIAL, STATE_UNKNOWN)
 
+#: Failures that prove nothing arrived and that pass by themselves, and how long to wait before
+#: the kept reply is tried again. Only these are sent again without a restart. A refused key
+#: (``unauthorized``, ``not_found``) passes when the channel works again with a good one.
+TRANSIENT = {"not_connected": 15.0, "rate_limited": 30.0, "unauthorized": 15.0, "not_found": 15.0}
+#: The platform's last word on this message or this chat: the same text would be refused again.
+_FOR_GOOD = frozenset({"forbidden", "chat_not_found", "thread_not_found", "dead_target", "not_sent",
+                       "recipient_not_allowed", "copy_unreadable"})
+
 # One id per process: rows another process left open are recovered at startup.
 _BOOT = uuid.uuid4().hex
 
@@ -124,6 +147,10 @@ def valid_delivery_key(value: object) -> bool:
     """None is unkeyed; explicit keys must survive storage byte-for-byte."""
     return value is None or (type(value) is str and 0 < len(value) <= 200
                              and all(32 <= ord(ch) <= 126 for ch in value))
+
+
+def _refused_for_good(error: str | None) -> bool:
+    return error in _FOR_GOOD or str(error or "").startswith("http_")
 
 
 def _clip(value: Any, limit: int = MAX_TARGET) -> str:
@@ -159,6 +186,8 @@ class SendOutcome:
     dead: bool = False
     partial: bool = False
     fatal: str | None = None
+    #: How long the platform asked to wait (429).
+    retry_after: float | None = None
 
 
 _OUTCOME: contextvars.ContextVar[SendOutcome | None] = contextvars.ContextVar(
@@ -212,11 +241,17 @@ def classify_send_failure(*, status: int | None = None, description: str = "",
             return SendOutcome(kind="thread_not_found")
         return SendOutcome(kind="chat_not_found", dead=True)
     if status == 429:
-        return SendOutcome(kind="rate_limited")
+        return SendOutcome(kind="rate_limited", retry_after=_asked_wait(exc))
     if 500 <= status <= 599:
         # The platform failed while handling it; it may have stored the message.
         return SendOutcome(kind="server_error", ambiguous=True)
     return SendOutcome(kind=f"http_{int(status)}")
+
+
+def _asked_wait(exc: BaseException | None) -> float | None:
+    from .reconnect import classify_exception
+
+    return classify_exception(exc).retry_after if exc is not None else None
 
 
 def note_send_failure(*, status: int | None = None, description: str = "",
@@ -238,6 +273,7 @@ def note_send_failure(*, status: int | None = None, description: str = "",
     outcome.ambiguous = outcome.ambiguous or found.ambiguous
     outcome.dead = found.dead
     outcome.fatal = found.fatal or outcome.fatal
+    outcome.retry_after = found.retry_after
     outcome.partial = outcome.partial or partial
 
 
@@ -257,6 +293,11 @@ def note_unconfirmed_ack() -> None:
     if outcome is not None:
         outcome.kind = "missing_ack"
         outcome.ambiguous = True
+
+
+def watched() -> bool:
+    """Whether a caller already records the send this code runs in."""
+    return _OUTCOME.get() is not None
 
 
 def begin_outcome() -> tuple[SendOutcome, contextvars.Token]:
@@ -305,12 +346,22 @@ class ReliabilityStore:
                 os.chmod(self.path, 0o600)
             with self._lock, self._conn:
                 self._configure_wal()
+                self._conn.execute("PRAGMA secure_delete=ON")   # a kept text that is deleted is zeroed
                 self._conn.execute(
                     "CREATE TABLE IF NOT EXISTS deliveries (id TEXT PRIMARY KEY, channel TEXT NOT NULL, "
                     "target TEXT NOT NULL, key TEXT, state TEXT NOT NULL, attempt INTEGER NOT NULL, "
                     "error TEXT, chars INTEGER NOT NULL, pid INTEGER NOT NULL, "
                     "boot TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL)")
                 self._conn.execute("CREATE INDEX IF NOT EXISTS deliveries_key ON deliveries(key)")
+                columns = {row[1] for row in self._conn.execute("PRAGMA table_info(deliveries)")}
+                if "auto" not in columns:     # 1: the key is the hub's own, not a caller's claim
+                    self._conn.execute("ALTER TABLE deliveries ADD COLUMN auto INTEGER NOT NULL DEFAULT 0")
+                # ready: may be sent again (from retry_at on). uncertain: an earlier try may have
+                # arrived; once set it stays, so every later copy says so.
+                self._conn.execute(
+                    "CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, body BLOB NOT NULL, route TEXT, "
+                    "uncertain INTEGER NOT NULL DEFAULT 0, ready INTEGER NOT NULL DEFAULT 0, "
+                    "retry_at REAL NOT NULL DEFAULT 0, created REAL NOT NULL)")
                 self._conn.execute(
                     "CREATE TABLE IF NOT EXISTS dead_targets (channel TEXT NOT NULL, target TEXT NOT NULL, "
                     "reason TEXT NOT NULL, marked REAL NOT NULL, PRIMARY KEY (channel, target))")
@@ -345,11 +396,14 @@ class ReliabilityStore:
     # ── deliveries ──
 
     def open_delivery(self, channel: str, target: Any, body: Any, *,
-                      key: str | None = None, now: float | None = None) -> Delivery:
+                      key: str | None = None, auto: bool = False, keep: KeptReply | None = None,
+                      now: float | None = None) -> Delivery:
         """Atomically claim a key, or write an unkeyed pending row.
 
         An invalid key or full protected-key quota raises. The caller must not
         dispatch a keyed transport unless this claim and its checked attempt land.
+        *auto*: the key is the hub's own, so a failed claim does not withhold the message.
+        *keep*: the encrypted reply, written with the row so that no crash comes between them.
         """
         if not valid_delivery_key(key):
             raise ValueError("invalid delivery key")
@@ -370,43 +424,132 @@ class ReliabilityStore:
                 if any(s in _BLOCKING for s in states):
                     duplicate_of_sent = STATE_SENT in states
                     row_id = self._insert(channel, target, key, STATE_SKIPPED, len(states) + 1,
-                                          "duplicate", text, now)
+                                          "duplicate", text, now, auto)
                     self._prune(now)
                     return Delivery(self, row_id, send=False, already_sent=duplicate_of_sent)
                 if len(states) >= MAX_ATTEMPTS:
                     row_id = self._insert(channel, target, key, STATE_SKIPPED, len(states) + 1,
-                                          "attempts_exhausted", text, now)
+                                          "attempts_exhausted", text, now, auto)
                     self._prune(now)
                     return Delivery(self, row_id, send=False)
                 attempt = len(states) + 1
+                # This try replaces the earlier ones, so none of them is sent again beside it.
+                self._conn.execute("DELETE FROM outbox WHERE id IN (SELECT id FROM deliveries WHERE key=? "
+                                   "AND channel=?)", (key, channel))
             dead = self._conn.execute(
                 "SELECT 1 FROM dead_targets WHERE channel=? AND target=?",
                 (channel, target),
             ).fetchone() is not None
             if dead:
                 row_id = self._insert(channel, target, key, STATE_SKIPPED, attempt, "dead_target",
-                                      text, now)
+                                      text, now, auto)
                 self._prune(now)
                 return Delivery(self, row_id, send=False, dead=True)
-            if key is not None and self._protected_keyed_count(now) >= MAX_PROTECTED_KEYED_ROWS:
+            if key is not None and not auto and self._protected_keyed_count(now) >= MAX_PROTECTED_KEYED_ROWS:
                 raise KeyedDeliveryCapacity("keyed delivery capacity reached")
-            row_id = self._insert(channel, target, key, STATE_PENDING, attempt, None, text, now)
+            row_id = self._insert(channel, target, key, STATE_PENDING, attempt, None, text, now, auto)
+            if keep is not None:
+                self._keep(row_id, keep, now)
             self._prune(now)
         return Delivery(self, row_id, send=True)
 
-    def _insert(self, channel, target, key, state, attempt, error, text, now) -> str:
+    def _insert(self, channel, target, key, state, attempt, error, text, now, auto=False) -> str:
         row_id = uuid.uuid4().hex
         self._conn.execute(
             "INSERT INTO deliveries (id, channel, target, key, state, attempt, error, chars, "
-            "pid, boot, created, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "pid, boot, created, updated, auto) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (row_id, channel, target, key, state, attempt, error, len(text),
-             os.getpid(), _BOOT, now, now))
+             os.getpid(), _BOOT, now, now, int(auto)))
         return row_id
 
-    def _set_state(self, row_id: str, state: str, error: str | None = None) -> None:
+    def _set_state(self, row_id: str, state: str, error: str | None = None,
+                   retry_after: float | None = None) -> None:
+        now = time.time()
         with self._lock, self._conn:
             self._conn.execute("UPDATE deliveries SET state=?, error=?, updated=? WHERE id=?",
-                               (state, _clip(error, 40) if error else None, time.time(), row_id))
+                               (state, _clip(error, 40) if error else None, now, row_id))
+            if state not in (STATE_PENDING, STATE_ATTEMPTING):
+                self._settle_kept(row_id, state, error, now + (retry_after or TRANSIENT.get(str(error), 0.0)))
+
+    # ── the text of a reply that has not arrived ──
+
+    def _keep(self, row_id: str, reply: KeptReply, now: float) -> None:
+        kept = int(self._conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0])
+        if kept >= MAX_KEPT_REPLIES:
+            logger.warning("%d replies already wait for delivery; the text of this one is not kept", kept)
+            return
+        self._conn.execute("INSERT INTO outbox (id, body, route, created) VALUES (?,?,?,?)",
+                           (row_id, reply.body, reply.route, now))
+
+    def _settle_kept(self, row_id: str, state: str, error: str | None, retry_at: float) -> None:
+        """What the outcome of one try means for the kept text: delete it, or say when it may go."""
+        row = self._conn.execute("SELECT attempt FROM deliveries WHERE id=?", (row_id,)).fetchone()
+        if (state in (STATE_SENT, STATE_SKIPPED) or row is None or row[0] >= MAX_ATTEMPTS
+                or (state in (STATE_FAILED, STATE_PARTIAL) and _refused_for_good(error))):
+            self._conn.execute("DELETE FROM outbox WHERE id=?", (row_id,))
+            return
+        ready = state == STATE_FAILED and error in TRANSIENT
+        # "error" is an exception nobody classified: no proof that nothing arrived.
+        maybe = state in (STATE_UNKNOWN, STATE_PARTIAL) or error == "error"
+        self._conn.execute("UPDATE outbox SET ready=?, retry_at=?, uncertain=MAX(uncertain, ?) WHERE id=?",
+                           (int(ready), retry_at, int(maybe), row_id))
+
+    def keep_reply(self, row_id: str, reply: KeptReply, chars: int) -> None:
+        """Keep the text of an open row that was started before its text was complete."""
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute("UPDATE deliveries SET chars=? WHERE id=?", (chars, row_id))
+            self._keep(row_id, reply, time.time())
+
+    def withdraw(self, row_id: str) -> None:
+        """Remove an open row whose message provably never left and is about to go another way."""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM outbox WHERE id=?", (row_id,))
+            self._conn.execute("DELETE FROM deliveries WHERE id=? AND boot=?", (row_id, _BOOT))
+
+    def waiting(self, channel: str, *, now: float | None = None) -> bool:
+        """Whether a kept reply on *channel* may be sent again now. Reads only."""
+        with self._lock:
+            return self._next_waiting(channel, time.time() if now is None else now) is not None
+
+    def _next_waiting(self, channel: str, now: float):
+        return self._conn.execute(
+            "SELECT o.id, o.body, o.uncertain, d.target FROM outbox o JOIN deliveries d ON d.id=o.id "
+            "WHERE d.channel=? AND o.ready=1 AND o.retry_at<=? AND o.created>=? ORDER BY d.created, d.rowid LIMIT 1",
+            (_clip(channel, 32), now, now - REPLY_KEEP_S)).fetchone()
+
+    def claim_waiting(self, channel: str, *, now: float | None = None) -> WaitingReply | None:
+        """Take the oldest kept reply of *channel* for one more try. The row becomes this
+        process's own open row again, in one writer claim, so no other hub takes it too."""
+        now = time.time() if now is None else now
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            row = self._next_waiting(channel, now)
+            if row is None:
+                return None
+            self._conn.execute("UPDATE outbox SET ready=0 WHERE id=?", (row[0],))
+            self._conn.execute(
+                "UPDATE deliveries SET state=?, error=NULL, attempt=attempt+1, pid=?, boot=?, updated=? WHERE id=?",
+                (STATE_PENDING, os.getpid(), _BOOT, now, row[0]))
+        return WaitingReply(row[0], bytes(row[1]), bool(row[2]), row[3])
+
+    def drop_expired(self, *, now: float | None = None) -> int:
+        """Delete the kept texts that are too old to send, and any whose receipt is gone."""
+        oldest = (time.time() if now is None else now) - REPLY_KEEP_S
+        with self._lock:
+            # Asked every few seconds: only a text that has to go takes the write lock.
+            if self._conn.execute("SELECT 1 FROM outbox WHERE created < ? OR id NOT IN "
+                                  "(SELECT id FROM deliveries) LIMIT 1", (oldest,)).fetchone() is None:
+                return 0
+            with self._conn:
+                return self._conn.execute("DELETE FROM outbox WHERE created < ? OR id NOT IN "
+                                          "(SELECT id FROM deliveries)", (oldest,)).rowcount
+
+    def forget_kept(self, routes: list[str]) -> int:
+        """Delete the kept texts of these conversations (session ids)."""
+        with self._lock, self._conn:
+            return sum(self._conn.execute("DELETE FROM outbox WHERE route=?", (route,)).rowcount
+                       for route in routes)
 
     def _set_pending_attempting(self, row_id: str) -> bool:
         """Commit this process's exact pending claim before any transport attempt."""
@@ -419,7 +562,7 @@ class ReliabilityStore:
 
     def _protected_keyed_count(self, now: float) -> int:
         return int(self._conn.execute(
-            "SELECT COUNT(*) FROM deliveries WHERE key IS NOT NULL AND "
+            "SELECT COUNT(*) FROM deliveries WHERE key IS NOT NULL AND auto=0 AND "
             "(state IN (?, ?) OR (state != ? AND created >= ?))",
             (STATE_PENDING, STATE_ATTEMPTING, STATE_SKIPPED, now - IDEMPOTENCY_WINDOW_S),
         ).fetchone()[0])
@@ -429,8 +572,8 @@ class ReliabilityStore:
                            (now - RETENTION_S, STATE_PENDING, STATE_ATTEMPTING))
         self._conn.execute(
             "DELETE FROM deliveries WHERE id NOT IN (SELECT id FROM deliveries ORDER BY created DESC, rowid DESC "
-            "LIMIT ?) AND state NOT IN (?, ?) AND NOT "
-            "(key IS NOT NULL AND state != ? AND created >= ?)",
+            "LIMIT ?) AND state NOT IN (?, ?) AND id NOT IN (SELECT id FROM outbox) AND NOT "
+            "(key IS NOT NULL AND auto=0 AND state != ? AND created >= ?)",
             (MAX_ROWS, STATE_PENDING, STATE_ATTEMPTING, STATE_SKIPPED,
              now - IDEMPOTENCY_WINDOW_S))
 
@@ -455,15 +598,18 @@ class ReliabilityStore:
         return age < RETENTION_S and rows < MAX_ROWS
 
     def recover(self, *, alive=None) -> dict:
-        """Close the rows a dead process left open. Never resends anything: a ``pending`` row
-        never reached the platform (``failed``), an ``attempting`` one may have (``unknown``)."""
+        """Close the rows a dead process left open, and let the replies it did not get through be
+        sent again: a ``pending`` row never reached the platform (``failed``), an ``attempting``
+        one may have (``unknown``). Sends nothing itself (:mod:`.redelivery` does)."""
         alive = alive or _pid_alive
         counts = {"failed": 0, "unknown": 0}
+        now = time.time()
+        self.drop_expired(now=now)
         with self._lock, self._conn:
             rows = self._conn.execute(
-                "SELECT id, state, pid, boot, updated FROM deliveries WHERE state IN (?, ?)",
+                "SELECT id, state, pid, boot, updated FROM deliveries WHERE state IN (?, ?) "
+                "OR id IN (SELECT id FROM outbox WHERE ready=0)",
                 (STATE_PENDING, STATE_ATTEMPTING)).fetchall()
-            now = time.time()
             for row_id, state, pid, boot, updated in rows:
                 if boot == _BOOT:
                     continue
@@ -472,31 +618,31 @@ class ReliabilityStore:
                 if (pid != os.getpid() and alive(pid)
                         and now - float(updated or 0) < STALE_OPEN_S):
                     continue
-                if state == STATE_PENDING:
+                if state in (STATE_PENDING, STATE_ATTEMPTING):
+                    closed, error = ((STATE_FAILED, "interrupted_before_send") if state == STATE_PENDING
+                                     else (STATE_UNKNOWN, "interrupted_during_send"))
                     changed = self._conn.execute(
                         "UPDATE deliveries SET state=?, error=?, updated=? "
                         "WHERE id=? AND state=? AND pid=? AND boot=?",
-                        (STATE_FAILED, "interrupted_before_send", now, row_id, state, pid, boot),
+                        (closed, error, now, row_id, state, pid, boot),
                     ).rowcount
-                    counts["failed"] += int(changed == 1)
-                else:
-                    changed = self._conn.execute(
-                        "UPDATE deliveries SET state=?, error=?, updated=? "
-                        "WHERE id=? AND state=? AND pid=? AND boot=?",
-                        (STATE_UNKNOWN, "interrupted_during_send", now, row_id, state, pid, boot),
-                    ).rowcount
-                    counts["unknown"] += int(changed == 1)
+                    if changed != 1:
+                        continue
+                    counts[closed] += 1
+                    self._settle_kept(row_id, closed, error, 0.0)
+                self._conn.execute("UPDATE outbox SET ready=1, retry_at=0 WHERE id=?", (row_id,))
+            waiting = int(self._conn.execute("SELECT COUNT(*) FROM outbox WHERE ready=1").fetchone()[0])
         if counts["failed"] or counts["unknown"]:
-            logger.warning("Delivery ledger: %d reply(ies) interrupted before sending, %d during "
-                           "sending (may have arrived); none is resent", counts["failed"],
-                           counts["unknown"])
+            logger.warning("Delivery ledger: %d message(s) interrupted before sending, %d during "
+                           "sending (may have arrived)", counts["failed"], counts["unknown"])
+        if waiting:
+            logger.info("Delivery ledger: %d reply(ies) will be sent again when their channel works", waiting)
         return counts
 
     def recent(self, limit: int = 50, *, channel: str | None = None,
                states: tuple[str, ...] | None = None) -> list[dict]:
         limit = max(1, min(int(limit or 50), MAX_ROWS))
-        query = ("SELECT id, channel, target, state, attempt, error, chars, created, updated, key "
-                 "FROM deliveries")
+        query = self._ROWS
         where, args = [], []
         if channel:
             where.append("channel=?")
@@ -512,17 +658,19 @@ class ReliabilityStore:
             rows = self._conn.execute(query, args).fetchall()
         return [self._row(r) for r in rows]
 
+    _ROWS = ("SELECT id, channel, target, state, attempt, error, chars, created, updated, "
+             "key IS NOT NULL AND auto=0, id IN (SELECT id FROM outbox) FROM deliveries")
+
     @staticmethod
     def _row(r) -> dict:
+        # "keyed": its caller's own key protects it. "kept": its text still waits in the outbox.
         return {"id": r[0], "channel": r[1], "target": r[2], "state": r[3], "attempt": r[4],
                 "error": r[5], "chars": r[6], "created": round(r[7], 3), "updated": round(r[8], 3),
-                "keyed": bool(r[9])}
+                "keyed": bool(r[9]), "kept": bool(r[10])}
 
     def get(self, row_id: str) -> dict | None:
         with self._lock:
-            row = self._conn.execute(
-                "SELECT id, channel, target, state, attempt, error, chars, created, updated, key "
-                "FROM deliveries WHERE id=?", (row_id,)).fetchone()
+            row = self._conn.execute(self._ROWS + " WHERE id=?", (row_id,)).fetchone()
         return self._row(row) if row else None
 
     def stats(self) -> dict:
@@ -550,10 +698,15 @@ class ReliabilityStore:
                 "retention_seconds": RETENTION_S,
                 "ordinary_row_limit": MAX_ROWS,
             }
+            resend = {
+                "kept_count": int(self._conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0]),
+                "keep_seconds": REPLY_KEEP_S,
+                "max_attempts": MAX_ATTEMPTS,
+            }
             return {"stats": stats, "deliveries": deliveries,
                     "dead_targets": targets[:dead_limit],
                     "dead_targets_truncated": len(targets) > dead_limit,
-                    "retention": retention}
+                    "retention": retention, "resend": resend}
 
     # ── dead targets ──
 
@@ -611,22 +764,42 @@ class ReliabilityStore:
                                (name, str(value)[:16_384], time.time()))
 
 
+@dataclass(frozen=True)
+class KeptReply:
+    """A reply as ``outbox`` stores it: encrypted, with the session id of its conversation."""
+
+    body: bytes
+    route: str | None = None
+
+
+@dataclass(frozen=True)
+class WaitingReply:
+    """A kept reply claimed for one more try. *uncertain*: an earlier try may have arrived."""
+
+    id: str
+    body: bytes
+    uncertain: bool
+    target: str
+
+
 class Delivery:
     """One send's ledger row; ``attempting_checked`` may raise on store failure."""
 
     def __init__(self, store: ReliabilityStore | None, row_id: str | None, *,
-                 send: bool, already_sent: bool = False, dead: bool = False) -> None:
+                 send: bool, already_sent: bool = False, dead: bool = False,
+                 sent_note: str | None = None) -> None:
         self.store = store
         self.id = row_id
         self.send = send
         self.already_sent = already_sent
         self.dead = dead
+        self.sent_note = sent_note      # what a "sent" receipt adds, for a reply sent again
 
-    def _set(self, state: str, error: str | None = None) -> None:
+    def _set(self, state: str, error: str | None = None, retry_after: float | None = None) -> None:
         if self.store is None or self.id is None:
             return
         try:
-            self.store._set_state(self.id, state, error)
+            self.store._set_state(self.id, state, error, retry_after)
         except Exception:
             logger.warning("Delivery ledger write failed (%s)", state, exc_info=True)
 
@@ -641,19 +814,41 @@ class Delivery:
     def finished(self, ok: bool, outcome: SendOutcome | None = None) -> str:
         outcome = outcome or SendOutcome()
         if ok:
-            state, error = STATE_SENT, None
+            state, error = STATE_SENT, self.sent_note
         elif outcome.partial:
             state, error = STATE_PARTIAL, outcome.kind or "partial"
         elif outcome.ambiguous:
             state, error = STATE_UNKNOWN, outcome.kind or "no_answer"
         else:
             state, error = STATE_FAILED, outcome.kind or "not_sent"
-        self._set(state, error)
+        self._set(state, error, outcome.retry_after)
         return state
+
+    def give_up(self, why: str) -> None:
+        """Not sent, and never will be: *why* is one of the refusals that end a kept reply."""
+        self._set(STATE_FAILED, why)
+
+    def unfinished(self) -> None:
+        """What was sent is only the start of a message whose rest never came to be."""
+        self._set(STATE_UNKNOWN, "turn_ended")
 
     def raised(self, exc: BaseException) -> None:
         # The adapter raised mid-send: it may or may not have reached the platform.
         self._set(STATE_UNKNOWN, type(exc).__name__)
+
+
+def note_target(store: ReliabilityStore | None, channel: str, target: str, ok: bool,
+                outcome: SendOutcome) -> None:
+    """What one send says about its chat: a delivery lifts the "gone" flag, a refusal sets it."""
+    if store is None:
+        return
+    try:
+        if ok:
+            store.clear_dead(channel, target)
+        elif outcome.dead and target != "default":
+            store.mark_dead(channel, target, outcome.kind or "gone")
+    except Exception:
+        logger.warning("Dead-target registry unavailable", exc_info=True)
 
 
 _STORE: ReliabilityStore | None = None
@@ -686,10 +881,10 @@ def set_store(value: ReliabilityStore | None) -> None:
 
 
 __all__ = [
-    "Delivery", "IDEMPOTENCY_WINDOW_S", "KeyedDeliveryCapacity", "MAX_ATTEMPTS",
-    "MAX_PROTECTED_KEYED_ROWS", "MAX_ROWS", "ReliabilityStore",
-    "RETENTION_S", "STATES", "SendOutcome", "begin_outcome", "classify_send_failure",
-    "end_outcome", "outcome_scope", "note_partial", "note_send_failure", "note_unconfirmed_ack",
+    "Delivery", "IDEMPOTENCY_WINDOW_S", "KeptReply", "KeyedDeliveryCapacity", "MAX_ATTEMPTS",
+    "MAX_KEPT_REPLIES", "MAX_PROTECTED_KEYED_ROWS", "MAX_ROWS", "REPLY_KEEP_S", "ReliabilityStore",
+    "RETENTION_S", "STATES", "SendOutcome", "TRANSIENT", "WaitingReply", "begin_outcome", "classify_send_failure",
+    "end_outcome", "outcome_scope", "note_partial", "note_send_failure", "note_target", "note_unconfirmed_ack",
     "set_store", "store",
-    "valid_delivery_key",
+    "valid_delivery_key", "watched",
 ]

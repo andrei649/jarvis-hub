@@ -1,4 +1,4 @@
-/* Owner receipt history. The server records metadata, never message bodies. */
+/* Owner receipt history. The server returns metadata, never message bodies. */
 import React, { useState } from 'react';
 import { apiPost } from '../api/client';
 import { mono, note, refusalReason, useApi } from '../panel-kit';
@@ -10,10 +10,12 @@ export const CHANNEL_DELIVERIES_PATH = '/api/channels/deliveries?limit=50';
 const STATES = ['sent', 'failed', 'partial', 'unknown', 'pending', 'attempting', 'skipped'] as const;
 type DeliveryState = typeof STATES[number];
 type Receipt = { id: string; channel: string; target: string; state: DeliveryState;
-  attempt: number; error: string | null; chars: number; created: number; updated: number; keyed: boolean };
+  attempt: number; error: string | null; chars: number; created: number; updated: number; keyed: boolean;
+  /** The reply's text still waits, encrypted on the hub, for another try. */ kept?: boolean };
 type DeadTarget = { channel: string; target: string; reason: string; marked: number };
 type View = { stats: { by_state: Record<DeliveryState, number>; dead_targets: number };
   deliveries: Receipt[]; dead_targets?: DeadTarget[]; dead_targets_truncated: boolean;
+  resend?: { kept_count: number; keep_seconds: number; max_attempts: number };
   retention: { window_seconds: number; protected_limit: number; protected_count: number;
     retention_seconds: number; ordinary_row_limit: number } };
 
@@ -21,7 +23,7 @@ const DESCRIPTION: Record<DeliveryState, string> = {
   sent: 'Platform acknowledged all parts; recipient reading is not confirmed.',
   failed: 'Platform refused the send, or transport never started.',
   partial: 'Some parts may have been accepted.',
-  unknown: 'May have arrived; automatic resend is off.',
+  unknown: 'May have arrived. A reply whose text is kept goes out again after the next restart, marked as a possible duplicate.',
   pending: 'Recorded before sending; later status may be unavailable.',
   attempting: 'Attempt recorded; delivery may be in progress or uncertain.',
   skipped: 'No send for this row: a duplicate, dead target, or exhausted attempts.',
@@ -47,6 +49,9 @@ function checkedView(value: unknown): View | null {
       || !count(retention.protected_limit) || !count(retention.protected_count)
       || !count(retention.retention_seconds) || retention.retention_seconds === 0
       || !count(retention.ordinary_row_limit)) return null;
+  if (value.resend !== undefined && (!record(value.resend) || !count(value.resend.kept_count)
+      || !count(value.resend.keep_seconds) || value.resend.keep_seconds === 0
+      || !count(value.resend.max_attempts))) return null;
   const ids = new Set<string>();
   for (const row of value.deliveries) {
     if (!record(row) || !text(row.id, 64) || ids.has(row.id)
@@ -55,7 +60,8 @@ function checkedView(value: unknown): View | null {
         || !count(row.attempt) || row.attempt === 0
         || (row.error !== null && row.error !== undefined && !text(row.error, 40))
         || !count(row.chars) || !stamp(row.created) || !stamp(row.updated)
-        || typeof row.keyed !== 'boolean') return null;
+        || typeof row.keyed !== 'boolean'
+        || (row.kept !== undefined && typeof row.kept !== 'boolean')) return null;
     ids.add(row.id);
   }
   if (value.dead_targets !== undefined) {
@@ -112,8 +118,15 @@ export function ChannelDeliveriesPanel() {
           protected and open attempts can extend the total. Ordinary retention is
           {' '}{duration(view.retention.retention_seconds)}; keyed duplicate protection lasts
           {' '}{duration(view.retention.window_seconds)}. Records can expire or be refused at capacity.
-          No message bodies are stored here.
+          A receipt never holds the message.
         </p>
+        {view.resend && <p style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
+          A reply to a chat that did not arrive goes out again by itself: when the channel works again if it surely
+          never left, otherwise after the next restart, marked as a possible duplicate. Until then its text is kept
+          encrypted on this hub, for {duration(view.resend.keep_seconds)} and {view.resend.max_attempts} tries at
+          most. {view.resend.kept_count} kept now. Approved replies, cards, scheduled jobs and messages sent from the
+          terminal, the API or a webhook are never repeated by themselves.
+        </p>}
         {/* A state reads the same here as in the receipts below: a word in the interface face,
             at the note size so it leads its line (the label voice would uppercase it in Classic). */}
         <ul aria-label="retained delivery states" style={{ listStyle: 'none', padding: 0, margin: '7px 0' }}>
@@ -123,7 +136,6 @@ export function ChannelDeliveriesPanel() {
         </ul>
         <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
           {view.stats.dead_targets} dead targets{view.dead_targets_truncated ? ' (server list truncated)' : ''}.
-          Receipts never trigger automatic redelivery.
         </div>
         {clearNote && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>{clearNote}</div>}
         {view.dead_targets && view.dead_targets.length > 0 && (
@@ -142,7 +154,7 @@ export function ChannelDeliveriesPanel() {
               {view.deliveries.map((row) => <li key={row.id} style={{ fontSize: 'var(--n-fs-meta)', padding: '3px 0' }}>
                 <span style={mono}>{row.id}</span> · {row.channel} → {row.target} · {row.state}
                 {' · '}attempt {row.attempt} · {row.chars} characters · {showDateTime(row.updated * 1000)}
-                {row.error ? ` · ${row.error}` : ''}
+                {row.error ? ` · ${row.error}` : ''}{row.kept ? ' · text kept for another try' : ''}
               </li>)}
             </ol>}
       </>}

@@ -174,6 +174,7 @@ _DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 _SQLITE_MAGIC = b"SQLite format 3\x00"
 # Root-only disposable search state; nested files with the same names are owner data.
 _SESSION_INDEX = "session_index.db"
+_CHANNEL_LEDGER = "channel_reliability.db"
 _FACTS_DB = "memory.db"          # the facts store, which holds its own word index beside the facts
 _SESSION_INDEX_PENDING = "session_index.forget"
 _SESSION_INDEX_CLAIM = re.compile(r"session_index\.forget\.[0-9]+\.[0-9]+\Z")
@@ -570,6 +571,12 @@ def _sqlite_consistent_copy(src: Path, dst: Path) -> None:
     try:
         with dest:
             source.backup(dest)
+            if src.name == _CHANNEL_LEDGER and dest.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='outbox'").fetchone():
+                # H081: a reply that waited when this copy was made was sent since then; restored
+                # with it, it would be sent once more. Its receipt stays.
+                dest.execute("PRAGMA secure_delete=ON")
+                dest.execute("DELETE FROM outbox")
     finally:
         dest.close()
         source.close()

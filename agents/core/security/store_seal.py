@@ -188,8 +188,7 @@ def seal_file(data: bytes, *, cap: int) -> bytes:
         if scrub_stored_text(text) == text and not data.startswith(_FILE_HEAD):
             return data
     try:
-        mark = _own_mark()
-        sealed = _FILE_HEAD + mark.encode() + b":" + _ciphers[mark].encrypt_bytes(zlib.compress(data, 1))
+        sealed = _sealed_file(data)
     except Exception as exc:
         raise SealUnavailable("this file holds a credential, and the hub's at-rest key could not encrypt its "
                               "copy, so no copy was made") from exc
@@ -197,6 +196,25 @@ def seal_file(data: bytes, *, cap: int) -> bytes:
         logger.warning("a copy of a file of %d bytes is too large to encrypt; it is kept as it is", len(data))
         return data
     return sealed
+
+
+def _sealed_file(data: bytes) -> bytes:
+    mark = _own_mark()
+    return _FILE_HEAD + mark.encode() + b":" + _ciphers[mark].encrypt_bytes(zlib.compress(data, 1))
+
+
+def seal_whole(data: bytes) -> bytes:
+    """*data* encrypted whatever it holds, for what may not be on the disk in the clear at all."""
+    try:
+        return _sealed_file(data)
+    except Exception as exc:
+        raise SealUnavailable("the hub's at-rest key could not encrypt this, so it was not stored") from exc
+
+
+def open_whole(stored: bytes) -> bytes | None:
+    """What :func:`seal_whole` was given; None when it cannot be opened here."""
+    opened = open_file(stored)
+    return None if opened == stored else opened
 
 
 def sealed_size(size: int) -> int:

@@ -89,6 +89,7 @@ from . import own_messages  # H064: which stored messages the owner sent
 from . import held_input  # H060: what waits unsent after a Stop
 from . import turn_interrupts  # H060: the turns a Stop can end
 from . import project_context  # H594: the project's convention files
+from .channels import turn_key  # H081: the key of each message a turn sends
 from . import power  # H182: keep awake while a turn runs
 from . import mem_trim  # H448: give freed heap pages back after a turn
 from . import session_access  # H435: who may read a kept conversation
@@ -2785,6 +2786,11 @@ class Orchestrator:
             # an attachment's text or an observed one) may be titled or reworded by a cloud.
             from .llm.auxiliary_routes import own_message
 
+            # H081: every message of this turn has a key of its own, the adapter's when it knows the
+            # platform's id of the message answered.
+            pending_scope.enter_context(turn_key.ensure(
+                channel, kwargs.get("client_id" if channel == "web" else "chat_id") or "default",
+                sender=kwargs.get("sender"), topic=kwargs.get("message_thread_id")))
             pending_scope.enter_context(own_message(
                 text if kwargs.get("pending_input_eligible", True) is True and not observe_only else None))
             if (not observe_only and channel == "telegram" and text == "/restart"
@@ -2845,6 +2851,7 @@ class Orchestrator:
             form = pending_scope.enter_context(reply_form())    # H065: how the answer must be sent
             draft = (None if observe_only or denied is not None
                      else self._begin_channel_draft(channel, source, kwargs))
+            pending_scope.callback(getattr(draft, "abandon", lambda: None))
             from .channels.outbound_safety import EMPTY_TURN_REPLY, FAILED_TURN_REPLY, is_silence
             from .channels.session_lifecycle import UNAVAILABLE, lifecycle
             from .channels.session_reset import SessionResetError
@@ -2870,6 +2877,9 @@ class Orchestrator:
                     response = await service.run(
                         source, text, shared=shared, observe_only=observe_only, draft=draft,
                         authorize_reset=lambda: current_principal().admin)
+                running = turn_key.current()
+                if running is not None:
+                    running.session = self._channel_session_now(source, shared)      # H081
             except (SessionResetError, OSError, OverflowError):
                 logger.warning("channel session lifecycle unavailable", exc_info=True)
                 response = UNAVAILABLE
@@ -2902,7 +2912,8 @@ class Orchestrator:
             if decision.send and decision.target:
                 # H065: what the owner approves by is sent exactly as it stands.
                 exact = {"voice": False, "plain": True} if form["literal"] else {}
-                await self.channel_manager.send(decision.target.channel, response, **{**kwargs, **exact})
+                with turn_key.replying():
+                    await self.channel_manager.send(decision.target.channel, response, **{**kwargs, **exact})
             return response
         finally:
             pending_scope.close()
@@ -2921,6 +2932,13 @@ class Orchestrator:
             fresh = words[0].split("@", 1)[0].lower() in {"/new", "/reset"}
             return None, exc.reply if reset or not fresh else ""
         return (None, "") if change is not None and change.kind in {"new", "reset"} else (change, "")
+
+    def _channel_session_now(self, source: SessionSource, shared: bool) -> str | None:
+        """The conversation *source* is on: its chat's, or the one all channels share."""
+        from .channels.session import build_session_key
+
+        base = getattr(self, "_session_id_default", None) if shared else build_session_key(source)
+        return self.__dict__.get("_channel_sessions", {}).get(base) or base
 
     def _cross_channel(self, channel: str) -> bool:
         """H3.3's opt-in, which H435 never extends to a door the public knocks on."""
@@ -3741,8 +3759,17 @@ class Orchestrator:
         the chat's next message resumes or starts its session afresh (with its row)
         instead of writing into the deleted id."""
         channel_sessions = self.__dict__.get("_channel_sessions", {})
-        for key in [key for key, sid in channel_sessions.items() if sid == session_id]:
+        bases = [key for key, sid in channel_sessions.items() if sid == session_id]
+        for key in bases:
             del channel_sessions[key]
+        try:  # H081 — nor a reply of it that still waits to be sent again
+            from .channels import delivery_ledger
+
+            ledger = delivery_ledger.store()
+            if ledger is not None:
+                ledger.forget_kept([session_id, *bases])
+        except Exception:
+            logger.warning("a waiting reply of %s was not deleted", session_id, exc_info=True)
         try:  # H592 — nor does it keep a /personality choice
             from .cognition.personality_presets import default_store
 

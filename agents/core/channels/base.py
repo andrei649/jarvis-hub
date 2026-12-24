@@ -21,13 +21,13 @@ def _outbound_safe(send):
     """H069: *send* with the transport gate in front of it — the agent's silence token is
     not sent (and counts as delivered), except already-policy-checked job output;
     every delivered text is sanitized first
-    (:mod:`.outbound_safety`), and copied to the inbox thread of its chat
-    (:mod:`.turn_answers`)."""
+    (:mod:`.outbound_safety`), copied to the inbox thread of its chat
+    (:mod:`.turn_answers`), and has a receipt (H081) when the caller does not write one."""
 
     @functools.wraps(send)
     async def safe_send(self, message, *args, **kwargs):
-        from . import outbound_safety, turn_answers
-        from .manager import _delivery_target
+        from . import delivery_ledger, outbound_safety, turn_answers
+        from .manager import ChannelManager, _delivery_target
 
         # JobRunner already applied the agent-silence policy. Script-only output
         # is literal data, even when it happens to equal the agent's token.
@@ -40,8 +40,13 @@ def _outbound_safe(send):
         clean = outbound_safety.sanitize_outbound(message)
         channel = getattr(self, "channel_id", "?")
         target = args[0] if args else _delivery_target(channel, self, kwargs)
-        return await turn_answers.reported(channel, target, clean,
-                                           lambda: send(self, clean, *args, **kwargs))
+        if delivery_ledger.watched():
+            return await turn_answers.reported(channel, target, clean,
+                                               lambda: send(self, clean, *args, **kwargs))
+        options = {**kwargs, "chat_id": args[0]} if args and channel == "telegram" else kwargs
+        return await ChannelManager._ledgered(
+            channel, self, clean, options, None, lambda: send(self, clean, *args, **kwargs),
+            answer=not turn_answers.is_claimed(), reply=True)
 
     safe_send.__outbound_safe__ = True
     return safe_send

@@ -17,7 +17,7 @@ from typing import Callable, NamedTuple, Optional
 
 import httpx
 
-from . import audio_container, delivery_ledger, media_delivery, turn_answers
+from . import audio_container, delivery_ledger, media_delivery, redelivery, turn_answers, turn_key
 from .credentials import credential_is_configured
 from .connect_deadline import DEFAULT_CONNECT_TIMEOUT, channel_connect_timeout
 from .backfill import (
@@ -176,6 +176,10 @@ class TelegramDraft:
     The turn's status lines (H430: the recall indicator, from the moment each
     memory prefetch lands, ``show_footer``) sit under the text while it is written; the
     final text brings its own (a ``FootedReply``), and a voice note speaks the reply alone.
+
+    H081: the reply has one receipt from its first frame to its final text. A frame that surely
+    never left takes it back, so the whole reply sent instead has the same key. The text is kept
+    for a restart once it is final.
     """
 
     def __init__(self, channel: "TelegramChannel", chat_id, *, interval: float | None = None,
@@ -191,13 +195,65 @@ class TelegramDraft:
         self._last_shown = ""
         self._cap = channel.descriptor.max_message_length or TELEGRAM_MAX_MESSAGE_LENGTH
         self._footer: tuple[str, ...] = ()
+        self._receipt: Optional[delivery_ledger.Delivery] = None
+        self._refused = False
         self.finished = False
 
     @property
     def started(self) -> bool:
         # An unconfirmed first send may already be visible to the recipient.
         # Tell the orchestrator it started so it cannot resend the whole reply.
-        return self._message_id is not None or self._uncertain
+        return self._message_id is not None or self._uncertain or self._refused
+
+    def _open_receipt(self) -> bool:
+        """The row of this reply. False when it must not be sent: this very message was already
+        answered, or its chat is gone. A ledger that cannot be written stops nothing."""
+        if self._receipt is not None:
+            return True
+        try:
+            store = delivery_ledger.store()
+            if store is None:
+                return True
+            with turn_key.replying():
+                key = turn_key.next_key(self._channel.channel_id, self._chat_id)
+            receipt = store.open_delivery(self._channel.channel_id, self._chat_id, "", key=key, auto=True)
+        except Exception:
+            logger.warning("Delivery ledger unavailable for a reply written in place", exc_info=True)
+            return True
+        if not receipt.send:
+            self._refused = True
+            return False
+        receipt.attempting()
+        self._receipt = receipt
+        return True
+
+    def _take_back_receipt(self) -> None:
+        receipt, self._receipt = self._receipt, None
+        if receipt is None:
+            return
+        turn = turn_key.of_chat(self._channel.channel_id, self._chat_id)
+        if turn is not None:
+            turn.give_back(turn_key.REPLY)
+        try:
+            receipt.store.withdraw(receipt.id)
+        except Exception:
+            logger.warning("Delivery ledger write failed (withdraw)", exc_info=True)
+
+    def _keep(self, final_text) -> None:
+        chat = {"chat_id": self._chat_id}
+        copy = redelivery.kept(self._channel.channel_id, str(self._chat_id), final_text, chat)
+        if copy is None:
+            return
+        try:
+            self._receipt.store.keep_reply(self._receipt.id, copy, len(str(final_text)))
+        except Exception:
+            logger.warning("a reply's text could not be kept for a restart", exc_info=True)
+
+    def abandon(self) -> None:
+        """The turn ended without a final text (it was cancelled): close the receipt."""
+        if not self.finished and self._receipt is not None:
+            self._receipt.unfinished()
+        self.finished = True
 
     @property
     def text(self) -> str:
@@ -208,7 +264,7 @@ class TelegramDraft:
         if self.finished:
             return
         self._text += str(token or "")
-        if self._uncertain:
+        if self._uncertain or self._refused:
             return
         if not self._text.strip():
             return
@@ -221,6 +277,8 @@ class TelegramDraft:
         try:
             now = self._clock()
             if self._message_id is None:
+                if not self._open_receipt():
+                    return
                 self._message_id = await self._channel._send_message(
                     self._chat_id, self._preview(), plain=to_plain(self._preview_source()),
                 )
@@ -254,6 +312,8 @@ class TelegramDraft:
             delivery_ledger.note_send_failure(exc=exc)
             if delivery_ledger.classify_send_failure(exc=exc).ambiguous:
                 self._uncertain = True
+            elif self._message_id is None:
+                self._take_back_receipt()
             logger.debug("Telegram draft frame skipped: %s", type(exc).__name__)
 
     def show_footer(self, lines) -> None:
@@ -280,15 +340,32 @@ class TelegramDraft:
         if self.finished:
             return False
         self.finished = True
+        if self._refused:
+            return False
         sent = False
+        receipt = self._receipt
+        if receipt is not None:
+            self._keep(self._text if final_text is None else final_text)
+        # Without a receipt of its own, what is sent below writes one.
+        outcome, watch = delivery_ledger.begin_outcome() if receipt is not None else (None, None)
         try:
             with turn_answers.claimed():
                 sent = not self._uncertain and await self._finish_delivery(final_text)
+            if receipt is not None:
+                outcome.ambiguous = outcome.ambiguous or self._uncertain
+                receipt.finished(sent, outcome)
+                delivery_ledger.note_target(receipt.store, self._channel.channel_id, str(self._chat_id),
+                                            sent, outcome)
             return sent
-        except asyncio.CancelledError:
-            self._uncertain = True
+        except BaseException as exc:
+            if isinstance(exc, asyncio.CancelledError):
+                self._uncertain = True
+            if receipt is not None:
+                receipt.raised(exc)
             raise
         finally:
+            if watch is not None:
+                delivery_ledger.end_outcome(watch)
             # A draft bypasses the manager; once started, a part of it is in the chat either way.
             if sent or self.started:
                 turn_answers.note(self._channel.channel_id, self._chat_id,
@@ -332,6 +409,7 @@ class TelegramDraft:
                 return False
         for piece in pieces[1:]:
             if not await self._channel._send_chunk(self._chat_id, piece):
+                delivery_ledger.note_partial()
                 return False
         if ok:
             # Same rule as `send()`: the text landed, so the chat's voice mode applies, to
@@ -1121,7 +1199,8 @@ class TelegramChannel(ChannelAdapter):
                             chat_id=cid, voice=False, plain=True)
             return False
         scope = _RUNNING_TURN.get()
-        turn = getattr(scope, "turn_id", None) or uuid.uuid4().hex
+        keyed = turn_key.of_chat(self.channel_id, cid)
+        turn = keyed.digest if keyed is not None else getattr(scope, "turn_id", None) or uuid.uuid4().hex
         store = delivery_ledger.store()
         for index, path in enumerate(paths, start=1):
             if index > media_delivery.MAX_FILES_PER_REPLY:
@@ -1204,8 +1283,14 @@ class TelegramChannel(ChannelAdapter):
             finally:
                 scope.running = False
                 _TOPIC_REPLY.reset(token)
-        return await turn_answers.reported(self.channel_id, cid, f"[file: {item.name}]",
-                                           lambda: self._post_file(cid, item))
+        label = f"[file: {item.name}]"
+        if delivery_ledger.watched():        # a reply's attachment has a receipt under its own key
+            return await turn_answers.reported(self.channel_id, cid, label, lambda: self._post_file(cid, item))
+        from .manager import ChannelManager
+
+        return await ChannelManager._ledgered(self.channel_id, self, label, {"chat_id": cid}, None,
+                                              lambda: self._post_file(cid, item),
+                                              answer=not turn_answers.is_claimed())
 
     async def _post_file(self, cid, item: "media_delivery.DeliverableFile") -> bool:
         topic = {k: str(v) for k, v in self._topic_args(cid).items()}
@@ -1361,14 +1446,21 @@ class TelegramChannel(ChannelAdapter):
 
     async def send_card(self, chat_id: int, card: dict) -> bool:
         """Send a decision-inbox card (text + inline keyboard) built by inbox.py."""
-        try:
-            body = {"chat_id": chat_id, **card}
-            resp = await self._post(f"{self.api_base}/sendMessage", json=body)
-            resp.raise_for_status()
-            return self._scheduled_ack(resp)
-        except Exception as e:
-            logger.error("Telegram send_card error: %s", type(e).__name__)
-            return False
+        from .manager import ChannelManager
+
+        async def post() -> bool:
+            try:
+                resp = await self._post(f"{self.api_base}/sendMessage", json={"chat_id": chat_id, **card})
+                resp.raise_for_status()
+                return self._scheduled_ack(resp)
+            except Exception as e:
+                delivery_ledger.note_send_failure(exc=e)
+                logger.error("Telegram send_card error: %s", type(e).__name__)
+                return False
+
+        # H081: a receipt, but no copy: the card itself waits in the decision inbox.
+        return await ChannelManager._ledgered(self.channel_id, self, card.get("text"), {"chat_id": chat_id},
+                                              None, post, answer=False)
 
     def _owner_once_live(self, generation: str | None) -> bool:
         poller = self._poll_task
@@ -1763,6 +1855,20 @@ class TelegramChannel(ChannelAdapter):
         except Exception:
             return False
 
+    def may_receive(self, chat_id, sender, topic=None) -> bool:
+        """H081 — whether a reply that waited may still go to this chat: the person it answers
+        passes the gates of a new message now (allowlist, pairing, and the room's own rules)."""
+        chat = int(chat_id)
+        person = sender if sender not in (None, "") else chat if chat > 0 else None
+        if person is None:
+            return False
+        if self.allowed_users and int(person) not in self.allowed_users:
+            return False
+        if self._pairing is not None and self._pairing.is_allowed("telegram", str(person)) is not True:
+            return False
+        return chat > 0 or (self.group_policy.chat_allowed(chat, topic)
+                            and self.group_policy.sender_allowed(person))
+
     def _held_sender(self, uid) -> bool:
         """H059 — a sender the gateway will hold: the pairing store does not admit them.
 
@@ -2004,7 +2110,7 @@ class TelegramChannel(ChannelAdapter):
         msg = up.get("message") or up.get("edited_message")
         if not msg:
             return
-        msg = {**msg}
+        msg = {**msg, "_update_id": up.get("update_id")}      # H081: what the keys of its replies are made of
         msg.pop("_command_seed", None)
         if (up.get("message") is None or any(msg.get(field) for field in (
                 "forward_origin", "forward_from", "forward_from_chat", "forward_sender_name"))):
@@ -2299,7 +2405,8 @@ class TelegramChannel(ChannelAdapter):
         scope = _TurnScope(self, chat_id, topic if type(topic) is int and topic > 0 else None)
         token = _TOPIC_REPLY.set(scope)
         try:
-            await self._handle_message_content_scoped(msg, uid, chat_id, text, attachment, inline=inline)
+            with self._keyed_turn(chat_id, uid, scope.message_thread_id, msg.get("_update_id"), scope="read"):
+                await self._handle_message_content_scoped(msg, uid, chat_id, text, attachment, inline=inline)
         finally:
             scope.running = False
             _TOPIC_REPLY.reset(token)
@@ -2381,10 +2488,18 @@ class TelegramChannel(ChannelAdapter):
         # hold unknown senders for approval (no-op unless enabled). H117: the
         # piece is held so a burst from this sender becomes one turn.
         if turn:
+            update_id = msg.get("_update_id")
             if inline:
-                await self._run_turn(chat_id, uid, turn, **session_meta)
+                with self._keyed_turn(chat_id, uid, session_meta.get("message_thread_id"), update_id):
+                    await self._run_turn(chat_id, uid, turn, **session_meta)
             else:
-                await self._queue_turn(chat_id, uid, turn, **session_meta)
+                await self._queue_turn(chat_id, uid, turn, _update_id=update_id, **session_meta)
+
+    def _keyed_turn(self, chat_id, uid, topic, update_id, *, scope: str = "answer"):
+        """H081 — the turn that answers *update_id*: handled a second time, it has the same keys.
+        A burst merged into one turn is known by its first message's update."""
+        inbound = None if type(update_id) is not int else [str(self.token).split(":", 1)[0], topic, update_id]
+        return turn_key.turn(self.channel_id, chat_id, sender=uid, topic=topic, inbound=inbound, scope=scope)
 
     async def _queue_turn(self, chat_id, uid, turn: str, **session_meta) -> None:
         if not self._batch.enabled:
@@ -2428,7 +2543,7 @@ class TelegramChannel(ChannelAdapter):
             if key[0] == chat_id:
                 await self._flush_turn(key)
 
-    async def _deliver_turn(self, chat_id, uid, turn: str, **session_meta) -> None:
+    async def _deliver_turn(self, chat_id, uid, turn: str, *, _update_id=None, **session_meta) -> None:
         mark = (chat_id, str(uid))
         if session_meta.get("message_thread_id") is not None:
             mark += (session_meta["message_thread_id"],)
@@ -2438,7 +2553,8 @@ class TelegramChannel(ChannelAdapter):
         async def run(spoken):
             token = MESSAGE_ARRIVED.set(arrived)
             try:
-                await self._run_turn(chat_id, uid, turn, spoken=spoken, **session_meta)
+                with self._keyed_turn(chat_id, uid, session_meta.get("message_thread_id"), _update_id):
+                    await self._run_turn(chat_id, uid, turn, spoken=spoken, **session_meta)
             finally:
                 MESSAGE_ARRIVED.reset(token)
 

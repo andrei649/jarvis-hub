@@ -5,8 +5,9 @@ What the owner can rely on, proven against fake Telegram and ntfy servers (no ne
 
 * every reply has a receipt — sent, failed, partial, unknown or skipped — and none stores
   the reply's text;
-* a crash never sends a reply twice: open rows are closed as failed/unknown at startup and
-  nothing is resent; a keyed send is never repeated over a sent, in-flight or unknown one;
+* a crash never repeats a send under a caller's own key: open rows are closed as failed/unknown
+  at startup, and such a send is never repeated over a sent, in-flight or unknown one (what
+  becomes of an ordinary reply: ``test_h081_redelivery_after_restart.py``);
 * a chat that is gone (bot blocked) stops being retried and is listed; it heals when the
   chat writes again;
 * a dropped connection climbs one shared ladder with jitter and resets after being healthy;

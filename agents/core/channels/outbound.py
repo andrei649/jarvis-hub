@@ -34,7 +34,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from . import directory
+from . import directory, turn_key
 
 logger = logging.getLogger("jarvis.channels.outbound")
 
@@ -264,11 +264,14 @@ async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "
 
     manager = getattr(orch, "channel_manager", None)
     try:
-        if manager is not None:
-            delivered = bool(await manager.send(name, body, **kwargs))
-        else:
-            adapter = (getattr(orch, "channels", None) or {})[name]
-            delivered = bool(await adapter.send(body, **kwargs))
+        # H081: the caller is told how this ended and decides about a retry, so it is no reply
+        # of the turn it may run in, and nothing sends it again after a restart.
+        with turn_key.outside():
+            if manager is not None:
+                delivered = bool(await manager.send(name, body, **kwargs))
+            else:
+                adapter = (getattr(orch, "channels", None) or {})[name]
+                delivered = bool(await adapter.send(body, **kwargs))
     except Exception as exc:
         logger.warning("channel.send failed on %s (type=%s)", name, type(exc).__name__)
         return {"ok": False, "reason": f"{name} raised {type(exc).__name__}"}

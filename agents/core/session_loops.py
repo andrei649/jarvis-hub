@@ -336,8 +336,14 @@ async def _deliver(orch: Any, route: dict, text: str) -> bool:
     send = getattr(manager, "send", None)
     if not callable(send):
         return False
+    from .channels import turn_key
+
     try:
-        return bool(await send(channel, text, **_address(route), voice=False, plain=True))
+        place = _address(route)
+        # H081: a message of its own to this chat, so a restart in the middle does not lose it.
+        with turn_key.turn(channel, place.get("chat_id"), sender=route.get("sender"),
+                           topic=place.get("message_thread_id")):
+            return bool(await send(channel, text, **place, voice=False, plain=True))
     except Exception:  # noqa: BLE001 — a failed push never stops the loop
         logger.warning("loop reply could not be delivered on %s", channel, exc_info=True)
         return False

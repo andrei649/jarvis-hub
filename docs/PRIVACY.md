@@ -69,6 +69,12 @@ owner resolves it. A clean install uses the central data root. Credentials in `s
 **Fernet-encrypted at rest**; backups are written **encrypted** (`.tar.gz.enc`)
 and do not hold the generated key file that opens them.
 
+A reply to a Telegram chat waits next to its delivery receipt until Telegram confirms it, so that a
+crash or an outage does not lose it. That copy is encrypted whole with the hub's at-rest key. It is
+deleted when the reply arrives, when Telegram refuses it for good, after three tries, with its
+conversation, and after 24 hours (or at the next start, if the hub was off then), and a backup does
+not hold it. Without that key the reply is sent and no copy is kept.
+
 A key or a password that turns up in ordinary text is not kept as written. Where nobody needs it
 again (a conversation, the search index, a trace, a large tool result, a data export) the hub keeps
 `[REDACTED:…]` in its place. Where the text must come back exactly (a command waiting for your

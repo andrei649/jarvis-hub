@@ -18,7 +18,7 @@ from typing import Any, Literal
 from ..automation_contracts import ContractTemplate, contract_denial, predicate
 from ..errors import E_CHANNEL_START_FAIL
 from ..log import log_error
-from . import delivery_ledger, turn_answers
+from . import delivery_ledger, redelivery, turn_answers, turn_key
 from . import escalation as escalation_policy
 from .base import ChannelAdapter
 
@@ -160,6 +160,7 @@ class ChannelManager:
         self._failure_escalation = escalation_policy.FailureEscalation()
         self._escalation_monitor: asyncio.Task | None = None
         self._escalation_loop: asyncio.AbstractEventLoop | None = None
+        self._redelivery: asyncio.Task | None = None
         # H083: track the current adapter while preserving platform pause intent
         # across replacement. These controls do not write profile/config state.
         self._platform_paused: dict[str, tuple[ChannelAdapter, str]] = {}
@@ -338,6 +339,30 @@ class ChannelManager:
         if epoch == self._platform_epoch and not self._platform_stopping:
             self._escalation_monitor = asyncio.create_task(
                 self._monitor_escalation(epoch), name="channel-failure-monitor")
+
+    async def _replace_redelivery(self, epoch: int) -> None:
+        """H081: send again what a dead process or an outage cut off, once its channel works."""
+        await self._stop_redelivery()
+        if epoch != self._platform_epoch or self._platform_stopping:
+            return
+
+        def ready(cid: str) -> bool:
+            channel, revision = self.channels.get(cid), self._platform_revisions.get(cid)
+            return (channel is not None and revision is not None
+                    and self._ready_escalation_destination(cid, channel, revision, epoch)
+                    and channel.health.state == "healthy")
+
+        self._redelivery = asyncio.create_task(redelivery.run(
+            self, ready, lambda: epoch == self._platform_epoch and not self._platform_stopping),
+            name="channel-redelivery")
+
+    async def _stop_redelivery(self) -> None:
+        from agents.core.lifecycle_budget import TASK_CANCEL_BUDGET
+
+        task, self._redelivery = getattr(self, "_redelivery", None), None
+        if task is not None:
+            task.cancel()
+            await asyncio.wait({task}, timeout=TASK_CANCEL_BUDGET)
 
     def _cancel_notice_tasks(self, cid: str | None = None) -> None:
         for task, owner in tuple(self._notice_owners.items()):
@@ -627,13 +652,16 @@ class ChannelManager:
         await self._replace_escalation_monitor(epoch)
         if self._platform_stopping or epoch != self._platform_epoch:
             return
-        # H081: close the ledger rows a previous process left open (never resent).
+        # H081: close the ledger rows a previous process left open.
         store = delivery_ledger.store()
         if store is not None:
             try:
                 store.recover()
             except Exception:
                 logger.warning("Delivery ledger recovery failed", exc_info=True)
+        await self._replace_redelivery(epoch)
+        if self._platform_stopping or epoch != self._platform_epoch:
+            return
         for cid, ch in list(self.channels.items()):
             async with self._platform_lock(cid):
                 if self._platform_stopping or epoch != self._platform_epoch:
@@ -680,6 +708,7 @@ class ChannelManager:
             task.cancel()
         try:
             await self._stop_escalation()
+            await self._stop_redelivery()
             for cid, ch in list(self.channels.items()):
                 # Do not wait for a start/resume lock: a shielded SDK worker may
                 # still own it. Stop gets its own short budget, then late-start
@@ -796,21 +825,36 @@ class ChannelManager:
             return False
         if channel in ("telegram", "web"):
             return await self._ledgered(channel, ch, response, kwargs, delivery_key,
-                                        lambda: ch.send(response, **kwargs))
+                                        lambda: ch.send(response, **kwargs), reply=True)
         elif channel == "voice":
             return await self._ledgered(channel, ch, response, kwargs, delivery_key,
                                         lambda: ch.send(response))
         return False
 
-    async def _ledgered(self, channel: str, adapter, response, kwargs: dict,
+    async def send_again(self, channel: str, response, delivery: delivery_ledger.Delivery, **kwargs) -> bool:
+        """H081 — one more try of a kept reply, as its own receipt (:mod:`.redelivery`)."""
+        ch = self.channels.get(channel)
+        if ch is None or self._contract_denial(channel, response, kwargs) is not None:
+            delivery.give_up("not_sent")
+            return False
+        return await self._ledgered(channel, ch, response, kwargs, None,
+                                    lambda: ch.send(response, **kwargs), delivery=delivery)
+
+    @staticmethod
+    async def _ledgered(channel: str, adapter, response, kwargs: dict,
                         delivery_key, send, *, require_ack: bool = False,
-                        card_attempt: CardAttempt | None = None, answer: bool = True) -> bool:
+                        card_attempt: CardAttempt | None = None, answer: bool = True, reply: bool = False,
+                        delivery: delivery_ledger.Delivery | None = None) -> bool:
         """H081 — one send with its ledger row: pending, attempting, then sent / failed /
         partial / unknown. A dead target or a duplicate ``delivery_key`` is not sent (a
-        duplicate of a delivered send answers True). A keyed send needs a durable
-        claim before transport; unkeyed sends retain best-effort receipts. *answer* False:
-        the caller records the message in its inbox thread itself."""
+        duplicate of a delivered send answers True). A caller's own key needs a durable
+        claim before transport; any other send gets a key here (:mod:`.turn_key`), goes out
+        even when no receipt can be written. *reply*: words, whose text is kept when they
+        belong to a chat's turn (a card is not: its buttons end with the process). *answer*
+        False: the caller records the message in its inbox thread itself. *delivery*: the open
+        row of an earlier try, instead of a new one."""
         keyed = delivery_key is not None
+        claimed = keyed or delivery is not None
         if not delivery_ledger.valid_delivery_key(delivery_key):
             return False
         try:
@@ -823,11 +867,12 @@ class ChannelManager:
         if keyed and store is None:
             return False
         target = _delivery_target(channel, adapter, kwargs)
-        delivery = None
-        if store is not None:
+        if store is not None and delivery is None:
             try:
-                delivery = store.open_delivery(channel, target, _delivery_text(response),
-                                               key=delivery_key)
+                claim = {"key": delivery_key} if keyed else {
+                    "key": turn_key.next_key(channel, target), "auto": True,
+                    "keep": redelivery.kept(channel, target, response, kwargs) if reply else None}
+                delivery = store.open_delivery(channel, target, _delivery_text(response), **claim)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -843,7 +888,7 @@ class ChannelManager:
         outcome, token = delivery_ledger.begin_outcome()
         try:
             if delivery is not None:
-                if keyed:
+                if claimed:
                     try:
                         if delivery.attempting_checked() is not True:
                             return False
@@ -886,13 +931,7 @@ class ChannelManager:
             delivery.finished(ok, outcome)
         if answer and (ok or outcome.partial or outcome.ambiguous):
             turn_answers.note(channel, target, response, confirmed=ok)
-        try:
-            if store is not None and ok:
-                store.clear_dead(channel, target)
-            elif store is not None and outcome.dead and target != "default":
-                store.mark_dead(channel, target, outcome.kind or "gone")
-        except Exception:
-            logger.warning("Dead-target registry unavailable", exc_info=True)
+        delivery_ledger.note_target(store, channel, target, ok, outcome)
         health = getattr(adapter, "health", None)
         if (outcome.fatal and health is not None and hasattr(health, "failed_fatally")
                 and getattr(health, "state", None) != "healthy"):

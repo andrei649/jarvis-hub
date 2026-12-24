@@ -63,6 +63,10 @@ def claimed():
         _CLAIMED.reset(token)
 
 
+def is_claimed() -> bool:
+    return _CLAIMED.get()
+
+
 async def reported(channel: str, target: object, message: object, send: Callable[[], Awaitable]):
     """``await send()``, and the message reported unless a caller claimed it."""
     if _CLAIMED.get():
